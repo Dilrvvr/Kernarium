@@ -63,9 +63,9 @@ struct ClipboardSwitchTests {
         let (model, _) = model(offered: false)
         #expect(model.guest?.clipboard == false)
         #expect(!model.clipboardShownOn)
-        #expect(CapabilitiesSection.rows(hapticsAvailable: false, bluetoothOffered: false, clipboardOffered: model.clipboardOffered)
+        #expect(CapabilitiesSection.rows(hapticsAvailable: false, clipboardOffered: model.clipboardOffered)
             == [.location, .microphone, .camera])
-        #expect(CapabilitiesSection.rows(hapticsAvailable: false, bluetoothOffered: false, clipboardOffered: true)
+        #expect(CapabilitiesSection.rows(hapticsAvailable: false, clipboardOffered: true)
             == [.location, .microphone, .camera, .clipboard])
     }
 
@@ -75,7 +75,7 @@ struct ClipboardSwitchTests {
         #expect(model.guest?.clipboard == true && model.clipboardShownOn)
         #expect(driver.savedGuest?.clipboard == true)
         // Only the clipboard's own choice changed.
-        #expect(model.guest?.bluetooth == false && model.guest?.camera == false && model.guest?.haptics == true)
+        #expect(model.guest?.camera == false && model.guest?.haptics == true)
         model.setClipboard(false)
         #expect(model.guest?.clipboard == false && !model.clipboardShownOn)
         #expect(driver.savedGuest?.clipboard == false)
@@ -122,8 +122,7 @@ struct ClipboardSwitchTests {
         model.hapticsAvailable = true
         #expect(!model.clipboardRowShown && !model.clipboardShownOn)
         #expect(
-            CapabilitiesSection.rows(
-                hapticsAvailable: false, bluetoothOffered: false, clipboardOffered: model.clipboardRowShown)
+            CapabilitiesSection.rows(hapticsAvailable: false, clipboardOffered: model.clipboardRowShown)
                 == [.location, .microphone, .camera])
         model.setClipboard(false)
         #expect(model.guest?.clipboard == true && driver.savedGuest == nil)

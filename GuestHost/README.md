@@ -144,7 +144,10 @@ team IDs.
   system pointer routing (`GuestHardwareInput.swift`) are active only when an
   application supplies `hardwareInput`. The on-screen text path can be used
   alongside hardware input without giving up hardware focus when the keyboard
-  hides. Pointer touches remain mouse or finger for their lifetime, the system
+  hides. Where the runtime has no hardware input (Kernarium's arm64 Linux
+  guest), `hardwareFocus` still makes the text display the first responder with
+  its software keyboard closed, and the keys reach the guest as typed
+  characters. Pointer touches remain mouse or finger for their lifetime, the system
   pointer hides only over the display, and focus/scene loss releases all held
   keys and buttons.
 - **Apple Pencil.** An application that supplies a `GuestStylusState`
@@ -175,7 +178,8 @@ team IDs.
   product text. Every application must keep matching Swift settings (Swift 5
   language mode, main-actor default isolation, approachable concurrency).
   `GuestPictureInPicture` lives here while background policy stays in each
-  application.
+  application; a build that defines `NO_BACKGROUND_MODES` (Andarium's AltStore
+  configuration) compiles the file to nothing, so that it imports no AVKit.
 - **Validation.** Any change here affects every application that compiles
   it; build and test each. `guesthost-ui-folder` holds that each application
   and preview target takes `UI/` as a whole folder and no preview takes

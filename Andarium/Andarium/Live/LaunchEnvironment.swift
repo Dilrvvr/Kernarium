@@ -81,6 +81,23 @@ nonisolated enum HighRefreshLaunch {
     }
 }
 
+/// The state of the Display sheet's "Wide colour" a harness launch states for
+/// its run (`ANDARIUM_WIDE_COLOUR`): "1" asks for it at the start of Android,
+/// where the release and the screen can show it, and "0" does not, whatever
+/// the person chose; anything else is no setting. The stored choice stays as
+/// it is (`WideColourPreference.launch`).
+nonisolated enum WideColourLaunch {
+    static let environmentName = "ANDARIUM_WIDE_COLOUR"
+
+    static func stated(in environment: [String: String]) -> Bool? {
+        switch environment[environmentName] {
+        case "1"?: true
+        case "0"?: false
+        default: nil
+        }
+    }
+}
+
 /// Whether a harness launch keeps the translated libraries (AOT) out of its
 /// run (`ANDARIUM_AOT=0`). AOT is always on otherwise, with no switch in the
 /// application: `1`, which the device runners also use to ask a run to prove
@@ -105,6 +122,7 @@ nonisolated enum TranslatedLibrariesLaunch {
     }
 }
 
+#if !NO_BACKGROUND_MODES
 /// A harness launch's choice of the vCPU threads' quality of service while a
 /// sound plays behind the screen (`ANDARIUM_BACKGROUND_QOS`): `user-initiated`
 /// raises them for as long as the throttle is lifted for the sound, and
@@ -157,21 +175,7 @@ nonisolated enum BackgroundModesLaunch {
         BackgroundModeAvailability(launchValue: environment[environmentName])
     }
 }
-
-/// Whether a harness launch offers Bluetooth LE for the guest
-/// (`ANDARIUM_BLUETOOTH_LE=on`; `BluetoothLEAvailability`). Anything else, and
-/// no setting, leaves it off, as in every shipped build: no row names it, no
-/// session is made, iOS is never asked for Bluetooth, and the guest's stored
-/// switch stays as it is. It is read once, at the launch, and is no setting
-/// that `LaunchOverrides` holds, so a launch that states only it is still the
-/// person's own.
-nonisolated enum BluetoothLELaunch {
-    static let environmentName = "ANDARIUM_BLUETOOTH_LE"
-
-    static func availability(in environment: [String: String]) -> BluetoothLEAvailability {
-        BluetoothLEAvailability(launchValue: environment[environmentName])
-    }
-}
+#endif
 
 /// A harness launch's silent phone (`ANDARIUM_HAPTICS=0`): for that launch the
 /// device plays none of the guest's haptics, as it does while the person's
@@ -258,39 +262,36 @@ nonisolated enum CompassReadoutLaunch {
     }
 }
 
-#if ANDARIUM_BLUETOOTH && DEBUG
-/// A development build's console report of the run's Bluetooth
-/// (`ANDARIUM_BLUETOOTH_REPORT_SECONDS`): the period, in whole seconds from 5
-/// to 600, at which a normal run prints the report the bug report carries
-/// (`BluetoothReportConsole`); anything else is no setting. Only a Debug build
-/// reads it, so a Release build neither names nor prints it. It changes nothing
-/// else, so a launch that states only it is still the person's own.
-nonisolated enum BluetoothReportLaunch {
-    static let environmentName = "ANDARIUM_BLUETOOTH_REPORT_SECONDS"
-    static let seconds = 5...600
-
-    static func stated(in environment: [String: String]) -> Duration? {
-        guard let text = environment[environmentName], let value = Int(text), seconds.contains(value) else {
-            return nil
-        }
-        return .seconds(value)
+/// A harness launch that runs the silent speech check at Home as a person's
+/// own launch does (`ANDARIUM_SPEECH_CHECK=1`): the check's result is what lets
+/// a guest get the host's voices, and no other harness launch runs it. Only a
+/// Debug build reads it, so a Release build neither names nor accepts it
+/// (`scripts/check-release-archive.py`).
+nonisolated enum SpeechCheckLaunch {
+    static func requested(in environment: [String: String]) -> Bool {
+        #if DEBUG
+        environment["ANDARIUM_SPEECH_CHECK"] == "1"
+        #else
+        false
+        #endif
     }
 }
-#endif
 
 extension AppEntry {
     /// Whether the launch is the person's own, which announces the release
     /// notes (`announceWhatsNew`). A launch that states any setting, the JIT
-    /// or the thermal state or the heat limit or the 120 Hz display included, or runs under XCTest is a
+    /// or the thermal state or the heat limit or the 120 Hz display or wide colour included, or runs under XCTest is a
     /// harness's.
     static func isPersonsLaunch(overrides: LaunchOverrides, environment: [String: String]) -> Bool {
         overrides.isEmpty && JitLaunchPolicy.stated(in: environment) == nil
             && ThermalOverride.stated(in: environment) == nil
             && HeatLimitLaunch.stated(in: environment) == nil
             && HighRefreshLaunch.stated(in: environment) == nil
+            && WideColourLaunch.stated(in: environment) == nil
             && TranslatedLibrariesLaunch.stated(in: environment) == nil
             && !InputProbeLaunch.requested(in: environment)
             && !CompassReadoutLaunch.requested(in: environment)
+            && !SpeechCheckLaunch.requested(in: environment)
             && environment[OldAppsProbeLaunch.environmentName] == nil
             && environment[AndroidAppsProbeLaunch.environmentName] == nil
             && environment["XCTestConfigurationFilePath"] == nil
@@ -302,11 +303,12 @@ extension AppEntry {
     #if !NO_JIT
     private static let harnessSettings = [
         JitLaunchPolicy.jitSetting, JitLaunchPolicy.engineSetting, JitDebugger.servesSetting,
-        HapticsLaunch.environmentName,
+        HapticsLaunch.environmentName, WideColourLaunch.environmentName,
     ]
     #else
     private static let harnessSettings = [
         JitLaunchPolicy.jitSetting, JitLaunchPolicy.engineSetting, HapticsLaunch.environmentName,
+        WideColourLaunch.environmentName,
     ]
     #endif
 

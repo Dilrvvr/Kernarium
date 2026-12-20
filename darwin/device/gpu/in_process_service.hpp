@@ -54,9 +54,17 @@ struct InProcessGpuOptions {
     /* The most device memory a Venus guest may allocate, counted against
      * everything the host GPU holds for this process, or zero for no bound. */
     std::uint64_t deviceMemoryLimit {};
+    /* Whether the host's Vulkan driver may advertise ray tracing to the guest,
+     * on a GPU that has the hardware. */
+    bool allowRayTracing {};
     /* What the display tells its guest it can show (Display::setColourOptions):
      * the sRGB display unless a test launcher states otherwise. */
     DisplayColourOptions colour {};
+    /* The run states W, the wide-colour switch of the application: the display
+     * tells its guest the Display P3 gamut and offers it the 10-bit scanout
+     * formats (wideRunColourOptions). Without it the display is what `colour`
+     * says. */
+    bool wideColour{};
 };
 
 /* The device memory budget and what the process holds against it. */
@@ -174,6 +182,14 @@ public:
      * held, but only a guest whose requests ran has set or cleared it. Nothing
      * before the display exists, which the first connection makes. */
     [[nodiscard]] std::optional<bool> guestScanoutActive() const noexcept;
+
+    /* Captures the newest frame of the guest's display as a PNG file
+     * (Display::captureFrame) and completes `done` exactly once, never inside
+     * this call: with `noGuest` while no display exists, and with `gpuHeld`
+     * while requests are held, or when they are held before the capture's GPU
+     * work begins (the request gate owns that rule, capture_admission.hpp).
+     * Any thread. */
+    void captureFrame(CaptureGeometry geometry, CaptureCompletion done) noexcept;
 
     /* The size in pixels of the guest's primary scanout: the area a
      * display's pointer position is relative to (Display::guestScanoutMode).

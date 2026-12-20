@@ -21,8 +21,8 @@ ROUTE = ROOT / "android/lineage-24/patches/projects/p0007/series"
 RELAY = ROOT / "android/lineage-24/overlay/clipboard"
 HARNESS = HERE / "clipboard"
 FIXTURE = ROOT / "tests/unit/andarium/fixtures/clipboard-golden-frames.txt"
-# The guest sources compile at this release; a host whose first javac is older skips.
-MINIMUM_JAVA = 17
+# The guest sources compile at this release.
+JAVA_RELEASE = 17
 MUTANTS = {
     "stamp": ("return atUse(cached, live);", "return cached;"),
     "set": ("int eligibility = atUse(cached, live);", "int eligibility = cached;"),
@@ -314,6 +314,13 @@ def check_relay_mutants(clang: str, work: Path) -> None:
         print(f"PASS {mutant} killed by {assertion}", flush=True)
 
 
+def require_clang(subject: str) -> str:
+    clang = shutil.which("clang++")
+    if clang is None:
+        raise SystemExit(f"FAIL {subject}: there is no clang++ on PATH (Apple Command Line Tools)")
+    return clang
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--fixture", type=Path, default=FIXTURE)
@@ -331,19 +338,15 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="clipboard-guest-") as directory:
         work = Path(directory)
         if args.relay_mutants or args.mutant in RELAY_MUTANTS:
-            clang = shutil.which("clang++")
-            if clang is None:
-                print("SKIP clipboard relay mutants require clang++")
-                return jdk_requirement.SKIP
+            clang = require_clang("clipboard relay mutants")
             if args.relay_mutants:
                 check_relay_mutants(clang, work)
                 return 0
             return run_relay(clang, work, args.mutant)
 
-        tools = jdk_requirement.find_jdk("clipboard guest", MINIMUM_JAVA, ("clang++",))
-        if tools is None:
-            return jdk_requirement.SKIP
-        clang, java, javac = tools["clang++"], tools["java"], tools["javac"]
+        tools = jdk_requirement.require_jdk("clipboard guest")
+        clang = require_clang("clipboard guest")
+        java, javac = tools["java"], tools["javac"]
         if not args.mutant and not args.scenario:
             outcome = run_relay(clang, work, None)
             if outcome:
@@ -390,7 +393,7 @@ def main() -> int:
                 javac,
                 "-J-Xmx256m",
                 "--release",
-                str(MINIMUM_JAVA),
+                str(JAVA_RELEASE),
                 "-d",
                 str(work),
                 *map(str, paths),

@@ -27,8 +27,6 @@ struct SendFeedbackStartLogTests {
     /// reach the log.
     private static let key = "QAAAAGJ4Z0n2Hq+Lx0aT/m8nR4sJ0d5bYwV9cE7uKf3PzQ1yM6hS2oXkUa8tNvB5rLq=="
     private static let serial = "K7QX2M9T4R"
-    /// The salt the Bluetooth controller derives its peers' addresses from: the host's alone.
-    private static let bluetoothSalt = "3b9f0a41c67d52e8a1904cf7be2358d6f01a7c34e9b8d5026ac1f7e38b4d9065"
 
     /// The row's remove button, in the language of the run (the application's own words).
     private static var removeLabel: String { String(localized: "Remove start log", table: "Feedback") }
@@ -286,8 +284,8 @@ struct SendFeedbackStartLogTests {
         let driver = try #require(fixture.app.driver as? StubDriver)
         driver.identifiers = GuestIdentifiers(
             serial: Self.serial, adbKey: Self.key,
-            hardwareAddresses: [[0x02, 0x1A, 0x2B, 0x3C, 0x4D, 0x5E], [0x0A, 0x51, 0x62, 0x73, 0x84, 0x95]],
-            timeZones: ["America/Argentina/Buenos_Aires"], bluetoothSalt: Self.bluetoothSalt)
+            hardwareAddresses: [[0x02, 0x1A, 0x2B, 0x3C, 0x4D, 0x5E]],
+            timeZones: ["America/Argentina/Buenos_Aires"])
         let uuid = "12345678-1234-4abc-8def-123456789abc"
         try fixture.writeRecord(
             output: """
@@ -296,12 +294,11 @@ struct SendFeedbackStartLogTests {
                 [    3.0] eth0: IPv6 duplicate address fe80::1a:2bff:fe3c:4d5e used by 02:1a:2b:3c:4d:5e detected!
                 [    4.0] EXT4-fs (ubdb1): mounted filesystem \(uuid) r/w with ordered data mode. Quota mode: none.
                 [    5.0] eth0: 10.0.2.15 at 05:04:50
-                [    6.0] bluetooth: controller 0a:51:62:73:84:95 salt \(Self.bluetoothSalt)
 
                 """)
         let text = try logText(fixture)
         for value in [
-            Self.serial, "Buenos_Aires", Self.key, "QAAAAGJ4", "fe80::1a", "02:1a:2b", uuid, "0a:51:62", Self.bluetoothSalt,
+            Self.serial, "Buenos_Aires", Self.key, "QAAAAGJ4", "fe80::1a", "02:1a:2b", uuid,
         ] {
             #expect(!text.contains(value), "\(value) in \(text)")
         }

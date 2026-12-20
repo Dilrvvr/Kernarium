@@ -28,7 +28,7 @@ Bridge ABI 9.
  7 files changed, 34 insertions(+), 7 deletions(-)
 
 diff --git a/arch/um/include/shared/os.h b/arch/um/include/shared/os.h
-index c73a5101f1ed6f3854d90c5d8d85642aa06f5abe..a16addbe5156b969bf5f24601e856d66862b0d64 100644
+index 602a344df7660e555582fab66fc929c1d26b1cb7..a44a2eac7938690586c366b346d5f35d602b2d1e 100644
 --- a/arch/um/include/shared/os.h
 +++ b/arch/um/include/shared/os.h
 @@ -190,6 +190,9 @@ extern void check_host_supports_tls(int *supports_tls, int *tls_min);

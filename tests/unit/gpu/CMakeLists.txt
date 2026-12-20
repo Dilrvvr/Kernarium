@@ -87,6 +87,17 @@ if(TARGET uml_gpu_context_idle_tracker)
     )
 endif()
 
+# The one frame a presentation has on the host GPU, and the wait for it at the
+# presentation's end: the flight needs no GPU device either.
+if(TARGET uml_gpu_frame_flight)
+    uml_add_gpu_unit_test(
+        gpu-frame-flight
+        uml_gpu_frame_flight_tests
+        frame_flight_tests.cpp
+        LIBRARIES UML::GpuFrameFlight Threads::Threads
+    )
+endif()
+
 # Whose bytes the budget's bytes are: the ledger needs no GPU device either.
 if(TARGET uml_gpu_context_memory_ledger)
     uml_add_gpu_unit_test(
@@ -319,6 +330,8 @@ if(TARGET uml_gpu_vulkan_draw_test_support)
         kosmickrisp_typed_alias
         kosmickrisp_multi_draw_unroll
         kosmickrisp_pre_render_heap
+        kosmickrisp_guest_state
+        kosmickrisp_descriptor_writes
     )
         string(REPLACE "_" "-" test_name "gpu-${stem}")
         uml_add_gpu_unit_test(
@@ -329,6 +342,9 @@ if(TARGET uml_gpu_vulkan_draw_test_support)
             VULKAN
         )
     endforeach()
+    # A case that cannot run on the device says SKIPPED; a run in which none
+    # could is skipped as a whole.
+    set_tests_properties(gpu-kosmickrisp-guest-state PROPERTIES SKIP_RETURN_CODE 77)
     # The command storage guard counts Metal command allocators, so it is
     # Objective-C++ and links Metal.
     uml_add_gpu_unit_test(
@@ -346,6 +362,85 @@ if(TARGET uml_gpu_vulkan_draw_test_support)
         kosmickrisp_layered_storage_tests.mm
         LIBRARIES uml_gpu_vulkan_draw_test_support "-framework Foundation" "-framework Metal"
         VULKAN
+    )
+    # Acceleration structures: built, updated, compacted, copied and
+    # serialized through the Vulkan interface with Metal's validation layer on,
+    # then traced from Metal until the driver traces itself. The extension is
+    # behind a switch that is off by default, which the test sets; a GPU
+    # without ray tracing hardware skips it.
+    uml_add_gpu_unit_test(
+        gpu-kosmickrisp-acceleration-structures
+        uml_gpu_kosmickrisp_acceleration_structure_tests
+        kosmickrisp_acceleration_structure_tests.mm
+        LIBRARIES uml_gpu_vulkan_draw_test_support "-framework Foundation" "-framework Metal"
+        VULKAN
+    )
+    set_tests_properties(gpu-kosmickrisp-acceleration-structures PROPERTIES SKIP_RETURN_CODE 77)
+    # The same device without the switch advertises and allocates what it did
+    # before: one memory type, no extension.
+    uml_add_unit_test(NAME gpu-kosmickrisp-ray-tracing-off
+        COMMAND uml_gpu_kosmickrisp_acceleration_structure_tests off
+        LABELS gpu vulkan
+    )
+    # Ray queries: a compute shader traces a scene of bottom- and top-level
+    # structures through two queries at once, and the host compares every
+    # point with what the scene holds, again with Metal's validation layer
+    # on. Without the switch the device advertises no ray query.
+    uml_add_gpu_unit_test(
+        gpu-kosmickrisp-ray-query
+        uml_gpu_kosmickrisp_ray_query_tests
+        kosmickrisp_ray_query_tests.mm
+        LIBRARIES uml_gpu_vulkan_draw_test_support "-framework Foundation" "-framework Metal"
+        VULKAN
+    )
+    set_tests_properties(gpu-kosmickrisp-ray-query PROPERTIES SKIP_RETURN_CODE 77)
+    uml_add_unit_test(NAME gpu-kosmickrisp-ray-query-off
+        COMMAND uml_gpu_kosmickrisp_ray_query_tests off
+        LABELS gpu vulkan
+    )
+    # Ray queries in the shapes the grid test does not reach: descriptors that
+    # name no structure or sit in a binding of a mutable type, structures
+    # written after a command buffer is recorded, queries that functions take
+    # and pass on, a shader of more queries than the driver makes room for,
+    # and queries in the vertex and fragment stages, in discarded and helper
+    # invocations too. Without the switch the bindings that may hold a
+    # structure are written and cost nothing.
+    uml_add_gpu_unit_test(
+        gpu-kosmickrisp-ray-query-stages
+        uml_gpu_kosmickrisp_ray_query_stages_tests
+        kosmickrisp_ray_query_stages_tests.mm
+        LIBRARIES uml_gpu_vulkan_draw_test_support "-framework Foundation" "-framework Metal"
+        VULKAN
+        TIMEOUT 300
+    )
+    set_tests_properties(gpu-kosmickrisp-ray-query-stages PROPERTIES SKIP_RETURN_CODE 77)
+    set_property(TEST gpu-kosmickrisp-ray-query-stages APPEND PROPERTY ENVIRONMENT MallocScribble=1)
+    uml_add_unit_test(NAME gpu-kosmickrisp-ray-query-stages-off
+        COMMAND uml_gpu_kosmickrisp_ray_query_stages_tests off
+        LABELS gpu vulkan
+    )
+    # What ray tracing does when it is used in an order nobody planned or with
+    # numbers nobody checked: a table of structures that is replaced while
+    # work that reads it runs, a structure that outlives its buffer, calls with
+    # null handles and ranges that leave their buffer. Freed memory is
+    # scribbled, so that a read of it is not a read of what it held.
+    uml_add_gpu_unit_test(
+        gpu-kosmickrisp-ray-tracing-robustness
+        uml_gpu_kosmickrisp_ray_tracing_robustness_tests
+        kosmickrisp_ray_tracing_robustness_tests.mm
+        LIBRARIES uml_gpu_vulkan_draw_test_support "-framework Foundation" "-framework Metal"
+        VULKAN
+        TIMEOUT 300
+    )
+    set_tests_properties(gpu-kosmickrisp-ray-tracing-robustness PROPERTIES SKIP_RETURN_CODE 77)
+    set_property(
+        TEST gpu-kosmickrisp-ray-tracing-robustness
+        APPEND
+        PROPERTY ENVIRONMENT MallocScribble=1
+    )
+    uml_add_unit_test(NAME gpu-kosmickrisp-ray-tracing-robustness-off
+        COMMAND uml_gpu_kosmickrisp_ray_tracing_robustness_tests off
+        LABELS gpu vulkan
     )
     # The transform feedback pass guard counts the Metal command buffers and
     # encoders a chain of render passes costs, which is Objective-C++ as well.
@@ -414,6 +509,44 @@ if(TARGET uml_gpu_service)
         TIMEOUT 120
     )
 
+    # A guest's ring asks for its thread's nice value, and on Darwin applying it
+    # would set the whole host process's: the ring thread must leave it alone.
+    uml_add_gpu_unit_test(
+        gpu-venus-ring-priority
+        uml_gpu_venus_ring_priority_tests
+        venus_ring_priority_tests.cpp
+        LIBRARIES UML::ThirdPartyVirglrenderer UML::ThirdPartyEpoxy
+        UNIT_DIRECTORY
+        TIMEOUT 120
+    )
+    set_tests_properties(gpu-venus-ring-priority PROPERTIES SKIP_RETURN_CODE 77)
+
+    # The renderer tells the graphics wait record where each ring thread is in
+    # its commands, so a long command is told from many short ones.
+    uml_add_gpu_unit_test(
+        gpu-venus-ring-figures
+        uml_gpu_venus_ring_figures_tests
+        venus_ring_figures_tests.cpp
+        LIBRARIES ${_uml_host_gl_libraries}
+        INCLUDES ${_uml_gpu_device_directory} ${PROJECT_SOURCE_DIR}/darwin
+        UNIT_DIRECTORY
+        TIMEOUT 120
+    )
+
+    # The renderer the device makes lets the graphics wait figures read its
+    # ring threads for as long as it is up.
+    uml_add_gpu_unit_test(
+        gpu-venus-ring-figures-host
+        uml_gpu_venus_ring_figures_host_tests
+        venus_ring_figures_host_tests.cpp
+        LIBRARIES ${_uml_host_gl_libraries} UML::HostGpuMemory
+        INCLUDES ${_uml_gpu_device_directory} ${PROJECT_SOURCE_DIR}/darwin
+        VULKAN
+        UNIT_DIRECTORY
+        TIMEOUT 120
+    )
+    set_tests_properties(gpu-venus-ring-figures-host PROPERTIES SKIP_RETURN_CODE 77)
+
     # A bind the host driver refused is invisible to the guest, whose binds are
     # asynchronous. The guest's context must end there, and a copy that names
     # an image the driver never bound must be refused, not crash the host in
@@ -466,6 +599,24 @@ if(TARGET uml_gpu_service)
     )
     set_tests_properties(gpu-venus-pipeline-binary-requests PROPERTIES SKIP_RETURN_CODE 77)
 
+    # A guest app must not be able to end the emulator by sending a command the
+    # host driver lacks. The host runtime forwards a physical-device command of
+    # an extension even when the device has no entry for it, so the table entry
+    # the renderer calls is never NULL, and a query of an extension the device
+    # lacks used to jump to address zero. Each row sends one such command to
+    # the renderer beside a second context that must go on answering, in a
+    # child process under Guard Malloc.
+    uml_add_gpu_unit_test(
+        gpu-venus-absent-command
+        uml_gpu_venus_absent_command_tests
+        venus_absent_command_tests.cpp
+        LIBRARIES ${_uml_host_gl_libraries}
+        VULKAN
+        UNIT_DIRECTORY
+        TIMEOUT 600
+    )
+    set_tests_properties(gpu-venus-absent-command PROPERTIES SKIP_RETURN_CODE 77)
+
     # A guest chooses the data of a pipeline cache, which the host driver parses
     # as if its own serializer had written it, so the renderer makes every cache
     # empty and answers a read of one with the blob of an empty cache. The
@@ -481,6 +632,25 @@ if(TARGET uml_gpu_service)
         TIMEOUT 600
     )
     set_tests_properties(gpu-venus-pipeline-cache-bytes PROPERTIES SKIP_RETURN_CODE 77)
+
+    # A guest chooses the first, the count and the index of the commands that
+    # fill the fixed-size arrays of a command buffer's state (transform
+    # feedback buffers, the blend of colour attachments, viewports and
+    # scissors, vertex bindings, descriptor sets, push constants), and the
+    # host builds compile the driver's own assertions out, so the driver
+    # clips each to its array and a row sends every kind of out-of-range call.
+    # The faults lie past the end of a heap block, so the test runs each row
+    # in a child under Guard Malloc.
+    uml_add_gpu_unit_test(
+        gpu-venus-guest-index-bounds
+        uml_gpu_venus_guest_index_bounds_tests
+        venus_guest_index_bounds_tests.cpp
+        LIBRARIES ${_uml_host_gl_libraries}
+        VULKAN
+        UNIT_DIRECTORY
+        TIMEOUT 600
+    )
+    set_tests_properties(gpu-venus-guest-index-bounds PROPERTIES SKIP_RETURN_CODE 77)
 
     # A handle the specification does not allow to be VK_NULL_HANDLE reaches its
     # handler as a null pointer when the guest sends object id 0, because the
@@ -500,6 +670,129 @@ if(TARGET uml_gpu_service)
         TIMEOUT 900
     )
     set_tests_properties(gpu-venus-required-handles PROPERTIES SKIP_RETURN_CODE 77)
+    # The row that needs a device with acceleration structures, which a host
+    # offers when it is asked for ray tracing and has the hardware; a host
+    # without it skips.
+    uml_add_unit_test(NAME gpu-venus-required-handles-ray-tracing
+        COMMAND uml_gpu_venus_required_handles_tests --only
+            build-acceleration-structures-indirect-without-the-feature
+        LABELS gpu vulkan
+        TIMEOUT 300
+    )
+    # The commands of structures that send no info are refused by the decoder.
+    uml_add_unit_test(NAME gpu-venus-required-handles-structure-info
+        COMMAND uml_gpu_venus_required_handles_tests --only
+            acceleration-structure-commands-with-no-info
+        LABELS gpu vulkan
+        TIMEOUT 300
+    )
+    set_property(
+        TEST gpu-venus-required-handles-structure-info
+        APPEND
+        PROPERTY ENVIRONMENT MESA_KK_EXPERIMENTAL=ray_tracing
+    )
+    set_tests_properties(gpu-venus-required-handles-structure-info PROPERTIES SKIP_RETURN_CODE 77)
+    set_property(
+        TEST gpu-venus-required-handles-ray-tracing
+        APPEND
+        PROPERTY ENVIRONMENT MESA_KK_EXPERIMENTAL=ray_tracing
+    )
+    set_tests_properties(gpu-venus-required-handles-ray-tracing PROPERTIES SKIP_RETURN_CODE 77)
+
+    # A command a guest makes by hand that breaks a valid-usage statement of the
+    # specification ends the context in the renderer, which names the command
+    # and the statement once, and a second context is served as before; the
+    # nearest valid call is served. The rows that name an extension the host
+    # driver lacks skip. Every row only creates and records, and the test runs
+    # each in a child under Guard Malloc.
+    uml_add_gpu_unit_test(
+        gpu-venus-guest-validation
+        uml_gpu_venus_guest_validation_tests
+        venus_guest_validation_tests.cpp
+        LIBRARIES ${_uml_host_gl_libraries}
+        VULKAN
+        UNIT_DIRECTORY
+        TIMEOUT 1800
+    )
+    set_tests_properties(gpu-venus-guest-validation PROPERTIES SKIP_RETURN_CODE 77)
+    # The rows of ray tracing pipelines, which a host offers when it is asked for
+    # ray tracing and has the hardware; a host without it skips.
+    foreach(
+        _uml_venus_ray_row
+        ray-tracing-pipeline-with-an-entry-from-past-the-data
+        ray-tracing-pipeline-with-an-entry-that-ends-past-the-data
+    )
+        uml_add_unit_test(NAME gpu-venus-guest-validation-${_uml_venus_ray_row}
+            COMMAND uml_gpu_venus_guest_validation_tests --only ${_uml_venus_ray_row}
+            LABELS gpu vulkan
+            TIMEOUT 300
+        )
+        set_property(
+            TEST gpu-venus-guest-validation-${_uml_venus_ray_row}
+            APPEND
+            PROPERTY ENVIRONMENT MESA_KK_EXPERIMENTAL=ray_tracing
+        )
+        set_tests_properties(
+            gpu-venus-guest-validation-${_uml_venus_ray_row}
+            PROPERTIES SKIP_RETURN_CODE 77
+        )
+    endforeach()
+
+    # What the renderer's checks cost a recording command: tight batches of the
+    # commands that carry one, timed in the renderer. This run is a smoke test
+    # of the program; a measurement links it against two renderers and runs them
+    # in alternating blocks (venus_validation_bench.cpp).
+    uml_add_gpu_unit_test(
+        gpu-venus-validation-bench
+        uml_gpu_venus_validation_bench
+        venus_validation_bench.cpp
+        LIBRARIES ${_uml_host_gl_libraries}
+        VULKAN
+        UNIT_DIRECTORY
+        TIMEOUT 600
+    )
+    set_tests_properties(gpu-venus-validation-bench PROPERTIES SKIP_RETURN_CODE 77)
+
+    # A host with a device-only memory type, which a GPU with hardware ray
+    # tracing has behind its unified one, shows the guest that type, a
+    # device-local type and a host-visible type; a host with one type shows
+    # two. The memory type bits of buffers and images follow the layout, and a
+    # host copy image names the device-local type alone. The second run asks
+    # for ray tracing in the environment and the third as a host that allows
+    # it, which a host without the hardware skips.
+    uml_add_gpu_unit_test(
+        gpu-venus-memory-types
+        uml_gpu_venus_memory_types_tests
+        venus_memory_types_tests.cpp
+        LIBRARIES ${_uml_host_gl_libraries}
+        VULKAN
+        UNIT_DIRECTORY
+        TIMEOUT 300
+    )
+    set_tests_properties(gpu-venus-memory-types PROPERTIES SKIP_RETURN_CODE 77)
+    uml_add_unit_test(NAME gpu-venus-memory-types-ray-tracing
+        COMMAND uml_gpu_venus_memory_types_tests
+        LABELS gpu vulkan
+        TIMEOUT 300
+    )
+    set_property(
+        TEST gpu-venus-memory-types-ray-tracing
+        APPEND
+        PROPERTY ENVIRONMENT MESA_KK_EXPERIMENTAL=ray_tracing
+    )
+    set_tests_properties(gpu-venus-memory-types-ray-tracing PROPERTIES SKIP_RETURN_CODE 77)
+    # The host that allows ray tracing, instead of the environment asking for it.
+    uml_add_unit_test(NAME gpu-venus-memory-types-ray-tracing-allowed
+        COMMAND uml_gpu_venus_memory_types_tests
+        LABELS gpu vulkan
+        TIMEOUT 300
+    )
+    set_property(
+        TEST gpu-venus-memory-types-ray-tracing-allowed
+        APPEND
+        PROPERTY ENVIRONMENT UML_TEST_RAY_TRACING_ALLOWED=1
+    )
+    set_tests_properties(gpu-venus-memory-types-ray-tracing-allowed PROPERTIES SKIP_RETURN_CODE 77)
 
     # A blob larger than the shared memory behind it is refused where it is
     # created, for Venus memory (POSIX shared memory and the unlinked files iOS
@@ -527,6 +820,21 @@ if(TARGET uml_gpu_service)
     set_tests_properties(gpu-blob-size-bounds PROPERTIES SKIP_RETURN_CODE 77)
     set_tests_properties(gpu-blob-size-bounds-gl PROPERTIES SKIP_RETURN_CODE 77)
 
+    # The wait for the render server to have ended the Venus contexts that were
+    # destroyed (`VirglRenderer::waitContextTeardown`), with the real render
+    # server.
+    uml_add_gpu_unit_test(
+        gpu-venus-context-teardown
+        uml_gpu_venus_context_teardown_tests
+        venus_context_teardown_tests.cpp
+        LIBRARIES ${_uml_host_gl_libraries}
+        INCLUDES ${_uml_gpu_device_directory}
+        VULKAN
+        UNIT_DIRECTORY
+        TIMEOUT 240
+    )
+    set_tests_properties(gpu-venus-context-teardown PROPERTIES SKIP_RETURN_CODE 77)
+
     uml_add_gpu_unit_test(
         gpu-host-gl-provider-lifetime
         uml_gpu_host_gl_provider_tests
@@ -545,6 +853,92 @@ if(TARGET uml_gpu_service)
         LIBRARIES ${_uml_host_gl_libraries}
         INCLUDES ${_uml_gpu_device_directory}
         UNIT_DIRECTORY
+    )
+
+    # A host GL context queues its work for a driver thread of its own. A call
+    # that has to wait for another context's queued work waits for it, whichever
+    # way the buffer was last touched, and a host-pointer image leaves the
+    # contexts' hand-over to the GPU asynchronous.
+    uml_add_gpu_unit_test(
+        gpu-context-epoch-waits
+        uml_gpu_host_gl_context_epoch_tests
+        host_gl_context_epoch_tests.cpp
+        LIBRARIES ${_uml_host_gl_libraries}
+        INCLUDES ${_uml_gpu_device_directory}
+        UNIT_DIRECTORY
+        TIMEOUT 180
+    )
+
+    # The Metal texture a presenter that waits for about a frame is given is
+    # one the GPU has finished writing: a picture that a context always draws
+    # into is never shown torn, and the thread that asks is not held for a
+    # compile nor for more than a frame.
+    uml_add_gpu_unit_test(
+        gpu-context-torn-picture
+        uml_gpu_host_gl_context_torn_picture_tests
+        host_gl_context_torn_picture_tests.mm
+        LIBRARIES ${_uml_host_gl_libraries} "-framework Foundation" "-framework Metal"
+        INCLUDES ${_uml_gpu_device_directory}
+        UNIT_DIRECTORY
+        TIMEOUT 180
+    )
+
+    # What a caller can have from a context that is compiling without waiting
+    # for it: a query that is not ready says so, and one that nothing flushes
+    # becomes ready; a run of switches between contexts, each ending in a fence
+    # and a flush, queues behind the compile and does not wait; an image
+    # uploaded into a texture that is busy behind the compile does not wait.
+    uml_add_gpu_unit_test(
+        gpu-context-nonblocking-polls
+        uml_gpu_host_gl_context_nonblocking_tests
+        host_gl_context_nonblocking_tests.cpp
+        LIBRARIES ${_uml_host_gl_libraries}
+        INCLUDES ${_uml_gpu_device_directory}
+        UNIT_DIRECTORY
+        TIMEOUT 180
+    )
+
+    # A context starts with ten batches and forty buffer lists and takes one
+    # more of either, up to 24 and 56, only when the next is still with its
+    # driver thread: one that never waits keeps the small rings, and one
+    # behind a compile fills them without losing or reordering a round. A
+    # flush with nothing queued since the last one is skipped.
+    uml_add_gpu_unit_test(
+        gpu-context-batch-ring
+        uml_gpu_host_gl_context_batch_ring_tests
+        host_gl_context_batch_ring_tests.cpp
+        LIBRARIES ${_uml_host_gl_libraries}
+        INCLUDES ${_uml_gpu_device_directory}
+        UNIT_DIRECTORY
+        TIMEOUT 400
+    )
+
+    # An image uploaded into a texture that another context's queued work writes
+    # goes through a staging buffer: a texture rendered into keeps its pixels,
+    # the buffer holds the rows the upload reads whatever the layer stride, and
+    # a context holds no more than 32 MiB of them for its driver thread.
+    uml_add_gpu_unit_test(
+        gpu-context-staged-uploads
+        uml_gpu_host_gl_context_staged_upload_tests
+        host_gl_context_staged_upload_tests.cpp
+        LIBRARIES ${_uml_host_gl_libraries}
+        INCLUDES ${_uml_gpu_device_directory}
+        UNIT_DIRECTORY
+        TIMEOUT 400
+    )
+
+    # A driver that reads host memory in place says when it is done with it:
+    # EGL_MESA_host_memory_release calls the caller's function once, after the
+    # driver has destroyed what it made over the memory, and not while a
+    # command that reads it is queued behind another draw's compile.
+    uml_add_gpu_unit_test(
+        gpu-host-memory-releaser
+        uml_gpu_host_memory_releaser_tests
+        host_gl_memory_releaser_tests.cpp
+        LIBRARIES ${_uml_host_gl_libraries}
+        INCLUDES ${_uml_gpu_device_directory}
+        UNIT_DIRECTORY
+        TIMEOUT 180
     )
 
     # The renderer reports the host memory the drivers hold by import, which
@@ -883,6 +1277,21 @@ if(TARGET uml_gpu_service)
         UNIT_DIRECTORY
         TIMEOUT 120
     )
+    # A quiet Venus context's Vulkan command storage is released, and the
+    # runtime's reclaim releases it too.
+    if(TARGET uml_gpu_vulkan_draw_test_support)
+        uml_add_gpu_unit_test(
+            gpu-host-vulkan-idle-release
+            uml_gpu_host_vulkan_idle_release_tests
+            host_gl_vulkan_idle_release_tests.cpp
+            LIBRARIES ${_uml_host_gl_libraries} UML::HostGpuMemory uml_gpu_vulkan_draw_test_support
+            INCLUDES ${_uml_gpu_device_directory}
+            VULKAN
+            UNIT_DIRECTORY
+            TIMEOUT 120
+        )
+        set_tests_properties(gpu-host-vulkan-idle-release PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
 
     # A YUV picture a guest keeps in one R8 image samples as its planes: a
     # decoder that plays into a GL or SurfaceView view would show stripes
@@ -891,6 +1300,16 @@ if(TARGET uml_gpu_service)
         gpu-packed-yuv-planes
         uml_gpu_host_gl_tests
         host_gl_packed_yuv_tests.cpp
+        DISPATCH
+        UNIT_DIRECTORY
+    )
+
+    # What one guest context wrote and flushed is what another reads, however
+    # it reads it, though the writer's driver thread has not yet run its draw.
+    uml_add_gpu_unit_test(
+        gpu-cross-context-order
+        uml_gpu_host_gl_tests
+        host_gl_context_order_tests.cpp
         DISPATCH
         UNIT_DIRECTORY
     )
@@ -951,6 +1370,28 @@ if(TARGET uml_gpu_service)
         gpu-resource-metal-texture
         uml_gpu_resource_metal_texture_tests
         host_gl_resource_metal_texture_tests.mm
+        LIBRARIES ${_uml_host_gl_libraries} "-framework Foundation" "-framework Metal"
+        INCLUDES ${_uml_gpu_device_directory}
+        UNIT_DIRECTORY
+    )
+
+    # The host pages under a scanout stay mapped for as long as the Metal
+    # texture over them lives, however long the display keeps it.
+    uml_add_gpu_unit_test(
+        gpu-host-backing-lifetime
+        uml_gpu_host_backing_lifetime_tests
+        host_gl_host_backing_lifetime_tests.mm
+        LIBRARIES ${_uml_host_gl_libraries} "-framework Foundation" "-framework Metal"
+        INCLUDES ${_uml_gpu_device_directory}
+        UNIT_DIRECTORY
+    )
+
+    # A 3D resource in R10G10B10A2 reaches the display as a Metal texture of
+    # ten bits a channel that holds every code the guest stored.
+    uml_add_gpu_unit_test(
+        gpu-ten-bit-renderer-texture
+        uml_gpu_ten_bit_renderer_texture_tests
+        host_gl_ten_bit_texture_tests.mm
         LIBRARIES ${_uml_host_gl_libraries} "-framework Foundation" "-framework Metal"
         INCLUDES ${_uml_gpu_device_directory}
         UNIT_DIRECTORY
@@ -1041,7 +1482,12 @@ if(TARGET uml_gpu_service)
         gpu-scanout-caps
         gpu-import-bounds
         gpu-resource-metal-texture
+        gpu-host-backing-lifetime
+        gpu-host-memory-releaser
+        gpu-context-batch-ring
+        gpu-ten-bit-renderer-texture
         gpu-cross-context-readback
+        gpu-cross-context-order
         gpu-depth-format-advertisement
         gpu-stencil-only-target
         gpu-line-loop-statistics
@@ -1163,12 +1609,48 @@ if(TARGET uml_gpu_service)
     )
     set_tests_properties(gpu-display-statistics PROPERTIES SKIP_RETURN_CODE 77)
 
+    # The capture and the hold of the guest's GPU: a held service answers a
+    # capture at once, and the permission a capture takes is an entry of the
+    # same request gate. A host without a usable renderer skips it with
+    # status 77.
+    uml_add_gpu_unit_test(
+        gpu-service-capture-hold
+        uml_gpu_service_capture_hold_tests
+        in_process_service_capture_tests.cpp
+        LIBRARIES uml_gpu_service
+        INCLUDES
+            ${_uml_gpu_device_directory}
+            ${PROJECT_SOURCE_DIR}/darwin/device/vhost_user
+            ${PROJECT_SOURCE_DIR}/darwin
+            ${CMAKE_CURRENT_SOURCE_DIR}
+        UNIT_DIRECTORY
+    )
+    set_tests_properties(gpu-service-capture-hold PROPERTIES SKIP_RETURN_CODE 77)
+
     uml_add_gpu_unit_test(
         gpu-service-stop-wake
         uml_gpu_service_stop_wake_tests
         in_process_service_stop_wake_tests.cpp
         in_process_service_testing.cpp
         LIBRARIES uml_gpu_service_slow_stop_test_variant
+        INCLUDES
+            ${_uml_gpu_device_directory}
+            ${PROJECT_SOURCE_DIR}/darwin/device/vhost_user
+            ${PROJECT_SOURCE_DIR}/darwin
+            ${CMAKE_CURRENT_SOURCE_DIR}
+        UNIT_DIRECTORY
+    )
+
+    # The service's part of the exit drain, with the transport test device in
+    # place of the renderer: its threads never take the signals that end the
+    # process, and an exit that began on the service's own thread is not waited
+    # for from it. No GPU is used.
+    uml_add_gpu_unit_test(
+        gpu-service-exit-drain
+        uml_gpu_service_exit_drain_tests
+        in_process_service_exit_tests.cpp
+        in_process_service_testing.cpp
+        LIBRARIES uml_gpu_service_slow_stop_test_variant UML::DeviceGuestEnd
         INCLUDES
             ${_uml_gpu_device_directory}
             ${PROJECT_SOURCE_DIR}/darwin/device/vhost_user
@@ -1310,6 +1792,47 @@ if(TARGET uml_gpu_service)
         INCLUDES ${_uml_gpu_device_directory} ${CMAKE_CURRENT_SOURCE_DIR}
         UNIT_DIRECTORY
     )
+
+    # A flush of a Virgl scanout whose texture a context's driver thread has
+    # not finished (a shader that another application compiles) does not wait
+    # for it: the display keeps its picture, and the device's poll shows the
+    # flushed one once the texture is ready.
+    uml_add_gpu_unit_test(
+        gpu-scanout-keep-last-while-compiling
+        uml_gpu_scanout_keep_last_tests
+        gpu_scanout_keep_last_tests.cpp
+        LIBRARIES uml_gpu_server_device_test_variant
+        INCLUDES
+            ${_uml_gpu_device_directory}
+            ${PROJECT_SOURCE_DIR}/darwin/device/vhost_user
+            ${CMAKE_CURRENT_SOURCE_DIR}
+        UNIT_DIRECTORY
+    )
+
+    # Which fences order a guest's commands: a Virgl fence on its context's own
+    # timeline holds nothing behind it, a fence on the device's timeline
+    # retires in order and holds the commands after it, and a Venus fence
+    # still holds them.
+    uml_add_gpu_unit_test(
+        gpu-device-fence-timeline
+        uml_gpu_device_fence_timeline_tests
+        gpu_fence_timeline_tests.cpp
+        LIBRARIES uml_gpu_server_device_test_variant
+        INCLUDES ${_uml_gpu_device_directory} ${CMAKE_CURRENT_SOURCE_DIR}
+        UNIT_DIRECTORY
+    )
+
+    # When the transport asks the device which features it offers: for
+    # GET_FEATURES and SET_FEATURES, and for no other message, whose reads of
+    # the host's graphics memory the answer would repeat.
+    uml_add_gpu_unit_test(
+        gpu-device-offered-features
+        uml_gpu_device_offered_features_tests
+        gpu_offered_features_tests.cpp
+        LIBRARIES uml_gpu_server_device_test_variant
+        INCLUDES ${_uml_gpu_device_directory} ${CMAKE_CURRENT_SOURCE_DIR}
+        UNIT_DIRECTORY
+    )
 endif()
 
 if(TARGET uml_gpu_display)
@@ -1352,6 +1875,60 @@ if(TARGET uml_gpu_display)
         UNIT_DIRECTORY
     )
 
+    # What a display makes of a frame's description (Display P3, sRGB or
+    # neither), and the gamut map of a Display P3 frame onto sRGB against a
+    # table derived from the published primaries; CoreGraphics' own
+    # conversion is its cross-check. Neither needs a Metal device.
+    uml_add_gpu_unit_test(
+        gpu-frame-colour
+        uml_gpu_frame_colour_tests
+        frame_colour_tests.cpp
+        LIBRARIES uml_gpu_display
+    )
+    add_executable(uml_gpu_gamut_map_tests gamut_map_tests.mm)
+    target_link_libraries(
+        uml_gpu_gamut_map_tests
+        PRIVATE
+            uml_gpu_display
+            uml_gpu_test_metal_shader_cache
+            "-framework CoreFoundation"
+            "-framework CoreGraphics"
+    )
+    uml_add_unit_test(NAME gpu-gamut-map
+        COMMAND uml_gpu_gamut_map_tests
+            ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/p3-to-srgb.txt
+        LABELS gpu
+        WORKING_DIRECTORY "${_uml_unit_binary_directory}"
+    )
+
+    # The 10-bit scanout's rule, words and framebuffer, against a table that
+    # its generator derives in exact arithmetic. No Metal device.
+    add_executable(uml_gpu_ten_bit_tests ten_bit_tests.cpp)
+    target_link_libraries(
+        uml_gpu_ten_bit_tests
+        PRIVATE uml_gpu_display uml_gpu_test_metal_shader_cache
+    )
+    uml_add_unit_test(NAME gpu-ten-bit
+        COMMAND uml_gpu_ten_bit_tests
+            ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/ten-bit.txt
+        LABELS gpu
+        WORKING_DIRECTORY "${_uml_unit_binary_directory}"
+    )
+    # The capture writer's PNG files decode in ImageIO with the frame's own
+    # profile and exactly its codes. It needs no Metal device.
+    uml_add_gpu_unit_test(
+        gpu-capture-writer
+        uml_gpu_capture_writer_tests
+        capture_writer_tests.mm
+        LIBRARIES
+            uml_gpu_display
+            "-framework CoreFoundation"
+            "-framework CoreGraphics"
+            "-framework ImageIO"
+            compression
+        UNIT_DIRECTORY
+    )
+
     # This one links the shipped display library rather than a test variant,
     # so it also answers whether the product was built with the native Metal
     # readback that a Venus scanout has no alternative to.
@@ -1389,6 +1966,7 @@ if(TARGET uml_gpu_display)
                 uml_gpu_display
                 "-framework AppKit"
                 "-framework CoreVideo"
+                "-framework IOSurface"
                 "-framework Metal"
                 "-framework MetalKit"
                 "-framework QuartzCore"
@@ -1398,6 +1976,119 @@ if(TARGET uml_gpu_display)
         )
         set_tests_properties(gpu-native-metal-presentation PROPERTIES SKIP_RETURN_CODE 77)
 
+        # A frame of ten bits a channel reaches the glass with its ten bits
+        # on every path, a capture of it keeps them (as words and as a 16-bit
+        # PNG read from the file's own bytes), an 8-bit frame is unchanged,
+        # and what stays at 8 bits is rounded once. Draws into a view and a
+        # layer; skips on a host with no Metal device or no drawables.
+        uml_add_gpu_unit_test(
+            gpu-native-ten-bit-presentation
+            uml_gpu_ten_bit_presentation_tests
+            ten_bit_presentation_tests.mm
+            LIBRARIES
+                uml_gpu_display
+                "-framework AppKit"
+                "-framework CoreGraphics"
+                "-framework CoreVideo"
+                "-framework ImageIO"
+                "-framework IOSurface"
+                "-framework Metal"
+                "-framework MetalKit"
+                "-framework QuartzCore"
+                compression
+            INCLUDES ${_uml_gpu_device_directory}
+            UNIT_DIRECTORY
+            TIMEOUT 120
+        )
+        set_tests_properties(gpu-native-ten-bit-presentation PROPERTIES SKIP_RETURN_CODE 77)
+
+        # The one-shot capture of the presentation's newest frame, as the
+        # guest's own pixels and as the view's, which must be the very bytes a
+        # draw into an offscreen view leaves. It skips like the presentation
+        # test.
+        uml_add_gpu_unit_test(
+            gpu-metal-capture
+            uml_gpu_metal_capture_tests
+            metal_capture_tests.mm
+            LIBRARIES
+                uml_gpu_display
+                "-framework AppKit"
+                "-framework CoreVideo"
+                "-framework Metal"
+                "-framework MetalKit"
+                "-framework QuartzCore"
+            INCLUDES ${_uml_gpu_device_directory}
+            UNIT_DIRECTORY
+            TIMEOUT 90
+        )
+        set_tests_properties(gpu-metal-capture PROPERTIES SKIP_RETURN_CODE 77)
+
+        # A scanout capture whose command buffer fails ends as failed at once,
+        # and the next one is taken. The GPU does not fail on demand, so this
+        # links the test variant of the display library, whose readback can be
+        # told to find its next command buffers failed.
+        uml_add_gpu_unit_test(
+            gpu-metal-capture-failure
+            uml_gpu_metal_capture_failure_tests
+            metal_capture_failure_tests.mm
+            vnc_display_testing.cpp
+            LIBRARIES
+                uml_gpu_display_test_variant
+                "-framework AppKit"
+                "-framework CoreVideo"
+                "-framework Metal"
+                "-framework MetalKit"
+                "-framework QuartzCore"
+            INCLUDES ${_uml_gpu_device_directory}
+            UNIT_DIRECTORY
+            TIMEOUT 90
+        )
+        set_tests_properties(gpu-metal-capture-failure PROPERTIES SKIP_RETURN_CODE 77)
+
+        # A capture ends with its display: once the presentation's shutdown
+        # has returned, no capture allocates or commits anything, whichever
+        # step its own thread had reached. Links the test variant of the
+        # display library, whose capture steps a test can hold.
+        uml_add_gpu_unit_test(
+            gpu-metal-capture-shutdown
+            uml_gpu_metal_capture_shutdown_tests
+            metal_capture_shutdown_tests.mm
+            vnc_display_testing.cpp
+            LIBRARIES
+                uml_gpu_display_test_variant
+                "-framework AppKit"
+                "-framework CoreVideo"
+                "-framework Metal"
+                "-framework MetalKit"
+                "-framework QuartzCore"
+            INCLUDES ${_uml_gpu_device_directory}
+            UNIT_DIRECTORY
+            TIMEOUT 90
+        )
+        set_tests_properties(gpu-metal-capture-shutdown PROPERTIES SKIP_RETURN_CODE 77)
+
+        # A capture is busy until its file is written: the next is refused as
+        # busy while the encoder of the first is held, and taken after. Links
+        # the test variant of the display library, whose capture steps a test
+        # can hold.
+        uml_add_gpu_unit_test(
+            gpu-metal-capture-file
+            uml_gpu_metal_capture_file_tests
+            metal_capture_file_tests.mm
+            vnc_display_testing.cpp
+            LIBRARIES
+                uml_gpu_display_test_variant
+                "-framework AppKit"
+                "-framework CoreVideo"
+                "-framework Metal"
+                "-framework MetalKit"
+                "-framework QuartzCore"
+            INCLUDES ${_uml_gpu_device_directory}
+            UNIT_DIRECTORY
+            TIMEOUT 90
+        )
+        set_tests_properties(gpu-metal-capture-file PROPERTIES SKIP_RETURN_CODE 77)
+
         # The windowless display (DisplayMode::offscreen) that measurement
         # runs use for the memory a view and Picture in Picture take on an
         # iPad. It skips on a host without a Metal device or without
@@ -1406,7 +2097,12 @@ if(TARGET uml_gpu_display)
             gpu-offscreen-display
             uml_gpu_offscreen_display_tests
             offscreen_display_tests.mm
-            LIBRARIES uml_gpu_display "-framework Metal"
+            LIBRARIES
+                uml_gpu_display
+                "-framework CoreFoundation"
+                "-framework CoreGraphics"
+                "-framework ImageIO"
+                "-framework Metal"
             INCLUDES ${_uml_gpu_device_directory}
             UNIT_DIRECTORY
             TIMEOUT 120

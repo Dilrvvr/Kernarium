@@ -19,7 +19,7 @@ import UIKit
 @MainActor
 @Suite(.serialized)
 struct OptionRowAccessibilityTests {
-    private static let title = "Bluetooth LE"
+    private static let title = "Camera"
     private static let hint = "The hint."
 
     /// What the test's controls were set to.
@@ -36,9 +36,8 @@ struct OptionRowAccessibilityTests {
 
         var body: some View {
             OptionRow(
-                title: OptionRowAccessibilityTests.title, detail: note,
-                detailAction: noteIsButton ? { switches.notePresses += 1 } : nil,
-                asset: BluetoothRow.iconAsset
+                title: OptionRowAccessibilityTests.title, symbol: "camera.fill", detail: note,
+                detailAction: noteIsButton ? { switches.notePresses += 1 } : nil
             ) {
                 Toggle(OptionRowAccessibilityTests.title, isOn: Binding(get: { switches.on }, set: { switches.on = $0 }))
                     .labelsHidden()
@@ -173,8 +172,6 @@ struct OptionRowAccessibilityTests {
                 version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages", appVersion: "1"),
             capabilities: .device, createRequirementBytes: 1)
         model.driver = StubDriver(plan: .normal)
-        model.bluetoothReleaseOffers = true
-        model.bluetoothLE = .on
         return model
     }
 
@@ -187,12 +184,10 @@ struct OptionRowAccessibilityTests {
         refused.locationAuthorization = .denied
         refused.microphoneState = .denied
         refused.cameraAccess = .denied
-        refused.bluetoothAccess = .denied
         let expected = [
             "\(LocationWords.denied), \(LocationWords.title)",
             "\(CapabilityWords.microphoneDenied), Microphone",
             "\(CameraWords.denied), \(CameraWords.title)",
-            "\(BluetoothWords.denied), \(BluetoothWords.title)",
         ]
         let controller = hosting(CapabilitiesSection().environment(refused), in: lease)
         let seen = await eventually {

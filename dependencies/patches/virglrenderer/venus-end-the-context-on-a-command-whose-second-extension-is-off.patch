@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 16:13:12 +0900
+Subject: [PATCH] venus: end the context on a command whose second extension is
+ off
+
+A guest that sent vkCmdDrawMeshTasksIndirect2EXT or
+vkCmdDrawMeshTasksIndirectCount2EXT to a device that enabled
+VK_KHR_device_address_commands but not VK_EXT_mesh_shader ended the
+host application. The registry defines both commands under the first
+extension and makes them depend on the second, and the table the
+protocol generates asks the driver for a command by the first alone.
+Mesa's Vulkan runtime answers with an entry point that forwards the
+command buffer command to a dispatch entry, which is NULL when the
+driver has no mesh shaders, so the table held a pointer that was never
+NULL, the earlier fill of NULL entries did not see it, and the call
+jumped to address zero.
+
+A table lists the commands of that kind. An entry in it is kept only
+when the device enabled the second extension; otherwise it stands for a
+missing one, as a NULL entry does, and a command that reaches it ends
+the guest's context, as for any command the device does not expose.
+Only that context is affected.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/venus/vkr_device.c | 43 ++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 43 insertions(+)
+
+diff --git a/src/venus/vkr_device.c b/src/venus/vkr_device.c
+index 93579011eae01148d3288bd4b18a9638b74c6014..d0615fcda3c4f87df99e9c82cc725bfa3417e93d 100644
+--- a/src/venus/vkr_device.c
++++ b/src/venus/vkr_device.c
+@@ -61,6 +61,48 @@ vkr_device_create_queues(struct vkr_context *ctx,
+    return VK_SUCCESS;
+ }
+ 
++/* The table the protocol generates asks the driver for a command when the
++ * device enabled the extension of the `require` block that defines it, and a
++ * block of the registry can depend on a second extension too: the two mesh
++ * draws that VK_KHR_device_address_commands defines need VK_EXT_mesh_shader as
++ * well. A Vulkan runtime such as Mesa's hands out an entry point for such a
++ * command whenever the first extension is enabled, and forwards it to a
++ * dispatch entry that is NULL when the driver lacks the second, so the entry
++ * is never NULL for the fill below to replace and calling it jumps to address
++ * zero. The entry is kept only when the device enabled the second extension
++ * too; otherwise it stands for a missing one, as a NULL entry does. A command
++ * the registry defines under a second extension belongs in this table. */
++struct vkr_device_extension_proc {
++   size_t offset; /* of the entry in the proc table */
++   const char *extension;
++};
++
++#define VKR_EXTENSION_PROC(proc, extension)                                              \
++   {                                                                                     \
++      offsetof(struct vn_device_proc_table, proc), extension                             \
++   }
++
++static const struct vkr_device_extension_proc vkr_device_extension_procs[] = {
++   VKR_EXTENSION_PROC(CmdDrawMeshTasksIndirect2EXT, VK_EXT_MESH_SHADER_EXTENSION_NAME),
++   VKR_EXTENSION_PROC(CmdDrawMeshTasksIndirectCount2EXT,
++                      VK_EXT_MESH_SHADER_EXTENSION_NAME),
++};
++
++#undef VKR_EXTENSION_PROC
++
++static void
++vkr_device_hide_unenabled_procs(struct vkr_device *dev,
++                                const struct vn_info_extension_table *ext_table)
++{
++   for (size_t i = 0; i < ARRAY_SIZE(vkr_device_extension_procs); i++) {
++      const struct vkr_device_extension_proc *proc = &vkr_device_extension_procs[i];
++      const int32_t index = vn_info_extension_index(proc->extension);
++
++      if (index < 0 || !ext_table->enabled[index])
++         vkr_proc_table_set_missing(&dev->proc_table, proc->offset);
++   }
++}
++
+ static void
+ vkr_device_init_proc_table(struct vkr_device *dev,
+                            uint32_t api_version,
+@@ -75,6 +117,7 @@ vkr_device_init_proc_table(struct vkr_device *dev,
+ 
+    vn_util_init_device_proc_table(dev->base.handle.device, vk->GetDeviceProcAddr,
+                                   api_version, &ext_table, &dev->proc_table);
++   vkr_device_hide_unenabled_procs(dev, &ext_table);
+    VKR_PROC_TABLE_FILL_MISSING(&dev->proc_table);
+ }
+ 

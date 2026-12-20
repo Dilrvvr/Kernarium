@@ -81,10 +81,10 @@ index ea4b20863f5b82c4693338f130442f27ded1a1e5..fec7b631a2ff2d4c6c334c7f27b1321c
   * context held. The context rejects every command from then on, and its
   * fences are not going to be retired by the work they follow.
 diff --git a/src/virglrenderer.c b/src/virglrenderer.c
-index b98aaf7a98bd46580f61c6a863e02811537ecb4d..d8d39d622bc4402bff8ba87cf379e3b6c666e6b0 100644
+index 4a7f54a85288782fba7c0aea3670453bb679400d..49abfc6e0d53375952c78e0f7d3bedbe1f0c213a 100644
 --- a/src/virglrenderer.c
 +++ b/src/virglrenderer.c
-@@ -1754,6 +1754,7 @@ virgl_renderer_set_device_memory_pool(
+@@ -1759,6 +1759,7 @@ virgl_renderer_set_device_memory_pool(
        .usage = pool->usage,
        .reserve = pool->reserve,
        .release = pool->release,
@@ -93,10 +93,10 @@ index b98aaf7a98bd46580f61c6a863e02811537ecb4d..d8d39d622bc4402bff8ba87cf379e3b6
     vkr_renderer_set_device_memory_pool(&vkr_pool);
  #else
 diff --git a/src/virglrenderer.h b/src/virglrenderer.h
-index b40b64d76733f5b85ca507db5ec0da886b2e4035..2485d88aa2738ee898d2af798a2a37830df7402d 100644
+index 6fc7117ff8a948b81db0a23f21bac2cbbe728aa9..fb15d41bdfbdbbbd3d4f9ea18ce48574c77f44eb 100644
 --- a/src/virglrenderer.h
 +++ b/src/virglrenderer.h
-@@ -601,6 +601,11 @@ virgl_renderer_set_host_visible_aperture_size(uint64_t size);
+@@ -606,6 +606,11 @@ virgl_renderer_set_host_visible_aperture_size(uint64_t size);
   * exists, when `usage` counts it, or has failed. Consumers that reserve before
   * they allocate never together take the host past the limit. The callbacks
   * may be called from any thread, and must not call back into the renderer.
@@ -108,7 +108,7 @@ index b40b64d76733f5b85ca507db5ec0da886b2e4035..2485d88aa2738ee898d2af798a2a3783
   */
  struct virgl_renderer_device_memory_pool {
     uint64_t limit;
-@@ -608,6 +613,7 @@ struct virgl_renderer_device_memory_pool {
+@@ -613,6 +618,7 @@ struct virgl_renderer_device_memory_pool {
     uint64_t (*usage)(void *data);
     bool (*reserve)(void *data, uint64_t size);
     void (*release)(void *data, uint64_t size);

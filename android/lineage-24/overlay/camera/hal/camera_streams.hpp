@@ -36,9 +36,14 @@
 // still (a repeating preview and RAW request, say) stays open until a request
 // without a still or a reconfiguration. Sixteen or more consecutive captures
 // that leave the preview out and take no still close the preview's stream.
+//
+// A stream whose buffers the camera's node would not take as dma-bufs copies its
+// frames from then on, and that refusal is the stream's alone (DmabufRefusals):
+// the camera's other streams keep sharing their buffers.
 #pragma once
 
 #include <cstdint>
+#include <set>
 
 namespace andarium::camera {
 
@@ -56,5 +61,21 @@ constexpr std::uint64_t idle_output_still_free_requests = 2;
     if (!video_output) return idle_ns > idle_stream_limit_ns;
     return still_free_requests_since_use >= idle_output_still_free_requests && idle_ns > idle_output_limit_ns;
 }
+
+// The streams of a camera whose buffers its node would not take as dma-bufs. A
+// stream is named by its key (kind, format, size and output), so one buffer that
+// cannot be shared turns that stream to copies and leaves a preview that shares
+// its buffers alone. A frame source starts with none, and the next one, which a
+// reconfiguration makes, tries again.
+template <class Key>
+class DmabufRefusals {
+public:
+    void refuse(const Key& stream) { refused_.insert(stream); }
+
+    [[nodiscard]] bool refused(const Key& stream) const { return refused_.find(stream) != refused_.end(); }
+
+private:
+    std::set<Key> refused_;
+};
 
 } // namespace andarium::camera

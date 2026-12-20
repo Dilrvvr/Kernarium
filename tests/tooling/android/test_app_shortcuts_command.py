@@ -27,7 +27,8 @@ which pins ownership: a process of that group that is still alive once the JVM h
 is a leftover of this test and no one else's, so the test fails on it after ending the group by SIGKILL while the
 JVM, not yet reaped, still holds the group's number (a mutant that stops a row halfway must not leave one behind). A
 process listing is read for numbers only and a pid taken from it is never signalled; a listing that fails fails the
-test; a timeout or an interrupt of the driver ends the groups too. Skipped (status 77) where the host has no JDK.
+test; a timeout or an interrupt of the driver ends the groups too. It fails where the host has no JDK it can run on
+(jdk_requirement).
 """
 
 from __future__ import annotations
@@ -47,6 +48,8 @@ import tempfile
 import threading
 import time
 
+import jdk_requirement  # noqa: E402
+
 HERE = pathlib.Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[2]
 LINEAGE = REPOSITORY / "android" / "lineage-24"
@@ -58,7 +61,6 @@ PROTOCOL = (
 TEST = HERE / "app_shortcuts" / "com" / "kernarium" / "apps" / "AppsCommandTest.java"
 ANDROID_GLUE = ("AndroidPlatform.java", "Main.java")
 PACKAGE_DIR = pathlib.Path("com") / "kernarium" / "apps"
-SKIP = 77
 
 # One rule removed per entry: (name, source file, the text that is replaced, its replacement, the rows that must fail).
 MUTATIONS = [
@@ -1495,23 +1497,6 @@ PLATFORM_MUTATIONS = [
 ]
 
 
-def jdk_tool(name: str) -> str | None:
-    """A working javac or java: the macOS /usr/bin stubs exist without a JDK, so ask it."""
-    path = shutil.which(name)
-    if path is None:
-        return None
-    probe = subprocess.run(
-        [path, "-version"],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        timeout=60,
-        check=False,
-    )
-    return path if probe.returncode == 0 else None
-
-
 # The rows start real processes, some of which ignore SIGTERM. Each JVM runs as the leader of a process group (and
 # session) of its own, and that group is what pins ownership: its leader is not reaped until the group has been dealt
 # with, so the kernel cannot give the group's number to another process, and the only signal ever sent is
@@ -2183,10 +2168,8 @@ def main() -> int:
 def run() -> int:
     if check_sources() != 0:
         return 1
-    javac, java = jdk_tool("javac"), jdk_tool("java")
-    if javac is None or java is None:
-        print("SKIP: no JDK (javac and java) on PATH")
-        return SKIP
+    tools = jdk_requirement.require_jdk("app shortcuts command")
+    javac, java = tools["javac"], tools["java"]
     if check_judging() != 0 or check_leftover_detection() != 0:
         return 1
     package_dir = SOURCES / PACKAGE_DIR

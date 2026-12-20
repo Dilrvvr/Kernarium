@@ -937,6 +937,7 @@ def start_guest(
             *(["--display-edges", edges_value] if edges_value else []),
             *(["--safe-mode"] if safe_mode else []),
             *(["--boot-mode", boot_mode] if boot_mode else []),
+            f"--launcher-argument={base.console_argument(private)}",
         ]
     )
     emulator = boot_android.resolve_executable(boot_options.emulator)
@@ -970,7 +971,7 @@ def start_guest(
         )
     serial = f"127.0.0.1:{options.adb_port}"
     try:
-        console = base.Console(private / f"uml-kern{process.pid}", private)
+        console = base.Console(private)
         guest = base.Guest(adb, serial, process, log, activity, console)
         if watch is not None:
             watch.start(guest)

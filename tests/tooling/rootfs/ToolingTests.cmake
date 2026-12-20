@@ -43,12 +43,83 @@ uml_add_tooling_test(
     TIMEOUT 60
 )
 
-# The Deckarium image producer: its lock, audit, storage stage, launcher and
-# provenance, on synthetic trees.
+# The Vulkan runtime tools' `arch` layout (usr/lib, pacman's database) beside the
+# `debian` one, on synthetic roots.
 uml_add_tooling_test(
-    NAME rootfs-steam-x86-64-image-audit
+    NAME rootfs-vulkan-arch-layout
     COMMAND ${Python3_EXECUTABLE} -B
-        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_image.py
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_vulkan_arch_layout.py
+    LABELS rootfs;vulkan;audit
+    TIMEOUT 60
+)
+
+# The Deckarium image producer: its lock, audit, storage stage, launcher and
+# provenance, on synthetic trees. The audit runs a few hundred times, each time
+# on a tree with one change in it, so the module runs as several shards that
+# CTest runs side by side (`--shard INDEX/COUNT`, automation_shards.py):
+# together they run every test once. The count is the module's own SHARDS.
+set(UML_IMAGE_AUDIT_SHARDS 16)
+math(EXPR _last "${UML_IMAGE_AUDIT_SHARDS} - 1")
+foreach(_index RANGE ${_last})
+    math(EXPR _number "${_index} + 1")
+    uml_add_tooling_test(
+        NAME rootfs-steam-x86-64-image-audit-shard${_number}
+        COMMAND ${Python3_EXECUTABLE} -B
+            ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_image.py
+            --shard ${_index}/${UML_IMAGE_AUDIT_SHARDS}
+        LABELS rootfs;steam;x86_64;audit
+        TIMEOUT 120
+    )
+endforeach()
+
+# Steam's Deck mode in the Deckarium image: the settings its first-start pages choose, the stand-ins for
+# what it asks of a handheld, and the data disk's two-number layout rule.
+uml_add_tooling_test(
+    NAME rootfs-steam-x86-64-deck-mode
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_deck_mode.py
+    LABELS rootfs;steam;x86_64;audit
+    TIMEOUT 120
+)
+
+# The Plasma desktop of the Deckarium image: the switch between it and Steam's session, the units that
+# keep the two apart, and the launchers of the desktop folder.
+uml_add_tooling_test(
+    NAME rootfs-steam-x86-64-desktop
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_desktop.py
+        --rest
+    LABELS rootfs;steam;x86_64;audit
+    TIMEOUT 120
+)
+
+# The desktop's session wrapper, which polls its session manager and the lock screen: a process for each
+# look.
+uml_add_tooling_test(
+    NAME rootfs-steam-x86-64-desktop-session
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_desktop.py
+        --session
+    LABELS rootfs;steam;x86_64;audit
+    TIMEOUT 120
+)
+
+# The Bazaar icon and what the desktop's scripts say in each language.
+uml_add_tooling_test(
+    NAME rootfs-steam-x86-64-desktop-words
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_desktop.py
+        --words
+    LABELS rootfs;steam;x86_64;audit
+    TIMEOUT 120
+)
+
+# What the image tells the app while Steam starts: the status line, its reader, the units that
+# carry it, and the lists the app reads.
+uml_add_tooling_test(
+    NAME rootfs-steam-x86-64-boot-progress
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_progress.py
     LABELS rootfs;steam;x86_64;audit
     TIMEOUT 120
 )
@@ -71,6 +142,37 @@ uml_add_tooling_test(
     TIMEOUT 240
 )
 
+# prepare-base.sh against the same stubs: the keyring package's signature, the
+# Debian packages it unpacks, the keyring agents' cleanup and an unfinished
+# publication of the roots.
+uml_add_tooling_test(
+    NAME rootfs-steam-x86-64-prepare-base-trust
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_prepare_base_trust.py
+    LABELS rootfs;steam;x86_64;audit
+    TIMEOUT 240
+)
+
+# prepare-inputs.py driving the real prepare-base.sh over the same stubs: the
+# keyring package's signature stops the build before any transaction.
+uml_add_tooling_test(
+    NAME rootfs-steam-x86-64-prepare-chain
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_prepare_chain.py
+    LABELS rootfs;steam;x86_64;audit
+    TIMEOUT 240
+)
+
+# The Arch repository lists: the version comparison, the dependency matching
+# and the closure of a package list.
+uml_add_tooling_test(
+    NAME rootfs-steam-x86-64-arch-repo
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_arch_repo.py
+    LABELS rootfs;steam;x86_64;audit
+    TIMEOUT 60
+)
+
 uml_add_tooling_test(
     NAME rootfs-steam-x86-64-resolver
     COMMAND ${Python3_EXECUTABLE} -B
@@ -87,6 +189,16 @@ uml_add_tooling_test(
         ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_release.py
     LABELS rootfs;steam;x86_64;audit
     TIMEOUT 240
+)
+
+# The guest graphics runtime's binding to the prepared roots it was built in: the receipt, build.sh's gate,
+# provenance, publication and release verification.
+uml_add_tooling_test(
+    NAME rootfs-steam-x86-64-graphics-inputs
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_graphics_inputs.py
+    LABELS rootfs;steam;x86_64;audit
+    TIMEOUT 120
 )
 
 # scripts/check-embedded-artifacts.py --deckarium-image.

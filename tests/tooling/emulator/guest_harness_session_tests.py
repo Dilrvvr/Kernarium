@@ -44,6 +44,8 @@ HARNESS = "\n".join(
         "import os, pathlib, sys, time",
         f"sys.path.insert(0, {str(SUPPORT)!r})",
         "import guest as guest_support",
+        # What the host holds is not under test here either.
+        "guest_support.process_states = lambda: []",
         "emulator = pathlib.Path(sys.argv[1])",
         "guest = guest_support.Guest(",
         "    emulator=emulator,",
@@ -96,6 +98,12 @@ class AttachedGuestSessionTests(unittest.TestCase):
         # process shares.
         self.temporary = pathlib.Path(directory.name, "tmp")
         self.temporary.mkdir()
+        # What the host holds is not under test: an emulator another run left
+        # in the kernel's exit would refuse every start below.
+        processes = mock.patch.object(guest_support, "process_states", return_value=[])
+        processes.start()
+        self.addCleanup(processes.stop)
+        self.addCleanup(guest_support.STUCK_EXIT_PIDS.clear)
 
     def private_temporary_directory(self) -> contextlib.AbstractContextManager:
         return mock.patch.object(tempfile, "tempdir", str(self.temporary))
@@ -871,6 +879,241 @@ class AttachedGuestSessionTests(unittest.TestCase):
             if not path.name.startswith("uml-guest-files-")
         )
         self.assertEqual(left, sorted(path.name for path in others))
+
+    def stop_line_emulator(self, then: str) -> None:
+        """An emulator that prints the line the guest kernel prints at the end
+        of its run, then runs ``then``."""
+        self.emulator.write_text(
+            f"#!/bin/sh\necho 'Darwin UML stopped: result=0 exitcode=0' >&2\n{then}\n",
+            encoding="utf-8",
+        )
+
+    def console_process_after_the_stop_line(self) -> guest_support.ConsoleProcess:
+        console = guest_support.ConsoleProcess([str(self.emulator)])
+        self.addCleanup(self.reap_console, console)
+        console._read_until(re.compile(rb"Darwin UML stopped"), PROCESS_WAIT_SECONDS)
+        return console
+
+    def reap_console(self, console: guest_support.ConsoleProcess) -> None:
+        if console._process.poll() is None:
+            console._process.kill()
+        console._process.wait()
+        console._input.close()
+        console._close_console()
+        console._close_host()
+        console._release_lifeline()
+
+    def test_a_stop_line_and_state_e_after_the_wait_is_its_own_error(self) -> None:
+        self.stop_line_emulator("exec sleep 3600")
+        console = self.console_process_after_the_stop_line()
+        with (
+            mock.patch.object(guest_support, "EXIT_STUCK_SECONDS", 0.5),
+            mock.patch.object(guest_support, "process_state", return_value="?E"),
+        ):
+            with self.assertRaises(guest_support.EmulatorExitStuck) as caught:
+                console.close()
+        self.assertIn(str(console.process_id), str(caught.exception))
+        self.assertIn(console.process_id, guest_support.STUCK_EXIT_PIDS)
+        # Nothing was sent to it: not the stop, not the kill, not the
+        # watchdog's, which was stood down.
+        self.assertIsNone(console.return_code)
+        console._watchdog.wait(timeout=PROCESS_WAIT_SECONDS)
+        self.assertTrue(guest_support.process_alive(console.process_id))
+        self.assertIsNone(console._process.poll())
+
+    def test_nothing_else_starts_beside_a_stuck_exit(self) -> None:
+        self.stop_line_emulator("exec sleep 3600")
+        console = self.console_process_after_the_stop_line()
+        with (
+            mock.patch.object(guest_support, "EXIT_STUCK_SECONDS", 0.2),
+            mock.patch.object(guest_support, "process_state", return_value="?E"),
+        ):
+            with self.assertRaises(guest_support.EmulatorExitStuck):
+                console.close()
+        with mock.patch.object(guest_support.subprocess, "Popen") as started:
+            with self.assertRaises(guest_support.EmulatorExitStuck):
+                guest_support.ConsoleProcess([str(self.emulator)])
+            with self.assertRaises(guest_support.EmulatorExitStuck):
+                guest_support.Guest(
+                    emulator=self.emulator,
+                    rootfs=pathlib.Path("/nonexistent/rootfs.erofs"),
+                    memory="4G",
+                    workspace="tmpfs",
+                    init_shell=True,
+                )
+        started.assert_not_called()
+
+    def ignoring_the_stop(self) -> guest_support.ConsoleProcess:
+        """An emulator that has not ended its run and takes no SIGTERM."""
+        self.emulator.write_text(
+            "#!/bin/sh\ntrap '' TERM\necho running >&2\nwhile true; do sleep 0.1; done\n",
+            encoding="utf-8",
+        )
+        console = guest_support.ConsoleProcess([str(self.emulator)])
+        self.addCleanup(self.reap_console, console)
+        console._read_until(re.compile(rb"running"), PROCESS_WAIT_SECONDS)
+        return console
+
+    def test_a_stop_that_ends_in_state_e_is_its_own_error(self) -> None:
+        console = self.ignoring_the_stop()
+        with (
+            mock.patch.object(guest_support.ConsoleProcess, "STOP_GRACE_SECONDS", 0.5),
+            mock.patch.object(guest_support, "process_state", return_value="?E"),
+        ):
+            with self.assertRaises(guest_support.EmulatorExitStuck) as caught:
+                console.close()
+        self.assertIn(str(console.process_id), str(caught.exception))
+        self.assertIn("restart this host before starting another guest", str(caught.exception))
+        self.assertIn(console.process_id, guest_support.STUCK_EXIT_PIDS)
+        # The kill was not sent, and the watchdog is stood down.
+        self.assertIsNone(console.return_code)
+        console._watchdog.wait(timeout=PROCESS_WAIT_SECONDS)
+        self.assertIsNone(console._process.poll())
+        with mock.patch.object(guest_support.subprocess, "Popen") as started:
+            with self.assertRaises(guest_support.EmulatorExitStuck):
+                guest_support.ConsoleProcess([str(self.emulator)])
+        started.assert_not_called()
+
+    def test_a_stop_that_ends_in_another_state_is_killed_as_before(self) -> None:
+        console = self.ignoring_the_stop()
+        with (
+            mock.patch.object(guest_support.ConsoleProcess, "STOP_GRACE_SECONDS", 0.5),
+            mock.patch.object(guest_support, "process_state", return_value="R"),
+        ):
+            console.close()
+        self.assertEqual(console.return_code, -signal.SIGKILL)
+        self.assertEqual(guest_support.STUCK_EXIT_PIDS, set())
+
+    def test_an_emulator_that_leaves_in_the_wait_is_not_stuck(self) -> None:
+        self.stop_line_emulator("sleep 1")
+        console = self.console_process_after_the_stop_line()
+        with mock.patch.object(guest_support, "process_state", return_value="?E") as state:
+            console.close()
+        state.assert_not_called()
+        self.assertEqual(console.return_code, 0)
+        self.assertEqual(guest_support.STUCK_EXIT_PIDS, set())
+
+    def test_an_emulator_in_another_state_after_the_stop_line_is_stopped(self) -> None:
+        self.stop_line_emulator("exec sleep 3600")
+        console = self.console_process_after_the_stop_line()
+        with (
+            mock.patch.object(guest_support, "EXIT_STUCK_SECONDS", 0.3),
+            mock.patch.object(guest_support, "process_state", return_value="S"),
+        ):
+            console.close()
+        self.assertEqual(console.return_code, -signal.SIGTERM)
+        self.assertEqual(guest_support.STUCK_EXIT_PIDS, set())
+
+    def test_an_emulator_that_has_not_ended_its_run_is_stopped_as_before(self) -> None:
+        # The state alone is no verdict: only a process that ended its run
+        # and cannot leave is stuck. This one never printed the line.
+        self.emulator.write_text("#!/bin/sh\necho running >&2\nexec sleep 3600\n")
+        console = guest_support.ConsoleProcess([str(self.emulator)])
+        self.addCleanup(self.reap_console, console)
+        console._read_until(re.compile(rb"running"), PROCESS_WAIT_SECONDS)
+        with (
+            mock.patch.object(guest_support, "EXIT_STUCK_SECONDS", 0.3),
+            mock.patch.object(guest_support, "process_state", return_value="?E") as state,
+        ):
+            console.close()
+        state.assert_not_called()
+        self.assertEqual(console.return_code, -signal.SIGTERM)
+
+    def test_the_stop_grace_outlasts_the_launchers_settling_of_the_gpu(self) -> None:
+        # A launcher that was asked to stop settles the host's GPU work first,
+        # for up to five seconds, and a kill in that time leaves the work open.
+        self.emulator.write_text(
+            "#!/bin/sh\n"
+            "trap 'sleep 3; exit 0' TERM\n"
+            "echo ready >&2\n"
+            "while true; do sleep 0.1; done\n",
+            encoding="utf-8",
+        )
+        console = guest_support.ConsoleProcess([str(self.emulator)])
+        self.addCleanup(self.reap_console, console)
+        console._read_until(re.compile(rb"ready"), PROCESS_WAIT_SECONDS)
+        console.close()
+        self.assertEqual(console.return_code, 0)
+        self.assertGreaterEqual(guest_support.ConsoleProcess.STOP_GRACE_SECONDS, 10.0)
+
+    def test_a_parentless_emulator_in_state_e_refuses_a_start(self) -> None:
+        stuck = [(4242, 1, "?E", "(uml-darwin)")]
+        with (
+            mock.patch.object(guest_support, "process_states", return_value=stuck),
+            mock.patch.object(guest_support, "EXIT_STUCK_SECONDS", 0.2),
+            mock.patch.object(guest_support.subprocess, "Popen") as started,
+        ):
+            with self.assertRaises(guest_support.EmulatorExitStuck) as caught:
+                guest_support.ConsoleProcess([str(self.emulator)])
+        self.assertIn("4242", str(caught.exception))
+        started.assert_not_called()
+
+    def test_other_processes_in_the_exit_do_not_refuse_a_start(self) -> None:
+        others = [
+            (1, 0, "Ss", "/sbin/launchd"),
+            (4242, 1, "S", "/path/uml-darwin"),
+            (4243, 1, "?E", "(sleep)"),
+        ]
+        with (
+            mock.patch.object(guest_support, "process_states", return_value=others),
+            mock.patch.object(guest_support, "EXIT_STUCK_SECONDS", 0.2),
+        ):
+            console = guest_support.ConsoleProcess([str(self.emulator)])
+        self.addCleanup(self.reap_console, console)
+
+    def test_an_emulator_in_state_e_that_has_its_parent_refuses_a_start(self) -> None:
+        # The parent of a stuck exit can be a harness that is still waiting
+        # for it: it is the same emulator whether or not launchd owns it.
+        stuck = [(4244, 77, "?E", "(uml-darwin)")]
+        with (
+            mock.patch.object(guest_support, "process_states", return_value=stuck),
+            mock.patch.object(guest_support, "EXIT_STUCK_SECONDS", 0.2),
+            mock.patch.object(guest_support.subprocess, "Popen") as started,
+        ):
+            with self.assertRaises(guest_support.EmulatorExitStuck) as caught:
+                guest_support.ConsoleProcess([str(self.emulator)])
+        self.assertIn("4244", str(caught.exception))
+        self.assertIn("restart this host before starting another guest", str(caught.exception))
+        self.assertIn(4244, guest_support.STUCK_EXIT_PIDS)
+        started.assert_not_called()
+
+    def test_two_emulators_that_each_pass_through_the_exit_refuse_nothing(self) -> None:
+        # One that leaves the state and another that enters it are two
+        # normal exits: the wait is for the same process.
+        passing = [
+            [(4242, 77, "?E", "(uml-darwin)")],
+            [(4245, 77, "?E", "(uml-darwin)")],
+            [],
+        ]
+        with (
+            mock.patch.object(guest_support, "process_states", side_effect=passing),
+            mock.patch.object(guest_support, "time") as clock,
+        ):
+            clock.monotonic.side_effect = [0.0, 11.0, 22.0]
+            guest_support.refuse_beside_stuck_exit(10.0)
+
+    def test_an_orphan_that_leaves_the_exit_in_the_wait_refuses_nothing(self) -> None:
+        leaving = [
+            [(4242, 1, "?E", "(uml-darwin)")],
+            [(4242, 1, "?E", "(uml-darwin)")],
+            [],
+        ]
+        with (
+            mock.patch.object(guest_support, "process_states", side_effect=leaving),
+            mock.patch.object(guest_support, "EXIT_STUCK_SECONDS", 30.0),
+        ):
+            console = guest_support.ConsoleProcess([str(self.emulator)])
+        self.addCleanup(self.reap_console, console)
+
+    def test_the_stuck_process_this_host_shows_is_recognised(self) -> None:
+        # What ps prints for an emulator in the kernel's exit: no path, its
+        # name in parentheses, and a state of E.
+        self.assertTrue(guest_support.emulator_program("(uml-darwin)"))
+        self.assertTrue(guest_support.emulator_program("/x/uml-darwin-android17"))
+        self.assertFalse(guest_support.emulator_program("(sleep)"))
+        self.assertTrue(guest_support.exiting("?E"))
+        self.assertTrue(guest_support.exiting("UE"))
+        self.assertFalse(guest_support.exiting("Ss"))
 
     def test_swap_images_of_exited_processes_are_removed(self) -> None:
         finished = subprocess.Popen(["/usr/bin/true"])

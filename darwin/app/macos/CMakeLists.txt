@@ -166,6 +166,11 @@ function(uml_add_macos_embedded_kernel_app TARGET_NAME MAIN_SOURCE ARTIFACT_TARG
         "${TARGET_NAME}"
         PRIVATE ${PROJECT_SOURCE_DIR}/darwin/emulator/src ${PROJECT_SOURCE_DIR}/darwin/device
     )
+    if(MAIN_SOURCE STREQUAL "android17_main.cpp")
+        # The table of the host features an Android guest is told, which the application's runtime states
+        # too (a header, with no code of its own).
+        target_include_directories("${TARGET_NAME}" PRIVATE ${PROJECT_SOURCE_DIR}/Kernarium/Runtime)
+    endif()
     add_dependencies("${TARGET_NAME}" "${ARTIFACT_TARGET}" uml_dependency_prefix_verify)
     set_property(
         TARGET "${TARGET_NAME}"
@@ -227,6 +232,8 @@ function(uml_add_macos_embedded_kernel_app TARGET_NAME MAIN_SOURCE ARTIFACT_TARG
             UML::GpuMetalShaderCache
             UML::GpuMesaShaderCache
             UML::VirtioInput
+            UML::DeviceKernelCommandLine
+            UML::DeviceHostFault
     )
     if(_uml_app_GNSS_TEST_SOURCE)
         target_link_libraries("${TARGET_NAME}" PRIVATE UML::GnssTestSource)

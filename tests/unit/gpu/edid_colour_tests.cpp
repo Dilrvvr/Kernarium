@@ -482,6 +482,91 @@ void theLauncherStatesTheDisplayColour()
     }
 }
 
+/* The grant of wide colour to a run that asks (NativeDisplay::grantedWideColour
+ * reads the three facts and this decides): an iPhone or an iPad whose own
+ * screen shows Display P3, never the Simulator, never an iPad app on a Mac. */
+/* What a frame description may state of a display is what its EDID lists:
+ * every capability the builder takes, the EDID it makes read back by the
+ * reader (which knows the block's layout and not the builder's constants),
+ * and the colorimetry values and EOTFs it lists are exactly the ones
+ * advertisesDescription accepts, over every DRM colorimetry and EOTF the
+ * wire carries.
+ * Mutants: a colorimetry advertised that no block lists; an EOTF accepted
+ * for the other transfer; HDR accepted without the headroom the EDID
+ * refused; the wide colorimetry accepted by a display that shows only
+ * sRGB. */
+void aDescriptionIsAdvertisedExactlyWhenTheEdidListsIt(const std::vector<Row>& rows)
+{
+    const auto base = baseBlock(rows.front());
+    std::size_t combinations = 0;
+    for (const bool wide : {false, true}) {
+        for (const bool hdr : {false, true}) {
+            for (const std::uint8_t code : {std::uint8_t {0}, std::uint8_t {83},
+                     std::uint8_t {84}, std::uint8_t {115}}) {
+                for (const auto transfer : {HdrTransfer::pq, HdrTransfer::hlg,
+                         HdrTransfer::both}) {
+                    for (const bool lowHeadroom : {false, true}) {
+                        const auto capability =
+                            options(wide, hdr, code, transfer).capability;
+                        const auto built = edid_colour::build(
+                            base, capability, true, lowHeadroom);
+                        ExtensionReading listed;
+                        if (built.bytes.size() == 2 * edid_colour::blockSize) {
+                            listed = readExtension(std::span(built.bytes)
+                                                       .last(edid_colour::blockSize));
+                        }
+                        for (std::uint32_t colorimetry = 0; colorimetry <= 15;
+                             ++colorimetry) {
+                            const bool expected = colorimetry == 0 ||
+                                (colorimetry == 11 && listed.st2113Rgb) ||
+                                (colorimetry == 9 && listed.bt2020Rgb) ||
+                                (colorimetry == 10 && listed.bt2020Ycc);
+                            require(edid_colour::advertisesDescription(
+                                        capability, lowHeadroom, colorimetry, 0) ==
+                                    expected,
+                                "a colorimetry is advertised other than as the "
+                                "EDID lists it");
+                        }
+                        for (std::uint8_t eotf = 0; eotf <= 7; ++eotf) {
+                            const bool expected = eotf == 0 ||
+                                (eotf == 2 && listed.pq) ||
+                                (eotf == 3 && listed.hlg);
+                            require(edid_colour::advertisesDescription(
+                                        capability, lowHeadroom, 0, eotf) ==
+                                    expected,
+                                "an EOTF is advertised other than as the EDID "
+                                "lists it");
+                        }
+                        ++combinations;
+                    }
+                }
+            }
+        }
+    }
+    require(combinations == 96, "a capability was not covered");
+    /* The wire's own values: the DRM names the guest kernel writes. */
+    require(edid_colour::drmColorimetryDciP3RgbD65 == 11 &&
+            edid_colour::drmColorimetryBt2020Rgb == 9 &&
+            edid_colour::drmColorimetryBt2020Ycc == 10 &&
+            edid_colour::drmEotfPq == 2 && edid_colour::drmEotfHlg == 3,
+        "a DRM value is not the kernel's");
+}
+
+void wideColourIsGrantedOnlyToADeviceWhoseScreenShowsDisplayP3()
+{
+    require(wideColourGranted(false, false, true), "a device with a P3 screen");
+    require(!wideColourGranted(false, false, false), "a standard screen");
+    require(!wideColourGranted(true, false, true), "the Simulator");
+    require(!wideColourGranted(false, true, true), "an iPad app on a Mac or a Vision Pro");
+    for (int facts = 0; facts < 8; ++facts) {
+        const bool simulator = (facts & 1) != 0, macOrVision = (facts & 2) != 0,
+                   p3 = (facts & 4) != 0;
+        require(wideColourGranted(simulator, macOrVision, p3) ==
+                    (!simulator && !macOrVision && p3),
+            "the three facts");
+    }
+}
+
 } // namespace
 } // namespace uml::gpu::testing
 
@@ -501,6 +586,8 @@ int main(int argc, char** argv)
         uml::gpu::testing::theReaderRefusesAMalformedExtension(rows);
         uml::gpu::testing::deviceBuildsWhatTheBuilderBuilds(rows);
         uml::gpu::testing::theLauncherStatesTheDisplayColour();
+        uml::gpu::testing::aDescriptionIsAdvertisedExactlyWhenTheEdidListsIt(rows);
+        uml::gpu::testing::wideColourIsGrantedOnlyToADeviceWhoseScreenShowsDisplayP3();
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());
         return 1;

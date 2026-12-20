@@ -43,24 +43,26 @@ enum class GuestSuspendSync {
  * not yet handed to the block layer. Everything the host can flush by itself
  * stops at the block device.
  *
- * The guest binds the console as a datagram socket and answers each request at
- * the address it came from, so the host binds one reply socket per request.
- * Both live in a directory that belongs to this process alone: the guest
- * receives it as uml_dir= and binds <directory>/mconsole, and a request binds
- * <directory>/mc-<id>. Nothing goes to the shared /tmp, where a guest's
- * socket outlived every process killed before its guest shut down.
+ * A guest the run hands a socket pair to (mconsole.fd=) serves its console
+ * there, and nothing is bound. Any other kernel binds the console as a datagram
+ * socket and answers each request at the address it came from, so the host
+ * binds one client socket. Both live in a directory that belongs to this
+ * process alone: the guest receives it as uml_dir= and binds
+ * <directory>/mconsole, and the host binds <directory>/mc-<id>. Nothing goes to
+ * the shared /tmp, where a guest's socket outlived every process killed before
+ * its guest shut down. console_channel.hpp says how requests share the socket.
  */
 struct GuestConsoleLocation final {
 	/* Handed to the guest as uml_dir=. */
 	std::string directory;
 	std::string console;
-	/* A request's reply socket appends eight hexadecimal digits. */
+	/* The host's client socket appends eight hexadecimal digits. */
 	std::string client_prefix;
 };
 
 /*
  * Composes a location, dropping the directory's trailing slashes as the guest
- * does. Every path it can name, the guest's and the widest reply socket's,
+ * does. Every path it can name, the guest's and the widest client socket's,
  * must fit sun_path. A directory that is not absolute, or for which one of
  * them would not fit, yields nothing: never a truncated path.
  */
@@ -165,9 +167,9 @@ enum class GuestWriteback {
  *
  * A request with no valid reply at the deadline is aborted, not trusted,
  * because a guest whose freezer is held fails its suspend tens of seconds
- * later. The request's socket stays open, a wake is sent (up to two seconds),
- * and the final reply is read for two seconds more, so the abort takes up to
- * four seconds beyond the deadline. A reply that arrived before the wake
+ * later. A wake is sent (up to two seconds) and the request's final reply is
+ * read for two seconds more, so the abort takes up to four seconds beyond the
+ * deadline. A reply that arrived before the wake
  * decides: "suspended" is system. After the wake, a refusal is none (the guest
  * is known to run), and "suspended" or silence is unconfirmed. None also means
  * no request reached the console.
@@ -213,11 +215,11 @@ enum class GuestRequest {
 
 /*
  * set_guest_page_cache_trim for a caller that must not wait: it sends the
- * request and returns, leaving the reply unread (the guest's late reply finds
- * no socket and is dropped). It neither waits for a request another thread has
- * in flight (that is `busy`) nor for room in the console's queue (a full queue
- * is `unreachable`: nothing was sent). It does not tell a guest that refuses
- * the command from one that took it.
+ * request and returns, leaving the reply unread. It neither waits for a request
+ * another thread has in flight nor, on a kernel without the socket pair, for an
+ * earlier request's reply (both are `busy`), nor for room in the console's
+ * queue (a full queue is `unreachable`: nothing was sent). It does not tell a
+ * guest that refuses the command from one that took it.
  */
 [[nodiscard]] GuestRequest set_guest_page_cache_trim_nowait(
 	bool enabled) noexcept;
@@ -272,9 +274,8 @@ enum class GuestMemoryResult {
  * A "mem" request that was sent and waits for its reply, in two steps so that
  * a caller can send it while it holds a lock and wait for the reply without
  * the lock: the guest answers from its interrupt at once, but a guest that
- * does not would otherwise hold the lock for the whole wait. The request owns
- * its reply socket until it is destroyed, and a reply that comes after that
- * finds no socket.
+ * does not would otherwise hold the lock for the whole wait. A reply that
+ * comes after the query is destroyed is dropped.
  *
  * Like every console request it wakes a guest that is suspended, so send it
  * only to a guest known to run.
@@ -282,7 +283,8 @@ enum class GuestMemoryResult {
 class GuestMemoryQuery final {
 public:
 	/* Sends the request and returns at once. Nothing when no console is
-	 * reachable or the datagram could not be sent. */
+	 * reachable, the datagram could not be sent, or, on a kernel without the
+	 * socket pair, an earlier request is still owed its reply. */
 	[[nodiscard]] static std::optional<GuestMemoryQuery> start() noexcept;
 
 	GuestMemoryQuery(GuestMemoryQuery &&other) noexcept;
@@ -308,16 +310,17 @@ private:
  * Holds this process's console location for one guest run that passed the
  * host's uml_dir=.
  *
- * Construction readies the location before the guest binds it. On macOS and
- * the Simulator it creates the run's directory, mode 0700, published for
+ * Construction makes the socket pair and readies the location before the guest
+ * starts. On macOS and the Simulator it creates the run's directory, mode 0700, published for
  * removal on every terminating signal and kernel-driven exit, and first removes
  * the directories of runs that have exited: a process killed outright runs no
  * cleanup at all. On an iOS device it removes a socket left at the fixed name,
  * which would refuse the guest's bind; a guest removes its socket only when it
  * shuts down, not when iOS ends the application.
  *
- * Destruction, when the run returns however the guest ended, removes the
- * console socket and, on macOS and the Simulator, the directory.
+ * Destruction, when the run returns however the guest ended, closes both ends
+ * of the pair, removes the console socket and, on macOS and the Simulator, the
+ * directory.
  */
 class GuestConsoleRun final {
 public:
@@ -327,8 +330,14 @@ public:
 	GuestConsoleRun(const GuestConsoleRun &) = delete;
 	GuestConsoleRun &operator=(const GuestConsoleRun &) = delete;
 
+	/* The kernel argument that hands the guest its end of the pair,
+	 * mconsole.fd=<N>, to be passed to this run's kernel; nothing when there
+	 * is no pair. A kernel without the parameter ignores it. */
+	[[nodiscard]] std::optional<std::string> guest_argument() const;
+
 private:
 	bool active_;
+	int guest_descriptor_ {-1};
 };
 
 } // namespace uml::device

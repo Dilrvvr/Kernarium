@@ -4,7 +4,9 @@
 // value may be, how the aliases of one setting stay in step, and what the
 // platform is asked to do.
 
+#include "calibration_store.hpp"
 #include "camera_controls.hpp"
+#include "camera_description.hpp"
 #include "require.hpp"
 #include "synthetic_camera.hpp"
 
@@ -196,6 +198,14 @@ void testAliases()
     require(values.focusDistanceWrites == 2 && controls.settings(values).focusDistanceSerial == 2,
             "each write of the distance counts, even of the same value");
     require(controls.settings(values).focusTriggerSerial == 3, "and a write is not a press");
+    // The stop button counts its presses, whether FOCUS_AUTO is on or off: it ends the scan that is under way.
+    controls.store(values, UML_V4L2_CID_AUTO_FOCUS_STOP, 1);
+    set(controls, values, UML_V4L2_CID_FOCUS_AUTO, 1);
+    controls.store(values, UML_V4L2_CID_AUTO_FOCUS_STOP, 1);
+    require(values.scalars.at(UML_V4L2_CID_AUTO_FOCUS_STOP) == 2, "stops are counted");
+    require(controls.read(values, UML_V4L2_CID_AUTO_FOCUS_STOP, nullptr) == 0, "the stop button reads zero");
+    require(controls.settings(values).focusStopSerial == 2 && controls.settings(values).focusTriggerSerial == 3,
+            "the platform sees the stop, and it is not a press of the start button");
     set(controls, values, UML_V4L2_CID_FOCUS_AUTO, 1);
 
     // A compound control keeps what the guest sent.
@@ -334,6 +344,45 @@ void testTemperatureGains()
 
 } // namespace
 
+// The zoom the guest is told is the zoom of the controls it sets it with: the V4L2 zoom controls of a camera whose array was
+// fitted end where its array honours zoom, in both controls (the ratio in hundredths and the Q16 ratio), and a value beyond is
+// refused or held at the end. The camera is the iPhone's front: a 4032x3024 sensor stated up to a zoom of 94.5, of which the
+// device states the array of its 2016x1512 photos.
+void testTheZoomControlsOfAFittedCameraEndWhereItsArrayHonoursZoom()
+{
+    CameraInfo sensor;
+    sensor.identifier = "front";
+    sensor.position = CameraPosition::front;
+    sensor.lens = CameraLensKind::wide;
+    sensor.pixelArrayWidth = 4032;
+    sensor.pixelArrayHeight = 3024;
+    sensor.zoomMaximum = 94.5f;
+    sensor.stillSizes = {{2016, 1512}, {1008, 756}};
+    sensor.videoFormats = {{640, 480, 1, 30, false}};
+    auto back = infoOf(SyntheticCameraProfile::phone, 0);
+    const auto cameras = uml::camera::arrangeCameras(std::vector<CameraInfo> {back, sensor}, {}, "phone", uml::camera::CalibrationStore(), {});
+    require(cameras.size() == 2 && cameras[1].wire.pixel_array_width == 2016, "the front camera's array is fitted to its photos");
+    const CameraControls controls(cameras[1].info, cameras[1].sensorOrientation, false);
+    const auto* ratio = controls.find(VIRTIO_VIDEO_CAMERA_CID_ZOOM_Q16);
+    const auto* hundredths = controls.find(UML_V4L2_CID_ZOOM_ABSOLUTE);
+    require(ratio && hundredths, "the front camera zooms");
+    require(ratio->minimum == std::uint64_t(q16) && ratio->maximum == std::uint64_t(47 * q16 + q16 / 4), "its Q16 ratio runs from 1 to 47.25");
+    require(hundredths->minimum == 100 && hundredths->maximum == 4725, "and its V4L2 ratio from 100 to 4725");
+    require(controls.check(VIRTIO_VIDEO_CAMERA_CID_ZOOM_Q16, 47 * q16 + q16 / 4, 0) == ControlCheck::ok &&
+                controls.check(VIRTIO_VIDEO_CAMERA_CID_ZOOM_Q16, 47 * q16 + q16 / 4 + 1, 0) == ControlCheck::invalid &&
+                controls.check(VIRTIO_VIDEO_CAMERA_CID_ZOOM_Q16, 94 * q16 + q16 / 2, 0) == ControlCheck::invalid,
+            "47.25 is the last ratio it takes, and the platform's 94.5 is refused");
+    require(controls.check(UML_V4L2_CID_ZOOM_ABSOLUTE, 4725, 0) == ControlCheck::ok &&
+                controls.check(UML_V4L2_CID_ZOOM_ABSOLUTE, 4726, 0) == ControlCheck::invalid,
+            "as is 4726 hundredths");
+    auto values = controls.defaults();
+    values.scalars[VIRTIO_VIDEO_CAMERA_CID_ZOOM_Q16] = 94 * q16 + q16 / 2;
+    require(controls.settings(values).zoomRatio == 47.25f, "a ratio beyond it that reaches the settings is held at its end");
+    // The back camera's array is its sensor's after the fit to 12 MP, and its zoom the lens's own 6.
+    const CameraControls backControls(cameras[0].info, cameras[0].sensorOrientation, false);
+    require(backControls.find(VIRTIO_VIDEO_CAMERA_CID_ZOOM_Q16)->maximum == std::uint64_t(6 * q16), "the back camera's controls end at its 6");
+}
+
 int main()
 {
     testWhatEachCameraHas();
@@ -341,5 +390,6 @@ int main()
     testAliases();
     testReadsAndSettings();
     testTemperatureGains();
+    testTheZoomControlsOfAFittedCameraEndWhereItsArrayHonoursZoom();
     return 0;
 }

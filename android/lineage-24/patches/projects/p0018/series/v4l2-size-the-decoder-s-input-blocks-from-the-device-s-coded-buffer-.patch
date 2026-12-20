@@ -38,14 +38,14 @@ larger than the blocks is the client's to split or refuse. The decoder
 logs a device that needs more than the blocks it has.
 ---
  common/include/v4l2_codec2/common/Common.h    |  4 +
- components/DecodeInterface.cpp                | 96 +++++++++++--------
- .../v4l2_codec2/components/DecodeInterface.h  | 26 ++++-
+ components/DecodeInterface.cpp                | 97 +++++++++++--------
+ .../v4l2_codec2/components/DecodeInterface.h  | 27 +++++-
  v4l2/V4L2DecodeComponent.cpp                  |  4 +-
  v4l2/V4L2Decoder.cpp                          | 45 ++++++---
  v4l2/V4L2Device.cpp                           | 24 +++++
  v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h   | 10 +-
  v4l2/include/v4l2_codec2/v4l2/V4L2Device.h    |  4 +
- 8 files changed, 151 insertions(+), 62 deletions(-)
+ 8 files changed, 153 insertions(+), 62 deletions(-)
 
 diff --git a/common/include/v4l2_codec2/common/Common.h b/common/include/v4l2_codec2/common/Common.h
 index 167828b1384fe1c61f2a9206c8d05f392e7219d0..0f95c832e8c0e1e95e4cc65c86fca4a1894e6049 100644
@@ -63,7 +63,7 @@ index 167828b1384fe1c61f2a9206c8d05f392e7219d0..0f95c832e8c0e1e95e4cc65c86fca4a1
      // controls. A control the device does not expose leaves its value at the default below, and
      // the component then keeps the matching parameter out of its interface.
 diff --git a/components/DecodeInterface.cpp b/components/DecodeInterface.cpp
-index d882db3342bada2a134e20fdb1170942471f3e40..d2b322b00edd8f59c95e25e5cee85338e452a6d7 100644
+index de5e076e70de30fdac01b9ce16f5d480c6bcdc2a..aaec5fde714c47426f3de3ba30786e73385f54f9 100644
 --- a/components/DecodeInterface.cpp
 +++ b/components/DecodeInterface.cpp
 @@ -23,16 +23,13 @@
@@ -202,11 +202,12 @@ index d882db3342bada2a134e20fdb1170942471f3e40..d2b322b00edd8f59c95e25e5cee85338
  
      bool secureMode = name.find(".secure") != std::string::npos;
      const C2Allocator::id_t inputAllocators[] = {secureMode ? V4L2AllocatorId::SECURE_LINEAR
-@@ -593,6 +609,10 @@ size_t DecodeInterface::getInputBufferSize() const {
+@@ -594,6 +610,11 @@ size_t DecodeInterface::getInputBufferSize() const {
      return mMaxInputSize->value;
  }
  
 +ui::Size DecodeInterface::getPictureSize() const {
++    Lock lock = this->lock();
 +    return ui::Size(mSize->width, mSize->height);
 +}
 +
@@ -214,7 +215,7 @@ index d882db3342bada2a134e20fdb1170942471f3e40..d2b322b00edd8f59c95e25e5cee85338
          std::shared_ptr<C2StreamColorAspectsInfo::output>* targetColorAspects) {
      std::unique_ptr<C2StreamColorAspectsInfo::output> colorAspects =
 diff --git a/components/include/v4l2_codec2/components/DecodeInterface.h b/components/include/v4l2_codec2/components/DecodeInterface.h
-index 7e5d900cb0de023d94c2a7af54e1725d07f028bf..338b4b10746981103b7763ff0c431ac48e33387d 100644
+index 7e5d900cb0de023d94c2a7af54e1725d07f028bf..df04257fe1e830be003ac2d4f6aef78f92364757 100644
 --- a/components/include/v4l2_codec2/components/DecodeInterface.h
 +++ b/components/include/v4l2_codec2/components/DecodeInterface.h
 @@ -17,6 +17,16 @@
@@ -234,13 +235,14 @@ index 7e5d900cb0de023d94c2a7af54e1725d07f028bf..338b4b10746981103b7763ff0c431ac4
  class DecodeInterface : public C2InterfaceHelper {
  public:
      DecodeInterface(const std::string& name, const std::shared_ptr<C2ReflectorHelper>& helper,
-@@ -35,7 +45,14 @@ public:
+@@ -35,7 +45,15 @@ public:
  
      static uint32_t getOutputDelay(VideoCodec codec);
  
-+    // The size of the coded buffers the decoder asks the device for, which an input block is at
-+    // least as large as when it is queued: the maximum input size, which follows the picture size
-+    // and is never below the device's coded buffer for it.
++    // The maximum input size, the size of the blocks the framework allocates for the component: it
++    // follows the picture size, so it can grow while the decoder runs, and is never below the
++    // device's coded buffer for the picture size. The decoder asks the device for the size it has
++    // when it starts; what the device takes is VideoDecoder::codedBufferSize().
      size_t getInputBufferSize() const;
 +    // The picture size the instance is configured for: the client's, else the component's default.
 +    // The decoder states it with the coded format, so the device sizes its coded buffers for the
@@ -249,7 +251,7 @@ index 7e5d900cb0de023d94c2a7af54e1725d07f028bf..338b4b10746981103b7763ff0c431ac4
      // Get the system resources that the configured instance needs, as the framework reads them: a
      // copy of the parameter, and the pixel rate in it, for telling two states apart.
      std::unique_ptr<C2Param> copyResourcesNeeded() const {
-@@ -55,10 +72,9 @@ private:
+@@ -55,10 +73,9 @@ private:
      // Configurable parameter setters.
      static C2R ProfileLevelSetter(bool mayBlock, C2P<C2StreamProfileLevelInfo::input>& info);
      static C2R SizeSetter(bool mayBlock, C2P<C2StreamPictureSizeInfo::output>& videoSize);
@@ -263,7 +265,7 @@ index 7e5d900cb0de023d94c2a7af54e1725d07f028bf..338b4b10746981103b7763ff0c431ac4
  
      static C2R OperatingRateSetter(bool mayBlock, C2P<C2OperatingRateTuning>& me);
  
-@@ -120,6 +136,8 @@ private:
+@@ -120,6 +137,8 @@ private:
      // The system resources the instance needs for the configuration. Read-only.
      std::shared_ptr<C2ResourcesNeededTuning> mResourcesNeeded;
      uint64_t mPixelRateCapacity = 0;
@@ -292,7 +294,7 @@ index d6f38114093a185430a5b64389c08c8764193b42..3835e0fbc7e5b390a6aa1f3ab7ec2b6f
                                                           ::base::Unretained(this)),
                                     ::base::BindRepeating(&V4L2DecodeComponent::onOutputFrameReady,
 diff --git a/v4l2/V4L2Decoder.cpp b/v4l2/V4L2Decoder.cpp
-index 83fad685e1cd020046159a7ee54f6605c593c0e4..e2752f2f978f14ef8b72a1fbacaae7fddd943b93 100644
+index 6a8144be3582f1bb7f0405729b59e082b8f73e15..f45281d344cc9b16676f9e2fa7ef5bfaa2a0484d 100644
 --- a/v4l2/V4L2Decoder.cpp
 +++ b/v4l2/V4L2Decoder.cpp
 @@ -69,13 +69,13 @@ bool waitForDRC(const C2ConstLinearBlock& input, std::optional<VideoCodec> codec
@@ -355,7 +357,7 @@ index 83fad685e1cd020046159a7ee54f6605c593c0e4..e2752f2f978f14ef8b72a1fbacaae7fd
      ALOG_ASSERT(mTaskRunner->RunsTasksInCurrentSequence());
  
      // Check if the format is supported.
-@@ -204,13 +207,25 @@ bool V4L2Decoder::setupInputFormat(const uint32_t inputPixelFormat, const size_t
+@@ -204,14 +207,26 @@ bool V4L2Decoder::setupInputFormat(const uint32_t inputPixelFormat, const size_t
          return false;
      }
  
@@ -371,14 +373,15 @@ index 83fad685e1cd020046159a7ee54f6605c593c0e4..e2752f2f978f14ef8b72a1fbacaae7fd
          return false;
      }
      ALOG_ASSERT(format->fmt.pix_mp.pixelformat == inputPixelFormat);
+     mCodedBufferSize = format->fmt.pix_mp.plane_fmt[0].sizeimage;
 +    // The device takes a dma-buf at least as large as the size it settled on, which is the
 +    // largest of the size asked for and the one it needs. The component asks for the size of its
-+    // input blocks, so a device that needs more cannot be given a block it accepts.
-+    if (format->fmt.pix_mp.plane_fmt[0].sizeimage > inputBufferSize) {
-+        ALOGW("The device needs coded buffers of %u bytes for %s pictures, the input blocks are "
++    // input blocks; where the device needs more, the component copies each input into a block of
++    // the device's size.
++    if (mCodedBufferSize > inputBufferSize) {
++        ALOGW("The device needs coded buffers of %zu bytes for %s pictures, the input blocks are "
 +              "%zu bytes",
-+              format->fmt.pix_mp.plane_fmt[0].sizeimage, toString(pictureSize).c_str(),
-+              inputBufferSize);
++              mCodedBufferSize, toString(pictureSize).c_str(), inputBufferSize);
 +    }
  
      if (mInputQueue->allocateBuffers(kNumInputBuffers, V4L2_MEMORY_DMABUF) == 0) {
@@ -422,7 +425,7 @@ index 0f9c4a19c2c8661ffa78b71a6810f64461448cd1..fccc79ca30abfe299d631a4d463ac3ba
  SupportedCapabilities V4L2Device::queryEncodingCapabilities(VideoCodec codec) {
      SupportedCapabilities caps;
 diff --git a/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h b/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h
-index 3a35831e9e86fcaa7edd51202e47429cefda64c3..0e5b61ed774ecb0988418e1ce000f0099e9e089b 100644
+index ae77375e5633cbd82db175bdde754d096584efa2..a732a10fc8d4a07392d3c2f54e11d2b1509401a1 100644
 --- a/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h
 +++ b/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h
 @@ -40,8 +40,9 @@ class V4L2Decoder : public VideoDecoder {
@@ -437,7 +440,7 @@ index 3a35831e9e86fcaa7edd51202e47429cefda64c3..0e5b61ed774ecb0988418e1ce000f009
              GetOutputFormatCB getOutputFormatCb = GetOutputFormatCB());
      ~V4L2Decoder() override;
  
-@@ -71,10 +72,11 @@ private:
+@@ -72,10 +73,11 @@ private:
      };
  
      V4L2Decoder(uint32_t debugStreamId, scoped_refptr<::base::SequencedTaskRunner> taskRunner);

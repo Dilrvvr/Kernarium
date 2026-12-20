@@ -128,6 +128,11 @@ struct EmulatorSettingsView: View {
                         in: EmulatorConfiguration.overlaySizeRangeGiB
                     )
                     .accessibilityIdentifier("overlaySizeStepper")
+
+                    Text("When you type, only English letters, numbers and symbols reach Linux.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("keyboardLanguageNote")
                 }
 
                 // Unlike the rest of the form this applies at once, whatever

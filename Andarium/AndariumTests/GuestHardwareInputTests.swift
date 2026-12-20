@@ -557,6 +557,62 @@ struct GuestHardwareInputTests {
         #expect(view.inputAssistantItem.trailingBarButtonGroups.first === trailing)
     }
 
+    @Test func aTextDisplayHoldsTheHardwareKeyboardWithNoKeyboardUp() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let host = UIViewController()
+        lease.window.rootViewController = host
+        var keys: [UInt16] = []
+        let view = TextGuestMetalView(frame: host.view.bounds, device: nil) { code, _ in keys.append(code) }
+        host.view.addSubview(view)
+
+        // Without the focus the display takes no keys, as before.
+        view.setKeyboardFocus(softwareVisible: false, hardwareFocus: false)
+        view.insertText("a")
+        #expect(!view.isFirstResponder && keys.isEmpty)
+
+        // With it, and with no on-screen keyboard wanted, the display holds the keys, its keyboard is the
+        // empty one, and the characters of a hardware keyboard are the guest's keys.
+        view.setKeyboardFocus(softwareVisible: false, hardwareFocus: true)
+        #expect(await eventually { view.isFirstResponder })
+        #expect(view.inputView != nil, "the system keyboard came up for the hardware keyboard")
+        #expect(view.hasText)
+        view.insertText("a")
+        view.deleteBackward()
+        let a = try #require(LinuxKeyboard.stroke(for: "a")).code
+        #expect(keys == [a, a, LinuxKeyboard.backspace, LinuxKeyboard.backspace])
+
+        // A sheet or an alert takes the focus: the display lets go of the keys.
+        view.setKeyboardFocus(softwareVisible: false, hardwareFocus: false)
+        #expect(await eventually { !view.isFirstResponder })
+        keys.removeAll()
+        view.insertText("a")
+        #expect(keys.isEmpty)
+    }
+
+    @Test func aTextDisplayWithNoHardwareInputTakesTheFocusItIsGiven() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        var laidOut: GuestMetalView?
+        func display(hardware: Bool) -> GuestDisplayView {
+            GuestDisplayView(keyboardVisible: .constant(false), scale: .points, hardwareFocus: hardware) { view, _ in
+                laidOut = view
+            }
+        }
+        let host = UIHostingController(rootView: display(hardware: false))
+        lease.window.rootViewController = host
+        #expect(await eventually { laidOut != nil })
+        let view = try #require(laidOut as? TextGuestMetalView)
+        #expect(!view.isFirstResponder)
+
+        host.rootView = display(hardware: true)
+        #expect(await eventually { view.isFirstResponder })
+        #expect(view.inputView != nil)
+
+        host.rootView = display(hardware: false)
+        #expect(await eventually { !view.isFirstResponder })
+    }
+
     @Test(arguments: [false, true])
     func anUnrequestedResignClosesTheBinding(hardware: Bool) async throws {
         let lease = try await HostWindow.take()

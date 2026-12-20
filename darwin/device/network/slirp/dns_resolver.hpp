@@ -18,6 +18,12 @@
  * That includes a chain of aliases that ends in one. Answers that carry a
  * record of the asked type, and failures, stand as they are.
  *
+ * The system resolver reports a name that does not exist like one without the
+ * asked record, so a negative answer to an A or AAAA question that followed no
+ * alias is checked once against the other address type, within the question's
+ * own deadline: a name with neither is NXDOMAIN, and a name with either, or a
+ * check that fails or is late, is NOERROR with no answer.
+ *
  * One thread owns every dns_sd reference, the DNS-over-TCP listener and its
  * connections. SLiRP's worker hands it UDP queries; replies go to the guest
  * through the frame sink, which must be safe to call from this thread.
@@ -66,8 +72,9 @@ inline constexpr std::string_view dns_stream_prefix = "dns-";
 inline constexpr std::size_t dns_pending_limit = 256;
 /* Concurrent DNS-over-TCP connections from the guest. */
 inline constexpr std::size_t dns_stream_limit = 16;
-/* A query the system resolver has not answered by then gets SERVFAIL. A
- * stub resolver's own timeout (Android: 5 s, two tries) falls inside it. */
+/* A query the system resolver has not answered by then gets SERVFAIL, unless
+ * its negative answer is in and only the address check is out. A stub
+ * resolver's own timeout (Android: 5 s, two tries) falls inside it. */
 inline constexpr std::chrono::milliseconds dns_query_deadline{10'000};
 /* An idle DNS-over-TCP connection is closed (RFC 7766 6.2.3). */
 inline constexpr std::chrono::milliseconds dns_stream_idle{10'000};
@@ -163,16 +170,92 @@ public:
 		return answers_dropped_for_testing_.load(
 			std::memory_order_relaxed);
 	}
-	void count_dropped_answer_for_testing() noexcept
+	/* Called on the resolver's thread for each answer dropped: the batch it
+	 * ends, if it does, still ends, as the daemon's flags said. */
+	void count_dropped_answer_for_testing(bool ends_batch) noexcept
 	{
 		answers_dropped_for_testing_.fetch_add(
 			1, std::memory_order_relaxed);
+		if (ends_batch)
+			batch_ended_ = true;
 	}
 	/* Queries in flight at once, in place of dns_pending_limit; zero for
 	 * the limit. */
 	void set_pending_limit_for_testing(std::size_t limit) noexcept
 	{
 		pending_limit_for_testing_.store(limit, std::memory_order_relaxed);
+	}
+	/* The queries of the system resolver the resolver holds, the sibling
+	 * check's included: each is counted from its start to the call that
+	 * deallocates it, or to the loss of its connection, which takes it
+	 * along. Nothing in flight is zero. */
+	[[nodiscard]] std::int64_t live_queries_for_testing() const noexcept
+	{
+		return live_queries_for_testing_.load(std::memory_order_relaxed);
+	}
+	/* The sibling address check (see the head of this file): how many
+	 * have been asked of the system resolver; its answers dropped while
+	 * held, which the count of answers dropped includes; the start of the
+	 * next one failing with `error`; and the next one answered with
+	 * `error`, or with a record of `type` owned by the asked name when
+	 * `error` is zero, as the daemon's callback would. Each injection is
+	 * consumed by the next check, and zero turns it off. */
+	[[nodiscard]] std::uint64_t siblings_started_for_testing() const noexcept
+	{
+		return siblings_started_for_testing_.load(
+			std::memory_order_relaxed);
+	}
+	void hold_sibling_answers_for_testing(bool held) noexcept
+	{
+		sibling_answers_held_for_testing_.store(
+			held, std::memory_order_relaxed);
+	}
+	[[nodiscard]] bool sibling_answers_held_for_testing() const noexcept
+	{
+		return sibling_answers_held_for_testing_.load(
+			std::memory_order_relaxed);
+	}
+	void inject_sibling_submit_error_for_testing(std::int32_t error) noexcept
+	{
+		sibling_submit_error_for_testing_.store(
+			error, std::memory_order_relaxed);
+	}
+	/* `owner` names the record's owner in place of the asked name; it must
+	 * outlive the check. */
+	void inject_sibling_answer_for_testing(std::int32_t error,
+					       std::uint16_t type = 0,
+					       const char *owner = nullptr) noexcept
+	{
+		sibling_owner_for_testing_.store(owner, std::memory_order_relaxed);
+		sibling_type_for_testing_.store(type, std::memory_order_relaxed);
+		sibling_error_for_testing_.store(error, std::memory_order_relaxed);
+	}
+	/* While held, the system's answers are recorded as they come but no
+	 * question is completed: those whose answers are in all complete in one
+	 * batch when the hold is released, as when the daemon sends them
+	 * together. The count is of the answers recorded, which says how many
+	 * have come. */
+	void hold_completions_for_testing(bool held) noexcept
+	{
+		completions_held_for_testing_.store(
+			held, std::memory_order_relaxed);
+		if (!held)
+			wake();
+	}
+	[[nodiscard]] std::uint64_t replies_for_testing() const noexcept
+	{
+		return replies_for_testing_.load(std::memory_order_relaxed);
+	}
+	/* `hook(context)` runs on the resolver's thread when a sibling check is
+	 * about to be asked, after the question's own query has ended, so a test
+	 * changes what the system knows between the two. A null hook turns it
+	 * off. */
+	void set_before_sibling_for_testing(void (*hook)(void *),
+					    void *context) noexcept
+	{
+		before_sibling_context_for_testing_.store(
+			context, std::memory_order_relaxed);
+		before_sibling_for_testing_.store(hook, std::memory_order_release);
 	}
 	/* `hook(context)` runs on the resolver's thread just before each query is
 	 * judged by the path state, so a test changes the path between the
@@ -192,6 +275,12 @@ public:
 		    const char *fullname, std::uint16_t type,
 		    std::uint16_t klass, std::span<const std::uint8_t> data,
 		    std::uint32_t ttl) noexcept;
+	/* The same for the sibling address check's query. */
+	void record_sibling(Pending &pending, std::uint32_t flags,
+			    std::int32_t error, const char *fullname,
+			    std::uint16_t type, std::uint16_t klass,
+			    std::span<const std::uint8_t> data,
+			    std::uint32_t ttl) noexcept;
 
 private:
 	using Clock = std::chrono::steady_clock;
@@ -222,12 +311,24 @@ private:
 		     std::uint64_t stream, std::span<const std::uint8_t> reply);
 	void finish(Pending &pending) noexcept;
 	void complete_ready() noexcept;
+	bool start_sibling(Pending &pending) noexcept;
+	void release_query(Pending &pending, bool connected) noexcept;
 	void expire(Clock::time_point now) noexcept;
 	/* How long a query waits for the system resolver, and how many are in
 	 * flight at once. */
 	[[nodiscard]] std::chrono::milliseconds query_deadline() const noexcept;
 	[[nodiscard]] std::size_t pending_limit() const noexcept;
 	void drop_connection() noexcept;
+	/* Whether a test holds back the completion of answered questions. */
+	[[nodiscard]] bool completions_held() const noexcept
+	{
+#if UML_SLIRP_TESTING
+		return completions_held_for_testing_.load(
+			std::memory_order_relaxed);
+#else
+		return false;
+#endif
+	}
 	bool ensure_connection() noexcept;
 	void accept_streams() noexcept;
 	void read_stream(Stream &stream) noexcept;
@@ -264,6 +365,17 @@ private:
 	std::atomic<bool> answers_held_for_testing_{};
 	std::atomic_uint64_t answers_dropped_for_testing_{};
 	std::atomic<std::size_t> pending_limit_for_testing_{};
+	std::atomic_uint64_t siblings_started_for_testing_{};
+	std::atomic_int64_t live_queries_for_testing_{};
+	std::atomic<bool> sibling_answers_held_for_testing_{};
+	std::atomic<std::int32_t> sibling_submit_error_for_testing_{};
+	std::atomic<std::int32_t> sibling_error_for_testing_{};
+	std::atomic<std::uint16_t> sibling_type_for_testing_{};
+	std::atomic<const char *> sibling_owner_for_testing_{};
+	std::atomic<bool> completions_held_for_testing_{};
+	std::atomic_uint64_t replies_for_testing_{};
+	std::atomic<void (*)(void *)> before_sibling_for_testing_{};
+	std::atomic<void *> before_sibling_context_for_testing_{};
 	std::atomic<void (*)(void *)> before_answer_for_testing_{};
 	std::atomic<void *> before_answer_context_for_testing_{};
 #endif

@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Installed, with what they need, in a transaction before everything else: the
+# install scriptlets and hooks of every later package run the shell tools and
+# call systemctl, and a single transaction orders packages by their
+# dependencies alone.
+filesystem
+glibc
+bash
+coreutils
+findutils
+grep
+sed
+gawk
+util-linux
+shadow
+systemd

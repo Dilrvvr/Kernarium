@@ -24,13 +24,68 @@ guest Mesa -> Virtio-GPU/Virgl -> vhost-user -> virglrenderer
   [CPU renderers](#ios-simulator-software-renderer) because KosmicKrisp
   requires Metal 4: llvmpipe for GL and lavapipe for Vulkan. Destroying a GL context frees its Metal pipelines and MSL;
   contexts share one Zink screen and shader cache.
+- **Contexts:** Each Virgl context renders on a driver thread of its own, so
+  one client's first-use shader compile does not hold up another's frames. A
+  context's fence and release do not wait for its queued work. What another
+  context reads of its output is ordered on the reader's own driver thread
+  (`u_threaded_context` epochs), and a map or upload of an idle texture that
+  the calling thread runs itself waits for the writer's work to reach the GPU
+  first; an explicit flush of a mapped range and an unsynchronized unmap are
+  that work too. That wait is for the other context's epoch alone: never for
+  the caller's own later work, such as a compile, and never on a buffer that
+  only one context has used. A
+  texture's copy to its shared-memory segment rides the fence of the context
+  that wrote it, so one client's export never waits behind another's draw.
+  Host pages a driver reads in place (a coherent buffer, an image over an
+  exporter's segment) are counted: the driver drops its reference when it
+  destroys what it made over them (`EGL_MESA_host_memory_release`), so
+  releasing a resource waits for no context. The pages of released
+  resources that a driver still reads are bounded at 128 MiB (64 MiB on iOS):
+  past that the renderer pins no more and copies them as it does for a
+  driver that cannot say when it is done, except for a coherent buffer the
+  guest maps, which has no copy to fall back to. Such buffers pass that
+  ceiling up to a bound of their own, 256 MiB (128 MiB on iOS) of released
+  pages, after the context has been asked, once for as long as the released
+  pages stand above the ceiling, to give back its finished batches, and a
+  map fails only past that. A query result the caller only
+  polls is answered "not yet" without waiting for the driver thread, and a
+  context queues up to 24 batches, so one that fences and flushes while it
+  compiles keeps going. A context starts with ten batches and forty buffer
+  lists and takes one more of either only when the next is still with its
+  driver thread, so one that never waits costs about 18 KiB more than the
+  small rings and one that does about 230 KiB more; a ring does not shrink
+  again while the context lives. `GALLIUM_TC_STATS=true` prints what each
+  context used when it is destroyed, and how many uploads waited for the
+  driver thread. An
+  image uploaded to a busy texture, in a render pass or not, goes through a
+  staging buffer of the size it reads and is ordered on the driver thread, so
+  no upload waits for another context's compile; a context holds at most
+  32 MiB of staging buffers for its driver thread, and an upload past that
+  waits as it would without the topic. An upload to a texture that more
+  than one context uses is never written unsynchronized: it is staged or
+  waits. Naming a texture for display answers
+  "busy" while the work that writes it has not reached the GPU, including a
+  flush that still sits in the driver's submit queue. The blitter's own GL
+  context joins what every other context takes part in: a guest context's
+  next fence signals after the blits drawn for it, and the background hold,
+  a reset and a reclaim visit it. A query result or
+  readback the caller waits for orders only through the context's whole
+  queue. A bindless handle is not stamped: a context that reads through one
+  sees another context's work only once the application orders it with a
+  fence, and Virgl offers no bindless textures to a guest. The iOS Simulator's llvmpipe and lavapipe have no driver thread and
+  run a context's work as it is submitted.
 - **Presentation:** The GPU transport thread owns renderer lifecycle. Fenced
   Virgl submissions retire on host timeline cookies with bounded poll backoff
   (`deferred_fences.hpp`) and non-blocking pending queue notifications; state
   mutations wait for deferred fences, and a refused command fails alone. AppKit
   and UIKit share the Metal presentation layer, presenting exported Metal
   textures directly when shapes match and using CPU readback otherwise (Venus
-  scanouts stay native Metal textures). iOS presents on guest flush at 60 Hz,
+  scanouts stay native Metal textures). A scanout whose texture is still busy
+  keeps the previous picture and is presented, with no readback, once the
+  texture is ready; a picture held back for 100 ms while flushes of it keep
+  arriving makes the next flush wait for the GPU to finish it, for a frame
+  (about 16 ms) at most and never for work still on a driver thread: a
+  picture not done by then stays held, and the next wait is 100 ms away. iOS presents on guest flush at 60 Hz,
   or display-link paced at 120 Hz when granted (`present_pacer.hpp`,
   [Display refresh rate](../Kernarium/README.md#display-refresh-rate)). VNC is
   a macOS diagnostic consumer with asynchronous readback when connected;
@@ -142,9 +197,87 @@ derived from guest state: host writes stay within attached resource backings,
 control-queue reply descriptors, declared Venus reply windows and bound
 transform-feedback ranges. Destroyed render-pass attachment views/images,
 unexposed entry points, null required handles, shaderless pipeline stages,
-failed asynchronous memory binds and `VK_KHR_pipeline_binary` requests mark the
-context lost or fail safely before reaching the driver. Host image copies
+acceleration-structure descriptor writes that name no structure, indirect
+acceleration-structure builds on a device that did not enable them, failed
+asynchronous memory binds and `VK_KHR_pipeline_binary` requests mark the
+context lost or fail safely before reaching the driver. A physical-device query
+of an extension the guest was not offered answers an empty result, or marks the
+context lost when it has none, and a mesh draw of a device that did not enable
+`VK_EXT_mesh_shader`, or the creation of an acceleration structure by one that
+did not enable `VK_KHR_acceleration_structure`, marks it lost, because the host
+runtime forwards such a command to an entry the device lacks. Host image copies
 validate extents and memory bounds without leaking unwritten host bytes.
+The Metal driver's command paths use only the part of a first, a count, an
+index or an offset that lies inside what it names and ignore the rest, because
+the host builds compile its assertions out: the fixed-size arrays of command
+buffer state (transform feedback buffers and counters, per-attachment blend
+state, viewports, scissors, sample locations, vertex bindings, colour
+attachments and the locations a command or a pipeline gives them, descriptor
+sets, dynamic buffers, push constants), the bindings
+and elements of a descriptor write or copy, the layers of a clear, the queries
+a command names in a pool, and the attachments and subpasses of a render pass.
+A descriptor write that carries no array of its descriptors writes none. A
+command that makes the GPU read or write a buffer fails the command buffer, and
+does not reach the GPU, when the buffer is the null handle or has no memory (a
+fill and an update included) or the bytes the command names do not lie in it:
+the arguments and the count word of an indirect draw or dispatch, the counter of
+a byte-count draw (whose stride is not zero) and of a transform feedback, the
+predicate of a conditional rendering, a buffer marker, an update or a copy of
+buffers, the destination of a copy of query results, and the bytes a copy between
+a buffer and an image reads or writes (rows of the row length, slices of the
+image height, in the blocks of the format). The mip level, texels and layers a
+region of such a copy names must lie in the image (a 3D image has one layer,
+whatever it is made to be seen as), and a region that cannot be
+converted (a row length or image height below the extent, or one a row cannot
+hold) fails the command buffer. Binding a buffer or an image to memory it does
+not fit is refused. A fill of a bound buffer stops at its end. An indirect draw
+that reads its count on the GPU draws the lesser of its maximum and that count,
+so the draws that do not fit the buffer are left out and a maximum larger than
+the buffer is not an error. No indirect draw runs more draws than the
+advertised `maxDrawIndirectCount`, and a stride of zero runs one. The commands
+that name a range by address (`VK_KHR_device_address_commands`) are held to a range inside
+a memory object: the indirect draws (clipped the same way) and dispatches, the
+byte-count counter, the counters and buffers of transform feedback, the
+predicate, the buffer marker, the destination of a copy of query results, the
+vertex and index buffers they bind, and the bytes a copy of memory, an update or
+a fill writes: the bytes the command names, held to the memory object from the
+address of its destination whatever size that range claims. A copy between
+memory and an image is held to the range claimed as well. A range of no bytes
+is valid at any address. A command buffer remembers the last eight memory
+objects it found an address in, so that check is a compare, and takes the
+device's lock and walks its allocations only for an object it has not used
+since the last free of memory. The vertex buffer of the runtime's own draws (a
+clear of an attachment, a blit, a resolve) comes out of the command buffer's
+pool and is bound by its address; the command buffer holds that one bind only
+while the driver runs the command that mapped it, and no address a command of
+the application names reaches the pool. It also keeps every memory object a command
+names, up to 4096, and fails with `VK_ERROR_TOO_MANY_OBJECTS` when a full list
+holds only memory that is still there. A submit of a command buffer that failed
+recording, or that names memory freed since it was recorded, loses the queue
+instead of running it; memory freed after the submit, while the GPU still runs
+the work, is not held back.
+A write of a descriptor of a buffer, image or texel buffer type that has no array
+of infos is queued without a copy of the array. `vkGetQueryPoolResults` reads the queries
+of the pool and writes the results that fit in the data it is given.
+The iOS Simulator's software driver records commands for later and does not
+pass through these paths. Object creation (the create-info of pipelines,
+pipeline layouts, descriptor set layouts, render passes, image views, query
+pools and descriptor update templates), the other `vkGet*` commands and the
+builds of acceleration structures (whose geometry and scratch addresses are not
+looked up in a memory object) are not covered by these paths.
+The renderer's input validation (`vkr_validate`) ends the context of a command
+that breaks a Vulkan valid-usage rule which the device's own limits or the
+command's own arrays decide: viewport, scissor, vertex-binding, descriptor-set
+and push-constant ranges, vertex input, colour and layer counts of a rendering
+and of a framebuffer, clear rectangles, render pass, pipeline layout,
+descriptor set layout and descriptor pool creation, specialization entries,
+image view ranges, and a `pNext` chain that repeats a structure type. It logs
+the command and the rule once and refuses only input a rule makes invalid: a
+field the specification says the device ignores is served, such as the
+inheritance info of a primary command buffer, of one that continues no render
+pass, or of one that names a render pass. A valid call pays integer compares on
+values its handler already reads; the limits are the physical device's, copied
+when the device is created.
 `vkCreatePipelineCache` ignores guest data and `vkGetPipelineCacheData` returns
 an empty cache so guests cannot feed serialized pipelines to the host driver
 (guest SPIR-V still enters SPIR-V-to-NIR).
@@ -194,6 +327,89 @@ shrinks advertised heaps and budgets to its headroom.
   [kernel contract](../kernel/common/README.md#devices)); release-only commands
   do not reset a holder's idle time. `read_graphics_memory` exposes quiet
   holders for Andarium's `GraphicsReclaim`.
+- **Acceleration structures:** A structure made in a buffer that has its
+  memory is placed there at once; one made before its buffer has memory is
+  placed when it is first used, and has no address if the buffer is destroyed
+  first. It lives in the guest's
+  own buffer memory at the buffer's address, so it costs nothing beyond that
+  buffer and the padding below; one bound to host-visible memory gets a private
+  heap of its own, which the pool counts and which stays resident until the
+  last submission that uses the structure has finished. Metal places a structure at the
+  alignment the device reports for heaps, which the driver reads from the
+  device (1 KiB on some GPUs, 16 KiB on others) and Vulkan's 256 bytes does not
+  cover, so the size the driver reports for a structure carries
+  that alignment less 256 bytes as padding. A device that makes its first
+  structure also holds, counted by the pool, a 4 KiB control block, an address
+  table of 128 KiB (8192 slots) that grows as structures are made, and an empty top-level
+  structure, and the first command that needs one, such as a top-level
+  build or a build over boxes, compiles four small Metal programs. The first descriptor set layout with an acceleration-structure
+  binding, or a mutable binding that may hold one, makes the same table and
+  control block. A guest that makes no structure and binds none, and a device
+  with the gate closed or a GPU without ray tracing, hold none of it, create
+  every descriptor set layout as without the extension, and refuse a structure
+  made through `vkCreateAccelerationStructure2KHR` and a shader that declares
+  the ray query capability. Build scratch is the guest's memory, and a top-level structure's scratch
+  also holds its converted instances (72 bytes each), as a bottom-level
+  structure's holds its boxes (24 bytes each), in updates as well as builds.
+- **Boxes:** Metal tests a ray against a box as one with open faces, where a
+  Vulkan box is closed, so a build copies each box to its scratch a little
+  larger (on each axis, by a few parts in a million of that axis's largest
+  coordinate, up to 1e38, since Metal finds nothing in a box with a bound near
+  2^127) and Metal builds from the copy. A box stride of 0, 8 or 16 bytes is
+  valid, as is any multiple of 8. A ray that only touches a face, an edge or a corner is
+  a candidate, and so may be one that passes just outside; the shader decides
+  what hits. A box Vulkan takes as inactive stays inactive, and a box with an
+  infinite bound is passed on as given, which Metal does not trace reliably.
+- **Address table:** Work that is already submitted reads the table through a
+  control block and sees only the memory its submission made resident, so a
+  larger table is filled and made resident first, takes every change the old
+  one takes, and is named by the control block only once everything submitted
+  before it has reported; the table it replaces is freed once nothing that
+  could have read it is running. A replacement is made large enough for every
+  structure the table in use can still take, so making a structure waits for
+  the GPU only once that table is fifteen sixteenths full and the replacement
+  still waits for work: it then waits for that work, holding no lock, for two
+  seconds and returns `VK_ERROR_OUT_OF_DEVICE_MEMORY` if it has not run.
+- **Serialization:** A bottom-level structure over triangles or boxes
+  serializes completely, in both kinds of memory. A top-level structure bakes
+  the identifiers of its instances' structures into Metal's data, which cannot
+  be remapped, so a blob of one is reported incompatible by
+  `vkGetDeviceAccelerationStructureCompatibilityKHR` and deserializing into a
+  top-level structure ends the command buffer with `VK_ERROR_FEATURE_NOT_PRESENT`;
+  cloning one works.
+- **Misuse:** Calls the driver cannot serve do not reach Metal: sizes of a
+  build the device cannot make are zero, a build into a structure smaller than
+  its sizes, a range outside its buffer or pool, a null or missing array, a
+  count or stride past the limits and a structure of another type than the
+  query's end the command buffer with an error or return an error, and the
+  host-side commands of the extension and indirect builds are present and
+  return `VK_ERROR_FEATURE_NOT_PRESENT`.
+- **Ray queries:** A ray query is a Metal `intersection_query` in the shader's
+  function, and every ray query variable of a shader, whatever its array
+  nesting, is one element of an array of them. An acceleration-structure
+  descriptor is the structure's 8-byte device address; Metal traces against an
+  identifier, which the shader finds from the address in the device's address
+  table, and an address the table does not know (or a null one) traces the
+  empty structure. A procedural primitive stays a candidate until the shader
+  generates a hit, which must lie inside the ray's range and in front of the
+  committed one. A triangle is front facing when it is clockwise, as in
+  Vulkan. A ray query variable that is copied, as a by-value argument is,
+  names the query it was last copied from, as long as the original is not used
+  after the copy; a copy into an element of an array is refused. A ray that
+  starts and ends at one distance still tests its start. The instance
+  shader-binding-table
+  record offset reads 0, since Metal's ray query cannot report it, and
+  triangle vertex positions (position fetch) are not advertised. A ray that
+  meets two triangles at their shared edge may be reported for neither, where
+  Vulkan's watertight test reports exactly one. Metal gives every query of a
+  function private memory of its own when the pipeline is made, which the
+  device memory budget does not count, so queries that are not live together
+  share one and a function with more than 64 is refused with
+  `VK_ERROR_OUT_OF_DEVICE_MEMORY`.
+- **Idle release:** a Venus context quiet for two idle intervals has the host's
+  Vulkan devices release the command storage they keep for reuse; critical
+  memory pressure and a pool refusal release it too, beside the OpenGL
+  driver's caches.
 - **Guest memory report:** When budgeted, the device advertises
   `VIRTIO_GPU_F_UML_MEMORY_REPORT` ([`kernel/common/gpu`](../kernel/common/gpu/README.md))
   so the guest kernel (`gpu_memory_report`) can query budget, usage, refusals
@@ -243,6 +459,42 @@ Run-time guarantees of the patched host KosmicKrisp driver
 - A render pass's direct primitive restart draws are unrolled ahead of its
   encoder rather than between draws; where the command buffer may already have
   written what they read, only a long pass is split for it.
+- A shader that declares a float32 denormal mode gets it, in arithmetic,
+  derivatives, float atomic adds, `frexp`, `ldexp`, `FaceForward`, shadow
+  lookups and group min, max and scans: `DenormPreserve` runs in exact integer
+  arithmetic (the hardware result where operands and result are ordinary) and
+  `DenormFlushToZero` flushes what the GPU passes through. Shaders that declare
+  none compile to the same Metal source as before. Only float32 modes are
+  advertised (`denormBehaviorIndependence` is 32-bit only). One corner differs
+  from IEEE: a flush result that rounds up from the subnormal range to the
+  smallest normal number comes out zero. A preserved `pow`, `exp2` or `log2` is
+  accurate to Vulkan's bounds for them, not exact, and `pow` of a NaN
+  exponent or a NaN with a zero exponent is the library's, which Vulkan leaves
+  undefined.
+- Destroying a queue answers every commit it ever made first, replays and
+  first submissions alike, on the live Metal queue and on every one it retired
+  before. The wait ends when nothing has been answered for 5 s, or after 30 s
+  if answers keep arriving a few at a time. What is still unanswered then is
+  given up: the device is lost, one line says how much was left, and no commit
+  record keeps a native Metal queue referenced. A record outlives its queue as
+  before, so a late report from Metal finds it whole and releases nothing twice.
+- Hardware ray tracing sits behind one gate in the driver: an Apple GPU of
+  family 9 or newer that traces from every shader stage, and either the host
+  process allowing it (`virgl_renderer_set_ray_tracing_allowed`, which the
+  x86-64 products make before the renderer first uses the driver and withdraw
+  with the renderer, and no other product does) or
+  `MESA_KK_EXPERIMENTAL=ray_tracing`, which host tests set. It is off by
+  default. With the gate closed the driver advertises neither
+  `VK_KHR_acceleration_structure` nor `VK_KHR_ray_query` and keeps its single
+  memory type, and holds nothing for either. With it open the device has a
+  device-only memory type in front of the unified one: Metal private storage
+  in a placement heap, which the CPU never maps, so `vkMapMemory` and host
+  image copies refuse it. Host-transfer and linear images, and every buffer
+  and image that may be exported, use the unified type, and the host image
+  copy properties say that memory type requirements differ between images.
+  Venus then shows the guest three types, the device-only one, a
+  device-local one and the host-visible one. What the pool counts for it is in
+  the [device memory budget](#device-memory-budget).
 
 ### Apple8 (A15) device behaviour
 

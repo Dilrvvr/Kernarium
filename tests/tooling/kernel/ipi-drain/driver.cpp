@@ -4,10 +4,15 @@
 // idle cycle costs and what it does with the IPI wake pipe: one kevent() for a
 // wake by the deadline or the stop descriptor and nothing else, no look at the
 // pipe when the wait found it empty and no vector is pending, one drain at
-// most, and no vector lost or delayed when a sender races the wait.
+// most, and no vector lost or delayed when a sender races the wait. It also
+// checks the two host clocks: the timer poll, the idle wait and the dispatch
+// they make read the Darwin continuous clock, through the timebase read once,
+// and never the adjusted CLOCK_MONOTONIC behind os_nsecs(), which the guest's
+// own clocks read.
 #include <atomic>
 #include <cassert>
 #include <cerrno>
+#include <cstdint>
 #include <csetjmp>
 #include <cstdio>
 #include <cstdlib>
@@ -15,6 +20,7 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <functional>
+#include <mach/mach_time.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -27,12 +33,17 @@
 
 extern "C" {
 #include "irq.h"
+int darwin_clock_init(void);
+unsigned long long darwin_poll_nsecs(void);
 void os_init_smp(void);
 void os_idle_sleep(void);
 int os_send_ipi(int cpu, int vector);
 void os_raise_local_ipi(int vector);
 int os_timer_create(void);
 int os_timer_one_shot(int cpu, unsigned long long nsecs);
+int os_timer_set_interval(int cpu, unsigned long long nsecs);
+void darwin_timer_poll(struct uml_pt_regs *regs);
+void darwin_timer_enable_cooperative(void);
 void os_timer_disable(int cpu);
 long long os_nsecs(void);
 }
@@ -40,9 +51,21 @@ long long os_nsecs(void);
 // The host calls an idle cycle makes, counted while the tracked thread runs.
 // A wait is a kevent() that may block: it asks for events.
 static thread_local bool tracked = false;
+// Exercise the fractional timebase used by Apple silicon without relying
+// on the local machine's timebase or the resolution of a live reading. While
+// the clocks are simulated, CLOCK_MONOTONIC is read for real but carries an
+// offset, so a step or a rate difference of the adjusted clock can be shown to
+// leave the poll clock alone.
+static constexpr uint32_t apple_numer = 125, apple_denom = 3;
+static thread_local bool simulated_clock = false;
+static thread_local uint32_t simulated_numer = apple_numer, simulated_denom = apple_denom;
+static thread_local kern_return_t simulated_timebase_status = KERN_SUCCESS;
+static thread_local uint64_t simulated_clock_ticks;
+static thread_local unsigned simulated_clock_reads, simulated_timebase_calls, adjusted_clock_reads;
+static thread_local long long adjusted_clock_offset_ns;
 static std::atomic<int> polls{0}, reads{0}, selects{0}, sigmasks{0}, kevents{0}, waits{0};
 // The last wait's change list and timeout, as it was called.
-struct Wait { int changes; bool timer_add, timer_delete, timeout; long long timeout_ns; };
+struct Wait { int changes; bool timer_add, timer_delete, timeout; long long timeout_ns; long long timer_ns; unsigned timer_fflags; };
 static Wait last_wait;
 // Run once, on the tracked thread, as the next wait returns or as the next
 // vectors are handed over: a sender that races exactly there.
@@ -55,6 +78,37 @@ template <typename T> static T next_symbol(const char *name) {
 	return reinterpret_cast<T>(dlsym(RTLD_NEXT, name));
 }
 extern "C" {
+kern_return_t mach_timebase_info(mach_timebase_info_t value) {
+	if (simulated_clock) {
+		++simulated_timebase_calls;
+		if (simulated_timebase_status == KERN_SUCCESS) *value = {simulated_numer, simulated_denom};
+		return simulated_timebase_status;
+	}
+	static auto real = next_symbol<kern_return_t (*)(mach_timebase_info_t)>("mach_timebase_info");
+	return real(value);
+}
+
+uint64_t mach_continuous_time(void) {
+	if (simulated_clock) {
+		++simulated_clock_reads;
+		return simulated_clock_ticks;
+	}
+	static auto real = next_symbol<uint64_t (*)(void)>("mach_continuous_time");
+	return real();
+}
+
+int clock_gettime(clockid_t clock, struct timespec *value) {
+	static auto real = next_symbol<int (*)(clockid_t, struct timespec *)>("clock_gettime");
+	int result = real(clock, value);
+	if (simulated_clock && clock == CLOCK_MONOTONIC && result == 0) {
+		++adjusted_clock_reads;
+		long long ns = value->tv_sec * 1000000000LL + value->tv_nsec + adjusted_clock_offset_ns;
+		value->tv_sec = ns / 1000000000LL;
+		value->tv_nsec = ns % 1000000000LL;
+	}
+	return result;
+}
+
 int poll(struct pollfd *fds, nfds_t count, int timeout) {
 	static auto real = next_symbol<int (*)(struct pollfd *, nfds_t, int)>("poll");
 	if (tracked) polls++;
@@ -81,11 +135,16 @@ int kevent(int queue, const struct kevent *changes, int nchanges, struct kevent 
 	kevents++;
 	if (nevents <= 0) return real(queue, changes, nchanges, events, nevents, timeout);
 	waits++;
-	Wait seen{nchanges, false, false, timeout != nullptr, timeout ? timeout->tv_sec * 1000000000LL + timeout->tv_nsec : 0};
+	Wait seen{nchanges, false, false, timeout != nullptr, timeout ? timeout->tv_sec * 1000000000LL + timeout->tv_nsec : 0, 0, 0};
 	for (int i = 0; i < nchanges; i++)
 		if (changes[i].filter == EVFILT_TIMER) {
 			seen.timer_add |= (changes[i].flags & EV_ADD) != 0;
 			seen.timer_delete |= (changes[i].flags & EV_DELETE) != 0;
+			if (changes[i].flags & EV_ADD) {
+				seen.timer_fflags = changes[i].fflags;
+				assert(seen.timer_fflags == (NOTE_NSECONDS | NOTE_CRITICAL));
+				seen.timer_ns = changes[i].data;
+			}
 		}
 	last_wait = seen;
 	int result;
@@ -135,9 +194,13 @@ static std::atomic<bool> timer_fired{false};
 static std::jmp_buf init_escape;
 static bool initializing = false;
 static int stop_pipe[2] = {-1, -1};
+// A panic the test expects, named by a part of its message.
+static std::jmp_buf panic_escape;
+static const char *expected_panic = nullptr;
 extern "C" {
 int uml_ncpus = 2;
 void panic(const char *format, ...) {
+	if (expected_panic && strstr(format, expected_panic)) std::longjmp(panic_escape, 1);
 	// os_init_smp() ends by asking the carrier machinery, which this test
 	// does not start, to name CPU0. Everything it sets up has been done by then.
 	if (initializing && strstr(format, "fixed carrier")) std::longjmp(init_escape, 1);
@@ -168,7 +231,10 @@ void darwin_irq_idle_end(void) {}
 // wait its second. A result of DARWIN_IRQ_HANDLED says it collected an edge.
 static std::atomic<int> dispatch_calls{0};
 static int first_dispatch_result = 1;
-int darwin_irq_dispatch(int, unsigned long long, struct uml_pt_regs *) {
+// The clock reading each dispatch of the cycle was handed.
+static std::vector<unsigned long long> dispatch_nows;
+int darwin_irq_dispatch(int, unsigned long long now, struct uml_pt_regs *) {
+	dispatch_nows.push_back(now);
 	return dispatch_calls++ == 0 ? first_dispatch_result : 1;
 }
 int os_set_fd_block(int fd, int blocking) {
@@ -202,14 +268,16 @@ struct Cycle {
 };
 static Cycle run_cycle() {
 	handled.clear();
+	dispatch_nows.clear();
 	timer_fired = false;
 	polls = reads = selects = sigmasks = kevents = waits = 0;
 	dispatch_calls = 0;
-	long long start = os_nsecs();
+	// Timed on a clock the counts of the poll and adjusted clocks do not see.
+	long long start = (long long)clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
 	tracked = true;
 	os_idle_sleep();
 	tracked = false;
-	Cycle result{(double)(os_nsecs() - start) / 1e6, polls, reads, kevents, waits, selects, sigmasks, timer_fired, 0, last_wait};
+	Cycle result{(double)((long long)clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - start) / 1e6, polls, reads, kevents, waits, selects, sigmasks, timer_fired, 0, last_wait};
 	for (const Handled &entry : handled) result.mask |= entry.mask;
 	return result;
 }
@@ -256,12 +324,215 @@ static Cycle cycle_ended_by_ipi(double deadline_ms, unsigned vector) {
 	return Cycle{};
 }
 
+// The poll clock before darwin_clock_init() stops the program: dividing by a
+// timebase that was never read would crash with no hint of the cause.
+static void check_uninitialized_clock() {
+	expected_panic = "poll clock is read before";
+	if (setjmp(panic_escape) == 0) {
+		(void)darwin_poll_nsecs();
+		assert(!"the poll clock refuses to run without a timebase");
+	}
+	expected_panic = nullptr;
+	std::puts("uninitialized poll clock stops ok");
+}
+
+// A host that cannot give a timebase, or gives a degenerate one, fails the
+// start of the program; one good answer is read once and cached.
+static void check_clock_init() {
+	simulated_timebase_calls = 0;
+	assert(darwin_clock_init() == 0);
+	assert(simulated_timebase_calls == 1);
+	for (int i = 0; i < 1000; i++) (void)darwin_poll_nsecs();
+	assert(simulated_timebase_calls == 1);
+	// A refusal is an error even when an earlier answer is still stored.
+	simulated_timebase_status = KERN_FAILURE;
+	assert(darwin_clock_init() == -EINVAL);
+	simulated_timebase_status = KERN_SUCCESS;
+	simulated_numer = 0;
+	assert(darwin_clock_init() == -EINVAL);
+	simulated_numer = apple_numer;
+	simulated_denom = 0;
+	assert(darwin_clock_init() == -EINVAL);
+	// The degenerate answer was stored; reading the clock still stops.
+	expected_panic = "poll clock is read before";
+	if (setjmp(panic_escape) == 0) {
+		(void)darwin_poll_nsecs();
+		assert(!"a zero timebase denominator stops the poll clock");
+	}
+	expected_panic = nullptr;
+	simulated_denom = apple_denom;
+	assert(darwin_clock_init() == 0);
+	std::puts("clock init ok");
+}
+
+// Ticks to nanoseconds as a 128-bit product would give them, wherever the
+// 64-bit product overflows too.
+static void check_clock_conversion() {
+	struct Case { uint32_t numer, denom; uint64_t ticks; };
+	const uint64_t first_overflow = UINT64_MAX / apple_numer + 1;
+	const Case cases[] = {
+		{apple_numer, apple_denom, 0},
+		{apple_numer, apple_denom, 101},
+		{apple_numer, apple_denom, first_overflow - 1},
+		{apple_numer, apple_denom, first_overflow},
+		{apple_numer, apple_denom, first_overflow + 1},
+		{1, 1, UINT64_MAX},
+		{1, UINT32_MAX, UINT64_MAX},
+		{UINT32_MAX, UINT32_MAX, UINT64_MAX},
+		{UINT32_MAX, UINT32_MAX, UINT64_MAX - 1},
+		{UINT32_MAX - 1, UINT32_MAX, UINT64_MAX},
+		{3, 125, UINT64_MAX},
+	};
+	for (const Case &c : cases) {
+		simulated_numer = c.numer;
+		simulated_denom = c.denom;
+		assert(darwin_clock_init() == 0);
+		simulated_clock_ticks = c.ticks;
+		auto expected = static_cast<unsigned __int128>(c.ticks) * c.numer / c.denom;
+		assert(expected <= UINT64_MAX);
+		assert(darwin_poll_nsecs() == static_cast<unsigned long long>(expected));
+	}
+	simulated_numer = apple_numer;
+	simulated_denom = apple_denom;
+	assert(darwin_clock_init() == 0);
+	std::puts("continuous clock conversion ok");
+}
+
+static void advance_clock(uint64_t nsecs) {
+	assert(nsecs % simulated_numer == 0);
+	simulated_clock_ticks += nsecs / simulated_numer * simulated_denom;
+}
+static unsigned long long poll_clock() { return darwin_poll_nsecs(); }
+
+// The timer poll compares a deadline with the poll clock only. The adjusted
+// clock the guest reads may step or run at another rate and the deadline does
+// not move: the two never meet in one value.
+static void check_deadline_poll() {
+	constexpr long long ms = 1000000;
+	simulated_clock_ticks = 0;
+	advance_clock(1000 * ms);
+	adjusted_clock_reads = simulated_clock_reads = 0;
+	assert(os_timer_one_shot(0, 10 * ms) == 0);
+	assert(simulated_clock_reads == 1 && adjusted_clock_reads == 0);
+	darwin_timer_poll(nullptr);
+	assert(simulated_clock_reads == 2 && adjusted_clock_reads == 0 && !timer_fired);
+
+	adjusted_clock_offset_ns = 3600 * 1000 * ms;
+	darwin_timer_poll(nullptr);
+	assert(!timer_fired && adjusted_clock_reads == 0);
+	advance_clock(10 * ms - apple_numer);
+	darwin_timer_poll(nullptr);
+	assert(!timer_fired);
+	advance_clock(apple_numer);
+	darwin_timer_poll(nullptr);
+	assert(timer_fired && adjusted_clock_reads == 0);
+	adjusted_clock_offset_ns = 0;
+
+	// os_nsecs() is the other clock: one read of it, none of the poll clock,
+	// and it carries the step.
+	simulated_clock_reads = adjusted_clock_reads = 0;
+	long long before = os_nsecs();
+	adjusted_clock_offset_ns = 5000 * ms;
+	long long after = os_nsecs();
+	adjusted_clock_offset_ns = 0;
+	assert(adjusted_clock_reads == 2 && simulated_clock_reads == 0);
+	assert(after - before >= 5000 * ms && after - before < 35000 * ms);
+
+	// A periodic timer keeps its phase across a delayed checkpoint and fires
+	// only once on that checkpoint.
+	timer_fired = false;
+	assert(os_timer_set_interval(0, 10 * ms) == 0);
+	advance_clock(35 * ms);
+	darwin_timer_poll(nullptr);
+	assert(timer_fired);
+	timer_fired = false;
+	advance_clock(5 * ms - apple_numer);
+	darwin_timer_poll(nullptr);
+	assert(!timer_fired);
+	advance_clock(apple_numer);
+	darwin_timer_poll(nullptr);
+	assert(timer_fired);
+
+	os_timer_disable(0);
+	std::puts("deadline poll clock ok");
+}
+
+// Taking the clock over from the process timer re-bases every armed deadline
+// on the poll clock: one read of it, none of the adjusted clock, and the whole
+// delay from that read.
+static void check_enable_cooperative() {
+	constexpr long long ms = 1000000;
+	timer_fired = false;
+	assert(os_timer_one_shot(0, 40 * ms) == 0);
+	advance_clock(30 * ms);
+	adjusted_clock_reads = simulated_clock_reads = 0;
+	adjusted_clock_offset_ns = 3600 * 1000 * ms;
+	darwin_timer_enable_cooperative();
+	adjusted_clock_offset_ns = 0;
+	assert(simulated_clock_reads == 1 && adjusted_clock_reads == 0);
+	advance_clock(40 * ms - apple_numer);
+	darwin_timer_poll(nullptr);
+	assert(!timer_fired);
+	advance_clock(apple_numer);
+	darwin_timer_poll(nullptr);
+	assert(timer_fired);
+	// A timer that is no longer armed stays so.
+	timer_fired = false;
+	advance_clock(100 * ms);
+	darwin_timer_enable_cooperative();
+	darwin_timer_poll(nullptr);
+	assert(!timer_fired);
+	std::puts("cooperative takeover on the poll clock ok");
+}
+
+// The idle wait asks the host for the time left on the poll clock, hands the
+// dispatches that clock, and an early wake leaves the timer for the next wait
+// to ask for the rest: it neither fires early nor loops.
+static void check_idle_deadline() {
+	constexpr long long ms = 1000000;
+	// The first wait creates the CPU's queue; the ones counted below only use it.
+	assert(os_timer_one_shot(0, 2 * ms) == 0);
+	(void)run_cycle();
+	timer_fired = false;
+	assert(os_timer_one_shot(0, 40 * ms) == 0);
+	unsigned long long start = poll_clock();
+	advance_clock(15 * ms);
+	unsigned long long before = poll_clock();
+	after_wait = [] { advance_clock(10 * ms); };
+	adjusted_clock_reads = 0;
+	Cycle early = run_cycle();
+	assert(adjusted_clock_reads == 0);
+	assert(one_wait(early) && early.wait.timer_add && early.wait.timer_ns == 25 * ms);
+	// A relative critical timer: the host's stall watch relies on both flags,
+	// and a continuous or absolute one would count another clock.
+	assert(early.wait.timer_fflags == (NOTE_NSECONDS | NOTE_CRITICAL));
+	assert(!early.timer);
+	assert(dispatch_nows.size() == 2 && dispatch_nows[0] == before && dispatch_nows[1] == before + 10 * ms);
+	after_wait = [] { advance_clock(15 * ms); };
+	Cycle rest = run_cycle();
+	assert(one_wait(rest) && rest.wait.timer_add && rest.wait.timer_ns == 15 * ms);
+	assert(rest.timer);
+	assert(dispatch_nows.size() == 2 && dispatch_nows[1] == start + 40 * ms);
+	assert(adjusted_clock_reads == 0);
+	os_timer_disable(0);
+	std::puts("idle wait on the poll clock ok");
+}
+
 int main() {
+	simulated_clock = true;
+	check_uninitialized_clock();
+	check_clock_init();
+	check_clock_conversion();
 	assert(pipe(stop_pipe) == 0 && os_set_fd_block(stop_pipe[0], 0) == 0);
 	initializing = true;
 	if (setjmp(init_escape) == 0) os_init_smp();
 	initializing = false;
 	assert(os_timer_create() == 0);
+	check_deadline_poll();
+	check_enable_cooperative();
+	check_idle_deadline();
+	simulated_clock = false;
+	assert(darwin_clock_init() == 0);
 	pthread_t self = pthread_self();
 
 	// The first wait creates the CPU's queue; later ones only use it.

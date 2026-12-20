@@ -38,7 +38,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  1 file changed, 42 insertions(+), 3 deletions(-)
 
 diff --git a/arch/um/drivers/mconsole_kern.c b/arch/um/drivers/mconsole_kern.c
-index d9753c60ac429c5b1fdb3a556c38934c89112357..8ea8da2987580eab09eb6eb8ba042db5821115f6 100644
+index 100078a6f9c8d1b6d3a471997dfce1c29d480d34..e6bd80f969f367dfd80ab26cc238030c3ddd3078 100644
 --- a/arch/um/drivers/mconsole_kern.c
 +++ b/arch/um/drivers/mconsole_kern.c
 @@ -222,7 +222,9 @@ void mconsole_proc(struct mc_request *req)

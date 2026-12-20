@@ -376,7 +376,7 @@ index a4eb1ce101ab427c58a14bc1568deb1452def089..bfa6ec0cae2b1411ae8231d6d847d552
  	vu_unregister_cmdline_devices();
  }
 diff --git a/arch/um/include/shared/os.h b/arch/um/include/shared/os.h
-index a16addbe5156b969bf5f24601e856d66862b0d64..8cb052fcd5234fa82918bb590608c99dd6903235 100644
+index a44a2eac7938690586c366b346d5f35d602b2d1e..9d569d950a74d8b6e96ab4cdf51bcc123708fd35 100644
 --- a/arch/um/include/shared/os.h
 +++ b/arch/um/include/shared/os.h
 @@ -150,6 +150,7 @@ extern int os_open_file(const char *file, struct openflags flags, int mode);

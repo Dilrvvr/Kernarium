@@ -3,9 +3,12 @@
 #include "launcher.hpp"
 #include "block/android_boot.hpp"
 #include "block/android_display_edges.hpp"
+#include "block/android_language.hpp"
 #include "block/android_identity.hpp"
 #include "camera/camera_layout.hpp"
 #include "options.hpp"
+
+#include "KernariumHostFeatures.hpp"
 
 #include <algorithm>
 #include <array>
@@ -48,6 +51,12 @@ constexpr std::string_view safe_mode_option{"--android-safe-mode"};
  * request, in the grammar of android_display_edges.hpp. Every boot of the run
  * carries it, a restart included, and a recovery boot carries none. */
 constexpr std::string_view display_edges_option{"--android-display-edges="};
+/* The language a new Android's Setup Wizard starts in
+ * (uml::android::languageArgument): a tag of the form of android_language.hpp.
+ * Every boot of the run carries it but a recovery boot, and the guest takes it
+ * only while it has never run Android and holds no language of its own. A run
+ * that states none passes none. */
+constexpr std::string_view language_option{"--android-language="};
 constexpr std::string_view identity_option{"--android-identity="};
 constexpr std::string_view serial_option{"--android-serialno="};
 constexpr std::string_view net_mac_option{"--net-mac="};
@@ -58,9 +67,10 @@ constexpr std::string_view adb_authorization_prefix{
  * KernariumHostFeatures.hpp states it from the boot request). A Mac has no
  * Taptic Engine, so this launcher states none itself; a run that wants the
  * guest's vibrator for a CTS, VTS or protocol check passes the argument, which
- * is forwarded as given. A release's own command line may not carry it, nor
- * the camera layout (the vendor SKU), which a run passes itself or has
- * composed (--camera-layout=auto). */
+ * is forwarded as given, but for a recovery boot, which has no fingerprint
+ * sensor and is never told one (`kernarium::hostfeatures::forBoot`). A release's
+ * own command line may not carry it, nor the camera layout (the vendor SKU),
+ * which a run passes itself or has composed (--camera-layout=auto). */
 constexpr std::string_view hardware_sku_prefix{
 	"androidboot.product.hardware.sku="};
 /* Makes the guest list a device-orientation sensor, which Android's window
@@ -75,12 +85,6 @@ constexpr std::string_view orientation_prefix{
  * the field passes it; a release's own command line may not carry it. */
 constexpr std::string_view compass_prefix{
 	"androidboot.kernarium.compass="};
-/* Tells the guest its host offers Bluetooth: init starts the Bluetooth HAL, the
- * framework declares the Low Energy features and the stack comes up. Only a run
- * that serves the HAL's stream passes it; a release's own command line may not
- * carry it, or a host with no controller would start the stack. */
-constexpr std::string_view bluetooth_prefix{
-	"androidboot.kernarium.bluetooth="};
 /* Tells the guest its display is a 120 Hz one (the iOS runtime's
  * KernariumHostFeatures.hpp states it too). This launcher's display keeps its
  * 60 Hz mode and passes none; a release's own command line may not carry it. */
@@ -93,6 +97,8 @@ constexpr std::string_view high_refresh_prefix{
  * release command line sets it, and no product launcher has the option. */
 constexpr std::string_view wide_colour_option{"--wide-colour-boot-arg"};
 using uml::app::wide_colour_prefix;
+/* The application runtime reserves the same word (uml::android). */
+static_assert(wide_colour_prefix == uml::android::wideColourPrefix);
 #if UML_APP_COLOUR_TEST
 using uml::app::wide_colour_argument;
 #endif
@@ -112,6 +118,8 @@ struct AndroidOptions {
 	/* --android-display-edges=: the value the run's boots carry, empty for
 	 * none. */
 	std::string display_edges;
+	/* --android-language=: the tag the run's boots carry, empty for none. */
+	std::string language;
 	/* The EDID density the GPU device advertises; 0 advertises none. */
 	std::uint32_t dots_per_inch = 0;
 	/* --android-identity=: the file that holds this installation's serial
@@ -192,6 +200,10 @@ AndroidOptions parse_options(int argc, char *const argv[])
 						uml::android::displayEdgesPrefix))
 			throw std::invalid_argument(
 				"the Android screen shape follows --android-display-edges");
+		if (uml::android::carriesPrefix(argument,
+						uml::android::languagePrefix))
+			throw std::invalid_argument(
+				"the Android language follows --android-language");
 		if (uml::android::carriesPrefix(argument,
 						uml::android::serialPrefix))
 			throw std::invalid_argument(
@@ -291,6 +303,18 @@ AndroidOptions parse_options(int argc, char *const argv[])
 						check.verdict)} +
 					")");
 			options.display_edges = std::string{value};
+			continue;
+		}
+		if (argument.starts_with(language_option)) {
+			if (!options.language.empty())
+				throw std::invalid_argument(
+					"--android-language may be specified only once");
+			const auto value = argument.substr(language_option.size());
+			if (!uml::android::validLanguageTag(value))
+				throw std::invalid_argument(
+					"--android-language is not a language tag "
+					"(see android_language.hpp)");
+			options.language = std::string{value};
 			continue;
 		}
 		if (argument.starts_with(boot_mode_option)) {
@@ -444,6 +468,11 @@ void print_usage()
 			"      shape as the boot form of the display edges request, which every\n"
 			"      boot of the run but a recovery boot carries; W and H are the\n"
 			"      guest display's pixels; see android_display_edges.hpp)\n"
+			"  --android-language=TAG (the language a new Android's Setup Wizard\n"
+			"      starts in, as the tag Android stores for it, for example ja or\n"
+			"      zh-Hans-CN; every boot of the run but a recovery boot carries it,\n"
+			"      and the guest takes it only while it has never run Android and\n"
+			"      holds no language of its own; see android_language.hpp)\n"
 			"  --android-identity=/absolute/identity.json (this installation's serial\n"
 			"      number and eth0 address, made when absent or when the data disk is\n"
 			"      new; without it, or --android-serialno and --net-mac, the guest\n"
@@ -480,9 +509,13 @@ std::vector<std::string> boot_command_line(
 	const std::vector<std::string> &host_arguments,
 	const uml::android::Storage &storage, const uml::android::BootSelection &boot,
 	std::uint32_t dots_per_inch, const std::optional<std::string> &serial,
-	bool safe_mode, unsigned boot_index, std::string_view display_edges)
+	bool safe_mode, unsigned boot_index, std::string_view display_edges,
+	std::string_view language)
 {
-	auto forwarded = host_arguments;
+	/* The run's arguments reach every boot, and the SKU in them is the boot's
+	 * to state: the rule the iOS runtime states its features by. */
+	auto forwarded = kernarium::hostfeatures::argumentsForBoot(
+		host_arguments, boot.mode == uml::android::BootMode::recovery);
 	for (auto &argument : storage.kernelArguments(boot))
 		forwarded.push_back(std::move(argument));
 	/* The release the guest boots, as its files state it: the ahead-of-time
@@ -500,12 +533,12 @@ std::vector<std::string> boot_command_line(
 		uml::camera::layoutArgumentPrefix,
 		orientation_prefix,
 		compass_prefix,
-		bluetooth_prefix,
 		high_refresh_prefix,
 		uml::android::lcdDensityPrefix,
 		uml::android::hwTimeoutMultiplierPrefix,
 		uml::android::safeModePrefix,
 		uml::android::displayEdgesPrefix,
+		uml::android::languagePrefix,
 		wide_colour_prefix};
 	/* A run that has a serial number of its own drops the release's fixed
 	 * one; a run with none leaves the release's command line as it is. */
@@ -546,6 +579,14 @@ std::vector<std::string> boot_command_line(
 		std::fputs("Android: told the screen's shape at this boot\n",
 			   stderr);
 	}
+	/* The language is every boot's but recovery's: a guest that has been set
+	 * up ignores it, and one that has not is still waiting for it. */
+	if (auto tag = uml::android::languageArgument(
+		    language, boot.mode == uml::android::BootMode::recovery);
+	    !tag.empty()) {
+		forwarded.push_back(std::move(tag));
+		std::fputs("Android: told the language at this boot\n", stderr);
+	}
 	std::fprintf(
 		stderr,
 			"Android rootfs %s, %s boot, system disk %s, data disk %s\n",
@@ -561,18 +602,6 @@ std::vector<std::string> boot_command_line(
  * own and this host message carries neither. */
 void announce_identity(const uml::android::ResolvedIdentity &resolved)
 {
-	/* The Bluetooth values are the application's controller's: the launcher
-	 * has none and says only what became of them. */
-	if (resolved.outcome == uml::android::IdentityOutcome::kept &&
-	    resolved.bluetoothOutcome == uml::android::BluetoothOutcome::created)
-		std::fputs("Android: made the installation's Bluetooth values\n",
-			   stderr);
-	else if (resolved.outcome != uml::android::IdentityOutcome::unsaved &&
-		 resolved.bluetoothOutcome ==
-			 uml::android::BluetoothOutcome::unsaved)
-		std::fputs("Android: the Bluetooth values cannot be kept; this "
-			   "start uses values it will not keep\n",
-			   stderr);
 	switch (resolved.outcome) {
 	case uml::android::IdentityOutcome::created:
 		std::fputs("Android: made the installation's identity\n", stderr);
@@ -690,7 +719,8 @@ int main(int argc, char *argv[], char *envp[])
 			options.forwarded =
 				boot_command_line(
 					host_arguments, storage, boot, options.dots_per_inch,
-					serial, options.safe_mode, 0U, options.display_edges);
+					serial, options.safe_mode, 0U, options.display_edges,
+					options.language);
 			/* The mode the user gave picks the first boot's ramdisk only: a
 			 * guest that restarts has said what it wants in the disk's
 			 * bootloader message. */
@@ -698,7 +728,8 @@ int main(int argc, char *argv[], char *envp[])
 				[host_arguments, storage, serial,
 				 dots_per_inch = options.dots_per_inch,
 				 root = options.root, &normal_boot,
-				 display_edges = options.display_edges] {
+				 display_edges = options.display_edges,
+				 language = options.language] {
 					const auto next = storage.selectRestartBoot(root);
 					normal_boot = next.boot.kind() != uml::android::RamdiskKind::recovery;
 					if (next.bootloaderConsumed)
@@ -706,7 +737,7 @@ int main(int argc, char *argv[], char *envp[])
 					/* A restart is never a safe start. */
 					return boot_command_line(
 						host_arguments, storage, next.boot, dots_per_inch,
-						serial, false, 1U, display_edges);
+						serial, false, 1U, display_edges, language);
 				};
 		}
 		return uml::app::runEmbeddedKernel(

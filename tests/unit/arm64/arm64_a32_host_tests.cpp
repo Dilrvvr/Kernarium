@@ -416,7 +416,7 @@ void only_valid_entries_are_accepted()
 		refuse([mode](auto &r) {
 			r.pstate = (r.pstate & ~a32::psr_mode_mask) | mode;
 		});
-	/* Big-endian state: SETEND is undefined, so the kernel never sets E. */
+	/* Big-endian state: SETEND BE is undefined, so the kernel never sets E. */
 	refuse([](auto &r) { r.pstate |= a32::psr_e; });
 	/* IT bits belong to a Thumb state. */
 	refuse([](auto &r) {

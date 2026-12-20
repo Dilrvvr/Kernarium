@@ -50,14 +50,19 @@ public struct AdbMessage: Equatable, Sendable {
         self.payload = payload
     }
 
+    /// 32-bit byte sum of the payload used by adb protocol version 0x01000000.
+    public var payloadChecksum: UInt32 {
+        payload.reduce(UInt32(0)) { $0 &+ UInt32($1) }
+    }
+
     /// The header and payload as they go on the wire.
-    public func encoded() -> Data {
+    public func encoded(includingChecksum: Bool = false) -> Data {
         var data = Data(capacity: AdbWire.headerSize + payload.count)
         data.appendLittleEndian(command)
         data.appendLittleEndian(arg0)
         data.appendLittleEndian(arg1)
         data.appendLittleEndian(UInt32(payload.count))
-        data.appendLittleEndian(UInt32(0))
+        data.appendLittleEndian(includingChecksum ? payloadChecksum : UInt32(0))
         data.appendLittleEndian(~command)
         data.append(payload)
         return data

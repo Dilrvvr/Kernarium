@@ -60,6 +60,7 @@ concept HasStopCallback = requires(Provider provider) { provider.stop; };
 static_assert(!HasStopCallback<uml::network::Provider>);
 
 bool kernel_arguments_valid;
+bool console_argument_is_the_kernels;
 bool execution_option_was_stripped;
 bool kernel_inputs_were_mutable;
 unsigned long kernel_top_byte_ignore;
@@ -215,6 +216,16 @@ int run_kernel(int argc, char *const argv[], char *const envp[])
 				"--execution-engine");
 		});
 	kernel_arguments_valid = rootfs && root && root_type && environment;
+	const auto separator = std::ranges::find_if(
+		arguments, [](const char *argument) {
+			return std::strcmp(argument, "--") == 0;
+		});
+	const auto console = std::ranges::find_if(
+		arguments, [](const char *argument) {
+			return std::string_view{argument}.starts_with(
+				"mconsole.fd=");
+		});
+	console_argument_is_the_kernels = console < separator;
 	unsigned char mac[6]{};
 	unsigned int mtu{};
 	const unsigned char frame[4]{1, 2, 3, 4};
@@ -447,12 +458,16 @@ void test_run_boundary()
 	char argument_one[]{"--execution-engine=gadgets"};
 	char argument_two[]{"--jit-cache-budget=1G"};
 	char argument_three[]{"ncpus=1"};
+	char argument_four[]{"--"};
+	char argument_five[]{"for-init"};
 	char environment_zero[]{"UML_TEST=1"};
-	const char *arguments[]{
-		argument_zero, argument_one, argument_two, argument_three};
+	const char *arguments[]{argument_zero, argument_one, argument_two,
+		argument_three, argument_four, argument_five};
 	const char *environment[]{environment_zero, nullptr};
-	require(uml_emulator_run(emulator.get(), 4, arguments, environment) == 73,
+	require(uml_emulator_run(emulator.get(), 6, arguments, environment) == 73,
 		"kernel result was not returned");
+	require(console_argument_is_the_kernels,
+		"the kernel did not receive its console before \"--\"");
 	require(kernel_inputs_were_mutable &&
 		std::strcmp(argument_zero, "uml-test") == 0 &&
 		std::strcmp(argument_one, "--execution-engine=gadgets") == 0 &&

@@ -89,6 +89,14 @@ tests take a free native window via
 `tests/unit/memory/native_window_test_support.hpp`; AddressSanitizer ignores
 `mlock()`, so wired-RAM cases report unsupported there.
 
+Unit tests that open hardware video sessions (the video encoder and decoder
+tests and the other users that
+[`tests/support/video`](../tests/support/video/README.md) lists) take a lock
+of the user account, so the gates of different worktrees on one host run them in
+turn; the encoder's capability cache test discovers on the host once and runs
+its other cases over a scripted host, and `platform-video-encoder-cache-stand-in`
+runs them where no session can be opened.
+
 The `unit-gpu` test preset owns GPU workflow test selection (`uml_add_gpu_unit_test`
 requires a `gpu-` prefix; presets inheriting `unit-gpu` must not override its
 filter). GPU unit tests isolate Metal's shader cache in their scratch
@@ -159,7 +167,17 @@ production switches. Guests reach no host listener
 The serial harness boots each guest through the launcher's per-run initramfs
 and the [harness session](../tools/rootfs/boot-ramdisk/README.md#harness-session),
 keeping the emulator in the harness's process group with a watchdog so signals
-and timeouts always end the guest. Single-program guest checks run through
+and timeouts always end the guest. An emulator that printed its stop line and
+stays in `ps` state E for ten seconds, one still in that state after a stop
+request, and any emulator that stays in it for ten seconds, with its parent or
+without, is reported as its own error (`EmulatorExitStuck`) and sent no kill.
+No runner that starts an emulator (the guest harness, the Android test
+launcher, the GPU guest and CTS runners, `tools/boot_android.py`) starts one
+while it lasts: a process in the kernel's exit holds what the next guest
+needs, and the error asks for a restart of the host first. A stop asks the
+launcher to settle the host's GPU work, which takes up to five seconds,
+before the harness ends it by force. Single-program guest
+checks run through
 `tests/integration/support/run_guest_probe.py`. Override a kernel only as a
 whole matching bundle via `UML_MAINLINE_618_KERNEL_ARTIFACT_DIR`; never
 override individual files.
@@ -234,7 +252,21 @@ counts them and refuses a short store; `--leave-device-reports` runs anyway,
 and only `--move-device-reports` archives and clears the reports outside
 checkouts before starting). A tool that counts ends with exit status 10,
 printed with the refusal, when a kind is short and nothing was moved, and the
-iPad automation watch records it and stops instead of retrying. Android
+iPad automation watch records it and stops instead of retrying. The Android
+runner and the CTS device worker also ask the UI automation host for a system
+alert right before they install and before every launch, a test guest's erase
+included, and stop when one is up, naming only its kind. A question follows
+another only when a wait, an install or a move of the report store separates
+them. A host that cannot be asked is said, and the run goes on; a worker that
+is ending gives its erase's question a few seconds and leaves the guest
+unerased when none comes. The worker renews its lease before each device
+command that question makes, through
+`KERNARIUM_AUTOMATION_BEFORE_DEVICE_COMMAND`, which the automation script
+reads for one-shot commands only (`build`, `start` and `watch` ignore it and
+do not pass it on). `iproxy` and the report mover start only
+for a device on this Mac's USB cable, which the mover's check reads again after
+the reports are copied
+([alert check](../tests/integration/support/ios_device_alert.py)). Android
 recovery checks use a fresh disposable bundle with
 `TEST_RUNNER_KERNARIUM_ANDROID_BOOT_MODE=recovery`; never run wipe checks
 against an existing user bundle.
@@ -280,14 +312,12 @@ xcodebuild test -project Andarium/Andarium.xcodeproj -scheme Andarium \
   Simulator guest and needs the packaged Simulator Android runtime and staged
   system image ([Build](../Andarium/README.md#build)).
 - Simulator limitations: no VoiceOver speech, no camera (`simctl privacy`
-  cannot grant/revoke), no Bluetooth manager, no magnetometer, no iPhone
-  `UIDevice` rotation under portrait-only UI, and no Escape/Delete/Caps
-  Lock/F13/lone Shift/Globe or raw pointer-lock mouse motion.
-- Feature-gated suites: `ANDARIUM_BLUETOOTH_LE=on` (off by default),
-  `ANDARIUM_BACKGROUND_MODES=off` (on by default), `ANDARIUM_EDGES_SEARCH=full`
-  (`swift test -c release -Xswiftc -enable-testing`). Exit tests in
-  `andarium-core` refuse environments setting prefixes of `SWT_EXIT_TEST_ID`
-  (`ExitTestGuardTests`).
+  cannot grant/revoke), no magnetometer, no iPhone `UIDevice` rotation under
+  portrait-only UI, and no Escape/Delete/Caps Lock/F13/lone Shift/Globe or raw
+  pointer-lock mouse motion.
+- Feature-gated suites: `ANDARIUM_BACKGROUND_MODES=off` (on by default),
+  `ANDARIUM_EDGES_SEARCH=full`
+  (`swift test -c release -Xswiftc -enable-testing`).
 - `AndariumCoreTestSupport` links only into test targets and probes, never the
   production app. Each Swift test file's header documents its coverage and any
   opt-in switch (`ANDARIUM_*`, passed through `xcodebuild test` as
@@ -299,9 +329,13 @@ xcodebuild test -project Andarium/Andarium.xcodeproj -scheme Andarium \
 - Tooling CTests (`ctest -N -L tooling`) cover privacy manifests, touch
   feedback, acknowledgements, local xcconfig ignores, the shared `GuestHost/UI`
   folder's membership in each application and preview target, Send
-  feedback/Bluetooth settings, the AltStore configuration
-  (`andarium-altstore-configuration`), copy-mode document pickers, Release
-  archive checks (`andarium-release-archive`), and the iOS JIT debugger
+  feedback settings, the absence of any Bluetooth setting, the AltStore
+  configuration (`andarium-altstore-configuration`), copy-mode document
+  pickers, the iPad's number pads (`andarium-number-pad-keyboards`), the Metal
+  shader cache's launch call in both applications
+  (`andarium-metal-shader-cache-launch`), the start's uncaught-exception
+  handler (`andarium-uncaught-exception-note`), Release archive checks
+  (`andarium-release-archive`), and the iOS JIT debugger
   (`run_ios_device_android.py --engine jit` is the device JIT lane).
 
 ### UI automation on a device
@@ -429,7 +463,9 @@ Instruction semantics belong to the corpora, each owned by its README:
 [`a64-instruction-coverage.md`](a64-instruction-coverage.md), representative
 cases rather than exhaustive variant proof),
 [AArch32](../tests/unit/arm64/aarch32_corpus/README.md) and
-[x86-64](../tests/unit/x86_64/corpus/README.md). Engine behavior the corpus
+[x86-64](../tests/unit/x86_64/corpus/README.md). Instructions no Apple host
+runs (non-streaming SVE, SM3, SM4, LOR, RNDR) have observed results in the
+[native oracle archives](../tests/unit/arm64/native_oracle/README.md). Engine behavior the corpus
 cannot hold has focused tests whose headers say what they check
 (`ctest -N -R '^arm64-'`); AArch32 JIT tests exist only on macOS. A guest
 `SIGILL` is a correctness blocker in every suite.
@@ -543,14 +579,17 @@ test device. A release is qualified with every row of the list except the
 - The release boots with its ahead-of-time component, as a product runs it.
 - A module runs only in its place. `--place device:camera` runs the device rows
   on one connected test device, a fresh test guest at a time on the installed
-  Andarium build, under the device lease and at thermal state nominal; a guest
-  serves a bounded time and the rest of its row continues in a new one. The run
-  needs a lease command and a thermal command, and gives the device nothing more
-  once the lease is lost. A Mac folder and a device folder merge into the release
+  Andarium build, under the device lease and at thermal state nominal, which
+  after a guest ended it must have read for at least ten minutes without a break
+  (a run may raise that hold, never lower it), and again reads nominal as the
+  launch is prepared, or holds again; a guest serves a bounded time and
+  the rest of its row continues in a new one. The run needs a lease command and
+  a thermal command, and gives the device nothing more once the lease is lost. A Mac folder and a device folder merge into the release
   verdict. A row the device cannot take (lease, locked, too warm, a system
   alert, a camera that is not shared, a report store without free slots) is
   reported NOT RUN with the reason, and the release is INCOMPLETE, as it is while
-  a test guest is left on the device. The device report options and the
+  a test guest is left on the device; when the device refused its erase the
+  report says why, and the worker runs no later row. The device report options and the
   report-slot exit status are those of the other device runners.
 - A failure that `cts/known-failures.tsv` does not excuse runs alone twice; if it
   fails both times, the campaign fails. A failure any attempt saw is one,
@@ -570,8 +609,9 @@ is built (`UML_BUILD_ANDROID17_CLI=ON` with `UML_KERNEL_PRODUCT=android-17`, as
 the Linux kernel cannot boot Android's init). `tests/integration/android/CMakeLists.txt`
 owns all cache variables, `ctest -N -L android` lists the suites, and each
 `run_android_*.py` docstring and `--help` owns its checks and options (and
-matching `android17-*` tooling tests run without a guest; JVM tooling tests and
-`run_android_orientation.py` skip or require a JDK).
+matching `android17-*` tooling tests run without a guest; the Java ones need the
+[host JDK](../dependencies/README.md#host-prerequisites), and
+`run_android_orientation.py` needs a JDK's `keytool` and `jarsigner`).
 
 The `macos-android17` preset with `UML_BUILD_INTEGRATION_TESTS=ON` registers
 the Android suites without the Linux launcher or its rootfs.
@@ -625,8 +665,23 @@ Geekbench runs the image-local payload, or an attached payload image checked by
 SHA-256, through the checked-in workload script with `--no-upload` and
 `--iterations 1`. Manual performance tools are under
 [`../tests/perf/README.md`](../tests/perf/README.md); record conclusions in
-[`optimization-history.md`](optimization-history.md), not raw logs. GPU
+[`optimization-history.md`](optimization-history.md), not raw logs. A release's
+qualification of speed and memory use is judged and bound to its commit by
+[`qualify_judge.py`](../tests/perf/README.md#release-qualification). GPU
 capabilities and unsupported Vulkan work are in [`graphics.md`](graphics.md).
+
+The guest timer latency proof compares two Android launchers, each carrying a
+kernel:
+[`run_android_timer_latency.py`](../tests/integration/android/run_android_timer_latency.py)
+boots them by turns in paired blocks, each guest rooted for the kernel's timer
+trace events, and
+[`timer_latency.py`](../tests/integration/android/timer_latency.py) judges how
+long after its programmed deadline each timer expires. A comparison passes when
+no required statistic of any timer in any planned cell grows by more than 1 ms,
+and is inconclusive rather than passed where the evidence is short. A pass does
+not establish when a woken program runs again, that the guest's clock is right,
+or how an unrooted boot behaves. Its rows of record need an otherwise idle
+host.
 
 ## Graphics conformance campaigns
 

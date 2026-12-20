@@ -41,6 +41,9 @@ private final class KeptPauseFake: PauseEffects {
         log.calls.append("quiesce(\(reason),\(deadline == nil ? "nowait" : "wait"))")
         log.lift.append("quiesce")
     }
+    func settleHostForTermination(until deadline: DispatchTime?) {
+        log.calls.append("settle-host(\(deadline == nil ? "nowait" : "wait"))")
+    }
     func resumeGuest(finished: @escaping @MainActor () -> Void) {
         log.calls.append("resume")
         pendingResume = finished
@@ -1767,5 +1770,171 @@ struct PauseKeptBoostTests {
         returned.clearCalls()
         returned.controller.willEnterForeground()
         #expect(returned.lift == ["boost(false)"])
+    }
+}
+
+// MARK: The Pause mode, which a build without background modes always runs
+
+/// A build without background modes (`NO_BACKGROUND_MODES`) observes neither
+/// the guest's sound, nor the audio session, nor the system's list of calls,
+/// and its media has no call to ask about. These tests are the reason that
+/// changes nothing a person can tell: in the Pause mode every word of those
+/// observers is lost in front, at the edge and at the return, so the leave and
+/// the return of a guest whose sound is heard are what they are when it
+/// hears nothing. What a leave does for the sound that stays (the microphone
+/// closed, the output told it is paused, the output told it is in front at
+/// the return) is checked beside them.
+@MainActor
+struct PauseOnlyHearsNothingTests {
+    /// Every word the observers can say.
+    private static let words: [(String, AudioEvent)] = [
+        ("outputStarted", .outputStarted), ("outputStopped", .outputStopped), ("outputReleased", .outputReleased),
+        ("silence", .silence), ("sound", .sound), ("interruptionBegan", .interruptionBegan),
+        ("interruptionEnded(resume)", .interruptionEnded(shouldResume: true)),
+        ("interruptionEnded(stay)", .interruptionEnded(shouldResume: false)), ("routeLost", .routeLost),
+    ]
+
+    /// What a rig shows at one moment.
+    private struct Snapshot: Equatable {
+        var calls: [String]
+        var phase: PauseController.Phase
+        var keepsGuestRunning: Bool
+        var timers: Int
+        var markerArmed: Bool
+        var clockPaused: Bool
+    }
+
+    /// The moments of one visit: in front, after the leave, away, at the
+    /// return and after it.
+    private struct Visit: Equatable {
+        var front: Snapshot
+        var left: Snapshot
+        var away: Snapshot
+        var returned: Snapshot
+        var after: Snapshot
+    }
+
+    private func snapshot(_ rig: Rig) -> Snapshot {
+        Snapshot(
+            calls: rig.calls, phase: rig.controller.phase, keepsGuestRunning: rig.controller.keepsGuestRunning,
+            timers: rig.timers.pending, markerArmed: rig.markerArmed, clockPaused: rig.clock.isPaused)
+    }
+
+    /// One leave and return in the Pause mode, with `front`, `away` and
+    /// `back` said to the policy at their moments, and the system's answer
+    /// about calls as given (nil: it cannot be asked); `callChanges` tells the
+    /// policy at each moment that the list of calls changed.
+    private func visit(
+        front: [AudioEvent] = [], away: [AudioEvent] = [], back: [AudioEvent] = [], call: Bool? = nil,
+        callChanges: Bool = false
+    ) throws -> Visit {
+        let rig = try Rig(mode: .pause)
+        rig.settings.callActive = call
+        rig.clearCalls()
+        func hear(_ words: [AudioEvent]) {
+            for word in words { rig.controller.audioEvent(word) }
+            if callChanges { rig.controller.callStateChanged() }
+        }
+        hear(front)
+        let inFront = snapshot(rig)
+        rig.controller.willResignActive()
+        rig.controller.didEnterBackground()
+        let left = snapshot(rig)
+        hear(away)
+        rig.timers.advance(by: 120)
+        let awayNow = snapshot(rig)
+        rig.controller.willEnterForeground()
+        rig.effects.pendingResume?()
+        hear(back)
+        let returned = snapshot(rig)
+        rig.timers.advance(by: 120)
+        return Visit(front: inFront, left: left, away: awayNow, returned: returned, after: snapshot(rig))
+    }
+
+    @Test func noWordOfTheObserversDoesAnythingInFront() throws {
+        for (name, word) in Self.words {
+            let rig = try Rig(mode: .pause)
+            rig.clearCalls()
+            rig.controller.audioEvent(word)
+            let state = snapshot(rig)
+            #expect(state.calls.isEmpty, "\(name)")
+            #expect(state.phase == .foreground, "\(name)")
+            #expect(state.timers == 0 && !state.markerArmed && !state.clockPaused, "\(name)")
+        }
+        let rig = try Rig(mode: .pause)
+        rig.settings.callActive = true
+        rig.clearCalls()
+        rig.controller.callStateChanged()
+        #expect(snapshot(rig).calls.isEmpty, "a call that connects in front")
+        #expect(rig.controller.phase == .foreground)
+    }
+
+    @Test func theLeaveAndTheReturnAreTheSameWhateverTheObserversSay() throws {
+        let heard = try visit()
+        // The scripts: sound that plays and stops, a call or another app's
+        // sound that interrupts before the leave, away and at the return, and
+        // a route that is lost.
+        let scripts: [(String, [AudioEvent], [AudioEvent], [AudioEvent])] = [
+            ("sound plays", [.outputStarted, .sound], [], []),
+            ("sound plays through the leave and stops away", [.outputStarted, .sound], [.outputStopped, .outputReleased], []),
+            ("sound goes silent", [.outputStarted, .silence], [], []),
+            ("interrupted in front", [.outputStarted, .interruptionBegan], [], []),
+            ("interrupted in front, over away", [.outputStarted, .interruptionBegan], [.interruptionEnded(shouldResume: true)], []),
+            ("interrupted away", [], [.interruptionBegan], []),
+            ("interrupted away, over away", [], [.interruptionBegan, .interruptionEnded(shouldResume: false)], []),
+            ("interrupted away, over at the return", [], [.interruptionBegan], [.interruptionEnded(shouldResume: true)]),
+            ("route lost in front", [.outputStarted, .routeLost], [], []),
+            ("route lost away", [.outputStarted], [.routeLost], []),
+            ("sound at the return", [], [], [.outputStarted, .sound]),
+            ("everything", Self.words.map(\.1), Self.words.map(\.1), Self.words.map(\.1)),
+        ]
+        for call in [nil, false, true] as [Bool?] {
+            for changes in [false, true] {
+                #expect(try visit(call: call, callChanges: changes) == heard, "no words, call \(String(describing: call))")
+                for (name, front, away, back) in scripts {
+                    let said = try visit(front: front, away: away, back: back, call: call, callChanges: changes)
+                    #expect(said == heard, "\(name), call \(String(describing: call)), changes \(changes)")
+                }
+            }
+        }
+    }
+
+    @Test func theLeaveStillClosesTheMicrophoneAndPausesTheOutputAndTheReturnGivesThemBack() throws {
+        let said = try visit(front: [.outputStarted, .sound])
+        #expect(said.left.phase == .paused)
+        #expect(!said.left.keepsGuestRunning)
+        #expect(said.left.markerArmed)
+        // What stays when the sound observers go: the microphone closes, the
+        // output is told it is paused, the GPU is held and the guest is
+        // quiesced at the leave, and the return opens the microphone and
+        // tells the output it is in front.
+        for call in ["mic(closed)", "audio(paused)", "hold"] {
+            #expect(said.left.calls.contains(call), "at the leave: \(call)")
+        }
+        #expect(said.left.calls.contains { $0.hasPrefix("quiesce") })
+        #expect(!said.left.calls.contains { $0.hasPrefix("audio(media") || $0.hasPrefix("dispatch") })
+        for call in ["mic(open)", "audio(front)", "resume"] {
+            #expect(said.returned.calls.contains(call), "at the return: \(call)")
+        }
+        #expect(said.returned.phase == .foreground)
+        #expect(!said.returned.markerArmed)
+        #expect(!said.returned.clockPaused)
+    }
+
+    @Test func aGuestIsNeverKeptRunningInThePauseModeWhateverTheMediaOrACallSays() throws {
+        for call in [nil, false, true] as [Bool?] {
+            let rig = try Rig(mode: .pause)
+            rig.settings.callActive = call
+            rig.play()
+            rig.controller.didEnterBackground()
+            #expect(rig.controller.phase == .paused, "call \(String(describing: call))")
+            #expect(!rig.controller.keepsGuestRunning)
+            rig.controller.mediaSessionDidChange(musicSession())
+            rig.controller.audioEvent(.sound)
+            rig.timers.advance(by: 600)
+            #expect(rig.controller.phase == .paused)
+            #expect(!rig.calls.contains("power-key"))
+            #expect(!rig.calls.contains { $0.hasPrefix("dispatch") })
+        }
     }
 }

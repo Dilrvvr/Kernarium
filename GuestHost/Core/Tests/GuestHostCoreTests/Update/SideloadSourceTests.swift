@@ -12,7 +12,9 @@ import Testing
 /// project: its newest entry is the build the project builds, or an older one.
 /// It is never newer, and the entry for the built build, when there is one,
 /// agrees with the project. The size and the day are the release's own, so
-/// they are checked for their shape and never pinned.
+/// they are checked for their shape and never pinned. A release is listed only
+/// once it is published: every release the committed file lists has its tag in
+/// the repository.
 struct SideloadSourceTests {
     /// Where the repository's files are, from this file's own place in it.
     private static func repositoryFile(_ path: String) -> URL {
@@ -91,6 +93,51 @@ struct SideloadSourceTests {
         let count = max(first.count, second.count)
         let pad = { (numbers: [Int]) in numbers + Array(repeating: 0, count: count - numbers.count) }
         return pad(second).lexicographicallyPrecedes(pad(first))
+    }
+
+    /// What Git said in `repository`: its status and its output, or nil when it cannot be run.
+    private static func git(_ arguments: [String], in repository: URL) -> (status: Int32, output: String)? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        process.arguments = ["-C", repository.path] + arguments
+        var environment = ProcessInfo.processInfo.environment
+        for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] { environment.removeValue(forKey: name) }
+        process.environment = environment
+        let output = Pipe()
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { return nil }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return (process.terminationStatus, String(decoding: data, as: UTF8.self))
+    }
+
+    /// Whether Git runs, and whether the repository's files are a Git checkout, whose tags a release names.
+    private static let gitRuns = git(["--version"], in: URL(fileURLWithPath: "/"))?.status == 0
+    private static let inCheckout = git(["rev-parse", "--is-inside-work-tree"], in: repositoryFile(""))?.status == 0
+
+    /// The versions a version file lists.
+    private static func versions(in data: Data) -> [String] {
+        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+            let apps = root["apps"] as? [[String: Any]]
+        else { return [] }
+        return apps.flatMap { ($0["versions"] as? [[String: Any]] ?? []).compactMap { $0["version"] as? String } }
+    }
+
+    /// The releases `file` lists that the committed file in `repository` lists too and whose tag
+    /// `andarium-<version>` the repository does not have. A release is listed once it is published, so none
+    /// may be left. The release cut tests the entry it is about to add with the file swapped in, before
+    /// anything is committed, and no tag exists for it yet: a release the committed file does not list is
+    /// not asked for its tag.
+    private static func listedWithoutTag(_ file: URL, in repository: URL, path: String = "sideload/source.json") throws -> [String] {
+        let committed = git(["show", "HEAD:\(path)"], in: repository)
+        let held = Set(committed.flatMap { $0.status == 0 ? versions(in: Data($0.output.utf8)) : nil } ?? [])
+        return try versions(in: Data(contentsOf: file)).filter { version in
+            guard held.contains(version), numbers(version) != nil else { return false }
+            let found = git(["rev-parse", "--verify", "--quiet", "refs/tags/andarium-\(version)"], in: repository)
+            return found?.status != 0
+        }
     }
 
     /// What is wrong with a version file for the application `project` builds, none when it is as it must be:
@@ -594,5 +641,62 @@ struct SideloadSourceTests {
         // The address is what a build is given as a host and a path.
         let url = try #require(URL(string: address))
         #expect(UpdateConfiguration.address(host: url.host ?? "", path: url.path)?.absoluteString == address)
+    }
+
+    /// The file the repository serves lists a release only after it is published: each release it lists has the
+    /// tag its release page names.
+    @Test(.enabled(if: SideloadSourceTests.inCheckout, "the tags are those of a Git checkout"))
+    func everyReleaseTheTrackedFileListsHasItsTag() throws {
+        let missing = try Self.listedWithoutTag(Self.repositoryFile("sideload/source.json"), in: Self.repositoryFile(""))
+        #expect(missing == [], "the file lists releases whose tag the repository does not have: \(missing)")
+    }
+
+    /// The same rule against a repository of its own: a committed release without its tag is refused, one with
+    /// it is not, and the entry a release cut swaps in before it commits anything is not asked for a tag.
+    @Test(.enabled(if: SideloadSourceTests.gitRuns, "Git runs"))
+    func aReleaseListedBeforeItsTagIsRefusedAndTheEntryOfACutIsNot() throws {
+        let repository = FileManager.default.temporaryDirectory.appending(path: "sideload-tags-\(UUID().uuidString)")
+        let file = repository.appending(path: "sideload/source.json")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: repository) }
+        func list(_ versions: [String]) throws {
+            let entries = versions.map { ["version": $0] }
+            let object: [String: Any] = ["apps": [["versions": entries]]]
+            try JSONSerialization.data(withJSONObject: object).write(to: file)
+        }
+        func run(_ arguments: String...) throws {
+            let identity = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false"]
+            let result = try #require(Self.git(identity + arguments, in: repository))
+            try #require(result.status == 0, "git \(arguments) failed")
+        }
+        func missing() throws -> [String] { try Self.listedWithoutTag(file, in: repository) }
+
+        try run("-c", "init.templateDir=", "init", "-q")
+        // Nothing is committed yet: nothing is asked for.
+        try list(["1.2", "1.1"])
+        #expect(try missing() == [])
+        try run("add", "sideload/source.json")
+        try run("commit", "-q", "-m", "list 1.2 and 1.1")
+        // Both are committed and neither has its tag.
+        #expect(try missing() == ["1.2", "1.1"])
+        try run("tag", "andarium-1.1")
+        #expect(try missing() == ["1.2"])
+        try run("tag", "andarium-1.2")
+        #expect(try missing() == [])
+        // The cut swaps in the entry it is about to add: no tag has it, and the committed ones still do.
+        try list(["1.3", "1.2", "1.1"])
+        #expect(try missing() == [])
+        try run("tag", "-d", "andarium-1.1")
+        #expect(try missing() == ["1.1"])
+        // Committed without its tag, the entry is refused; with it, it is not.
+        try run("tag", "andarium-1.1")
+        try run("commit", "-q", "-a", "-m", "list 1.3")
+        #expect(try missing() == ["1.3"])
+        try run("tag", "andarium-1.3")
+        #expect(try missing() == [])
+        // A committed version that is no dotted number has no tag to look for: the other rules refuse it.
+        try list(["one", "1.3"])
+        try run("commit", "-q", "-a", "-m", "list one")
+        #expect(try missing() == [])
     }
 }

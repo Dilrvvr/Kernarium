@@ -191,9 +191,17 @@ public:
     {
         return looked;
     }
+    /* Whether another app plays audio that wants the session (the system's
+     * hint). Each ask is a round trip to the system's audio daemon: the plan
+     * asks at most once a look, at its head, and only in a look where row d
+     * may take the session. */
+    [[nodiscard]] virtual bool otherAudioPlaying() = 0;
 };
 
-/* What the plan decides from, all read before anything is done. */
+/* What the plan decides from, all read before anything is done. The one
+ * answer that costs a call to the system, whether another app plays, is not
+ * among them: the plan asks for it at the head of a look that may need it
+ * (PlanEffects). */
 struct PlanInput final {
     BackgroundMode effective {BackgroundMode::front};
     // The epoch read before the notifications were absorbed.
@@ -205,8 +213,6 @@ struct PlanInput final {
     bool running {};
     // The system has the session, and no end has come yet.
     bool interrupted {};
-    // Another app plays audio that wants the session.
-    bool otherAudioPlaying {};
     // An end that no later beginning overtook, and the system's advice.
     bool endPending {};
     bool resumeAdvised {};
@@ -223,7 +229,10 @@ struct PlanInput final {
  *   c  media to front with no stream: give the session back;
  *   d  media, at its edge, with no good claim, no interruption and no other
  *      app playing: take the session (a refusal is not asked again until the
- *      next edge);
+ *      next edge). Only this row uses whether another app plays, and the
+ *      plan asks only in a look where the media edge and the interruption
+ *      the look read leave the row a chance to run. The answer is the one
+ *      from before anything the look does;
  *   f  a claim that is no longer good and no stream to serve: give it back,
  *      in every mode.
  */
@@ -241,6 +250,18 @@ public:
         // run takes it.
         const auto before = std::exchange(applied_, now);
         const bool edge = std::exchange(pendingEdge_, false) || in.modeSet;
+        // Row d may run in this look only where its conditions that come from
+        // the input and the plan's own state hold: no effect of the look
+        // changes them (an interruption that is in force and has no end
+        // pending stays so). Another app's playing is read here, before any
+        // effect: a start that row b makes activates the session and may give
+        // it back, and the other app's answer changes with that, while row d
+        // rests on the answer the look began with. A look where row d cannot
+        // run asks nothing.
+        const bool mayClaim = now == BackgroundMode::media &&
+            (edge || before != BackgroundMode::media) &&
+            (!in.interrupted || in.endPending);
+        const bool otherPlays = mayClaim && effects.otherAudioPlaying();
         if (now == BackgroundMode::paused &&
             before != BackgroundMode::paused) {
             effects.settleWorker();
@@ -263,9 +284,7 @@ public:
             now == BackgroundMode::front && !in.streamLive)
             claim.release();
         bool superseded = false;
-        if (now == BackgroundMode::media &&
-            (edge || before != BackgroundMode::media) && !claim.good() &&
-            !interrupted && !in.otherAudioPlaying) {
+        if (mayClaim && !claim.good() && !interrupted && !otherPlays) {
             superseded = claim.use(false, in.decided) ==
                 session::Acquired::superseded;
         }

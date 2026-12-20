@@ -51,6 +51,7 @@ sys.path.insert(0, str(REPOSITORY / "tools/instruction-corpus"))
 import a32_corpus_armv8 as armv8  # noqa: E402
 import a32_corpus_boundary as boundary  # noqa: E402
 import a32_corpus_control as control  # noqa: E402
+import a32_corpus_hardware as hardware  # noqa: E402
 import a32_corpus_memory as memory  # noqa: E402
 import a32_corpus_plan as plan  # noqa: E402
 import a32_corpus_sequences as sequences  # noqa: E402
@@ -75,13 +76,24 @@ SUITES = {
     **armv8.SUITES,
     **boundary.SUITES,
     **sequences.SUITES,
+    **hardware.SUITES,
 }
 HEADER_DEFAULTS = {"k": 1}
 # Suites whose golden only hardware can settle: the multi-word accesses at
 # unaligned addresses, which qemu-arm refuses and an arm64 Linux kernel fixes
-# up for a compat task, and the FPSCR bits (Stride, Len, FZ16) an
-# implementation may or may not hold.
-HARDWARE_ONLY = {"unaligned", "fpscr-reserved", "positions-unaligned"}
+# up for a compat task, the FPSCR bits (Stride, Len, FZ16) an
+# implementation may or may not hold, the undefined words whose condition
+# qemu-arm honours where hardware takes the exception, and the UNPREDICTABLE
+# encodings a Cortex-A72 runs that qemu-arm may not, and the words the XML
+# leaves undefined that it runs.
+HARDWARE_ONLY = {
+    "unaligned",
+    "fpscr-reserved",
+    "positions-unaligned",
+    "conditional",
+    "measured",
+    "executes",
+}
 
 
 def json_line(value) -> str:

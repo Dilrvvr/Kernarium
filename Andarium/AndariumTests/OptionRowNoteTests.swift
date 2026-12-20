@@ -13,8 +13,8 @@ import UIKit
     /// The height of a row `width` points wide whose note says `note`, in the
     /// language's locale.
     private func height(of note: String, width: CGFloat, language: String = "en") -> CGFloat {
-        let row = OptionRow(title: "Bluetooth LE", detail: note, asset: BluetoothRow.iconAsset) {
-            Toggle("Bluetooth LE", isOn: .constant(false)).labelsHidden()
+        let row = OptionRow(title: "Camera", symbol: "camera.fill", detail: note) {
+            Toggle("Camera", isOn: .constant(false)).labelsHidden()
         }
         let controller = UIHostingController(
             rootView: row.frame(width: width).environment(\.locale, Locale(identifier: language)))
@@ -38,23 +38,5 @@ import UIKit
         #expect(line > 10, "a third line adds \(line) points")
         #expect(abs(height(of: lines(5), width: 320) - two - 3 * line) < 1)
         #expect(abs(height(of: lines(9), width: 320) - two - 7 * line) < 1)
-    }
-
-    /// The approved note under Bluetooth, in each language, at the width of
-    /// an iPhone 375 points wide (its row is 343 wide), of a narrow iPad
-    /// window, and of a width at which Chinese needs more than two lines too:
-    /// the row is taller than a row of two lines, so nothing of the note is cut.
-    /// Arabic's note is about as long as English's and may fit two lines at an
-    /// iPhone's width, so it is measured at the two narrower widths.
-    @Test(arguments: [
-        ("en", 343.0), ("ja", 343.0), ("es", 343.0), ("en", 280.0), ("ja", 280.0), ("es", 280.0), ("ar", 280.0),
-        ("zh-Hans", 240.0), ("zh-Hant", 240.0), ("ar", 240.0),
-    ])
-    func theBluetoothNoteIsNotCut(language: String, width: Double) {
-        let note = String(localized: LocalizedStringResource(
-            "Only Bluetooth Low Energy devices that don\u{2019}t need pairing.",
-            locale: Locale(identifier: language), bundle: .main))
-        let two = height(of: lines(2, language), width: width, language: language)
-        #expect(height(of: note, width: width, language: language) > two, "\(language) at \(width)")
     }
 }

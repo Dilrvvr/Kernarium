@@ -1337,6 +1337,7 @@ KnownValue<known_zone_capacity> known_zone;
 /* What stands where a value was taken out. */
 constexpr std::string_view masked_value{"<masked>"};
 constexpr std::string_view masked_zone{"<time zone>"};
+constexpr std::string_view masked_language{"<language>"};
 constexpr std::string_view masked_address{"<address>"};
 
 /* The arguments whose value is an identity value. */
@@ -1514,14 +1515,17 @@ Mask by_address(std::string_view text, std::size_t from) noexcept
 }
 
 /* The first thing at or after `from` that the record does not keep: the value
- * of an assignment of the serial number, the adb key or the time zone, those
- * values wherever they stand, and any hardware address. */
+ * of an assignment of the serial number, the adb key, the time zone or the
+ * language, the first three of those values wherever they stand, and any
+ * hardware address. The language is by its assignment alone: a tag of two or
+ * three letters is no identity value, and it says what the person speaks. */
 Mask next_mask(std::string_view text, std::size_t from) noexcept
 {
 	Mask best;
 	keep_earlier(best, by_name(text, from, "serialno=", masked_value));
 	keep_earlier(best, by_name(text, from, "adb_key=", masked_value));
 	keep_earlier(best, by_name(text, from, "timezone=", masked_zone));
+	keep_earlier(best, by_name(text, from, "language=", masked_language));
 	keep_earlier(best, by_value(text, from, known_key.view(), masked_value,
 				key_before, key_after));
 	keep_earlier(best, by_value(text, from, known_serial.view(), masked_value,

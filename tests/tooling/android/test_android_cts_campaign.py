@@ -11,6 +11,7 @@ import contextlib
 import dataclasses
 import gc
 import io
+import itertools
 import json
 import os
 import pathlib
@@ -35,9 +36,20 @@ if "--source-root" in sys.argv:
     index = sys.argv.index("--source-root")
     ROOT = pathlib.Path(sys.argv[index + 1]).resolve()
     del sys.argv[index : index + 2]
+# `--part K/N` runs the K-th of N shares of the tests (see load_tests).
+PART: tuple[int, int] | None = None
+if "--part" in sys.argv:
+    index = sys.argv.index("--part")
+    _number, _slash, _count = sys.argv[index + 1].partition("/")
+    if not (_slash and _number.isdigit() and _count.isdigit() and 1 <= int(_number) <= int(_count)):
+        raise SystemExit(f"--part takes K/N with 1 <= K <= N, not {sys.argv[index + 1]!r}")
+    PART = (int(_number), int(_count))
+    del sys.argv[index : index + 2]
 ANDROID = ROOT / "tests/integration/android"
 sys.path.insert(0, str(ANDROID / "cts"))
 sys.path.insert(0, str(ANDROID))
+# The fake automation host's trees, which the stand-in automation command prints.
+sys.path.insert(0, str(ROOT / "tests/tooling/andarium"))
 
 import aapt_badging  # noqa: E402
 import cts_device  # noqa: E402
@@ -47,6 +59,7 @@ import cts_plan  # noqa: E402
 import cts_results  # noqa: E402
 import cts_tradefed  # noqa: E402
 import cts_verdict  # noqa: E402
+import fake_automation_host as hosts  # noqa: E402
 import ios_device  # noqa: E402
 import ios_device_reports  # noqa: E402
 import run_android_cts_campaign as runner  # noqa: E402
@@ -67,9 +80,21 @@ def module(
     flags=(),
     filters=(),
     group_set="core",
+    memory="",
+    reason="",
 ):
     return cts_list.Module(
-        name, abi, variant, group_set, group, minutes, where, tuple(flags), tuple(filters)
+        name,
+        abi,
+        variant,
+        group_set,
+        group,
+        minutes,
+        where,
+        tuple(flags),
+        tuple(filters),
+        memory,
+        reason,
     )
 
 
@@ -231,6 +256,22 @@ class TrackedLists(unittest.TestCase):
             path.write_text(header + ("\t".join(good) + "\n") * 2)
             with self.assertRaises(cts_list.ListError):
                 cts_list.load_modules(path)
+            # A row's own memory is a size and why, on a Mac row only.
+            path.write_text(header + "\t".join([*good, "8G it needs it"]) + "\n")
+            found = cts_list.load_modules(path).modules[0]
+            self.assertEqual((found.memory, found.memory_reason), ("8G", "it needs it"))
+            device = [*good[:6], "device:camera", "camera", "-"]
+            for row in (
+                [*good, "8G"],
+                [*good, "8G "],
+                [*good, "8192M why"],
+                [*good, "why 8G"],
+                [*good, "8G why", "-"],
+                [*device, "8G why"],
+            ):
+                path.write_text(header + "\t".join(row) + "\n")
+                with self.assertRaises(cts_list.ListError, msg=row[6:]):
+                    cts_list.load_modules(path)
             known = pathlib.Path(directory) / "known.tsv"
             for line in (
                 "a\tM\tc#t\tr",
@@ -274,6 +315,30 @@ class Planner(unittest.TestCase):
                 self.assertEqual(list(share), [m for m in self.release if m in share])
         with self.assertRaises(ValueError):
             cts_plan.shard(self.release, 3, 2)
+
+    def test_a_row_s_own_memory_stays_with_every_job_of_it(self):
+        big = module("B", memory="8G", reason="it needs it")
+        jobs = cts_plan.plan_main((module("A"), big, module("C")), True)
+        # The others share a guest; the row with its own memory does not.
+        self.assertEqual(
+            [([u["module"] for u in j["units"]], j.get("memory")) for j in jobs],
+            [(["A", "C"], None), (["B"], "8G")],
+        )
+        stopped = xml_module("B", [("c#a", "fail", "wrong"), ("c#b", "SKIPPED")], done=False)
+        records = {jobs[0]["id"]: ok(), jobs[1]["id"]: ok(*parsed(xml_report(stopped)))}
+        follow = cts_plan.followups(jobs, records, {})
+        self.assertEqual({j["kind"] for j in follow}, {"continuation"})
+        jobs += follow
+        records[follow[0]["id"]] = ok(*parsed(xml_report(xml_module("B", [("c#b", "pass")]))))
+        alone = cts_plan.followups(jobs, records, {})
+        later = list(alone)
+        for _ in range(cts_plan.ROUNDS):
+            jobs += alone
+            records.update({j["id"]: ok(report("B", {"c#a": "F"})) for j in alone})
+            alone = cts_plan.followups(jobs, records, {})
+            later += alone
+        self.assertEqual([j["kind"] for j in later], ["solo", "solo", "diagnose"])
+        self.assertEqual({j["memory"] for j in follow + later}, {"8G"})
 
 
 class Estimate(unittest.TestCase):
@@ -553,6 +618,39 @@ class Unfinished(unittest.TestCase):
         records[follow[0]["id"]] = ok(*parsed(xml_report(xml_module("M", tests))))
         self.assertEqual(verdict(self.modules, jobs, records)["verdict"], "PASS")
 
+    def test_a_parameter_variant_without_tests_does_not_hold_the_row_open(self):
+        for empty, full in (("M", "M[instant]"), ("M[instant]", "M")):
+            xml = xml_report(xml_module(empty, []), xml_module(full, [("c#a", "pass")]))
+            jobs, records, follow = self.main(xml)
+            self.assertEqual(follow, [])
+            self.assertEqual(verdict(self.modules, jobs, records)["verdict"], "PASS", empty)
+
+    def test_a_row_that_reports_no_test_does_not_pass(self):
+        for done, names in ((True, ("M",)), (True, ("M", "M[instant]")), (False, ("M",))):
+            xml = xml_report(*(xml_module(name, [], done=done) for name in names))
+            jobs, records, _ = self.main(xml)
+            self.assertEqual(verdict(self.modules, jobs, records)["verdict"], "INCOMPLETE", names)
+
+    def test_a_variant_not_reported_done_holds_the_row_open_though_it_has_no_tests(self):
+        xml = xml_report(
+            xml_module("M", [("c#a", "pass")]), xml_module("M[instant]", [], done=False)
+        )
+        jobs, records, follow = self.main(xml)
+        # The row's own flag: a follow-up due keeps the verdict from passing
+        # whatever the row says of itself.
+        self.assertFalse(verdict(self.modules, jobs, records)["modules"][0]["complete"])
+        # Once more, with the same report: nothing is due, and the row alone
+        # holds the verdict.
+        jobs += follow
+        records[follow[0]["id"]] = ok(*parsed(xml))
+        self.assertEqual(cts_plan.followups(jobs, records, {}), [])
+        result = verdict(self.modules, jobs, records)
+        self.assertFalse(result["modules"][0]["complete"])
+        self.assertEqual(
+            (result["verdict"], result["reasons"]),
+            ("INCOMPLETE", ["1 module row(s) not finished"]),
+        )
+
     def test_a_summary_that_counts_a_module_the_report_lacks_finishes_none(self):
         one = xml_module("M", [("c#a", "pass")])
         self.assertTrue(parsed(xml_report(one))[0]["done"])
@@ -670,6 +768,12 @@ class Rows(unittest.TestCase):
         lost = {good[0][0]["id"]: {"status": "guest-lost", "modules": [], "sigill": []}}
         found = cts_verdict.evaluate(modules, [("macos", good[0], lost), ("macos", *good)], {})
         self.assertEqual(found["verdict"], "INCOMPLETE")
+
+    def test_a_row_s_own_memory_is_kept_whichever_share_ran_it(self):
+        rows = (module("A", memory="8G", reason="why"), module("B"))
+        folders = [("macos", cts_plan.plan_main((row,), True), {}) for row in rows]
+        result = cts_verdict.evaluate(rows, folders, {})
+        self.assertEqual([row["memory"] for row in result["modules"]], ["8G", ""])
 
     def test_a_row_two_folders_ran_is_refused(self):
         modules = (module("M"), module("Cam", where="device:camera", flags=("camera",)))
@@ -984,6 +1088,33 @@ class Resume(unittest.TestCase):
             report_text = (pathlib.Path(directory) / "report.md").read_text()
             self.assertIn("INCOMPLETE", report_text)
 
+    def test_a_folder_is_not_resumed_with_another_memory_of_a_row(self):
+        plain = self.modules
+        big = (plain[0], module("N", group="other", memory="8G", reason="why"))
+        bigger = (plain[0], module("N", group="other", memory="12G", reason="why"))
+        for first, others in ((plain, (big,)), (big, (plain, bigger))):
+            with tempfile.TemporaryDirectory() as directory:
+
+                def start(modules):
+                    return runner.Campaign(pathlib.Path(directory), self.identity(), modules, {})
+
+                campaign = start(first)
+                campaign.finish(campaign.claim(), self.attempt())
+                stored = pathlib.Path(directory) / "campaign.json"
+                before = stored.read_text()
+                for other in others:
+                    with self.assertRaisesRegex(
+                        runner.CampaignError, f"another memory of N/{ARM64};"
+                    ):
+                        start(other)
+                self.assertEqual(stored.read_text(), before)
+                self.assertEqual(start(first).claim()["units"][0]["module"], "N")
+                text = (pathlib.Path(directory) / "report.md").read_text()
+                self.assertEqual(
+                    [line for line in text.splitlines() if "guest memory" in line],
+                    [f"- guest memory of `N/{ARM64}`: 8G, its own"] if first == big else [],
+                )
+
     def test_an_interrupted_job_runs_again_and_an_error_twice(self):
         with tempfile.TemporaryDirectory() as directory:
             campaign = self.campaign(directory)
@@ -1076,6 +1207,16 @@ class Resume(unittest.TestCase):
                 pathlib.Path(directory), self.identity(modules=["x"]), modules, {}
             )
             self.assertIsNone(campaign.claim())
+
+    def test_guests_default_to_4_gib_and_a_row_states_its_own(self):
+        options = runner.parse_arguments(["--dry-run"])
+        self.assertEqual(options.memory, "4G")
+        rows = (module("A"), module("B", memory="8G", reason="it needs it"))
+        text = runner.describe_plan(options, cts_list.Suite("S", "1", "0" * 64, rows), "R")
+        self.assertEqual(
+            [line for line in text.splitlines() if "8G" in line],
+            ["  mac           main-002-B: B/arm64-v8a (1 min, 8G: it needs it)"],
+        )
 
     def test_the_dry_run_and_options(self):
         suite = cts_list.load_modules()
@@ -1271,6 +1412,29 @@ class Host(StandIns):
     def attempt(self):
         worker = self.worker()
         return worker.attempt(worker.campaign.claim())
+
+    def test_a_row_s_own_memory_gets_a_guest_of_that_size(self):
+        worker = self.worker()
+        plain = cts_plan.plan_main((module("M"),), False)[0]
+        own = cts_plan.plan_main((module("N", memory="8G", reason="why"),), False)[0]
+        for job, memory, other in ((plain, "1G", own), (own, "8G", plain)):
+            guest = worker.new_guest(self.state / "session", job)
+            self.assertEqual(guest.spec.memory, memory)
+            arguments = cts_guest.boot_arguments(guest.spec, self.state / "instance")
+            self.assertEqual(arguments[arguments.index("--memory") + 1], memory)
+            self.assertTrue(worker.fits(guest, job))
+            self.assertFalse(worker.fits(guest, other))
+
+    def test_a_running_guest_of_another_size_is_replaced(self):
+        worker = self.worker()
+        plain, own = (
+            cts_plan.plan_main((found,), False)[0]
+            for found in (module("M"), module("N", memory="8G", reason="why"))
+        )
+        first = worker.guest_for(plain)
+        self.assertIs(worker.guest_for(plain), first)
+        second = worker.guest_for(own)
+        self.assertEqual((second.spec.memory, first.alive()), ("8G", False))
 
     def test_a_clean_job_passes(self):
         self.write("dropbox", "SYSTEM_BOOT (text, 319 bytes)\n")
@@ -1469,6 +1633,7 @@ class StandInDevice(cts_device.DeviceControl):
         super().__init__(spec, note)
         self.state = state
         self.calls, self.launches, self.seeded, self.terminated = [], [], [], []
+        self.erase_asked = []
         self.tunnels, self.detached = [], []
         self.guests = {}
         self.live = {100}
@@ -1490,6 +1655,8 @@ class StandInDevice(cts_device.DeviceControl):
                 fatal=True,
                 status=ios_device_reports.EXIT_REPORTS_SHORT,
             )
+        # A store that was moved took minutes.
+        return self.flag("moved")
 
     def install(self):
         self.calls.append("install")
@@ -1534,12 +1701,56 @@ class StandInDevice(cts_device.DeviceControl):
         self.live.discard(pid)
         (self.state / "app-gone").touch()
 
-    def erase(self, instance, log):
+    def erase(self, instance, log, ask_seconds=None):
         self.calls.append(f"erase {instance}")
+        self.erase_asked.append(ask_seconds)
         if self.flag("erase-fails"):
             return False
         self.guests.pop(instance, None)
         return True
+
+
+class Timeline:
+    """A clock that only the waits moving it advance, so that a test of a wait
+    of minutes takes none."""
+
+    def __init__(self, start=1000.0):
+        self.now = start
+
+    def __call__(self):
+        return self.now
+
+
+class SteppingStop(threading.Event):
+    """A stop event whose waits move a Timeline instead of taking time."""
+
+    def __init__(self, timeline):
+        super().__init__()
+        self.timeline = timeline
+
+    def wait(self, timeout=None):
+        self.timeline.now += timeout or 0.0
+        return super().wait(0.005)
+
+
+class ReadingDevice(StandInDevice):
+    """A stand-in device that notes the time of every thermal reading and of
+    every launch, and answers the readings from `readings` (an iterator; nominal
+    once it is spent) or, with none, from the stand-in thermal command."""
+
+    def __init__(self, spec, note, state, timeline, readings=None):
+        super().__init__(spec, note, state)
+        self.timeline, self.readings = timeline, readings
+        self.reads, self.launched_at = [], []
+
+    def thermal(self):
+        state = super().thermal() if self.readings is None else next(self.readings, "nominal")
+        self.reads.append((self.timeline(), state))
+        return state
+
+    def tunnel(self, port, log):
+        self.launched_at.append(self.timeline())
+        return super().tunnel(port, log)
 
 
 def camera_module(name="Cam", *flags):
@@ -1556,21 +1767,43 @@ class Device(StandIns):
         state = self.state
         self.script(
             "lease",
-            f"""echo "$*" >> {state}/lease.calls
+            f"""echo "$*" >> "{state}/lease.calls"
 case "$1" in
-  acquire) [ -f {state}/lease-refused ] && exit 75 ;;
-  renew) [ -f {state}/renew-fails ] && exit 1 ;;
+  acquire) [ -f "{state}/lease-refused" ] && exit 75 ;;
+  renew) [ -f "{state}/renew-fails" ] && exit 1 ;;
 esac
 exit 0""",
         )
         self.script(
             "thermal",
-            f"""[ -f {state}/thermal-output ] &&
-  {{ cat {state}/thermal-output; exit "$(cat {state}/thermal-status)"; }}
-[ -f {state}/thermal-state ] && {{ echo "thermal=$(cat {state}/thermal-state)"; exit 0; }}
-n=$(cat {state}/fair-reads 2>/dev/null || echo 0)
-if [ "$n" -gt 0 ]; then echo $((n-1)) > {state}/fair-reads; echo thermal=fair
+            f"""[ -f "{state}/thermal-output" ] &&
+  {{ cat "{state}/thermal-output"; exit "$(cat "{state}/thermal-status")"; }}
+[ -f "{state}/thermal-state" ] && {{ echo "thermal=$(cat "{state}/thermal-state")"; exit 0; }}
+n=$(cat "{state}/fair-reads" 2>/dev/null || echo 0)
+if [ "$n" -gt 0 ]; then echo $((n-1)) > "{state}/fair-reads"; echo thermal=fair
 else echo thermal=nominal; fi""",
+        )
+        # The automation host the check for a system alert asks: it prints the
+        # tree in `tree`, which a test may replace, or ends with `automation-exit`.
+        self.script(
+            "automation",
+            f"""echo "$*" >> "{state}/automation.calls"
+[ -f "{state}/automation-hang" ] && exec sleep 30
+[ -f "{state}/automation-exit" ] && exit "$(cat "{state}/automation-exit")"
+cat "{state}/tree"
+exit 0""",
+        )
+        self.write("tree", hosts.render(""))
+        # What devicectl reports of the device's transport: wired unless a test
+        # writes another word (an empty one is a transport that is not read).
+        self.patch(
+            ios_device,
+            "device_transport",
+            lambda device, timeout=30: (
+                ((state / "transport").read_text().strip() or None)
+                if (state / "transport").exists()
+                else "wired"
+            ),
         )
         self.script(
             "adb",
@@ -1611,9 +1844,11 @@ exit 0""",
             lease=(str(state / "lease"),),
             lease_wait_seconds=1,
             thermal=(str(state / "thermal"),),
+            automation=(str(state / "automation"),),
             lock_wait_seconds=0.05,
             cooldown_seconds=5,
             boot_gap_seconds=0,
+            nominal_hold_seconds=0,
             quiet_seconds=0,
             launch_seconds=2,
             boot_seconds=0.3,
@@ -1633,13 +1868,13 @@ exit 0""",
         self.spec = dataclasses.replace(self.spec, **changes)
         self.device = StandInDevice(self.spec, lambda text: None, self.state)
 
-    def worker(self, *modules):
+    def worker(self, *modules, stop=None):
         modules = modules or (camera_module(),)
         identity = {key: "x" for key in runner.SAME_RUN}
         identity.update(platform="ios-device", aot=True, modules=[m.key for m in modules])
         identity.update(set="release", restricted=False, suite="S")
         campaign = runner.Campaign(self.state / "campaign", identity, modules, {})
-        campaign.stop = Quick()
+        campaign.stop = stop or Quick()
         options = types.SimpleNamespace(
             cts=self.state / "cts", media=None, java_home=self.state, session_minutes=60
         )
@@ -1745,6 +1980,535 @@ exit 0""",
             f"exit status {ios_device_reports.EXIT_REPORTS_SHORT}", " ".join(result["reasons"])
         )
 
+    def automation_calls(self):
+        path = self.state / "automation.calls"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def assert_alert_stops_the_worker(self, alert, kind):
+        self.write("tree", hosts.render(alert))
+        campaign = self.run_campaign(camera_module(), camera_module("Other"))
+        for index in (0, 1):
+            final = self.final(campaign, index)
+            self.assertEqual(final["status"], "not-run")
+            self.assertIn(f"a system alert is up: {kind}", final["error"])
+            for word in ("nvented", "Secret"):
+                self.assertNotIn(word, final["error"])
+        # Before the report count and the install; nothing was launched.
+        self.assertEqual((self.device.calls, self.device.launches), ([], []))
+        self.assertEqual(self.lease_calls(), ["acquire", "release"])
+        result = campaign.evaluate()
+        self.assertEqual(result["verdict"], "INCOMPLETE")
+        self.assertIn("a system alert is up", result["not_run"][0]["reason"])
+
+    def test_a_trust_prompt_stops_the_worker_before_anything_is_done_to_the_device(self):
+        self.assert_alert_stops_the_worker(hosts.TRUST, "trust prompt")
+
+    def test_a_local_network_prompt_stops_the_worker_before_the_install(self):
+        self.assert_alert_stops_the_worker(hosts.LOCAL_NETWORK, "local network prompt")
+
+    def test_an_unknown_alert_stops_the_worker_before_the_install(self):
+        self.assert_alert_stops_the_worker(hosts.UNKNOWN, "unknown system alert")
+
+    def test_the_host_is_asked_for_springboards_tree_before_the_install_and_each_guest(self):
+        campaign = self.run_campaign()
+        self.assertEqual(self.final(campaign)["status"], "ok")
+        asked = self.automation_calls()
+        # The worker asks before the report count and its guest before it is
+        # seeded: nothing held either of them between that question and its
+        # launch, and the count moved nothing. Always a read, never a tap.
+        self.assertEqual(len(asked), 2)
+        for line in asked:
+            self.assertEqual(
+                line.split(),
+                ["--device", "device", "--bundle", "com.apple.springboard"]
+                + ["--timeout", "60", "tree"],
+            )
+        self.assertEqual(self.device.calls[:2], ["report_slots", "install"])
+
+    def test_an_alert_that_comes_up_between_two_guests_stops_the_second(self):
+        self.write("alert.tree", hosts.render(hosts.TRUST))
+        self.write("hook", f'cp "{self.state}/alert.tree" "{self.state}/tree"\n')
+        for name in ("Cam", "Off"):
+            self.write(f"{name}.xml", xml_report(xml_module(name, [("c#a", "pass")])))
+        rows = (camera_module("Cam"), camera_module("Off", "camera-blocked"))
+        campaign = self.run_campaign(*rows)
+        self.assertEqual(self.final(campaign, 0)["status"], "ok")
+        second = self.final(campaign, 1)
+        self.assertEqual(second["status"], "not-run")
+        self.assertIn("a system alert is up: trust prompt", second["error"])
+        # The first guest ran and was erased; the second was never seeded.
+        self.assertEqual(len(self.device.launches), 1)
+        self.assertEqual(self.device.calls.count("install"), 1)
+        self.assert_given_back()
+
+    def test_a_host_that_cannot_be_asked_is_noted_and_the_worker_goes_on(self):
+        self.write("automation-exit", "3")
+        notes = []
+        self.device = StandInDevice(self.spec, notes.append, self.state)
+        campaign = self.run_campaign()
+        self.assertEqual(self.final(campaign)["status"], "ok")
+        self.assertEqual(campaign.evaluate()["verdict"], "PASS")
+        line = (
+            "system alert check: not made (no automation host is serving the device); "
+            "the run goes on without it"
+        )
+        self.assertEqual(notes.count(line), 2)
+        self.assertEqual(self.device.calls[:2], ["report_slots", "install"])
+
+    def test_a_system_alert_is_a_reason_only_a_person_can_act_on(self):
+        control = cts_device.DeviceControl(self.spec, lambda text: None)
+        control.system_alert()  # none is up: nothing is raised
+        self.write("tree", hosts.render(hosts.TRUST))
+        with self.assertRaises(cts_device.DeviceUnavailable) as caught:
+            control.system_alert()
+        self.assertTrue(caught.exception.fatal)
+        self.assertTrue(caught.exception.reason.startswith("a system alert is up: trust prompt"))
+        asked = self.automation_calls()
+        self.assertEqual(len(asked), 2)
+        self.assertTrue(all(line.endswith(" tree") for line in asked))
+
+    def test_a_lease_lost_as_the_client_reads_the_host_makes_it_send_nothing(self):
+        # The real client, which makes three device commands for one question,
+        # against a fake xcrun. The lease is lost during the first (the read of
+        # the host's heartbeat); the command that renews it is asked before the
+        # next one, which therefore is not made.
+        state = self.state
+        self.script(
+            "bin/xcrun",
+            f"""echo "$4" >> "{state}/xcrun.calls"
+touch "{state}/renew-fails"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --source) source=$2 ;;
+    --destination) destination=$2 ;;
+  esac
+  shift
+done
+case "$source" in
+  */state.json) echo '{{}}' > "$destination" ;;
+  */outbox/*) printf '%s' '{{"ok":true,"tree":"Application, 0x1"}}' > "$destination" ;;
+esac""",
+        )
+        notes = []
+        control = cts_device.DeviceControl(
+            dataclasses.replace(self.spec, automation=()), notes.append
+        )
+        environment = {
+            "PATH": f"{state / 'bin'}:/usr/bin:/bin",
+            "KERNARIUM_AUTOMATION_STATE_DIR": str(state / "client"),
+        }
+        control.lease.acquire(Quick())
+        with unittest.mock.patch.dict(os.environ, environment):
+            with self.assertRaises(cts_device.DeviceUnavailable) as caught:
+                control.command(control.system_alert)
+        self.assertEqual(caught.exception.reason, "the device lease was lost")
+        self.assertTrue(caught.exception.fatal)
+        self.assertTrue(control.lease.lost.is_set())
+        self.assertEqual((state / "xcrun.calls").read_text().split(), ["from"])
+        control.lease.release()
+        self.assertEqual(self.lease_calls(), ["acquire", "release"])
+
+    def real_erase(self, events):
+        """The real erase, whose application is a stand-in that says when it is
+        launched and erases the guest it is told to."""
+        device = self.device
+
+        class Launched:
+            def __init__(inner, settings):
+                inner.settings = settings
+
+            def __enter__(inner):
+                events.append("launch")
+                device.guests.pop(inner.settings[andarium.INSTANCE_SETTING], None)
+                return inner
+
+            def running(inner):
+                return False
+
+            def detach(inner):
+                events.append("detach")
+
+            def __exit__(inner, *_exception):
+                events.append("exit")
+
+        launch = device.run_device_console
+        device.run_device_console = lambda settings, log: (
+            Launched(settings) if andarium.ERASE_SETTING in settings else launch(settings, log)
+        )
+        device.erase = cts_device.DeviceControl.erase.__get__(device)
+
+    def test_an_erase_is_not_launched_under_a_system_alert(self):
+        events = []
+        self.real_erase(events)
+        self.write("tree", hosts.render(hosts.TRUST))
+        self.device.lease.acquire(Quick())
+        with self.assertRaises(cts_device.DeviceUnavailable) as caught:
+            self.device.erase("ctscts-a", self.state / "erase.log")
+        self.assertIn("a system alert is up: trust prompt", caught.exception.reason)
+        self.assertEqual(events, [])
+        self.device.lease.release()
+
+    def test_an_alert_that_comes_up_during_the_install_leaves_the_earlier_guests_unerased(self):
+        events, notes = [], []
+        self.real_erase(events)
+        self.during("install", lambda: self.write("tree", hosts.render(hosts.TRUST)))
+        guests = self.state / "guests.json"
+        cts_device.keep(guests, ["ctscts-a", "ctscts-b"])
+        with self.assertRaises(cts_device.DeviceUnavailable) as caught:
+            cts_device.open_device(
+                self.device, self.spec, Quick(), guests, self.state, notes.append
+            )
+        # The reason is the alert's, which stops the worker; the guests stay
+        # recorded, and the application was not launched to erase them.
+        self.assertTrue(caught.exception.reason.startswith("a system alert is up: trust prompt"))
+        self.assertTrue(caught.exception.fatal)
+        self.assertEqual(events, [])
+        self.assertEqual(cts_device.recorded(guests), ["ctscts-a", "ctscts-b"])
+        self.assertTrue(any("was not erased: a system alert is up" in note for note in notes))
+        cts_device.close_device(self.device)
+        self.assertEqual(self.lease_calls()[-1], "release")
+
+    def test_an_alert_that_comes_up_during_the_install_stops_every_row(self):
+        events = []
+        self.real_erase(events)
+        self.during("install", lambda: self.write("tree", hosts.render(hosts.TRUST)))
+        worker = self.worker(camera_module(), camera_module("Other"))
+        cts_device.keep(worker.guests_file, ["ctscts-a"])
+        worker.run()
+        campaign = worker.campaign
+        for index in (0, 1):
+            final = self.final(campaign, index)
+            self.assertEqual(final["status"], "not-run")
+            self.assertIn("a system alert is up: trust prompt", final["error"])
+        self.assertEqual((self.device.launches, events), ([], []))
+        self.assertEqual(campaign.evaluate()["verdict"], "INCOMPLETE")
+        self.assertEqual(cts_device.recorded(worker.guests_file), ["ctscts-a"])
+
+    def test_an_alert_at_the_end_of_a_guest_leaves_it_recorded_and_launches_nothing(self):
+        events = []
+        self.real_erase(events)
+        self.write("alert.tree", hosts.render(hosts.TRUST))
+        self.write("hook", f'cp "{self.state}/alert.tree" "{self.state}/tree"\n')
+        worker = self.worker()
+        worker.run()
+        # The row ran; the application was not launched to erase its guest.
+        self.assertEqual(self.final(worker.campaign)["status"], "ok")
+        self.assertEqual(events, [])
+        (name,) = self.device.guests
+        self.assertEqual(cts_device.recorded(worker.guests_file), [name])
+        self.assertEqual(worker.campaign.evaluate()["verdict"], "INCOMPLETE")
+        self.assertEqual(self.lease_calls()[-1], "release")
+
+    def test_an_alert_that_stops_an_erase_stops_the_next_row_before_it_waits_for_a_hold(self):
+        timeline = Timeline()
+        self.configure(
+            clock=timeline, nominal_hold_seconds=600, cooldown_seconds=900, cool_poll_seconds=30
+        )
+        self.device = ReadingDevice(self.spec, lambda text: None, self.state, timeline)
+        self.real_erase([])
+        asked = []
+        question = self.device.system_alert
+        self.device.system_alert = lambda *args: (asked.append(timeline()), question(*args))[1]
+        self.write("alert.tree", hosts.render(hosts.TRUST))
+        self.write("hook", f'cp "{self.state}/alert.tree" "{self.state}/tree"\n')
+        for name in ("Cam", "Off"):
+            self.write(f"{name}.xml", xml_report(xml_module(name, [("c#a", "pass")])))
+        worker = self.worker(
+            camera_module("Cam"),
+            camera_module("Off", "camera-blocked"),
+            stop=SteppingStop(timeline),
+        )
+        worker.run()
+        first = self.final(worker.campaign, 0)
+        second = self.final(worker.campaign, 1)
+        self.assertEqual(first["status"], "ok")
+        self.assertEqual(second["status"], "not-run")
+        self.assertIn("a system alert is up: trust prompt", second["error"])
+        # The second row was not run for the reason the erase met: it did not
+        # wait for the hold, which the first guest's end began, to read it again.
+        self.assertLess(timeline() - asked[-1], 60)
+        # The worker's start, the first guest's start and its erase, no more.
+        self.assertEqual(len(asked), 3, asked)
+        self.assertEqual(len(self.device.launches), 1)
+        self.assertTrue(worker.unavailable.startswith("a system alert is up: trust prompt"))
+
+    def test_the_reason_an_erase_was_refused_is_where_the_result_is_read(self):
+        self.real_erase([])
+        self.write("alert.tree", hosts.render(hosts.TRUST))
+        self.write("hook", f'cp "{self.state}/alert.tree" "{self.state}/tree"\n')
+        worker = self.worker()
+        worker.run()
+        campaign = worker.campaign
+        reason = "a system alert is up: trust prompt"
+        # The only row ran, so no row carries the reason: the folder does.
+        result = campaign.write_report()
+        self.assertEqual(result["unerased_why"][0][: len(reason)], reason)
+        self.assertIn("not erased (a system alert is up: trust prompt", " ".join(result["reasons"]))
+        saved = json.loads((campaign.directory / "result.json").read_text())
+        self.assertEqual(saved["unerased_why"], result["unerased_why"])
+        report = (campaign.directory / "report.md").read_text()
+        self.assertIn("The device would not erase them: " + reason, report)
+        self.assertIn(reason, report.split("Why:")[1].splitlines()[0])
+        # A merge of the folder says it as well.
+        options = types.SimpleNamespace(
+            merge=[campaign.directory],
+            output=campaign.directory / "merged",
+            set="release",
+            module=[],
+            place=None,
+        )
+        runner.merge(options, types.SimpleNamespace(modules=(camera_module(),)), {})
+        merged = json.loads((options.output / "result.json").read_text())
+        self.assertEqual(merged["unerased_why"], result["unerased_why"])
+        self.assertIn(reason, (options.output / "report.md").read_text())
+        # Once the guest is erased the reason is no more said.
+        cts_device.forget(
+            worker.guests_file, worker.guests_file and cts_device.recorded(worker.guests_file)[0]
+        )
+        self.assertEqual(cts_device.unerased_why(worker.guests_file), [])
+        # ... and a guest left later, for no reason given, does not get it.
+        cts_device.remember(worker.guests_file, "ctscts-later")
+        self.assertEqual(cts_device.unerased_why(worker.guests_file), [])
+
+    def test_a_question_that_is_not_answered_in_time_refuses_the_erase_of_a_stopping_worker(self):
+        self.patch(cts_device, "HURRY_ASK_SECONDS", 0.5)
+        self.real_erase(events := [])
+        stop = threading.Event()
+        # The campaign is told to stop while the guest is brought up, and the
+        # host stops answering as it does.
+        self.during("pids", lambda: (self.write("automation-hang"), stop.set()))
+        worker = self.worker(stop=stop)
+        began = time.monotonic()
+        worker.run()
+        self.assertLess(time.monotonic() - began, 20)
+        # The application was not started for the erase, the guest stays recorded,
+        # and the reason is the worker's.
+        self.assertEqual(events, [])
+        (name,) = cts_device.recorded(worker.guests_file)
+        self.assertIn(name, self.device.guests)
+        self.assertIn("did not answer in time", worker.unavailable)
+        self.assertEqual(cts_device.unerased_why(worker.guests_file), [worker.unavailable])
+
+    def test_the_question_of_a_stopping_worker_is_bounded_by_its_stop_budget(self):
+        # A stopping worker gives each step of its end HURRY_SECONDS and the
+        # guest's own end twice that: the question gets the longest.
+        self.assertEqual(cts_device.HURRY_ASK_SECONDS, 2 * cts_guest.HURRY_SECONDS)
+        asked = []
+
+        def question(device, **keywords):
+            asked.append(keywords)
+
+        control = cts_device.DeviceControl(self.spec, lambda text: None)
+        with unittest.mock.patch.object(
+            cts_device.ios_device_alert, "require_no_system_alert", question
+        ):
+            control.system_alert()
+            control.system_alert(7)
+        self.assertNotIn("seconds", asked[0])
+        self.assertNotIn("refuse_on_timeout", asked[0])
+        self.assertEqual((asked[1]["seconds"], asked[1]["refuse_on_timeout"]), (7, True))
+        # The erase of a guest passes it on only when the worker is stopping.
+        device = self.device
+        self.device.lease.acquire(Quick())
+        for hurried, wanted in ((False, None), (True, cts_device.HURRY_ASK_SECONDS)):
+            cts_device.erase_guest(
+                device,
+                self.spec,
+                "ctscts-a",
+                self.state / "e.log",
+                lambda text: None,
+                1,
+                hurried=hurried,
+            )
+            self.assertEqual(device.erase_asked[-1], wanted)
+        self.device.lease.release()
+
+    def test_every_attempt_to_erase_asks_about_an_alert_first(self):
+        # An alert that comes up between two attempts stops the second.
+        events, notes = [], []
+        device = self.device
+
+        class Launched:
+            def __init__(inner, settings):
+                inner.settings = settings
+
+            def __enter__(inner):
+                events.append("launch")
+                # The first attempt leaves the guest listed, and an alert up.
+                outer.write("tree", hosts.render(hosts.TRUST))
+                return inner
+
+            def running(inner):
+                return False
+
+            def detach(inner):
+                pass
+
+            def __exit__(inner, *_exception):
+                pass
+
+        outer = self
+        device.run_device_console = lambda settings, log: Launched(settings)
+        device.erase = cts_device.DeviceControl.erase.__get__(device)
+        device.guests["ctscts-a"] = {}
+        device.lease.acquire(Quick())
+        with self.assertRaises(cts_device.DeviceUnavailable) as caught:
+            cts_device.erase_guest(
+                device, self.spec, "ctscts-a", self.state / "e.log", notes.append, 3
+            )
+        self.assertIn("a system alert is up: trust prompt", caught.exception.reason)
+        self.assertEqual(events, ["launch"])
+        self.assertTrue(any("(try 1)" in note for note in notes))
+        device.lease.release()
+
+    def test_an_alert_that_comes_up_while_the_reports_are_moved_installs_nothing(self):
+        # A move of the store takes minutes: the question is asked again.
+        self.write("moved")
+        self.during("report_slots", lambda: self.write("tree", hosts.render(hosts.TRUST)))
+        campaign = self.run_campaign(camera_module(), camera_module("Other"))
+        for index in (0, 1):
+            final = self.final(campaign, index)
+            self.assertEqual(final["status"], "not-run")
+            self.assertIn("a system alert is up: trust prompt", final["error"])
+        self.assertEqual((self.device.calls, self.device.launches), (["report_slots"], []))
+
+    def test_a_guest_that_nothing_held_between_its_question_and_its_launch_asks_once(self):
+        # The count moved nothing and the thermal reading did not wait: the
+        # question of the start stands, and the launch is not asked for again.
+        self.during("pids", lambda: self.write("tree", hosts.render(hosts.TRUST)))
+        campaign = self.run_campaign()
+        self.assertEqual(self.final(campaign)["status"], "ok")
+        self.assertEqual(len(self.device.launches), 1)
+        self.assertEqual(len(self.automation_calls()), 2)
+
+    def test_an_alert_that_comes_up_during_the_last_thermal_hold_gets_no_launch(self):
+        # The hold made as the launch is prepared may take minutes: the device
+        # is asked for an alert after it, not before.
+        armed = []
+        thermal = self.device.thermal
+
+        def reading():
+            if armed:
+                armed.clear()
+                self.write("tree", hosts.render(hosts.TRUST))
+                return "fair"
+            return thermal()
+
+        self.device.thermal = reading
+        self.during("pids", lambda: armed.append(True))
+        campaign = self.run_campaign()
+        final = self.final(campaign)
+        self.assertEqual(final["status"], "not-run")
+        self.assertIn("a system alert is up: trust prompt", final["error"])
+        self.assertEqual(self.device.launches, [])
+        self.assertEqual(len(self.automation_calls()), 3)
+        self.assert_given_back()
+
+    def test_a_guest_whose_count_moved_the_store_asks_again_before_its_launch(self):
+        counts = []
+        count = self.device.report_slots
+
+        def moving():
+            counts.append(True)
+            moved = count()
+            if len(counts) == 2:  # the guest's own count, after the worker's
+                self.write("tree", hosts.render(hosts.TRUST))
+                return True
+            return moved
+
+        self.device.report_slots = moving
+        campaign = self.run_campaign()
+        final = self.final(campaign)
+        self.assertEqual(final["status"], "not-run")
+        self.assertIn("a system alert is up: trust prompt", final["error"])
+        self.assertEqual(self.device.launches, [])
+        self.assertEqual(len(self.automation_calls()), 3)
+        self.assert_given_back()
+
+    def test_a_count_that_moved_nothing_is_not_followed_by_a_second_question(self):
+        self.during("report_slots", lambda: self.write("tree", hosts.render(hosts.TRUST)))
+        campaign = self.run_campaign()
+        # The worker went on to the install: its next question is its guest's.
+        self.assertEqual(self.device.calls[:2], ["report_slots", "install"])
+        self.assertIn("a system alert is up", self.final(campaign)["error"])
+        self.assertEqual(len(self.automation_calls()), 2)
+
+    def test_a_worker_start_a_first_guest_and_its_erase_ask_three_times(self):
+        self.real_erase([])
+        campaign = self.run_campaign()
+        self.assertEqual(self.final(campaign)["status"], "ok")
+        # Before the count, before the guest is seeded, before the erase: each
+        # follows a wait or a device action the question before it did not see.
+        self.assertEqual(len(self.automation_calls()), 3)
+        self.assert_given_back()
+
+    def test_a_refusal_of_the_mover_is_the_reason_and_not_a_count_that_failed(self):
+        message = (
+            "idevicecrashreport reaches a device only over this Mac's USB cable, and this "
+            "device is reached over the network; idevicecrashreport was not started"
+        )
+
+        def refused(*_arguments, **_keywords):
+            raise ios_device.NotOnCable(message)
+
+        self.patch(ios_device_reports, "preflight", refused)
+        with self.assertRaises(cts_device.DeviceUnavailable) as caught:
+            cts_device.DeviceControl(self.spec, lambda text: None).report_slots()
+        self.assertEqual(caught.exception.reason, message)
+        self.assertTrue(caught.exception.fatal)
+
+    def test_a_device_that_is_not_on_this_macs_cable_is_not_run_before_the_install(self):
+        self.write("transport", "localNetwork")
+        campaign = self.run_campaign(camera_module(), camera_module("Other"))
+        for index in (0, 1):
+            final = self.final(campaign, index)
+            self.assertEqual(final["status"], "not-run")
+            self.assertIn(
+                "iproxy reaches a device only over this Mac's USB cable, and this device is "
+                "reached over the network; iproxy was not started",
+                final["error"],
+            )
+        self.assertEqual((self.device.calls, self.device.launches), ([], []))
+        self.assertEqual(self.lease_calls(), ["acquire", "release"])
+        self.assertEqual(campaign.evaluate()["verdict"], "INCOMPLETE")
+
+    def test_a_device_whose_transport_is_not_read_is_not_run_before_the_install(self):
+        self.write("transport", "")
+        campaign = self.run_campaign()
+        final = self.final(campaign)
+        self.assertEqual(final["status"], "not-run")
+        self.assertIn("the device's transport could not be read", final["error"])
+        self.assertEqual((self.device.calls, self.device.launches), ([], []))
+
+    def test_the_tunnel_is_not_made_for_a_device_that_is_not_on_this_macs_cable(self):
+        made = []
+        self.patch(cts_device, "Tunnel", lambda *arguments: made.append(arguments) or "tunnel")
+        control = cts_device.DeviceControl(self.spec, lambda text: None)
+        control._redact = ios_device.device_pattern("device")
+        self.assertEqual(control.tunnel(1234, self.state / "iproxy.log"), "tunnel")
+        self.write("transport", "localNetwork")
+        with self.assertRaises(cts_device.DeviceUnavailable) as caught:
+            control.tunnel(1234, self.state / "iproxy.log")
+        self.assertTrue(caught.exception.fatal)
+        self.assertIn("iproxy was not started", caught.exception.reason)
+        self.assertEqual(len(made), 1)
+
+    def test_the_automation_command_is_an_option_of_the_device_run(self):
+        full = ["--place", "device:camera", "--output", "x", "--device", "d"]
+        full += ["--device-lease", "lease", "--device-thermal", "thermal"]
+        full += ["--device-app", "A.app", "--device-iproxy", "sh"]
+        with tempfile.TemporaryDirectory() as directory:
+            campaign = types.SimpleNamespace(
+                directory=pathlib.Path(directory), note=lambda text: None
+            )
+            tools = (pathlib.Path(directory), pathlib.Path(directory))
+            built = {}
+            for name, arguments in (("default", []), ("named", ["--device-automation", "a 'b c'"])):
+                options = runner.parse_arguments([*full, *arguments])
+                worker = runner.device_worker(options, campaign, {"release_id": "r"}, "adb", tools)
+                built[name] = worker.spec.automation
+        self.assertEqual(built, {"default": (), "named": ("a", "b c")})
+
     def test_the_report_slots_are_counted_with_the_options_of_the_run(self):
         """The real count (not the stand-in's) is given the run's report
         options; without any, it moves no report."""
@@ -1752,6 +2516,7 @@ exit 0""",
 
         def count(options, applications, **_):
             calls.append(options)
+            return ios_device_reports.ReportSlots({}, {})
 
         def refuse(options, applications, **_):
             raise ios_device_reports.ReportsShort(
@@ -1849,6 +2614,278 @@ else
 fi""",
         )
 
+    # -- the hold of nominal after a guest ended ----------------------------
+
+    def hold_device(self, readings=None):
+        """The device with the hold's real lengths on a Timeline: 10 min of
+        nominal, 15 min above it, a reading every 30 s."""
+        timeline = Timeline()
+        self.configure(
+            clock=timeline, nominal_hold_seconds=600, cooldown_seconds=900, cool_poll_seconds=30
+        )
+        self.device = ReadingDevice(self.spec, lambda text: None, self.state, timeline, readings)
+        return timeline
+
+    def guest_after_a_guest(self, timeline):
+        """A guest about to boot on a device whose last guest just ended, and
+        the stop event whose waits move the timeline."""
+        self.device.cooling = True
+        self.device.lease.acquire(Quick())
+        self.addCleanup(self.device.lease.release)
+        guest = cts_device.DeviceGuest(
+            self.spec,
+            self.device,
+            self.state / "guest",
+            False,
+            "on",
+            lambda text: None,
+            "n",
+            self.state / "guests.json",
+        )
+        return guest, SteppingStop(timeline)
+
+    def test_a_boot_after_a_guest_waits_until_the_device_held_nominal(self):
+        timeline = self.hold_device(iter(()))
+        guest, stop = self.guest_after_a_guest(timeline)
+        start = timeline()
+        guest.wait_cool(stop)
+        # The first reading begins the hold and the one that completes it
+        # lets the boot go on: a reading every 30 s for 10 min.
+        self.assertEqual(timeline() - start, 600)
+        self.assertEqual(len(self.device.reads), 21)
+        self.assertEqual(self.device.reads[0], (start, "nominal"))
+        self.assertFalse(self.device.cooling)
+
+    def test_a_reading_above_nominal_starts_the_hold_again(self):
+        for broken in ("fair", "unknown"):
+            with self.subTest(broken):
+                timeline = self.hold_device(iter(["nominal"] * 10 + [broken]))
+                guest, stop = self.guest_after_a_guest(timeline)
+                start = timeline()
+                guest.wait_cool(stop)
+                # Nominal 0..270 s, broken at 300 s, nominal again from 330 s.
+                self.assertEqual(timeline() - start, 330 + 600)
+                self.assertEqual(self.device.reads[10], (start + 300, broken))
+
+    def test_a_device_that_does_not_hold_nominal_in_time_is_refused(self):
+        for name, readings in (
+            ("flaps", itertools.cycle(["nominal"] * 5 + ["fair"])),
+            ("hot", itertools.repeat("serious")),
+        ):
+            with self.subTest(name):
+                timeline = self.hold_device(readings)
+                guest, stop = self.guest_after_a_guest(timeline)
+                start = timeline()
+                with self.assertRaises(cts_device.DeviceUnavailable) as raised:
+                    guest.wait_cool(stop)
+                reason = raised.exception.reason
+                self.assertRegex(
+                    reason,
+                    r"^the device did not hold thermal state nominal for 10 min after the last "
+                    r"guest ended within 25 min \(last reading \w+\); no guest was started$",
+                )
+                self.assertFalse(raised.exception.fatal)
+                # The bound is the wait for nominal plus the hold: no more, and
+                # no boot on the way.
+                self.assertEqual(timeline() - start, 1500)
+                self.assertTrue(self.device.cooling)
+                self.assertFalse(self.device.hold_completed)
+
+    def prepared(self, timeline, seconds=300):
+        """The preparation of a launch between the first check and the last one: it takes time and
+        reads nothing, and the device may warm while it runs."""
+        timeline.now += seconds
+
+    def test_the_hold_stays_valid_through_the_preparation_while_the_device_reads_nominal(self):
+        timeline = self.hold_device(iter(()))
+        guest, stop = self.guest_after_a_guest(timeline)
+        guest.wait_cool(stop)
+        self.prepared(timeline)
+        before = timeline()
+        guest.wait_cool(stop, final=True)
+        # One more reading, nominal, and no new hold.
+        self.assertEqual(timeline(), before)
+        self.assertEqual(len(self.device.reads), 22)
+        self.assertEqual(self.device.reads[-1], (before, "nominal"))
+        self.assertEqual((self.device.cooling, self.device.hold_completed), (False, False))
+
+    def test_a_device_that_warmed_during_the_preparation_holds_nominal_again_before_the_boot(self):
+        # Nominal for the hold, then, as the launch is prepared, fair (or unknown): the next reading
+        # is nominal again 30 s later and used to let the guest boot with no hold at all.
+        for broken in ("fair", "unknown", "serious"):
+            with self.subTest(broken):
+                timeline = self.hold_device(iter(["nominal"] * 21 + [broken]))
+                guest, stop = self.guest_after_a_guest(timeline)
+                guest.wait_cool(stop)
+                self.prepared(timeline)
+                start = timeline()
+                guest.wait_cool(stop, final=True)
+                self.assertEqual(self.device.reads[21], (start, broken))
+                self.assertEqual(timeline() - start, 30 + 600)
+                self.assertEqual((self.device.cooling, self.device.hold_completed), (False, False))
+                # And the hold it made is its own: a later guest of the run does not inherit it.
+                self.device.cooling = True
+                again = timeline()
+                guest.wait_cool(stop)
+                self.assertEqual(timeline() - again, 600)
+
+    def test_a_reading_above_nominal_during_the_final_hold_starts_it_again(self):
+        readings = iter(["nominal"] * 21 + ["fair"] + ["nominal"] * 10 + ["unknown"])
+        timeline = self.hold_device(readings)
+        guest, stop = self.guest_after_a_guest(timeline)
+        guest.wait_cool(stop)
+        self.prepared(timeline)
+        start = timeline()
+        guest.wait_cool(stop, final=True)
+        # fair at 0 s, nominal 30..300 s, unknown at 330 s, nominal from 360 s for ten minutes.
+        self.assertEqual(timeline() - start, 360 + 600)
+
+    def test_a_device_that_does_not_hold_nominal_after_the_preparation_is_refused(self):
+        for name, readings in (
+            ("flaps", itertools.cycle(["nominal"] * 5 + ["fair"])),
+            ("hot", itertools.repeat("serious")),
+        ):
+            with self.subTest(name):
+                timeline = self.hold_device(itertools.chain(["nominal"] * 21, ["fair"], readings))
+                guest, stop = self.guest_after_a_guest(timeline)
+                guest.wait_cool(stop)
+                self.prepared(timeline)
+                start = timeline()
+                limit, wait = start + 3600, stop.wait
+
+                def bounded(timeout=None, wait=wait, limit=limit, timeline=timeline):
+                    self.assertLess(timeline(), limit, "the final check has no bound")
+                    return wait(timeout)
+
+                stop.wait = bounded
+                with self.assertRaises(cts_device.DeviceUnavailable) as raised:
+                    guest.wait_cool(stop, final=True)
+                self.assertRegex(
+                    raised.exception.reason,
+                    r"^the device did not hold thermal state nominal for 10 min after the last "
+                    r"guest ended within 25 min \(last reading \w+\); no guest was started$",
+                )
+                # The final check has the bound of any wait for the hold, from its own start.
+                self.assertEqual(timeline() - start, 1500)
+                self.assertTrue(self.device.cooling)
+                self.assertFalse(self.device.hold_completed)
+
+    def test_a_guest_that_ended_after_the_first_check_is_waited_for_in_the_final_one(self):
+        # No hold was made for this boot, and the device's last guest has ended since: the final
+        # check holds as any check after a guest does.
+        timeline = self.hold_device(iter(()))
+        guest, stop = self.guest_after_a_guest(timeline)
+        start = timeline()
+        guest.wait_cool(stop, final=True)
+        self.assertEqual(timeline() - start, 600)
+        self.assertEqual(len(self.device.reads), 21)
+        self.assertFalse(self.device.cooling)
+
+    def test_the_final_check_of_a_guest_with_no_hold_needs_one_nominal_reading(self):
+        # The first guest of a run, which no guest preceded: no hold, warm or not.
+        timeline = self.hold_device(iter(["nominal", "fair"]))
+        guest, stop = self.guest_after_a_guest(timeline)
+        self.device.cooling = False
+        guest.wait_cool(stop)
+        self.prepared(timeline)
+        start = timeline()
+        guest.wait_cool(stop, final=True)
+        self.assertEqual(timeline() - start, 30)
+
+    def test_the_hold_is_ten_minutes_unless_a_run_raises_it(self):
+        # The numbers are written out here, not read back from the code under test.
+        self.assertEqual(cts_device.NOMINAL_HOLD_SECONDS, 600)
+        field = cts_device.DeviceSpec.__dataclass_fields__["nominal_hold_seconds"]
+        self.assertEqual(field.default, 600)
+        full = ["--place", "device:camera", "--output", "x", "--device", "d"]
+        full += ["--device-lease", "lease", "--device-thermal", "thermal"]
+        full += ["--device-app", "A.app", "--device-iproxy", "sh"]
+        self.assertEqual(runner.parse_arguments(full).device_nominal_hold_minutes, 10)
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                runner.parse_arguments([*full, "--device-nominal-hold-minutes", "9"])
+        for minutes in (10, 11):
+            options = runner.parse_arguments([*full, "--device-nominal-hold-minutes", str(minutes)])
+            self.assertEqual(options.device_nominal_hold_minutes, minutes)
+
+    def test_a_spec_with_no_hold_of_its_own_makes_the_boot_wait_ten_minutes(self):
+        timeline = Timeline()
+        self.configure(clock=timeline, cooldown_seconds=900, cool_poll_seconds=30)
+        # The fixture's spec turns the hold off: take the one a spec has when nothing sets it.
+        kept = {
+            field.name: getattr(self.spec, field.name)
+            for field in dataclasses.fields(self.spec)
+            if field.name != "nominal_hold_seconds"
+        }
+        self.spec = cts_device.DeviceSpec(**kept)
+        self.device = ReadingDevice(self.spec, lambda text: None, self.state, timeline)
+        guest, stop = self.guest_after_a_guest(timeline)
+        start = timeline()
+        guest.wait_cool(stop)
+        self.assertEqual(timeline() - start, 600)
+        self.assertEqual(len(self.device.reads), 21)
+
+    def test_the_first_guest_of_a_run_needs_one_nominal_reading(self):
+        timeline = self.hold_device(iter(()))
+        guest, stop = self.guest_after_a_guest(timeline)
+        self.device.cooling = False
+        start = timeline()
+        guest.wait_cool(stop)
+        self.assertEqual((timeline() - start, len(self.device.reads)), (0, 1))
+
+    def test_the_next_guest_of_a_row_boots_after_the_hold_and_the_first_at_once(self):
+        """The wiring: a guest that ended sets the hold of the next one, which
+        is read once more, with no new hold, as the launch is prepared."""
+        timeline = Timeline()
+        self.thermal_stop(2)
+        self.configure(
+            clock=timeline, nominal_hold_seconds=600, cooldown_seconds=900, cool_poll_seconds=30
+        )
+        self.device = ReadingDevice(self.spec, lambda text: None, self.state, timeline)
+        worker = self.worker(stop=SteppingStop(timeline))
+        worker.run()
+        campaign = worker.campaign
+        self.assertEqual(campaign.evaluate()["verdict"], "PASS")
+        first, second = self.device.launched_at
+        reads = self.device.reads
+        # The first guest had its two readings (asked again as its launch was
+        # prepared) and no wait between them.
+        before = [at for at, _ in reads if at <= first]
+        self.assertEqual(len(before), 2)
+        self.assertLess(before[1] - before[0], 30)
+        # The hold began at the first nominal reading after the last one above
+        # it (the console's fair put two there) and ended 10 min later.
+        above = max(i for i, (_, state) in enumerate(reads) if state != "nominal")
+        began = reads[above + 1][0]
+        self.assertEqual(
+            [state for _, state in reads[above - 1 : above + 2]], ["fair", "fair", "nominal"]
+        )
+        self.assertGreaterEqual(second - began, 600)
+        self.assertLess(second - began, 600 + 30)
+        self.assert_given_back()
+
+    def test_a_device_that_warms_while_the_next_guest_is_prepared_holds_nominal_again(self):
+        """The wiring: the check right before the second guest's launch reads fair, so the guest
+        boots only after the device held nominal for ten minutes from the reading that followed."""
+        timeline = Timeline()
+        self.thermal_stop(0)
+        self.configure(
+            clock=timeline, nominal_hold_seconds=600, cooldown_seconds=900, cool_poll_seconds=30
+        )
+        # Two readings for the first guest (as it starts and as its launch is prepared), 21 for the
+        # hold of the second, then fair as its launch is prepared.
+        readings = iter(["nominal"] * 2 + ["nominal"] * 21 + ["fair"])
+        self.device = ReadingDevice(self.spec, lambda text: None, self.state, timeline, readings)
+        worker = self.worker(stop=SteppingStop(timeline))
+        worker.run()
+        self.assertEqual(worker.campaign.evaluate()["verdict"], "PASS")
+        first, second = self.device.launched_at
+        (fair_at,) = [at for at, state in self.device.reads if state == "fair"]
+        # Nominal again from 30 s after the fair reading; the hold completes ten minutes later.
+        self.assertGreaterEqual(second - (fair_at + 30), 600)
+        self.assertLess(second - (fair_at + 30), 600 + 30)
+        self.assert_given_back()
+
     def test_a_guest_the_heat_ended_continues_after_the_device_cooled(self):
         self.thermal_stop(2)
         campaign = self.run_campaign()
@@ -1866,7 +2903,12 @@ fi""",
         ends with it, and the rest of the row has a guest of its own."""
         self.write("ends-with-guest")
         self.patch(cts_tradefed, "END_SECONDS", 10)
-        self.configure(guest_seconds=0.5)
+        # The guest's time is read from a stand-in clock that the first job's
+        # start moves past the limit and nothing moves after: the first guest
+        # is past its time from then on and the new guest has all of its own,
+        # whatever the host's load.
+        started = self.state / "tripped"
+        self.configure(guest_seconds=60, clock=lambda: 1000.0 + (3600 if started.exists() else 0))
         self.thermal_stop(0)
         self.write(
             "hook",
@@ -2440,6 +3482,29 @@ class DeviceRun(unittest.TestCase):
         runner.parse_arguments([*base, "--merge", "a", "b"])
         runner.parse_arguments([*base, "--report", "--device-app", "A.app"])
 
+    def test_the_nominal_hold_option_only_raises_the_hold_of_a_run(self):
+        full = ["--place", "device:camera", "--output", "x", "--device", "d"]
+        full += ["--device-lease", "lease", "--device-thermal", "thermal"]
+        full += ["--device-app", "A.app", "--device-iproxy", "sh"]
+        floor = cts_device.NOMINAL_HOLD_SECONDS // 60
+        self.assertEqual(runner.parse_arguments(full).device_nominal_hold_minutes, floor)
+        with contextlib.redirect_stderr(io.StringIO()) as complaint:
+            for less in (floor - 1, 0, -5):
+                with self.assertRaises(SystemExit):
+                    runner.parse_arguments([*full, "--device-nominal-hold-minutes", str(less)])
+        self.assertIn(f"--device-nominal-hold-minutes is at least {floor}", complaint.getvalue())
+        options = runner.parse_arguments([*full, "--device-nominal-hold-minutes", str(floor + 5)])
+        with tempfile.TemporaryDirectory() as directory:
+            campaign = types.SimpleNamespace(
+                directory=pathlib.Path(directory), note=lambda text: None
+            )
+            tools = (pathlib.Path(directory), pathlib.Path(directory))
+            worker = runner.device_worker(options, campaign, {"release_id": "r"}, "adb", tools)
+        self.assertEqual(worker.spec.nominal_hold_seconds, 60 * (floor + 5))
+        # A spec made with no hold of its own has the floor (the tests say less).
+        field = cts_device.DeviceSpec.__dataclass_fields__["nominal_hold_seconds"]
+        self.assertEqual(field.default, 60 * floor)
+
     def test_a_run_on_the_device_needs_a_lease_and_a_thermal_command(self):
         asked = ["--place", "device:camera", "--output", "x", "--device", "d"]
         asked += ["--device-app", "A.app"]
@@ -2648,6 +3713,25 @@ class AaptStandIn(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(aapt_badging.main(["dump", "permissions", "x"]), 0)
             self.assertEqual(aapt_badging.main(["link"]), 1)
+
+
+def load_tests(loader, tests, pattern):
+    """The tests, or with `--part K/N` the K-th of N shares of them. The tests are dealt in turn in the
+    order of their names, so that the shares are about as slow as each other and every test, a new one
+    too, is in exactly one share."""
+    if PART is None:
+        return tests
+
+    def flat(suite):
+        for item in suite:
+            if isinstance(item, unittest.TestSuite):
+                yield from flat(item)
+            else:
+                yield item
+
+    number, count = PART
+    ordered = sorted(flat(tests), key=lambda test: test.id())
+    return unittest.TestSuite(test for at, test in enumerate(ordered) if at % count == number - 1)
 
 
 if __name__ == "__main__":

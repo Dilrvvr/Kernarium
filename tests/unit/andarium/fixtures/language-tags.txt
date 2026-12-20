@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Golden vectors of the language tag an Android guest is given at boot, the contract between the host
+# (darwin/device/block/android_language.hpp: validLanguageTag, and Andarium/AndariumCore GuestLanguage.bootTag)
+# and the guest (android/lineage-24/overlay/tools/kernarium_language.sh). The host's tests and the guest
+# script's test read this file; each takes a tag from it as it would from the kernel command line.
+#
+# One vector per line: `valid` or `invalid`, one tab, then the tag. A line that starts with `#` is a comment.
+# The form is a language of two or three lowercase letters, then optionally a script (four letters, the first a
+# capital) and a region (two capital letters or three digits), each after one hyphen: 2 to 11 characters.
+# Characters that cannot stand in this file (a newline, a NUL) have their cases in the host's test code.
+valid	ja
+valid	fil
+valid	haw
+valid	en-US
+valid	en-GB
+valid	ja-JP
+valid	ar-EG
+valid	he-IL
+valid	es-419
+valid	eo-001
+valid	zh-Hans-CN
+valid	zh-Hant-TW
+valid	zh-Hant-HK
+valid	sr-Latn-RS
+valid	kok-Deva-IN
+valid	yue-Hant-HK
+valid	pa-Arab
+valid	hi-Latn
+invalid	e
+invalid	english
+invalid	EN-US
+invalid	en-us
+invalid	En-US
+invalid	en_US
+invalid	zh-hans-CN
+invalid	zh-HANS-CN
+invalid	zh-Hans-cn
+invalid	-
+invalid	en-
+invalid	-US
+invalid	en--US
+invalid	en-US-
+invalid	en=US
+invalid	en US
+invalid	en-US,ja-JP
+invalid	en-US;
+invalid	en-US-x-private
+invalid	en-Latn-Latn
+invalid	en-Latn-US-POSIX
+invalid	e1-US
+invalid	en-U1
+invalid	en-4
+invalid	en-12
+invalid	en-1234
+invalid	en-US-US
+invalid	abcd-US
+invalid	zh-Hans-CN-x
+invalid	zh-hans
+invalid	pa-ARAB
+invalid	abc-Abcd-AB-
+invalid	aaaaaaaaaaaaa
+invalid	 en-US
+invalid	en-US 
+invalid	"en-US"
+invalid	'en-US'
+invalid	$(id)
+invalid	`id`
+invalid	en-US/ja
+invalid	en-US\n
+invalid	../etc
+invalid	日本語
+invalid	ja-日本

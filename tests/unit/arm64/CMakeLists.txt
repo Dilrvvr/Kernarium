@@ -158,12 +158,13 @@ uml_add_arm64_header_test(a32_guest_key)
 
 # The AArch32 decoder: its generated table, the IT rules, the profile's gates
 # and the operands of the Decode pseudocode, against the generator's
-# independent answers and LLVM MC on stored samples. It composes the decoder
-# alone.
+# independent answers and LLVM MC on stored samples, and its prefix tables
+# against the trees. It composes the decoder alone, built with the tree
+# reference.
 uml_add_arm64_unit_test(
     aarch32_decoder
     WITHOUT_HARNESS
-    OBJECTS $<TARGET_OBJECTS:uml_arm64_aarch32_decoder>
+    OBJECTS $<TARGET_OBJECTS:uml_arm64_aarch32_decoder_reference>
     ARGS ${CMAKE_CURRENT_SOURCE_DIR}/aarch32_decoder
 )
 

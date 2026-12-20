@@ -91,9 +91,11 @@ namespace uml::gpu {
  * driver releases it only when a client of that driver is refused, never for
  * another consumer's refusal. So the pool takes one reclaim hook, which frees
  * what the host drivers cache, has Metal return the graphics footprint of the
- * heaps freed (waiting for it only when something was freed), and reports how
- * many cached allocations it freed, and calls it before it refuses: a
- * reservation that does not fit runs the hook and is decided once more.
+ * heaps freed (waiting for it only when a heap may have been freed), and
+ * reports a count of what it freed, zero only if it freed nothing. The pool
+ * calls it
+ * before it refuses: a reservation that does not fit runs the hook and is
+ * decided once more.
  *
  * What `allocated` reports does not all follow a release at once. Metal's
  * counter drops the moment a heap is freed, and the graphics ledger beside it
@@ -118,8 +120,8 @@ namespace uml::gpu {
 class DeviceMemoryPool final {
 public:
     /* Frees what the host drivers cache for reuse, on whichever thread was
-     * refused or called reclaim(), and returns the number of cached
-     * allocations freed. It runs with none of the pool's locks held, so it may
+     * refused or called reclaim(), and returns a count of what it freed, zero
+     * if nothing. It runs with none of the pool's locks held, so it may
      * release reservations and read the usage, and at most one runs at a
      * time. The refused thread may hold locks of the host driver that the hook
      * must not take. */

@@ -9,13 +9,17 @@ already trusts the adb server's key), launches the guest (the system the
 application carries) with ``ANDARIUM_START`` and a loopback forward,
 reaches the guest's adbd over USB with ``iproxy`` and the shared adb server
 (the guest is always named with ``-s``; the runner ends with ``adb disconnect``
-and never stops a server),
+and never stops a server; a device that is not on this Mac's USB cable is
+refused before anything is installed),
 waits for ``sys.boot_completed``, runs the workload (a guest shell script
 and/or cold launches and scenarios from ``android_launch_suite.py``'s
 formats, after any ``--push`` files such as a CTS APK reach the guest),
 powers the guest off over adb and waits for the runtime to return.
 The console, the thermal state at the start and the end, and a summary are
-kept in the artifact directory. Nothing is typed on the device.
+kept in the artifact directory. Nothing is typed on the device. Before the
+install and again before the launch the runner asks the UI automation host
+whether a system alert is up (ios_device_alert) and stops when one is; a host
+that cannot be asked is said and the run goes on.
 
 A run that asks for the translated libraries (``--setting ANDARIUM_AOT=1``)
 fails as soon as the guest is booted when the emulator's console line says it
@@ -42,6 +46,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex  # noqa: E402
 import shutil
 import signal
 import socket
@@ -57,6 +62,7 @@ import android_launch_suite as launch_suite  # noqa: E402
 import android_provision  # noqa: E402
 import andarium  # noqa: E402
 import ios_device  # noqa: E402
+import ios_device_alert  # noqa: E402
 import ios_device_reports  # noqa: E402
 import ios_jit_debugger  # noqa: E402
 
@@ -174,6 +180,13 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--adb", help="adb; defaults to the one on PATH")
     parser.add_argument("--iproxy", help="iproxy; defaults to PATH")
+    parser.add_argument(
+        "--automation",
+        metavar="COMMAND",
+        help="the command that reaches the UI automation host, asked for a system alert "
+        "before the install and again before the launch (default: "
+        "Kernarium/scripts/ipad-automation.py)",
+    )
     parser.add_argument("--script", type=Path, help="run this POSIX shell script in the guest")
     parser.add_argument(
         "--push",
@@ -338,12 +351,15 @@ class Iproxy:
         self, program: str, device: str, port: int, log: Path, redact: ios_device.Redact
     ) -> None:
         self.command = [program, "-u", device, f"{port}:{port}"]
+        self.device = device
         self.port = port
         self.log = log
         self.redact = redact
         self.process: subprocess.Popen[bytes] | None = None
 
     def __enter__(self) -> "Iproxy":
+        # iproxy reaches only a device on this Mac's USB cable.
+        ios_device.require_usb_cable(self.device, "iproxy")
         if port_is_open(self.port):
             raise andarium.AndariumError(f"port {self.port} on this Mac is already in use")
         self.output = self.log.open("wb")
@@ -864,11 +880,23 @@ class Run:
                 "the device is passcode-locked; only its owner can unlock it"
             )
 
+    def check_no_alert(self) -> None:
+        """A system alert covers the application until a person answers it. A
+        host that cannot be asked is said, and the run goes on."""
+        automation = shlex.split(self.options.automation or "")
+        ios_device_alert.require_no_system_alert(self.options.device, host=automation or None)
+
     def execute(self) -> None:
         """Install, boot, drive, power off; fills the summary."""
         options, plan = self.options, self.plan
         self.check_unlocked()
+        # iproxy is how the run reaches adb: a device it cannot reach is
+        # refused before anything is installed.
+        ios_device.require_usb_cable(options.device, "iproxy")
         ios_device_reports.preflight(options, [andarium.APPLICATION])
+        # Counting the reports may have moved a store, which takes minutes: the
+        # alert is asked for right before the install, not before the count.
+        self.check_no_alert()
         self.artifact.mkdir(parents=True, exist_ok=False)
         self.created = True
         self.redact = ios_device.device_redactor(options.device)
@@ -878,6 +906,10 @@ class Run:
                 andarium.require_automation_app(app)
             ios_device.install_app(options.device, app, options.install_timeout)
         self.check_unlocked()
+        if options.app is not None:
+            # The install takes minutes: an alert may have come up since. With
+            # none, the question asked after the count stands.
+            self.check_no_alert()
         adb = Adb(self.adb_program, self.host_port)
         log = self.artifact / "console.log"
         self.summary["console"] = log.name
@@ -1140,7 +1172,7 @@ def main(argv: list[str] | None = None) -> int:
     if not run.created:
         print(
             f"Android run {summary['status']}; no summary was written: the run "
-            "ended before the report count passed, so no artifact directory "
+            "ended before the device checks passed, so no artifact directory "
             "was made",
             flush=True,
         )

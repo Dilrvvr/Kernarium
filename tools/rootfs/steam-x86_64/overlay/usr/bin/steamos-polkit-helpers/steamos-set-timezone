@@ -1,0 +1,31 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Steam's Time zone page names a zone each time one is shown: keep it for the next start.
+
+The session user may run this. It checks the name against the zones the image has and stores it
+on the data disk; `kernarium-system.path` then has `kernarium-system.service` switch the running system to it.
+"""
+
+__import__("sys").dont_write_bytecode = True
+
+from pathlib import Path
+import sys
+
+sys.path.insert(0, "/usr/local/libexec")
+import kernarium_system as system  # noqa: E402
+
+
+def main(argv: list[str], state: Path = system.STATE, zoneinfo: Path = system.ZONEINFO) -> int:
+    try:
+        if len(argv) != 1 or not system.zone_file(argv[0], zoneinfo):
+            print("steamos-set-timezone: not a time zone this system has", file=sys.stderr)
+            return 1
+        system.store_zone(argv[0], state, zoneinfo)
+    except OSError as error:
+        print(f"steamos-set-timezone: the zone was not kept: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

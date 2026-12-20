@@ -758,6 +758,8 @@ void the_v2_geometry_keeps_the_total_and_leaves_the_legacy_geometry_alone()
 					v2::IndirectTable::allocation_bytes() +
 					v2::site_capacity(v2_geometry.arena_bytes) *
 						sizeof(v2::MemSite) +
+					v2::SiteTable::index_bytes(
+						v2::site_capacity(v2_geometry.arena_bytes)) +
 					v2::funded_context_bytes,
 			"the v2 tables are not charged");
 	}
@@ -804,8 +806,9 @@ void the_v2_geometry_is_funded_at_every_budget_or_there_is_none()
 
 /* What the units reach through the frame is charged: the context (the builder
  * the compiles lower into, and the entries), and the table of the cold stubs'
- * records at the capacity the arena allows it. The total of an arena grows by
- * the legacy parts', the tables' and the records' bytes, and by nothing else. */
+ * records and its index at the capacity the arena allows it. The total of an
+ * arena grows by the legacy parts', the tables', the records' and the index's
+ * bytes, and by nothing else. */
 void the_v2_total_charges_the_context_and_the_stub_records()
 {
 	namespace v2 = ::uml::cpu::arm64::jit::v2;
@@ -819,21 +822,27 @@ void the_v2_total_charges_the_context_and_the_stub_records()
 	const auto records = (v2::site_capacity(large.arena_bytes) -
 			      v2::site_capacity(small.arena_bytes)) *
 			     sizeof(v2::MemSite);
+	const auto index =
+		v2::SiteTable::index_bytes(v2::site_capacity(large.arena_bytes)) -
+		v2::SiteTable::index_bytes(v2::site_capacity(small.arena_bytes));
 	require(records > mib, "the stubs' records are charged at a size worth a row");
+	require(index > 0, "the records' index is charged at a size worth a row");
 	const auto grown = (large.total_bytes() - small.total_bytes()) +
 			   (v2::PatchTable::allocation_bytes(tables_large.units,
 							     tables_large.edges) -
 			    v2::PatchTable::allocation_bytes(tables_small.units,
 							     tables_small.edges)) +
-			   records;
+			   records + index;
 	require(arm64::jit_v2_total_bytes(large) -
 				arm64::jit_v2_total_bytes(small) == grown,
-		"the v2 total does not grow with the arena by the records' bytes");
+		"the v2 total does not grow with the arena by the records' and index's bytes");
 	/* And the context is in it, whatever the arena. */
 	require(arm64::jit_v2_total_bytes(small) - small.total_bytes() >=
 			v2::funded_context_bytes +
 				v2::site_capacity(small.arena_bytes) *
-					sizeof(v2::MemSite),
+					sizeof(v2::MemSite) +
+				v2::SiteTable::index_bytes(
+					v2::site_capacity(small.arena_bytes)),
 		"the context and the table of the stubs' records are not charged");
 }
 
@@ -910,10 +919,10 @@ void a_tight_cap_is_pinned_in_bytes()
 	require(legacy.total_bytes() == 33'551'896U &&
 			legacy.arena_bytes == 22'085'632U && legacy.block_links == 55'214U,
 		"the legacy geometry of the tight cap moved");
-	require(v2_geometry.arena_bytes == 14'499'840U &&
-			v2_geometry.block_links == 18'124U && tables.units == 64'731U &&
-			tables.edges == 129'462U &&
-			arm64::jit_v2_total_bytes(v2_geometry) == 33'543'160U,
+	require(v2_geometry.arena_bytes == 14'483'456U &&
+			v2_geometry.block_links == 18'104U && tables.units == 64'658U &&
+			tables.edges == 129'316U &&
+			arm64::jit_v2_total_bytes(v2_geometry) == 33'526'556U,
 		"the v2 geometry of the tight cap moved");
 }
 
@@ -969,7 +978,9 @@ void the_context_growth_is_paid_by_the_compile_arena()
 							v2::funded_context_bytes +
 							v2::site_capacity(v2_geometry.arena_bytes) *
 								sizeof(v2::MemSite) +
-							9U * allowance,
+							v2::SiteTable::index_bytes(
+								v2::site_capacity(v2_geometry.arena_bytes)) +
+							10U * allowance,
 					"a v2 executor is accounted for more than its funded bytes");
 			}
 		}
@@ -991,25 +1002,25 @@ void the_phone_geometry_is_pinned_per_executor_count()
 	};
 	/* One whole budget of 272 MiB. */
 	const std::array<Row, 8> whole{{
-		{1u, 272u, 268'424'344U, 202'964'992U, 119'341'056U, 268'407'384U},
-		{2u, 272u, 140'312'536U, 106'479'616U, 62'538'751U, 140'312'512U},
-		{3u, 272u, 92'951'832U, 65'126'400U, 38'682'624U, 92'937'688U},
-		{4u, 272u, 69'269'656U, 52'133'888U, 30'572'544U, 69'256'728U},
-		{5u, 272u, 55'047'000U, 39'714'816U, 23'463'551U, 55'045'520U},
-		{6u, 272u, 45'588'888U, 31'457'280U, 18'643'967U, 45'576'928U},
-		{7u, 272u, 38'816'408U, 29'392'896U, 17'183'423U, 38'814'248U},
-		{8u, 272u, 33'739'288U, 24'952'832U, 14'581'760U, 33'713'912U},
+		{1u, 272u, 268'424'344U, 202'964'992U, 119'275'520U, 268'400'540U},
+		{2u, 272u, 140'312'536U, 106'479'616U, 62'506'623U, 140'312'516U},
+		{3u, 272u, 92'951'832U, 65'126'400U, 38'666'240U, 92'944'636U},
+		{4u, 272u, 69'269'656U, 52'133'888U, 30'556'160U, 69'255'820U},
+		{5u, 272u, 55'047'000U, 39'714'816U, 23'448'543U, 55'038'836U},
+		{6u, 272u, 45'588'888U, 31'457'280U, 18'636'735U, 45'588'832U},
+		{7u, 272u, 38'816'408U, 29'392'896U, 17'168'255U, 38'801'264U},
+		{8u, 272u, 33'739'288U, 24'952'832U, 14'581'760U, 33'728'220U},
 	}};
 	/* The budget each executor count has on the phone. */
 	const std::array<Row, 8> per_count{{
-		{1u, 160u, 164'945'624U, 114'425'856U, 67'163'583U, 164'944'456U},
-		{2u, 192u, 98'355'160U, 69'844'992U, 41'435'136U, 98'351'576U},
-		{3u, 224u, 76'174'616U, 58'163'200U, 34'095'104U, 76'153'880U},
-		{4u, 256u, 65'067'480U, 48'463'872U, 28'430'783U, 65'054'216U},
-		{5u, 272u, 55'047'000U, 39'714'816U, 23'463'551U, 55'045'520U},
-		{6u, 272u, 45'588'888U, 31'457'280U, 18'643'967U, 45'576'928U},
-		{7u, 304u, 43'618'840U, 29'736'960U, 17'645'568U, 43'613'464U},
-		{8u, 304u, 37'941'464U, 28'622'848U, 16'728'064U, 37'920'408U},
+		{1u, 160u, 164'945'624U, 114'425'856U, 67'127'647U, 164'945'508U},
+		{2u, 192u, 98'355'160U, 69'844'992U, 41'402'368U, 98'330'380U},
+		{3u, 224u, 76'174'616U, 58'163'200U, 34'078'720U, 76'156'412U},
+		{4u, 256u, 65'067'480U, 48'463'872U, 28'415'999U, 65'052'552U},
+		{5u, 272u, 55'047'000U, 39'714'816U, 23'448'543U, 55'038'836U},
+		{6u, 272u, 45'588'888U, 31'457'280U, 18'636'735U, 45'588'832U},
+		{7u, 304u, 43'618'840U, 29'736'960U, 17'629'184U, 43'599'932U},
+		{8u, 304u, 37'941'464U, 28'622'848U, 16'728'064U, 37'936'812U},
 	}};
 	for (const auto *table : {&whole, &per_count}) {
 		for (const auto &row : *table) {
@@ -1083,20 +1094,20 @@ void the_v2_link_table_accounts_no_more_than_the_quarter_did()
 	 * geometry when the records were a quarter of the legacy count. */
 	constexpr std::size_t quarter[2][6][8] = {
 		{
-			{164944472U, 81563960U, 53788248U, 39890392U, 31558328U, 26006008U, 22038040U, 19058560U},
-			{198504008U, 98355160U, 64989776U, 48291536U, 38280864U, 31588568U, 26825880U, 23235032U},
-			{232055728U, 115131088U, 76159064U, 56679440U, 44988520U, 37178072U, 31618840U, 27451064U},
-			{265610240U, 131923928U, 87351032U, 65054232U, 51705952U, 42774104U, 36420376U, 31649016U},
-			{268414776U, 140312528U, 92940504U, 69269648U, 55045560U, 45577016U, 38814264U, 33724440U},
-			{268414776U, 157061048U, 104122072U, 77644152U, 61751640U, 51166520U, 43618736U, 37935736U},
+			{164945508U, 81566660U, 53766492U, 39902204U, 31546652U, 25998940U, 22037260U, 19058488U},
+			{198504000U, 98330380U, 64989776U, 48288124U, 38261964U, 31598784U, 26831800U, 23228924U},
+			{232039564U, 115119596U, 76156412U, 56660060U, 44976780U, 37191664U, 31632460U, 27443992U},
+			{265599532U, 131908188U, 87356744U, 65052552U, 51704316U, 42782596U, 36420124U, 31639276U},
+			{268400540U, 140312516U, 92944636U, 69255820U, 55038836U, 45588832U, 38801264U, 33728220U},
+			{268400540U, 157071812U, 104135412U, 77642204U, 61748336U, 51181692U, 43599932U, 37936812U},
 		},
 		{
-			{167747416U, 83880952U, 55893848U, 41925816U, 33551888U, 27958992U, 23960656U, 20948120U},
-			{201318096U, 100651992U, 67093824U, 50317920U, 40261376U, 33551888U, 28746760U, 25159512U},
-			{234872528U, 117439816U, 78280216U, 58696856U, 46976000U, 39132728U, 33551888U, 29340632U},
-			{268414776U, 134214680U, 89478408U, 67093824U, 53667384U, 44725040U, 38335320U, 33551888U},
-			{268414776U, 142593304U, 95062584U, 71296008U, 57030392U, 47520128U, 40728824U, 35648920U},
-			{268414776U, 159364344U, 106255632U, 79687256U, 63752856U, 53113040U, 45516600U, 39829592U},
+			{167755808U, 83876988U, 55908184U, 41928860U, 33526556U, 27933500U, 23960652U, 20954796U},
+			{201306460U, 100663120U, 67088764U, 50309156U, 40257040U, 33526556U, 28732228U, 25163388U},
+			{234872404U, 117424620U, 78280212U, 58687180U, 46973004U, 39128412U, 33526556U, 29341180U},
+			{268400540U, 134213308U, 89448012U, 67088764U, 53660036U, 44716780U, 38323692U, 33526556U},
+			{268400540U, 142585244U, 95070856U, 71282940U, 57016108U, 47520136U, 40737144U, 35651516U},
+			{268400540U, 159367192U, 106237324U, 79687228U, 63746620U, 53112992U, 45531760U, 39809580U},
 		},
 	};
 	/* Whether the build has the tables: the second half of the figures is

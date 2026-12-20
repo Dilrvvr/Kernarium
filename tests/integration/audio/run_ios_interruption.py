@@ -236,6 +236,7 @@ def main() -> int:
         "microphone_tests": [
             here / "ios_microphone_tests.mm",
             sink / "apple_microphone_input.mm",
+            sink / "apple_microphone_relay.mm",
             sink / "apple_microphone_tap.mm",
         ],
         "session_tests": [here / "ios_session_tests.mm"],

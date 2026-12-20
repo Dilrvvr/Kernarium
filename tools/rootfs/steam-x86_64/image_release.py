@@ -16,6 +16,7 @@ from __future__ import annotations
 
 __import__("sys").dont_write_bytecode = True
 
+import datetime
 import hashlib
 import importlib.util
 import json
@@ -34,11 +35,14 @@ for _tools in (HERE, REPOSITORY / "kernel/common/artifacts", REPOSITORY / "andro
         sys.path.insert(0, str(_tools))
 import android_image  # noqa: E402
 import contract_checks  # noqa: E402
+import graphics_inputs  # noqa: E402
 import release_inputs  # noqa: E402
 
 _licence_spec = importlib.util.spec_from_file_location("deckarium_licences", HERE / "licences.py")
 assert _licence_spec and _licence_spec.loader
 licences = importlib.util.module_from_spec(_licence_spec)
+# The module defines dataclasses, which look their module up by name while they are made.
+sys.modules[_licence_spec.name] = licences
 _licence_spec.loader.exec_module(licences)
 
 _CHECKS = contract_checks.ContractChecks("Deckarium image release")
@@ -58,12 +62,19 @@ INPUT_LIST = f"{METADATA}/input-paths.tsv"
 DISK_POLICY = f"{METADATA}/disk-policy.json"
 LOCK = f"{PRODUCER}/sources.json"
 KERNEL_DESCRIPTOR = "kernel/mainline-6.18/slices/x86_64/artifacts/accepted-4k.env"
-SCHEMA_VERSION = 5
-LICENCE_ARCHIVE_SCHEMA = 4
+# Schemas 3 to 5 describe the Debian 13 image, schema 6 the Arch Linux image. Schema 3 carries Valve's
+# installer, schema 4 its licence row; from schema 5 the image carries neither.
 LEGACY_SCHEMA_VERSION = 3
-SUPPORTED_SCHEMAS = (LEGACY_SCHEMA_VERSION, LICENCE_ARCHIVE_SCHEMA, SCHEMA_VERSION)
-PRODUCT_FAMILY = "deckarium-debian13-x86_64-4k"
-DIRECTORY_PREFIX = "deckarium-debian13-x86_64-4k-"
+LICENCE_ARCHIVE_SCHEMA = 4
+NO_INSTALLER_SCHEMA = 5
+ARCH_SCHEMA = 6
+SCHEMA_VERSION = ARCH_SCHEMA
+SUPPORTED_SCHEMAS = (LEGACY_SCHEMA_VERSION, LICENCE_ARCHIVE_SCHEMA, NO_INSTALLER_SCHEMA, ARCH_SCHEMA)
+PRODUCT_FAMILY = "deckarium-arch-x86_64-4k"
+DIRECTORY_PREFIX = "deckarium-arch-x86_64-4k-"
+LEGACY_PRODUCT_FAMILY = "deckarium-debian13-x86_64-4k"
+LEGACY_DIRECTORY_PREFIX = "deckarium-debian13-x86_64-4k-"
+FAMILY_NAMES = {PRODUCT_FAMILY: "Arch Linux", LEGACY_PRODUCT_FAMILY: "Debian 13"}
 MANIFEST = "release-manifest.json"
 RELEASE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 MAX_MANIFEST = 1 << 20
@@ -92,6 +103,7 @@ LEGACY_TOP_LEVEL_KEYS = {
     "schema_version", "release_id", "directory_name", "product_family", "acceptance",
     "published_at_utc", "kernel", "image", "installer", "source", "outer", "producer", "inventory",
 }
+# Schemas 5 and 6.
 TOP_LEVEL_KEYS = (LEGACY_TOP_LEVEL_KEYS - {"installer"}) | {"pending_licences"}
 KERNEL_KEYS = {"slice", "family", "release_id", "release", "page_size", "abi_version",
                "abi_fingerprint", "final_tree"}
@@ -100,11 +112,16 @@ COMPRESSION_KEYS = {"algorithm", "level", "cluster_bytes", "variant"}
 FILE_KEYS = {"sha256", "size"}
 INSTALLER_KEYS = {"manifest", "manifest_version", "package", "package_sha256", "member", "member_size",
                   "member_sha256"}
-SOURCE_KEYS = {"debian_snapshot", "debian_security_snapshot", "lock_sha256", "guest_graphics"}
+SOURCE_KEYS = {"arch_snapshot", "lock_sha256", "guest_graphics"}
+LEGACY_SOURCE_KEYS = {"debian_snapshot", "debian_security_snapshot", "lock_sha256", "guest_graphics"}
 GRAPHICS_KEYS = {"sources_sha256", "mesa_release", "mesa_patched_tree", "receipt_sha256"}
 OUTER_KEYS = {"revision", "dirty", "input_trees"}
 PRODUCER_KEYS = {"entry_point", "builder", "options"}
-BUILDER_KEYS = {"os", "architecture", "mkfs_erofs", "mmdebstrap"}
+BUILDER_KEYS = {"os", "architecture", "mkfs_erofs", "pacman"}
+LEGACY_BUILDER_KEYS = {"os", "architecture", "mkfs_erofs", "mmdebstrap"}
+# A package name as the Arch repositories spell it: the pending licences name packages.
+PACKAGE_NAME_RE = re.compile(r"[a-z0-9@_+][a-z0-9@._+-]*")
+ARCH_SNAPSHOT_RE = re.compile(r"([0-9]{4})/([0-9]{2})/([0-9]{2})")
 INVENTORY_KEYS = {"path", "role", "format", "size", "sha256"}
 AUDIT_KEYS = {"schema", "image", "audit", "inventory", "extractor"}
 AUDIT_IMAGE_KEYS = {"sha256", "size"}
@@ -166,16 +183,54 @@ def file_record(value: object, label: str) -> None:
     require_integer(record["size"], f"{label} size", minimum=1)
 
 
-def pending_licences(value: object, *, legacy: bool = False) -> list[str]:
-    if value != [] and not (legacy and value == [licences.INSTALLER_ROW]):
+def product_family(schema: int) -> str:
+    return PRODUCT_FAMILY if schema >= ARCH_SCHEMA else LEGACY_PRODUCT_FAMILY
+
+
+def directory_prefix(schema: int) -> str:
+    return DIRECTORY_PREFIX if schema >= ARCH_SCHEMA else LEGACY_DIRECTORY_PREFIX
+
+
+def top_level_keys(schema: int) -> set[str]:
+    keys = TOP_LEVEL_KEYS if schema >= NO_INSTALLER_SCHEMA else LEGACY_TOP_LEVEL_KEYS
+    return keys | {"pending_licences"} if schema == LICENCE_ARCHIVE_SCHEMA else keys
+
+
+def source_keys(schema: int) -> set[str]:
+    return SOURCE_KEYS if schema >= ARCH_SCHEMA else LEGACY_SOURCE_KEYS
+
+
+def builder_keys(schema: int) -> set[str]:
+    return BUILDER_KEYS if schema >= ARCH_SCHEMA else LEGACY_BUILDER_KEYS
+
+
+def pending_licences(value: object, *, schema: int = SCHEMA_VERSION) -> list[str]:
+    """The licences a manifest lists as pending review, checked for their shape.
+
+    Schema 6 lists the packages whose licence is not yet reviewed, sorted and without repeats; schemas 4
+    and 5 keep their fixed lists: the installer row, or nothing.
+    """
+    if schema >= ARCH_SCHEMA:
+        valid = (isinstance(value, list)
+                 and all(isinstance(name, str) and PACKAGE_NAME_RE.fullmatch(name) for name in value)
+                 and value == sorted(set(value)))
+    else:
+        valid = value == [] or (schema == LICENCE_ARCHIVE_SCHEMA and value == [licences.INSTALLER_ROW])
+    if not valid:
         fail("invalid pending_licences in manifest")
     return value
 
 
-def require_no_pending_licences(manifest: dict) -> None:
+def require_no_pending_licences(manifest: dict, *, candidate: bool = False) -> None:
+    """An accepted release, and what an application carries of one, has no pending licence.
+
+    A candidate of the current schema may still list packages whose licence awaits review: the candidate's own
+    checks pass `candidate=True`. Earlier schemas never admit a candidate with a pending licence.
+    """
+    schema = manifest.get("schema_version")
     pending = pending_licences(manifest.get("pending_licences", []),
-                               legacy=manifest.get("schema_version") == LICENCE_ARCHIVE_SCHEMA)
-    if pending:
+                               schema=schema if isinstance(schema, int) else SCHEMA_VERSION)
+    if pending and not (candidate and schema == ARCH_SCHEMA):
         fail(f"pending licence: {', '.join(pending)}")
 
 
@@ -183,19 +238,17 @@ def validate_manifest(value: object) -> dict:
     schema = value.get("schema_version") if isinstance(value, dict) else None
     if type(schema) is not int or schema not in SUPPORTED_SCHEMAS:
         fail("release manifest schema version is unsupported")
-    keys = TOP_LEVEL_KEYS if schema == SCHEMA_VERSION else LEGACY_TOP_LEVEL_KEYS
-    if schema == LICENCE_ARCHIVE_SCHEMA:
-        keys = keys | {"pending_licences"}
-    manifest = require_exact_keys(value, keys, "release manifest")
+    manifest = require_exact_keys(value, top_level_keys(schema), "release manifest")
     if schema >= LICENCE_ARCHIVE_SCHEMA:
-        pending_licences(manifest["pending_licences"], legacy=schema == LICENCE_ARCHIVE_SCHEMA)
+        pending_licences(manifest["pending_licences"], schema=schema)
     release_id = require_string(manifest["release_id"], "release ID")
     if RELEASE_ID_RE.fullmatch(release_id) is None:
         fail("release ID has an unsafe format")
-    if manifest["directory_name"] != DIRECTORY_PREFIX + release_id:
+    if manifest["directory_name"] != directory_prefix(schema) + release_id:
         fail("release directory name does not match the release ID")
-    if manifest["product_family"] != PRODUCT_FAMILY:
-        fail("release product family is not the Deckarium Debian 13 x86-64 4 KiB image")
+    if manifest["product_family"] != product_family(schema):
+        fail(f"release product family is not the Deckarium {FAMILY_NAMES[product_family(schema)]} "
+             "x86-64 4 KiB image")
     if manifest["acceptance"] != "candidate":
         fail("the manifest records a candidate; only the committed descriptor accepts a release")
     require_string(manifest["published_at_utc"], "publication timestamp")
@@ -222,7 +275,7 @@ def validate_manifest(value: object) -> dict:
     require_integer(image["data_layout"], "data layout", minimum=1)
     file_record(image["system"], "image.system")
 
-    if schema < SCHEMA_VERSION:
+    if schema < NO_INSTALLER_SCHEMA:
         installer = require_exact_keys(manifest["installer"], INSTALLER_KEYS, "installer")
         for key in ("manifest", "manifest_version", "package"):
             require_string(installer[key], f"installer.{key}")
@@ -232,10 +285,13 @@ def validate_manifest(value: object) -> dict:
         for key in ("package_sha256", "member_sha256"):
             require_hex(installer[key], 64, f"installer.{key}")
 
-    source = require_exact_keys(manifest["source"], SOURCE_KEYS, "source")
-    for key in ("debian_snapshot", "debian_security_snapshot"):
-        if re.fullmatch(r"[0-9]{8}T[0-9]{6}Z", require_string(source[key], f"source.{key}")) is None:
-            fail(f"source.{key} is not a snapshot timestamp")
+    source = require_exact_keys(manifest["source"], source_keys(schema), "source")
+    if schema == ARCH_SCHEMA:
+        require_arch_snapshot(source["arch_snapshot"])
+    else:
+        for key in ("debian_snapshot", "debian_security_snapshot"):
+            if re.fullmatch(r"[0-9]{8}T[0-9]{6}Z", require_string(source[key], f"source.{key}")) is None:
+                fail(f"source.{key} is not a snapshot timestamp")
     require_hex(source["lock_sha256"], 64, "source lock SHA-256")
     graphics = require_exact_keys(source["guest_graphics"], GRAPHICS_KEYS, "source.guest_graphics")
     require_hex(graphics["sources_sha256"], 64, "graphics sources SHA-256")
@@ -252,8 +308,8 @@ def validate_manifest(value: object) -> dict:
     producer = require_exact_keys(manifest["producer"], PRODUCER_KEYS, "producer")
     if producer["entry_point"] != f"{PRODUCER}/build.sh":
         fail("release records an unexpected producer entry point")
-    builder = require_exact_keys(producer["builder"], BUILDER_KEYS, "producer.builder")
-    for key in BUILDER_KEYS:
+    builder = require_exact_keys(producer["builder"], builder_keys(schema), "producer.builder")
+    for key in builder_keys(schema):
         text = require_string(builder[key], f"producer.builder.{key}")
         if re.search(r"(^|[ (])/[^ )]+", text):
             fail(f"producer.builder.{key} stores an absolute filesystem path")
@@ -281,6 +337,18 @@ def validate_manifest(value: object) -> dict:
     if seen != sorted(payloads):
         fail("release inventory differs from its fixed contract")
     return manifest
+
+
+def require_arch_snapshot(value: object) -> None:
+    """An Arch Linux Archive day, `YYYY/MM/DD`, that exists."""
+    text = require_string(value, "source.arch_snapshot")
+    found = ARCH_SNAPSHOT_RE.fullmatch(text)
+    try:
+        if found is None:
+            raise ValueError(text)
+        datetime.date(*map(int, found.groups()))
+    except ValueError:
+        fail("source.arch_snapshot is not a snapshot date")
 
 
 def validate_input_trees(trees: object) -> None:
@@ -331,15 +399,16 @@ def tracked_identity(repository: Path, *, kernel_descriptor: Path | None = None)
 
 def verify_tracked_identity(manifest: dict, repository: Path, release_root: Path | None = None, *,
                             kernel_descriptor: Path | None = None) -> None:
+    # The tracked tree builds the current schema only; an earlier release is read against its descriptor.
+    require_current_schema(manifest)
     for section, expected in tracked_identity(repository, kernel_descriptor=kernel_descriptor).items():
         for key, value in expected.items():
             if manifest[section][key] != value:
                 fail(f"release {section} identity differs from tracked {key}")
-    # The snapshots are the lock's, field by field.
+    # The snapshot is the lock's.
     lock = json.loads((repository / LOCK).read_text(encoding="utf-8"))
-    for key in ("debian_snapshot", "debian_security_snapshot"):
-        if manifest["source"][key] != lock[key]:
-            fail(f"release source differs from the lock: {key}")
+    if manifest["source"]["arch_snapshot"] != lock["arch_snapshot"]:
+        fail("release source differs from the lock: arch_snapshot")
     if manifest["source"]["guest_graphics"]["sources_sha256"] != lock["guest_graphics_sources_sha256"]:
         fail("release graphics sources differ from the lock")
     if release_root is not None and (
@@ -367,7 +436,7 @@ def acceptance_values(manifest: dict, manifest_sha256: str) -> dict[str, str]:
         "PAGE_SIZE": str(manifest["kernel"]["page_size"]),
         "INPUT_TREES": release_inputs.render_trees(manifest["outer"]["input_trees"]),
     }
-    if manifest["schema_version"] < SCHEMA_VERSION:
+    if manifest["schema_version"] < NO_INSTALLER_SCHEMA:
         fields["INSTALLER_SHA256"] = manifest["installer"]["member_sha256"]
     return {PREFIX + key: value for key, value in fields.items()}
 
@@ -377,7 +446,7 @@ def render_acceptance(manifest: dict, manifest_sha256: str) -> str:
     require_current_schema(manifest)
     values = acceptance_values(manifest, manifest_sha256)
     lines = ["# SPDX-License-Identifier: GPL-2.0-or-later",
-             "# Reviewed static Deckarium Debian 13 x86-64 4 KiB image release identity."]
+             "# Reviewed static Deckarium Arch Linux x86-64 4 KiB image release identity."]
     for key, numeric in ACCEPTANCE_FIELDS:
         value = values[PREFIX + key]
         lines.append(f"{PREFIX}{key}={value}" if numeric else f"{PREFIX}{key}='{value}'")
@@ -403,7 +472,7 @@ def read_acceptance(path: Path) -> dict[str, str] | None:
         if set(values) != {PREFIX + "SCHEMA", PREFIX + "RELEASE_ID"}:
             fail("accepted descriptor names no release but carries other fields")
         return None
-    keys = ACCEPTANCE_KEYS | ({PREFIX + "INSTALLER_SHA256"} if int(schema) < SCHEMA_VERSION else set())
+    keys = ACCEPTANCE_KEYS | ({PREFIX + "INSTALLER_SHA256"} if int(schema) < NO_INSTALLER_SCHEMA else set())
     if set(values) != keys:
         fail("accepted descriptor keys differ from the fixed contract")
     return values
@@ -467,7 +536,7 @@ def check_image(release_root: Path, manifest: dict, relative: str, label: str, d
     if blocks << superblock.block_size_bits != record["size"]:
         fail(f"{label}'s superblock does not account for the whole file")
     if inodes < MINIMUM_INODES:
-        fail(f"{label} holds {inodes} inodes: a Debian system image holds far more")
+        fail(f"{label} holds {inodes} inodes: a system image holds far more")
     first_block = int.from_bytes(prefix[EROFS_META_BLKADDR_OFFSET:EROFS_META_BLKADDR_OFFSET + 4], "little")
     if (first_block << superblock.block_size_bits) + inodes * EROFS_INODE_BYTES > record["size"]:
         fail(f"{label} claims {inodes} inodes that its {record['size']} bytes cannot hold")
@@ -500,8 +569,9 @@ def parse_audit(receipt: dict) -> dict:
     require_integer(inventory["binaries"], "audit binaries", minimum=1)
     require_string(receipt["extractor"], "audit extractor")
     if schema == AUDIT_SCHEMA:
-        components = require_exact_keys(receipt["direct_licences"], licences.DIRECT_COMPONENTS,
-                                        "audit direct licences")
+        carried = receipt["direct_licences"]
+        legacy = licences.LEGACY_COMPONENTS & carried.keys() if isinstance(carried, dict) else frozenset()
+        components = require_exact_keys(carried, licences.DIRECT_COMPONENTS | legacy, "audit direct licences")
         for name, component in components.items():
             require_exact_keys(component, {"version", "licences", "notice_sha256"}, f"audit licence for {name}")
             require_string(component["version"], f"audit licence version for {name}")
@@ -559,6 +629,12 @@ def verify_licence_inventory(release_root: Path, manifest: dict, receipt: dict, 
                                   release_root / licences.COPYRIGHTS,
                                   components, legacy_installer_version=
                                   manifest.get("installer", {}).get("manifest_version"))
+        if manifest["schema_version"] >= ARCH_SCHEMA:
+            # The manifest lists exactly the packages whose rows carry no licence terms: it hides none and
+            # names none that has them.
+            rows = licences.read_tsv(release_root / "inventory/licences.tsv", licences.LICENCE_HEADER, 5)
+            if manifest["pending_licences"] != licences.pending_names(rows):
+                raise ValueError("pending_licences differ from the packages whose licence rows carry no terms")
     except (ValueError, OSError, tarfile.TarError) as exc:
         fail(f"invalid release licence inventory: {exc}")
 
@@ -578,7 +654,7 @@ def verify_semantics(release_root: Path, manifest: dict, digests: dict[str, str]
     receipt = verify_audit(release_root, manifest, digests, repository)
     verify_disk_policy(release_root, manifest)
     provenance = json.loads((release_root / "inventory/provenance.json").read_text(encoding="utf-8"))
-    if manifest["schema_version"] < SCHEMA_VERSION:
+    if manifest["schema_version"] < NO_INSTALLER_SCHEMA:
         carried = provenance.get("steam_installer", {})
         if carried.get("member_sha256") != manifest["installer"]["member_sha256"]:
             fail("the provenance records another installer than the manifest")
@@ -586,6 +662,12 @@ def verify_semantics(release_root: Path, manifest: dict, digests: dict[str, str]
             fail("the provenance names another installer manifest version than the manifest")
     elif any(key.startswith("steam_installer") for key in provenance):
         fail("current provenance records a bundled installer")
+    if manifest["schema_version"] >= ARCH_SCHEMA:
+        # The image's graphics runtime was built in the prepared roots the image itself was made from.
+        try:
+            graphics_inputs.check_provenance(provenance)
+        except graphics_inputs.BindingError as exc:
+            fail(f"invalid release graphics provenance: {exc}")
     if manifest["schema_version"] >= LICENCE_ARCHIVE_SCHEMA:
         verify_licence_inventory(release_root, manifest, receipt, provenance, repository)
 
@@ -620,7 +702,9 @@ def verify_release(release_root: Path, repository: Path, *, descriptor: Path | N
     if not release_root.is_dir() or release_root.is_symlink():
         fail("release source must be a regular local directory")
     manifest = load_manifest(release_root)
-    require_no_pending_licences(manifest)
+    # A candidate may list packages whose licence is pending review; a release checked against a descriptor,
+    # the accepted one, may not.
+    require_no_pending_licences(manifest, candidate=descriptor is None)
     if descriptor is None:
         require_current_schema(manifest)
     elif manifest["schema_version"] < SCHEMA_VERSION:
@@ -667,6 +751,15 @@ def verify_staged(staged: Path, release_root: Path | None = None) -> dict:
         if digests[relative] != entries[relative]["sha256"]:
             fail(f"the staged {relative} differs in digest from the manifest's")
     verify_disk_policy(staged, manifest)
+    if manifest["schema_version"] >= ARCH_SCHEMA:
+        # What the application lists as installed has a reviewed licence for every package, whatever the
+        # manifest says is pending.
+        try:
+            rows = licences.read_tsv(staged / "inventory/licences.tsv", licences.LICENCE_HEADER, 5)
+        except (ValueError, OSError) as exc:
+            fail(f"invalid staged licence inventory: {exc}")
+        if unreviewed := licences.pending_names(rows):
+            fail(f"pending licence: {', '.join(unreviewed)}")
     check_image(staged, manifest, "guest/system.erofs", "the system image", digests["guest/system.erofs"])
     if release_root is not None:
         for relative in STAGED_FILES:

@@ -72,6 +72,10 @@ public protocol PauseEffects: SpacePauseEffects {
     func flushGuest(until deadline: DispatchTime?)
     /// Writes the guest's storage back and suspends it.
     func quiesceGuest(reason: String, until deadline: DispatchTime?)
+    /// Settles the host's GPU and video work for the process the system is
+    /// about to end, for a guest that is suspended already. Waits until
+    /// `deadline`, or not at all when it is nil.
+    func settleHostForTermination(until deadline: DispatchTime?)
 }
 
 /// Whether the guest can be asked something over adb (`PauseController.guestCanBeAsked`),
@@ -578,6 +582,8 @@ public final class PauseController {
             effects.flushGuest(until: wait ? deadline : nil)
         case .quiesce(let reason, let wait):
             effects.quiesceGuest(reason: reason, until: wait ? deadline : nil)
+        case .settleHost(let wait):
+            effects.settleHostForTermination(until: wait ? deadline : nil)
         case .resumeGuest(let generation):
             effects.resumeGuest { [weak self] in self?.resumeFinished(generation) }
         case .wakeForSpaceRetry(let generation):

@@ -54,6 +54,16 @@ struct SyntheticCameraOptions {
     bool manualClock {};
     // Added between the start of an exposure and its delivery.
     std::uint32_t latencyMilliseconds {};
+    // The frames of a video that go by after the torch is asked for before it is lit (a real torch ramps up): they are
+    // not reported fired.
+    std::uint32_t torchRampFrames {};
+    // The frames that still show the torch lit after it is asked out (a real torch ramps down).
+    std::uint32_t torchOutFrames {};
+    // The torch cannot be lit (a hot device refuses it): asking for it leaves it out and the frames say so.
+    bool torchUnavailable {};
+    // The focal length a still reports in its exposure, as a platform's own JPEG does (iOS says a front camera's
+    // physical 3.0 mm). Zero: none.
+    float stillFocalLengthMillimetres {};
     // The system has granted access. A session of a host that has not is null.
     bool authorized {true};
     // Every front camera that states 270 is a platform camera mounted at 90 that the host turns half around, as an
@@ -154,6 +164,8 @@ public:
     // The stills the sessions have been asked for and accepted since the object
     // was made, so a test sees how many captures the device had with the platform.
     [[nodiscard]] virtual unsigned stillsTaken() const noexcept = 0;
+    // The requests of those stills, oldest first, as the device made them.
+    [[nodiscard]] virtual std::vector<CameraStillRequest> stillRequests() const = 0;
 };
 
 [[nodiscard]] std::unique_ptr<SyntheticCamera> makeSyntheticCamera(const SyntheticCameraOptions& options = {});

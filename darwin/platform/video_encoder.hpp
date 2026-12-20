@@ -8,6 +8,7 @@
 #include "video_decoder.hpp"
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -231,6 +232,17 @@ public:
 // when it creates the encoder service so that the first capability query
 // rarely waits.
 void prepareVideoEncodeCapabilities();
+// Ends the discovery before the process does. It stops opening sessions at its
+// next step and nothing starts it again; waits at most `bound` for it, and is
+// true when none runs. What it cut short is neither cached nor published. A
+// host that never started it returns at once. A trial encode already in
+// flight finishes by its own deadline, so a `bound` below that returns false.
+[[nodiscard]] bool settleVideoEncodeDiscovery(std::chrono::milliseconds bound) noexcept;
+// The thread the discovery runs on now, as pthread_self() gives it (compare
+// with a thread's own), or zero when none runs. For an exit that began on that
+// thread: it stands in its handler and finishes nothing, so waiting for it is
+// waiting for the bound.
+[[nodiscard]] std::uintptr_t videoEncodeDiscoveryThread() noexcept;
 // Discovery's result, waiting for it when it is still running. Empty when the
 // host has no usable hardware encoder.
 [[nodiscard]] std::vector<VideoEncodeCapability> videoEncodeCapabilities();

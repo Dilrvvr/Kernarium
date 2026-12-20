@@ -64,6 +64,8 @@ struct AppOpenWaitingCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .accessibilityElement(children: .combine)
+            // The words are read before the close in the card's corner.
+            .turnedReadingOrder(TurnedReadingRank.title)
             Spacer(minLength: 0)
             Button { model.dontOpenAndroidApp() } label: {
                 Image(systemName: "xmark")
@@ -77,6 +79,7 @@ struct AppOpenWaitingCard: View {
             .padding(-8)
             .accessibilityLabel(AndroidAppsWords.dontOpen)
             .accessibilityIdentifier("app-open-dont-open")
+            .turnedReadingOrder(TurnedReadingRank.close)
         }
         .padding(14)
         .glassEffect(.regular, in: .rect(cornerRadius: 22))
@@ -123,6 +126,7 @@ struct AppOpenPill: View {
         .allowsHitTesting(false)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("app-open-pill")
+        .turnedSlot(.appOpenPill)
     }
 }
 
@@ -162,7 +166,6 @@ struct AppOpenFailureBanner: View {
                         .accessibilityIdentifier("app-open-try-again")
                 }
             }
-            .accessibilityElement(children: .contain)
             Spacer(minLength: 0)
             Button(action: dismiss) {
                 Image(systemName: "xmark")
@@ -175,13 +178,15 @@ struct AppOpenFailureBanner: View {
             .padding(-8)
             .accessibilityLabel(AndroidAppsWords.dismiss)
             .accessibilityIdentifier("app-open-banner-dismiss")
+            .turnedReadingOrder(TurnedReadingRank.close)
         }
         .padding(14)
         .noticeBacking()
-        .frame(maxWidth: 640)
+        .frame(maxWidth: NoticeBacking.cardWidth)
         .padding(.horizontal, 24)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("app-open-banner")
+        .turnedSlot(.appOpenFailure)
         // The banner appears over the Android screen without the cursor moving
         // to it: VoiceOver is told what it says, as the graphics notice does.
         .onAppear { VoiceOver.announce(Self.announcement(for: banner)) }

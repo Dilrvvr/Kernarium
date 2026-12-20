@@ -4,7 +4,7 @@
 
 Schema 8 lets a release carry the Magisk root files of its own init_boot: a `root`
 record in the manifest and two files under root/. A release without them stays
-valid, as does every release of schema 6 and 7. The release tooling refuses a
+valid, as does every release of schema 6 to 8. The release tooling refuses a
 release whose root/ is partial, whose patched image does not verify against its
 own stock init_boot, or whose APK is not the pinned one, each by name. The files
 are the synthetic ones of magisk_fixture.py: no Magisk file is in the repository.
@@ -72,6 +72,26 @@ def tools_stubbed():
         yield
 
 
+def add_system_partitions(release: Path) -> None:
+    """Every system partition a schema 9 release records, with its digest, in the
+    synthetic disk's layout: its init_boot and recovery, then a small one for each of
+    the others."""
+    disk = release / "guest/system.img"
+    path = release / "guest/partition-layout.json"
+    layout = json.loads(path.read_text())
+    system = layout["system_disk"]
+    data = bytearray(disk.read_bytes())
+    for name in release_common.android_image.SYSTEM_PARTITIONS[2:]:
+        system["partitions"].append({"name": name, "start_bytes": len(data), "size_bytes": 4096})
+        data += name.encode().ljust(4096, b"\0")
+    for entry in system["partitions"]:
+        start, size = entry["start_bytes"], entry["size_bytes"]
+        entry["sha256"] = hashlib.sha256(data[start : start + size]).hexdigest()
+    system["size_bytes"] = len(data)
+    disk.write_bytes(data)
+    path.write_text(json.dumps(layout))
+
+
 def load_installer():
     spec = importlib.util.spec_from_file_location(
         "install_release_tool", TOOLS / "install-release.py"
@@ -82,7 +102,8 @@ def load_installer():
 
 
 class ReleaseFixture:
-    """A release directory of schema 8 with the root files, and the means to change it."""
+    """A release directory of the newest schema with the root files, and the means to
+    change it."""
 
     def __init__(self, directory: Path, *, root: bool = True, schema: int | None = None) -> None:
         self.directory = directory
@@ -101,6 +122,7 @@ class ReleaseFixture:
             path.write_bytes(PAYLOADS.get(relative, b"x"))
         shutil.copyfile(self.synthetic.disk, self.release / "guest/system.img")
         shutil.copyfile(self.synthetic.layout, self.release / "guest/partition-layout.json")
+        add_system_partitions(self.release)
         self.root = root
         if root:
             root_dir = self.release / "root"
@@ -163,6 +185,10 @@ class ReleaseFixture:
         }
         if self.schema < release_common.INPUT_TREES_SCHEMA:
             del manifest["outer"]["input_trees"]
+        if self.schema >= release_common.PARTITIONS_SCHEMA:
+            manifest["partitions"] = release_common.partition_digests(
+                self.release / "guest/partition-layout.json"
+            )
         if self.root and self.schema >= release_common.ROOT_SCHEMA:
             manifest["root"] = release_common.root_record(
                 self.release / "root",
@@ -447,7 +473,7 @@ class ManifestTests(unittest.TestCase):
     def test_a_release_with_root_files_verifies(self) -> None:
         fixture = self.fixture()
         manifest = fixture.verify()
-        self.assertEqual(manifest["schema_version"], 8)
+        self.assertEqual(manifest["schema_version"], 9)
         self.assertEqual(
             sorted(entry["path"] for entry in manifest["inventory"]),
             sorted(
@@ -459,14 +485,14 @@ class ManifestTests(unittest.TestCase):
             ),
         )
         self.assertEqual(
-            release_common.parse_env(fixture.acceptance)["LINEAGE24_ACCEPTED_SCHEMA"], "8"
+            release_common.parse_env(fixture.acceptance)["LINEAGE24_ACCEPTED_SCHEMA"], "9"
         )
         specs = release_common.payload_specs(manifest)
         self.assertEqual(specs["root/init_boot-magisk.img"][0], "magisk-init-boot")
         self.assertEqual(specs[f"root/Magisk-{TEST_VERSION}.apk"][0], "magisk-apk")
 
     def test_a_release_without_root_files_verifies_in_every_schema(self) -> None:
-        for schema in (6, 7, 8):
+        for schema in (6, 7, 8, 9):
             with self.subTest(schema=schema):
                 directory = Path(tempfile.mkdtemp(dir=self.directory))
                 fixture = ReleaseFixture(directory, root=False, schema=schema)
@@ -476,12 +502,13 @@ class ManifestTests(unittest.TestCase):
                     release_common.payload_specs(manifest), release_common.PAYLOAD_SPECS
                 )
 
-    def test_only_schema_8_carries_a_root_record(self) -> None:
+    def test_no_schema_before_8_carries_a_root_record(self) -> None:
         fixture = self.fixture()
         for schema in (6, 7):
             with self.subTest(schema=schema):
                 older = copy.deepcopy(fixture.manifest)
                 older["schema_version"] = schema
+                del older["partitions"]
                 if schema == 6:
                     del older["outer"]["input_trees"]
                 fixture.write(older)
@@ -571,12 +598,14 @@ class ManifestTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             fixture.verify()
 
-    def test_a_schema_8_manifest_is_the_tracked_trees_own_and_older_ones_are_not(self) -> None:
+    def test_a_schema_9_manifest_is_the_tracked_trees_own_and_older_ones_are_not(self) -> None:
         fixture = self.fixture()
-        for schema in (6, 7):
+        for schema in (6, 7, 8):
             older = copy.deepcopy(fixture.manifest)
             older["schema_version"] = schema
-            del older["root"]
+            del older["partitions"]
+            if schema < 8:
+                del older["root"]
             if schema == 6:
                 del older["outer"]["input_trees"]
             with (
@@ -608,10 +637,25 @@ class ManifestTests(unittest.TestCase):
             record["properties"]["boot_image"]["properties"]["path"]["const"],
             magisk_image.PATCHED_PATH,
         )
-        # A root record needs schema 8, and the input trees need schema 7 or later.
+        # A root record needs schema 8 or later, and the input trees schema 7 or later.
         conditions = {json.dumps(rule["then"], sort_keys=True) for rule in schema["allOf"]}
         self.assertIn(
-            json.dumps({"properties": {"schema_version": {"const": 8}}}, sort_keys=True), conditions
+            json.dumps({"properties": {"schema_version": {"enum": [8, 9]}}}, sort_keys=True),
+            conditions,
+        )
+        # A schema 9 manifest records every system partition, and no older one any.
+        partitions = schema["properties"]["partitions"]
+        self.assertFalse(partitions["additionalProperties"])
+        names = list(release_common.android_image.SYSTEM_PARTITIONS)
+        self.assertEqual(partitions["required"], names)
+        self.assertEqual(list(partitions["properties"]), names)
+        self.assertIn(
+            {
+                "if": {"properties": {"schema_version": {"enum": [9]}}},
+                "then": {"required": ["partitions"]},
+                "else": {"not": {"required": ["partitions"]}},
+            },
+            schema["allOf"],
         )
 
 
@@ -668,7 +712,8 @@ class RootVerificationTests(unittest.TestCase):
         # A release whose disk carries another init_boot than the one the image was patched from.
         disk = self.release / "guest/system.img"
         size = len(self.fixture.synthetic.stock_image)
-        data = bytearray(disk.read_bytes())
+        original = disk.read_bytes()
+        data = bytearray(original)
         data[8192 + 5000] ^= 1
         disk.write_bytes(bytes(data))
         with self.assertRaisesRegex(
@@ -677,7 +722,7 @@ class RootVerificationTests(unittest.TestCase):
             self.verify_root()
         # The record's stock digests agreeing with the disk is not enough: the image
         # must be the patch of that stock image.
-        data = bytearray(self.fixture.synthetic.disk.read_bytes())
+        data = bytearray(original)
         stock = data[8192 : 8192 + size]
         stock[bytes(stock).rfind(b"toolbox") + 6] ^= 1
         data[8192 : 8192 + size] = stock
@@ -796,10 +841,12 @@ class RootVerificationTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "release manifest is larger than"):
             verify_release()
         self.fixture.write()
-        grow(self.release / "guest/partition-layout.json", (1 << 20) + 1)
+        layout = self.release / "guest/partition-layout.json"
+        original = layout.read_bytes()
+        grow(layout, (1 << 20) + 1)
         with self.assertRaisesRegex(SystemExit, "partition layout is larger than"):
             verify_release()
-        shutil.copyfile(self.fixture.synthetic.layout, self.release / "guest/partition-layout.json")
+        layout.write_bytes(original)
         verify_release()
 
         big = self.directory / "big.apk"
@@ -1031,13 +1078,11 @@ class ProducerTests(unittest.TestCase):
         carried = ["SYSTEM/build.prop", "SYSTEM_EXT/etc/init/kernarium_safe_mode.rc"]
         self.assertEqual(release_common.boot_options_of(carried), ["safe_mode"])
         self.assertEqual(release_common.boot_options_of(iter(carried)), ["safe_mode"])
-        # The Bluetooth HAL's binary is what makes an image take the "bluetooth" option, on its own or
-        # beside the other.
+        # The Bluetooth HAL of earlier images makes an image take no option: no release names
+        # "bluetooth" any more.
         hal = "VENDOR/bin/hw/android.hardware.bluetooth-service.andarium"
-        self.assertEqual(release_common.boot_options_of(["SYSTEM/build.prop", hal]), ["bluetooth"])
-        self.assertEqual(
-            release_common.boot_options_of([*carried, hal]), ["safe_mode", "bluetooth"]
-        )
+        self.assertEqual(release_common.boot_options_of(["SYSTEM/build.prop", hal]), [])
+        self.assertEqual(release_common.boot_options_of([*carried, hal]), ["safe_mode"])
         # An image without the file claims nothing, whatever else it holds: the key is then left out.
         for entries in (
             [],
@@ -1047,33 +1092,36 @@ class ProducerTests(unittest.TestCase):
                 "VENDOR/etc/init/kernarium_safe_mode.rc",
                 "SYSTEM_EXT/etc/init/kernarium_safe_mode.rc/",
             ],
-            [
-                "VENDOR/etc/init/android.hardware.bluetooth-service.andarium.rc",
-                "VENDOR/bin/android.hardware.bluetooth-service.andarium",
-                "VENDOR/bin/hw/android.hardware.bluetooth-service.andarium/",
-            ],
         ):
             self.assertEqual(release_common.boot_options_of(entries), [], entries)
         self.assertEqual(
             release_common.BOOT_OPTION_ENTRIES,
             {
                 "safe_mode": "SYSTEM_EXT/etc/init/kernarium_safe_mode.rc",
-                "bluetooth": "VENDOR/bin/hw/android.hardware.bluetooth-service.andarium",
                 "clipboard": "SYSTEM_EXT/etc/init/kernarium_clipboard.rc",
+                "biometric": "VENDOR/bin/hw/android.hardware.biometrics.fingerprint-service.andarium",
             },
         )
         # "edges" is code of the framework with no file of its own: the product property marks it.
         self.assertEqual(
-            release_common.BOOT_OPTION_PROPERTIES, {"edges": "ro.kernarium.display_edges_boot"}
+            release_common.BOOT_OPTION_PROPERTIES,
+            {
+                "edges": "ro.kernarium.display_edges_boot",
+                "wide_colour": "ro.kernarium.wide_colour_boot",
+            },
         )
         self.assertEqual(
-            release_common.BOOT_OPTIONS, ("safe_mode", "bluetooth", "clipboard", "edges")
+            release_common.BOOT_OPTIONS,
+            ("safe_mode", "clipboard", "biometric", "edges", "wide_colour"),
         )
+        # A release that names the retired option still verifies, and nothing derives the name.
+        self.assertEqual(release_common.RETIRED_BOOT_OPTIONS, ("bluetooth",))
+        self.assertNotIn("bluetooth", release_common.BOOT_OPTIONS)
         marked = {"ro.kernarium.display_edges_boot": "1"}
         self.assertEqual(release_common.boot_options_of(["SYSTEM/build.prop"], marked), ["edges"])
         self.assertEqual(
             release_common.boot_options_of([*carried, hal], marked),
-            ["safe_mode", "bluetooth", "edges"],
+            ["safe_mode", "edges"],
         )
         for value in ("0", "2", "", "true", "1 "):
             self.assertEqual(
@@ -1082,6 +1130,39 @@ class ProducerTests(unittest.TestCase):
                 value,
             )
         self.assertEqual(release_common.boot_options_of(carried, {}), ["safe_mode"])
+
+    def test_wide_colour_option_is_derived_from_its_own_system_ext_property(self) -> None:
+        wide = {"ro.kernarium.wide_colour_boot": "1"}
+        edges = {"ro.kernarium.display_edges_boot": "1"}
+        self.assertEqual(
+            release_common.boot_options_of(["SYSTEM/build.prop"], wide), ["wide_colour"]
+        )
+        # Each property names its own option and no other.
+        self.assertEqual(release_common.boot_options_of([], edges), ["edges"])
+        self.assertEqual(
+            release_common.boot_options_of([], {**edges, **wide}), ["edges", "wide_colour"]
+        )
+        # The names come in the table's order, after those that a file marks, whatever order the properties had.
+        rc = "SYSTEM_EXT/etc/init/kernarium_safe_mode.rc"
+        self.assertEqual(
+            release_common.boot_options_of([rc], {**wide, **edges}),
+            ["safe_mode", "edges", "wide_colour"],
+        )
+        # Absent, or any value but the digit 1, names nothing.
+        for value in ("0", "2", "", "true", "1 ", "01", "yes"):
+            self.assertEqual(
+                release_common.boot_options_of([rc], {"ro.kernarium.wide_colour_boot": value}),
+                ["safe_mode"],
+                value,
+            )
+        self.assertEqual(
+            release_common.boot_options_of([rc], {"ro.kernarium.wide_colour": "1"}), ["safe_mode"]
+        )
+        self.assertEqual(release_common.boot_options_of([], None), [])
+        # The five names a release can carry are within the manifest's limit of eight.
+        self.assertLessEqual(
+            len(release_common.BOOT_OPTIONS) + len(release_common.RETIRED_BOOT_OPTIONS), 8
+        )
 
     def test_clipboard_option_is_derived_from_the_system_ext_init_entry(self) -> None:
         rc = "SYSTEM_EXT/etc/init/kernarium_clipboard.rc"
@@ -1092,6 +1173,24 @@ class ProducerTests(unittest.TestCase):
             rc + "/",
         ):
             self.assertEqual(release_common.boot_options_of([entry]), [])
+
+    def test_biometric_option_is_derived_from_the_fingerprint_hal_binary(self) -> None:
+        hal = "VENDOR/bin/hw/android.hardware.biometrics.fingerprint-service.andarium"
+        self.assertEqual(release_common.boot_options_of([hal]), ["biometric"])
+        self.assertEqual(
+            release_common.boot_options_of([hal, "SYSTEM_EXT/etc/init/kernarium_clipboard.rc"]),
+            ["clipboard", "biometric"],
+        )
+        # The sensor's init script, its manifest and an image without any of them name nothing.
+        for entry in (
+            "VENDOR/etc/init/android.hardware.biometrics.fingerprint-service.andarium.rc",
+            "ODM/etc/vintf/manifest_biometric.xml",
+            "SYSTEM/bin/hw/android.hardware.biometrics.fingerprint-service.andarium",
+            hal + "/",
+            "SYSTEM/build.prop",
+        ):
+            self.assertEqual(release_common.boot_options_of([entry]), [], entry)
+        self.assertEqual(release_common.boot_options_of([]), [])
 
     def test_the_publisher_needs_root_files_or_an_explicit_choice_not_to(self) -> None:
         base = [
@@ -1144,17 +1243,22 @@ class ProducerTests(unittest.TestCase):
         self.assertRegex(both.stderr, "not allowed with argument")
 
 
-def main() -> None:
+def configure(source_root: Path) -> None:
+    """Point the module at a source tree: the other release tests use its fixture."""
     global ROOT, TOOLS, release_common, magisk_image
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--source-root", type=Path, default=ROOT)
-    arguments, rest = parser.parse_known_args()
-    ROOT = arguments.source_root.resolve()
+    ROOT = source_root.resolve()
     TOOLS = ROOT / "android/lineage-24/tools"
     magisk_fixture.configure(ROOT)
     import release_common as common  # noqa: PLC0415
 
     release_common, magisk_image = common, magisk_fixture.magisk_image
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--source-root", type=Path, default=ROOT)
+    arguments, rest = parser.parse_known_args()
+    configure(arguments.source_root)
     unittest.main(argv=[sys.argv[0], *rest], verbosity=2)
 
 

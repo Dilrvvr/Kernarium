@@ -627,11 +627,13 @@ void keyboardAdvertisesEvdevKeysAndLeds()
 }
 
 // Android's Generic key layout maps KEY_BACK and KEY_HOMEPAGE to BACK and
-// HOME, and the guest's input core delivers only advertised keys.
-void keyboardAdvertisesBackAndHomeAndNothingElseAbove127()
+// HOME, the key device's own layout maps KEY_APPSELECT to APP_SWITCH, and the
+// guest's input core delivers only advertised keys.
+void keyboardAdvertisesBackHomeAndOverviewAndNothingElseAbove127()
 {
     require(protocol::keyBack == 158);
     require(protocol::keyHomepage == 172);
+    require(protocol::keyAppSelect == 580);
 
     auto events = std::make_shared<EventQueue>();
     VirtioInputDevice device(DeviceKind::keyboard, events);
@@ -639,13 +641,14 @@ void keyboardAdvertisesBackAndHomeAndNothingElseAbove127()
     const auto keys = configuration(device);
     require(bit(keys, protocol::keyBack));
     require(bit(keys, protocol::keyHomepage));
+    require(bit(keys, protocol::keyAppSelect));
     // The map ends at the highest advertised key.
-    require(keys.size == protocol::keyHomepage / 8U + 1U);
+    require(keys.size == protocol::keyAppSelect / 8U + 1U);
 
     constexpr std::uint16_t bitmapBits = 128U * 8U;
     for (std::uint16_t code = 0; code < bitmapBits; ++code) {
         const bool expected = (code >= 1U && code <= 127U) ||
-            code == 158U || code == 172U;
+            code == 158U || code == 172U || code == 580U;
         require(bit(keys, code) == expected);
         require(protocol::keyboardAdvertisesKey(code) == expected);
     }
@@ -659,6 +662,7 @@ void keyboardAdvertisesBackAndHomeAndNothingElseAbove127()
     const auto touchKeys = configuration(touchscreen);
     require(!bit(touchKeys, protocol::keyBack));
     require(!bit(touchKeys, protocol::keyHomepage));
+    require(!bit(touchKeys, protocol::keyAppSelect));
 }
 
 // The camera's lens cover is a switch of the side keys: advertised only when
@@ -732,15 +736,16 @@ void aSwitchIsReportedAheadOfTheKeysAndOnlyForAFixedDevice()
     require(configuration(device).size == 0);
 }
 
-void keyboardDeliversBackAndHomeAsKeyEvents()
+void keyboardDeliversBackHomeAndOverviewAsKeyEvents()
 {
     auto events = std::make_shared<EventQueue>();
     VirtioInputDevice device(DeviceKind::keyboard, events);
 
     // The runtime forwards a key as the key event and a report.
-    std::array<protocol::InputEvent, 8> input {};
+    std::array<protocol::InputEvent, 12> input {};
     std::size_t count = 0;
-    const std::array keyCodes {protocol::keyBack, protocol::keyHomepage};
+    const std::array keyCodes {
+        protocol::keyBack, protocol::keyHomepage, protocol::keyAppSelect};
     for (const std::uint16_t code : keyCodes) {
         for (const std::int32_t value : {1, 0}) {
             input[count++] = {
@@ -1656,8 +1661,8 @@ int main()
     aReportFitsItsBuffer();
     aCancelReachesTheGuestInOrderAsTwoReports();
     keyboardAdvertisesEvdevKeysAndLeds();
-    keyboardAdvertisesBackAndHomeAndNothingElseAbove127();
-    keyboardDeliversBackAndHomeAsKeyEvents();
+    keyboardAdvertisesBackHomeAndOverviewAndNothingElseAbove127();
+    keyboardDeliversBackHomeAndOverviewAsKeyEvents();
     sideKeysReportALensCoverSwitchOnlyWhenTheHostStatesOne();
     aSwitchIsReportedAheadOfTheKeysAndOnlyForAFixedDevice();
     eventQueueDefersAndThenReturnsOneWireEvent();

@@ -30,35 +30,6 @@ nonisolated struct SendFeedbackInformation: Equatable, Sendable {
         var restarts: Int
     }
 
-    /// The Bluetooth switch and the access iOS gives it, for the build and the
-    /// release that offer Bluetooth.
-    struct Bluetooth: Equatable, Sendable {
-        /// The person's stored choice.
-        var switchOn: Bool
-        var access: BluetoothAccess
-
-        /// nil where there is nothing to say: no virtual machine yet, a build
-        /// or a release that does not offer Bluetooth, and a device that has
-        /// none (the Simulator).
-        init?(switchOn: Bool?, offered: Bool, access: BluetoothAccess) {
-            guard let switchOn, offered, access != .unavailable else { return nil }
-            self.switchOn = switchOn
-            self.access = access
-        }
-
-        var line: String {
-            guard switchOn else { return "Bluetooth: off" }
-            let words: String
-            switch access {
-            case .allowed: words = "allowed"
-            case .denied: words = "not allowed"
-            case .restricted: words = "restricted"
-            case .notDetermined, .unavailable: words = "not asked"
-            }
-            return "Bluetooth: on, iOS access \(words)"
-        }
-    }
-
     var appVersion: String
     var build: String
     var configuration: String
@@ -90,8 +61,6 @@ nonisolated struct SendFeedbackInformation: Equatable, Sendable {
     /// Settings' "When hot": on limits the frame rate while the device is hot,
     /// off tells Android nothing of the heat.
     var heatLimitOn = true
-    /// nil where the build, the release or the device offers no Bluetooth: no line.
-    var bluetooth: Bluetooth?
 
     /// The device line's value: never empty, and never an iPhone's identifier
     /// for a Mac. What is known is said when the model is not.
@@ -132,7 +101,6 @@ nonisolated struct SendFeedbackInformation: Equatable, Sendable {
         lines.append(memoryEntitlements.reportLine)
         lines.append("Thermal state: \(thermalState)")
         lines.append("Frame rate limit when hot: \(HeatLimitWords.state(isOn: heatLimitOn))")
-        if let bluetooth { lines.append(bluetooth.line) }
         return lines.map(Self.oneLine)
     }
 

@@ -98,6 +98,8 @@ public:
 
     void revive() noexcept override { ++revives; }
 
+    void recordingStarted() noexcept override { ++recordingStarts; }
+
     void deliver(std::uint8_t value, std::size_t count)
     {
         require(running && ring != nullptr, "the microphone is not running");
@@ -129,6 +131,7 @@ public:
     unsigned starts {};
     unsigned stops {};
     unsigned revives {};
+    unsigned recordingStarts {};
     bool startResult {true};
     bool running {};
     // Where the test can still read `running` after the source is gone.
@@ -527,6 +530,37 @@ void standbyOpensTheMicrophoneBeforeTheGuestRecords()
     require(fixture.input->stops == 1 && !fixture.input->running, "when video mode ends the microphone closes");
 }
 
+/* The guest's start finds a microphone that standby opened and tells it so, so that it can open again behind an
+ * interruption nothing ended; every other look at an open microphone is an ordinary revive, and a start that opens
+ * the microphone is a start. */
+void aRecordingStartedOnAStandbyMicrophoneIsForwarded()
+{
+    Source fixture(false);
+    fixture.allow();
+    fixture.microphone->setStandby(true);
+    fixture.source->handleEvents();
+    require(fixture.input->starts == 1 && fixture.input->running);
+    require(fixture.input->revives == 0 && fixture.input->recordingStarts == 0, "opening it is a start");
+    fixture.source->handleEvents();
+    require(fixture.input->revives == 1 && fixture.input->recordingStarts == 0, "a look at it is a revive");
+
+    fixture.source->configure({.periodBytes = 480, .sampleRate = 48000, .channels = 1, .bytesPerSample = 2});
+    fixture.source->prepare();
+    fixture.source->start();
+    require(fixture.input->starts == 1 && fixture.input->recordingStarts == 1 && fixture.input->revives == 1,
+            "the guest's start tells the open microphone that a recording began");
+    fixture.source->stop();
+    require(fixture.input->recordingStarts == 1 && fixture.input->revives == 2, "a stop under standby is a revive");
+    fixture.source->start();
+    require(fixture.input->recordingStarts == 2, "and so is every recording a start");
+
+    Source plain;
+    plain.allow();
+    plain.source->start();
+    require(plain.input->starts == 1 && plain.input->recordingStarts == 0 && plain.input->revives == 0,
+            "a start that opens the microphone tells it nothing more");
+}
+
 /* A buffer the audio thread received before the guest started, and writes after it, is sound from before the recording. */
 void aBufferHeldAcrossTheStartIsNotTheRecordings()
 {
@@ -878,6 +912,7 @@ int main()
     sourceTriesAgainAfterAStartThatFailed();
     sourceAsksARunningMicrophoneToReviveItself();
     standbyOpensTheMicrophoneBeforeTheGuestRecords();
+    aRecordingStartedOnAStandbyMicrophoneIsForwarded();
     aBufferHeldAcrossTheStartIsNotTheRecordings();
     aBufferThatSpansTheBoundaryLosesItsLeadingFrames();
     aRestartLeavesNothingOfAnEarlierEpoch();

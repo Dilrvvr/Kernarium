@@ -19,7 +19,7 @@ namespace uml::input::virtio {
 
 enum class DeviceKind {
     touchscreen,
-    /* The side keys: Power, the volume keys, Back and Home. */
+    /* The side keys: Power, the volume keys, Back, Home and Overview. */
     keyboard,
     /* The hardware keyboard, mouse and pointer exist from boot and are
      * plugged and unplugged by the host (EventQueue::Attachment::pluggable). */

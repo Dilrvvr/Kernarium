@@ -17,7 +17,6 @@ import argparse
 import importlib.util
 import io
 import math
-import shutil
 import socket
 import struct
 import subprocess
@@ -27,6 +26,8 @@ import threading
 import unittest
 from pathlib import Path
 from unittest import mock
+
+import jdk_requirement  # noqa: E402
 
 TESTS = Path(__file__).resolve().parents[2]
 SCRIPT = TESTS / "integration/android/run_android_orientation.py"
@@ -961,8 +962,8 @@ class ProbeApplicationTests(unittest.TestCase):
         self.assertEqual(ids, sorted(ids))
         self.assertIn(struct.pack(f"<{len(ids)}I", *ids), data)
 
-    @unittest.skipUnless(shutil.which("keytool") and shutil.which("jarsigner"), "needs a JDK")
     def test_the_package_is_signed_with_a_throwaway_key(self) -> None:
+        jdk_requirement.find_jdk()
         with tempfile.TemporaryDirectory() as directory:
             apk = Path(directory) / "probe.apk"
             probe.build_apk(apk, Path(directory))

@@ -13,12 +13,16 @@
  * the device does not know is refused with the description in force kept. */
 
 #include "colour_test_support.hpp"
+#include "edid_colour_reader.hpp"
 #include "require.hpp"
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <exception>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -30,11 +34,23 @@ using protocol::GpuResponse;
 
 constexpr std::uint32_t scanoutResourceId = 7;
 constexpr std::uint32_t frameSize = 64;
-constexpr std::uint32_t colorimetryDisplayP3 = 12;
+constexpr std::uint32_t colorimetryDisplayP3 = 11;
 constexpr std::uint32_t colorimetryBt2020Rgb = 9;
 constexpr std::uint32_t colorimetryBt2020Ycc = 10;
 constexpr std::uint8_t eotfPq = 2;
 constexpr std::uint8_t eotfHlg = 3;
+
+/* A display that advertises every colour the extension can describe: the
+ * wide gamut, BT.2020 and ICtCp, and both transfers, with headroom. The
+ * tests that follow what a guest may state use it; the ones about what a
+ * display does not advertise state their own. */
+DisplayColourOptions everyColourDisplay()
+{
+    return {.capability = {.wide = true,
+                .hdr = true,
+                .luminanceCode = 115,
+                .transfer = HdrTransfer::both}};
+}
 
 /* A device and its renderer, with a driver that negotiated what the test
  * says. */
@@ -48,6 +64,7 @@ struct Guest {
     explicit Guest(std::uint64_t features = protocol::virtioGpuFeatureUmlColor)
         : renderer(ownedRenderer)
     {
+        ownedRenderer.options = everyColourDisplay();
         device.featuresNegotiated(features);
     }
 
@@ -206,7 +223,10 @@ void everyColorimetryValueIsKept()
 {
     Guest guest;
     guest.showResource();
-    for (std::uint32_t value = 0; value <= 15; ++value) {
+    /* The ones the EDID of the display lists (edid_colour.hpp); the rest are
+     * refused, which aDescriptionTheDisplayDidNotAdvertiseIsRefused tries. */
+    for (const std::uint32_t value : {0U, colorimetryBt2020Rgb,
+             colorimetryBt2020Ycc, colorimetryDisplayP3}) {
         require(guest.describe(wireDescription(value)) == GpuResponse::okNoData,
             "a colorimetry value was refused");
         guest.flush();
@@ -221,7 +241,7 @@ void everyColorimetryValueIsKept()
             GpuResponse::errorInvalidParameter,
         "an unknown colorimetry was accepted");
     guest.flush();
-    require(guest.lastFrame().colorimetry == 15,
+    require(guest.lastFrame().colorimetry == colorimetryDisplayP3,
         "a refused colorimetry changed the frames");
 }
 
@@ -270,13 +290,15 @@ void metadataIsPresentAbsentOrSdr()
     require(frame.hasMetadata && frame.eotf == 0 && !frame.hdr() &&
             frame.colorimetry == colorimetryDisplayP3,
         "metadata with the SDR EOTF is HDR");
-    /* Traditional gamma HDR is an EOTF too. */
+    /* Traditional gamma HDR is an EOTF of the wire, which no EDID block of
+     * this display lists: refused, and the SDR metadata stays. */
     require(guest.describe(withMetadata(colorimetryDisplayP3, 1)) ==
-            GpuResponse::okNoData,
-        "EOTF 1 was refused");
+            GpuResponse::errorInvalidParameter,
+        "EOTF 1 was accepted");
     guest.flush();
-    require(guest.lastFrame().eotf == 1 && guest.lastFrame().hdr(),
-        "traditional gamma HDR is not HDR");
+    require(guest.lastFrame().eotf == 0 && !guest.lastFrame().hdr() &&
+            guest.lastFrame().hasMetadata,
+        "a refused EOTF changed the frames");
 
     /* No metadata: the committed blob is gone, whatever the colorimetry. */
     require(guest.describe(wireDescription(colorimetryDisplayP3)) ==
@@ -354,7 +376,7 @@ void everyChangeIsLoggedOnceWithItsFlush()
     require(lines.size() == 2, "each change is logged once");
     /* Two flushes have come: the description applies from the third. */
     require(contains(lines[0], "from flush 3") &&
-            contains(lines[0], "colorimetry=12") &&
+            contains(lines[0], "colorimetry=11") &&
             contains(lines[0], "metadata=none"),
         "the first line does not say what changed and from which flush");
     require(contains(lines[1], "from flush 4") &&
@@ -602,6 +624,14 @@ void aReadbackKeepsTheDisplaysFrameAndItsDescriptionTogether()
     guest.flush();
     require(guest.renderer.frames.size() == 3 && guest.renderer.held().hdr(),
         "the frame after the failure did not arrive with its description");
+    /* Before it reads a frame the device asks the display whether it wants
+     * the frame whole, with that frame's own description, so that a change
+     * of colour is read whole at once and not on the frame after. */
+    require(guest.renderer.frames[0].asked.colorimetry == colorimetryDisplayP3 &&
+            guest.renderer.frames[1].asked == srgb() &&
+            guest.renderer.frames[2].asked.hdr(),
+        "a readback asked the display about another frame's description "
+        "than its own");
 }
 
 /* A blob scanout is published under its frame's description by whichever of
@@ -635,6 +665,54 @@ void aBlobFrameIsPublishedUnderItsDescription()
             guest.renderer.held().colorimetry == colorimetryDisplayP3 &&
             !guest.renderer.held().hdr(),
         "a frame shown from a blob's memory did not carry its description");
+}
+
+/* A flush whose texture was not ready keeps the description it was flushed
+ * under: the poll that finds the picture ready shows it under that one, and
+ * so does the readback that follows when the display no longer takes the
+ * texture, whatever the guest described in between.
+ * Mutant: a held flush is shown under the description in force when it is
+ * shown. */
+void aHeldFlushKeepsItsDescription()
+{
+    Guest guest;
+    guest.renderer.directPresentation = true;
+    guest.showVirglResource();
+    require(guest.describe(wireDescription(colorimetryDisplayP3)) ==
+            GpuResponse::okNoData,
+        "the P3 description was refused");
+    guest.renderer.textureBusy = true;
+    guest.flush();
+    require(guest.renderer.frames.empty() && guest.device.hasPendingScanout(),
+        "a flush of a texture that was not ready was shown");
+    require(guest.describe(withMetadata(colorimetryBt2020Rgb, eotfPq)) ==
+            GpuResponse::okNoData,
+        "the HDR description was refused");
+    guest.renderer.textureBusy = false;
+    guest.device.pollPendingScanout();
+    require(guest.renderer.frames.size() == 1 &&
+            guest.renderer.frames[0].direct &&
+            guest.renderer.frames[0].carried.colorimetry == colorimetryDisplayP3 &&
+            !guest.renderer.frames[0].carried.hdr(),
+        "a held flush was shown under a description that came after it");
+
+    /* The same flush, and the display no longer takes the texture: the frame
+     * is read back. */
+    guest.renderer.textureBusy = true;
+    guest.flush();
+    require(guest.device.hasPendingScanout(),
+        "a flush of a texture that was not ready was not held");
+    require(guest.describe(wireDescription(colorimetryDisplayP3)) ==
+            GpuResponse::okNoData,
+        "the second P3 description was refused");
+    guest.renderer.textureBusy = false;
+    guest.renderer.directPresentation = false;
+    guest.renderer.readbackResult = 0;
+    guest.device.pollPendingScanout();
+    require(guest.renderer.frames.size() == 2 &&
+            !guest.renderer.frames[1].direct &&
+            guest.renderer.held().hdr(),
+        "a held flush that was read back lost its description");
 }
 
 /* The display outlives the device: the device that borrows it from a guest
@@ -975,6 +1053,112 @@ void aBodyTheDeviceDoesNotKnowIsRefused()
         "the whole body did not apply");
 }
 
+/* A description states a colorimetry and an EOTF the display's EDID lists or
+ * it is refused like any body the device does not take, with the description
+ * in force kept: the frames after the refusal carry what they carried before
+ * it, nothing the display did not advertise reaches the display, and the
+ * refusal is said once. Each display below is tried with every colorimetry
+ * and every EOTF there is, in order, and the answer is the one the EDID
+ * gives.
+ * Mutants: a colorimetry or transfer accepted that no block lists (the
+ * sRGB display accepting BT.2020; the pq display accepting HLG); a refusal
+ * that changes what the frames carry; one log line per refusal; the low
+ * headroom HDR display taken for an HDR one. */
+void aDescriptionTheDisplayDidNotAdvertiseIsRefused()
+{
+    struct Display {
+        const char* name;
+        DisplayColourOptions options;
+    };
+    DisplayColourOptions pq = everyColourDisplay();
+    pq.capability.transfer = HdrTransfer::pq;
+    DisplayColourOptions hlg = everyColourDisplay();
+    hlg.capability.transfer = HdrTransfer::hlg;
+    DisplayColourOptions lowHeadroom = everyColourDisplay();
+    lowHeadroom.capability.luminanceCode = 83;
+    DisplayColourOptions lowHeadroomAllowed = lowHeadroom;
+    lowHeadroomAllowed.test.allowLowHeadroom = true;
+    const Display displays[] = {
+        {"an sRGB display", DisplayColourOptions {}},
+        {"a wide display", wideRunColourOptions()},
+        {"an HDR display with PQ", pq},
+        {"an HDR display with HLG", hlg},
+        {"an HDR display with both", everyColourDisplay()},
+        {"an HDR display the product refuses", lowHeadroom},
+        {"an HDR display a test allows", lowHeadroomAllowed},
+    };
+    for (const auto& display : displays) {
+        const auto& capability = display.options.capability;
+        const bool hdrListed = capability.hdr &&
+            (capability.luminanceCode >= minimumHdrLuminanceCode ||
+                display.options.test.allowLowHeadroom);
+        const bool wideListed = hdrListed || (capability.wide && !capability.hdr);
+        const bool pqListed = hdrListed && capability.transfer != HdrTransfer::hlg;
+        const bool hlgListed = hdrListed && capability.transfer != HdrTransfer::pq;
+        Guest guest;
+        guest.renderer.options = display.options;
+        guest.showResource();
+        guest.flush();
+        FrameDescription inForce = guest.lastFrame();
+        std::size_t refusals = 0;
+        auto refusedLines = [&] {
+            std::size_t count = 0;
+            for (const auto& line : guest.renderer.lines) {
+                if (contains(line, "is not what the display's EDID offers"))
+                    ++count;
+            }
+            return count;
+        };
+        for (std::uint32_t colorimetry = 0; colorimetry <= 15; ++colorimetry) {
+            for (const int eotf : {-1, 0, 1, 2, 3}) {
+                const bool colourListed = colorimetry == 0 ||
+                    (colorimetry == colorimetryDisplayP3 && wideListed) ||
+                    ((colorimetry == colorimetryBt2020Rgb ||
+                         colorimetry == colorimetryBt2020Ycc) &&
+                        hdrListed);
+                const bool eotfListed = eotf <= 0 || (eotf == 2 && pqListed) ||
+                    (eotf == 3 && hlgListed);
+                const bool listed = colourListed && eotfListed;
+                const auto wire = eotf < 0
+                    ? wireDescription(colorimetry)
+                    : withMetadata(colorimetry, static_cast<std::uint8_t>(eotf));
+                const auto answer = guest.describe(wire);
+                guest.flush();
+                const auto& frame = guest.lastFrame();
+                if (listed) {
+                    require(answer == GpuResponse::okNoData,
+                        display.name);
+                    require(frame.colorimetry == colorimetry &&
+                            frame.hasMetadata == (eotf >= 0) &&
+                            (eotf < 0 || frame.eotf == eotf),
+                        display.name);
+                    inForce = frame;
+                } else {
+                    ++refusals;
+                    require(answer == GpuResponse::errorInvalidParameter,
+                        display.name);
+                    require(frame == inForce &&
+                            guest.device.frameDescription() == inForce &&
+                            guest.renderer.held() == inForce,
+                        display.name);
+                }
+                require(refusedLines() == (refusals == 0 ? 0U : 1U),
+                    display.name);
+            }
+        }
+        require(refusals != 0, "the display refused nothing");
+        /* The refusal comes again with the renegotiated features: the log
+         * says it once for each connection. */
+        guest.device.featuresNegotiated(protocol::virtioGpuFeatureUmlColor);
+        const auto before = refusedLines();
+        require(guest.describe(wireDescription(5)) ==
+                GpuResponse::errorInvalidParameter,
+            display.name);
+        require(refusedLines() == before + 1,
+            "a refusal after a renegotiation was not said");
+    }
+}
+
 void theColourEdidGoesToANegotiatingDriverOnly()
 {
     const DisplayColourOptions hdr {
@@ -1007,6 +1191,7 @@ void theColourEdidGoesToANegotiatingDriverOnly()
         "the 10-bit feature alone got colour blocks");
     /* A display with no capability gives every driver the one EDID. */
     Guest sdr;
+    sdr.renderer.options = {};
     require(edidSize(sdr) == 128, "an sRGB display's EDID has blocks");
     /* The driver negotiates again after the connection ended. */
     negotiating.device.featuresNegotiated(0);
@@ -1114,6 +1299,556 @@ void theProductOffersNo10BitUnlessATestSaysSo()
         "the test launcher's offer was not honoured");
 }
 
+/* The EDID a driver is given, by the bytes the device states. */
+[[nodiscard]] std::vector<std::uint8_t> edidBytes(Guest& guest) {
+    protocol::GpuGetEdid request{};
+    request.header.type = static_cast<std::uint32_t>(protocol::GpuCommand::getEdid);
+    std::vector<std::uint8_t> bytes(sizeof(request));
+    std::memcpy(bytes.data(), &request, sizeof(request));
+    const auto reply = guest.device.process(bytes, false);
+    require(responseOf(reply) == GpuResponse::okEdid, "no EDID");
+    protocol::GpuEdid information{};
+    std::memcpy(&information, reply.data(), std::min(reply.size(), sizeof(information)));
+    require(information.size <= sizeof(information.edid), "a long EDID");
+    return {information.edid.begin(), information.edid.begin() + information.size};
+}
+
+/* A 3D resource in R10G10B10A2 (the renderer's name for the private A2
+ * layout) is a scanout only when the driver negotiated the 10-bit feature,
+ * and a renderer's texture of it or a readback of it reaches the display in
+ * that layout. An 8-bit resource is presented as it always was.
+ * Mutant: a 3D scanout format is not mapped to the private A2 code. */
+void aVirglResourceInTenBitsIsAScanoutOnlyWhenNegotiated()
+{
+    constexpr auto tenBitFormat = protocol::virglFormatR10G10B10A2;
+    for (const bool negotiated : {false, true}) {
+        Guest guest {protocol::virtioGpuFeatureUmlColor |
+            (negotiated ? protocol::virtioGpuFeatureUmlScanout10Bit : 0U)};
+        guest.renderer.directPresentation = true;
+        guest.renderer.nativeFormat = tenBitFormat;
+        protocol::GpuResourceCreate3d create {};
+        create.resourceId = scanoutResourceId;
+        create.target = 2;
+        create.format = tenBitFormat;
+        create.bind = 0x2 | 0x4000;
+        create.width = frameSize;
+        create.height = frameSize;
+        create.depth = 1;
+        create.arraySize = 1;
+        require(guest.send(command(
+                    protocol::GpuCommand::resourceCreate3d, create)) ==
+                GpuResponse::okNoData,
+            "the 10-bit 3D resource was not created");
+        protocol::GpuSetScanout set {};
+        set.rectangle = {0, 0, frameSize, frameSize};
+        set.scanoutId = 0;
+        set.resourceId = scanoutResourceId;
+        const auto setResponse =
+            guest.send(command(protocol::GpuCommand::setScanout, set));
+        if (!negotiated) {
+            /* Today's answer: the resource is no scanout. */
+            require(setResponse == GpuResponse::errorInvalidParameter,
+                "a 10-bit 3D resource was a scanout without the feature");
+            continue;
+        }
+        require(setResponse == GpuResponse::okNoData,
+            "a 10-bit 3D resource was no scanout with the feature");
+        guest.flush();
+        require(guest.renderer.frames.size() == 1 &&
+                guest.renderer.frames[0].direct &&
+                guest.renderer.frames[0].tenBitAllowed,
+            "the texture of a 10-bit resource was not presented");
+        /* Without a texture, the readback is handed over as the private A2
+         * layout, which the display takes as ten bits. */
+        guest.renderer.directPresentation = false;
+        guest.renderer.readbackResult = 0;
+        guest.flush();
+        require(guest.renderer.frames.size() == 2 &&
+                !guest.renderer.frames[1].direct &&
+                guest.renderer.frames[1].format ==
+                    protocol::gpuFormatUmlR10G10B10A2,
+            "the readback of a 10-bit resource was not named as such");
+    }
+    /* An 8-bit resource is read back and named as it was. */
+    Guest eight;
+    eight.showVirglResource();
+    eight.renderer.readbackResult = 0;
+    eight.flush();
+    require(eight.renderer.frames.size() == 1 &&
+            eight.renderer.frames[0].format ==
+                static_cast<std::uint32_t>(protocol::GpuFormat::b8g8r8a8Unorm),
+        "an 8-bit readback was named differently");
+}
+
+/* A Virgl context's blob shown as a 10-bit scanout is presented from the
+ * renderer's texture when the texture is R10G10B10A2 whichever private code
+ * the guest named, and read back otherwise; an 8-bit blob never takes a
+ * texture of ten bits.
+ * Mutant: the layout of a texture is compared without the 10-bit mapping. */
+void aVirglBlobInTenBitsIsPresentedFromATextureOfTenBits()
+{
+    struct Case {
+        std::uint32_t scanoutFormat;
+        std::uint32_t textureFormat;
+        bool presentedDirectly;
+    };
+    constexpr auto eightBit =
+        static_cast<std::uint32_t>(protocol::GpuFormat::b8g8r8a8Unorm);
+    const Case cases[] {
+        {protocol::gpuFormatUmlR10G10B10A2, protocol::virglFormatR10G10B10A2,
+            true},
+        {protocol::gpuFormatUmlR10G10B10X2, protocol::virglFormatR10G10B10A2,
+            true},
+        {protocol::gpuFormatUmlR10G10B10A2, eightBit, false},
+        {eightBit, protocol::virglFormatR10G10B10A2, false},
+        {eightBit, eightBit, true},
+    };
+    for (const auto& item : cases) {
+        Guest guest {protocol::virtioGpuFeatureUmlColor |
+            protocol::virtioGpuFeatureUmlScanout10Bit};
+        guest.renderer.directPresentation = true;
+        guest.renderer.nativeFormat = item.textureFormat;
+        guest.renderer.blobTextureSize = {frameSize, frameSize};
+        guest.renderer.readbackResult = 0;
+        protocol::GpuContextCreate context {};
+        context.header.contextId = 1;
+        require(guest.send(command(
+                    protocol::GpuCommand::contextCreate, context)) ==
+                GpuResponse::okNoData,
+            "the context was not created");
+        protocol::GpuResourceCreateBlob create {};
+        create.header.contextId = 1;
+        create.resourceId = scanoutResourceId;
+        create.memory = protocol::blobMemoryHost3d;
+        create.size = std::uint64_t {frameSize} * frameSize * 4U;
+        require(guest.send(command(
+                    protocol::GpuCommand::resourceCreateBlob, create)) ==
+                GpuResponse::okNoData,
+            "the blob was not created");
+        protocol::GpuSetScanoutBlob set {};
+        set.rectangle = {0, 0, frameSize, frameSize};
+        set.scanoutId = 0;
+        set.resourceId = scanoutResourceId;
+        set.width = frameSize;
+        set.height = frameSize;
+        set.format = item.scanoutFormat;
+        set.strides[0] = frameSize * 4U;
+        require(guest.send(command(
+                    protocol::GpuCommand::setScanoutBlob, set)) ==
+                GpuResponse::okNoData,
+            "the blob was not made the scanout");
+        guest.flush();
+        require(guest.renderer.frames.size() == 1 &&
+                guest.renderer.frames[0].direct == item.presentedDirectly,
+            "a blob's texture was matched against the wrong layout");
+        /* A texture matched against its scanout's layout needs no further
+         * permission. */
+        require(!item.presentedDirectly || guest.renderer.frames[0].tenBitAllowed,
+            "a Virgl blob's texture was denied its depth");
+        if (!item.presentedDirectly) {
+            require(guest.renderer.frames[0].format == item.scanoutFormat,
+                "a blob readback was named differently from its scanout");
+        }
+    }
+}
+
+/* What the guest reads of the Virgl capability sets. The scanout mask of the
+ * Virgl2 set (the 64 bytes at offset 624 of virgl_caps_v2, one bit per Virgl
+ * format) tells the guest which formats the display presents, and the guest
+ * believes it. The device hands the renderer's sets over as they are and adds
+ * the 10-bit layout (Virgl format 8, bit 8 of the mask's first word) to the
+ * Virgl2 set when this display offers the 10-bit scanout, whatever the guest
+ * negotiated, and to no other byte of any set.
+ * Mutant: the bit is added to the set whether or not the display offers it. */
+constexpr std::size_t capsetScanoutMask = 624;
+constexpr std::size_t capsetV2Size = 1408;
+constexpr std::size_t capsetHeaderSize = sizeof(protocol::GpuControlHeader);
+
+/* A set whose every byte is distinct from its neighbours', with the eight bit
+ * layouts of the renderer's own mask: Virgl formats 1, 2, 3, 4, 67, 68, 121
+ * and 134, and not the ten bit one. */
+[[nodiscard]] std::vector<std::uint8_t> rendererCapset(std::size_t size)
+{
+    std::vector<std::uint8_t> data(size);
+    for (std::size_t index = 0; index < size; ++index)
+        data[index] = static_cast<std::uint8_t>((index * 131U + 17U) % 251U);
+    if (size >= capsetScanoutMask + 64) {
+        const std::uint32_t words[16] {0x1e, 0, 0x18, (1U << 25U), 1U << 6U};
+        std::memcpy(data.data() + capsetScanoutMask, words, sizeof(words));
+    }
+    return data;
+}
+
+[[nodiscard]] std::vector<std::uint8_t> capsetReply(
+    Guest& guest, std::uint32_t capsetId, std::vector<std::uint8_t> data)
+{
+    guest.renderer.capsets[capsetId] = {2, std::move(data)};
+    protocol::GpuGetCapset request {};
+    request.capsetId = capsetId;
+    request.version = 2;
+    return guest.device.process(
+        command(protocol::GpuCommand::getCapset, request), false);
+}
+
+void theCapsetNamesTheTenBitFormatOnlyWhenTheDisplayOffersIt()
+{
+    const auto renderer = rendererCapset(capsetV2Size);
+    /* Off: every byte the guest reads is the renderer's. */
+    {
+        Guest guest;
+        const auto reply = capsetReply(guest, protocol::virgl2CapsetId, renderer);
+        require(reply.size() == capsetHeaderSize + capsetV2Size &&
+                std::equal(renderer.begin(), renderer.end(),
+                    reply.begin() + capsetHeaderSize),
+            "the Virgl2 capset differs from the renderer's with no offer");
+    }
+    /* On, with the driver having negotiated nothing and with everything: the
+     * mask has the one bit more, and nothing else differs. */
+    for (const std::uint64_t features : {std::uint64_t {0},
+             protocol::virtioGpuFeatureUmlColor |
+                 protocol::virtioGpuFeatureUmlScanout10Bit}) {
+        Guest guest {features};
+        guest.renderer.options.test.offerScanout10Bit = true;
+        auto expected = renderer;
+        expected[capsetScanoutMask + 1] |= 0x01;
+        const auto reply = capsetReply(guest, protocol::virgl2CapsetId, renderer);
+        require(reply.size() == capsetHeaderSize + capsetV2Size &&
+                std::equal(expected.begin(), expected.end(),
+                    reply.begin() + capsetHeaderSize),
+            "the Virgl2 capset does not differ by the 10-bit bit alone");
+        /* Asking again gives the same. */
+        const auto again = capsetReply(guest, protocol::virgl2CapsetId, renderer);
+        require(again == reply, "the capset changed between two requests");
+    }
+    /* On: a mask that has the bit already is left alone, a set too short for
+     * the mask is left alone, and so is the other Virgl set, which has no
+     * scanout mask, whatever its length. The device keeps the first set the
+     * renderer gave it, so each of these has a device of its own. */
+    {
+        Guest guest;
+        guest.renderer.options.test.offerScanout10Bit = true;
+        auto held = renderer;
+        held[capsetScanoutMask + 1] |= 0x01;
+        const auto reply = capsetReply(guest, protocol::virgl2CapsetId, held);
+        require(std::equal(held.begin(), held.end(),
+                    reply.begin() + capsetHeaderSize),
+            "a mask that named the format changed");
+    }
+    for (const std::size_t size : {std::size_t {0}, std::size_t {308},
+             capsetScanoutMask, capsetScanoutMask + 63}) {
+        Guest guest;
+        guest.renderer.options.test.offerScanout10Bit = true;
+        const auto shortSet = rendererCapset(size);
+        const auto shortReply =
+            capsetReply(guest, protocol::virgl2CapsetId, shortSet);
+        require(shortReply.size() == capsetHeaderSize + size &&
+                std::equal(shortSet.begin(), shortSet.end(),
+                    shortReply.begin() + capsetHeaderSize),
+            "a capset too short for the mask was changed");
+    }
+    {
+        Guest guest;
+        guest.renderer.options.test.offerScanout10Bit = true;
+        const auto virgl = rendererCapset(capsetV2Size);
+        const auto virglReply = capsetReply(guest, protocol::virglCapsetId, virgl);
+        require(virglReply.size() == capsetHeaderSize + capsetV2Size &&
+                std::equal(virgl.begin(), virgl.end(),
+                    virglReply.begin() + capsetHeaderSize),
+            "the first Virgl capset was changed");
+    }
+}
+
+/* A run that states wide colour (the application's switch, granted by the
+ * runtime) tells its guest the Display P3 gamut and offers it the 10-bit
+ * scanout, and does nothing else: its EDID is the one a lab's Display P3
+ * display that offers the formats gives, byte for byte, with no HDR block; a
+ * driver that has not negotiated the colour extension is given the sRGB EDID,
+ * which is the display's EDID without the run, and the log says so once; and a
+ * run that does not state it is the product's display, which offers nothing.
+ * Mutants: the wide run offers no 10-bit formats; it gives an HDR block; a
+ * run without it offers them. */
+void aWideRunStatesTheGamutAndOffersTenBitsAndNothingElse() {
+    Guest wide;
+    wide.renderer.options = wideRunColourOptions();
+    require(wide.device.offersScanout10Bit(), "a wide run does not offer the 10-bit formats");
+    require(!protocol::productOffersScanout10Bit, "the product constant offers the 10-bit formats");
+    Guest lab;
+    lab.renderer.options = {};
+    lab.renderer.options.capability.wide = true;
+    lab.renderer.options.test.offerScanout10Bit = true;
+    const auto wideEdid = edidBytes(wide);
+    require(wideEdid.size() == 256, "a wide run's EDID has no colour blocks");
+    require(wideEdid == edidBytes(lab), "a wide run's EDID is not the lab's Display P3 display");
+    /* The extension is well formed and states no HDR block: wide colour is
+     * not HDR. The base block differs from the sRGB display's in its
+     * chromaticities. */
+    const auto extension = readExtension(std::span<const std::uint8_t>{wideEdid}.subspan(128));
+    require(extension.wellFormed && !extension.hasHdrBlock && !extension.pq && !extension.hlg,
+        "a wide run's EDID states more than the gamut");
+    Guest srgbDisplay;
+    srgbDisplay.renderer.options = {};
+    require(!std::equal(wideEdid.begin(), wideEdid.begin() + 128, edidBytes(srgbDisplay).begin()),
+        "a wide run's base block is the sRGB display's");
+
+    /* A driver that did not negotiate the extension gets today's EDID. */
+    Guest plain{0};
+    plain.renderer.options = wideRunColourOptions();
+    Guest srgb{0};
+    srgb.renderer.options = {};
+    require(edidBytes(plain) == edidBytes(srgb) && edidBytes(plain).size() == 128,
+        "an old driver got colour blocks from a wide run");
+    require(std::count_if(plain.renderer.lines.begin(), plain.renderer.lines.end(),
+                [](const std::string& line) {
+                    return line.find("did not negotiate the colour extension") != std::string::npos;
+                }) == 1,
+        "the mismatch was not logged once");
+
+    /* A run without W is the product's display. */
+    Guest ordinary;
+    ordinary.renderer.options = {};
+    require(!ordinary.device.offersScanout10Bit() && edidBytes(ordinary).size() == 128,
+        "a run without wide colour is not the product's display");
+    require(!DisplayColourOptions{}.wideRun, "the default display states a wide run");
+
+    /* The Virgl2 capset names the 10-bit format for a wide run, and for it
+     * alone. */
+    const auto renderer = rendererCapset(capsetV2Size);
+    auto expected = renderer;
+    expected[capsetScanoutMask + 1] |= 0x01;
+    const auto reply = capsetReply(wide, protocol::virgl2CapsetId, renderer);
+    require(reply.size() == capsetHeaderSize + capsetV2Size &&
+            std::equal(expected.begin(), expected.end(), reply.begin() + capsetHeaderSize),
+        "a wide run's capset does not differ by the 10-bit bit alone");
+    const auto untouched = capsetReply(ordinary, protocol::virgl2CapsetId, renderer);
+    require(std::equal(renderer.begin(), renderer.end(), untouched.begin() + capsetHeaderSize),
+        "a run without wide colour changed the renderer's capset");
+}
+
+/* A display that shows nothing: the colour options' word is all it is asked
+ * about. */
+class OptionsDisplay final : public Display {
+public:
+    [[nodiscard]] std::uint32_t width() const noexcept override {
+        return 64;
+    }
+    [[nodiscard]] std::uint32_t height() const noexcept override {
+        return 64;
+    }
+    void clear() noexcept override {}
+    void update(std::span<const std::uint8_t>, std::uint32_t, std::uint32_t, std::size_t,
+        protocol::GpuFormat, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t,
+        std::uint32_t, std::uint32_t, const FrameDescription&) override {}
+    void fillSelfTestPattern() override {}
+};
+
+/* The display's one word keeps every colour option as it was set, and the
+ * wide run's flag is a bit of its own: a run that states wide colour is not
+ * the lab's capability W with the 10-bit offer (the two answer alike to the
+ * device but a lab option must not become a product's state), and a display
+ * that was told nothing states nothing. Mutants: the flag shares a bit with
+ * another option; a combination loses a field. */
+void aDisplayKeepsEveryColourOptionAsSet() {
+    OptionsDisplay untold;
+    require(untold.colourOptions() == DisplayColourOptions{},
+        "a display that was told nothing states colour options");
+    for (unsigned word = 0; word < (1U << 7U); ++word) {
+        DisplayColourOptions options;
+        options.capability.wide = (word & 1U) != 0;
+        options.capability.hdr = (word & 2U) != 0;
+        options.test.offerScanout10Bit = (word & 4U) != 0;
+        options.test.allowLowHeadroom = (word & 8U) != 0;
+        options.wideRun = (word & 16U) != 0;
+        options.capability.transfer = static_cast<HdrTransfer>((word >> 5U) & 3U);
+        for (const std::uint8_t code :
+            {std::uint8_t{0}, std::uint8_t{1}, std::uint8_t{37}, std::uint8_t{255}}) {
+            options.capability.luminanceCode = code;
+            OptionsDisplay display;
+            display.setColourOptions(options);
+            require(display.colourOptions() == options,
+                "a combination of colour options was changed by the display");
+        }
+    }
+    /* The wide run alone is the wide run alone. */
+    OptionsDisplay display;
+    display.setColourOptions(wideRunColourOptions());
+    const auto stated = display.colourOptions();
+    require(stated.wideRun && stated.capability.wide && !stated.capability.hdr &&
+            !stated.test.offerScanout10Bit && !stated.test.allowLowHeadroom,
+        "the wide run states more than the gamut");
+}
+
+/* A device whose display offers nothing is the device it was before the
+ * 10-bit scanout: the formats a driver may use for a resource, a scanout of
+ * either kind and a blob scanout are the eight of 8 bits and no other, whether
+ * the driver negotiated the extension or not, by the codes it sends; and
+ * the 10-bit codes and the 10-bit Virgl format are refused. The sets are
+ * spelled out, not read from the device.
+ * Mutant: a 10-bit format is accepted without the offer. */
+void aDeviceOfferingNothingAcceptsTheFormatsItAlwaysDid()
+{
+    constexpr std::uint32_t eightBit[] {1, 2, 3, 4, 67, 68, 121, 134};
+    const auto isEightBit = [&](std::uint32_t format) {
+        return std::find(std::begin(eightBit), std::end(eightBit), format) !=
+            std::end(eightBit);
+    };
+    std::vector<std::uint32_t> codes;
+    for (std::uint32_t code = 0; code < 0x200; ++code)
+        codes.push_back(code);
+    for (std::uint32_t code = 0x0ef0; code < 0x0f10; ++code)
+        codes.push_back(code);
+    codes.push_back(0xffffffffU);
+    /* The transport lets a driver take only a feature the device offers, so
+     * the 10-bit one is never negotiated here. */
+    for (const std::uint64_t features : {std::uint64_t {0},
+             protocol::virtioGpuFeatureUmlColor}) {
+        Guest guest {features};
+        require(!guest.device.offersScanout10Bit(),
+            "a device offered the 10-bit scanout with no offer");
+        protocol::GpuContextCreate context {};
+        context.header.contextId = 1;
+        require(guest.send(command(protocol::GpuCommand::contextCreate, context)) ==
+                GpuResponse::okNoData,
+            "the context was not created");
+        for (const auto code : codes) {
+            const GpuResponse accepted = GpuResponse::okNoData;
+            const GpuResponse refused = GpuResponse::errorInvalidParameter;
+            /* A 2D resource. */
+            protocol::GpuResourceCreate2d create {};
+            create.resourceId = 20;
+            create.format = code;
+            create.width = 4;
+            create.height = 4;
+            const auto created =
+                guest.send(command(protocol::GpuCommand::resourceCreate2d, create));
+            require(created == (isEightBit(code) ? accepted : refused),
+                "a 2D resource's format was judged differently");
+            if (isEightBit(code)) {
+                protocol::GpuResourceReference unref {};
+                unref.resourceId = 20;
+                require(guest.send(command(
+                            protocol::GpuCommand::resourceUnref, unref)) == accepted,
+                    "a 2D resource was not released");
+            }
+            /* A 3D resource, shown by SET_SCANOUT. */
+            protocol::GpuResourceCreate3d create3d {};
+            create3d.resourceId = 21;
+            create3d.target = 2;
+            create3d.format = code;
+            create3d.bind = 0x2 | 0x4000;
+            create3d.width = 4;
+            create3d.height = 4;
+            create3d.depth = 1;
+            create3d.arraySize = 1;
+            const auto created3d = guest.send(command(
+                protocol::GpuCommand::resourceCreate3d, create3d));
+            const bool privateCode = code == protocol::gpuFormatUmlR10G10B10X2 ||
+                code == protocol::gpuFormatUmlR10G10B10A2;
+            require(created3d == (privateCode ? refused : accepted),
+                "a 3D resource's format was judged differently");
+            if (created3d == accepted) {
+                protocol::GpuSetScanout set {};
+                set.rectangle = {0, 0, 4, 4};
+                set.scanoutId = 0;
+                set.resourceId = 21;
+                require(guest.send(command(protocol::GpuCommand::setScanout, set)) ==
+                        (isEightBit(code) ? accepted : refused),
+                    "a 3D scanout's format was judged differently");
+                protocol::GpuResourceReference unref3d {};
+                unref3d.resourceId = 21;
+                require(guest.send(command(
+                            protocol::GpuCommand::resourceUnref, unref3d)) ==
+                        accepted,
+                    "a 3D resource was not released");
+            }
+            /* A blob, shown by SET_SCANOUT_BLOB. */
+            protocol::GpuResourceCreateBlob blob {};
+            blob.header.contextId = 1;
+            blob.resourceId = 22;
+            blob.memory = protocol::blobMemoryHost3d;
+            blob.size = 4U * 4U * 4U;
+            require(guest.send(command(
+                        protocol::GpuCommand::resourceCreateBlob, blob)) == accepted,
+                "a blob was refused");
+            protocol::GpuSetScanoutBlob setBlob {};
+            setBlob.rectangle = {0, 0, 4, 4};
+            setBlob.scanoutId = 0;
+            setBlob.resourceId = 22;
+            setBlob.width = 4;
+            setBlob.height = 4;
+            setBlob.format = code;
+            setBlob.strides[0] = 16;
+            require(guest.send(command(
+                        protocol::GpuCommand::setScanoutBlob, setBlob)) ==
+                    (isEightBit(code) ? accepted : refused),
+                "a blob scanout's format was judged differently");
+            protocol::GpuResourceReference unrefBlob {};
+            unrefBlob.resourceId = 22;
+            require(guest.send(command(
+                        protocol::GpuCommand::resourceUnref, unrefBlob)) == accepted,
+                "a blob was not released");
+        }
+    }
+}
+
+/* A Venus context's blob scanout shows the texture the renderer made for it,
+ * whatever format the guest declared, so the device tells the display whether
+ * the guest declared ten bits (and negotiated them): a texture behind a scanout
+ * declared at 8 bits is shown at 8.
+ * Mutant: the permission is always given. */
+void aVenusScanoutIsShownAtTenBitsOnlyWhenItWasDeclaredSo()
+{
+    struct Case {
+        std::uint32_t declared;
+        bool negotiated;
+        bool allowed;
+    };
+    constexpr auto eightBit =
+        static_cast<std::uint32_t>(protocol::GpuFormat::b8g8r8a8Unorm);
+    const Case cases[] {
+        {protocol::gpuFormatUmlR10G10B10A2, true, true},
+        {protocol::gpuFormatUmlR10G10B10X2, true, true},
+        {eightBit, true, false},
+        {eightBit, false, false},
+    };
+    for (const auto& item : cases) {
+        Guest guest {protocol::virtioGpuFeatureUmlColor |
+            (item.negotiated ? protocol::virtioGpuFeatureUmlScanout10Bit : 0U)};
+        guest.renderer.blobScanoutTexture = true;
+        protocol::GpuContextCreate context {};
+        context.header.contextId = 1;
+        require(guest.send(command(
+                    protocol::GpuCommand::contextCreate, context)) ==
+                GpuResponse::okNoData,
+            "the context was not created");
+        protocol::GpuResourceCreateBlob create {};
+        create.header.contextId = 1;
+        create.resourceId = scanoutResourceId;
+        create.memory = protocol::blobMemoryHost3d;
+        create.size = std::uint64_t {frameSize} * frameSize * 4U;
+        require(guest.send(command(
+                    protocol::GpuCommand::resourceCreateBlob, create)) ==
+                GpuResponse::okNoData,
+            "the blob was not created");
+        protocol::GpuSetScanoutBlob set {};
+        set.rectangle = {0, 0, frameSize, frameSize};
+        set.scanoutId = 0;
+        set.resourceId = scanoutResourceId;
+        set.width = frameSize;
+        set.height = frameSize;
+        set.format = item.declared;
+        set.strides[0] = frameSize * 4U;
+        require(guest.send(command(
+                    protocol::GpuCommand::setScanoutBlob, set)) ==
+                GpuResponse::okNoData,
+            "the blob was not made the scanout");
+        guest.flush();
+        require(guest.renderer.frames.size() == 1 &&
+                guest.renderer.frames[0].direct &&
+                guest.renderer.frames[0].tenBitAllowed == item.allowed,
+            "a Venus scanout was shown at a depth it was not declared at");
+    }
+}
+
 } // namespace
 } // namespace uml::gpu::testing
 
@@ -1131,6 +1866,7 @@ int main()
         uml::gpu::testing::theDisplayHoldsTheDescriptionOfItsFrameUntilTheNextFlush();
         uml::gpu::testing::aReadbackKeepsTheDisplaysFrameAndItsDescriptionTogether();
         uml::gpu::testing::aBlobFrameIsPublishedUnderItsDescription();
+        uml::gpu::testing::aHeldFlushKeepsItsDescription();
         uml::gpu::testing::aDeviceOnTheDisplayOfAnEarlierGuestStartsFromItsOwnDescription();
         uml::gpu::testing::alternatingDescriptionsAreLoggedBounded();
         uml::gpu::testing::aFlushOfNoScanoutIsNotCounted();
@@ -1138,9 +1874,17 @@ int main()
         uml::gpu::testing::aHeldGateDoesNotSpoolAPrivateFormatTheDriverLacks();
         uml::gpu::testing::aDirectFrameCarriesItsDescription();
         uml::gpu::testing::aBodyTheDeviceDoesNotKnowIsRefused();
+        uml::gpu::testing::aDescriptionTheDisplayDidNotAdvertiseIsRefused();
         uml::gpu::testing::theColourEdidGoesToANegotiatingDriverOnly();
         uml::gpu::testing::tenBitFormatsAreRefusedUnlessNegotiated();
         uml::gpu::testing::theProductOffersNo10BitUnlessATestSaysSo();
+        uml::gpu::testing::aWideRunStatesTheGamutAndOffersTenBitsAndNothingElse();
+        uml::gpu::testing::aDisplayKeepsEveryColourOptionAsSet();
+        uml::gpu::testing::aVirglResourceInTenBitsIsAScanoutOnlyWhenNegotiated();
+        uml::gpu::testing::aVirglBlobInTenBitsIsPresentedFromATextureOfTenBits();
+        uml::gpu::testing::theCapsetNamesTheTenBitFormatOnlyWhenTheDisplayOffersIt();
+        uml::gpu::testing::aDeviceOfferingNothingAcceptsTheFormatsItAlwaysDid();
+        uml::gpu::testing::aVenusScanoutIsShownAtTenBitsOnlyWhenItWasDeclaredSo();
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());
         return 1;

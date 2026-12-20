@@ -2,8 +2,23 @@
 
 add_executable(uml_guest_console_tests guest_console_tests.cpp)
 target_link_libraries(uml_guest_console_tests PRIVATE UML::DeviceGuestConsole)
+# The console on the socket pair, with the test as the guest that took it.
+add_executable(uml_guest_console_pair_tests guest_console_pair_tests.cpp)
+target_link_libraries(uml_guest_console_pair_tests PRIVATE UML::DeviceGuestConsole)
+uml_add_unit_test(NAME guest-console-pair
+    COMMAND uml_guest_console_pair_tests requests
+    LABELS console
+)
+uml_add_unit_test(NAME guest-console-pair-suspend
+    COMMAND uml_guest_console_pair_tests suspend
+    LABELS console
+)
+uml_add_unit_test(NAME guest-console-pair-silent
+    COMMAND uml_guest_console_pair_tests silent
+    LABELS console
+)
 # A suspend with no reply at the one ten-second deadline is aborted with a wake.
-# The request's socket stays open for its final reply, which decides a refusal
+# The socket stays open for its final reply, which decides a refusal
 # (the guest runs) from silence or a "suspended" that followed the wake
 # (unconfirmed, woken at the resume); a busy retry shares the deadline.
 uml_add_unit_test(NAME guest-console-suspend-timeout
@@ -27,6 +42,26 @@ uml_add_unit_test(NAME guest-console-suspend-partial-refusal
 uml_add_unit_test(NAME guest-console-suspend-retry-deadline
     COMMAND uml_guest_console_tests suspend-retry-deadline
     LABELS console
+)
+# The host keeps one socket for every request and replaces it only when a reply
+# has not come in its time.
+uml_add_unit_test(NAME guest-console-socket
+    COMMAND uml_guest_console_tests socket
+    LABELS console
+)
+# A request that waits for its reply and goes out on the socket that replaced an
+# unanswered one is not left without a wait of its own.
+uml_add_unit_test(NAME guest-console-reply-floor
+    COMMAND uml_guest_console_tests reply-floor
+    LABELS console
+    TIMEOUT 60
+)
+# Suspends and resumes for a few seconds with other console requests in between,
+# one at a time, and prints what it counted.
+uml_add_unit_test(NAME guest-console-suspend-stress
+    COMMAND uml_guest_console_tests suspend-stress
+    LABELS console
+    TIMEOUT 60
 )
 # A suspend's reply states whether the suspend synced: only the two whole
 # texts do, and a kernel that says only "suspended" states nothing.

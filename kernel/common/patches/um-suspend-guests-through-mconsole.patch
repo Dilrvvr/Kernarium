@@ -6,17 +6,21 @@ Subject: [PATCH] um: suspend guests through mconsole
 Drive Linux system suspend from the management console. Acknowledge
 the host at the suspend entry boundary and hold the guest there
 until a wake source fires.
+
+A Darwin client that closes while its reply is being sent leaves
+ECONNRESET on the console socket. It is no input that ends a suspend,
+and it does not cost the next reply.
 ---
  arch/um/Kconfig                    |   1 -
  arch/um/drivers/mconsole.h         |   2 +
- arch/um/drivers/mconsole_kern.c    | 106 ++++++++++++++++++
- arch/um/drivers/mconsole_user.c    |   2 +
+ arch/um/drivers/mconsole_kern.c    | 110 +++++++++++++++
+ arch/um/drivers/mconsole_user.c    |  22 ++-
  arch/um/include/shared/kern_util.h |   2 +
- arch/um/include/shared/os.h        |   4 +
- arch/um/kernel/um_arch.c           |  31 +++++-
- arch/um/os-Darwin/file.c           |  31 +++---
- arch/um/os-Darwin/irq.c            | 168 +++++++++++++++++++++++------
- 9 files changed, 299 insertions(+), 48 deletions(-)
+ arch/um/include/shared/os.h        |   5 +
+ arch/um/kernel/um_arch.c           |  31 ++++-
+ arch/um/os-Darwin/file.c           |  31 +++--
+ arch/um/os-Darwin/irq.c            | 214 ++++++++++++++++++++++++-----
+ 9 files changed, 368 insertions(+), 50 deletions(-)
 
 diff --git a/arch/um/Kconfig b/arch/um/Kconfig
 index 4a62a2baecc121b95307b3631601fb8459742a03..cc7f5ddb404cbc3fda7ae2d8c6cd847f8941137e 100644
@@ -44,7 +48,7 @@ index 6356378304fd9d3b6a6008f72bdaf601fb8ae977..b9b97d8181f27a27a5923f1d38da85aa
  extern void mconsole_proc(struct mc_request *req);
  extern void mconsole_stack(struct mc_request *req);
 diff --git a/arch/um/drivers/mconsole_kern.c b/arch/um/drivers/mconsole_kern.c
-index ff4bda95b9c7e26c4f92aec5ce2fa6ec84c65a4e..786862f821944639aec13f250fb5aa772f4e5a27 100644
+index ff4bda95b9c7e26c4f92aec5ce2fa6ec84c65a4e..c8c6e19ed0f4094a42c65e2496979f29f737d567 100644
 --- a/arch/um/drivers/mconsole_kern.c
 +++ b/arch/um/drivers/mconsole_kern.c
 @@ -6,6 +6,7 @@
@@ -173,7 +177,7 @@ index ff4bda95b9c7e26c4f92aec5ce2fa6ec84c65a4e..786862f821944639aec13f250fb5aa77
  void mconsole_stop(struct mc_request *req)
  {
  	block_signals();
-@@ -744,6 +842,14 @@ static int __init mconsole_init(void)
+@@ -744,6 +842,18 @@ static int __init mconsole_init(void)
  		printk(KERN_ERR "Failed to get IRQ for management console\n");
  		goto out;
  	}
@@ -184,12 +188,16 @@ index ff4bda95b9c7e26c4f92aec5ce2fa6ec84c65a4e..786862f821944639aec13f250fb5aa77
 +		um_free_irq(MCONSOLE_IRQ, (void *)sock);
 +		goto out;
 +	}
++#ifdef UML_HOST_DARWIN
++	/* A reset that a reply leaves on the console is not a wake. */
++	os_irq_wake_on_input_only(sock);
++#endif
 +#endif
  
  	if (notify_socket != NULL) {
  		notify_socket = kstrdup(notify_socket, GFP_KERNEL);
 diff --git a/arch/um/drivers/mconsole_user.c b/arch/um/drivers/mconsole_user.c
-index a04cd13c6315a2af5f28ad83724d63004e322335..19b89ceb4d6260b25d5806795d9fc4a1a796adee 100644
+index a04cd13c6315a2af5f28ad83724d63004e322335..2887bebdc52b85193d6c263c77e57d24ac84eb37 100644
 --- a/arch/um/drivers/mconsole_user.c
 +++ b/arch/um/drivers/mconsole_user.c
 @@ -29,6 +29,8 @@ static struct mconsole_command commands[] = {
@@ -201,6 +209,40 @@ index a04cd13c6315a2af5f28ad83724d63004e322335..19b89ceb4d6260b25d5806795d9fc4a1
  	{ "log", mconsole_log, MCONSOLE_INTR },
  	{ "proc", mconsole_proc, MCONSOLE_PROC },
  	{ "stack", mconsole_stack, MCONSOLE_INTR },
+@@ -125,6 +127,21 @@ int mconsole_get_request(int fd, struct mc_request *req)
+ 	return 1;
+ }
+ 
++/*
++ * Darwin leaves ECONNRESET on the console socket when a client closes while
++ * a reply to it is still being sent.  The next send takes that error and
++ * sends nothing, so it is made once more.
++ */
++static ssize_t mconsole_send(int fd, const void *reply, size_t len,
++			     const struct sockaddr *to, socklen_t to_len)
++{
++	ssize_t n = sendto(fd, reply, len, 0, to, to_len);
++
++	if (n < 0 && errno == ECONNRESET)
++		n = sendto(fd, reply, len, 0, to, to_len);
++	return n;
++}
++
+ int mconsole_reply_len(struct mc_request *req, const char *str, int total,
+ 		       int err, int more)
+ {
+@@ -155,8 +172,9 @@ int mconsole_reply_len(struct mc_request *req, const char *str, int total,
+ 
+ 		len = sizeof(reply) + reply.len - sizeof(reply.data);
+ 
+-		n = sendto(req->originating_fd, &reply, len, 0,
+-			   (struct sockaddr *) req->origin, req->originlen);
++		n = mconsole_send(req->originating_fd, &reply, len,
++				  (struct sockaddr *) req->origin,
++				  req->originlen);
+ 
+ 		if (n < 0)
+ 			return -errno;
 diff --git a/arch/um/include/shared/kern_util.h b/arch/um/include/shared/kern_util.h
 index 480eda72a4869435404ccfeea1b97fdce330b298..2a7f19b5178da0fe51e7313d321f2a92603d4295 100644
 --- a/arch/um/include/shared/kern_util.h
@@ -215,16 +257,17 @@ index 480eda72a4869435404ccfeea1b97fdce330b298..2a7f19b5178da0fe51e7313d321f2a92
  void kasan_map_memory(void *start, size_t len);
  
 diff --git a/arch/um/include/shared/os.h b/arch/um/include/shared/os.h
-index adfebfa05c59914c8d4622bceea47d9e42c8840c..c73a5101f1ed6f3854d90c5d8d85642aa06f5abe 100644
+index adfebfa05c59914c8d4622bceea47d9e42c8840c..602a344df7660e555582fab66fc929c1d26b1cb7 100644
 --- a/arch/um/include/shared/os.h
 +++ b/arch/um/include/shared/os.h
-@@ -357,6 +357,10 @@ extern void os_set_ioignore(void);
+@@ -357,6 +357,11 @@ extern void os_set_ioignore(void);
  extern void os_close_epoll_fd(void);
  extern void um_irqs_suspend(void);
  extern void um_irqs_resume(void);
 +#ifdef UML_HOST_DARWIN
 +extern int darwin_irq_set_notification(int fd, int notify);
 +extern int os_irq_wake_pending(void);
++extern void os_irq_wake_on_input_only(int fd);
 +#endif
  
  /* sigio.c */
@@ -331,10 +374,10 @@ index 4e03a2424252b6cf64aa8cb97850a8a144455a66..b6864ff26f7cedb859d4572159b66b2d
  
  int os_set_fd_block(int fd, int blocking)
 diff --git a/arch/um/os-Darwin/irq.c b/arch/um/os-Darwin/irq.c
-index 45aa9db0b03f72d597a8ee90a3e0b037d1f7fdb3..c73632a809ba6ebddc2362470315fbc10343cbf3 100644
+index 45aa9db0b03f72d597a8ee90a3e0b037d1f7fdb3..f09c8fe369e207bc7f2c5606299cb939e0997103 100644
 --- a/arch/um/os-Darwin/irq.c
 +++ b/arch/um/os-Darwin/irq.c
-@@ -1,6 +1,7 @@
+@@ -1,10 +1,12 @@
  // SPDX-License-Identifier: GPL-2.0
  
  #include <errno.h>
@@ -342,12 +385,19 @@ index 45aa9db0b03f72d597a8ee90a3e0b037d1f7fdb3..c73632a809ba6ebddc2362470315fbc1
  #include <pthread.h>
  #include <signal.h>
  #include <string.h>
-@@ -20,11 +21,15 @@ struct watched_fd {
+ #include <sys/event.h>
++#include <sys/socket.h>
+ #include <unistd.h>
+ #include <irq_user.h>
+ #include <os.h>
+@@ -20,11 +22,17 @@ struct watched_fd {
  	int fd;
  	int events;
  	void *data;
 +	/* Darwin's O_ASYNC: readiness also ends CPU0's idle wait. */
 +	int notify;
++	/* A socket error is no input: os_irq_wake_on_input_only(). */
++	int input_only;
  };
  
  static struct watched_fd watched[DARWIN_MAX_EVENTS];
@@ -358,7 +408,7 @@ index 45aa9db0b03f72d597a8ee90a3e0b037d1f7fdb3..c73632a809ba6ebddc2362470315fbc1
  static int notification_kqueue = -1;
  static int dispatch_kqueue = -1;
  static pthread_mutex_t idle_waiter_lock = PTHREAD_MUTEX_INITIALIZER;
-@@ -110,24 +115,102 @@ static int update_filter(int queue, int fd, short filter, int add, void *data)
+@@ -110,24 +118,145 @@ static int update_filter(int queue, int fd, short filter, int add, void *data)
  	return kevent(queue, &change, 1, NULL, 0, NULL) < 0 ? -errno : 0;
  }
  
@@ -433,6 +483,51 @@ index 45aa9db0b03f72d597a8ee90a3e0b037d1f7fdb3..c73632a809ba6ebddc2362470315fbc1
 +}
 +
 +/*
++ * Darwin leaves ECONNRESET pending on a datagram socket when the socket a
++ * reply went to closes before that send has finished.  It polls as input
++ * although nothing is queued.  For a descriptor named here the wake check
++ * takes the error and looks again: what is queued stays, and only that
++ * wakes.
++ */
++void os_irq_wake_on_input_only(int fd)
++{
++	int index;
++
++	pthread_mutex_lock(&watched_lock);
++	for (index = 0; index < watched_count; index++) {
++		if (watched[index].fd == fd)
++			watched[index].input_only = 1;
++	}
++	pthread_mutex_unlock(&watched_lock);
++}
++
++static int input_waiting(int fd)
++{
++	struct pollfd descriptor = {
++		.fd = fd,
++		.events = POLLIN,
++	};
++	int ready;
++
++	do {
++		ready = poll(&descriptor, 1, 0);
++	} while (ready < 0 && errno == EINTR);
++
++	return ready > 0 &&
++		(descriptor.revents & (POLLIN | POLLHUP | POLLERR));
++}
++
++/* Reading SO_ERROR clears it and leaves what is queued. */
++static int take_socket_error(int fd)
++{
++	int error = 0;
++	socklen_t length = sizeof(error);
++
++	return getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &length) == 0 &&
++		error != 0;
++}
++
++/*
 + * True when a descriptor that still notifies, which during a system suspend
 + * means a wake source, has input waiting.  This is a level check: an idle
 + * sleep that ended for anything else, such as a host signal or an edge the
@@ -446,16 +541,14 @@ index 45aa9db0b03f72d597a8ee90a3e0b037d1f7fdb3..c73632a809ba6ebddc2362470315fbc1
 +
 +	pthread_mutex_lock(&watched_lock);
 +	for (index = 0; index < watched_count && !pending; index++) {
-+		struct pollfd descriptor = {
-+			.fd = watched[index].fd,
-+			.events = POLLIN,
-+		};
++		const struct watched_fd *entry = &watched[index];
 +
-+		if (!watched[index].notify ||
-+		    !(watched[index].events & DARWIN_EVENT_READ))
++		if (!entry->notify || !(entry->events & DARWIN_EVENT_READ))
 +			continue;
-+		pending = poll(&descriptor, 1, 0) > 0 &&
-+			(descriptor.revents & (POLLIN | POLLHUP | POLLERR));
++		pending = input_waiting(entry->fd);
++		if (pending && entry->input_only &&
++		    take_socket_error(entry->fd))
++			pending = input_waiting(entry->fd);
 +	}
 +	pthread_mutex_unlock(&watched_lock);
 +	return pending;
@@ -464,7 +557,7 @@ index 45aa9db0b03f72d597a8ee90a3e0b037d1f7fdb3..c73632a809ba6ebddc2362470315fbc1
  void darwin_irq_idle_begin(sigset_t *previous_mask)
  {
  	sigset_t block;
-@@ -204,10 +287,13 @@ int os_setup_epoll(void)
+@@ -204,10 +333,13 @@ int os_setup_epoll(void)
  		return error;
  	}
  	/* Preserve registrations made before the common IRQ layer starts. */
@@ -479,7 +572,7 @@ index 45aa9db0b03f72d597a8ee90a3e0b037d1f7fdb3..c73632a809ba6ebddc2362470315fbc1
  			close(dispatch_kqueue);
  			dispatch_kqueue = -1;
  			close(notification_kqueue);
-@@ -215,6 +301,7 @@ int os_setup_epoll(void)
+@@ -215,6 +347,7 @@ int os_setup_epoll(void)
  			return error;
  		}
  	}
@@ -487,7 +580,7 @@ index 45aa9db0b03f72d597a8ee90a3e0b037d1f7fdb3..c73632a809ba6ebddc2362470315fbc1
  	pthread_mutex_lock(&idle_waiter_lock);
  	notification_stopping = 0;
  	pthread_mutex_unlock(&idle_waiter_lock);
-@@ -255,61 +342,74 @@ int os_waiting_for_events_epoll(void)
+@@ -255,61 +388,74 @@ int os_waiting_for_events_epoll(void)
  	return count;
  }
  
@@ -591,7 +684,7 @@ index 45aa9db0b03f72d597a8ee90a3e0b037d1f7fdb3..c73632a809ba6ebddc2362470315fbc1
  }
  
  void os_set_ioignore(void)
-@@ -322,7 +422,9 @@ void os_close_epoll_fd(void)
+@@ -322,7 +468,9 @@ void os_close_epoll_fd(void)
  	struct kevent stop_event;
  	int error;
  

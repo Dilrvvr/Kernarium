@@ -30,8 +30,30 @@ uml_add_tooling_test(
     NAME kernarium-package-framework-signatures
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/kernarium/test_package_framework_signatures.py
+        PackageFrameworkSignatureTests
     LABELS kernarium;package
     TIMEOUT 240
+)
+
+# Packaging refuses a runtime that was not linked with the selected GPU prefix,
+# from the record the runtime's build left; the same fixture, in a test of its own.
+uml_add_tooling_test(
+    NAME kernarium-package-linked-gpu-prefix
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/kernarium/test_package_framework_signatures.py
+        RuntimeGpuPrefixRecordPackagingTests
+    LABELS kernarium;package
+    TIMEOUT 240
+)
+
+# The runtime's build records the GPU prefix it linked, for packaging: a real
+# CMake and Ninja build of a small library with the same steps.
+uml_add_tooling_test(
+    NAME kernarium-runtime-gpu-prefix-record
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/kernarium/test_runtime_gpu_prefix_record.py
+    LABELS kernarium;package
+    TIMEOUT 120
 )
 
 uml_add_tooling_test(

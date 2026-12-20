@@ -262,6 +262,75 @@ void readbackTracksClientDemandAndReconnects()
     disconnectClient(client);
 }
 
+/* The device asks whether to read a whole frame before it reads one, with
+ * the description of the frame it is about to read. A frame whose colour is
+ * not the image's is read whole at once (the part an update leaves alone
+ * would be in the old colour), and with no client watching nothing is asked
+ * for. */
+void colourChangeAsksForTheWholeFrame()
+{
+    constexpr std::uint32_t extent = 32;
+    uml::gpu::VncDisplay display {"127.0.0.1", 0, {}, extent, extent};
+    uml::gpu::FrameDescription displayP3;
+    displayP3.colorimetry = 11;
+    require(!display.needsFullCpuFallbackFor(displayP3));
+    int client = connectClient(display.port());
+    awaitClientEvent(display);
+    const std::size_t rowBytes =
+        static_cast<std::size_t>(extent) * uml::gpu::protocol::gpuBytesPerPixel;
+    std::vector<std::uint8_t> frame(rowBytes * extent, 0x5aU);
+    const auto update = [&](const uml::gpu::FrameDescription& description) {
+        display.update(
+            frame,
+            extent,
+            extent,
+            rowBytes,
+            uml::gpu::protocol::GpuFormat::b8g8r8a8Unorm,
+            0,
+            0,
+            0,
+            0,
+            extent,
+            extent,
+            description);
+    };
+    update({});
+    require(!display.needsFullCpuFallback());
+    require(!display.needsFullCpuFallbackFor({}));
+    require(display.needsFullCpuFallbackFor(displayP3));
+    update(displayP3);
+    require(!display.needsFullCpuFallback());
+    require(!display.needsFullCpuFallbackFor(displayP3));
+    require(display.needsFullCpuFallbackFor({}));
+
+    /* An update that writes nothing (its destination is off the image, or
+     * its rectangle is empty) leaves the image's class as it was, whatever
+     * colour it names: no pixel of the image changed colour. */
+    const auto writesNothing = [&](std::uint32_t x, std::uint32_t width) {
+        display.update(
+            frame,
+            extent,
+            extent,
+            rowBytes,
+            uml::gpu::protocol::GpuFormat::b8g8r8a8Unorm,
+            0,
+            0,
+            x,
+            0,
+            width,
+            extent,
+            {});
+    };
+    writesNothing(extent, 1);
+    require(!display.needsFullCpuFallback());
+    require(!display.needsFullCpuFallbackFor(displayP3));
+    writesNothing(0, 0);
+    require(!display.needsFullCpuFallback());
+    require(!display.needsFullCpuFallbackFor(displayP3));
+    require(display.needsFullCpuFallbackFor({}));
+    disconnectClient(client);
+}
+
 void scaledReadbackIsDamageBounded()
 {
     uml::gpu::VncDisplay display {"127.0.0.1", 0, {}, 160, 90};
@@ -279,6 +348,45 @@ void clearDiscardsEarlierReadbacks()
     awaitClientEvent(display);
     require(display.needsFullCpuFallback());
     uml::gpu::testing::verifyClearDiscardsEarlierReadbacks(display);
+    disconnectClient(client);
+}
+
+void readbackSettleAndShutdownAreBounded()
+{
+    uml::gpu::VncDisplay display {"127.0.0.1", 0, {}, 64, 64};
+    int client = connectClient(display.port());
+    awaitClientEvent(display);
+    uml::gpu::testing::verifyReadbackSettleAndShutdownAreBounded(display);
+    disconnectClient(client);
+}
+
+void displayP3IsConvertedForRfb()
+{
+    uml::gpu::VncDisplay display {"127.0.0.1", 0, {}, 64, 64};
+    int client = connectClient(display.port());
+    awaitClientEvent(display);
+    require(display.needsFullCpuFallback());
+    uml::gpu::testing::verifyDisplayP3IsConverted(display);
+    disconnectClient(client);
+}
+
+void tenBitFramesAreRoundedOnceForRfb()
+{
+    uml::gpu::VncDisplay display {"127.0.0.1", 0, {}, 64, 64};
+    int client = connectClient(display.port());
+    awaitClientEvent(display);
+    require(display.needsFullCpuFallback());
+    uml::gpu::testing::verifyTenBitFramesAreRounded(display);
+    disconnectClient(client);
+}
+
+void tenBitCpuFramesAreRoundedOnceWhenScaled()
+{
+    uml::gpu::VncDisplay display {"127.0.0.1", 0, {}, 64, 64};
+    int client = connectClient(display.port());
+    awaitClientEvent(display);
+    require(display.needsFullCpuFallback());
+    uml::gpu::testing::verifyTenBitCpuFramesAreRoundedOnceWhenScaled(display);
     disconnectClient(client);
 }
 
@@ -378,8 +486,13 @@ int main()
     readbackTracksClientDemandAndReconnects();
     postListenThreadFailureReleasesServer();
     privateMetalTextureReadbackIsDamageBounded();
+    colourChangeAsksForTheWholeFrame();
     scaledReadbackIsDamageBounded();
     clearDiscardsEarlierReadbacks();
+    readbackSettleAndShutdownAreBounded();
+    displayP3IsConvertedForRfb();
+    tenBitFramesAreRoundedOnceForRfb();
+    tenBitCpuFramesAreRoundedOnceWhenScaled();
     std::puts("VNC display lifetime tests passed");
     return 0;
 }

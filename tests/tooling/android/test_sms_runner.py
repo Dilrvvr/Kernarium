@@ -21,7 +21,6 @@ import io
 from pathlib import Path
 import re
 import shlex
-import shutil
 import socket
 import struct
 import subprocess
@@ -31,6 +30,8 @@ import threading
 import unittest
 from types import SimpleNamespace
 from unittest import mock
+
+import jdk_requirement  # noqa: E402
 
 TESTS = Path(__file__).resolve().parents[2]
 SCRIPT = TESTS / "integration/android/run_android_sms.py"
@@ -44,22 +45,6 @@ SPEC.loader.exec_module(runner)
 PROBE = TESTS / "integration/android/sms"
 ID = "00112233445566778899aabbccddeeff"
 OTHER = "ffeeddccbbaa99887766554433221100"
-
-
-def jdk_tool(name: str) -> str | None:
-    path = shutil.which(name)
-    if path is None:
-        return None
-    probe = subprocess.run(
-        [path, "-version"],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        timeout=60,
-        check=False,
-    )
-    return path if probe.returncode == 0 else None
 
 
 class GoldenTests(unittest.TestCase):
@@ -2574,9 +2559,7 @@ class ProbeSourceTests(unittest.TestCase):
             "connect: errno=",
         ):
             self.assertIn(name, "".join(path.read_text() for path in sources))
-        javac = jdk_tool("javac")
-        if javac is None:
-            self.skipTest("no JDK on PATH")
+        javac = jdk_requirement.find_jdk()["javac"]
         with tempfile.TemporaryDirectory(prefix="sms-probe-") as classes:
             self.assertEqual(self.syntax_errors(javac, classes, sources), [])
             broken = Path(classes) / "Broken.java"
@@ -2629,9 +2612,8 @@ class ProbeSourceTests(unittest.TestCase):
         @hide class (android.system.UnixSocketAddress among them). The stubs in tooling/android/sms/probe-stubs
         declare only the public members the probe uses, so a call to anything else does not compile here; the probe
         then runs against them for the answers that row N5 and the shell's vsock row read."""
-        javac, java = jdk_tool("javac"), jdk_tool("java")
-        if javac is None or java is None:
-            self.skipTest("no JDK on PATH")
+        tools = jdk_requirement.find_jdk()
+        javac, java = tools["javac"], tools["java"]
         sources = [PROBE / "tool/VsockProbe.java", *sorted(self.PROBE_STUBS.glob("**/*.java"))]
         with tempfile.TemporaryDirectory(prefix="sms-probe-run-") as classes:
             compiled = subprocess.run(

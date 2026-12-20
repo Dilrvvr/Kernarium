@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Exercise the signed kernel carrier verifier and accepted-artifact caching."""
+"""Exercise the signed kernel carrier verifier, accepted-artifact caching and the kernel release
+a runtime framework's Info.plist records, beside the kernel it links."""
 
 from __future__ import annotations
 
 __import__("sys").dont_write_bytecode = True
 
 import argparse
+import json  # noqa: E402
+import plistlib  # noqa: E402
 import shutil
 import struct
 import subprocess
@@ -410,15 +413,221 @@ endforeach()
         )
 
 
+def verify_recorded_release(artifact_cmake: Path, info_plist: Path) -> None:
+    """A framework built with the runtime's Info.plist template records its bundle's release."""
+    with tempfile.TemporaryDirectory(prefix="recorded-release-") as directory:
+        root = Path(directory).resolve()
+        common = root / "common"
+        (common / "abi").mkdir(parents=True)
+        (common / "artifacts").mkdir()
+        (common / "abi/identity.env").write_text("", encoding="utf-8")
+        # The fixture verifier admits any bundle.
+        (common / "artifacts/verify-kernel-artifact.py").write_text(
+            "raise SystemExit(0)\n", encoding="utf-8"
+        )
+        artifact = root / "artifact"
+        artifact.mkdir()
+        source = root / "source"
+        source.mkdir()
+        (source / "probe.c").write_text("int probe(void) { return 0; }\n", encoding="utf-8")
+        # The variable is set as Kernarium/Runtime/CMakeLists.txt sets it.
+        (source / "CMakeLists.txt").write_text(
+            f"""cmake_minimum_required(VERSION 3.27)
+project(recorded_release LANGUAGES C)
+include([=[{artifact_cmake.resolve()}]=])
+uml_import_kernel_artifact(
+    TARGET fixture_kernel_artifact
+    ARTIFACT_ROOT [=[{artifact}]=]
+    COMMON_ROOT [=[{common}]=]
+    EXPECTED_FAMILY mainline-6.18
+    EXPECTED_SLICE arm64
+    EXPECTED_RELEASE_SERIES 6.18)
+uml_kernel_artifact_release(fixture_kernel_artifact KERNARIUM_KERNEL_RELEASE)
+add_library(probe SHARED probe.c)
+set_target_properties(probe PROPERTIES
+    FRAMEWORK TRUE
+    MACOSX_FRAMEWORK_INFO_PLIST [=[{info_plist.resolve()}]=])
+""",
+            encoding="utf-8",
+        )
+        build = root / "build"
+        recorded = build / "probe.framework/Versions/A/Resources/Info.plist"
+        for manifest, release in (
+            ({"release": "6.18.99-gfeedface0000"}, "6.18.99-gfeedface0000"),
+            # A bundle accepted later is recorded by the next configure.
+            ({"release": "6.18.100-g0123456789ab"}, "6.18.100-g0123456789ab"),
+            ({}, None),
+            ({"release": "unknown"}, None),
+        ):
+            (artifact / "kernel-artifact.json").write_text(json.dumps(manifest), encoding="utf-8")
+            configured = subprocess.run(
+                ["cmake", "-G", "Ninja", "-S", str(source), "-B", str(build)],
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            output = f"{configured.stdout}{configured.stderr}"
+            if release is None:
+                require(
+                    configured.returncode != 0 and "names no kernel release" in output,
+                    f"a manifest of {manifest} did not fail the configure:\n{output}",
+                )
+                continue
+            require(configured.returncode == 0, f"the framework was not configured:\n{output}")
+            found = plistlib.loads(recorded.read_bytes()).get("KernariumKernelRelease")
+            require(found == release, f"the Info.plist records {found!r}, not {release!r}")
+
+
+def verify_recorded_release_follows_the_linked_kernel(
+    artifact_cmake: Path, info_plist: Path, toolchain: Path, release_check: Path
+) -> None:
+    """A tree configured for another bundle and not built again is refused, then agrees once built.
+
+    The runtime's two halves as Kernarium/Runtime/CMakeLists.txt makes them: the record, written when
+    CMake configures, and the kernel section, written when the framework links.
+    """
+    with tempfile.TemporaryDirectory(prefix="linked-release-") as directory:
+        root = Path(directory).resolve()
+        common = root / "common"
+        (common / "abi").mkdir(parents=True)
+        (common / "artifacts").mkdir()
+        (common / "abi/identity.env").write_text("", encoding="utf-8")
+        # The import takes its common root from the file that defines it; the fixture's verifier
+        # admits any bundle.
+        shutil.copy(artifact_cmake, common / "artifacts/KernelArtifact.cmake")
+        (common / "artifacts/verify-kernel-artifact.py").write_text(
+            "raise SystemExit(0)\n", encoding="utf-8"
+        )
+        source = root / "source"
+        source.mkdir()
+        (source / "probe.c").write_text("int probe(void) { return 0; }\n", encoding="utf-8")
+        (source / "CMakeLists.txt").write_text(
+            f"""cmake_minimum_required(VERSION 3.27)
+project(linked_release LANGUAGES C)
+include([=[{common / "artifacts/KernelArtifact.cmake"}]=])
+uml_import_accepted_kernel_artifact(
+    TARGET fixture_kernel_artifact
+    DESCRIPTOR "${{PROJECT_SOURCE_DIR}}/accepted.env"
+    CACHE_VARIABLE FIXTURE_KERNEL_DIRECTORY
+    DESCRIPTION "fixture"
+    FAMILY android-6.18
+    SLICE arm64)
+get_target_property(image fixture_kernel_artifact UML_KERNEL_IMAGE)
+uml_kernel_artifact_release(fixture_kernel_artifact KERNARIUM_KERNEL_RELEASE)
+add_library(runtime SHARED probe.c)
+# What packaging builds in a runtime tree without building the runtime.
+add_library(encoder STATIC probe.c)
+target_link_options(runtime PRIVATE
+    "LINKER:-sectcreate,__TEXT,__uml_elf,${{image}}"
+    "LINKER:-sectalign,__TEXT,__uml_elf,0x4000")
+set_property(TARGET runtime APPEND PROPERTY LINK_DEPENDS "${{image}}")
+set_target_properties(runtime PROPERTIES
+    FRAMEWORK TRUE
+    MACOSX_FRAMEWORK_INFO_PLIST [=[{info_plist.resolve()}]=])
+""",
+            encoding="utf-8",
+        )
+        build = root / "build"
+        framework = build / "runtime.framework"
+
+        def accept(name: str, release: str) -> None:
+            bundle = source / ".build/kernel/artifacts" / name
+            (bundle / "kernel").mkdir(parents=True)
+            (bundle / "kernel-artifact.json").write_text(
+                json.dumps({"release": release}), encoding="utf-8"
+            )
+            (bundle / "kernel/vmlinux").write_bytes(
+                f"Linux version {release} (kernarium@kernarium)\0".encode()
+            )
+            (source / "accepted.env").write_text(
+                f"UML_KERNEL_ARTIFACT_DIRECTORY_NAME='{name}'\n", encoding="utf-8"
+            )
+
+        def cmake(*arguments: object) -> None:
+            ran = subprocess.run(
+                ["cmake", *map(str, arguments)], text=True, capture_output=True, check=False
+            )
+            require(ran.returncode == 0, f"cmake failed:\n{ran.stdout}{ran.stderr}")
+
+        def agrees(release: str) -> None:
+            checked = subprocess.run(
+                [sys.executable, "-B", str(release_check), str(framework)],
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            require(checked.returncode == 0, f"{release} is refused:\n{checked.stderr}")
+            found = plistlib.loads((framework / "Info.plist").read_bytes())
+            require(found.get("KernariumKernelRelease") == release, f"the record is not {release}")
+
+        def refused(recorded: str, embedded: str, after: str) -> None:
+            checked = subprocess.run(
+                [sys.executable, "-B", str(release_check), str(framework)],
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            message = f"records the kernel release {recorded} but embeds {embedded}"
+            require(
+                checked.returncode == 1 and message in checked.stderr,
+                f"after {after} the stale framework is not refused:\n"
+                f"{checked.stdout}{checked.stderr}",
+            )
+
+        first, second, third = (
+            "6.18.99-gfeedface0000",
+            "6.18.100-g0123456789ab",
+            "6.18.101-gba9876543210",
+        )
+        configure = (
+            "-G",
+            "Ninja",
+            "-S",
+            source,
+            "-B",
+            build,
+            "--toolchain",
+            toolchain.resolve(),
+            "-DUML_APPLE_PLATFORM=ios-simulator",
+        )
+        accept("first", first)
+        cmake(*configure)
+        cmake("--build", build)
+        agrees(first)
+        accept("second", second)
+        cmake(*configure)
+        refused(second, first, "a configure")
+        cmake("--build", build, "--target", "encoder")
+        refused(second, first, "a build of another target")
+        cmake("--build", build, "--target", "runtime")
+        agrees(second)
+        # A build of another target configures by itself when the accepted bundle changed.
+        accept("third", third)
+        cmake("--build", build, "--target", "encoder")
+        refused(third, second, "a build of another target alone")
+        cmake("--build", build, "--target", "runtime")
+        agrees(third)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--artifact-cmake", type=Path, required=True)
     parser.add_argument("--carrier-verifier", type=Path, required=True)
+    parser.add_argument("--info-plist", type=Path, required=True)
+    parser.add_argument("--apple-toolchain", type=Path, required=True)
+    parser.add_argument("--release-check", type=Path, required=True)
     arguments = parser.parse_args()
 
     verify_accepted_artifact_cache(arguments.artifact_cmake)
     verify_accepted_import(arguments.artifact_cmake)
     verify_artifact_configure_inputs(arguments.artifact_cmake)
+    verify_recorded_release(arguments.artifact_cmake, arguments.info_plist)
+    verify_recorded_release_follows_the_linked_kernel(
+        arguments.artifact_cmake,
+        arguments.info_plist,
+        arguments.apple_toolchain,
+        arguments.release_check,
+    )
     verify_carrier_tool(arguments.carrier_verifier)
 
     print("Apple kernel carrier and artifact cache policy verified")

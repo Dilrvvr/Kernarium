@@ -7,8 +7,7 @@ run_android_camera_front.py boots a release with the synthetic phone whose front
 around, opens each camera through Camera API 1 with a probe application, and judges the orientation the
 framework states and the preview frame the application receives. The frames are drawn here as the synthetic
 camera draws its chart (marker row, ramp, slanted edge) and turned and mirrored by an independent rotation, so the
-chart reading is held to the eight views a frame can have. The package test skips where the host has no keytool
-and jarsigner.
+chart reading is held to the eight views a frame can have.
 """
 
 from __future__ import annotations
@@ -17,15 +16,15 @@ __import__("sys").dont_write_bytecode = True
 
 import hashlib
 import importlib.util
-import shutil
 import struct
-import subprocess
 import sys
 import tempfile
 import unittest
 import zipfile
 import zlib
 from pathlib import Path
+
+import jdk_requirement  # noqa: E402
 
 TESTS = Path(__file__).resolve().parents[2]
 INTEGRATION = TESTS / "integration/android"
@@ -230,19 +229,7 @@ class Verdicts(unittest.TestCase):
 
 class Package(unittest.TestCase):
     def test_the_probe_package_is_signed_and_has_a_valid_dex(self) -> None:
-        if shutil.which("keytool") is None or shutil.which("jarsigner") is None:
-            raise unittest.SkipTest("no keytool and jarsigner")
-        if (
-            subprocess.run(
-                ["keytool", "-help"],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=False,
-            ).returncode
-            != 0
-        ):
-            raise unittest.SkipTest("keytool does not run")
+        jdk_requirement.find_jdk()
         with tempfile.TemporaryDirectory() as directory:
             apk = probe.build_probe_apk(Path(directory) / "probe.apk")
             with zipfile.ZipFile(apk) as package:

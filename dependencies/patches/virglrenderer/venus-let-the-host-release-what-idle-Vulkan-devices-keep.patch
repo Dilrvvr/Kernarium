@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 08:21:03 +0900
+Subject: [PATCH] venus: let the host release what idle Vulkan devices keep
+
+A KosmicKrisp device keeps up to 64 MiB of command allocators for reuse
+and drops the idle ones only when another allocator is returned, so a
+guest that stops recording keeps them for as long as its device lives.
+The renderer releases them only from vrend's out-of-memory reclaim.
+
+Export virgl_renderer_release_cached_vulkan_memory(), which releases
+every device's storage that has been idle for a second and returns the
+bytes, so the host can do it when a guest goes quiet and when it is
+asked for memory.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/virglrenderer.c | 11 +++++++++++
+ src/virglrenderer.h | 13 +++++++++++++
+ 2 files changed, 24 insertions(+)
+
+diff --git a/src/virglrenderer.c b/src/virglrenderer.c
+index 4688497514405d3bef349855665e28fc1dcbc4a3..032880ab9eeae9bdfdcd67fe23ab78ddb9c7a8e0 100644
+--- a/src/virglrenderer.c
++++ b/src/virglrenderer.c
+@@ -1813,6 +1813,17 @@ virgl_renderer_get_resident_heap_memory(void)
+ #endif
+ }
+ 
++uint64_t
++virgl_renderer_release_cached_vulkan_memory(void)
++{
++   TRACE_FUNC();
++#ifdef ENABLE_VENUS
++   return vkr_renderer_release_cached_memory();
++#else
++   return 0;
++#endif
++}
++
+ int
+ virgl_renderer_export_fence(uint64_t client_fence_id, int *fd)
+ {
+diff --git a/src/virglrenderer.h b/src/virglrenderer.h
+index 6926bd26f1917fb245d6ae376e7eae608cb78470..7080ec662ce6fb93e777d95add6fc1b17b6c6548 100644
+--- a/src/virglrenderer.h
++++ b/src/virglrenderer.h
+@@ -691,6 +691,19 @@ virgl_renderer_get_imported_host_memory(void);
+ VIRGL_EXPORT uint64_t
+ virgl_renderer_get_resident_heap_memory(void);
+ 
++/*
++ * Frees the storage the host's Vulkan devices keep for reuse and have not
++ * used for a second, the Metal command allocators of KosmicKrisp, and returns
++ * how many bytes that gave back. A device gives this storage back by itself
++ * only when it returns more, so one that has stopped recording keeps it. A
++ * device that is recording is not disturbed: it keeps what it used within the
++ * second, and takes it again within a frame or two. The call takes no lock of
++ * a device and may be made from any thread. Zero where the renderer has no
++ * Vulkan devices or the driver keeps nothing.
++ */
++VIRGL_EXPORT uint64_t
++virgl_renderer_release_cached_vulkan_memory(void);
++
+ /* vtest semi-private APIs: */
+ VIRGL_EXPORT int virgl_renderer_attach_fence(int ctx_id, int fence_fd);
+ VIRGL_EXPORT int virgl_renderer_get_fence_fd(uint64_t fence_id);

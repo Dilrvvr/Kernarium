@@ -257,13 +257,26 @@ virtio_video_params params(std::uint32_t queue, std::uint32_t format, std::uint3
     }
     return p;
 }
+
+/* The size of the one coded plane a client asks for in SET_PARAMS, or 0 when it
+ * states none. */
+std::uint32_t requestedCodedSize(const virtio_video_params& p) noexcept
+{
+    return p.num_planes ? p.plane_formats[0].plane_size : 0u;
+}
+
 /* The coded queue's parameters for a picture size the client has stated: the
- * coded buffer follows the size. A stream that has stated none keeps the full
- * packet, which fits whatever the stream turns out to carry. */
-virtio_video_params inputParams(std::uint32_t format, std::uint32_t width, std::uint32_t height)
+ * coded buffer follows the size, or is the larger one the client asks for
+ * (a stream whose frames outgrow its picture's buffer, an intra stream at a
+ * very high bit rate, has to), up to the largest packet the device takes. A
+ * stream that has stated none keeps the full packet, which fits whatever the
+ * stream turns out to carry. */
+virtio_video_params inputParams(std::uint32_t format, std::uint32_t width, std::uint32_t height,
+                                std::uint32_t requested)
 {
     auto p = params(VIRTIO_VIDEO_QUEUE_TYPE_INPUT, format, width, height);
-    p.plane_formats[0].plane_size = codedBufferSize(format, width, height);
+    p.plane_formats[0].plane_size =
+        std::clamp(requested, codedBufferSize(format, width, height), std::uint32_t(maximumPacket));
     return p;
 }
 }
@@ -783,7 +796,7 @@ public:
                     stream.output = params(VIRTIO_VIDEO_QUEUE_TYPE_OUTPUT,
                         defaultCapture(cap->bitDepth), p.frame_width, p.frame_height);
                 }
-                stream.input = inputParams(p.format, p.frame_width, p.frame_height);
+                stream.input = inputParams(p.format, p.frame_width, p.frame_height, requestedCodedSize(p));
             } else {
                 const bool packed = p.format == VIRTIO_VIDEO_FORMAT_BGRA8888;
                 if (!packed && p.format != VIRTIO_VIDEO_FORMAT_NV12 && p.format != VIRTIO_VIDEO_FORMAT_YUV420 &&
@@ -1047,6 +1060,11 @@ void VirtioVideoDevice::reset() noexcept
     auto& impl = *implementation_;
     impl.closeAll("reset");
     impl.streams.clear(); impl.events.clear(); impl.completions.clear();
+}
+bool VirtioVideoDevice::holdBegun(std::chrono::steady_clock::time_point) noexcept
+{
+    reset();
+    return true;
 }
 int VirtioVideoDevice::eventDescriptor() const noexcept { return implementation_->queue.get(); }
 void VirtioVideoDevice::drainEventSource() { drainWake(implementation_->queue.get()); }

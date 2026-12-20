@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Reviewed SPDX identifiers and historical Debian aliases for the image inventory.
-# Unrecognised labels require a canonical name backed by the producer's notice.
+# Unrecognised labels require a canonical name backed by the producer's notice. A
+# `LicenseRef-` name or a name of REVIEWED_ONLY_NAMES appears only for a package whose notice a reviewer read
+# (tools/rootfs/steam-x86_64/metadata/reviewed-licences.tsv).
 kind	name
 licence	0BSD
 licence	AFL-2.0
@@ -121,7 +123,7 @@ licence	Unicode-DFS-2016
 licence	Unlicense
 licence	Zlib
 licence	ZPL-2.1
-# Schema 4 uses upstream SPDX declarations backed by the original notice.
+# Schema 4 and later use upstream SPDX declarations backed by the original notice.
 schema4-licence	X11
 schema4-licence	CDDL-1.0
 schema4-licence	PSF-2.0
@@ -132,9 +134,81 @@ schema4-licence	GFDL-1.1-only
 schema4-licence	GFDL-1.2-only
 schema4-licence	GFDL-1.2-or-later
 schema4-licence	LGPL-2.0-only
+schema4-licence	Artistic-1.0-Perl
+schema4-licence	BSD-2-Clause-Darwin
+schema4-licence	BSD-2-Clause-Patent
+schema4-licence	BSD-3-Clause-Modification
+schema4-licence	HPND
+schema4-licence	HPND-doc
+schema4-licence	HPND-doc-sell
+schema4-licence	NAIST-2003
+schema4-licence	OpenSSL
+schema4-licence	SGI-B-2.0
+schema4-licence	SISSL
+schema4-licence	SMLNJ
+schema4-licence	X11-distribute-modifications-variant
+schema4-licence	libpng-2.0
+schema4-licence	Adobe-Display-PostScript
+schema4-licence	BSD-2-Clause-Views
+schema4-licence	BSD-2-Clause-first-lines
+schema4-licence	Brian-Gladman-2-Clause
+schema4-licence	CC-PDDC
+schema4-licence	CFITSIO
+schema4-licence	DEC-3-Clause
+schema4-licence	HPND-DEC
+schema4-licence	HPND-UC
+schema4-licence	HPND-export-US
+schema4-licence	HPND-export-US-acknowledgement
+schema4-licence	HPND-export-US-modify
+schema4-licence	HPND-sell-MIT-disclaimer-xserver
+schema4-licence	NCSA
+schema4-licence	OFL-1.1-RFN
+schema4-licence	OFL-1.1-no-RFN
+schema4-licence	OpenVision
+schema4-licence	Spencer-86
+schema4-licence	lsof
+schema4-licence	WTFPL
+schema4-licence	AML-glslang
+schema4-licence	BSD-3-Clause-LBNL
+schema4-licence	BSD-4.3TAHOE
+schema4-licence	MIT-Khronos-old
+schema4-licence	Python-2.0
+schema4-licence	dtoa
+schema4-licence	LicenseRef-AMSFonts-2.2
+schema4-licence	LicenseRef-AOMPL-1.0
+schema4-licence	LicenseRef-Arch-licenses-collection
+schema4-licence	LicenseRef-Arev-Fonts
+schema4-licence	LicenseRef-BSD-5-clause-Peter-Wemm
+schema4-licence	LicenseRef-KDE-Accepted-LGPL
+schema4-licence	LicenseRef-MIT-SIPB
+schema4-licence	LicenseRef-OCB1
+schema4-licence	LicenseRef-PublicDomain
+schema4-licence	LicenseRef-Qt-Commercial
+schema4-licence	LicenseRef-Sqlite
+schema4-licence	LicenseRef-Tektronix-TekHVC
+schema4-licence	LicenseRef-hidapi-orig
+schema4-licence	LicenseRef-iana-etc-no-copyright
+schema4-licence	LicenseRef-krb5-NRL-CCS
+schema4-licence	LicenseRef-krb5-UMich-CITI
+schema4-licence	LicenseRef-leancrypto-gpl3-unspecified
+schema4-licence	LicenseRef-leancrypto-nordic-bsd2
+schema4-licence	LicenseRef-libdmtx-alternate
+schema4-licence	LicenseRef-libglvnd
+schema4-licence	LicenseRef-libjxl-PATENTS
+schema4-licence	LicenseRef-soxr-examples-exception
+schema4-licence	LicenseRef-sudo-redblack
+schema4-licence	LicenseRef-tz
+schema4-licence	LicenseRef-xkeyboard-config-Soos
+schema4-licence	LicenseRef-xkeyboard-config-Zinoviev-variant
 exception	Apache-2.0 WITH LLVM-exception
 exception	GPL-2.0-only WITH Classpath-exception-2.0
 exception	GPL-2.0-or-later WITH Autoconf-exception-2.0
 exception	GPL-3.0-or-later WITH Autoconf-exception-3.0
 exception	GPL-3.0-or-later WITH Bison-exception-2.2
 exception	GPL-2.0-only WITH Linux-syscall-note
+exception	GPL-2.0-or-later WITH Linux-syscall-note
+exception	GPL-3.0-or-later WITH GCC-exception-3.1
+exception	BSD-3-Clause WITH PCRE2-exception
+exception	GPL-2.0-or-later WITH Libtool-exception
+exception	LGPL-2.0-or-later WITH Libtool-exception
+exception	GPL-3.0-only WITH Qt-GPL-exception-1.0

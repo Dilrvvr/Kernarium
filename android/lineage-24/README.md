@@ -40,7 +40,9 @@ a guest bundle.
 
 Every series uses [`scripts/patch_series.py`](../../scripts/patch_series.py)
 and is identified by its final tree. Never edit generated patch files; amend
-clean topic branches and run the matching regenerator under `tools/`.
+clean topic branches and run the matching regenerator under `tools/`. No host
+test compiles the composer (`p0017`), so its hwc3 service is built for both
+ABIs on the build host before a colour change merges.
 
 ## Android product
 
@@ -86,12 +88,14 @@ Cuttlefish hardware excluded in `overlay/lineage_andarium.mk`.
   and carrying Google's certificate metadata present that certificate; no
   setting or API is exposed.
 - **Settings.** Stock Settings minus pages for absent hardware (`p0009`):
-  Bluetooth developer/pairing/hearing/media-output, telephony, biometric, USB,
-  hotspot, wireless display, and System update. Connected devices and Bluetooth
-  appear only when the host passes Bluetooth LE ([Bluetooth](#bluetooth)).
+  Connected devices, Bluetooth (pages and their search entries, developer
+  option, pairing, hearing devices, media output), telephony, biometric, USB,
+  hotspot, wireless display, and System update; the fingerprint page appears
+  only with the host's sensor ([Fingerprint](#fingerprint)).
 - **Hardware not advertised.** Telephony (beyond SMS reception), NFC, UWB,
-  Thread, biometric, secure element, USB, and Trusty; Bluetooth, haptics, and
-  cameras appear only when the host enables them. SecureElement is kept
+  Thread, face and iris biometrics, secure element, USB, Bluetooth, and Trusty;
+  haptics, the fingerprint sensor, and cameras appear only when the host enables
+  them. SecureElement is kept
   non-persistent (route `p0024`), starting on demand for `SEService` clients.
 - **Diagnostics.** A `user` image uses host console, UML mconsole, and tracefs
   rather than guest root; only work beyond those needs `userdebug`.
@@ -188,6 +192,29 @@ For a 120 Hz host display, the launch passes
 `androidboot.kernarium.high_refresh=1` and exposes a single 120 Hz EDID mode;
 Android renders at the mode rate and steps down per content or thermal cap.
 
+### Wide colour
+
+`androidboot.kernarium.wide_colour=1` turns on the composer's colour policy
+(`ro.vendor.hwc.drm.kernarium_colour`) and
+`ro.surface_flinger.has_wide_color_display`. The composer then lists only the
+colour modes and HDR types the connected screen can carry, keeps on a plane
+only layers encoded as the screen's output is, and states each frame's colour
+space and HDR metadata to the host. On a display whose primary plane lists
+`ABGR2101010` (the host offers its 10-bit scanout formats only to the colour
+test launcher and to a run that states wide colour), it also asks SurfaceFlinger for an `RGBA_1010102` client target
+in the active mode's dataspace. Without the argument, colour handling is
+stock. The colour test launcher passes it on its command line
+(`--wide-colour-boot-arg`); the product launchers refuse that
+(`tests/integration/android/run_android_colour_policy.py`), the application
+runtime reserves it so a release command-line file cannot set it, and
+`product-colour-lab-unreachable` checks the product trees. A product run gets
+it from the host-feature table
+([Kernarium](../../Kernarium/README.md#display-wide-colour)). An image whose
+composer takes the argument and asks for the 10-bit client target sets
+`ro.kernarium.wide_colour_boot=1` (system_ext), which the publisher records as
+the manifest's boot option `wide_colour`: the application offers wide colour
+only for a release that names it.
+
 ### Display edges
 
 To keep system bars and apps clear of host notches, camera islands, rounded
@@ -228,7 +255,13 @@ users and profiles use eSpeak NG locally. The image advertises the
 protocol major through `ro.kernarium.speech` and the release manifest's
 `android.speech`. The [wire fixture](../../tests/unit/andarium/fixtures/speech-golden-frames.txt)
 pins the protocol. The engine's settings button in Android opens a read-only
-page that describes it.
+page that describes it. Android's Text-to-speech settings page also asks the
+engine for its voice data and for a sample text: the engine lists every
+language eSpeak NG serves, those the host has offered, and the language the
+page will ask about (the person's choice for the engine, else the system's)
+where the engine serves it at all, so that the page enables Play before the host
+has answered. It sends no sample of its own, so that the page plays Android's
+sample for the language.
 
 The engine falls back to eSpeak NG for unsupported languages, an unavailable
 host, and unfinished speech. It sends eSpeak markup whole to the inner engine.
@@ -246,24 +279,52 @@ All controller descriptors and report semantics stay on the host; reconnecting
 recreates devices (`android-gamepad`,
 [`tests/integration/android/gamepad`](../../tests/integration/android/gamepad/README.md)).
 
-### Bluetooth
+### Fingerprint
 
-Bluetooth is active only when the launch passes
-`androidboot.kernarium.bluetooth=1` (manifest boot option `bluetooth`), exposing
-Bluetooth LE central mode (GATT only; no pairing, classic Bluetooth, audio,
-SCO, or ISO). Without it no Bluetooth features, service, HAL, or Settings pages
-are active.
+A fingerprint sensor exists only when the host passes
+`androidboot.product.hardware.sku=biometric` (`haptics_biometric` on a device
+that also has haptics). The SKU selects ODM manifest
+`overlay/biometric/manifest_biometric.xml`, starts the vendor AIDL `IFingerprint`
+v5 HAL (`overlay/biometric/`, user `system`), and makes `SystemConfig` (`p0007`)
+read `permissions/kernarium_biometric/` (the `android.hardware.fingerprint`
+feature, the component override that enables the fingerprint settings page, and
+the overrides that turn off the Identity Check promotions). Any other SKU has no
+sensor, process, port, KeyMint service, or fingerprint setting, and starts as
+it does without this feature. A recovery boot is never passed it, by either
+host (`kernarium::hostfeatures::forBoot`). A release whose image carries the HAL binary names
+the `biometric` boot option in its manifest, which is how the host application
+knows that the release has the sensor; Andarium offers Face ID in Android for
+no other release.
 
-The stock `com.android.bt` APEX runs over vendor AIDL
-`IBluetoothHci/default` (`overlay/bluetooth/`, vsock port 5561, CID 2; wire in
-`bluetooth_wire.hpp` and `BluetoothWire.swift`, timeouts and state machine in
-`hal_core.hpp`). With the property, `SystemConfig` (`p0007`) loads
-`permissions/kernarium_bluetooth/` (enabling Bluetooth features and Settings'
-Connected devices/Bluetooth component overrides) and `kernarium_bluetooth.rc`
-enables GATT only. `BluetoothComponentReset` (`p0009`) resets the seven
-Settings components to default on `PRE_BOOT_COMPLETED` after image updates;
-pairing, device picker, hearing, audio sharing, media output, Bluetooth
-developer pages, and the "Pair new device" rows stay unavailable.
+The HAL stands in for hardware: one rear, strong sensor with ID 1, one template
+per user, interaction detect supported. The host application approves each
+enrolment and scan over vsock port 706 (the guest listens; the host, CID 2,
+connects once per boot; wire in `biometric_wire.hpp` and link rules in
+`host_protocol.hpp`, pinned by `tests/unit/andarium/fixtures/biometric-golden-frames.txt`;
+decisions in `sensor_core.hpp`). Without a host link every enrolment and scan
+fails at once and the PIN is unaffected. Each user's record (secure user id,
+template id, authenticator id, pairing nonce and tag, failed scans, lockout) is
+one file in `/data/vendor_de/<user>/fpdata`, replaced atomically. Five failed
+scans lock the sensor for five minutes, again at ten and fifteen, and the twentieth
+locks it until the password is entered. A scan that the host has not answered ends
+after 60 seconds with error 3 (timeout). The sensor is declared as a rear sensor and
+ignores the operation context, so a lock screen with the display off asks the host for
+a scan without a touch: the host application shows its biometric request only after
+a person's action.
+
+The private service `kernarium.fingerprint.IFingerprintTokens` of the KeyMint
+process (`p0005`; registered only for these SKUs) verifies the password token of an
+enrolment or lockout reset and mints the token of a scan. The sensor and that
+service answer the framework's uid alone; the target-files verifier checks the
+service's label and that only the platform's reviewed domains find it or call the
+binder of either process.
+
+The framework (`p0007`) treats the HAL as hardware that can be slow or gone:
+its lookups and the registration are bounded by a deadline, so a sensor that
+does not answer never holds up the start, and a user's templates are reconciled
+with the sensor's record before use and with the credential's secure user id
+before enrolment. Identity Check is off for these SKUs, and the authenticator
+ids of a work profile are those of the credential owner.
 
 ### Camera
 
@@ -287,7 +348,33 @@ so Android holds the hardware privacy toggle without showing an unblock prompt
 `camera_session.hpp` fails encoder sessions with `ERROR_REQUEST` +
 `ERROR_DEVICE` and silently reopens non-encoder streams; `camera_plan.hpp`,
 `camera_crop.hpp`, `camera_streams.hpp`, and `camera_exif.hpp` own synthesized
-sizes, crop/zoom, idle stream shutdown, Exif, and RAW metadata. Smoke test:
+sizes, crop/zoom, idle stream shutdown, Exif, and RAW metadata.
+`camera_controls.hpp` lights a torch or fires a single flash only under AE mode
+OFF or ON (an auto-flash or always-flash mode decides the flash itself) and
+reports a continuous focus mode as passive scanning or focused, never as an
+active scan, and as locked (at once in video mode) only while its trigger holds
+one; the torch is out when an open ends (the camera HAL's contract), and the quick
+setting's torch stays on only while no application has the flash camera open.
+A request that changes a manual exposure holds its buffers, for at most a
+second plus twice the exposure and never past a flush or a close (which ends the
+request before any buffer is queued), until the host's frame records state that
+exposure or, for a camera that clamps it, settle on one value (a camera the host
+made black is not waited for); it writes the
+exposure and the sensitivity before the mode (and the lock before the bias),
+sets the frame rate first and rounded down (never faster than the exposure),
+and has one record for its photo, Exif data and result (`camera_controls.hpp`,
+`camera_request.hpp`). An application that never uses a manual exposure is never
+held.
+`camera_plan.hpp` lists no colour correction mode,
+transform or gains, since the host has no colour matrix (AWB mode OFF stays
+offered, so an application that looks for the gains key does not find manual
+white balance although the mode is there). An
+opened camera stamps all its frames on one boot-time sequence across
+reconfigurations (`camera_clock.hpp`, `camera_session.hpp`): one offset that
+follows a guest's sleep forward, and no stamp at or before the one before it; a
+stream whose buffers the node cannot take as dma-bufs
+copies its frames while the camera's other streams keep sharing theirs, and the
+next configuration tries again. Smoke test:
 `tests/integration/android/run_android_camera.py` (`android-camera`,
 `android-camera-restart`).
 
@@ -376,7 +463,7 @@ Virtio battery reports host level and charging state (5% steps on iOS).
 
 Host input exposes permanent Virtio-input identities (`1af4:0003` Hardware
 Keyboard, `1af4:0004` Mouse, `1af4:0005` Pointer, hot-plugged on demand, plus
-always-present `1af4:0002` side keys with a five-key layout, and `1af4:0006`
+always-present `1af4:0002` side keys with a six-key layout, and `1af4:0006`
 Stylus (an Apple Pencil on iPads, absent on other hosts); config in
 `overlay/input/` and host contract in
 [`../../darwin/device/input/README.md`](../../darwin/device/input/README.md)).
@@ -425,7 +512,9 @@ libraries (`run_android_oldapp.py`).
 
 Framework, policy, and CTS fixes live in `patches/projects/` and `overlay/`.
 The product uses software KeyMint/gatekeeper, enforcing SELinux, no
-`system_other`, and no modules/DLKMs. Known non-defect CTS outcomes:
+`system_other`, and no modules/DLKMs. No remote key provisioning is configured
+(no server registers a software KeyMint), so KeyMint signs attestations with
+its own keys. Known non-defect CTS outcomes:
 
 - LineageOS `restricted_networking_mode` stays on by default (CTS runs set 0).
 - `HostsideVpnTests#testAutomaticOnOffKeepaliveModeClose`, `...NoClose`, and
@@ -467,6 +556,43 @@ by the standalone macOS launcher). At boot completion, `kernarium_time_zone.sh`
 applies it via `cmd alarm set-timezone` only if the current zone matches the
 last zone it applied (`persist.sys.kernarium.timezone_applied`), preserving
 user-chosen zones.
+
+### Language
+
+A new guest's Setup Wizard starts in the language of the host's person. For a
+guest that has not finished its first start, the host passes
+`androidboot.kernarium.language`, the tag Android itself stores when a language
+is chosen in the wizard (`ja`, `ar-EG`, `zh-Hans-CN`;
+[`android_language.hpp`](../../darwin/device/block/android_language.hpp) owns
+the form, and the standalone macOS launcher passes it only for
+`--android-language`). Init runs `kernarium_language.sh` in `post-fs-data`,
+after the persistent properties load and before the zygote starts, so the
+framework reads the language as it starts: Android is in it, and the wizard's
+first screen where the wizard has text in it, every language is still offered,
+and nothing restarts. The script stores the tag as `persist.sys.locale` only
+while it is of that form, the guest holds no language, and Android has never
+run on its data (`/data/system/packages.xml`, its backup and its reserve copy
+are all absent; the platform keeps no provisioned property, and a database that
+cannot be read counts as present). A set-up, restored or updated guest, and one
+whose wizard was left half way, keeps its language. Keyboard, spell checker and speech follow the stored
+language as they follow a language chosen in the wizard, which additionally
+writes `system_locales` and pins the keyboard's subtype.
+
+The host passes only a language in which the framework is translated: one it
+lacks is skipped for the next of the person's, never given another script.
+[`GuestLanguageTable.swift`](../../Andarium/AndariumCore/Sources/AndariumCore/GuestLanguageTable.swift)
+lists, for each such language and script, the regions of Android's language
+list. A language the Setup Wizard has no text in still counts: its pages show
+English and the rest of Android the language. A row without a script serves the
+language's usual script only, so a tag whose region implies another (Kazakh in
+China is Arabic) is skipped too, and the generator takes a region's resources
+for such a row only where the list gives that region for it.
+`tools/guest_language_table.py` generates the table from a release's
+`framework-res.apk`, and
+`verify-target-files.py` fails a release whose table differs. The hint has a
+property type of its own, `kernarium_language_boot_prop`, that only the script
+reads. The script logs what came of the tag and never the tag, and the verifier
+requires the packaged script and init file to be the tracked ones.
 
 ### Old application switch
 
@@ -635,6 +761,10 @@ marked `input` in [`support/release/input-paths.tsv`](support/release/input-path
 `metadata/accepted-release.env` selects the reviewed release without builder
 paths, and [`scripts/check-embedded-artifacts.py`](../../scripts/check-embedded-artifacts.py)
 verifies it against archived commits.
+From manifest schema 9 the release record and the accepted descriptor hold the
+SHA-256 of every system disk partition, and each comparison of a release with
+them refuses a missing, extra or different partition; an older release holds
+none and only its own older descriptor accepts it.
 
 Install a reviewed release on the workstation:
 
@@ -704,7 +834,6 @@ OS partitions without retail capacity rounding.
 
 A guest instance directory holds `data.img`
 ([`darwin/device/block`](../../darwin/device/block/README.md)), `identity.json`
-and `identity.json.bluetooth`
 ([installation identity](../../darwin/device/block/README.md#installation-identity)),
 and `instance.json` (never the system disk). Every launcher implements the
 update rules in [`tools/android_instance.py`](../../tools/android_instance.py)

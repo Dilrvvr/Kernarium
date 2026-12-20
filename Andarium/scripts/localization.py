@@ -10,7 +10,10 @@ English is the development language and its text is the key. The strings live in
   Andarium/Localization/Localizable.xcstrings   the application's screens
   Andarium/Localization/InfoPlist.xcstrings     the permission explanations
   Andarium/Localization/WhatsNew.xcstrings      the release notes, Shared/WhatsNew.json
+  Andarium/Localization/WhatsNewBackground.xcstrings
+                                                the release notes about the background modes, Shared/WhatsNewBackground.json (table "WhatsNewBackground")
   Andarium/Localization/WhatsNewJIT.xcstrings   the release notes about the JIT, Shared/WhatsNewJIT.json (table "WhatsNewJIT")
+  Andarium/Localization/Background.xcstrings    the texts of the background modes (table "Background")
   Andarium/Localization/JIT.xcstrings           the JIT texts (table "JIT")
   Andarium/Localization/Feedback.xcstrings      the texts of Send feedback (table "Feedback"), carried by the builds that name a receiver only
   Andarium/Localization/FollowX.xcstrings       the text of Follow developer on X (table "FollowX"), carried by the builds that name a handle only
@@ -138,7 +141,9 @@ CATALOGS = {
     "Localizable": "Andarium/Localization/Localizable.xcstrings",
     "InfoPlist": "Andarium/Localization/InfoPlist.xcstrings",
     "WhatsNew": "Andarium/Localization/WhatsNew.xcstrings",
+    "WhatsNewBackground": "Andarium/Localization/WhatsNewBackground.xcstrings",
     "WhatsNewJIT": "Andarium/Localization/WhatsNewJIT.xcstrings",
+    "Background": "Andarium/Localization/Background.xcstrings",
     "JIT": "Andarium/Localization/JIT.xcstrings",
     "Feedback": "Andarium/Localization/Feedback.xcstrings",
     "FollowX": "Andarium/Localization/FollowX.xcstrings",
@@ -147,12 +152,15 @@ CATALOGS = {
     "GuestHostCore": GUEST_HOST_CATALOG,
 }
 ENGLISH_ONLY = "Andarium/Localization/english-only.json"
-# The release notes each What's New table holds. The JIT's are a file and a table of their own, which the
-# AltStore configuration leaves out with the rest of the JIT.
+# The release notes each What's New table holds. Those of the background modes and of the JIT are a file and a
+# table each, which the AltStore configuration leaves out with the rest of the feature. The additions are listed in
+# the order the application sets them (`WhatsNewCatalog.additionNames`).
 NOTE_FILES = {
     "WhatsNew": "Andarium/Andarium/Shared/WhatsNew.json",
+    "WhatsNewBackground": "Andarium/Andarium/Shared/WhatsNewBackground.json",
     "WhatsNewJIT": "Andarium/Andarium/Shared/WhatsNewJIT.json",
 }
+ADDITION_TABLES = tuple(table for table in NOTE_FILES if table != "WhatsNew")
 PROJECT = "Andarium/Andarium.xcodeproj/project.xcproj"
 # Where Andarium's catalogs are: every `.xcstrings` file under these is in CATALOGS. The shared catalog of the
 # GuestHost core is Andarium's too, as it ships in it.
@@ -184,6 +192,7 @@ FEATURE_TABLES = {
 # Where the compiler-extracted strings of each source tree belong.
 SYNC_SOURCES = {
     "Localizable": ("Andarium/Andarium/", "GuestHost/Sources/", "GuestHost/UI/"),
+    "Background": ("Andarium/Andarium/",),
     "JIT": ("Andarium/Andarium/",),
     "Feedback": ("Andarium/Andarium/",),
     "FollowX": ("Andarium/Andarium/",),
@@ -1197,26 +1206,28 @@ def check_whats_new(root: pathlib.Path, table: str, keys: set[str], problems: Pr
 
 
 def check_whats_new_places(root: pathlib.Path, problems: Problems) -> None:
-    """The entry an addition follows or replaces is one of its release, as the notes stand when it is added."""
-    notes, additions = root / NOTE_FILES["WhatsNew"], root / NOTE_FILES["WhatsNewJIT"]
-    if not notes.is_file() or not additions.is_file():
+    """The entry an addition follows or replaces is one of its release, as the notes stand when it is added: the
+    additions are set in the order of ADDITION_TABLES, each after the ones before it."""
+    notes = root / NOTE_FILES["WhatsNew"]
+    if not notes.is_file():
         return
     ids = {
         release.get("build"): {entry.get("id") for entry in release.get("entries", [])}
         for release in read_json(notes)
     }
-    for addition in read_json(additions):
-        build = addition.get("build")
-        held = ids.setdefault(build, set())
-        for field in ("after", "replaces"):
-            named = addition.get(field)
-            if named is not None and named not in held:
-                problems.add(
-                    NOTE_FILES["WhatsNewJIT"],
-                    f"`{field}` names {named!r}, no entry of build {build}",
-                )
-        held.discard(addition.get("replaces"))
-        held.update(entry.get("id") for entry in addition.get("entries", []))
+    for table in ADDITION_TABLES:
+        relative = NOTE_FILES[table]
+        if not (root / relative).is_file():
+            continue
+        for addition in read_json(root / relative):
+            build = addition.get("build")
+            held = ids.setdefault(build, set())
+            for field in ("after", "replaces"):
+                named = addition.get(field)
+                if named is not None and named not in held:
+                    problems.add(relative, f"`{field}` names {named!r}, no entry of build {build}")
+            held.discard(addition.get("replaces"))
+            held.update(entry.get("id") for entry in addition.get("entries", []))
 
 
 def check(root: pathlib.Path) -> list[str]:

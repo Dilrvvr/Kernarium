@@ -76,6 +76,12 @@ add_library(uml_gpu_reclaim_wait STATIC reclaim_wait.cpp)
 add_library(UML::GpuReclaimWait ALIAS uml_gpu_reclaim_wait)
 uml_configure_gpu_component(uml_gpu_reclaim_wait)
 
+# The one frame a presentation has on the host GPU, and the wait for it at the
+# presentation's end; see frame_flight.hpp.
+add_library(uml_gpu_frame_flight STATIC frame_flight.cpp)
+add_library(UML::GpuFrameFlight ALIAS uml_gpu_frame_flight)
+uml_configure_gpu_component(uml_gpu_frame_flight)
+
 # Finds the guest contexts that have gone quiet, for the renderer to trim.
 add_library(uml_gpu_context_idle_tracker STATIC context_idle_tracker.cpp)
 add_library(UML::GpuContextIdleTracker ALIAS uml_gpu_context_idle_tracker)
@@ -138,24 +144,20 @@ if(
 endif()
 
 set(_uml_gpu_display_sources
+    capture_writer.mm
     display_geometry.cpp
     display_resize_notifier.cpp
     display.cpp
     frame_tap.cpp
     metal_presentation.mm
+    metal_readback.mm
     metal_scanout_shader.mm
     native_display_common.cpp
     present_pacer.cpp
     scanout_framebuffer.cpp
 )
 if(UML_TARGET_MACOS)
-    list(
-        APPEND _uml_gpu_display_sources
-        metal_readback.mm
-        native_display.mm
-        offscreen_display.mm
-        vnc_display.cpp
-    )
+    list(APPEND _uml_gpu_display_sources native_display.mm offscreen_display.mm vnc_display.cpp)
 else()
     list(APPEND _uml_gpu_display_sources native_display_ios.mm)
 endif()
@@ -171,7 +173,12 @@ target_compile_definitions(
 target_include_directories(uml_gpu_display PRIVATE ${PROJECT_SOURCE_DIR}/darwin/device/input/vnc)
 target_link_libraries(
     uml_gpu_display
-    PUBLIC UML::Descriptor UML::VncInput UML::GpuContextMemoryLedger UML::GpuReclaimWait
+    PUBLIC
+        UML::Descriptor
+        UML::VncInput
+        UML::GpuContextMemoryLedger
+        UML::GpuFrameFlight
+        UML::GpuReclaimWait
 )
 target_link_libraries(uml_gpu_display PRIVATE UML::GuestTimerMask)
 if(UML_TARGET_MACOS)
@@ -181,7 +188,9 @@ if(UML_TARGET_MACOS)
             UML::ThirdPartyVncServer
             "-framework Accelerate"
             "-framework AppKit"
+            "-framework CoreGraphics"
             "-framework CoreVideo"
+            "-framework ImageIO"
             "-framework Metal"
             "-framework MetalKit"
             "-framework QuartzCore"
@@ -191,7 +200,9 @@ else()
         uml_gpu_display
         PRIVATE
             "-framework Accelerate"
+            "-framework CoreGraphics"
             "-framework CoreVideo"
+            "-framework ImageIO"
             "-framework Metal"
             "-framework MetalKit"
             "-framework QuartzCore"
@@ -205,7 +216,10 @@ if(UML_BUILD_UNIT_TESTS AND UML_TARGET_MACOS)
     add_library(
         uml_gpu_display_test_variant
         STATIC
+        capture_writer.mm
         display_geometry.cpp
+        frame_tap.cpp
+        metal_presentation.mm
         metal_readback.mm
         metal_scanout_shader.mm
         scanout_framebuffer.cpp
@@ -219,15 +233,20 @@ if(UML_BUILD_UNIT_TESTS AND UML_TARGET_MACOS)
     )
     target_link_libraries(
         uml_gpu_display_test_variant
-        PUBLIC UML::VncInput UML::GpuContextMemoryLedger UML::GpuReclaimWait
+        PUBLIC UML::VncInput UML::GpuContextMemoryLedger UML::GpuFrameFlight UML::GpuReclaimWait
     )
     target_link_libraries(
         uml_gpu_display_test_variant
         PRIVATE
             UML::ThirdPartyVncServer
             "-framework Accelerate"
+            "-framework CoreGraphics"
+            "-framework CoreVideo"
             "-framework Foundation"
+            "-framework ImageIO"
             "-framework Metal"
+            "-framework MetalKit"
+            "-framework QuartzCore"
     )
     add_dependencies(uml_gpu_display_test_variant uml_dependency_prefix_verify)
 endif()
@@ -358,6 +377,7 @@ if(UML_BUILD_UNIT_TESTS)
     target_link_libraries(
         uml_gpu_server_device_test_variant
         PUBLIC
+            UML::GpuContextIdleTracker
             UML::GpuEdidColour
             UML::GpuContextMemoryLedger
             UML::GpuMemoryPressure

@@ -174,7 +174,7 @@ struct SetUpGuardTests {
         let (storage, root) = try makeStorage()
         defer { try? FileManager.default.removeItem(at: root) }
         let unguarded = [
-            "identity.json", "identity.json.bluetooth", "identity.json.tmp-1", "text-message-pending",
+            "identity.json", "identity.json.tmp-1", "text-message-pending",
             "first-boot-pending", "partial-sweep.json", "other-file",
         ]
         for name in unguarded { try seed(storage, name) }

@@ -509,3 +509,66 @@ nonisolated final class DiscardingAdbd: AdbConnector, @unchecked Sendable {
         }
     }
 }
+
+/// A `DiscardingAdbd` whose connections can be made to fail, or to stop once the handshake's answer has been read
+/// until `release`, as a slow guest leaves one.
+nonisolated final class GatedAdbd: AdbConnector, @unchecked Sendable {
+    let adbd = DiscardingAdbd()
+    private let lock = NSLock()
+    private var failing = false
+    private var holding = false
+    private var held = false
+    private let released = DispatchSemaphore(value: 0)
+
+    /// Connects fail as to a guest that has gone.
+    var failsToConnect: Bool {
+        get { lock.withLock { failing } }
+        set { lock.withLock { failing = newValue } }
+    }
+    /// The next connection stops after the handshake's answer.
+    func holdNext() { lock.withLock { holding = true } }
+    var isHeld: Bool { lock.withLock { held } }
+    func release() { released.signal() }
+    func shutdown() {
+        release()
+        adbd.shutdown()
+    }
+
+    func connect() throws -> any AdbTransport {
+        let (fails, holds) = lock.withLock { () -> (Bool, Bool) in
+            defer { holding = false }
+            return (failing, holding)
+        }
+        if fails { throw AdbError.guestGone }
+        let base = try adbd.connect()
+        return holds ? GatedTransport(base: base, gate: self) : base
+    }
+
+    fileprivate func stop() {
+        lock.withLock { held = true }
+        _ = released.wait(timeout: .now() + .seconds(10))
+    }
+}
+
+/// Read by one thread; the other calls go straight through.
+private nonisolated final class GatedTransport: AdbTransport, @unchecked Sendable {
+    private let base: any AdbTransport
+    private let gate: GatedAdbd
+    private var reads = 0
+
+    init(base: any AdbTransport, gate: GatedAdbd) {
+        self.base = base
+        self.gate = gate
+    }
+
+    func readExactly(_ count: Int) throws -> Data {
+        let data = try base.readExactly(count)
+        reads += 1
+        // The answer to CONNECT is a header and a payload.
+        if reads == 2 { gate.stop() }
+        return data
+    }
+
+    func writeAll(_ data: Data) throws { try base.writeAll(data) }
+    func shutdown() { base.shutdown() }
+}

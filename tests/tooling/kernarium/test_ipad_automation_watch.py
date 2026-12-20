@@ -5214,6 +5214,9 @@ class LaunchTests(WatchTestCase):
             def copy_verified(self, files, directory):
                 Store.copies += 1
 
+            def require_cable(self, udid):
+                pass
+
             def remove_all(self, udid, directory):
                 pass
 

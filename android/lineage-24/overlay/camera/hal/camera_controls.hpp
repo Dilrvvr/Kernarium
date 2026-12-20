@@ -183,17 +183,19 @@ public:
     std::vector<ControlWrite> plan(const Request& request)
     {
         std::vector<ControlWrite> writes;
-        const bool manual_exposure = request.ae_mode == android_value::ae_off && limits_.manual_sensor;
+        const bool manual_exposure = manual_exposure_of(request);
 
-        value(writes, abi::cid::exposure_auto,
-              manual_exposure ? abi::v4l2_value::exposure_manual : abi::v4l2_value::exposure_auto);
-        value(writes, abi::cid::iso_sensitivity_auto,
-              manual_exposure ? abi::v4l2_value::iso_manual : abi::v4l2_value::iso_automatic);
+        // The device applies each control as it arrives (one message each), and a manual exposure is applied with the time
+        // and the sensitivity it holds then: the manual mode is the write that applies it, so it comes after the values, and
+        // a request changes the exposure once, not once for the mode and again for each value. Leaving manual is one write.
         if (manual_exposure) {
             value(writes, abi::cid::exposure_ns, clamp_exposure(request.exposure_ns));
             value(writes, abi::cid::iso, clamp_iso(request.sensitivity));
+            value(writes, abi::cid::iso_sensitivity_auto, abi::v4l2_value::iso_manual);
+            value(writes, abi::cid::exposure_auto, abi::v4l2_value::exposure_manual);
         } else {
-            value(writes, abi::cid::auto_exposure_bias, bias_of(request.ae_compensation_steps));
+            value(writes, abi::cid::exposure_auto, abi::v4l2_value::exposure_auto);
+            value(writes, abi::cid::iso_sensitivity_auto, abi::v4l2_value::iso_automatic);
         }
 
         const bool has_af = (limits_.flags & abi::feature::autofocus) != 0;
@@ -243,6 +245,10 @@ public:
             region(writes, abi::cid::af_region, request.af_region, last_af_words_);
         }
         value(writes, abi::cid::lock_3a, locks);
+        // The bias after the lock: a request that locks and moves the bias in one (an application that locks the exposure and
+        // reads the effect of a bias on it) has the device lock first and move the locked exposure by the bias, which it does
+        // exactly; the bias first would be taken back by the lock that follows it.
+        if (!manual_exposure) value(writes, abi::cid::auto_exposure_bias, bias_of(request.ae_compensation_steps));
 
         // White balance.
         const bool manual_white_balance =
@@ -264,14 +270,18 @@ public:
 
         if (limits_.flags & abi::feature::zoom) value(writes, abi::cid::zoom_q16, zoom_of(request.zoom_ratio));
 
-        // Flash: a torch lights the lens at once, a single flash is for the still.
+        // Flash: a torch lights the lens at once, a single flash is for the still. The request's flash mode counts only
+        // when the AE mode leaves the flash to it (OFF or ON): under an auto-flash or always-flash AE mode the AE mode
+        // decides and the flash mode is ignored, so a torch the application asks for there is not lit.
+        const bool flash_mode_counts = request.ae_mode == android_value::ae_off || request.ae_mode == android_value::ae_on;
         if (limits_.flags & abi::feature::torch)
             value(writes, abi::cid::flash_led_mode,
-                  request.flash_mode == android_value::flash_torch ? abi::v4l2_value::flash_led_torch
-                                                                   : abi::v4l2_value::flash_led_off);
+                  flash_mode_counts && request.flash_mode == android_value::flash_torch ? abi::v4l2_value::flash_led_torch
+                                                                                        : abi::v4l2_value::flash_led_off);
         if (limits_.flags & abi::feature::flash) {
             std::int64_t still = 0;
-            if (request.flash_mode == android_value::flash_single || request.ae_mode == android_value::ae_on_always_flash)
+            if (request.ae_mode == android_value::ae_on_always_flash ||
+                (flash_mode_counts && request.flash_mode == android_value::flash_single))
                 still = 2;
             else if (request.ae_mode == android_value::ae_on_auto_flash)
                 still = 1;
@@ -318,6 +328,24 @@ public:
     // A scan the request asked for (AF mode auto or macro, a trigger) is under way
     // or done, and no cancel or mode change has ended it.
     [[nodiscard]] bool af_engaged() const noexcept { return af_engaged_; }
+
+    // A trigger of a continuous AF mode has locked the focus, and no cancel or mode change has released it: the only
+    // time a continuous mode reports a locked state.
+    [[nodiscard]] bool focus_locked() const noexcept { return focus_locked_; }
+
+    // The request's exposure is manual (the camera has the sensor controls and the AE mode is off).
+    [[nodiscard]] bool manual_exposure_of(const Request& request) const noexcept
+    {
+        return request.ae_mode == android_value::ae_off && limits_.manual_sensor;
+    }
+
+    // The exposure time that a request holds the sensor for when its exposure is manual, as the planner writes it (within the
+    // camera's range), and 0 when it is not: an application that asks AE_MODE_OFF of a camera without the sensor controls, with
+    // a long time, lengthens nothing.
+    [[nodiscard]] std::int64_t manual_exposure_ns(const Request& request) const noexcept
+    {
+        return manual_exposure_of(request) ? clamp_exposure(request.exposure_ns) : 0;
+    }
 
     // The host takes exposure times and sensitivities from 1 up (its ranges, not
     // below the description's minimum), and the HAL's range may be wider.
@@ -391,6 +419,164 @@ private:
     bool af_engaged_ = false;
 };
 
+// The frame rate (whole frames a second) that a request runs the camera at, from the rate it asks for (frame_rate of an
+// automatic request is the top of its range, the manual request's is its frame duration's), or 0 when it asks for none. The
+// camera takes whole rates. An automatic request gets the nearest, as always. A manual exposure runs no faster than its frame
+// duration and no faster than its exposure (the device shortens an exposure that its frame interval is too short for), so the
+// rate rounds down, with the slack of a duration that Android rounded up to the nanosecond (33333334 ns is 30).
+[[nodiscard]] inline std::uint32_t frame_rate_of(double wanted, bool manual, std::int64_t exposure_ns) noexcept
+{
+    constexpr std::int64_t slowest = 1, fastest = 240;
+    // A rate that is not a number, or not a finite one, asks for none; a huge one is the fastest (brought in range before it
+    // is a whole number, which no integer holds beyond its own).
+    if (!std::isfinite(wanted) || !(wanted > 0.0)) return 0;
+    wanted = std::min(wanted, double(fastest));
+    if (!manual) return std::uint32_t(std::clamp<std::int64_t>(std::llround(wanted), slowest, fastest));
+    constexpr double slack = 1.0 + 1e-6;
+    std::int64_t rate = std::clamp<std::int64_t>(std::int64_t(std::floor(wanted * slack)), slowest, fastest);
+    if (exposure_ns > 0) {
+        const auto outlasts = std::int64_t(std::floor(1e9 / double(exposure_ns) * slack));
+        rate = std::clamp<std::int64_t>(std::min(rate, outlasts), slowest, fastest);
+    }
+    return std::uint32_t(rate);
+}
+
+// Whether a record states the exposure time that a request wrote (`asked_ns`), as either host states it: the device's own reading
+// (it takes a duration at the nearest of its own line times, a few percent off the one written: five), or the frame's own
+// attachment, which the first host stated and the newer states where the device's reading does not agree: a time as one in N
+// seconds, for the whole N that the exposure's reciprocal rounds to. The device runs at its own line time, so the reciprocal
+// of a time near the middle between two steps (a 667 ms exposure runs at 666.3 ms) rounds to either neighbour: any N that a time
+// within the five percent rounds to is the step of this one. A time of over a second has no such step.
+[[nodiscard]] inline bool exposure_time_is(std::int64_t asked_ns, std::uint64_t reported_ns) noexcept
+{
+    if (asked_ns <= 0 || reported_ns == 0) return false;
+    const double asked = double(asked_ns), reported = double(reported_ns);
+    if (std::abs(reported - asked) <= 0.05 * asked) return true;
+    if (asked > 1e9 || reported > 1e9) return false;
+    const double steps = std::round(1e9 / reported);
+    if (std::abs(reported - 1e9 / steps) > 2.0) return false;
+    return steps >= std::round(1e9 / (1.05 * asked)) && steps <= std::round(1e9 / (0.95 * asked));
+}
+
+// The same for the sensitivity: the frame's attachment states the series of third-stops (adjacent steps are at most 28 percent
+// apart, so the nearest is within fifteen of the value asked).
+[[nodiscard]] inline bool sensitivity_is(std::int64_t asked, std::uint32_t reported) noexcept
+{
+    if (asked <= 0 || reported == 0) return false;
+    const double ratio = double(reported) / double(asked);
+    return ratio >= 1.0 / 1.15 && ratio <= 1.15;
+}
+
+// A manual exposure that a request changes is not in the frames until the host has applied it: iOS reaches a custom exposure
+// some frames after the write and says SEARCHING until it has. The application that takes one manual capture between the
+// frames of its repeating automatic request (the camera tests do) would otherwise be given an old frame for the manual
+// request, and the automatic request behind it writes the automatic mode back before a single frame had the exposure. The HAL
+// therefore holds the buffers of a request that changes the manual exposure until the host's records say the exposure is in.
+// An application that never asks for one (no manual exposure write is ever planned) is never held.
+class ExposureHold {
+public:
+    // A write that changes the manual exposure: the mode, or a value of it. The planner leaves out a write that changes
+    // nothing, so a request that repeats the manual exposure it has already written has none.
+    [[nodiscard]] static bool is_manual_exposure_write(const ControlWrite& write) noexcept
+    {
+        if (write.is_region) return false;
+        switch (write.id) {
+        case abi::cid::exposure_ns:
+        case abi::cid::iso: return true;
+        case abi::cid::exposure_auto: return write.value == abi::v4l2_value::exposure_manual;
+        default: return false;
+        }
+    }
+
+    // Whether a request that changes the manual exposure waits for it, given the host's newest record (`has_record`): not while
+    // the record says the camera is black. A camera that is blocked, interrupted or starting again sends no record while the
+    // hold queues no buffer, so there would be none to end the wait and every request would last to the bound.
+    [[nodiscard]] static constexpr bool needed(bool has_record, std::uint32_t newest_flags) noexcept
+    {
+        return !(has_record && (newest_flags & unavailable) != 0);
+    }
+
+    // The longest the hold lasts: the host's own limit for a write to take effect, and two frames of the exposure (the one
+    // under way and the next, which has it). The hold is cut short by a flush or a close (the caller's cancel).
+    [[nodiscard]] static constexpr std::int64_t bound_ns(std::int64_t exposure_ns) noexcept
+    {
+        return 1'000'000'000 + 2 * std::clamp<std::int64_t>(exposure_ns, 0, 2'000'000'000);
+    }
+
+    // Starts holding for the exposure the request wrote. `newest` is the sequence of the newest record when the write was
+    // made (0 when there is none): a record that old or older was exposed before the write.
+    void begin(std::int64_t exposure_ns, std::int64_t sensitivity, std::uint64_t newest) noexcept
+    {
+        exposure_ns_ = exposure_ns;
+        sensitivity_ = sensitivity;
+        newest_ = newest;
+        saw_searching_ = false;
+        run_ = 0;
+    }
+
+    // Whether a record ends the hold; the records are offered in sequence order. A record that states the exposure asked ends it
+    // (agrees, exposure_time_is with sensitivity_is), whatever the host said before: a record before the host learned of the
+    // write is the old exposure's, which states another one, and the host's own SEARCHING for the write is no condition of it (the
+    // released host says none). A record the host made black (blocked, interrupted, resuming) ends it, for there is nothing to
+    // wait for. A camera that does not reach the exposure (it clamps the sensitivity or the time, a range the planner did not
+    // know) states another one for good, and a short run of records that state one and the same ends the hold: the host has
+    // settled. SEARCHING is the host's word that the values move, so the run starts again after it.
+    [[nodiscard]] bool settled(const abi::Meta& meta) noexcept
+    {
+        if (meta.sequence <= newest_) return false;
+        if ((meta.flags & unavailable) != 0) return true;
+        if (meta.ae_state == android_value::ae_state_searching) {
+            saw_searching_ = true;
+            run_ = 0;
+            return false;
+        }
+        if (agrees(meta) || (exposure_time_is(exposure_ns_, meta.exposure_ns) && sensitivity_is(sensitivity_, meta.iso))) {
+            return true;
+        }
+        const bool same = alike(last_exposure_, meta.exposure_ns) && alike(last_sensitivity_, meta.iso);
+        run_ = same ? run_ + 1 : 1;
+        last_exposure_ = meta.exposure_ns;
+        last_sensitivity_ = meta.iso;
+        return run_ >= (saw_searching_ ? run_after_search : run_without_search);
+    }
+
+private:
+    // The records of a camera the host made black (blocked, interrupted, resuming): there is nothing to wait for.
+    static constexpr std::uint32_t unavailable = abi::frame_flag::black | abi::frame_flag::interrupted |
+        abi::frame_flag::blocked | abi::frame_flag::resuming;
+
+    // The records that end the hold when they state one and the same exposure and none states the one asked. Three after a
+    // SEARCHING, for iOS pauses two frames at a step on its way to a value, and the one or two records the host exposed before it
+    // learned of the write come before the SEARCHING of the write and are lost to its reset. Six for a host that never says
+    // SEARCHING (200 ms at 30 frames a second), past the frames in which iOS takes up a custom exposure, which state the old one.
+    static constexpr unsigned run_after_search = 3;
+    static constexpr unsigned run_without_search = 6;
+
+    [[nodiscard]] static bool near(double value, double asked) noexcept
+    {
+        return asked > 0.0 && std::abs(value - asked) <= 0.03 * asked;
+    }
+
+    [[nodiscard]] bool agrees(const abi::Meta& meta) const noexcept
+    {
+        return near(double(meta.exposure_ns), double(exposure_ns_)) && near(double(meta.iso), double(sensitivity_));
+    }
+
+    // Two readings of the same exposure: each part within three percent of the one before, or none stated in both.
+    [[nodiscard]] static bool alike(std::uint64_t before, std::uint64_t now) noexcept
+    {
+        return before == 0 || now == 0 ? before == now : near(double(now), double(before));
+    }
+
+    std::int64_t exposure_ns_ = 0;
+    std::int64_t sensitivity_ = 0;
+    std::uint64_t newest_ = 0;
+    bool saw_searching_ = false;
+    unsigned run_ = 0;
+    std::uint64_t last_exposure_ = 0;
+    std::uint64_t last_sensitivity_ = 0;
+};
+
 // What the result of a request says, from the exposure's metadata record.
 struct ResultValues {
     std::uint32_t ae_state = 0;
@@ -403,9 +589,35 @@ struct ResultValues {
     float aperture = 0.0f;
     float focal_length_mm = 0.0f;
     float zoom_ratio = 1.0f;
-    std::array<float, 4> wb_gains = {1.0f, 1.0f, 1.0f, 1.0f};
     std::uint32_t flash_state = 0;
 };
+
+// The state a continuous focus mode (video or picture) reports for the host's, which says ACTIVE_SCAN for a scan and a lock
+// for the lens the host locked: Android's state table for the continuous modes has no ACTIVE_SCAN (a scan is a PASSIVE_SCAN
+// whether or not a trigger is waiting for it), and a lock only while the HAL's trigger holds one (`locked`): the host's lens
+// stays locked for some frames after a cancel, and the modes then say passive focus. While the trigger holds a lock the
+// state is a locked one: CONTINUOUS_VIDEO locks at once (the lens, scanning or not, is locked where it is, and a scan that
+// had not found focus is NOT_FOCUSED_LOCKED); CONTINUOUS_PICTURE locks at once for a focus found or lost, and a scan under
+// way says PASSIVE_SCAN until it ends. A mode that had no state yet (INACTIVE) locks as unfocused.
+[[nodiscard]] constexpr std::uint32_t continuous_af_state(std::uint32_t host, bool locked, bool video) noexcept
+{
+    using namespace android_value;
+    if (!locked) {
+        switch (host) {
+        case af_state_focused_locked: return af_state_passive_focused;
+        case af_state_not_focused_locked: return af_state_passive_unfocused;
+        case af_state_active_scan: return af_state_passive_scan;
+        default: return host;
+        }
+    }
+    switch (host) {
+    case af_state_passive_focused:
+    case af_state_focused_locked: return af_state_focused_locked;
+    case af_state_passive_scan:
+    case af_state_active_scan: return video ? af_state_not_focused_locked : af_state_passive_scan;
+    default: return af_state_not_focused_locked;
+    }
+}
 
 // The request's AE precapture trigger reports PRECAPTURE for the exposure it
 // arrives with, and the host's own state after it (iOS meters while it takes a
@@ -413,9 +625,9 @@ struct ResultValues {
 // inactive when focus is off; in the scanning modes (auto, macro) it is inactive
 // until a trigger and after a cancel or a change of mode (`af_engaged`), ACTIVE_SCAN
 // for the request that triggers, and the host's state after that; in the continuous
-// modes it is the host's state.
+// modes it is the host's state as continuous_af_state() puts it.
 inline ResultValues result_of(const abi::Meta& meta, const Request& request, bool flash_available,
-                              bool af_engaged) noexcept
+                              bool af_engaged, bool focus_locked) noexcept
 {
     ResultValues result;
     result.ae_state = request.ae_precapture_trigger == android_value::ae_trigger_start
@@ -430,17 +642,20 @@ inline ResultValues result_of(const abi::Meta& meta, const Request& request, boo
             result.af_state = android_value::af_state_active_scan;
         else if (!af_engaged)
             result.af_state = android_value::af_state_inactive;
+    } else {
+        // A continuous mode (video or picture): no scan of it is an ACTIVE_SCAN, and a lock is the HAL's.
+        result.af_state = continuous_af_state(meta.af_state, focus_locked, request.af_mode == android_value::af_continuous_video);
     }
     result.awb_state = request.awb_mode == android_value::awb_off ? android_value::awb_state_inactive : meta.awb_state;
     result.exposure_ns = std::int64_t(meta.exposure_ns);
-    result.frame_duration_ns = std::int64_t(meta.frame_duration_ns);
+    // A frame is never shorter than its exposure (the host reports the rate's interval, which a long manual exposure
+    // outlasts).
+    result.frame_duration_ns = std::int64_t(std::max(meta.frame_duration_ns, meta.exposure_ns));
     result.sensitivity = std::int32_t(meta.iso);
     result.focus_distance = from_q16(meta.lens_position_q16);
     result.aperture = float(meta.aperture_x100) / 100.0f;
     result.focal_length_mm = float(meta.focal_length_um) / 1000.0f;
     result.zoom_ratio = meta.zoom_ratio_q16 ? from_q16(meta.zoom_ratio_q16) : 1.0f;
-    const float red = from_q16(meta.wb_gain_q16[0]), green = from_q16(meta.wb_gain_q16[1]), blue = from_q16(meta.wb_gain_q16[2]);
-    result.wb_gains = {red, green, green, blue};
     result.flash_state = flash_available ? (meta.flash_state != 0 ? meta.flash_state : android_value::flash_state_ready)
                                          : android_value::flash_state_unavailable;
     return result;

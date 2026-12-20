@@ -22,6 +22,11 @@ guest's driver registers ``/dev/gnss0`` of type NMEA, and the runner checks:
   request, within a few seconds, because the host wakes a guest that takes no
   epoch, and the reader then gets fresh epochs again.
 
+The runner boots two guests. The first has the runner as its management
+console's only client, which the closed suspend's wake request needs. The
+host's wake goes through the console the launcher serves, which a guest owned
+by the runner does not have, so the second guest is the open suspend's.
+
 The contract is the device's README, darwin/device/gnss/README.md. A host
 suspend (the host's quiesce) cannot be asked of the launcher; the device tests
 cover the queues across it.
@@ -47,6 +52,7 @@ REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 
 from guest import Guest, GuestFile  # noqa: E402
+from guest_console import console_argument  # noqa: E402
 
 # The runner of the suspend contract owns the management console and the
 # suspend vocabulary.
@@ -315,7 +321,7 @@ def run_suspend_closed(guest: Guest, console: ManagementConsole) -> None:
 
 def run_suspend_open(guest: Guest) -> None:
     guest._write(f"python3 {READER} {SUSPEND_READ_SECONDS} /run/read3.log &\n")
-    wait_for_events(guest, ["on", "off", "on", "off", "on"], "suspend open")
+    wait_for_events(guest, ["on"], "suspend open")
     drain(guest, 2.0)
     exits = guest.output().count(SUSPEND_EXIT)
     entries = guest.output().count(SUSPEND_ENTRY)
@@ -332,7 +338,7 @@ def run_suspend_open(guest: Guest) -> None:
     resumed_at = time.time()
     # The reader runs on, then closes by itself.
     deadline = time.monotonic() + SUSPEND_READ_SECONDS + POWER_SECONDS
-    while receiver_events(guest) != ["on", "off", "on", "off", "on", "off"]:
+    while receiver_events(guest) != ["on", "off"]:
         if time.monotonic() > deadline:
             raise RuntimeError(f"suspend open: the host saw {receiver_events(guest)} at the end")
         drain(guest, 0.25)
@@ -359,6 +365,30 @@ def run_suspend_open(guest: Guest) -> None:
     )
 
 
+def guest_for(arguments: argparse.Namespace, console: pathlib.Path | None) -> Guest:
+    """A guest with the synthetic position; the runner owns its console when
+    given the directory for it."""
+    extra = () if console is None else (console_argument(console),)
+    return Guest(
+        arguments.emulator.resolve(),
+        arguments.rootfs.resolve(),
+        "1G",
+        "tmpfs",
+        (f"ncpus={VCPUS}", f"--location={LOCATION}", *extra),
+        overlay_shell=True,
+        separate_host_output=True,
+        payloads={READER: GuestFile(GUEST_READER.encode(), 0o755)},
+    )
+
+
+def power_off(guest: Guest) -> None:
+    if not guest.shutdown(60):
+        raise RuntimeError("the guest did not power off")
+    host = guest.host_output()
+    if "vhost-user connection failed" in host:
+        raise RuntimeError(f"the GNSS device failed:\n{host[-2000:]}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--emulator", required=True, type=pathlib.Path)
@@ -370,16 +400,7 @@ def main() -> int:
     os.environ["TMPDIR"] = str(private)
     tempfile.tempdir = str(private)
     try:
-        with Guest(
-            arguments.emulator.resolve(),
-            arguments.rootfs.resolve(),
-            "1G",
-            "tmpfs",
-            (f"ncpus={VCPUS}", f"--location={LOCATION}"),
-            overlay_shell=True,
-            separate_host_output=True,
-            payloads={READER: GuestFile(GUEST_READER.encode(), 0o755)},
-        ) as guest:
+        with guest_for(arguments, private) as guest:
             guest.boot_to_shell(BOOT_SECONDS)
             console = ManagementConsole(guest, private)
             request = len(guest.output())
@@ -387,13 +408,14 @@ def main() -> int:
             run_epochs(guest)
             run_reopen(guest)
             run_suspend_closed(guest, console)
+            require_clean(guest, "gnss", request)
+            power_off(guest)
+        with guest_for(arguments, None) as guest:
+            guest.boot_to_shell(BOOT_SECONDS)
+            request = len(guest.output())
             run_suspend_open(guest)
             require_clean(guest, "gnss", request)
-            if not guest.shutdown(60):
-                raise RuntimeError("the guest did not power off")
-            host = guest.host_output()
-            if "vhost-user connection failed" in host:
-                raise RuntimeError(f"the GNSS device failed:\n{host[-2000:]}")
+            power_off(guest)
     finally:
         shutil.rmtree(private, ignore_errors=True)
     print("the guest's GNSS receiver read the host's synthetic position")

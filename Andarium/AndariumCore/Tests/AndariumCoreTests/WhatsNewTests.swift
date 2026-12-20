@@ -443,8 +443,8 @@ struct WhatsNewCatalogTests {
         }
     }
 
-    /// The notes file, where the application keeps it (and the file of the
-    /// notes only some builds bundle, `WhatsNewJIT`).
+    /// The notes file, where the application keeps it (and the files of the
+    /// notes only some builds bundle, `WhatsNewBackground` and `WhatsNewJIT`).
     private func notesFile(_ name: String = "WhatsNew") -> URL {
         URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -452,10 +452,12 @@ struct WhatsNewCatalogTests {
     }
 
     /// The notes of a build that has every feature: the file of every build
-    /// and the one of the JIT's.
+    /// and the ones of the background modes and the JIT, in the order the
+    /// application sets them (`WhatsNewCatalog.additionNames` in the application).
     private func bundledNotes() throws -> [WhatsNewRelease] {
         try WhatsNewCatalog.decode(
-            Data(contentsOf: notesFile()), additions: [Data(contentsOf: notesFile("WhatsNewJIT"))])
+            Data(contentsOf: notesFile()),
+            additions: ["WhatsNewBackground", "WhatsNewJIT"].map { try Data(contentsOf: notesFile($0)) })
     }
 
     /// The application's own notes, read where they are, so a mistake in them
@@ -491,6 +493,21 @@ struct WhatsNewCatalogTests {
         let ids = current.entries.map(\.id)
         let jit = try #require(ids.firstIndex(of: "jit"))
         #expect(ids[jit - 1] == "screen-area" && ids[jit + 1] == "keep-media-playing")
+    }
+
+    /// The file of every build holds no word of the background modes: a build
+    /// without their file (the AltStore configuration) carries notes that
+    /// name neither mode, and the entries sit in the place they have with it.
+    @Test func theNotesOfEveryBuildHoldNoWordOfTheBackgroundModes() throws {
+        let releases = try WhatsNewCatalog.decode(Data(contentsOf: notesFile()))
+        let entries = releases.flatMap(\.entries)
+        #expect(!entries.contains { ["keep-media-playing", "picture-in-picture"].contains($0.id) })
+        let words = entries.flatMap { [$0.id, $0.title, $0.text ?? ""] + $0.points }
+        for word in ["Keep media playing", "Picture in Picture", "Lock Screen", "Dynamic Island", "Background on Home"] {
+            #expect(!words.contains { $0.localizedCaseInsensitiveContains(word) }, Comment(rawValue: word))
+        }
+        let current = try #require(releases.first { $0.build == 19 })
+        #expect(current.entries.map(\.id) == ["screen-area", "send-feedback", "build-19-fixes"])
     }
 
     /// Build 19 (version 1.2) offers the two background modes (Keep media
@@ -554,21 +571,6 @@ struct WhatsNewCatalogTests {
         let highRefresh = try #require(
             bundledNotes().first { $0.build == 16 }?.entries.first { $0.id == "high-refresh" })
         #expect(highRefresh.text?.hasSuffix("turn it on in Display on Home.") == true)
-    }
-
-    /// Build 19 (version 1.2) is shipped without Bluetooth LE, so nothing in the notes shipped through that build
-    /// names it. A later build that offers it says so in its own notes, which this row leaves alone.
-    @Test func versionOnePointTwoDoesNotNameBluetoothLE() throws {
-        let releases = try bundledNotes()
-        let current = try #require(releases.first { $0.build == 19 })
-        #expect(current.version.hasPrefix("1.2"))
-        #expect(!current.entries.contains { $0.id == "bluetooth-le" })
-        let shipped = releases.filter { $0.build <= 19 }
-        let words = shipped.flatMap(\.entries).flatMap { [$0.id, $0.title, $0.text ?? ""] + $0.points }
-        for word in ["Bluetooth", "Low Energy", "bluetooth-le"] {
-            let named = words.contains { $0.localizedCaseInsensitiveContains(word) }
-            #expect(!named, Comment(rawValue: word))
-        }
     }
 
     @Test func anEmptyListIsNotes() throws {

@@ -1,0 +1,1165 @@
+{
+  "schema": 1,
+  "runsPerArm": 2,
+  "gates": {
+    "validity": ["device-gate", "engine-entry", "payload-verified", "scene"],
+    "health": ["no-stall", "no-memory-kill", "no-sigill", "clean-shutdown"]
+  },
+  "memory": {
+    "worseAtLeastMiB": 8,
+    "maxRecordAgeSeconds": 10,
+    "points": {"boot": [60, 90], "steady": [0, 600], "closed": [60, 90], "end": [60, 600]}
+  },
+  "profiles": {
+    "deviceClass": ["iphone-15-pro-max", "apple-silicon-mac"],
+    "display": ["native-portrait-60hz"],
+    "protocol": ["release-qualification-1"]
+  },
+  "screenProfiles": {
+    "standard": {},
+    "scheduler-power": {"idle-wakeups": 2}
+  },
+  "workloads": [
+    {
+      "id": "aquarium",
+      "row": 1,
+      "product": "andarium",
+      "driver": "aquarium",
+      "baselineKey": "aquarium",
+      "budget": {"seconds": 60},
+      "pending": "the offline WebGL Aquarium page is not pinned yet",
+      "payloads": [
+        {
+          "name": "chrome base.apk",
+          "version": "158.0.8127.42",
+          "sha256": "da1882b276deb01e1789fcd136e4c1eaf3cf7e355974989e892cee66103b3f3a"
+        },
+        {
+          "name": "chrome split_chrome.apk",
+          "version": "158.0.8127.42",
+          "sha256": "2bc244c07ccc352e32b635a1e6cf566a3a552868030b7235914f252b4b3bb892"
+        },
+        {
+          "name": "chrome split_config.en.apk",
+          "version": "158.0.8127.42",
+          "sha256": "d129832def9c0b7fcf8f1c9be8cb0396ce3eab8e3651ebc2b86b2c028205e7a8"
+        },
+        {
+          "name": "chrome split_on_demand.apk",
+          "version": "158.0.8127.42",
+          "sha256": "b84fa7928ceea2b4b03f77115277a38753e2e0698b493ac7157c683f94d67190"
+        }
+      ],
+      "metrics": [
+        {
+          "id": "page-draws",
+          "name": "page draws per second",
+          "direction": "higher",
+          "margin": 0.05,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "scanout-flushes",
+          "name": "scanout flushes per second",
+          "direction": "higher",
+          "margin": 0.05,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required",
+          "floor": {"alertBelow": 4},
+          "floorWindows": [3, 7]
+        },
+        {
+          "id": "steady-footprint",
+          "name": "App footprint in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "steady-guest-used",
+          "name": "Guest used memory in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "closed-footprint",
+          "name": "App footprint in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
+        },
+        {
+          "id": "closed-guest-used",
+          "name": "Guest used memory in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
+        }
+      ]
+    },
+    {
+      "id": "scene-vulkan",
+      "row": 2,
+      "product": "andarium",
+      "driver": "native-scene",
+      "baselineKey": "scene-vulkan",
+      "budget": {"seconds": 35},
+      "pending": "the native fly-through application is not built yet",
+      "metrics": [
+        {
+          "id": "flushes",
+          "name": "scanout flushes per second, Vulkan through Venus",
+          "direction": "higher",
+          "margin": 0.1,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required",
+          "floor": {"alertBelow": 4},
+          "floorWindows": [3, 7]
+        },
+        {
+          "id": "steady-footprint",
+          "name": "App footprint in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "steady-guest-used",
+          "name": "Guest used memory in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "closed-footprint",
+          "name": "App footprint in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
+        },
+        {
+          "id": "closed-guest-used",
+          "name": "Guest used memory in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
+        }
+      ]
+    },
+    {
+      "id": "scene-gles",
+      "row": 3,
+      "product": "andarium",
+      "driver": "native-scene",
+      "baselineKey": "scene-gles",
+      "budget": {"seconds": 35},
+      "pending": "the native fly-through application is not built yet",
+      "metrics": [
+        {
+          "id": "flushes",
+          "name": "scanout flushes per second, GLES 3 through Virgl",
+          "direction": "higher",
+          "margin": 0.1,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required",
+          "floor": {"alertBelow": 4},
+          "floorWindows": [3, 7]
+        },
+        {
+          "id": "steady-footprint",
+          "name": "App footprint in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "steady-guest-used",
+          "name": "Guest used memory in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "closed-footprint",
+          "name": "App footprint in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
+        },
+        {
+          "id": "closed-guest-used",
+          "name": "Guest used memory in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
+        }
+      ]
+    },
+    {
+      "id": "settings-scroll",
+      "row": 4,
+      "product": "andarium",
+      "driver": "settings-scroll",
+      "baselineKey": "settings-scroll",
+      "budget": {"seconds": 30},
+      "gates": ["displacement"],
+      "payloads": [{"name": "Settings of the accepted image", "artifact": "android-release"}],
+      "metrics": [
+        {
+          "id": "surface-gap-p95",
+          "name": "95th percentile SurfaceFlinger gap in motion",
+          "direction": "lower",
+          "margin": 0.2,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "frame-time-p95",
+          "name": "95th percentile gfxinfo frame time",
+          "direction": "lower",
+          "margin": 0.2,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "steady-footprint",
+          "name": "App footprint in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "steady-guest-used",
+          "name": "Guest used memory in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "closed-footprint",
+          "name": "App footprint in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
+        },
+        {
+          "id": "closed-guest-used",
+          "name": "Guest used memory in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
+        }
+      ]
+    },
+    {
+      "id": "video-playback",
+      "row": 5,
+      "product": "andarium",
+      "driver": "video-playback",
+      "baselineKey": "video-playback",
+      "budget": {"seconds": 45},
+      "gates": ["hardware-decoder"],
+      "pending": "the 1080p30 AVC clip with audio is not built yet",
+      "metrics": [
+        {
+          "id": "presents",
+          "name": "video presents per second",
+          "direction": "higher",
+          "margin": 0.08,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required",
+          "floor": {"alertBelow": 15}
+        },
+        {
+          "id": "present-gap-p95",
+          "name": "95th percentile present gap",
+          "direction": "lower",
+          "margin": 0.2,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "steady-footprint",
+          "name": "App footprint in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "steady-guest-used",
+          "name": "Guest used memory in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "closed-footprint",
+          "name": "App footprint in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
+        },
+        {
+          "id": "closed-guest-used",
+          "name": "Guest used memory in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
+        }
+      ]
+    },
+    {
+      "id": "video-audio",
+      "row": 6,
+      "product": "andarium",
+      "driver": "video-playback",
+      "baselineKey": "video-audio",
+      "budget": {"shared": "video-playback"},
+      "gates": ["audio-active"],
+      "pending": "the 1080p30 AVC clip with audio is not built yet",
+      "metrics": [
+        {
+          "id": "underruns",
+          "name": "host audio underruns per 30 active seconds",
+          "direction": "lower",
+          "rule": "audio",
+          "margin": 1.0,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required",
+          "floor": {"alertAtLeast": 2}
+        }
+      ]
+    },
+    {
+      "id": "boot",
+      "row": 7,
+      "product": "andarium",
+      "driver": "boot",
+      "baselineKey": "boot",
+      "budget": {"seconds": 40},
+      "payloads": [{"name": "the accepted image", "artifact": "android-release"}],
+      "metrics": [
+        {
+          "id": "bootanim-stop",
+          "name": "seconds to sf_stop_bootanim",
+          "direction": "lower",
+          "margin": 0.1,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required",
+          "floor": {"alertAboveBaselineP95Times": 2}
+        },
+        {
+          "id": "boot-completed",
+          "name": "seconds from launch to boot_completed",
+          "direction": "lower",
+          "margin": 0.15,
+          "state": "provisional",
+          "engines": ["gadgets"],
+          "screen": "required",
+          "floor": {"alertAboveBaselineP95Times": 2}
+        }
+      ]
+    },
+    {
+      "id": "cold-launch",
+      "row": 8,
+      "product": "andarium",
+      "driver": "cold-launch",
+      "baselineKey": "cold-launch",
+      "budget": {"seconds": 105},
+      "payloads": [{"name": "Settings, Calendar and Gallery", "artifact": "android-release"}],
+      "metrics": [
+        {
+          "id": "settings",
+          "name": "Settings cold launch seconds",
+          "direction": "lower",
+          "margin": 0.12,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none",
+          "floor": {"alertAboveBaselineP95Times": 2}
+        },
+        {
+          "id": "calendar",
+          "name": "Calendar cold launch seconds",
+          "direction": "lower",
+          "margin": 0.1,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none",
+          "floor": {"alertAboveBaselineP95Times": 2}
+        },
+        {
+          "id": "gallery",
+          "name": "Gallery cold launch seconds",
+          "direction": "lower",
+          "margin": 0.15,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none",
+          "floor": {"alertAboveBaselineP95Times": 2}
+        },
+        {
+          "id": "chrome",
+          "name": "Chrome cold launch seconds",
+          "direction": "lower",
+          "margin": 0.08,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required",
+          "floor": {"alertAboveBaselineP95Times": 2},
+          "payloads": [
+            {
+              "name": "chrome base.apk",
+              "version": "158.0.8127.42",
+              "sha256": "da1882b276deb01e1789fcd136e4c1eaf3cf7e355974989e892cee66103b3f3a"
+            },
+            {
+              "name": "chrome split_chrome.apk",
+              "version": "158.0.8127.42",
+              "sha256": "2bc244c07ccc352e32b635a1e6cf566a3a552868030b7235914f252b4b3bb892"
+            },
+            {
+              "name": "chrome split_config.en.apk",
+              "version": "158.0.8127.42",
+              "sha256": "d129832def9c0b7fcf8f1c9be8cb0396ce3eab8e3651ebc2b86b2c028205e7a8"
+            },
+            {
+              "name": "chrome split_on_demand.apk",
+              "version": "158.0.8127.42",
+              "sha256": "b84fa7928ceea2b4b03f77115277a38753e2e0698b493ac7157c683f94d67190"
+            }
+          ]
+        },
+        {
+          "id": "armv7-probe",
+          "name": "32-bit launch probe cold launch seconds",
+          "direction": "lower",
+          "margin": 0.1,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none",
+          "floor": {"alertAboveBaselineP95Times": 2},
+          "pending": "the armv7 launch probe is not pinned yet"
+        },
+        {
+          "id": "steady-footprint",
+          "name": "App footprint in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "steady-guest-used",
+          "name": "Guest used memory in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "closed-footprint",
+          "name": "App footprint in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
+        },
+        {
+          "id": "closed-guest-used",
+          "name": "Guest used memory in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
+        }
+      ]
+    },
+    {
+      "id": "dex2oat",
+      "row": 9,
+      "product": "andarium",
+      "driver": "dex2oat",
+      "baselineKey": "dex2oat",
+      "budget": {"seconds": 55},
+      "payloads": [{"name": "Etar and dex2oat of the accepted image", "artifact": "android-release"}],
+      "metrics": [
+        {
+          "id": "dex64",
+          "name": "dex2oat64 seconds",
+          "direction": "lower",
+          "margin": 0.12,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required",
+          "floor": {"alertAboveBaselineP95Times": 2}
+        },
+        {
+          "id": "dex32",
+          "name": "dex2oat32 seconds",
+          "direction": "lower",
+          "margin": 0.12,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none",
+          "floor": {"alertAboveBaselineP95Times": 2}
+        },
+        {
+          "id": "steady-footprint",
+          "name": "App footprint in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "steady-guest-used",
+          "name": "Guest used memory in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "closed-footprint",
+          "name": "App footprint in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
+        },
+        {
+          "id": "closed-guest-used",
+          "name": "Guest used memory in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
+        }
+      ]
+    },
+    {
+      "id": "cpu-a64-1",
+      "row": 10,
+      "product": "andarium",
+      "driver": "cpu-tiles",
+      "baselineKey": "cpu-a64-1",
+      "budget": {"seconds": 20},
+      "pending": "the native blur and compression probes are not built yet",
+      "metrics": [
+        {
+          "id": "tiles",
+          "name": "verified tiles per second, A64, one worker",
+          "direction": "higher",
+          "margin": 0.08,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "steady-footprint",
+          "name": "App footprint in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "steady-guest-used",
+          "name": "Guest used memory in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "closed-footprint",
+          "name": "App footprint in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
+        },
+        {
+          "id": "closed-guest-used",
+          "name": "Guest used memory in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
+        }
+      ]
+    },
+    {
+      "id": "cpu-a64-6",
+      "row": 11,
+      "product": "andarium",
+      "driver": "cpu-tiles",
+      "baselineKey": "cpu-a64-6",
+      "budget": {"seconds": 20},
+      "pending": "the native blur and compression probes are not built yet",
+      "metrics": [
+        {
+          "id": "tiles",
+          "name": "verified tiles per second, A64, six workers",
+          "direction": "higher",
+          "margin": 0.12,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "steady-footprint",
+          "name": "App footprint in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "steady-guest-used",
+          "name": "Guest used memory in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "closed-footprint",
+          "name": "App footprint in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
+        },
+        {
+          "id": "closed-guest-used",
+          "name": "Guest used memory in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
+        }
+      ]
+    },
+    {
+      "id": "cpu-a32-1",
+      "row": 12,
+      "product": "andarium",
+      "driver": "cpu-tiles",
+      "baselineKey": "cpu-a32-1",
+      "budget": {"seconds": 20},
+      "pending": "the native blur and compression probes are not built yet",
+      "metrics": [
+        {
+          "id": "tiles",
+          "name": "verified tiles per second, A32, one worker",
+          "direction": "higher",
+          "margin": 0.08,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "steady-footprint",
+          "name": "App footprint in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "steady-guest-used",
+          "name": "Guest used memory in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "closed-footprint",
+          "name": "App footprint in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
+        },
+        {
+          "id": "closed-guest-used",
+          "name": "Guest used memory in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
+        }
+      ]
+    },
+    {
+      "id": "cpu-a32-6",
+      "row": 13,
+      "product": "andarium",
+      "driver": "cpu-tiles",
+      "baselineKey": "cpu-a32-6",
+      "budget": {"seconds": 20},
+      "pending": "the native blur and compression probes are not built yet",
+      "metrics": [
+        {
+          "id": "tiles",
+          "name": "verified tiles per second, A32, six workers",
+          "direction": "higher",
+          "margin": 0.12,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "steady-footprint",
+          "name": "App footprint in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "steady-guest-used",
+          "name": "Guest used memory in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "closed-footprint",
+          "name": "App footprint in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
+        },
+        {
+          "id": "closed-guest-used",
+          "name": "Guest used memory in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
+        }
+      ]
+    },
+    {
+      "id": "session-memory",
+      "row": 14,
+      "product": "andarium",
+      "driver": "session-memory",
+      "baselineKey": "session-memory",
+      "budget": {"shared": "session"},
+      "payloads": [{"name": "the accepted image", "artifact": "android-release"}],
+      "metrics": [
+        {
+          "id": "boot-footprint",
+          "name": "App footprint in MiB 60 s after boot",
+          "rule": "memory",
+          "point": "boot",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "boot-guest-used",
+          "name": "Guest used memory in MiB 60 s after boot",
+          "rule": "memory",
+          "point": "boot",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "peak-footprint",
+          "name": "App peak footprint over the session in MiB",
+          "rule": "memory",
+          "point": "end",
+          "term": "peak",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        }
+      ]
+    },
+    {
+      "id": "idle-wakeups",
+      "row": 15,
+      "product": "andarium",
+      "driver": "idle-wakeups",
+      "baselineKey": "idle-wakeups",
+      "budget": {"seconds": 75},
+      "payloads": [{"name": "the accepted image", "artifact": "android-release"}],
+      "metrics": [
+        {
+          "id": "wakeups",
+          "name": "idle to busy switches per second across virtual CPUs",
+          "direction": "lower",
+          "margin": 0.2,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "optional"
+        },
+        {
+          "id": "steady-footprint",
+          "name": "App footprint in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "optional"
+        },
+        {
+          "id": "steady-guest-used",
+          "name": "Guest used memory in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "optional"
+        }
+      ]
+    },
+    {
+      "id": "x86-steam",
+      "row": 16,
+      "product": "deckarium",
+      "driver": "steam-boot",
+      "baselineKey": "x86-steam",
+      "budget": {"seconds": 360},
+      "pending": "the offline x86-64 test disk and scene are not prepared yet",
+      "payloads": [{"name": "the accepted image", "artifact": "deckarium-image"}],
+      "metrics": [
+        {
+          "id": "big-picture",
+          "name": "seconds to a viewable Big Picture",
+          "direction": "lower",
+          "margin": 0.15,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required",
+          "floor": {"alertAboveBaselineP95Times": 2}
+        },
+        {
+          "id": "presents",
+          "name": "scene presents per second",
+          "direction": "higher",
+          "margin": 0.12,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "boot-footprint",
+          "name": "App footprint in MiB 60 s after boot",
+          "rule": "memory",
+          "point": "boot",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "boot-guest-used",
+          "name": "Guest used memory in MiB 60 s after boot",
+          "rule": "memory",
+          "point": "boot",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "steady-footprint",
+          "name": "App footprint in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "steady-guest-used",
+          "name": "Guest used memory in MiB at the steady point",
+          "rule": "memory",
+          "point": "steady",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        },
+        {
+          "id": "closed-footprint",
+          "name": "App footprint in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "footprint",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
+        },
+        {
+          "id": "closed-guest-used",
+          "name": "Guest used memory in MiB 60 s after the workload closes",
+          "rule": "memory",
+          "point": "closed",
+          "term": "guest-used",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "none"
+        },
+        {
+          "id": "peak-footprint",
+          "name": "App peak footprint over the session in MiB",
+          "rule": "memory",
+          "point": "end",
+          "term": "peak",
+          "direction": "lower",
+          "margin": 0.01,
+          "state": "provisional",
+          "engines": ["gadgets", "jit"],
+          "screen": "required"
+        }
+      ]
+    }
+  ]
+}

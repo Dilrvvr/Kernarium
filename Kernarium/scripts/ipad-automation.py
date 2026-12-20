@@ -34,8 +34,23 @@ that out for a run that tests haptics. `activate` of an Andarium that is not
 running is refused, since the host starts it with no environment: use `launch`
 (`activate --ordinary-vm --haptics` starts the ordinary virtual machine for a
 run that tests haptics). The same goes for tap, wait, exists, drag, type, key
-and tree while it is not running; `state`, `terminate`, `screenshot`,
-`orientation`, `siri` and every other application go through as they were.
+and tree while it is not running; `terminate`, `screenshot`, `orientation`,
+`siri` and every other application go through as they were. `state` reads the
+device's process list, which starts and resumes nothing, and prints whether the
+main executable of the application installed as the bundle runs, and its pids;
+it needs no host. A device that does not place the application or does not list
+its processes gives no answer, and the status says so: it never reports a
+stopped application then. `state --host`
+asks the host for the application's run state (foreground, background or
+suspended) instead, and the host's query resumes a suspended process of the
+application it names: it is no way to check that an application is not running.
+
+A caller that holds the device under a lease names the command that renews it
+in KERNARIUM_AUTOMATION_BEFORE_DEVICE_COMMAND: it runs before every device
+command a one-shot command makes (every command but build, start and watch),
+and one that does not end with status 0, or whose words cannot be split, ends
+that command with status 11, which makes no further device command. Build,
+start and watch ignore the variable and do not pass it on.
 
 A coordinate tap or drag names points as offsets from the origin of that
 application's frame, which `tree` prints; springboard's frame is the whole
@@ -289,6 +304,9 @@ UNATTENDED_APPROVAL_MAX_AGE = 3 * 3600
 EXIT_FAILED = 1
 EXIT_NO_HOST = 3
 EXIT_NEEDS_APPROVAL = 4
+# The command a caller named in BEFORE_COMMAND_VARIABLE did not end with status
+# 0, so the command in hand made no device command (and no later one).
+EXIT_COMMAND_REFUSED = 11
 # A watch can end because it gave up, another watch holds the lock, or it
 # could not establish what it needs to act.
 EXIT_WATCH_GAVE_UP = 5
@@ -299,7 +317,8 @@ EXIT_WATCH_REMAINDER = 8
 EXIT_WATCH_STUCK = 9
 # None of these is ios_device_reports.EXIT_REPORTS_SHORT (10), which `start`,
 # `launch`, `activate`, the supervisor and the watch end with when the device's
-# report store is short of free slots and nothing was moved.
+# report store is short of free slots and nothing was moved. EXIT_COMMAND_REFUSED
+# (11) follows it.
 # How long `stop` lets the supervisor end on its own before signalling it.
 SUPERVISOR_EXIT_WAIT = 60
 
@@ -534,6 +553,7 @@ CHECKOUT = SCRIPT.parents[2]
 sys.path.insert(0, str(CHECKOUT / "tests" / "integration" / "support"))
 import andarium  # noqa: E402
 import ios_device_reports  # noqa: E402
+import ios_jit_debugger  # noqa: E402
 
 # The processes whose diagnostic reports a host session needs free slots for:
 # the applications it drives and its own runner.
@@ -584,6 +604,10 @@ class NoHost(Exception):
     pass
 
 
+class CommandRefused(Exception):
+    pass
+
+
 class ApprovalRequired(Exception):
     def __init__(self, reason):
         super().__init__(f"{reason}: stop and report; the owner restarts the host")
@@ -593,8 +617,59 @@ def log(message):
     print(f"ipad-automation: {message}", file=sys.stderr, flush=True)
 
 
+# A caller that holds the device under a lease it must keep renewing names, in
+# this variable, the command that renews it (the words a shell would split).
+# It runs before every device command of a one-shot command (the devicectl
+# commands of the client, the process listing of `state`, the report count and
+# its mover of `launch` and `activate`) and must end with status 0: otherwise
+# the command in hand fails with EXIT_COMMAND_REFUSED and makes no further
+# device command, as it does for words that cannot be split. Unset, nothing
+# runs. The commands that live on their own (LONG_RUNNING_COMMANDS) neither run
+# it nor hand it to what they start.
+BEFORE_COMMAND_VARIABLE = "KERNARIUM_AUTOMATION_BEFORE_DEVICE_COMMAND"
+BEFORE_COMMAND_SECONDS = 120
+LONG_RUNNING_COMMANDS = ("build", "start", "watch", "_supervise")
+# What main() took from the variable for a one-shot command.
+armed_before_command = ""
+
+
+def take_before_command(command):
+    """Takes the variable out of the environment, whatever the command, so that
+    nothing this process starts inherits it, and arms it for a one-shot
+    command only."""
+    global armed_before_command
+    named = os.environ.pop(BEFORE_COMMAND_VARIABLE, "")
+    armed_before_command = "" if command in LONG_RUNNING_COMMANDS else named
+
+
+def require_before_command():
+    """Runs the command the caller named for this one-shot command, if it
+    named one."""
+    try:
+        words = shlex.split(armed_before_command)
+    except ValueError:
+        raise CommandRefused("the command to run before a device command cannot be read") from None
+    if not words:
+        return
+    try:
+        done = subprocess.run(
+            words,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=BEFORE_COMMAND_SECONDS,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        raise CommandRefused("the command to run before a device command did not run") from None
+    if done.returncode != 0:
+        raise CommandRefused(
+            f"the command to run before a device command ended with status {done.returncode}"
+        )
+
+
 def devicectl(args, device, timeout):
     """Runs one devicectl device subcommand; returns (status, output)."""
+    require_before_command()
     command = ["xcrun", "devicectl", "device", *args, "--device", device]
     try:
         done = subprocess.run(
@@ -2105,7 +2180,13 @@ def check_report_slots(options, processes):
     anything, when a kind is short of free slots and nothing was asked to make
     room (--move-device-reports): what ends with that is the caller's to say."""
     try:
-        ios_device_reports.preflight(options, [], extra_processes=processes, emit=log)
+        ios_device_reports.preflight(
+            options,
+            [],
+            extra_processes=processes,
+            emit=log,
+            before_command=require_before_command,
+        )
     except ios_device_reports.ReportsShort:
         raise
     except ios_device_reports.DeviceError as error:
@@ -5436,6 +5517,23 @@ def application_running(options):
     return state is not None and state not in NOT_RUNNING_STATES
 
 
+def process_state(options):
+    """The reply of `state` without the host: whether the device's process
+    list holds the main executable of the application installed as the
+    bundle, and its pids. Reading the lists starts and resumes nothing, which
+    the host's own `state` operation does not promise: it resumes a suspended
+    process of the application it names. An application the device does not
+    place, or a list it does not give, is no answer: `ok` is false, and never
+    `running` false."""
+    try:
+        pids = ios_jit_debugger.bundle_pids(
+            options.device, options.bundle, before_command=require_before_command
+        )
+    except (ios_jit_debugger.DebuggerError, OSError, subprocess.SubprocessError) as error:
+        return {"ok": False, "error": f"cannot tell whether {options.bundle} is running: {error}"}
+    return {"ok": True, "running": bool(pids), "bundle": options.bundle, "pids": sorted(pids)}
+
+
 def acting_allowed(options):
     """Whether an operation that acts through the application may go to the
     host. It starts a stopped application with no launch environment, so a
@@ -5506,6 +5604,10 @@ def run_op(options):
         return EXIT_FAILED
     if op in ACTING_COMMANDS and not acting_allowed(options):
         return EXIT_FAILED
+    if op == "state" and not options.host:
+        reply = process_state(options)
+        print(json.dumps(reply))
+        return 0 if reply["ok"] else EXIT_FAILED
     reply = send(options, command, options.timeout)
     data = reply.pop("data", None)
     if op == "screenshot" and data is not None:
@@ -5687,10 +5789,21 @@ def parse(argv):
     for name, text in (
         ("activate", "bring the application to the foreground"),
         ("terminate", "terminate the application"),
-        ("state", "report the application's run state"),
+        (
+            "state",
+            "report whether the application runs, from the device's process list; fails when the device does not tell",
+        ),
         ("tree", "print the application's element tree"),
     ):
         sub = commands.add_parser(name, help=text, allow_abbrev=False)
+        if name == "state":
+            sub.add_argument(
+                "--host",
+                action="store_true",
+                help="ask the host for XCTest's run state (foreground, background, suspended) "
+                "instead; the host's query resumes a suspended process of the application, so "
+                "it is no way to check that the application is not running",
+            )
         if name == "activate":
             sub.add_argument(
                 "--haptics",
@@ -5803,6 +5916,7 @@ def parse(argv):
 
 def main(argv):
     options = parse(argv)
+    take_before_command(options.command)
     handlers = {
         "build": command_build,
         "start": command_start,
@@ -5822,6 +5936,9 @@ def main(argv):
     except ApprovalRequired as error:
         log(str(error))
         return EXIT_NEEDS_APPROVAL
+    except CommandRefused as error:
+        log(f"{error}; no further device command was made")
+        return EXIT_COMMAND_REFUSED
 
 
 if __name__ == "__main__":

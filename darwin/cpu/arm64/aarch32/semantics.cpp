@@ -284,10 +284,12 @@ StepResult execute_a32(CpuState &cpu, const Instruction &instruction,
 		return StepResult{.event = StepEvent::undefined};
 	const FormInfo &form = instruction.info();
 	const OpInfo &info = op_info(instruction.form);
-	/* A reserved hint is a pseudo-form that retires as a NOP; every other
-	 * form is a table row, which the library covers when it has an
-	 * operation for it. */
-	if (instruction.form != Form::ReservedHint && !covered(form, info)) [[unlikely]]
+	/* A reserved hint is a pseudo-form that retires as a NOP, and so does a
+	 * form that the profile leaves out but whose one word a Cortex-A72 runs
+	 * as a NOP (SETEND LE); every other form is a table row, which the
+	 * library covers when it has an operation for it. */
+	if (instruction.form != Form::ReservedHint && instruction.status != Status::nop
+		&& !covered(form, info)) [[unlikely]]
 		return fatal;
 
 	Exec x(cpu, instruction, memory);

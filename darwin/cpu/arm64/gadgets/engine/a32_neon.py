@@ -17,6 +17,9 @@ only the bytes the A32 destination has: a D register is 8 bytes, a Q register
   - Shift-insert, the right-shifting narrows and VSHLL are the register
     shift plus the extra instruction their semantics need.
   - VMLA and VMLS on floating point are not fused: a multiply, then an add.
+  - One pair of adjacent words is a gadget of its own, which emit_product_sum
+    documents: VMUL.F32 q15,q15,q11 then VADD.F32 q14,q14,q15. The builder
+    picks it by the VADD's selector (product_sum) and the exact words.
   - A by-scalar form replicates the scalar with LD1R and then runs the
     vector instruction.
   - VZIP, VUZP, VTRN and VSWP write both registers.
@@ -30,7 +33,8 @@ only the bytes the A32 destination has: a D register is 8 bytes, a Q register
     a loop of one kind writes the FPCR once. A saturating
     instruction leaves its QC flag in FPSR bit 27, which is where the
     cumulative flags VFP keeps live, so it first makes the native FP
-    environment active.
+    environment active (a32_fp_active, which records the guest's FPCR when
+    it activates it and leaves an active one in the mode it holds).
 
 A group is a decoder stem (or a few) lowered by one template. The builder
 chooses a gadget of the group by a variant index it computes from the form:
@@ -105,6 +109,7 @@ SELECTORS = [
     "ceq",  # alt = not int_operation
     "cvt_int",  # sign = unsigned_, alt = to_integer
     "cvt_fixed",  # sign = unsigned_, alt = to_fixed
+    "product_sum",  # VADD.F: the builder may merge it with the VMUL before it
 ]
 
 INDEX_GENERIC, INDEX_EXT, INDEX_TBL, INDEX_FIXED, INDEX_QSHLU, INDEX_SINGLE, INDEX_LANE = range(7)
@@ -246,7 +251,8 @@ def float_same(name, stems, body, *, acc=False, d_only=False, guard=""):
             body=[line.replace("%T", t) for line in body],
         )
 
-    return add(name, stems, "dnm", "none", make, fp=FP_ALL)
+    selector = "product_sum" if name == "vadd_f" else "none"
+    return add(name, stems, "dnm", selector, make, fp=FP_ALL)
 
 
 def unary(name, stems, mnemonic, *, sizes=(8, 16, 32), qc=False):
@@ -1074,7 +1080,7 @@ def render(g: Group, v: Variant, floating: bool = False) -> list:
     if floating and not guarded:
         lines.append("a32_fp_standard")
     elif v.qc:
-        lines.append("ensure_fp_environment")
+        lines.append("a32_fp_active")
     if v.raw:
         lines += v.raw
     if v.n:
@@ -1085,6 +1091,9 @@ def render(g: Group, v: Variant, floating: bool = False) -> list:
         lines.append(f"ldr {v.m}2, [_vcpu, x10]")
     if guarded:
         assert shape == "dnm" and not v.m1 and not v.acc and v.m != "elem"
+        if g.name == "vadd_f" and v.out == "q":
+            # emit_product_sum enters here with the operands loaded.
+            lines.append("La32_vadd_f32q_check:")
         # The Standard value is native: run, as every other gadget does. The
         # environment is not active at all: switch to the Standard value.
         # The guest's is native: run if the operands pass.
@@ -1116,6 +1125,53 @@ def render(g: Group, v: Variant, floating: bool = False) -> list:
         lines.append(f"str {v.out}{v.out_reg}, [_vcpu, x8]")
         lines.append("next_gadget")
     return lines
+
+
+def emit_product_sum(asm) -> None:
+    """VMUL.F32 q15,q15,q11 then VADD.F32 q14,q14,q15, no operand words."""
+    # The first check knows which switch is needed, and both calls precede
+    # the multiply. The rounded product is forwarded to the ordinary VADD
+    # check in v2, so it stays visible even if that check switches to the
+    # Standard value. The calls are out of line, after the branch.
+    lines = [
+        "ldr q1, [_vcpu, #(UML_GADGET_CPU_V0 + 15 * 16)]",
+        "ldr q2, [_vcpu, #(UML_GADGET_CPU_V0 + 11 * 16)]",
+        "ldrb w6, [_vcpu, #UML_GADGET_CPU_FP_ACTIVE]",
+        "cbz w6, 20f",
+        "ldrb w6, [_vcpu, #UML_ARM64_CPU_A32_FP_STANDARD]",
+        "cbnz w6, 22f",
+        "ldr w11, [_vcpu, #UML_GADGET_CPU_FPCR]",
+        "tst w11, #0xc00000",
+        "b.ne 21f",
+        # As in the range guard, only the sign of the difference matters.
+        # Clear whole zero lanes and reduce unsigned to test any sign bit.
+        "movi v7.4s, #0x40, lsl #24",
+        "shl v3.4s, v1.4s, #1",
+        "shl v4.4s, v2.4s, #1",
+        "sub v5.4s, v3.4s, v7.4s",
+        "sub v6.4s, v4.4s, v7.4s",
+        "cmeq v3.4s, v3.4s, #0",
+        "cmeq v4.4s, v4.4s, #0",
+        "bic v5.16b, v5.16b, v3.16b",
+        "bic v6.16b, v6.16b, v4.16b",
+        "orr v5.16b, v5.16b, v6.16b",
+        "umaxv s5, v5.4s",
+        "fmov w11, s5",
+        "tbnz w11, #31, 21f",
+        "22:",
+        "fmul v0.4s, v1.4s, v2.4s",
+        "str q0, [_vcpu, #(UML_GADGET_CPU_V0 + 15 * 16)]",
+        "mov x8, #(UML_GADGET_CPU_V0 + 14 * 16)",
+        "ldr q1, [_vcpu, x8]",
+        "mov v2.16b, v0.16b",
+        "b La32_vadd_f32q_check",
+        "20:",
+        "bl uml_arm64_gadget_activate_native_fp_environment",
+        "21:",
+        "bl La32_fp_to_standard",
+        "b 22b",
+    ]
+    asm.gadget("neon_vmul_vadd_q15_q14", "\n".join(lines))
 
 
 def variants_of(g: Group):

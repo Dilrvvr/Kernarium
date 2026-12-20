@@ -34,7 +34,9 @@ struct GuestLayer: View {
                         Color.black.ignoresSafeArea()
                         display
                             .frame(width: area?.width, height: area?.height)
+                            #if !NO_BACKGROUND_MODES
                             .background { pictureInPictureAnchor }
+                            #endif
                             .offset(x: area.map { $0.midX - centre.x } ?? 0, y: area.map { $0.midY - centre.y } ?? 0)
                             // In a window, iPadOS draws its window controls over the
                             // top-left corner of the content, which would cover the
@@ -52,6 +54,7 @@ struct GuestLayer: View {
         }
     }
 
+    #if !NO_BACKGROUND_MODES
     /// Holds the layer of the Picture in Picture window in the view hierarchy,
     /// behind the guest's display: iOS starts the window on its own only for a
     /// layer that is on screen.
@@ -63,6 +66,7 @@ struct GuestLayer: View {
                 .accessibilityHidden(true)
         }
     }
+    #endif
 
     private var display: GuestDisplayView {
         var display = GuestDisplayView(
@@ -106,7 +110,7 @@ struct GuestLayer: View {
             value: model.offersScreenReader && !reader.displayWaitsForRead ? ScreenReaderWords.displayValue(reader) : nil,
             hint: model.offersScreenReader ? ScreenReaderWords.displayHint(reader, edge: model.session.keysEdge) : nil,
             directTouch: reader.isOn,
-            takesFocus: reader.isOn && model.displayMayTakeFocus)
+            takesFocus: reader.isOn && model.displayUncovered, focusKept: reader.focusKeptOnKeyBar)
     }
 
     private var showsGuest: Bool { model.phase.showsGuestDisplay }

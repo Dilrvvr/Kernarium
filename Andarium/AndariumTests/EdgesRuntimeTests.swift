@@ -201,6 +201,22 @@ struct EdgesRuntimeTests {
         #expect(await until { model.hudLift > 0 })
     }
 
+    /// The housing is at the glass's top, which is the person's top only while Android is upright: turned, the views
+    /// hang from another edge and have nothing to clear.
+    @Test func theStatisticsClearTheHousingOnlyWhileAndroidIsUpright() async throws {
+        let guest = FakeShell()
+        let model = model(screen: ScreenFixtures.island())
+        let runtime = runtime(for: model, guest: guest)
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.hudLift > 0 })
+        #expect(model.hudLift(turn: .upright) == model.hudLift)
+        for turn in [AndroidTurn.left, .upsideDown, .right] {
+            #expect(
+                model.hudLift(turn: turn) == 0, "\(turn): the capsule hangs clear of a housing that is not at its top")
+        }
+    }
+
     @Test func onTheCoverBesideItsStripTheStatisticsKeepTheirMarginAndTheModelLiftsNothing() async throws {
         let guest = FakeShell()
         let model = model(screen: ScreenFixtures.cover())
@@ -1646,6 +1662,94 @@ struct EdgesRuntimeTests {
         let third = try #require(guest.requests.last)
         #expect(third.payload == model.edgesNeed?.payload && third.payload != guest.requests[1].payload)
         #expect(model.edgesLink.outcome == .told && !model.edgesNoticeShowing)
+        runtime.end()
+    }
+
+    // MARK: The key bar's room
+
+    /// VoiceOver first runs in a run that began without it: the bar's room is taken from Android's screen.
+    private func voiceOverStarts(_ model: AppModel) {
+        model.voiceOverRunning = { true }
+        model.followVoiceOver()
+    }
+
+    @Test func theBarsFirstRoomUnderTheWholeScreenIsOneMoreExchangeAndOneSizeWhenItIsTold() async throws {
+        let guest = FakeShell()
+        let model = model(screen: ScreenFixtures.island(), area: .whole)
+        let runtime = runtime(for: model, guest: guest)
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told && model.guestArea != nil })
+        await settled(model, guest)
+        #expect(guest.requests.count == 1)
+        let before = try #require(model.guestArea)
+        // VoiceOver starts: what Android holds covers what the bar's screen needs, yet the payload changed, so it
+        // is told again, and the guest's screen shrinks once by the bar's room, staying the whole screen.
+        voiceOverStarts(model)
+        #expect(await until { guest.requests.count == 2 })
+        await settled(model, guest)
+        #expect(guest.requests.count == 2, "the shape with the bar is told once")
+        #expect(guest.requests[1].payload != guest.requests[0].payload)
+        #expect(guest.requests[1].payload == model.edgesNeed?.payload)
+        #expect(model.edgesLink.outcome == .told && !model.edgesNoticeShowing)
+        #expect(model.guestAreaKind == .whole)
+        let after = try #require(model.guestArea)
+        #expect(after.height < before.height && after.minY == before.minY)
+        runtime.end()
+    }
+
+    @Test func theBarsFirstRoomUnderTheWholeScreenIsASecondSizeWhenTheHelperFails() async throws {
+        let guest = FakeShell()
+        let model = model(screen: ScreenFixtures.island(), area: .whole)
+        let runtime = runtime(for: model, guest: guest)
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told && model.guestArea != nil })
+        await settled(model, guest)
+        let before = try #require(model.guestArea)
+        // The exchange for the bar's screen is not written: the documented fallback keeps Android clear of the
+        // housing and the strip, a third size in all (whole, whole less the bar, and the safe area less the bar).
+        guest.behaviour = .notWritten
+        voiceOverStarts(model)
+        #expect(await until { model.edgesLink.outcome == .failed })
+        await settled(model, guest)
+        #expect(guest.requests.count == 2, "nothing more is sent in the boot")
+        #expect(model.guestAreaKind == .safe && model.edgesNoticeShowing)
+        let fallback = try #require(model.guestArea)
+        #expect(fallback.height < before.height && fallback.minY > before.minY, "the top inset returns")
+        runtime.end()
+    }
+
+    @Test func underExtendToBottomTheBarsShapeIsToldToo() async throws {
+        let guest = FakeShell()
+        let model = model(screen: ScreenFixtures.island(), area: .bottom)
+        let runtime = runtime(for: model, guest: guest)
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told && model.guestArea != nil })
+        await settled(model, guest)
+        #expect(guest.requests.count == 1)
+        voiceOverStarts(model)
+        #expect(await until { guest.requests.count == 2 })
+        await settled(model, guest)
+        #expect(guest.requests.count == 2 && guest.requests[1].payload != guest.requests[0].payload)
+        #expect(model.edgesLink.outcome == .told && model.guestAreaKind == .bottom && !model.edgesNoticeShowing)
+        runtime.end()
+    }
+
+    @Test func underTheSafeAreaTheBarsRoomIsTheOnlyChangeAndNothingIsTold() async throws {
+        let guest = FakeShell()
+        let model = model(screen: ScreenFixtures.island(), area: .safeArea)
+        let runtime = runtime(for: model, guest: guest)
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told })
+        await settled(model, guest)
+        #expect(guest.requests.count == 1 && guest.requests[0].payload == .off)
+        voiceOverStarts(model)
+        await settled(model, guest)
+        #expect(guest.requests.count == 1, "an area that states no shape has nothing to tell again")
+        #expect(model.sizeLessKeyBar(CGSize(width: 402, height: 800)).height == 800 - KeyBar.room(pad: false))
         runtime.end()
     }
 }

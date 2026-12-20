@@ -196,6 +196,8 @@ POLICY_WORDS = tuple(
         (0xEE070F9A, "cp15_dsb"),
         (0xEE070F95, "cp15_isb"),
         (0xEC510F1E, "cntvct"),
+        (0xEE191F1E, "read_zero"),
+        (0xEEF01E10, "read_zero"),
     )
     for isa in ("A32", "T32")
 )
@@ -245,9 +247,15 @@ def build_samples(
                         continue
                     seen.add((isa, word))
                     expected = reference.decode(isa, word, 0, features)
+                    if reference.neighbour:
+                        continue  # decoded as another form; the decoder tests and pins hold it
                     sample = Sample(isa, word, row.kind, form.name, clean, False, "-", False)
                     sample.expected = expected
-                    (ok if expected.status != "undefined" else rejected).append(sample)
+                    # An UNPREDICTABLE word that a measured core runs is picked as the
+                    # architecture's rejected word it was, so the accepted samples that
+                    # the corpus plans draw from stay as they were.
+                    accepted = expected.status != "undefined" and not reference.measured
+                    (ok if accepted else rejected).append(sample)
             limit = OK_PER_ROW if row.kind == "instruction" else 2
             chosen = ok[:limit] + _distinct_reasons(rejected, REJECTED_PER_ROW)
             samples.extend(chosen)
@@ -266,6 +274,8 @@ def build_samples(
         samples.append(sample)
     for sample in violation_samples(model, seed):
         sample.expected = reference.decode(sample.isa, sample.word, 0, features)
+        if reference.neighbour:
+            continue  # decoded as another form; the decoder tests and pins hold it
         samples.append(sample)
     decode_samples(tool, runner, [s for s in samples if not s.violation])
     return samples
@@ -389,8 +399,9 @@ def t16_reference(model: tm.Model, reference, features: set[str], tool: Path, ru
 # Disagreements between the reference decoder and LLVM that are understood.
 # An instruction the reference accepts and LLVM rejects must be listed here.
 LLVM_REJECTS_ACCEPTED = {
-    "BKPT": "LLVM decodes BKPT only with condition AL; the XML executes it under any",
     "ReservedHint": "the reserved hint space executes as a NOP; LLVM rejects it",
+    "LDM_u": "an LDM of user registers with an empty list is a NOP on a Cortex-A72; LLVM rejects it",
+    "STM_u": "an STM of user registers with an empty list is a NOP on a Cortex-A72; LLVM rejects it",
 }
 # A word in an allocated encoding that the reference calls unallocated (a
 # Decode UNDEFINED) while LLVM decodes it.

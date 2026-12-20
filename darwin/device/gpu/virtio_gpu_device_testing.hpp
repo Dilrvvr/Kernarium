@@ -175,9 +175,23 @@ public:
     [[nodiscard]] virtual int resourceMetalTexture(
         std::uint32_t resourceId,
         VirglRenderer::NativeTexture& texture) noexcept = 0;
+    /* The same, but waits for the work another context has queued on the
+     * texture to be submitted. */
+    [[nodiscard]] virtual int resourceMetalTextureWaiting(
+        std::uint32_t resourceId,
+        VirglRenderer::NativeTexture& texture) noexcept
+    {
+        return resourceMetalTexture(resourceId, texture);
+    }
     [[nodiscard]] virtual PresentOutcome presentMetal(
         const MetalScanout& scanout) noexcept = 0;
     [[nodiscard]] virtual bool needsFullCpuFallback() const noexcept = 0;
+    [[nodiscard]] virtual bool needsFullCpuFallbackFor(
+        const FrameDescription& next) const noexcept
+    {
+        (void)next;
+        return needsFullCpuFallback();
+    }
     virtual void recordCpuFallbackFrame() noexcept = 0;
     [[nodiscard]] virtual int createFenceAndWait(
         std::uint32_t contextId,
@@ -195,6 +209,35 @@ public:
     [[nodiscard]] virtual std::optional<std::chrono::steady_clock::duration>
         nextIdleTrimDelay() const noexcept = 0;
     virtual void trimIdleContexts() noexcept = 0;
+    /* A renderer that keeps no account of outstanding fences has nothing to
+     * forget. */
+    virtual void noteFencesAnswered() noexcept {}
+    /* A renderer with no work of its own on other threads is always quiet:
+     * 0, or ETIMEDOUT when work is still in flight after `timeout`. */
+    [[nodiscard]] virtual int quiesce(
+        std::chrono::milliseconds /* timeout */) noexcept
+    {
+        return 0;
+    }
+    /* Likewise for the fenced work of the Venus contexts. */
+    [[nodiscard]] virtual int quiesceVenus(
+        std::chrono::milliseconds /* timeout */) noexcept
+    {
+        return 0;
+    }
+    /* Arms (nonzero) or disarms (zero) the deadline after which a Venus
+     * device's teardown stops waiting for its queues. */
+    virtual void setVenusTeardownDeadline(
+        std::chrono::milliseconds /* limit */) noexcept
+    {
+    }
+    /* Waits for the contexts destroyed so far to have ended: 0 when they
+     * have, ETIMEDOUT when the time ran out first. */
+    [[nodiscard]] virtual int waitContextTeardown(
+        std::chrono::milliseconds /* timeout */) noexcept
+    {
+        return 0;
+    }
     [[nodiscard]] virtual int contextFenceStatus(
         std::uint32_t contextId,
         std::uint32_t ringIndex,

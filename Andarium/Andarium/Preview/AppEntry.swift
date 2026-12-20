@@ -106,10 +106,6 @@ struct AppEntry {
     /// absent, they are offered, and the screens of the Background section
     /// are drawn.
     var backgroundModes = BackgroundModeAvailability.on
-    /// Whether the run offers Bluetooth LE ("-bluetoothLE on"), as the
-    /// application's launch setting `ANDARIUM_BLUETOOTH_LE=on` does; absent, it
-    /// is not offered, as in every shipped build, and Home has no Bluetooth row.
-    var bluetoothLE = BluetoothLEAvailability.off
     /// What Create is refused over ("-setUpRefusal incompleteStorage",
     /// "unreadableFolder" or "firstReleaseDisk"), as a driver would report it
     /// for a folder with files in it; absent, Create sets the mock guest up.
@@ -168,7 +164,6 @@ struct AppEntry {
             displayEdges: defaults.string(forKey: "displayEdges").flatMap { Int($0) },
             screenArea: defaults.string(forKey: "screenArea").flatMap(ScreenArea.init(rawValue:)),
             backgroundModes: BackgroundModeAvailability(launchValue: defaults.string(forKey: "backgroundModes")),
-            bluetoothLE: BluetoothLEAvailability(launchValue: defaults.string(forKey: "bluetoothLE")),
             setUpRefusal: defaults.string(forKey: "setUpRefusal").flatMap(Self.setUpRefusal(named:)),
             jitStart: defaults.string(forKey: "jitStart"),
             jitWaitEnds: defaults.string(forKey: "jitWaitEnds").flatMap { Int($0) },
@@ -210,10 +205,6 @@ struct AppEntry {
         "home-camera-restricted": "capabilities", "home-camera-unavailable": "capabilities",
         "home-camera-alert": "capabilities", "home-camera-restricted-alert": "capabilities",
         "home-camera-ask": "capabilities",
-        "home-bluetooth-on": "capabilities", "home-bluetooth-denied": "capabilities",
-        "home-bluetooth-restricted": "capabilities", "home-bluetooth-unavailable": "capabilities",
-        "home-bluetooth-alert": "capabilities", "home-bluetooth-restricted-alert": "capabilities",
-        "home-bluetooth-not-offered": "capabilities",
         "home-clipboard": "capabilities", "home-clipboard-on": "capabilities",
         "home-backup": "backup",
         "home-jit-off": "performance", "home-jit-preparing": "performance", "home-jit-active": "performance",
@@ -233,6 +224,7 @@ struct AppEntry {
         "settings-feedback": "diagnostics",
         "settings-text-message": "developer", "settings-port-forwarding": "developer",
         "settings-adb": "developer", "settings-adb-no-address": "developer", "settings-adb-off": "developer",
+        "settings-adb-commands": "adb-commands-network",
         "settings-accessibility": "accessibility",
         "settings-performance": "stats", "settings-performance-menu": "stats", "settings-performance-off": "stats",
         "settings-performance-hot": "stats", "settings-performance-hot-off": "stats",
@@ -254,7 +246,7 @@ struct AppEntry {
     var hints: ScreenHints {
         ScreenHints(
             scrollTarget: Self.scrollTargets[screen] ?? SnapshotPreview.scrollTargets[screen]
-                ?? RootPreview.scrollTargets[screen],
+                ?? RootPreview.scrollTargets[screen] ?? FaceIDPreview.scrollTargets[screen],
             infoPage: Self.infoPages[screen]
         )
     }
@@ -333,11 +325,6 @@ struct AppEntry {
         // screen states another access (and `-systemCamera` reads the
         // Simulator's own).
         model.cameraAccess = .notDetermined
-        // The mock release names Bluetooth, which iOS has not been asked about, in a build that has it; a screen
-        // states another access, or a release without it (`home-bluetooth-not-offered`).
-        model.bluetoothLE = bluetoothLE
-        model.bluetoothReleaseOffers = BluetoothFeature.offered(byRelease: screen != "home-bluetooth-not-offered")
-        model.bluetoothAccess = .notDetermined
         // The mock release names the clipboard only on the screens of its row, which show it as a release that
         // offers sync would.
         model.clipboardOffered = ["home-clipboard", "home-clipboard-on"].contains(screen)
@@ -348,6 +335,20 @@ struct AppEntry {
             // The Simulator's VoiceOver is off and reports no end of a sentence.
             model.runStartAnnouncer = { _, finished in finished(true) }
         }
+        // `-keyBarVoiceOverFlips 4,8` switches the stand-in VoiceOver over at those seconds
+        // after launch, as a person does mid-run: the key bar's space is kept for the run.
+        if let flips = UserDefaults.standard.string(forKey: "keyBarVoiceOverFlips") {
+            for (index, delay) in flips.split(separator: ",").compactMap({ Double($0) }).enumerated() {
+                let now = index.isMultiple(of: 2) ? !voiceOver : voiceOver
+                Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(delay))
+                    model.voiceOverRunning = { now }
+                    NotificationCenter.default.post(name: UIAccessibility.voiceOverStatusDidChangeNotification, object: nil)
+                }
+            }
+        }
+        model.guestShellStandIn = PreviewGuestShell(
+            fault: UserDefaults.standard.string(forKey: "keyBarVolume").flatMap(PreviewGuestShell.Fault.init))
         let mockReader = PreviewScreenReader()
         model.screenReaderStandIn = mockReader
         switch talkBack {
@@ -499,15 +500,6 @@ struct AppEntry {
             model.cameraAccess = .restricted
         case "home-camera-unavailable":
             model.cameraAccess = .unavailable
-        case "home-bluetooth-on":
-            model.guest?.bluetooth = true
-            model.bluetoothAccess = .allowed
-        case "home-bluetooth-denied", "home-bluetooth-alert":
-            model.bluetoothAccess = .denied
-        case "home-bluetooth-restricted", "home-bluetooth-restricted-alert":
-            model.bluetoothAccess = .restricted
-        case "home-bluetooth-unavailable":
-            model.bluetoothAccess = .unavailable
         case "home-clipboard-on":
             model.guest?.clipboard = true
         case "busy-create":
@@ -571,7 +563,8 @@ struct AppEntry {
              "session-network-wifi", "session-camera-notice", "session-camera-off-notice", "session-thermal-alert",
              "session-thermal-off", "session-location-off", "session-location-not-allowed",
              "session-location-services-off", "session-location-on", "session-notices", "session-clipboard-offer":
-            model.session.showStats = screen == "session-stats"
+            // `-statsOn YES` puts the statistics capsule over any of these screens.
+            model.session.showStats = screen == "session-stats" || UserDefaults.standard.bool(forKey: "statsOn")
             model.session.sideKeysOpen = ["session-open", "session-off", "session-left", "session-volume"].contains(screen)
             model.sessionPreset = SessionPreset(
                 volumePanel: screen == "session-volume",
@@ -615,7 +608,8 @@ struct AppEntry {
                 model.sessionPreset = SessionPreset(guestScreen: .search)
             }
             model.previewTextMessage(screen)
-        case "settings", "settings-medium", "settings-adb-off", "settings-adb-no-address", "settings-adb", "settings-stats",
+        case "settings", "settings-medium", "settings-adb-off", "settings-adb-no-address", "settings-adb",
+             "settings-adb-commands", "settings-stats",
              "settings-side-keys", "settings-feedback",
              "settings-text-message", "settings-accessibility",
              "settings-performance", "settings-performance-menu", "settings-performance-off",
@@ -631,7 +625,7 @@ struct AppEntry {
              "settings-port-forwarding", "settings-port-forwarding-page":
             let session = model.session
             switch screen {
-            case "settings-adb":
+            case "settings-adb", "settings-adb-commands":
                 session.adb = true
                 session.adbAddress = SessionState.previewAddress
             case "settings-adb-no-address":
@@ -690,10 +684,35 @@ struct AppEntry {
             Task { await NoticeReport.write(after: .seconds(1.5)) }
         case let name where name.hasPrefix("files"):
             MockGuestFiles.present(name, browser: browser, files: files, model: model)
-        case "recovery", "recovery-open", "recovery-stats":
-            model.session.sideKeysOpen = screen == "recovery-open"
+        case "recovery", "recovery-open", "recovery-open-left", "recovery-stats":
+            model.session.sideKeysOpen = screen.hasPrefix("recovery-open")
             model.session.showStats = screen == "recovery-stats"
+            model.sessionPreset = SessionPreset(leftEdge: screen == "recovery-open-left")
             model.phase = .running(.recovery)
+        case "recovery-settings", "recovery-settings-adb", "recovery-settings-adb-off", "recovery-settings-adb-local",
+            "recovery-settings-adb-local-off", "recovery-settings-adb-commands", "recovery-settings-adb-local-commands",
+            "recovery-confirm-reboot", "recovery-confirm-reboot-recovery",
+            "recovery-confirm-power-off", "recovery-confirm-force-stop":
+            // Recovery's Settings: its own section, ADB over network (on or off) on the device alone or
+            // on the local network, and each control's confirmation.
+            if screen.hasPrefix("recovery-settings-adb") { model.session.adb = !screen.hasSuffix("-off") }
+            if screen.hasPrefix("recovery-settings-adb-local") {
+                model.session.recoveryAdbScope = .allInterfaces
+                model.session.adbAddress = SessionState.previewAddress
+            }
+            var recoveryPreset = SessionPreset(
+                settings: true, settingsLarge: true,
+                settingsScroll: !screen.hasPrefix("recovery-settings-adb") ? nil
+                    : !screen.hasSuffix("-commands") ? "developer"
+                    : screen.hasPrefix("recovery-settings-adb-local") ? "adb-commands-network" : "adb-commands-usb")
+            if screen.hasPrefix("recovery-confirm-") {
+                recoveryPreset.recoveryConfirm = String(screen.dropFirst("recovery-confirm-".count))
+            }
+            model.sessionPreset = recoveryPreset
+            model.phase = .running(.recovery)
+        case "recovery-rebooting", "recovery-result-unknown", "recovery-stop-unknown", "recovery-saving-log":
+            model.phase = .running(.recovery)
+            model.busy = Self.operationOverlay(for: screen, model: model)
         case "failed":
             // The failure path a real run takes: a crash after 42 minutes.
             model.fail()
@@ -730,9 +749,12 @@ struct AppEntry {
         if let jitStart { model.playJitStart(jitStart) }
         if let jitWaitEnds { model.playJitWaitEnds(after: jitWaitEnds) }
         HeatLimitPreview.apply(screen: screen, to: model)
+        WideColourPreview.apply(screen: screen, to: model)
         WhatsNewPreview.apply(screen: screen, to: model)
         UpdatePreview.apply(screen: screen, to: model)
         RootPreview.apply(screen: screen, to: model, freeze: freeze)
+        FaceIDPreview.apply(screen: screen, to: model)
+        AndroidTurnPreview.apply(to: model)
         #if FEEDBACK_MAIL
         FeedbackPreview.configure(screen: screen, model: model)
         #endif
@@ -845,6 +867,24 @@ struct AppEntry {
         let file = PreviewData.sampleApkName
         let container = PreviewData.sampleContainerName
         switch screen {
+        case "recovery-rebooting":
+            return BusyState(
+                title: String(localized: "Rebooting to Android"),
+                detail: String(localized: "Waiting for Recovery\u{2026}"), progress: nil)
+        case "recovery-result-unknown":
+            return BusyState(
+                title: String(localized: "Result unknown"),
+                detail: String(localized: "The connection closed before Recovery replied. Check the Recovery screen."),
+                result: BusyResult(style: .warning, dismiss: dismiss))
+        case "recovery-stop-unknown":
+            return BusyState(
+                title: String(localized: "Result unknown"),
+                detail: String(localized: "Recovery didn\u{2019}t stop in time. Close Andarium in the App Switcher, then open it again."),
+                result: BusyResult(style: .warning, dismiss: dismiss))
+        case "recovery-saving-log":
+            return BusyState(
+                title: String(localized: "Saving recovery log"),
+                detail: String(localized: "Collecting logs from Recovery\u{2026}"), progress: nil, cancel: cancel)
         case "bug-report":
             return BusyState(
                 title: String(localized: "Creating bug report"),
@@ -1044,6 +1084,8 @@ struct AppEntry {
             model.sheet = .system
         case "display-sheet", "display-sheet-120", "display-sheet-120-on":
             model.sheet = .display
+        case let name where WideColourPreview.sheetScreens.contains(name):
+            model.sheet = .display
         case "home-mic-alert":
             model.setMicrophone(true)
         case "home-location-alert", "home-location-restricted-alert", "home-location-services-off-alert",
@@ -1053,8 +1095,6 @@ struct AppEntry {
             model.permissionPrompt = .location
         case "home-camera-alert", "home-camera-restricted-alert", "home-camera-ask":
             model.setCamera(true)
-        case "home-bluetooth-alert", "home-bluetooth-restricted-alert":
-            model.setBluetooth(true)
         case "erase":
             model.confirmingErase = true
         case "info", "info-acknowledgements", "info-license", "info-license-gpl", "whatsnew-info",

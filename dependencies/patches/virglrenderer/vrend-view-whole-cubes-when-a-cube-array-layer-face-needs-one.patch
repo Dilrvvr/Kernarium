@@ -40,10 +40,10 @@ Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
  1 file changed, 9 insertions(+)
 
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index 0d7c1a8af6fc0f0d722d98eda8b8add2ed284f1e..9a85f89045bacc231c50a8c74fa6c7c583f28fc1 100644
+index 64ca7fdd5cc030155f3d22ae8849fb54858803c0..9f60714495f7f976abcf46c7e3e96b98d9f6932d 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
-@@ -2413,6 +2413,15 @@ int vrend_create_surface(struct vrend_context *ctx,
+@@ -2418,6 +2418,15 @@ int vrend_create_surface(struct vrend_context *ctx,
           if (target == GL_TEXTURE_CUBE_MAP && first_layer == last_layer) {
              first_layer = 0;
              last_layer = 5;

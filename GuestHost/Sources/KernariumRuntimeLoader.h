@@ -98,6 +98,10 @@ void kernarium_runtime_loader_resume(void);
  * kernarium_runtime_set_gpu_hold_function. Returns the runtime's answer, or -1
  * when no runtime is loaded. */
 int kernarium_runtime_loader_set_gpu_hold(int held);
+/* Settles the host's GPU and video work for the process's termination; see
+ * kernarium_runtime_settle_for_termination_function. Returns the runtime's
+ * answer, or -1 when no runtime is loaded. */
+int kernarium_runtime_loader_settle_for_termination(int bound_ms);
 /* Holds the guest's GPU requests once they have been quiet for `quiet_ms`, or
  * `limit_ms` after the call, whichever comes first; see
  * kernarium_runtime_hold_gpu_when_idle_function. `report` (nullable) says which
@@ -408,6 +412,13 @@ int kernarium_runtime_loader_enable_port_forwarding(int enabled);
 int kernarium_runtime_loader_port_forward_states(
     kernarium_runtime_port_forward_state* _Nullable states, size_t capacity);
 int kernarium_runtime_loader_check_port_forwards(void);
+/* Starts a capture of the guest's display, as
+ * kernarium_runtime_capture_guest_frame_function does (runtime API 66), and
+ * returns -ENODEV, without calling the callback, when no runtime is loaded. */
+int kernarium_runtime_loader_capture_guest_frame(
+    uint32_t geometry,
+    kernarium_runtime_capture_callback _Nullable callback,
+    void* _Nullable context);
 void kernarium_runtime_loader_send_key(uint16_t code, int pressed);
 /* Legacy, lossless delivery: one main-queue block per chunk. Already queued
  * calls may still reach the old handler after a clear or replacement. Call

@@ -95,6 +95,18 @@ uml_add_unit_test(NAME camera-key-path-observer COMMAND uml_camera_key_path_obse
     LABELS "device;camera"
 )
 
+# A completion handler the platform calls after the code that made it has returned, built inside lambdas that
+# capture by reference: it owns what it uses (no camera is opened).
+add_executable(uml_camera_owned_block_tests camera_owned_block_tests.mm)
+target_link_libraries(uml_camera_owned_block_tests PRIVATE UML::AppleCamera "-framework Foundation")
+target_include_directories(
+    uml_camera_owned_block_tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/darwin/platform/apple
+)
+uml_add_unit_test(NAME camera-owned-block COMMAND uml_camera_owned_block_tests
+    LABELS "device;camera"
+)
+
 # Which photo size a camera is asked for, on tables of the shape the platform
 # lists per format (no camera is opened).
 add_executable(uml_camera_photo_dimensions_tests camera_photo_dimensions_tests.cpp)
@@ -108,6 +120,14 @@ uml_add_unit_test(NAME camera-photo-dimensions COMMAND uml_camera_photo_dimensio
 add_executable(uml_camera_video_stabilization_tests camera_video_stabilization_tests.cpp)
 target_link_libraries(uml_camera_video_stabilization_tests PRIVATE UML::CameraSupport)
 uml_add_unit_test(NAME camera-video-stabilization COMMAND uml_camera_video_stabilization_tests
+    LABELS "device;camera"
+)
+
+# The exposure the Apple backend writes for a manual exposure and when a changed
+# exposure counts as settled (no camera is opened).
+add_executable(uml_camera_exposure_control_tests camera_exposure_control_tests.cpp)
+target_link_libraries(uml_camera_exposure_control_tests PRIVATE UML::CameraSupport)
+uml_add_unit_test(NAME camera-exposure-control COMMAND uml_camera_exposure_control_tests
     LABELS "device;camera"
 )
 
@@ -133,8 +153,10 @@ add_executable(uml_camera_apple_turned_still_tests camera_apple_turned_still_tes
 target_link_libraries(
     uml_camera_apple_turned_still_tests
     PRIVATE
+        uml_video_encoder_test_variant
         UML::AppleCamera
-        UML::VideoEncoder
+        UML::TestDiscoverySettle
+        UML::TestVideoHardwareLock
         "-framework CoreFoundation"
         "-framework CoreGraphics"
         "-framework CoreVideo"
@@ -143,6 +165,11 @@ target_link_libraries(
 uml_add_unit_test(NAME camera-apple-turned-still COMMAND uml_camera_apple_turned_still_tests
     LABELS "device;camera"
 )
+# It opens hardware JPEG encoder sessions, which the system limits across every process.
+# The test links the encoder's unit-test variant itself, and the camera library brings the product's
+# encoder in as a dependency, which comes last, so that the test can end the discovery thread before
+# it exits (see tests/unit/video).
+uml_video_hardware_tests(camera-apple-turned-still)
 
 # The synthetic camera is the platform camera that the other camera tests use.
 add_executable(uml_camera_synthetic_tests camera_synthetic_tests.cpp)
@@ -192,7 +219,9 @@ add_executable(uml_camera_description_tests camera_description_tests.cpp)
 target_link_libraries(uml_camera_description_tests PRIVATE UML::CameraDevice UML::SyntheticCamera)
 target_include_directories(
     uml_camera_description_tests
-    PRIVATE ${PROJECT_SOURCE_DIR}/android/lineage-24/overlay/camera/hal
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/android/lineage-24/overlay/camera/hal
+        ${PROJECT_SOURCE_DIR}/tests/unit/andarium
 )
 uml_add_unit_test(NAME camera-description COMMAND uml_camera_description_tests
     LABELS "device;camera"

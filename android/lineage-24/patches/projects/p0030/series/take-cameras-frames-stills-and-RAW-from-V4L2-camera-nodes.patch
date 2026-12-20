@@ -29,13 +29,14 @@ such a picture is cropped to its aspect ratio before it is scaled, never stretch
 
 The frame source queues the framework's gralloc buffer as a dma-buf where the node can import it
 (its chroma may start where the node's image puts it, padding included) and copies from the node's
-own buffer where it cannot, with the reason logged once per stream. It writes the request's controls
-before the first frame, and a control is retired only when the node says it does not exist, never for
-a refused value. A request has one deadline; a wait that ends without its buffer takes the stream's
-buffers back, so the rest of the request fails at once and a late frame cannot land in memory the
-framework has reused. The exposure's values (exposure, gain, white balance, focus, 3A states, the
-neutral color point and the noise profile of a RAW) come from the metadata node's record, matched by
-sequence.
+own buffer where it cannot, with the reason logged once per stream. The refusal is the stream's: the
+camera's other streams keep sharing their buffers, and the next frame source tries again. It writes
+the request's controls before the first frame, and a control is retired only when the node says it
+does not exist, never for a refused value. A request has one deadline; a wait that ends without its
+buffer takes the stream's buffers back, so the rest of the request fails at once and a late frame
+cannot land in memory the framework has reused. The exposure's values (exposure, gain, white
+balance, focus, 3A states, the neutral color point and the noise profile of a RAW) come from the
+metadata node's record, matched by sequence.
 
 Each video output of a request has its own host stream, so that one exposure fills a preview and a
 recording of one size (on one stream they took an exposure each, which halved the frame rate), and
@@ -67,6 +68,31 @@ passed) as failed as a whole, by the rules of camera_request.hpp, which also hol
 deadline: 3 seconds, or 15 with a still (the host gives a started still 10 and the rest of its group
 2 more).
 
+A frame's stamp is the host's CLOCK_MONOTONIC time plus one offset to CLOCK_BOOTTIME that the
+frame source reads for its camera from several samples and gives to every stream (camera_clock.hpp);
+an offset read for each frame carried the jitter of two system calls into the stamps, and a frame
+stamped before the one ahead of it is a frame the camera service drops. In a continuous focus mode the
+result says a focus lock only while the HAL's own trigger holds one, as Android requires (the host's
+lens stays locked for a few frames after a cancel). The result's colour correction gains are no
+longer overwritten by the host's white balance: the camera lists no colour correction key.
+
+A request that changes a camera's manual exposure holds its buffers until the host's records say the exposure is in
+(ExposureHold, camera_controls.hpp): iOS reaches a custom exposure some frames after the write, and an
+application that takes a single manual capture beside its repeating automatic request would be given an old frame,
+and the automatic request behind it would write the automatic mode back before any frame had the exposure. The wait
+is bounded (a second and two frames of the exposure), needs a running video stream (which brings the records) and
+ends at once with a flush or a close (V4l2MetaReader::WaitUntil and Wake). A request that writes no manual
+exposure is never held. The frame rate is set before the controls and, for a manual exposure, rounds down and
+follows the exposure (frame_rate_of): a rate set after a long exposure shortened it. The request's budget grows
+by two exposures of a long one, as the planner writes it (a camera without the sensor controls adds none),
+and starts after the hold. The hold ends on a record of the exposure asked (exposure_time_is and
+sensitivity_is), not on an automatic search that ended on its own values just before the write was applied, and
+not at all while the host's newest record says the camera is black. A flush or a close that comes during the
+hold ends the request: none of its buffers is queued, so no still is fired and no running stream is reset. The
+result and the Exif data of a JPEG state one record, a still's when the request has one (RequestRecord): a
+preview collected after the JPEG no longer replaces the record that the results are built from, and a
+picture that is not made brings none.
+
 Co-Authored-By: Claude <noreply@anthropic.com>
 ---
  devices/EmulatedCamera/hwl/Android.bp         |    8 +
@@ -76,21 +102,21 @@ Co-Authored-By: Claude <noreply@anthropic.com>
  devices/EmulatedCamera/hwl/JpegCompressor.cpp |   22 +-
  devices/EmulatedCamera/hwl/JpegCompressor.h   |   30 +-
  .../hwl/SensorCharacteristics.h               |    8 +-
- .../hwl/V4l2Characteristics.cpp               |  445 ++++++++
+ .../hwl/V4l2Characteristics.cpp               |  445 +++++++
  .../EmulatedCamera/hwl/V4l2Characteristics.h  |   37 +
- .../EmulatedCamera/hwl/V4l2FrameSource.cpp    | 1011 +++++++++++++++++
- devices/EmulatedCamera/hwl/V4l2FrameSource.h  |  180 +++
- devices/EmulatedCamera/hwl/V4l2Stream.cpp     |  468 ++++++++
- devices/EmulatedCamera/hwl/V4l2Stream.h       |  179 +++
+ .../EmulatedCamera/hwl/V4l2FrameSource.cpp    | 1095 +++++++++++++++++
+ devices/EmulatedCamera/hwl/V4l2FrameSource.h  |  198 +++
+ devices/EmulatedCamera/hwl/V4l2Stream.cpp     |  508 ++++++++
+ devices/EmulatedCamera/hwl/V4l2Stream.h       |  197 +++
  devices/EmulatedCamera/hwl/V4l2Thumbnail.cpp  |  180 +++
  devices/EmulatedCamera/hwl/V4l2Thumbnail.h    |   36 +
- devices/EmulatedCamera/hwl/V4l2Utils.cpp      |  479 ++++++++
- devices/EmulatedCamera/hwl/V4l2Utils.h        |  154 +++
+ devices/EmulatedCamera/hwl/V4l2Utils.cpp      |  494 ++++++++
+ devices/EmulatedCamera/hwl/V4l2Utils.h        |  158 +++
  devices/EmulatedCamera/hwl/configs/Android.bp |    6 +
- .../hwl/configs/emu_camera_v4l2.json          |  592 ++++++++++
+ .../hwl/configs/emu_camera_v4l2.json          |  592 +++++++++
  .../EmulatedCamera/hwl/utils/ExifUtils.cpp    |   44 +-
  devices/EmulatedCamera/hwl/utils/HWLUtils.cpp |   26 +
- 21 files changed, 3907 insertions(+), 33 deletions(-)
+ 21 files changed, 4086 insertions(+), 33 deletions(-)
  create mode 100644 devices/EmulatedCamera/hwl/V4l2Characteristics.cpp
  create mode 100644 devices/EmulatedCamera/hwl/V4l2Characteristics.h
  create mode 100644 devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
@@ -852,10 +878,10 @@ index 0000000000000000000000000000000000000000..413d37e1691516ce3b8346be27a98014
 +#endif  // HW_EMULATOR_CAMERA_V4L2_CHARACTERISTICS_H
 diff --git a/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp b/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..a8abb58cc4209beb6a2539b77019f402046b4831
+index 0000000000000000000000000000000000000000..ca7a3d97422058fa710d31eb86c469a08fe9f4c1
 --- /dev/null
 +++ b/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
-@@ -0,0 +1,1011 @@
+@@ -0,0 +1,1095 @@
 +/*
 + * Copyright (C) 2026 The Android Open Source Project
 + *
@@ -1011,6 +1037,7 @@ index 0000000000000000000000000000000000000000..a8abb58cc4209beb6a2539b77019f402
 +  camera.sizes = andarium::camera::derive_sizes(nodes.formats);
 +  camera.buffers = kStreamSlots;
 +  camera.use_dmabuf = property_get_bool("vendor.camera.v4l2.dmabuf", true);
++  camera.boottime_offset = v4l2cam::BoottimeOffset();
 +
 +  camera.control_fd.reset(open(nodes.capture_path.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC));
 +  if (!camera.control_fd.valid()) {
@@ -1120,15 +1147,18 @@ index 0000000000000000000000000000000000000000..a8abb58cc4209beb6a2539b77019f402
 +  params.height = key.height;
 +  params.fps = camera->fps;
 +  params.buffers = camera->buffers;
-+  params.try_dmabuf = camera->use_dmabuf && !key.derived;
++  const bool refused = camera->dmabuf_refusals.refused(key);
++  params.try_dmabuf = camera->use_dmabuf && !key.derived && !refused;
++  params.boottime_offset = camera->boottime_offset;
 +  auto stream = V4l2Stream::Create(params);
 +  if (stream == nullptr) {
 +    return nullptr;
 +  }
 +  if (!key.derived && !stream->uses_dmabuf()) {
 +    ALOGI("%s: the %ux%u stream copies its frames (%s)", __FUNCTION__, key.width, key.height,
-+          camera->use_dmabuf ? "the node would not take dma-bufs"
-+                             : "dma-bufs were given up for this camera");
++          !camera->use_dmabuf ? "dma-bufs are off for this camera"
++          : refused           ? "the node refused this stream's dma-bufs before"
++                              : "the node would not take dma-bufs");
 +  }
 +  auto* raw = stream.get();
 +  camera->streams[key] = std::move(stream);
@@ -1245,7 +1275,7 @@ index 0000000000000000000000000000000000000000..a8abb58cc4209beb6a2539b77019f402
 +  if (stream->uses_dmabuf() && !DmabufOf(*buffer, *stream, &dma_fd, &dma_length, &why)) {
 +    ALOGI("%s: the %ux%u stream copies its frames from now on: %s", __FUNCTION__,
 +          stream->params().width, stream->params().height, why);
-+    camera->use_dmabuf = false;
++    camera->dmabuf_refusals.refuse(route.key);
 +    if (stream->SwitchToMmap() != OK) {
 +      return false;
 +    }
@@ -1254,7 +1284,7 @@ index 0000000000000000000000000000000000000000..a8abb58cc4209beb6a2539b77019f402
 +  if (slot < 0 && stream->uses_dmabuf()) {
 +    ALOGW("%s: the node refused the dma-buf; the %ux%u stream copies from now on", __FUNCTION__,
 +          stream->params().width, stream->params().height);
-+    camera->use_dmabuf = false;
++    camera->dmabuf_refusals.refuse(route.key);
 +    if (stream->SwitchToMmap() != OK) {
 +      return false;
 +    }
@@ -1265,6 +1295,46 @@ index 0000000000000000000000000000000000000000..a8abb58cc4209beb6a2539b77019f402
 +  }
 +  pending_[buffer] = {stream, slot, camera, route.key.derived, route.window};
 +  return true;
++}
++
++// A video stream of the camera is on: the host's records of its exposures keep arriving.
++bool V4l2FrameSource::HoldsVideo(const Camera& camera) {
++  if (camera.meta == nullptr) {
++    return false;
++  }
++  for (const auto& stream : camera.streams) {
++    if (stream.first.kind == V4l2Stream::Kind::kVideo && stream.second->streaming()) {
++      return true;
++    }
++  }
++  return false;
++}
++
++// A request that changes the manual exposure waits, before its buffers are queued, until the host's records say that the
++// exposure is in (ExposureHold): the frame it gets has the exposure, and the request behind it (the application's repeating
++// automatic one, beside a single manual capture) cannot write the automatic mode back before a frame had it. A flush or a
++// close ends the wait, and so does the bound.
++void V4l2FrameSource::HoldForExposure(Camera* camera, int64_t exposure_ns, int64_t sensitivity,
++                                      uint64_t newest) {
++  // A camera the host made black (blocked, interrupted, starting again) sends no record while no buffer is queued, and this
++  // request queues none until the hold ends: there would be nothing to end the wait but its bound.
++  abi::Meta latest{};
++  const bool has_record = camera->meta->Latest(&latest);
++  if (!andarium::camera::ExposureHold::needed(has_record, latest.flags)) {
++    ALOGV("%s: the camera is black (flags %x): the exposure is not waited for", __FUNCTION__,
++          static_cast<unsigned>(latest.flags));
++    return;
++  }
++  andarium::camera::ExposureHold hold;
++  hold.begin(exposure_ns, sensitivity, newest);
++  const nsecs_t started = systemTime(SYSTEM_TIME_MONOTONIC);
++  const bool settled = camera->meta->WaitUntil(
++      newest, andarium::camera::ExposureHold::bound_ns(exposure_ns), &interrupted_,
++      [&hold](const abi::Meta& meta) { return hold.settled(meta); });
++  ALOGV("%s: the exposure %lld ns ISO %lld %s after %lld ms", __FUNCTION__,
++        static_cast<long long>(exposure_ns), static_cast<long long>(sensitivity),
++        settled ? "is in" : "was not confirmed",
++        static_cast<long long>((systemTime(SYSTEM_TIME_MONOTONIC) - started) / 1000000));
 +}
 +
 +status_t V4l2FrameSource::BeginRequest(const LogicalCameraSettings& settings, Buffers* buffers) {
@@ -1309,7 +1379,16 @@ index 0000000000000000000000000000000000000000..a8abb58cc4209beb6a2539b77019f402
 +      }
 +    }
 +  }
-+  request_clock_.begin(systemTime(SYSTEM_TIME_MONOTONIC), any_still);
++  // A frame under a manual exposure takes that long (RequestClock).
++  int64_t manual_exposure = 0;
++  for (const auto& entry : settings) {
++    const auto camera_entry = cameras_.find(entry.first);
++    if (camera_entry != cameras_.end() && camera_entry->second.planner != nullptr) {
++      manual_exposure = std::max(
++          manual_exposure, camera_entry->second.planner->manual_exposure_ns(RequestOf(entry.second)));
++    }
++  }
++  request_clock_.begin(systemTime(SYSTEM_TIME_MONOTONIC), any_still, manual_exposure);
 +
 +  for (auto& entry : cameras_) {
 +    CloseIdleStreams(&entry.second, used[entry.first]);
@@ -1350,16 +1429,14 @@ index 0000000000000000000000000000000000000000..a8abb58cc4209beb6a2539b77019f402
 +    if (!controls_written[buffer->camera_id]) {
 +      controls_written[buffer->camera_id] = true;
 +      camera.last_request = RequestOf(sensor_settings);
-+      // The planner learns of a write only when the camera took it.
++      camera.request_record.begin();
 +      ControlPlanner* planner = camera.planner.get();
-+      v4l2cam::WriteControls(camera.control_fd.get(), planner->plan(camera.last_request),
-+                             &camera.unsupported_controls,
-+                             [planner](const andarium::camera::ControlWrite& write) {
-+                               planner->commit(write);
-+                             });
-+      camera.request_timestamp = 0;
 +      // The camera cannot vary its rate: with AE on it runs at the top of the
-+      // requested range (frame_duration holds the middle of it).
++      // requested range (frame_duration holds the middle of it). The rate is set before
++      // the controls: a manual exposure that the device lengthens the frame interval for
++      // would be shortened by a rate that came after it.
++      const bool manual = planner->manual_exposure_of(camera.last_request);
++      const int64_t exposure = planner->manual_exposure_ns(camera.last_request);
 +      double wanted = 0;
 +      if (sensor_settings.host.ae_mode != ANDROID_CONTROL_AE_MODE_OFF &&
 +          sensor_settings.host.ae_max_fps > 0) {
@@ -1367,18 +1444,39 @@ index 0000000000000000000000000000000000000000..a8abb58cc4209beb6a2539b77019f402
 +      } else if (sensor_settings.frame_duration > 0) {
 +        wanted = 1e9 / static_cast<double>(sensor_settings.frame_duration);
 +      }
-+      if (wanted > 0) {
-+        const uint32_t fps =
-+            static_cast<uint32_t>(std::clamp<int64_t>(std::llround(wanted), 1, 240));
-+        if (fps != camera.fps) {
-+          camera.fps = fps;
-+          for (auto& stream : camera.streams) {
-+            if (stream.first.kind == V4l2Stream::Kind::kVideo) {
-+              stream.second->SetFrameRate(fps);
-+            }
++      const uint32_t fps = andarium::camera::frame_rate_of(wanted, manual, exposure);
++      if (fps != 0 && fps != camera.fps) {
++        camera.fps = fps;
++        for (auto& stream : camera.streams) {
++          if (stream.first.kind == V4l2Stream::Kind::kVideo) {
++            stream.second->SetFrameRate(fps);
 +          }
 +        }
 +      }
++      // The planner learns of a write only when the camera took it.
++      const uint64_t newest = camera.meta != nullptr ? camera.meta->LatestSequence() : 0;
++      bool exposure_written = false;
++      v4l2cam::WriteControls(camera.control_fd.get(), planner->plan(camera.last_request),
++                             &camera.unsupported_controls,
++                             [planner, &exposure_written](const andarium::camera::ControlWrite& write) {
++                               planner->commit(write);
++                               exposure_written = exposure_written ||
++                                   andarium::camera::ExposureHold::is_manual_exposure_write(write);
++                             });
++      camera.request_timestamp = 0;
++      if (exposure_written && HoldsVideo(camera)) {
++        HoldForExposure(&camera, exposure, planner->clamp_iso(camera.last_request.sensitivity), newest);
++        // The request's own deadline starts after the hold.
++        request_clock_.begin(systemTime(SYSTEM_TIME_MONOTONIC), any_still, manual_exposure);
++      }
++    }
++
++    // A flush or a close that came (also while the request waited for its exposure) ends the request: nothing more of it is
++    // queued, so that no still is fired for it and the waits that find the cancel set have no stream to reset.
++    if (!andarium::camera::may_queue(interrupted_.load())) {
++      buffer->stream_buffer.status = google_camera_hal::BufferStatus::kError;
++      result = DEAD_OBJECT;
++      continue;
 +    }
 +
 +    const Route route = RouteOf(camera, *buffer);
@@ -1469,7 +1567,10 @@ index 0000000000000000000000000000000000000000..a8abb58cc4209beb6a2539b77019f402
 +  }
 +  abi::Meta meta;
 +  if (MetaOf(camera, completion.sequence, &meta)) {
-+    camera->last_meta = meta;
++    // A preview frame beside a still's frame leaves the request's record the still's.
++    if (camera->request_record.adopt((meta.flags & abi::frame_flag::still) != 0)) {
++      camera->last_meta = meta;
++    }
 +    camera->have_meta = true;
 +    if ((meta.flags & abi::frame_flag::still) != 0) {
 +      camera->last_still_meta = meta;
@@ -1566,8 +1667,15 @@ index 0000000000000000000000000000000000000000..a8abb58cc4209beb6a2539b77019f402
 +  if (!MetaOf(camera, completion.sequence, &meta)) {
 +    return UNKNOWN_ERROR;
 +  }
-+  camera->last_meta = meta;
-+  camera->have_meta = true;
++  // The record of the JPEG's own capture (or of the frame a derived JPEG is made from) is the request's: the results and the
++  // Exif data say the same exposure, whichever order the request's buffers are collected in. A picture that is not made
++  // brings none: its sibling's record states the request.
++  const auto adopt_record = [&]() {
++    if (camera->request_record.adopt(true)) {
++      camera->last_meta = meta;
++    }
++    camera->have_meta = true;
++  };
 +  if (pending.derived) {
 +    // The device completes a frame it made black (blocked, interrupted, or
 +    // starting after a restart) as a good frame; a picture of it is no picture,
@@ -1580,6 +1688,7 @@ index 0000000000000000000000000000000000000000..a8abb58cc4209beb6a2539b77019f402
 +    }
 +    // A picture made here from a video frame: the results first, as the Exif
 +    // data says what the exposure did.
++    adopt_record();
 +    nsecs_t unused = 0;
 +    FrameResult(camera_id, result_metadata, &unused);
 +    return EncodeDerived(camera, pending, mapped, buffer, result_metadata, chars);
@@ -1599,6 +1708,7 @@ index 0000000000000000000000000000000000000000..a8abb58cc4209beb6a2539b77019f402
 +  }
 +
 +  // The results first, so that the Exif data says what the still did.
++  adopt_record();
 +  nsecs_t unused = 0;
 +  FrameResult(camera_id, result_metadata, &unused);
 +
@@ -1789,7 +1899,8 @@ index 0000000000000000000000000000000000000000..a8abb58cc4209beb6a2539b77019f402
 +  }
 +  const bool flash = (camera.nodes.desc.flags & (abi::feature::flash | abi::feature::torch)) != 0;
 +  const auto values = andarium::camera::result_of(camera.last_meta, camera.last_request, flash,
-+                                                   camera.planner->af_engaged());
++                                                   camera.planner->af_engaged(),
++                                                   camera.planner->focus_locked());
 +
 +  const uint8_t ae_state = static_cast<uint8_t>(values.ae_state);
 +  const uint8_t af_state = static_cast<uint8_t>(values.af_state);
@@ -1806,7 +1917,6 @@ index 0000000000000000000000000000000000000000..a8abb58cc4209beb6a2539b77019f402
 +  Replace(result, ANDROID_LENS_APERTURE, &values.aperture, 1);
 +  Replace(result, ANDROID_LENS_FOCAL_LENGTH, &values.focal_length_mm, 1);
 +  Replace(result, ANDROID_CONTROL_ZOOM_RATIO, &values.zoom_ratio, 1);
-+  Replace(result, ANDROID_COLOR_CORRECTION_GAINS, values.wb_gains.data(), 4);
 +  return true;
 +}
 +
@@ -1869,10 +1979,10 @@ index 0000000000000000000000000000000000000000..a8abb58cc4209beb6a2539b77019f402
 +}  // namespace android
 diff --git a/devices/EmulatedCamera/hwl/V4l2FrameSource.h b/devices/EmulatedCamera/hwl/V4l2FrameSource.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..715b9241d8e7a547a69ee3abf3e07391c448e75e
+index 0000000000000000000000000000000000000000..f28e5b4b60ed314c50d66028576d0cb9708428be
 --- /dev/null
 +++ b/devices/EmulatedCamera/hwl/V4l2FrameSource.h
-@@ -0,0 +1,180 @@
+@@ -0,0 +1,198 @@
 +/*
 + * Copyright (C) 2026 The Android Open Source Project
 + *
@@ -1905,6 +2015,7 @@ index 0000000000000000000000000000000000000000..715b9241d8e7a547a69ee3abf3e07391
 +#include "V4l2Utils.h"
 +#include "camera_controls.hpp"
 +#include "camera_request.hpp"
++#include "camera_streams.hpp"
 +
 +namespace android {
 +namespace framesource {
@@ -1947,6 +2058,12 @@ index 0000000000000000000000000000000000000000..715b9241d8e7a547a69ee3abf3e07391
 +  bool AppendNeutralColorPoint(uint32_t camera_id, HalCameraMetadata* result) override;
 +  void Interrupt() override {
 +    interrupted_ = true;
++    // A request that holds its buffers for a manual exposure (BeginRequest) ends its wait now.
++    for (auto& entry : cameras_) {
++      if (entry.second.meta != nullptr) {
++        entry.second.meta->Wake();
++      }
++    }
 +  }
 +  void ClearInterrupt() override {
 +    interrupted_ = false;
@@ -2003,9 +2120,18 @@ index 0000000000000000000000000000000000000000..715b9241d8e7a547a69ee3abf3e07391
 +    bool have_meta = false;
 +    andarium::camera::abi::Meta last_still_meta{};
 +    bool have_still_meta = false;
++    // Which record the request's result and the Exif data of its JPEG state (RequestRecord): last_meta is the request's
++    // record, whichever buffer brought it.
++    andarium::camera::RequestRecord request_record;
 +    // The CLOCK_BOOTTIME time of the first buffer of the request that completed.
 +    nsecs_t request_timestamp = 0;
 +    bool use_dmabuf = true;
++    // The streams whose buffers the node could not take as dma-bufs: each copies
++    // its frames from then on, and the camera's other streams keep sharing theirs.
++    // A new source (a reconfiguration) tries again.
++    andarium::camera::DmabufRefusals<StreamKey> dmabuf_refusals;
++    // CLOCK_BOOTTIME less CLOCK_MONOTONIC, the same for every stream of the camera.
++    nsecs_t boottime_offset = 0;
 +    // The sizes the camera serves, with how each is made.
 +    andarium::camera::StreamSizes sizes;
 +  };
@@ -2033,6 +2159,8 @@ index 0000000000000000000000000000000000000000..715b9241d8e7a547a69ee3abf3e07391
 +                         SensorBuffer* buffer, HalCameraMetadata* result_metadata,
 +                         const SensorCharacteristics& chars);
 +  bool MetaOf(Camera* camera, uint64_t sequence, andarium::camera::abi::Meta* meta);
++  static bool HoldsVideo(const Camera& camera);
++  void HoldForExposure(Camera* camera, int64_t exposure_ns, int64_t sensitivity, uint64_t newest);
 +  static andarium::camera::Request RequestOf(const SensorSettings& settings);
 +
 +  std::map<uint32_t, Camera> cameras_;
@@ -2055,10 +2183,10 @@ index 0000000000000000000000000000000000000000..715b9241d8e7a547a69ee3abf3e07391
 +#endif  // HW_EMULATOR_CAMERA_V4L2_FRAME_SOURCE_H
 diff --git a/devices/EmulatedCamera/hwl/V4l2Stream.cpp b/devices/EmulatedCamera/hwl/V4l2Stream.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..7a72eb4df5da4d068f588026c028401d11e9af01
+index 0000000000000000000000000000000000000000..5ac642a133951fb12c94782ffa2067c0531d6ae0
 --- /dev/null
 +++ b/devices/EmulatedCamera/hwl/V4l2Stream.cpp
-@@ -0,0 +1,468 @@
+@@ -0,0 +1,508 @@
 +/*
 + * Copyright (C) 2026 The Android Open Source Project
 + *
@@ -2318,7 +2446,7 @@ index 0000000000000000000000000000000000000000..7a72eb4df5da4d068f588026c028401d
 +  slot.queued = false;
 +  slot.done = true;
 +  slot.completion.sequence = buffer.sequence;
-+  slot.completion.timestamp = BufferTimeAsBoottime(buffer.timestamp);
++  slot.completion.timestamp = BufferTimeAsBoottime(buffer.timestamp, params_.boottime_offset);
 +  slot.completion.bytes_used = planes[0].bytesused;
 +  slot.completion.error = (buffer.flags & V4L2_BUF_FLAG_ERROR) != 0;
 +  return OK;
@@ -2525,14 +2653,54 @@ index 0000000000000000000000000000000000000000..7a72eb4df5da4d068f588026c028401d
 +  return true;
 +}
 +
++uint64_t V4l2MetaReader::LatestSequence() {
++  std::lock_guard<std::mutex> lock(mutex_);
++  return records_.empty() ? 0 : records_.rbegin()->first;
++}
++
++bool V4l2MetaReader::WaitUntil(uint64_t after, nsecs_t timeout_ns, const std::atomic<bool>* cancel,
++                               const std::function<bool(const abi::Meta&)>& settled) {
++  const auto deadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(timeout_ns);
++  uint64_t seen = after;
++  std::unique_lock<std::mutex> lock(mutex_);
++  for (;;) {
++    if (stop_ || (cancel != nullptr && cancel->load())) {
++      return false;
++    }
++    const auto next = records_.upper_bound(seen);
++    if (next != records_.end()) {
++      const abi::Meta record = next->second;
++      seen = next->first;
++      lock.unlock();
++      const bool done = settled(record);
++      lock.lock();
++      if (done) {
++        return true;
++      }
++      continue;
++    }
++    const auto now = std::chrono::steady_clock::now();
++    if (now >= deadline) {
++      return false;
++    }
++    // A slice at most, so that a cancel that did not wake the wait still ends it soon.
++    arrived_.wait_until(lock, std::min(deadline, now + std::chrono::milliseconds(50)));
++  }
++}
++
++void V4l2MetaReader::Wake() {
++  { std::lock_guard<std::mutex> lock(mutex_); }
++  arrived_.notify_all();
++}
++
 +}  // namespace v4l2cam
 +}  // namespace android
 diff --git a/devices/EmulatedCamera/hwl/V4l2Stream.h b/devices/EmulatedCamera/hwl/V4l2Stream.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..780eb786800cffc0c72097ff32cbd25344247a2c
+index 0000000000000000000000000000000000000000..500153659d3c8f90483399401adec2d78f2b972c
 --- /dev/null
 +++ b/devices/EmulatedCamera/hwl/V4l2Stream.h
-@@ -0,0 +1,179 @@
+@@ -0,0 +1,197 @@
 +/*
 + * Copyright (C) 2026 The Android Open Source Project
 + *
@@ -2554,6 +2722,7 @@ index 0000000000000000000000000000000000000000..780eb786800cffc0c72097ff32cbd253
 +
 +#include <atomic>
 +#include <condition_variable>
++#include <functional>
 +#include <map>
 +#include <memory>
 +#include <mutex>
@@ -2585,6 +2754,8 @@ index 0000000000000000000000000000000000000000..780eb786800cffc0c72097ff32cbd253
 +    uint32_t fps = 0;
 +    uint32_t buffers = 4;
 +    bool try_dmabuf = true;
++    // What turns a buffer's CLOCK_MONOTONIC stamp into CLOCK_BOOTTIME (BoottimeOffset()).
++    nsecs_t boottime_offset = 0;
 +  };
 +
 +  struct Completion {
@@ -2641,6 +2812,12 @@ index 0000000000000000000000000000000000000000..780eb786800cffc0c72097ff32cbd253
 +  // The frame interval of a running video stream.
 +  void SetFrameRate(uint32_t fps);
 +
++  // Whether the stream is on: its device is delivering frames (STREAMON, and not yet STREAMOFF).
++  bool streaming() const {
++    std::lock_guard<std::mutex> lock(mutex_);
++    return streaming_;
++  }
++
 + private:
 +  struct Slot {
 +    bool queued = false;
@@ -2691,6 +2868,15 @@ index 0000000000000000000000000000000000000000..780eb786800cffc0c72097ff32cbd253
 +               andarium::camera::abi::Meta* meta);
 +  // The newest record, if any.
 +  bool Latest(andarium::camera::abi::Meta* meta);
++  // The sequence of the newest record, 0 when there is none.
++  uint64_t LatestSequence();
++  // Offers `settled` each record newer than `after`, in sequence order, as the records arrive, until it says yes (true), up to
++  // `timeout_ns`, or until `*cancel` is set (a flush or a close: Wake() ends the wait at once). `settled` runs outside the reader's
++  // lock.
++  bool WaitUntil(uint64_t after, nsecs_t timeout_ns, const std::atomic<bool>* cancel,
++                 const std::function<bool(const andarium::camera::abi::Meta&)>& settled);
++  // Ends the wait of a WaitUntil whose `cancel` has been set.
++  void Wake();
 +
 + private:
 +  V4l2MetaReader() = default;
@@ -2942,10 +3128,10 @@ index 0000000000000000000000000000000000000000..e671cdfd7b004559427cc93beb7c47c7
 +#endif  // HW_EMULATOR_CAMERA_V4L2_THUMBNAIL_H
 diff --git a/devices/EmulatedCamera/hwl/V4l2Utils.cpp b/devices/EmulatedCamera/hwl/V4l2Utils.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..a45fffff8d38d7a0b9268cd1feffba260ebe57d2
+index 0000000000000000000000000000000000000000..f520bf7cc269da27b4306917aa919b71777831ec
 --- /dev/null
 +++ b/devices/EmulatedCamera/hwl/V4l2Utils.cpp
-@@ -0,0 +1,479 @@
+@@ -0,0 +1,494 @@
 +/*
 + * Copyright (C) 2026 The Android Open Source Project
 + *
@@ -2980,6 +3166,7 @@ index 0000000000000000000000000000000000000000..a45fffff8d38d7a0b9268cd1feffba26
 +#include <set>
 +#include <span>
 +
++#include "camera_clock.hpp"
 +#include "camera_ids.hpp"
 +
 +namespace android {
@@ -3006,18 +3193,32 @@ index 0000000000000000000000000000000000000000..a45fffff8d38d7a0b9268cd1feffba26
 +  return ret;
 +}
 +
-+nsecs_t BufferTimeAsBoottime(const struct timeval& timestamp) {
-+  struct timespec monotonic;
-+  struct timespec boottime;
-+  clock_gettime(CLOCK_MONOTONIC, &monotonic);
-+  clock_gettime(CLOCK_BOOTTIME, &boottime);
-+  const nsecs_t offset = (static_cast<nsecs_t>(boottime.tv_sec) -
-+                          static_cast<nsecs_t>(monotonic.tv_sec)) *
-+                             1000000000LL +
-+                         (static_cast<nsecs_t>(boottime.tv_nsec) -
-+                          static_cast<nsecs_t>(monotonic.tv_nsec));
-+  return static_cast<nsecs_t>(timestamp.tv_sec) * 1000000000LL +
-+         static_cast<nsecs_t>(timestamp.tv_usec) * 1000LL + offset;
++namespace {
++
++nsecs_t ClockNanoseconds(clockid_t clock) {
++  struct timespec now;
++  clock_gettime(clock, &now);
++  return static_cast<nsecs_t>(now.tv_sec) * 1000000000LL + static_cast<nsecs_t>(now.tv_nsec);
++}
++
++}  // namespace
++
++nsecs_t BoottimeOffset() {
++  constexpr size_t kSamples = 8;
++  andarium::camera::ClockSample samples[kSamples];
++  for (auto& sample : samples) {
++    sample.monotonic_before_ns = ClockNanoseconds(CLOCK_MONOTONIC);
++    sample.boottime_ns = ClockNanoseconds(CLOCK_BOOTTIME);
++    sample.monotonic_after_ns = ClockNanoseconds(CLOCK_MONOTONIC);
++  }
++  return andarium::camera::best_clock_offset(samples);
++}
++
++nsecs_t BufferTimeAsBoottime(const struct timeval& timestamp, nsecs_t offset) {
++  return andarium::camera::boottime_of(
++      static_cast<nsecs_t>(timestamp.tv_sec) * 1000000000LL +
++          static_cast<nsecs_t>(timestamp.tv_usec) * 1000LL,
++      offset);
 +}
 +
 +namespace {
@@ -3427,10 +3628,10 @@ index 0000000000000000000000000000000000000000..a45fffff8d38d7a0b9268cd1feffba26
 +}  // namespace android
 diff --git a/devices/EmulatedCamera/hwl/V4l2Utils.h b/devices/EmulatedCamera/hwl/V4l2Utils.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..61c0f8a25514b7bbd1782ef8e79e3a4d9db0f071
+index 0000000000000000000000000000000000000000..448384f62cc8ad25a98095bd8de715b951caffa1
 --- /dev/null
 +++ b/devices/EmulatedCamera/hwl/V4l2Utils.h
-@@ -0,0 +1,154 @@
+@@ -0,0 +1,158 @@
 +/*
 + * Copyright (C) 2026 The Android Open Source Project
 + *
@@ -3516,8 +3717,12 @@ index 0000000000000000000000000000000000000000..61c0f8a25514b7bbd1782ef8e79e3a4d
 +// ioctl() that retries when a signal interrupts it.
 +int Ioctl(int fd, unsigned long request, void* arg);
 +
-+// The CLOCK_MONOTONIC time of a V4L2 buffer's timestamp as CLOCK_BOOTTIME.
-+nsecs_t BufferTimeAsBoottime(const struct timeval& timestamp);
++// CLOCK_BOOTTIME less CLOCK_MONOTONIC, read from a few samples (camera_clock.hpp). A camera that
++// is opened reads it once, so that the stamps of its frames keep the interval of the frames.
++nsecs_t BoottimeOffset();
++
++// The CLOCK_MONOTONIC time of a V4L2 buffer's timestamp as CLOCK_BOOTTIME, by that offset.
++nsecs_t BufferTimeAsBoottime(const struct timeval& timestamp, nsecs_t offset);
 +
 +// One camera as its nodes present it.
 +struct CameraNodes {

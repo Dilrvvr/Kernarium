@@ -27,12 +27,14 @@ from dataclasses import dataclass
 import json
 import os
 import pathlib
+import plistlib  # noqa: E402
 import re
 import signal
 import subprocess
 import threading
 import time
 from typing import IO
+from xml.parsers.expat import ExpatError  # noqa: E402
 
 import aot_start
 
@@ -69,6 +71,22 @@ class Application:
 
 def device_command(*arguments: str) -> list[str]:
     return ["xcrun", "devicectl", *arguments]
+
+
+def require_bundle_identifier(
+    app: pathlib.Path, expected: str, error: type[Exception] = DeviceError
+) -> None:
+    """Refuse an application the run would not launch: one of another
+    identifier installs beside the one the runner launches, and the run would
+    measure that one. A bundle whose identifier cannot be read is refused
+    too."""
+    try:
+        with (app / "Info.plist").open("rb") as stream:
+            identifier = plistlib.load(stream).get("CFBundleIdentifier")
+    except (OSError, ValueError, ExpatError, AttributeError) as failure:
+        raise error(f"cannot read the Info.plist of {app}: {failure}") from None
+    if identifier != expected:
+        raise error(f"{app} is {identifier!r}, but the runner launches {expected!r}")
 
 
 def device_redactor(device: str) -> Redact:
@@ -314,6 +332,86 @@ def device_lock_state(device: str, timeout: int = 60) -> str:
     if "passcodeRequired: true" in completed.stdout:
         return "locked"
     return "unknown"
+
+
+# What devicectl calls a device on this Mac's own USB cable; the other transport
+# it reports is ``localNetwork``.
+WIRED = "wired"
+TRANSPORT_WORDS = {"localNetwork": "reached over the network"}
+
+
+class NotOnCable(DeviceError):
+    """A USB-only tool was refused for a device that is not on this Mac's USB
+    cable. The message names no device, so a caller may repeat it."""
+
+
+def transport_of(details: bytes | str) -> str | None:
+    """The transport devicectl reports in the JSON of ``device info details``,
+    or None when the text does not say. devicectl deprecates the
+    ``connectionProperties`` key for the ``properties`` dictionary (and
+    ``--omit-deprecated-fields-in-json`` leaves it out), so both are read."""
+    try:
+        result = json.loads(details)["result"]
+        for node in (
+            result.get("connectionProperties"),
+            (result.get("properties") or {}).get("connection"),
+        ):
+            transport = (node or {}).get("transportType")
+            if isinstance(transport, str) and transport:
+                return transport
+    except (ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return None
+
+
+def device_transport(device: str, timeout: int = 30) -> str | None:
+    """``wired`` for a device on this Mac's USB cable, another word for a device
+    reached some other way, None when devicectl does not say."""
+    try:
+        completed = subprocess.run(
+            device_command(
+                "device",
+                "info",
+                "details",
+                "--device",
+                device,
+                "--json-output",
+                "-",
+                "--quiet",
+                "--timeout",
+                str(timeout),
+            ),
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            timeout=timeout + 30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return transport_of(completed.stdout) if completed.returncode == 0 else None
+
+
+def require_usb_cable(
+    device: str,
+    tool: str,
+    *,
+    transport: Callable[[str], str | None] | None = None,
+) -> None:
+    """Refuse a USB-only ``tool`` (``iproxy`` and ``idevicecrashreport`` are
+    libimobiledevice clients, which reach a device through this Mac's usbmuxd)
+    for a device that is not on this Mac's cable: started anyway it would
+    time out. A transport that cannot be read refuses too. The message names no
+    device."""
+    found = (transport or device_transport)(device)
+    if found == WIRED:
+        return
+    if found is None:
+        reason = "the device's transport could not be read"
+    else:
+        reason = f"this device is {TRANSPORT_WORDS.get(found, 'not connected by it')}"
+    raise NotOnCable(
+        f"{tool} reaches a device only over this Mac's USB cable, and {reason}; "
+        f"{tool} was not started"
+    )
 
 
 def install_app(

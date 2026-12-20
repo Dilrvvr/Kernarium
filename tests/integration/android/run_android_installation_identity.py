@@ -5,23 +5,15 @@
 Every installation (one instance directory, one data disk) gives the guest its
 own serial number and its own eth0 address instead of the release's fixed ones;
 the host keeps them in `identity.json` beside the data disk
-(darwin/device/block/android_identity.hpp), and the two values of the
-installation's Bluetooth identity, which the guest is never given, in
-`identity.json.bluetooth` beside it. The guest is the release started with the
-macOS launcher (tools/boot_android.py), and the runner checks that:
+(darwin/device/block/android_identity.hpp). The guest is the release started
+with the macOS launcher (tools/boot_android.py), and the runner checks that:
 
 - the file exists, is private to its owner, and the guest's `ro.serialno`,
   `ro.boot.serialno` and eth0 address are the file's, not the release's
   `umlandroid17` or the user network's default address, and the kernel's command
   line carries one serial number, the file's (the release's own token stays in
   the image as the fallback of a launch that states no serial number, and the
-  launcher drops it when it states one) and neither Bluetooth value;
-- the Bluetooth file exists, is private to its owner, is made for that serial
-  number and holds a valid address and salt, and the identity file keeps the
-  three members and the bytes an earlier build wrote: an instance that has only
-  that file (an installation of an earlier build, made by deleting the
-  Bluetooth file) gets a Bluetooth file at its next launch and keeps the file
-  it had;
+  launcher drops it when it states one);
 - eth0 is configured and the host reaches adbd through it, so the user network
   answers the guest under its own address;
 - a guest reboot (the restart loop passes the address on) and a new launch of
@@ -119,10 +111,6 @@ LEASE_SECONDS = 120
 SETTLE_SECONDS = 60
 TERMINATION_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 MAC_PATTERN = re.compile(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}")
-BLUETOOTH_FILE = "identity.json.bluetooth"
-BLUETOOTH_SALT_PATTERN = re.compile(r"[0-9a-f]{64}")
-BLUETOOTH_MEMBERS = {"schema", "serialno", "bluetooth_address", "bluetooth_salt"}
-ANY_SALT = re.compile(r"(?i)(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])")
 ANY_MAC = re.compile(r"(?i)(?<![0-9a-z])(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}(?![0-9a-z])")
 SERIAL_ASSIGNMENT = re.compile(r"(?i)(serialno\W{0,4})[0-9a-z]{6,20}")
 KEY_ASSIGNMENT = re.compile(r"(?i)(adb_key\]?\s*[=:]\s*\[?)[^\s\]\"']+")
@@ -134,21 +122,21 @@ class Failure(RuntimeError):
 
 
 def mask(text: str, known: tuple[str, ...] = ()) -> str:
-    """The text with every serial number, hardware address, Bluetooth salt and adb key replaced:
-    the values this run knows (the identity files' and the probe's), in either case, any
-    address, any 64 hexadecimal digits, and whatever follows `serialno` or `adb_key`."""
+    """The text with every serial number, hardware address and adb key replaced: the values
+    this run knows (the identity files' and the probe's), in either case, any address, and
+    whatever follows `serialno` or `adb_key`."""
     for value in known:
         if value:
             text = re.sub(re.escape(value), MASKED, text, flags=re.IGNORECASE)
-    text = ANY_SALT.sub(MASKED, ANY_MAC.sub(MASKED, text))
+    text = ANY_MAC.sub(MASKED, text)
     return KEY_ASSIGNMENT.sub(r"\1" + MASKED, SERIAL_ASSIGNMENT.sub(r"\1" + MASKED, text))
 
 
-# Every value of an identity or Bluetooth file the run has read, kept for the rest of the run: a
-# file that the run deletes later (the Bluetooth file of an installation of an earlier build) is
-# no longer there to be read when a failure prints a log that holds its values.
+# Every value of an identity file the run has read, kept for the rest of the run: a file that
+# the run deletes later is no longer there to be read when a failure prints a log that holds
+# its values.
 OBSERVED: set[str] = set()
-OBSERVED_MEMBERS = ("serialno", "ethernet_mac", "bluetooth_address", "bluetooth_salt")
+OBSERVED_MEMBERS = ("serialno", "ethernet_mac")
 
 
 def remember(members: object) -> None:
@@ -162,22 +150,17 @@ def remember(members: object) -> None:
 
 
 def known_values(instances: list[pathlib.Path], probes: "Probes | None" = None) -> tuple[str, ...]:
-    """The serial numbers and addresses of the identity files that exist and the addresses and
-    salts of the Bluetooth files, best effort, every such value the run has read before, and the
-    values the run put on the kernel command line itself. An address is known in the spelling
-    without separators as well."""
+    """The serial numbers and addresses of the identity files that exist, best effort, every such
+    value the run has read before, and the values the run put on the kernel command line itself.
+    An address is known in the spelling without separators as well."""
     values: list[str] = [probes.key, probes.control] if probes else []
     values += sorted(OBSERVED)
     for instance in instances:
-        for file, names in (
-            (IDENTITY_FILE, ("serialno", "ethernet_mac")),
-            (BLUETOOTH_FILE, ("bluetooth_address", "bluetooth_salt")),
-        ):
-            try:
-                members = json.loads((instance / file).read_text())
-                values += [str(members.get(name, "")) for name in names]
-            except (OSError, ValueError, AttributeError):
-                pass
+        try:
+            members = json.loads((instance / IDENTITY_FILE).read_text())
+            values += [str(members.get(name, "")) for name in ("serialno", "ethernet_mac")]
+        except (OSError, ValueError, AttributeError):
+            pass
     values += [value.replace(":", "") for value in values if ":" in value]
     return tuple(values)
 
@@ -404,46 +387,6 @@ def read_identity_file(instance: pathlib.Path) -> tuple[bytes, dict]:
     return content, members
 
 
-def read_bluetooth_file(instance: pathlib.Path, serial: str) -> tuple[bytes, dict]:
-    """The Bluetooth file beside the identity file: private to its owner, made for `serial`, with
-    a valid address and salt. Every pattern is matched against the whole string, so a value that
-    ends in a newline is not one."""
-    path = instance / BLUETOOTH_FILE
-    if not path.is_file():
-        raise Failure(f"the instance has no {BLUETOOTH_FILE}")
-    mode = stat.S_IMODE(path.stat().st_mode)
-    if mode & 0o077:
-        raise Failure(f"{BLUETOOTH_FILE} is readable beyond its owner (mode {mode:o})")
-    content = path.read_bytes()
-    try:
-        members = json.loads(content)
-    except ValueError as problem:
-        raise Failure(f"{BLUETOOTH_FILE} is not JSON: {problem}") from problem
-    remember(members)
-    if not isinstance(members, dict) or set(members) != BLUETOOTH_MEMBERS or members["schema"] != 1:
-        raise Failure(f"{BLUETOOTH_FILE} has other members than schema 1's")
-    if members["serialno"] != serial:
-        raise Failure(f"{BLUETOOTH_FILE} was not made for the installation's serial number")
-    address = members["bluetooth_address"]
-    if not isinstance(address, str) or not MAC_PATTERN.fullmatch(address):
-        raise Failure(f"{BLUETOOTH_FILE}'s Bluetooth address is not an address")
-    if int(address[:2], 16) & 3 != 2 or address == "02:00:00:00:00:00":
-        raise Failure(
-            f"{BLUETOOTH_FILE}'s Bluetooth address is not a locally administered unicast "
-            "address of a controller"
-        )
-    salt = members["bluetooth_salt"]
-    if (
-        not isinstance(salt, str)
-        or not BLUETOOTH_SALT_PATTERN.fullmatch(salt)
-        or set(salt) == {"0"}
-    ):
-        raise Failure(
-            f"{BLUETOOTH_FILE}'s Bluetooth salt is not 64 hexadecimal digits that are not all zero"
-        )
-    return content, members
-
-
 def check_guest_matches_file(device: Device, instance: pathlib.Path) -> Identity:
     """The guest reports the installation's identity, and not the release's own."""
     _, members = read_identity_file(instance)
@@ -463,22 +406,6 @@ def check_guest_matches_file(device: Device, instance: pathlib.Path) -> Identity
         raise Failure(
             "the kernel command line does not carry exactly the installation's serial number"
         )
-    # The Bluetooth values are the host's: no argument gives them to the guest, in any spelling.
-    _, bluetooth = read_bluetooth_file(instance, members["serialno"])
-    lowered = command_line.lower()
-    for name, spellings in (
-        (
-            "address",
-            (
-                bluetooth["bluetooth_address"],
-                bluetooth["bluetooth_address"].replace(":", ""),
-                bluetooth["bluetooth_address"].replace(":", "-"),
-            ),
-        ),
-        ("salt", (bluetooth["bluetooth_salt"],)),
-    ):
-        if any(spelling.lower() in lowered for spelling in spellings):
-            raise Failure(f"the kernel command line carries the Bluetooth file's {name}")
     if not MAC_PATTERN.fullmatch(guest.ethernet) or guest.ethernet != members["ethernet_mac"]:
         raise Failure("eth0's address is not the identity file's")
     if guest.ethernet == DEFAULT_ETHERNET_MAC:
@@ -854,7 +781,6 @@ def main() -> int:
                 report_link_local(first.device)
             wifi = image_inputs(first, identity)
             file_before, _ = read_identity_file(first.instance)
-            bluetooth_before, _ = read_bluetooth_file(first.instance, identity.serial)
             if probes:
                 print(
                     "first installation: wlan0 derived from eth0, joined, the lower devices without IPv6, "
@@ -875,31 +801,9 @@ def main() -> int:
                 raise Failure("a new launch of the instance changed the identity")
             if read_identity_file(first.instance)[0] != file_before:
                 raise Failure(f"a new launch rewrote {IDENTITY_FILE}")
-            if read_bluetooth_file(first.instance, identity.serial)[0] != bluetooth_before:
-                raise Failure(f"a new launch rewrote {BLUETOOTH_FILE}")
             if image_inputs(first, identity) != wifi:
                 raise Failure("a new launch changed wlan0's address")
-            print("new launch of the same instance: identity kept, files untouched")
-            first.stop()
-
-            # An installation of an earlier build has the identity file alone: the next launch
-            # keeps that file byte for byte, and makes the Bluetooth file for it.
-            (first.instance / BLUETOOTH_FILE).unlink()
-            first.start(replacement_boot=True)
-            if not check_guest_matches_file(first.device, first.instance).same_as(identity):
-                raise Failure(
-                    "the launch of an installation with no Bluetooth file changed the identity"
-                )
-            if read_identity_file(first.instance)[0] != file_before:
-                raise Failure(
-                    f"the launch of an installation with no Bluetooth file rewrote {IDENTITY_FILE}"
-                )
-            if read_bluetooth_file(first.instance, identity.serial)[0] == bluetooth_before:
-                raise Failure(
-                    f"the launch of an installation with no Bluetooth file did not make new "
-                    f"{BLUETOOTH_FILE} values"
-                )
-            print("installation of an earlier build: identity file untouched, Bluetooth file made")
+            print("new launch of the same instance: identity kept, file untouched")
             first.stop()
 
             second = Guest(options, scratch / "second", log_path)

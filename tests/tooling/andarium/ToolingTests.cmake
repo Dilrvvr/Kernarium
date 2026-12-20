@@ -40,6 +40,18 @@ uml_add_tooling_test(
     TIMEOUT 60
 )
 
+# A device run asks the UI automation host for a system alert before it
+# installs (the kinds it names, the host that cannot be asked, that it never
+# acts on the alert) and refuses a USB-only tool for a device that is not on
+# this Mac's cable; each device runner's own use is tested with the runner.
+uml_add_tooling_test(
+    NAME ios-device-alert-precheck
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_device_alert_precheck.py
+    LABELS andarium;kernarium
+    TIMEOUT 60
+)
+
 uml_add_tooling_test(
     NAME andarium-android-runner
     COMMAND ${Python3_EXECUTABLE} -B
@@ -68,6 +80,33 @@ uml_add_tooling_test(
         ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_interface_feedback.py
         --root ${PROJECT_SOURCE_DIR}
     LABELS andarium
+    TIMEOUT 60
+)
+
+# Both applications measure Metal's shader cache as the first statement of their
+# launch entry, before anything in the process can compile a pipeline, and the
+# preview, which compiles the same entry without GuestHost's sources, carries a
+# no-op of the same name.
+uml_add_tooling_test(
+    NAME andarium-metal-shader-cache-launch
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_metal_shader_cache_launch.py
+        --root ${PROJECT_SOURCE_DIR}
+    LABELS andarium;kernarium
+    TIMEOUT 60
+)
+
+# No field of an application asks an iPad for a number, decimal or phone pad,
+# which floats there and ends the application when a tap outside it brings the
+# floating keyboard back (an iPadOS defect): the sources, tests aside, name such
+# a pad only in a statement that tests the idiom. The fixtures change one source
+# each.
+uml_add_tooling_test(
+    NAME andarium-number-pad-keyboards
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_number_pad_keyboards.py
+        --root ${PROJECT_SOURCE_DIR}
+    LABELS andarium;kernarium
     TIMEOUT 60
 )
 
@@ -107,9 +146,8 @@ uml_add_tooling_test(
     TIMEOUT 300
 )
 
-# Bluetooth for the guest is compiled into every configuration, with the
-# usage text beside it, and the preview has the condition and no usage text: the
-# resolved build settings of the tracked project.
+# No configuration compiles Bluetooth in or carries its usage text: the resolved
+# build settings of the tracked project.
 uml_add_tooling_test(
     NAME andarium-bluetooth-setting
     COMMAND ${Python3_EXECUTABLE} -B
@@ -128,7 +166,7 @@ uml_add_tooling_test(
     NAME andarium-embedded-artifacts
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_check_embedded_artifacts.py
-        CheckTests ConfigParityTests BuildPhaseTests
+        CheckTests PartitionRecordTests ConfigParityTests BuildPhaseTests
     LABELS andarium;android;package
     TIMEOUT 240
 )
@@ -140,6 +178,29 @@ uml_add_tooling_test(
         ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_check_embedded_artifacts.py
         AotTests
     LABELS andarium;android;package
+    TIMEOUT 240
+)
+
+# The kernels Kernarium embeds are held to its archive the same way, and an
+# accepted kernel built for another host/kernel ABI than the tree's fails every
+# archive, whatever is decided.
+uml_add_tooling_test(
+    NAME andarium-embedded-artifacts-kernels
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_check_embedded_artifacts.py
+        KernariumBuildPhaseTests KernelAbiTests
+    LABELS andarium;kernarium;package
+    TIMEOUT 240
+)
+
+# The x86_64 kernel is held to the application that embeds its runtime, which
+# is Deckarium, the same way.
+uml_add_tooling_test(
+    NAME andarium-embedded-artifacts-x86-kernel
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_check_embedded_artifacts.py
+        X86KernelTests
+    LABELS andarium;package
     TIMEOUT 240
 )
 
@@ -162,11 +223,14 @@ uml_add_tooling_test(
 # link to X only with the developer's own handle, none of the build host's
 # paths or a linker debug map in the host code, no test bundle or test
 # framework, no linked test-support library, none of the settings that only
-# the Simulator's runtimes read (the silent audio output), and Bluetooth LE with
-# its usage text, a load command for CoreBluetooth in every slice of the
-# application's own executable and nothing else of Bluetooth. The fixtures are
-# application bundles, some around small linked libraries, that change one
-# thing each; the executable must exist and be a whole Mach-O.
+# the Simulator's runtimes read (the silent audio output), and anything of
+# Bluetooth: its usage texts, background modes and required capabilities, and a
+# load command for CoreBluetooth in any slice of the application's code; and,
+# for the AltStore configuration, no background mode (no UIBackgroundModes key,
+# no AVKit or MediaPlayer load command, none of the types and string tables of
+# the window and the Now Playing card). The fixtures are application bundles,
+# some around small linked libraries, that change one thing each; the
+# executable must exist and be a whole Mach-O.
 uml_add_tooling_test(
     NAME andarium-release-archive
     COMMAND ${Python3_EXECUTABLE} -B
@@ -245,4 +309,16 @@ uml_add_tooling_test(
         --runner ${PROJECT_SOURCE_DIR}/tests/integration/android/run_andarium_simulator_vulkan.py
     LABELS andarium;gpu
     TIMEOUT 120
+)
+
+# A guest's start installs the uncaught-exception handler for the start record
+# it has just written, so that a crash's name and reason reach the bug report
+# (the recording is AndariumCore's `UncaughtExceptionRecordTests`).
+uml_add_tooling_test(
+    NAME andarium-uncaught-exception-note
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_uncaught_exception_note.py
+        --root ${PROJECT_SOURCE_DIR}
+    LABELS andarium
+    TIMEOUT 60
 )

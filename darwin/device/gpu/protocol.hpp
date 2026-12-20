@@ -16,13 +16,18 @@ constexpr std::uint64_t virtioGpuFeatureResourceBlob = 1ULL << 3U;
 constexpr std::uint64_t virtioGpuFeatureContextInit = 1ULL << 4U;
 // The private memory report (kernel/common/gpu/virtio_gpu_uml.h owns the wire).
 constexpr std::uint64_t virtioGpuFeatureUmlMemoryReport = 1ULL << 23U;
+// The private Virgl fence timelines: a Virgl context's submission fences
+// arrive as ring-flagged ring-0 fences, so one context's fence may be
+// answered before an earlier fence of another. The device needs no state
+// for it; the offer only tells the guest it may.
+constexpr std::uint64_t virtioGpuFeatureUmlVirglContextFence = 1ULL << 20U;
 // The private colour extension: frame descriptions and the EDID's colour
 // blocks, and, valid only with it, the two 10-bit scanout formats.
 constexpr std::uint64_t virtioGpuFeatureUmlColor = 1ULL << 22U;
 constexpr std::uint64_t virtioGpuFeatureUmlScanout10Bit = 1ULL << 21U;
-// Whether the product offers the 10-bit scanout formats. The host does not
-// present them yet; a test launcher offers them through the display's colour
-// options.
+// Whether the product offers the 10-bit scanout formats. The host presents
+// them (ten_bit.hpp), but no product offers them yet: only a test launcher
+// does, through the display's colour options.
 constexpr bool productOffersScanout10Bit = false;
 
 constexpr std::size_t gpuControlQueue = 0;
@@ -96,6 +101,25 @@ enum class GpuFormat : std::uint32_t {
 constexpr std::uint32_t gpuFormatUmlR10G10B10X2 = 0x0f01;
 constexpr std::uint32_t gpuFormatUmlR10G10B10A2 = 0x0f02;
 
+// The format R10G10B10A2_UNORM of a Virgl 3D resource (VIRGL_FORMAT_*, which
+// has no X2 variant): the kernel sends no format with a 3D SET_SCANOUT, so a
+// 10-bit 3D scanout is named by the resource's own. It is the private
+// A2 layout (R in bits 0-9) under another name.
+constexpr std::uint32_t virglFormatR10G10B10A2 = 8;
+
+// Where the Virgl2 capset keeps the formats a display can present
+// (virgl_caps_v2::scanout), a mask of one bit per Virgl format, and its size.
+// virgl_renderer.cpp checks both against the renderer's header.
+constexpr std::size_t virgl2CapsetScanoutMaskOffset = 624;
+constexpr std::size_t virglFormatMaskBytes = 64;
+
+// A 10-bit scanout format, by either name.
+[[nodiscard]] constexpr bool isScanout10BitFormat(std::uint32_t format) noexcept
+{
+    return format == gpuFormatUmlR10G10B10X2 ||
+        format == gpuFormatUmlR10G10B10A2;
+}
+
 constexpr std::uint32_t gpuFlagFence = 1U << 0U;
 constexpr std::uint32_t gpuFlagInfoRingIndex = 1U << 1U;
 constexpr std::size_t maxGpuScanouts = 16;
@@ -115,6 +139,8 @@ constexpr std::uint32_t virgl2CapsetIndex = 1;
 constexpr std::uint32_t venusCapsetIndex = 2;
 constexpr std::uint32_t contextInitCapsetMask = 0xffU;
 constexpr std::uint32_t venusContextRingCount = 64;
+// vkCreateRingMESA's command type in the Venus protocol.
+constexpr std::uint32_t venusCreateRingCommand = 188;
 constexpr std::size_t maximumContextDebugNameLength = 64;
 constexpr std::size_t gpuCommandWordSize = sizeof(std::uint32_t);
 constexpr std::size_t maximumGpuSubmitSize = 16U * 1024U * 1024U;

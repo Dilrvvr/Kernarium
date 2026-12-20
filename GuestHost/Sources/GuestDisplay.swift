@@ -30,6 +30,11 @@ struct GuestDisplayAccessibility: Equatable {
     /// appears: false while another screen covers the display or an
     /// announcement is still being spoken.
     var takesFocus = false
+    /// VoiceOver's focus is being taken elsewhere on purpose, to an element
+    /// of the application that the display shares the screen with: the
+    /// element does not take it as it appears or as the cover goes, and the
+    /// end of this is not such a moment.
+    var focusKept = false
 }
 
 struct GuestDisplayView: UIViewControllerRepresentable {
@@ -51,11 +56,15 @@ struct GuestDisplayView: UIViewControllerRepresentable {
     var touchDidBegin: (@MainActor () -> Void)?
     /// The hardware keyboard and mouse. A display with one takes the keys the
     /// system delivers to it and the system pointer's hover, buttons and
-    /// scroll; a display without leaves them to the system, as Kernarium's
-    /// does.
+    /// scroll; a display without leaves them to the system. Kernarium's
+    /// display, which has the on-screen keyboard's text input, then takes the
+    /// characters of a hardware keyboard through it.
     var hardwareInput: GuestHardwareInput?
     /// Whether the display holds the keyboard focus the hardware keys need:
-    /// the application says no while a sheet or an alert has the keys.
+    /// the application says no while a sheet or an alert has the keys. A
+    /// display with the on-screen keyboard's text input and no hardware input
+    /// takes the characters of the keys with this focus alone, and shows no
+    /// keyboard for it.
     var hardwareFocus = false
     /// The guest's stylus, when it has one: a display with it sends an Apple
     /// Pencil's touches, hover, double tap and squeeze to it, and every other
@@ -304,7 +313,7 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
     fileprivate var softwareKeyboardDidResign: (@MainActor (GuestMetalView) -> Void)?
     private var touchContacts = GuestTouchContacts<ObjectIdentifier>()
     private var guestContentSize: CGSize?
-    private var hardwareFocusWanted = false
+    fileprivate private(set) var hardwareFocusWanted = false
     fileprivate private(set) var softwareKeyboardWanted = false
     private var hoverRecognizer: UIHoverGestureRecognizer?
     private var scrollRecognizers: [UIPanGestureRecognizer] = []
@@ -328,6 +337,10 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
     /// and whether the focus was last allowed to go to it.
     private var directTouchElement: GuestDisplayElement?
     private var focusWasAllowed = false
+    /// How VoiceOver's focus is taken to the direct-touch element, and whether VoiceOver runs; a test answers
+    /// for both.
+    var postsScreenChange: (Any) -> Void = { UIAccessibility.post(notification: .screenChanged, argument: $0) }
+    var voiceOverRunning: () -> Bool = { UIAccessibility.isVoiceOverRunning }
     /// What the display last described itself as, for `didMoveToWindow`.
     private var appliedAccessibility: GuestDisplayAccessibility?
 
@@ -505,8 +518,8 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
         // not spent moving the focus there. A post before the view is in a
         // window is lost: it waits for `didMoveToWindow`.
         let mayPost = accessibility.takesFocus && window != nil
-        if mayPost, appeared || !focusWasAllowed, UIAccessibility.isVoiceOverRunning {
-            UIAccessibility.post(notification: .screenChanged, argument: element)
+        if mayPost, !accessibility.focusKept, appeared || !focusWasAllowed, voiceOverRunning() {
+            postsScreenChange(element)
         }
         focusWasAllowed = mayPost
     }
@@ -724,8 +737,13 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
         (self as? TextGuestMetalView)?.updateAssistantBar()
     }
 
+    /// Whether the system's hardware keys reach the guest through this view:
+    /// as positions, with a hardware input, or as the characters of a text
+    /// view.
+    fileprivate var takesHardwareKeys: Bool { hardwareInput != nil }
+
     func setHardwareFocus(_ wanted: Bool) {
-        hardwareFocusWanted = wanted && hardwareInput != nil
+        hardwareFocusWanted = wanted && takesHardwareKeys
         if hardwareFocusWanted || softwareKeyboardWanted {
             claimKeyboardFocus()
         } else if isFirstResponder {
@@ -1002,10 +1020,18 @@ final class TextGuestMetalView: GuestMetalView, UIKeyInput {
         }
     }
 
+    fileprivate override var takesHardwareKeys: Bool { true }
+
+    /// Characters are the guest's keys while the on-screen keyboard is
+    /// wanted, and while the view holds the hardware keyboard's focus and has
+    /// no input of its own that takes the keys as positions (which keeps them
+    /// from UIKit's text input).
+    private var wantsCharacters: Bool { softwareKeyboardWanted || (hardwareFocusWanted && hardwareInput == nil) }
+
     // Replace the system keyboard, not the first responder, while only
     // hardware keys are wanted.
     override var inputView: UIView? { softwareKeyboardWanted ? nil : emptyInputView }
-    var hasText: Bool { softwareKeyboardWanted }
+    var hasText: Bool { wantsCharacters }
     var keyboardType: UIKeyboardType = .asciiCapable
     var autocorrectionType: UITextAutocorrectionType = .no
     var autocapitalizationType: UITextAutocapitalizationType = .none
@@ -1014,7 +1040,7 @@ final class TextGuestMetalView: GuestMetalView, UIKeyInput {
     var smartInsertDeleteType: UITextSmartInsertDeleteType = .no
 
     func insertText(_ text: String) {
-        guard softwareKeyboardWanted else { return }
+        guard wantsCharacters else { return }
         for character in text {
             guard let stroke = LinuxKeyboard.stroke(for: character) else {
                 print("Kernarium: unsupported keyboard character \(character)")
@@ -1032,7 +1058,7 @@ final class TextGuestMetalView: GuestMetalView, UIKeyInput {
     }
 
     func deleteBackward() {
-        guard softwareKeyboardWanted else { return }
+        guard wantsCharacters else { return }
         sendKey(LinuxKeyboard.backspace, true)
         sendKey(LinuxKeyboard.backspace, false)
     }

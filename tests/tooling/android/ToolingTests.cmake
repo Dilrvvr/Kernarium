@@ -18,6 +18,28 @@ uml_add_tooling_test(
     TIMEOUT 300
 )
 
+# The script that starts a new guest in the host's language: its guards, run with stub
+# tools against the golden tags the host's tests read, and mutants of it.
+uml_add_tooling_test(
+    NAME lineage24-language-script
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_language_script.py
+        --source-root ${PROJECT_SOURCE_DIR}
+    LABELS android;audit
+    TIMEOUT 180
+)
+
+# The tool that makes the table of languages a new guest can start in from a release's
+# framework and Setup Wizard, run on synthetic resource tables.
+uml_add_tooling_test(
+    NAME lineage24-guest-language-table
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_guest_language_table.py
+        --source-root ${PROJECT_SOURCE_DIR}
+    LABELS android;audit
+    TIMEOUT 120
+)
+
 uml_add_tooling_test(
     NAME lineage24-aosp-patch-regenerator
     COMMAND ${Python3_EXECUTABLE} -B
@@ -159,6 +181,18 @@ uml_add_tooling_test(
     TIMEOUT 120
 )
 
+# The manifest and its accepted descriptor record every system disk partition from
+# schema 9 on, and each reader refuses a release with a partition missing, added or
+# different, or rewritten as an older schema.
+uml_add_tooling_test(
+    NAME lineage24-release-partitions
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_release_partitions.py
+        --source-root ${PROJECT_SOURCE_DIR}
+    LABELS android;audit
+    TIMEOUT 120
+)
+
 uml_add_tooling_test(
     NAME android17-macos-launcher-options
     COMMAND ${Python3_EXECUTABLE} -B
@@ -233,6 +267,18 @@ uml_add_tooling_test(
     TIMEOUT 30
 )
 
+# The timer latency proof's judge and runner, on synthetic probe output and
+# traces: a shift past the bound is decided, and a wait for a CPU is not
+# charged to the timer.  The probe is also built for the host, to check its
+# handling of the spinners.
+uml_add_tooling_test(
+    NAME android17-timer-latency
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_timer_latency.py
+    LABELS android
+    TIMEOUT 120
+)
+
 uml_add_tooling_test(
     NAME android17-guest-proc-runner
     COMMAND ${Python3_EXECUTABLE} -B
@@ -281,6 +327,17 @@ uml_add_tooling_test(
     NAME android17-colour-extension-runner
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_colour_extension_runner.py
+    LABELS android
+    TIMEOUT 60
+)
+
+# The colour policy runner's reading of a guest (the scene tool's line,
+# SurfaceFlinger's output layers, the composer's decision lines, the scanout
+# patch against the host's descriptions) and its judgment of each row.
+uml_add_tooling_test(
+    NAME android17-colour-policy-runner
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_colour_policy_runner.py
     LABELS android
     TIMEOUT 60
 )
@@ -358,19 +415,6 @@ uml_add_tooling_test(
     TIMEOUT 60
 )
 
-# The Bluetooth runner without a guest: the parsers of what the probe host and the
-# guest's dumps print, each judgement on records it must accept and records it must
-# reject (the scan record, the attribute tree, the burst's order, the notification
-# counter), the rows against a scripted guest that follows the contract and differs
-# one way at a time, and the probe application's manifest.
-uml_add_tooling_test(
-    NAME android17-bluetooth-runner
-    COMMAND ${Python3_EXECUTABLE} -B
-        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_bluetooth_runner.py
-    LABELS android
-    TIMEOUT 60
-)
-
 # The GNSS listener runner without a guest: the launcher's record of the cut parsed
 # and judged on records it must accept and records that differ one way at a time (a
 # cut that did not land is never a pass), the probe's result judged (the leak of an
@@ -395,9 +439,31 @@ uml_add_tooling_test(
     TIMEOUT 120
 )
 
+# The tests that compile or run Java, or sign a package, need the host's JDK
+# (tests/tooling/android/jdk_requirement.py says which one it is) and fail without
+# one. This states that prerequisite by itself.
+uml_add_tooling_test(
+    NAME android17-jdk-prerequisite
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_jdk_prerequisite.py
+    LABELS android
+    TIMEOUT 120
+)
+
+# That choice and that failure, against fake JDKs: which one is taken, which are
+# refused, that no such test skips or declares a skip status.
+uml_add_tooling_test(
+    NAME android17-jdk-requirement
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_jdk_requirement.py
+        --ctest ${CMAKE_CTEST_COMMAND}
+        --build-dir ${CMAKE_BINARY_DIR}
+    LABELS android
+    TIMEOUT 300
+)
+
 # The Old app compatibility shell command's logic on a plain JVM: the eligibility
-# rule, the listing, the writes and the exit statuses against a fake platform. It
-# skips (77) where the host has no JDK.
+# rule, the listing, the writes and the exit statuses against a fake platform.
 uml_add_tooling_test(
     NAME android17-oldapp-switch-command
     COMMAND ${Python3_EXECUTABLE} -B
@@ -405,14 +471,12 @@ uml_add_tooling_test(
     LABELS android
     TIMEOUT 300
 )
-set_tests_properties(android17-oldapp-switch-command PROPERTIES SKIP_RETURN_CODE 77)
 
 # The icon renderer (android/lineage-24/overlay/app_icons, the app KernariumIcons): what it shares with
 # kernarium_apps (the shell user's uid, the shape of a request, a path's rules, the sizes and bounds) on a plain
 # JVM and again with one rule removed at a time, where the named rows must fail; and, as text with a mutant for
 # each rule, what its provider, worker, drawing and service must do and must not touch, with its manifest
 # (unprivileged, direct-boot aware, a guarded provider and an isolated service, nothing else) and build file.
-# It skips (77) where the host has no JDK.
 uml_add_tooling_test(
     NAME android17-icon-renderer
     COMMAND ${Python3_EXECUTABLE} -B
@@ -420,7 +484,6 @@ uml_add_tooling_test(
     LABELS android
     TIMEOUT 600
 )
-set_tests_properties(android17-icon-renderer PROPERTIES SKIP_RETURN_CODE 77)
 
 # The launcher-application shell command (android/lineage-24/overlay/app_shortcuts) on a plain JVM:
 # the component grammar, the labels' escaping and bounds, the listing's rule, digest and icon keys,
@@ -429,8 +492,7 @@ set_tests_properties(android17-icon-renderer PROPERTIES SKIP_RETURN_CODE 77)
 # icon source's bound, the resource files' order and the exit statuses against a fake platform, and
 # again with one rule removed at a time, where the named rows must fail. It also checks the image's
 # wiring of the command (product, build check, verifier list, no policy), that the sources write and
-# open nothing, and what the Android glue must not do (as text, each rule with a mutant). It skips
-# (77) where the host has no JDK.
+# open nothing, and what the Android glue must not do (as text, each rule with a mutant).
 uml_add_tooling_test(
     NAME android17-app-shortcuts-command
     COMMAND ${Python3_EXECUTABLE} -B
@@ -438,13 +500,12 @@ uml_add_tooling_test(
     LABELS android
     TIMEOUT 900
 )
-set_tests_properties(android17-app-shortcuts-command PROPERTIES SKIP_RETURN_CODE 77)
 
 # The launcher-application runner without a guest: the probe packages (manifests read back, the bad icon and
 # the caller), the strict parsers of the command's answers (each deviation of a header, a row, a label and an
 # icon record, and of the sampler's answer), the judgement of what the tool's process holds and of the
 # renderer's two processes, and every step against a scripted guest that follows the contract and differs one
-# way at a time. It skips (77) where the host has no keytool and jarsigner.
+# way at a time.
 uml_add_tooling_test(
     NAME android17-app-shortcuts-runner
     COMMAND ${Python3_EXECUTABLE} -B
@@ -452,37 +513,18 @@ uml_add_tooling_test(
     LABELS android
     TIMEOUT 300
 )
-set_tests_properties(android17-app-shortcuts-runner PROPERTIES SKIP_RETURN_CODE 77)
 
 # The text message service's logic on a plain JVM: the PDUs it builds, read back
 # with the platform's own UTF-16 decoder, the request's parsing and the answers,
 # the delivery record (never twice, at every point a request can end at), and the
 # host channel's server, frame and admission over stand-ins for the platform's
-# socket classes. It compiles with --release 14, the lowest its sources need, and
-# skips (77) where the first javac on PATH is older or there is none.
+# socket classes. It compiles with --release 14, the lowest its sources need.
 uml_add_tooling_test(
     NAME android17-sms-service
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_sms_service.py
     LABELS android
     TIMEOUT 300
-)
-set_tests_properties(android17-sms-service PROPERTIES SKIP_RETURN_CODE 77)
-
-# That skip: the runner returns 77 for a missing or older JDK first on PATH, and
-# the registration above declares 77 a skip rather than a failure.
-uml_add_tooling_test(
-    NAME android17-sms-service-skips-without-jdk14
-    COMMAND ${Python3_EXECUTABLE} -B
-        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_jdk_requirement_skip.py
-        --runner ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_sms_service.py
-        --ctest ${CMAKE_CTEST_COMMAND}
-        --build-dir ${CMAKE_BINARY_DIR}
-        --test android17-sms-service
-        --subject "sms service"
-        --minimum 14
-    LABELS android
-    TIMEOUT 60
 )
 
 # The display edges helper: its manifest, allowlist, module and policy sources
@@ -491,8 +533,7 @@ uml_add_tooling_test(
 # plain JVM against the golden file that the host's tests read too and a fake
 # overlay manager, display and clock (grammar, shapes, containment, slots,
 # trial, budget, quarantine, and the engine killed at each step of a run), and
-# its Android glue compiled against stand-ins for the platform classes. It
-# skips (77) where the host has no JDK.
+# its Android glue compiled against stand-ins for the platform classes.
 uml_add_tooling_test(
     NAME android17-edges-helper
     COMMAND ${Python3_EXECUTABLE} -B
@@ -500,7 +541,6 @@ uml_add_tooling_test(
     LABELS android
     TIMEOUT 300
 )
-set_tests_properties(android17-edges-helper PROPERTIES SKIP_RETURN_CODE 77)
 
 # The display edges runner without a guest: the golden file's reading, its model
 # of what a body requires against the cutout strings of the file, its comparison
@@ -523,7 +563,7 @@ uml_add_tooling_test(
 # the golden frames that the host's tests read too (the frames byte for byte, what the tool refuses, text and picture
 # bounds, pacing, change detection, the picture's order and budget, commands and their answers, and the tool's
 # lifetime on real streams); the same again with one rule removed at a time, where the named test must fail; and its
-# Android glue compiled against stand-ins for the platform classes. It skips (77) where the host has no JDK.
+# Android glue compiled against stand-ins for the platform classes.
 uml_add_tooling_test(
     NAME android17-media-bridge
     COMMAND ${Python3_EXECUTABLE} -B
@@ -531,7 +571,6 @@ uml_add_tooling_test(
     LABELS android
     TIMEOUT 900
 )
-set_tests_properties(android17-media-bridge PROPERTIES SKIP_RETURN_CODE 77)
 
 # The media bridge guest runner without a guest: its decoder and encoders against every
 # vector of the golden file, the order, serial, picture and rate judgement of a
@@ -652,6 +691,41 @@ uml_add_tooling_test(
     TIMEOUT 60
 )
 
+# The fingerprint sensor's host-side codec without a guest: the guest's golden frames
+# and C++ constants against what the codec produces and refuses, and the contract's
+# rules for frames, streams and the order of a link.
+uml_add_tooling_test(
+    NAME android17-biometric-wire
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_biometric_wire.py
+    LABELS android
+    TIMEOUT 60
+)
+
+# The fingerprint proof's phone stand-in without a guest: the handshake, the tag a
+# match returns and an AUTH must carry, the scenario's queue and default (a default of
+# hold stops the sensor's retry), a held request and its CANCEL, the faults it must
+# survive and the log (no nonce, tag or secret).
+uml_add_tooling_test(
+    NAME android17-biometric-responder
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_biometric_responder.py
+    LABELS android
+    TIMEOUT 120
+)
+
+# The fingerprint proof's runner without a guest: its parsers, the verdict rules, the
+# reading of the caller probe, how stages are reported and the exit status (an
+# illegal instruction fails the run), the launcher command, the responder handle and
+# the commands it sends against the probe application's source.
+uml_add_tooling_test(
+    NAME android17-biometric-runner
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_biometric_runner.py
+    LABELS android
+    TIMEOUT 120
+)
+
 # The text-message runner without a guest: its frames and requests against the
 # golden file, the record file it writes, its readers of the guest's logs and
 # dumps, its judgements of a round of rows, its host and adb-server client
@@ -668,8 +742,7 @@ uml_add_tooling_test(
 # The text message holder on the host: its source compiled as it is and run
 # against the handoff socket as init makes it (bound, not listening), a vsock
 # port stood in for by a unix socket, the waker's property, the descriptor
-# passed to the service alone, and the next wake after a session. It skips (77)
-# where the host has no C++ compiler.
+# passed to the service alone, and the next wake after a session.
 uml_add_tooling_test(
     NAME android17-sms-holder
     COMMAND ${Python3_EXECUTABLE} -B
@@ -677,7 +750,6 @@ uml_add_tooling_test(
     LABELS android
     TIMEOUT 300
 )
-set_tests_properties(android17-sms-holder PROPERTIES SKIP_RETURN_CODE 77)
 
 # The keyboard and mouse runner's reading of the guest's input dump and of the
 # probe's log, its VNC client's wire, and its key table against the launcher's.
@@ -701,8 +773,7 @@ uml_add_tooling_test(
 
 # The front camera runner without a guest: the chart read at each of a frame's
 # turns and mirrors, the probe's statement and the camera service's dump, the
-# verdict for each camera, and the probe application's package (skipped where the
-# host has no keytool and jarsigner).
+# verdict for each camera, and the probe application's package.
 uml_add_tooling_test(
     NAME android17-camera-front-runner
     COMMAND ${Python3_EXECUTABLE} -B
@@ -757,10 +828,7 @@ uml_add_tooling_test(
     TIMEOUT 30
 )
 
-# The guest half of the clipboard bridge, compiled and run on the host's JDK. It
-# skips (77) where the host has no C++ compiler or no JDK 17 or newer (a macOS
-# host with no JDK installed included); any other javac that cannot report its
-# version fails.
+# The guest half of the clipboard bridge, compiled and run on the host's JDK.
 uml_add_tooling_test(
     NAME lineage24-clipboard-guest
     COMMAND ${Python3_EXECUTABLE} -B
@@ -768,7 +836,6 @@ uml_add_tooling_test(
     LABELS android
     TIMEOUT 120
 )
-set_tests_properties(lineage24-clipboard-guest PROPERTIES SKIP_RETURN_CODE 77)
 
 uml_add_tooling_test(
     NAME lineage24-clipboard-relay-mutants
@@ -777,24 +844,6 @@ uml_add_tooling_test(
     LABELS android
     TIMEOUT 120
 )
-set_tests_properties(lineage24-clipboard-relay-mutants PROPERTIES SKIP_RETURN_CODE 77)
-
-# That skip: the runner returns 77 for a missing tool or an old JDK first on
-# PATH, and the registration above declares 77 a skip rather than a failure.
-uml_add_tooling_test(
-    NAME lineage24-clipboard-guest-skips-without-jdk17
-    COMMAND ${Python3_EXECUTABLE} -B
-        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_jdk_requirement_skip.py
-        --runner ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_clipboard_guest.py
-        --ctest ${CMAKE_CTEST_COMMAND}
-        --build-dir ${CMAKE_BINARY_DIR}
-        --test lineage24-clipboard-guest
-        --subject "clipboard guest"
-        --minimum 17
-        --also clang++
-    LABELS android
-    TIMEOUT 60
-)
 
 uml_add_tooling_test(
     NAME android17-speech-engine
@@ -802,21 +851,6 @@ uml_add_tooling_test(
         ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_speech_engine.py
     LABELS android
     TIMEOUT 120
-)
-set_tests_properties(android17-speech-engine PROPERTIES SKIP_RETURN_CODE 77)
-
-uml_add_tooling_test(
-    NAME android17-speech-engine-skips-without-jdk17
-    COMMAND ${Python3_EXECUTABLE} -B
-        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_jdk_requirement_skip.py
-        --runner ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_speech_engine.py
-        --ctest ${CMAKE_CTEST_COMMAND}
-        --build-dir ${CMAKE_BINARY_DIR}
-        --test android17-speech-engine
-        --subject "speech engine"
-        --minimum 17
-    LABELS android
-    TIMEOUT 60
 )
 
 uml_add_tooling_test(
@@ -829,12 +863,17 @@ uml_add_tooling_test(
 
 # The Android CTS campaign without a guest: its tracked module and known-failure lists, the
 # planner and shards, tradefed's arguments, the resume of a campaign folder, the followup jobs,
-# the verdict, the device worker against a stand-in device, and the aapt stand-in.
-uml_add_tooling_test(
-    NAME android17-cts-campaign
-    COMMAND ${Python3_EXECUTABLE} -B
-        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_android_cts_campaign.py
-        --source-root ${PROJECT_SOURCE_DIR}
-    LABELS android;cts
-    TIMEOUT 180
-)
+# the verdict, the device worker against a stand-in device, and the aapt stand-in. The device
+# worker's waits are real, so the tests run in three shares that each take a third of the time.
+set(_uml_cts_campaign_shares 3)
+foreach(_uml_cts_campaign_share RANGE 1 ${_uml_cts_campaign_shares})
+    uml_add_tooling_test(
+        NAME android17-cts-campaign-${_uml_cts_campaign_share}
+        COMMAND ${Python3_EXECUTABLE} -B
+            ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_android_cts_campaign.py
+            --source-root ${PROJECT_SOURCE_DIR}
+            --part ${_uml_cts_campaign_share}/${_uml_cts_campaign_shares}
+        LABELS android;cts
+        TIMEOUT 180
+    )
+endforeach()

@@ -4,7 +4,9 @@
 The repository holds the files the release tools read (the input list, the lock,
 the disk policy, the kernel descriptor, a few producer files) and nothing else.
 The candidate is what `build.sh --output-dir` leaves: one synthetic EROFS image
-per compression variant and the inventories the variants share.
+per compression variant and the inventories the variants share. The releases it
+publishes are of the current (Arch Linux) schema; `debian_release` rewrites one
+as the Debian 13 release of an earlier schema, which only a descriptor accepts.
 """
 
 from __future__ import annotations
@@ -35,7 +37,43 @@ from erofs_fixture import synthetic_erofs_image  # noqa: E402
 RELATIVE = "tools/rootfs/steam-x86_64"
 RELEASE_ID = "20261201-x1"
 LEGACY_INSTALLER_VERSION = "1"
-DIRECTORY = f"deckarium-debian13-x86_64-4k-{RELEASE_ID}"
+# The installer record of a release of schema 3 or 4.
+INSTALLER = {
+    "manifest": "steam_client_steamrt64",
+    "manifest_version": LEGACY_INSTALLER_VERSION,
+    "package": "fixture.zip",
+    "package_sha256": "11" * 32,
+    "member": "steamrt64/steam",
+    "member_size": 7,
+    "member_sha256": "22" * 32,
+}
+DIRECTORY = f"{image_release.DIRECTORY_PREFIX}{RELEASE_ID}"
+LEGACY_DIRECTORY = f"{image_release.LEGACY_DIRECTORY_PREFIX}{RELEASE_ID}"
+ARCH_SNAPSHOT = "2026/12/15"
+# The fixture's own lock: the keys a schema 6 lock has, with synthetic values. Its graphics
+# digest is that of the fixture's copy of the pinned sources, added when the repository is made.
+LOCK = {
+    "schema": 6,
+    "arch_snapshot": ARCH_SNAPSHOT,
+    "arch_repositories": {"core": "01" * 32, "extra": "02" * 32},
+    "arch_keyring": {
+        "package": "archlinux-keyring",
+        "version": "20261204-1",
+        "sha256": "03" * 32,
+        "size": 1273506,
+        "master_keys": ["04" * 20],
+    },
+    "debian_snapshot": "20261203T144808Z",
+    "host_packages": [
+        {
+            "name": "pacman-package-manager",
+            "version": "7.0.0-1",
+            "filename": "pool/main/p/pacman-package-manager/pacman_7.0.0-1_amd64.deb",
+            "sha256": "05" * 32,
+            "size": 549976,
+        }
+    ],
+}
 INPUT_LIST = """# list
 input	tools/rootfs/producer.sh	shared helpers
 input	tools/rootfs/steam-x86_64/build.sh	the entry point
@@ -67,10 +105,13 @@ TEXT_FILES = {
     f"{RELATIVE}/verify-image.py": "# audit\n",
 }
 VULKAN_FILES = ("sources.tsv", "patches/mesa/series.tsv", "patches/venus-protocol/series.tsv")
+# The prepared roots a build is made in: the policy and the package inventories of the builder and base roots.
+POLICY_DIGEST = "11" * 32
+INVENTORY_DIGESTS = {"builder.packages.tsv": "33" * 32, "base.packages.tsv": "44" * 32}
 
 
-def load_tool(name: str, file: str):
-    specification = importlib.util.spec_from_file_location(name, PRODUCER / file)
+def load_tool(name: str, file: str, directory: Path = PRODUCER):
+    specification = importlib.util.spec_from_file_location(name, directory / file)
     assert specification and specification.loader
     module = importlib.util.module_from_spec(specification)
     sys.modules[name] = module
@@ -190,13 +231,22 @@ class Fixture:
             json.dumps(DISK_POLICY, indent=2) + "\n",
         )
         write(self.repo, image_release.KERNEL_DESCRIPTOR, KERNEL_DESCRIPTOR)
-        shutil.copyfile(PRODUCER / "sources.json", self.repo / image_release.LOCK)
         for relative in VULKAN_FILES:
             (self.repo / "tools/rootfs/vulkan" / relative).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(
                 ROOT / "tools/rootfs/vulkan" / relative,
                 self.repo / "tools/rootfs/vulkan" / relative,
             )
+        sources = (self.repo / "tools/rootfs/vulkan/sources.tsv").read_bytes()
+        write(
+            self.repo,
+            image_release.LOCK,
+            json.dumps(
+                {**LOCK, "guest_graphics_sources_sha256": hashlib.sha256(sources).hexdigest()},
+                indent=2,
+            )
+            + "\n",
+        )
         for relative, text in TEXT_FILES.items():
             write(self.repo, relative, text)
         for relative in image_release.licences.LOCAL_NOTICE_SOURCES.values():
@@ -222,7 +272,11 @@ class Fixture:
             )
         return {
             **lock,
-            "policy_sha256": "11" * 32,
+            "policy_sha256": POLICY_DIGEST,
+            "payloads": [
+                {"url": f"prepared:arch-{ARCH_SNAPSHOT}", "file": name, "sha256": digest}
+                for name, digest in INVENTORY_DIGESTS.items()
+            ],
             # What the build records of its own tree, by the code a build runs.
             "build_inputs": self.provenance_tool.consumed_inputs(
                 self.repo, self.repo / image_release.INPUT_LIST
@@ -238,6 +292,11 @@ class Fixture:
             ],
             "vulkan_runtime": runtime,
             "vulkan_runtime_receipt_sha256": "22" * 32,
+            "vulkan_runtime_prepared_roots": {
+                "policy_sha256": POLICY_DIGEST,
+                "builder_packages_sha256": INVENTORY_DIGESTS["builder.packages.tsv"],
+                "base_packages_sha256": INVENTORY_DIGESTS["base.packages.tsv"],
+            },
         }
 
     def audit_receipt(self, image: bytes, binaries: bytes, **changes: object) -> str:
@@ -266,8 +325,27 @@ class Fixture:
             self.repo, tracked=True
         )
 
-    def make_candidate(self, **overrides: object) -> Path:
-        """The producer's output directory for all three variants."""
+    @staticmethod
+    def package_notice(name: str, terms: str) -> bytes:
+        """The notice an Arch package leaves: its declared licence and a licence file that names a holder."""
+        return (
+            f"Declared licence: {terms}\n== package file usr/share/licenses/{name}/LICENSE ==\n"
+            f"Copyright (c) Fixture holder\nFixture notice for {name}\n"
+        ).encode()
+
+    def make_candidate(
+        self,
+        *,
+        pending: tuple[str, ...] = (),
+        listed: list[str] | None = None,
+        **overrides: object,
+    ) -> Path:
+        """The producer's output directory for all three variants.
+
+        Each name in `pending` is an installed package whose licence the producer could not put in
+        reviewed terms: its row carries none. The candidate's manifest lists them (`listed`: that
+        list, when a test needs it to say something else).
+        """
         candidate = self.root / "candidate"
         shutil.rmtree(candidate, ignore_errors=True)
         binaries = b"path\tformat\tarchitecture\nusr/bin/bash\tELF\tAMD64\n"
@@ -284,35 +362,34 @@ class Fixture:
         (common / "builder.json").write_text(
             json.dumps(
                 {
-                    "os": "Debian GNU/Linux 13 (trixie)",
+                    "os": "Arch Linux",
                     "architecture": "x86_64",
                     "mkfs_erofs": "mkfs.erofs 1.8.10",
-                    "mmdebstrap": "mmdebstrap 1.5.7",
+                    "pacman": "pacman 7.0.0",
                 }
             )
             + "\n"
         )
         notices = image_release.licences
-        (common / "packages.tsv").write_text(notices.PACKAGE_HEADER + "\nbash\t5.2\tamd64\n")
+        # One package with reviewed terms, and the pending ones: a row carries no terms for them.
+        packages = sorted([("bash", "MIT"), *((name, "") for name in pending)])
+        listing = "".join(f"{name}\t5.2\tx86_64\n" for name, _ in packages)
+        (common / "packages.tsv").write_text(notices.PACKAGE_HEADER + "\n" + listing)
         (common / "binaries.tsv").write_bytes(binaries)
-        data = b"Fixture notice\n"
-        checksum = notices.digest(data)
         components = self.direct_rows()
-        rows = [
-            ("bash", "5.2", "amd64", "", checksum),
-            *(
-                (name, version, arch, terms, notices.digest(notice))
-                for name, version, arch, terms, notice in components
-            ),
-        ]
-        notices.write_inventory(
-            common / "licences.tsv",
-            common / "copyrights.tar.gz",
-            rows,
-            {checksum: data, **{notices.digest(row[4]): row[4] for row in components}},
-        )
+        rows = []
+        texts = {}
+        for name, terms in packages:
+            data = self.package_notice(name, terms or "Fixture terms nobody reviewed")
+            rows.append((name, "5.2", "x86_64", terms, notices.digest(data)))
+            texts[notices.digest(data)] = data
+        for name, version, arch, terms, notice in components:
+            rows.append((name, version, arch, terms, notices.digest(notice)))
+            texts[notices.digest(notice)] = notice
+        notices.write_inventory(common / "licences.tsv", common / "copyrights.tar.gz", rows, texts)
+        names = notices.pending_names(rows) if listed is None else listed
         (candidate / notices.CANDIDATE_MANIFEST).write_text(
-            json.dumps({"pending_licences": []}) + "\n"
+            json.dumps({"pending_licences": names}) + "\n"
         )
         self.sum(candidate)
         return candidate
@@ -358,8 +435,73 @@ class Fixture:
         )
         commit(self.repo, "accept")
 
-    def legacy_descriptor(self, release: Path, packages: str, licences: str) -> str:
-        """Construct a historical release and its matching descriptor without using the publisher."""
+    @staticmethod
+    def debian_manifest(manifest: dict, schema: int) -> dict:
+        """`manifest` as the Debian 13 release of an earlier schema (3, 4 or 5) records the image.
+
+        Its inventory entries are the manifest's own: a test that changes a file rebinds them.
+        """
+        debian = json.loads(json.dumps(manifest))
+        debian["schema_version"] = schema
+        debian["product_family"] = image_release.LEGACY_PRODUCT_FAMILY
+        debian["directory_name"] = image_release.LEGACY_DIRECTORY_PREFIX + debian["release_id"]
+        debian["source"].pop("arch_snapshot")
+        debian["source"].update(
+            debian_snapshot="20261203T144808Z", debian_security_snapshot="20261203T194348Z"
+        )
+        builder = debian["producer"]["builder"]
+        builder.pop("pacman")
+        builder.update(os="Debian GNU/Linux 13 (trixie)", mmdebstrap="mmdebstrap 1.5.7")
+        if schema < image_release.NO_INSTALLER_SCHEMA:
+            debian["installer"] = dict(INSTALLER)
+        if schema == image_release.LEGACY_SCHEMA_VERSION:
+            debian.pop("pending_licences")
+            debian["inventory"] = [
+                entry
+                for entry in debian["inventory"]
+                if entry["path"] != image_release.licences.COPYRIGHTS
+            ]
+        return debian
+
+    @staticmethod
+    def descriptor_text(manifest: dict, manifest_sha256: str) -> str:
+        """The descriptor that accepts a release of any supported schema."""
+        values = image_release.acceptance_values(manifest, manifest_sha256)
+        fields = list(image_release.ACCEPTANCE_FIELDS)
+        if manifest["schema_version"] < image_release.NO_INSTALLER_SCHEMA:
+            fields.append(("INSTALLER_SHA256", False))
+        lines = []
+        for suffix, numeric in fields:
+            key = image_release.PREFIX + suffix
+            value = values[key]
+            lines.append(f"{key}={value if numeric else repr(value)}\n")
+        return "".join(lines)
+
+    @staticmethod
+    def rewrite_as_debian(release: Path, manifest: dict) -> Path:
+        """Write `manifest` (a Debian one) as the release's and name the directory for it."""
+        path = release / image_release.MANIFEST
+        path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+        return release.rename(release.with_name(manifest["directory_name"]))
+
+    def debian_release(self, release: Path) -> tuple[Path, str]:
+        """Rewrite a published release as the schema 5 Debian release; its path and descriptor.
+
+        Its files are the release's own. Only a descriptor accepts it, never the tracked tree.
+        """
+        manifest = self.debian_manifest(
+            image_release.load_manifest(release), image_release.NO_INSTALLER_SCHEMA
+        )
+        manifest["pending_licences"] = []
+        moved = self.rewrite_as_debian(release, manifest)
+        digest = image_release.sha256_file(moved / image_release.MANIFEST)
+        return moved, self.descriptor_text(manifest, digest)
+
+    def legacy_descriptor(self, release: Path, packages: str, licences: str) -> tuple[Path, str]:
+        """Construct a historical (schema 3) release and its descriptor without the publisher.
+
+        The release is renamed for its own family; the new path and the descriptor are returned.
+        """
         manifest = image_release.load_manifest(release)
         archive = image_release.licences.COPYRIGHTS
         (release / archive).unlink()
@@ -370,15 +512,7 @@ class Fixture:
         receipt["schema"] = image_release.LEGACY_AUDIT_SCHEMA
         receipt.pop("direct_licences")
         audit.write_text(json.dumps(receipt))
-        installer = {
-            "manifest": "steam_client_steamrt64",
-            "manifest_version": LEGACY_INSTALLER_VERSION,
-            "package": "fixture.zip",
-            "package_sha256": "11" * 32,
-            "member": "steamrt64/steam",
-            "member_size": 7,
-            "member_sha256": "22" * 32,
-        }
+        installer = INSTALLER
         provenance_path = release / "inventory/provenance.json"
         provenance = json.loads(provenance_path.read_text())
         provenance_path.write_text(
@@ -390,32 +524,13 @@ class Fixture:
                 }
             )
         )
-        legacy = {
-            **manifest,
-            "schema_version": image_release.LEGACY_SCHEMA_VERSION,
-            "installer": installer,
-        }
-        legacy.pop("pending_licences")
-        legacy["inventory"] = []
-        for entry in manifest["inventory"]:
+        legacy = self.debian_manifest(manifest, image_release.LEGACY_SCHEMA_VERSION)
+        for entry in legacy["inventory"]:
             path = release / entry["path"]
-            if entry["path"] != archive:
-                legacy["inventory"].append(
-                    {
-                        **entry,
-                        "size": path.stat().st_size,
-                        "sha256": image_release.sha256_file(path),
-                    }
-                )
-        path = release / image_release.MANIFEST
-        path.write_text(json.dumps(legacy, indent=2, sort_keys=True) + "\n")
-        values = image_release.acceptance_values(legacy, image_release.sha256_file(path))
-        lines = []
-        for suffix, numeric in (*image_release.ACCEPTANCE_FIELDS, ("INSTALLER_SHA256", False)):
-            key = image_release.PREFIX + suffix
-            value = values[key]
-            lines.append(f"{key}={value if numeric else repr(value)}\n")
-        return "".join(lines)
+            entry.update(size=path.stat().st_size, sha256=image_release.sha256_file(path))
+        moved = self.rewrite_as_debian(release, legacy)
+        digest = image_release.sha256_file(moved / image_release.MANIFEST)
+        return moved, self.descriptor_text(legacy, digest)
 
     def install(self, release: Path) -> Path:
         return self.accepter.install(

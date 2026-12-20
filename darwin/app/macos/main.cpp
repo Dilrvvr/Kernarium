@@ -8,6 +8,7 @@
 #include "camera/camera_layout.hpp"
 #include "camera/camera_source.hpp"
 #include "camera/in_process_service.hpp"
+#include "video/encoder_discovery_exit.hpp"
 #include "video/in_process_service.hpp"
 #include "video/virtio_video_device.hpp"
 #include "video/virtio_video_encoder_device.hpp"
@@ -25,6 +26,7 @@
 #include "gpu/native_display_application.hpp"
 #include "gpu/protocol.hpp"
 #include "hardware_input_bridge.hpp"
+#include "kernel_command_line.hpp"
 #include "input/virtio/hardware_input.hpp"
 #include "input/virtio/in_process_service.hpp"
 #include "launcher.hpp"
@@ -32,9 +34,13 @@
 #include "guest_memory_argument.hpp"
 #include "options.hpp"
 #include "start_descriptors.hpp"
+#include "platform/apple/autorelease_scope.hpp"
 #include "platform/guest_timer_mask.hpp"
 #include "platform/microphone_authorization.hpp"
 #include "restart_loop_guard.hpp"
+#include "guest_end/end_on_unwind.hpp"
+#include "guest_end/exit_drain.hpp"
+#include "guest_end/host_fault.hpp"
 #include "sockets/socket_paths.hpp"
 #include "statistics_report.hpp"
 #include "uml/emulator.h"
@@ -107,12 +113,6 @@ make_location_source(std::string_view specification, std::string &error)
 	return uml::gnss::makeSyntheticSource(specification, error);
 #endif
 }
-
-constexpr char host_fault_prefix[] = "Darwin UML host signal ";
-constexpr char host_fault_pc_prefix[] = " at pc=0x";
-constexpr char host_fault_address_prefix[] = " address=0x";
-constexpr std::size_t host_fault_hex_digits = sizeof(std::uintptr_t) * 2U;
-constexpr std::size_t host_fault_message_capacity = 128;
 
 struct AppForward final {
 	std::uint16_t host_port{};
@@ -241,85 +241,22 @@ private:
 	void *context_{};
 };
 
-template<std::size_t Size>
-char *append_host_fault_literal(char *output,
-				const char (&literal)[Size]) noexcept
+/* A terminating signal's last step before the default action: the same
+ * settling, with the time the guest's own exit has. */
+void settle_before_termination(int) noexcept
 {
-	for (std::size_t index = 0; index + 1U < Size; ++index)
-		*output++ = literal[index];
-	return output;
-}
-
-char *append_host_fault_signal(char *output, int signal) noexcept
-{
-	constexpr std::size_t decimal_digits =
-		std::numeric_limits<unsigned int>::digits10 + 1U;
-	char reversed[decimal_digits];
-	std::size_t count = 0;
-	unsigned int magnitude = static_cast<unsigned int>(signal);
-	if (signal < 0) {
-		*output++ = '-';
-		magnitude = 0U - magnitude;
-	}
-	do {
-		reversed[count++] = static_cast<char>('0' + magnitude % 10U);
-		magnitude /= 10U;
-	} while (magnitude != 0U);
-	while (count != 0U)
-		*output++ = reversed[--count];
-	return output;
-}
-
-char *append_host_fault_hex(char *output, std::uintptr_t value) noexcept
-{
-	constexpr char digits[] = "0123456789abcdef";
-	for (std::size_t index = host_fault_hex_digits; index != 0U; --index) {
-		const auto shift = (index - 1U) * 4U;
-		*output++ = digits[(value >> shift) & 0xfU];
-	}
-	return output;
-}
-
-void host_fault(int signal, siginfo_t *info, void *context_pointer) noexcept
-{
-	auto &context = *static_cast<ucontext_t *>(context_pointer);
-	const auto pc = static_cast<std::uintptr_t>(
-		__darwin_arm_thread_state64_get_pc(context.uc_mcontext->__ss));
-	const auto address = reinterpret_cast<std::uintptr_t>(info->si_addr);
-	static_assert((sizeof(host_fault_prefix) - 1U) +
-			      (std::numeric_limits<unsigned int>::digits10 + 2U) +
-			      (sizeof(host_fault_pc_prefix) - 1U) +
-			      host_fault_hex_digits +
-			      (sizeof(host_fault_address_prefix) - 1U) +
-			      host_fault_hex_digits + 1U <=
-		      host_fault_message_capacity);
-	char message[host_fault_message_capacity];
-	char *output = message;
-	output = append_host_fault_literal(output, host_fault_prefix);
-	output = append_host_fault_signal(output, signal);
-	output = append_host_fault_literal(output, host_fault_pc_prefix);
-	output = append_host_fault_hex(output, pc);
-	output = append_host_fault_literal(output, host_fault_address_prefix);
-	output = append_host_fault_hex(output, address);
-	*output++ = '\n';
-	(void)write(STDERR_FILENO, message,
-		    static_cast<std::size_t>(output - message));
-	/* This path never unwinds, so the bound socket paths would survive the
-	 * process and block the next run on the same names. */
-	::uml::device::remove_registered_socket_paths();
-	_exit(128 + signal);
+	(void)::uml::device::drain_before_exit(::uml::device::exit_drain_bound);
 }
 
 void install_host_faults()
 {
-	constexpr std::array signals{SIGABRT, SIGBUS, SIGSEGV, SIGILL};
-	struct sigaction action {};
-	action.sa_sigaction = host_fault;
-	action.sa_flags = SA_SIGINFO | SA_ONSTACK;
-	sigemptyset(&action.sa_mask);
-	for (const int signal : signals)
-		if (sigaction(signal, &action, nullptr) < 0)
-			std::abort();
+	try {
+		::uml::device::install_host_faults(
+			::uml::device::HostFaultEnd::exit_process);
+	} catch (const std::system_error &error) {
+		std::fprintf(stderr, "%s\n", error.what());
+		std::abort();
+	}
 }
 
 /* A write to a socket whose peer has gone must fail with EPIPE, not kill the
@@ -663,8 +600,8 @@ PreparedArguments prepare_host_arguments(
 		 * launcher's own argument, made from its --wide-colour-boot-arg:
 		 * no word of any other launcher, however it is spelled or quoted,
 		 * names the property. */
-		if (argument.find(uml::app::wide_colour_property) !=
-		    std::string_view::npos) {
+		if (uml::android::mentionsKey(argument,
+					      uml::app::wide_colour_property)) {
 			if (!configuration.states_wide_colour ||
 			    argument != uml::app::wide_colour_argument)
 				throw std::invalid_argument(
@@ -1061,6 +998,10 @@ bool informational_option(std::string_view argument)
 
 using VirtioService = std::unique_ptr<uml::gpu::InProcessVhostUserService>;
 
+/* How long the end of the process waits for the device services' threads to
+ * end together. */
+constexpr std::chrono::milliseconds services_exit_bound{3000};
+
 /* Wakes a guest that suspended itself when its GNSS receiver has output that
  * nobody takes, as a phone's receiver wakes its processor. The wake can wait
  * on the guest's console, so it runs on a thread of its own, and requests that
@@ -1284,42 +1225,65 @@ struct BootServices final {
 	std::shared_ptr<uml::input::virtio::script::Targets> input_targets;
 #endif
 
+	/* Stops every service, one after another. */
 	void stop() noexcept
+	{
+		detach_feeds();
+		visit([](auto &service) { service.stop(); });
+	}
+
+	/* Stops every service at the end of the process: each is asked first, so
+	 * their threads wind down together, then waited for until `deadline`. A
+	 * service whose device does not return by then is left to the process's
+	 * end, and the number of those is the result. */
+	[[nodiscard]] std::size_t stop_for_exit(
+		std::chrono::steady_clock::time_point deadline) noexcept
+	{
+		detach_feeds();
+		visit([](auto &service) { service.requestStop(); });
+		std::size_t left = 0;
+		visit([&](auto &service) {
+			if (!service.joinBefore(deadline))
+				++left;
+		});
+		return left;
+	}
+
+private:
+	/* What feeds the input services stops first. */
+	void detach_feeds() noexcept
 	{
 #if UML_APP_INPUT_SCRIPT
 		if (input_targets)
 			input_targets->detach();
-		if (stylus)
-			stylus->stop();
 #endif
 		if (hardware_bridge)
 			hardware_bridge->detach();
-		if (hardware_pointer)
-			hardware_pointer->stop();
-		if (hardware_mouse)
-			hardware_mouse->stop();
-		if (hardware_keyboard)
-			hardware_keyboard->stop();
-		if (side_keys)
-			side_keys->stop();
-		if (touchscreen)
-			touchscreen->stop();
-		if (camera)
-			camera->stop();
-		if (gnss)
-			gnss->stop();
-		if (vsock)
-			vsock->stop();
-		if (audio)
-			audio->stop();
-		if (battery)
-			battery->stop();
-		if (video)
-			video->stop();
-		if (video_encoder)
-			video_encoder->stop();
-		if (console)
-			console->stop();
+	}
+
+	/* Calls `function` on each service that exists, the last device first. */
+	template<typename Function> void visit(Function &&function) noexcept
+	{
+		const auto each = [&](auto &service) {
+			if (service)
+				function(*service);
+		};
+#if UML_APP_INPUT_SCRIPT
+		each(stylus);
+#endif
+		each(hardware_pointer);
+		each(hardware_mouse);
+		each(hardware_keyboard);
+		each(side_keys);
+		each(touchscreen);
+		each(camera);
+		each(gnss);
+		each(vsock);
+		each(audio);
+		each(battery);
+		each(video);
+		each(video_encoder);
+		each(console);
 	}
 };
 
@@ -1528,6 +1492,10 @@ public:
 								shared_memory_regions_,
 							.deviceMemoryLimit =
 								device_memory_limit_,
+							/* Only the x86-64 product serves ray
+							 * tracing to its guest. */
+							.allowRayTracing =
+								DARWIN_UML_X86_64_USERSPACE_ONLY != 0,
 							.colour = prepared_.gpu.colour,
 						});
 			} catch (const std::exception &error) {
@@ -1672,13 +1640,47 @@ public:
 	/* Ends the launch: the network first, then what the boot left. */
 	void finish() noexcept
 	{
+		/* Once: an exception that left the run ends the launch through
+		 * EndOnUnwind, and nothing ends it twice. */
+		if (std::exchange(finished_, true))
+			return;
+		/* The process leaves through _Exit, which releases nothing: what
+		 * Metal and the display autoreleased on this thread while the
+		 * services ended goes with this pool, and the GPU service is
+		 * destroyed here, with its renderer, display and presentation, not
+		 * left to the process's end. */
+		const uml::platform::apple::AutoreleaseScope pool;
 		stats_.reset();
 		if (network_)
 			network_->shutdown();
 		vsock_forwarder_.reset();
-		services_.stop();
-		if (gpu_service_)
+		/* Each service has its own thread, and a device that does not
+		 * return ends the wait at the bound: the process leaves through
+		 * _Exit right after, which ends the thread with it. */
+		if (const auto left = services_.stop_for_exit(
+			    std::chrono::steady_clock::now() + services_exit_bound);
+		    left != 0) {
+			std::fprintf(stderr,
+			    "Launcher: %zu device service(s) did not stop within %lld ms; "
+			    "they end with the process\n",
+			    left, static_cast<long long>(services_exit_bound.count()));
+		}
+		/* The encoder service has ended its streams. The capability
+		 * discovery on its own thread is ended for the rest of the process,
+		 * which leaves through _Exit() and never joins it. */
+		(void)::uml::video::settle_encoder_discovery(
+			::uml::video::encoder_discovery_settle_bound);
+#if UML_APP_EDGE_TEST
+		edge_control_.reset();
+#endif
+		if (gpu_service_) {
 			gpu_service_->stop();
+			/* The bridge's scanout lookup holds a pointer to the service,
+			 * which must not outlive it. */
+			if (hardware_bridge_)
+				hardware_bridge_->set_scanout_mode({});
+			gpu_service_.reset();
+		}
 		if (!configuration_.run_scratch.empty()) {
 			std::error_code ignored;
 			std::filesystem::remove_all(configuration_.run_scratch, ignored);
@@ -1686,6 +1688,8 @@ public:
 	}
 
 private:
+	bool finished_{};
+
 	void stop_boot() noexcept
 	{
 		if (vsock_forwarder_)
@@ -2376,7 +2380,18 @@ int uml::app::runEmbeddedKernel(
 {
 	install_host_faults();
 	ignore_broken_pipes();
-	::uml::device::install_socket_path_signal_cleanup();
+	/* Before the first device can register with it; a process that cannot
+	 * start it ends as it always did. */
+	if (!::uml::device::start_exit_drain())
+		std::fputs("Exit drain unavailable: the process ends without "
+			   "settling the host's GPU\n", stderr);
+	::uml::device::install_socket_path_signal_cleanup(
+		settle_before_termination);
+	/* Registered before the GPU service, so it settles first: the video
+	 * encoder's capability discovery opens hardware sessions on a thread of
+	 * its own, and the ends that unwind nothing leave it there. The clean
+	 * end settles it in Launch::finish(). */
+	const ::uml::video::EncoderDiscoveryExitDrain encoder_discovery_exit_drain;
 	PreparedArguments prepared;
 	try {
 		prepared = prepare_host_arguments(command_line, configuration);
@@ -2394,6 +2409,9 @@ int uml::app::runEmbeddedKernel(
 		place_mesa_shader_cache();
 	}
 	Launch launch{configuration, std::move(prepared), information_only, envp};
+	/* An exception out of the creation or the run (a thread that cannot be
+	 * made, say) ends the launch as its normal end does. */
+	const ::uml::device::EndOnUnwind end_on_unwind{launch};
 	if (!launch.create())
 		return 1;
 	/* A native display runs AppKit on the main thread and the guest on a

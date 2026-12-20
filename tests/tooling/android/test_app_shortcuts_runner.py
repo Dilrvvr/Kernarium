@@ -8,7 +8,7 @@ installs, keeps a foreground activity and a marker file, and prints the command'
 can differ makes the step that owns that rule fail: the probe packages (manifests and resource table read back), the
 strict parsers (each deviation of a header, a row, a label, an icon record, the sampler's answer), the judgement of
 what the tool's process holds and which domains the renderer's processes run in, and every step against the scripted
-guest. It skips (77) where the host has no keytool and jarsigner (the packages are signed).
+guest. It fails where the host has no JDK it can run on (the packages are signed with its tools).
 """
 
 from __future__ import annotations
@@ -36,11 +36,11 @@ HERE = pathlib.Path(__file__).resolve().parent
 INTEGRATION = HERE.parents[1] / "integration" / "android"
 sys.path.insert(0, str(INTEGRATION))
 import appsprobe_apk as probe  # noqa: E402
+import jdk_requirement  # noqa: E402
 import orientation_probe_apk as binary_xml  # noqa: E402
 import run_android_app_shortcuts as runner  # noqa: E402
 
 Failure = runner.Failure
-SKIP = 77
 SETTINGS = "com.android.settings"
 CALCULATOR = "com.android.calculator2"
 
@@ -811,17 +811,7 @@ class Fixture(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        if shutil.which("keytool") is None or shutil.which("jarsigner") is None:
-            raise unittest.SkipTest("no keytool and jarsigner")
-        probe_ok = subprocess.run(
-            ["keytool", "-help"],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-        ).returncode
-        if probe_ok not in (0, 1):
-            raise unittest.SkipTest("keytool does not run")
+        jdk_requirement.find_jdk()
         scratch = tempfile.TemporaryDirectory(prefix="uml-appshort-test-")
         cls.addClassCleanup(scratch.cleanup)
         cls.scratch = pathlib.Path(scratch.name)
@@ -1758,7 +1748,5 @@ def types_namespace():
 
 
 if __name__ == "__main__":
-    if shutil.which("keytool") is None or shutil.which("jarsigner") is None:
-        print("SKIP: no keytool and jarsigner on PATH")
-        sys.exit(SKIP)
+    jdk_requirement.require_jdk("app shortcuts runner")
     unittest.main(argv=[sys.argv[0], "-v", *sys.argv[1:]], exit=True)

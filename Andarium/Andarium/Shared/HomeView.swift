@@ -96,9 +96,9 @@ struct HomeView: View {
         .microphoneAccessAlert()
         .locationAccessAlert()
         .cameraAccessAlert()
-        .bluetoothAccessAlert()
         .rootWarningAlert()
         .rootSafeStartAlert()
+        .faceIDQuestions()
         .virtualMachineAlerts()
         .alert("Erase virtual machine?", isPresented: $model.confirmingErase) {
             Button("Erase virtual machine", role: .destructive) { model.erase() }
@@ -280,14 +280,16 @@ struct HomeView: View {
     @ViewBuilder
     private var developmentSections: some View {
         HomePerformanceSection()
+        #if !NO_BACKGROUND_MODES
         BackgroundSection()
+        #endif
     }
 
     /// Capabilities, Root and Backup: what the guest may use.
     @ViewBuilder
     private var guestSections: some View {
         CapabilitiesSection()
-        RootSection()
+        SecuritySection()
         BackupSection()
     }
 

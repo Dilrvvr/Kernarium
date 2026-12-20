@@ -11,6 +11,10 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import graphics_inputs  # noqa: E402
 
 
 def digest(path: Path) -> str:
@@ -54,7 +58,7 @@ def consumed_inputs(repository: Path, listed: Path) -> dict[str, str]:
 def settled_inputs(repository: Path, listed: Path, sampled: dict[str, str]) -> dict[str, str]:
     """The inputs as they are now, which must be the ones sampled before the build copied any of them.
 
-    The build copies sources into its roots (the overlay, the splash renderer, the VA-API backend)
+    The build copies sources into its roots (the overlay, the relay, the VA-API backend)
     long before it writes this record. An input that is not the sampled one now was changed during
     the build, so the record would describe sources the image was not built from.
     """
@@ -98,7 +102,16 @@ def main() -> None:
     if graphics.is_file():
         recorded["vulkan_runtime"] = json.loads(graphics.read_text())
     if args.graphics_receipt is not None:
-        recorded["vulkan_runtime_receipt_sha256"] = digest(args.graphics_receipt)
+        receipt = args.graphics_receipt.read_bytes()
+        recorded["vulkan_runtime_receipt_sha256"] = hashlib.sha256(receipt).hexdigest()
+        # The record names the prepared inputs the image was built from; the runtime it carries must have been built
+        # in the same roots, or the record would name a toolchain the runtime's binaries never saw.
+        try:
+            bound = graphics_inputs.receipt_identity(json.loads(receipt))
+            graphics_inputs.require_same(bound, graphics_inputs.prepared_identity(args.inputs), "the graphics runtime")
+        except (graphics_inputs.BindingError, OSError, ValueError) as error:
+            raise SystemExit(f"provenance.py: {error}") from error
+        recorded[graphics_inputs.PROVENANCE_KEY] = bound
     # What the image carries of Valve's, read from the tree rather than the lock.
     args.output.write_text(json.dumps(recorded, indent=2) + "\n")
 

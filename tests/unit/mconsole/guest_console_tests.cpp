@@ -49,6 +49,24 @@ std::string consolePath()
 	return processLocation().console;
 }
 
+/* Whether this process still holds the socket bound as `client`, whose name
+ * may since have been removed. */
+bool holdsSocket(const sockaddr_un &client)
+{
+	require(client.sun_path[0] != '\0');
+	for (int descriptor = 0; descriptor < 1024; ++descriptor) {
+		sockaddr_un bound {};
+		socklen_t length = sizeof(bound);
+		if (::getsockname(descriptor,
+			    reinterpret_cast<sockaddr *>(&bound), &length) == 0 &&
+		    bound.sun_family == AF_UNIX &&
+		    std::strncmp(bound.sun_path, client.sun_path,
+			    sizeof(bound.sun_path)) == 0)
+			return true;
+	}
+	return false;
+}
+
 /* The host narrows the guest's console to its owner once it sends to it. */
 void requireOwnerOnly(const std::string &path)
 {
@@ -150,8 +168,7 @@ struct HeldSuspend final {
 
 struct Held final {
 	std::vector<Heard> heard;
-	/* Whether each send to a suspend's address reached it: a client that
-	 * gave up has removed its socket. */
+	/* Whether each send to a suspend's address reached it. */
 	std::vector<bool> sent;
 };
 
@@ -234,8 +251,8 @@ const std::vector<std::string> aborted {"suspend", "wake"};
 const std::vector<std::string> abortedAndWoken {"suspend", "wake", "wake"};
 
 /* A suspend with no reply at its deadline is aborted with a wake, not taken
- * for a suspended guest, and the final word of the request is read from its
- * own socket, which stays open for it: a freezer that cannot finish refuses
+ * for a suspended guest, and the final word of the request is read from the
+ * socket, which stays open for it: a freezer that cannot finish refuses
  * the suspend long after the host's wait. A refusal is a guest known to run,
  * which the resume leaves alone. */
 void aSuspendThatDoesNotReplyIsAborted()
@@ -672,40 +689,61 @@ void aWritebackIsOneSync()
 
 /* A guest that does not reply within the wait, as one whose sync is held up by
  * a full host disk, is unconfirmed after that wait and not asked again by the
- * request: no SysRq fallback follows silence. Its late reply goes to the first
- * request's socket, which the host has removed, so the next request is
- * answered by its own reply alone. */
+ * request: no SysRq fallback follows silence. The next request is answered by
+ * its own reply alone, on the same socket while the late reply came in its
+ * time and on a new one when it did not. */
 void aSyncThatIsNotAnsweredInTimeIsUnconfirmed()
 {
 	using ::uml::device::GuestWriteback;
 	using ::uml::device::request_guest_writeback;
+	using namespace std::chrono_literals;
+	/* The late reply is a refusal, which would show if it answered the
+	 * second request. */
+	const auto lateRefusal = [](std::chrono::milliseconds late) {
+		return [late](const std::string &, std::size_t index) {
+			return index == 0U ?
+				std::pair {Reply {1U, "Out of memory"}, late} :
+				std::pair {synced, noDelay};
+		};
+	};
 	Writeback heard;
 	std::vector<GuestWriteback> results;
 	const auto started = std::chrono::steady_clock::now();
-	writebackAgainst(
-		[](const std::string &, std::size_t index) {
-			/* The first reply comes after the host stopped waiting. */
-			return std::pair {synced, index == 0U ?
-				std::chrono::milliseconds {900} : noDelay};
-		},
-		[&] {
-			results.push_back(request_guest_writeback(
-				std::chrono::milliseconds {300}, 0U));
-			const auto firstEnded = std::chrono::steady_clock::now();
-			require(firstEnded - started < std::chrono::milliseconds {850},
-				"the wait ends at its bound, not with the reply");
-			/* The console is still busy with the first request. */
-			std::this_thread::sleep_for(std::chrono::milliseconds {700});
-			results.push_back(request_guest_writeback(
-				std::chrono::milliseconds {2000}, 0U));
-			return 0;
-		}, heard);
+	writebackAgainst(lateRefusal(900ms), [&] {
+		results.push_back(request_guest_writeback(300ms, 0U));
+		const auto firstEnded = std::chrono::steady_clock::now();
+		require(firstEnded - started < 850ms,
+			"the wait ends at its bound, not with the reply");
+		/* The reply arrives while nothing waits for it. */
+		std::this_thread::sleep_for(700ms);
+		results.push_back(request_guest_writeback(2000ms, 0U));
+		return 0;
+	}, heard);
 	require(results == std::vector<GuestWriteback> {
 		GuestWriteback::unanswered, GuestWriteback::done});
 	require(heard.heard == std::vector<std::string> {"sync", "sync"},
 		"silence is not followed by SysRq");
-	require(heard.clients[0] != heard.clients[1],
-		"each request has a reply socket of its own");
+	require(heard.clients[0] == heard.clients[1],
+		"a reply that came in its time does not cost the socket");
+
+	/* The reply comes after its time: the second request waits until then,
+	 * and not before it replaces the socket. */
+	Writeback replaced;
+	results.clear();
+	std::chrono::steady_clock::duration second {};
+	writebackAgainst(lateRefusal(3000ms), [&] {
+		results.push_back(request_guest_writeback(300ms, 0U));
+		const auto asked = std::chrono::steady_clock::now();
+		results.push_back(request_guest_writeback(5000ms, 0U));
+		second = std::chrono::steady_clock::now() - asked;
+		return 0;
+	}, replaced);
+	require(results == std::vector<GuestWriteback> {
+		GuestWriteback::unanswered, GuestWriteback::done});
+	require(replaced.clients[0] != replaced.clients[1],
+		"the socket owed a reply past its time was not replaced");
+	require(second >= 1500ms,
+		"the second request did not wait for the first one's time");
 }
 
 /* What a console that answers one "sync" did, and what came after. */
@@ -1028,8 +1066,10 @@ void trimmingIsSwitchedByOneRequest()
 }
 
 /* The request that does not wait returns at once with the guest silent or
- * gone, leaves a request another thread has in flight alone, and reaches the
- * guest as the ordinary one does. */
+ * gone and reaches the guest as the ordinary one does. A kernel without the
+ * socket pair takes one request at a time: while an earlier one is owed its
+ * reply nothing is sent, and a reply that does not come in its time costs the
+ * socket. */
 void aNoWaitTrimRequestReturnsAtOnce()
 {
 	using ::uml::device::GuestRequest;
@@ -1043,31 +1083,53 @@ void aNoWaitTrimRequestReturnsAtOnce()
 	const int server = bindServer(path);
 	const auto started = std::chrono::steady_clock::now();
 	require(set_guest_page_cache_trim_nowait(true) == GuestRequest::sent);
-	require(set_guest_page_cache_trim_nowait(false) == GuestRequest::sent);
-	/* The guest never answers: nothing waited for it. */
+	require(set_guest_page_cache_trim_nowait(false) == GuestRequest::busy);
+	/* The guest has not answered: nothing waited for it. */
 	require(std::chrono::steady_clock::now() - started <
 		std::chrono::milliseconds {1500});
-	sockaddr_un client {};
-	socklen_t clientLength {};
+	sockaddr_un first {};
+	socklen_t firstLength {};
 	require(awaitRequest(server, 1000));
-	require(receiveRequest(server, client, clientLength) == "trim on");
-	require(awaitRequest(server, 1000));
-	require(receiveRequest(server, client, clientLength) == "trim off");
+	require(receiveRequest(server, first, firstLength) == "trim on");
+	require(!awaitRequest(server, 200),
+		"a request was sent beside an unanswered one");
 	requireOwnerOnly(path);
+
+	/* The next request takes the reply that has arrived and goes from the
+	 * same socket. */
+	require(sendReply(server, first, firstLength, 0U, "on"));
+	require(set_guest_page_cache_trim_nowait(false) == GuestRequest::sent);
+	sockaddr_un second {};
+	socklen_t secondLength {};
+	require(awaitRequest(server, 1000));
+	require(receiveRequest(server, second, secondLength) == "trim off");
+	require(std::strcmp(first.sun_path, second.sun_path) == 0,
+		"an answered request cost the socket");
+
+	/* Never answered: after the reply's time the socket is replaced. */
+	std::this_thread::sleep_for(std::chrono::milliseconds {2200});
+	require(set_guest_page_cache_trim_nowait(true) == GuestRequest::sent);
+	sockaddr_un third {};
+	socklen_t thirdLength {};
+	require(awaitRequest(server, 1000));
+	require(receiveRequest(server, third, thirdLength) == "trim on");
+	require(std::strcmp(second.sun_path, third.sun_path) != 0 &&
+		!holdsSocket(second) && holdsSocket(third),
+		"an unanswered socket was not replaced");
+	require(sendReply(server, third, thirdLength, 0U, "on"));
 
 	/* A request in flight on another thread holds the console: the one that
 	 * does not wait is busy and sends nothing. */
-	std::atomic<bool> inFlight {false};
 	std::thread holder {[&] {
-		inFlight = true;
 		(void)set_guest_page_cache_trim(true);
 	}};
+	sockaddr_un client {};
+	socklen_t clientLength {};
 	require(awaitRequest(server, 5000));
-	const auto command = receiveRequest(server, client, clientLength);
-	require(command == "trim on");
+	require(receiveRequest(server, client, clientLength) == "trim on");
 	require(set_guest_page_cache_trim_nowait(true) == GuestRequest::busy);
 	/* Let the holder's wait end with the reply. */
-	require(sendReply(server, client, clientLength, 0U, "trim on"));
+	require(sendReply(server, client, clientLength, 0U, "on"));
 	holder.join();
 	require(!awaitRequest(server, 200));
 	(void)::close(server);
@@ -1360,70 +1422,49 @@ void aMemoryRequestDoesNotWaitForRoomInAFullQueue()
 	(void)::close(server);
 }
 
-/* The reply is waited for without the console's lock: another request
- * reaches the guest, and is answered, while a "mem" waits for a slow one. */
-void aWaitingMemoryRequestDoesNotHoldTheConsole()
+/* On a kernel without the socket pair a wake that follows a "mem" waits for
+ * its reply: the console has one socket and one request under way. The "mem"
+ * is waited for without the console's lock all the same, and each gets its own
+ * reply. */
+void aWakeWaitsForAMemoryRequestsReply()
 {
 	const ::uml::device::GuestConsoleRun run {true};
 	const int server = bindServer(consolePath());
-	std::atomic_bool done {};
-	std::mutex heardMutex;
 	std::vector<std::string> heard;
-	const auto heardCount = [&] {
-		const std::lock_guard lock {heardMutex};
-		return heard.size();
-	};
+	std::vector<std::string> clients;
+	bool overlapped = false;
 	std::thread guest {[&] {
 		sockaddr_un client {};
-		socklen_t clientLength {};
-		sockaddr_un slow {};
-		socklen_t slowLength {};
-		std::chrono::steady_clock::time_point slowAt;
-		bool slowPending = false;
-		while (!done.load()) {
-			if (slowPending &&
-			    std::chrono::steady_clock::now() >= slowAt) {
-				slowPending = false;
-				(void)sendReply(server, slow, slowLength, 0U,
-					"total=64 available=32 free=16");
-			}
-			if (!awaitRequest(server, 20))
+		socklen_t length {};
+		for (int count = 0; count < 2; ++count) {
+			if (!awaitRequest(server, 10000))
+				return;
+			const auto command = receiveRequest(server, client, length);
+			heard.push_back(command);
+			clients.emplace_back(client.sun_path);
+			if (command != "mem") {
+				(void)sendReply(server, client, length, 0U, "running");
 				continue;
-			const auto command = receiveRequest(server, client,
-				clientLength);
-			{
-				const std::lock_guard lock {heardMutex};
-				heard.push_back(command);
 			}
-			if (command == "mem") {
-				slow = client;
-				slowLength = clientLength;
-				slowAt = std::chrono::steady_clock::now() +
-					std::chrono::milliseconds {800};
-				slowPending = true;
-			} else {
-				(void)sendReply(server, client, clientLength, 0U,
-					"running");
-			}
+			overlapped = awaitRequest(server, 300);
+			(void)sendReply(server, client, length, 0U,
+				"total=64 available=32 free=16");
 		}
 	}};
 	auto query = GuestMemoryQuery::start();
 	require(query.has_value());
-	/* "mem" is out and unanswered; a wake must not queue behind it. */
-	require(waitUntil([&] { return heardCount() == 1U; },
-		std::chrono::seconds {10}), "the guest never heard the request");
-	const auto began = std::chrono::steady_clock::now();
-	require(::uml::device::wake_guest(), "the wake was not answered");
-	require(std::chrono::steady_clock::now() - began <
-		std::chrono::milliseconds {600},
-		"a wake waited for the memory request's reply");
 	GuestMemoryFigures figures;
-	require(query->await(std::chrono::seconds {10}, figures) ==
-		GuestMemoryResult::done);
-	require(figures.total_bytes == 64);
-	done.store(true);
+	GuestMemoryResult result {};
+	std::thread waiter {[&] {
+		result = query->await(std::chrono::seconds {10}, figures);
+	}};
+	require(::uml::device::wake_guest(), "the wake was not answered");
+	waiter.join();
 	guest.join();
+	require(!overlapped, "a wake was sent beside an unanswered \"mem\"");
+	require(result == GuestMemoryResult::done && figures.total_bytes == 64);
 	require(heard == std::vector<std::string> {"mem", "wake"});
+	require(clients.size() == 2U && clients[0] == clients[1]);
 	(void)::close(server);
 }
 
@@ -1721,6 +1762,454 @@ void aWritebackFindingNoRoomStaysInItsBudget()
 	(void)::close(server);
 }
 
+/* The next request, which must be `expected`, and where to reply to it. */
+void expectRequest(int server, std::string_view expected, sockaddr_un &client,
+	socklen_t &length)
+{
+	require(awaitRequest(server, 10000));
+	length = sizeof(client);
+	require(receiveRequest(server, client, length) == expected);
+}
+
+/* Runs `request` while the console answers its one request, which must be
+ * `expected`, and returns where it came from. */
+template<typename Request>
+sockaddr_un answeredOnce(int server, std::string_view expected,
+	std::uint32_t error, std::string_view text, Request &&request)
+{
+	sockaddr_un client {};
+	std::thread console {[&] {
+		socklen_t length {};
+		expectRequest(server, expected, client, length);
+		require(sendReply(server, client, length, error, text));
+	}};
+	request();
+	console.join();
+	return client;
+}
+
+/* A suspend the guest acknowledges, and where its request came from. */
+sockaddr_un acknowledgedSuspend(int server)
+{
+	return answeredOnce(server, "suspend", 0U, "suspended", [] {
+		require(::uml::device::suspend_guest() ==
+			::uml::device::GuestSuspension::system);
+	});
+}
+
+/* Whether the run's directory holds the console and one socket of the host's,
+ * the one it keeps. */
+bool holdsTheConsoleAndOneSocket()
+{
+	std::size_t clients = 0U;
+	bool console = false;
+	for (const auto &entry : std::filesystem::directory_iterator {
+		     processLocation().directory}) {
+		if (entry.path() == consolePath())
+			console = true;
+		else if (entry.path().string().starts_with(
+				 processLocation().client_prefix))
+			++clients;
+		else
+			return false;
+	}
+	return console && clients == 1U;
+}
+
+/* Every request, whatever it asks, goes from the one socket, which no reply
+ * closes: a socket that closed while the guest was still inside a send would
+ * wake a kernel older than the reset fix. A Darwin host needs the one socket. */
+void oneSocketServesEveryRequest()
+{
+	const ::uml::device::GuestConsoleRun run {true};
+	const int server = bindServer(consolePath());
+	const auto first = acknowledgedSuspend(server);
+	require(holdsSocket(first), "the socket closed with its reply");
+	require(holdsTheConsoleAndOneSocket(), "the host kept more than one socket");
+	const auto trim = answeredOnce(server, "trim on", 0U, "on", [] {
+		require(::uml::device::set_guest_page_cache_trim(true) ==
+			::uml::device::GuestRequest::done);
+	});
+	const auto wake = answeredOnce(server, "wake", 0U, "running", [] {
+		require(::uml::device::resume_guest(
+			::uml::device::GuestSuspension::system) ==
+			::uml::device::GuestRequest::done);
+	});
+	const auto refused = answeredOnce(server, "suspend", 1U,
+		"Suspend failed: -5", [] {
+			require(::uml::device::suspend_guest() ==
+				::uml::device::GuestSuspension::none);
+		});
+	const auto writeback = answeredOnce(server, "sync", 0U,
+		"synced in 1 ms", [] {
+			require(::uml::device::request_guest_writeback(
+				std::chrono::milliseconds {2000}, 0U) ==
+				::uml::device::GuestWriteback::done);
+		});
+	for (const auto &client : {trim, wake, refused, writeback}) {
+		require(std::strcmp(first.sun_path, client.sun_path) == 0,
+			"a request came from another socket");
+	}
+	require(holdsSocket(first));
+	require(holdsTheConsoleAndOneSocket());
+	(void)::close(server);
+}
+
+/* A socket is replaced once a reply has not come in its time, and not before:
+ * the request that waits for that time goes from the new one. */
+void aSocketIsReplacedOnlyAfterAnUnansweredRequestsTime()
+{
+	using namespace std::chrono_literals;
+	const ::uml::device::GuestConsoleRun run {true};
+	const int server = bindServer(consolePath());
+	sockaddr_un first {};
+	socklen_t firstLength {};
+	sockaddr_un next {};
+	std::chrono::steady_clock::time_point firstAt;
+	std::chrono::steady_clock::time_point nextAt;
+	std::thread console {[&] {
+		socklen_t length {};
+		expectRequest(server, "trim on", first, firstLength);
+		firstAt = std::chrono::steady_clock::now();
+		expectRequest(server, "sync", next, length);
+		nextAt = std::chrono::steady_clock::now();
+		require(sendReply(server, next, length, 0U, "synced in 1 ms"));
+	}};
+	require(::uml::device::set_guest_page_cache_trim_nowait(true) ==
+		::uml::device::GuestRequest::sent);
+	require(::uml::device::request_guest_writeback(5000ms, 0U) ==
+		::uml::device::GuestWriteback::done);
+	console.join();
+	require(nextAt - firstAt >= 1800ms,
+		"a request was sent beside one still in its time");
+	require(std::strcmp(first.sun_path, next.sun_path) != 0 &&
+		!holdsSocket(first) && holdsSocket(next),
+		"the unanswered socket was kept");
+	require(holdsTheConsoleAndOneSocket());
+	(void)::close(server);
+}
+
+/* The console hears "trim on" from `request`'s caller and never answers it;
+ * the request after it is answered `delay` later with `text`. */
+void serveAfterASilentTrim(int server, std::chrono::milliseconds delay,
+	std::string_view expected, std::string_view text, std::thread &console)
+{
+	console = std::thread {[=] {
+		sockaddr_un client {};
+		socklen_t length {};
+		expectRequest(server, "trim on", client, length);
+		expectRequest(server, expected, client, length);
+		std::this_thread::sleep_for(delay);
+		(void)sendReply(server, client, length, 0U, text);
+	}};
+	require(::uml::device::set_guest_page_cache_trim_nowait(true) ==
+		::uml::device::GuestRequest::sent);
+}
+
+/* A request that waits for its reply, sent on the socket that replaced one
+ * that went unanswered for its whole time, has the short wait of its own that
+ * the earlier wait did not leave it: it is not left without one, and it does
+ * not get its caller's whole wait again. A request that asked for no wait asks
+ * for none after a replacement either. */
+void aRequestSentAfterAReplacementHasAWaitOfItsOwn()
+{
+	using namespace std::chrono_literals;
+	using Clock = std::chrono::steady_clock;
+	const ::uml::device::GuestConsoleRun run {true};
+	const int server = bindServer(consolePath());
+	std::thread console;
+
+	/* A reply well inside the floor is waited for. */
+	serveAfterASilentTrim(server, 100ms, "sync", "synced in 1 ms", console);
+	auto started = Clock::now();
+	require(::uml::device::request_guest_writeback(2000ms, 0U) ==
+		::uml::device::GuestWriteback::done,
+		"a request sent on a replaced socket was not given its reply");
+	auto took = Clock::now() - started;
+	console.join();
+	require(took >= 1900ms && took < 2400ms, "the earlier reply's time was cut");
+
+	/* A reply beyond it is not waited for as the whole of the caller's wait. */
+	serveAfterASilentTrim(server, 600ms, "sync", "synced in 1 ms", console);
+	started = Clock::now();
+	require(::uml::device::request_guest_writeback(2000ms, 0U) ==
+		::uml::device::GuestWriteback::unanswered);
+	took = Clock::now() - started;
+	console.join();
+	require(took >= 2100ms && took < 2700ms,
+		"the wait after a replacement is not the floor");
+
+	/* A request that waits for nothing still waits for nothing. */
+	serveAfterASilentTrim(server, 400ms, "mem",
+		"total=8 available=4 free=2", console);
+	std::this_thread::sleep_for(2100ms);
+	auto query = ::uml::device::GuestMemoryQuery::start();
+	require(query.has_value(), "the request was not sent after the replacement");
+	::uml::device::GuestMemoryFigures figures;
+	started = Clock::now();
+	require(query->await(0ms, figures) ==
+		::uml::device::GuestMemoryResult::unanswered);
+	require(Clock::now() - started < 100ms, "a no-wait request waited");
+	require(query->await(5000ms, figures) ==
+		::uml::device::GuestMemoryResult::done);
+	console.join();
+	require(holdsTheConsoleAndOneSocket());
+	(void)::close(server);
+}
+
+/* A suspend aborted with no proof of sleep may still be sending its reply: the
+ * wake that aborts it and the one at the resume go from its socket. */
+void anAbortedSuspendsSocketStays()
+{
+	const ::uml::device::GuestConsoleRun run {true};
+	const int server = bindServer(consolePath());
+	sockaddr_un suspendClient {};
+	std::vector<std::string> clients;
+	std::thread console {[&] {
+		socklen_t suspendLength {};
+		sockaddr_un client {};
+		socklen_t length {};
+		expectRequest(server, "suspend", suspendClient, suspendLength);
+		/* Too short to be a reply: aborted at once, not at the deadline. */
+		sendRawReply(server, suspendClient, suspendLength, 0U, 0U, "", 3U);
+		expectRequest(server, "wake", client, length);
+		clients.emplace_back(client.sun_path);
+		require(sendReply(server, client, length, 0U, "running"));
+		require(sendReply(server, suspendClient, suspendLength, 0U,
+			"suspended"));
+		expectRequest(server, "wake", client, length);
+		clients.emplace_back(client.sun_path);
+		require(sendReply(server, client, length, 0U, "running"));
+	}};
+	const auto suspension = ::uml::device::suspend_guest();
+	require(suspension == ::uml::device::GuestSuspension::unconfirmed);
+	require(::uml::device::resume_guest(suspension) ==
+		::uml::device::GuestRequest::done);
+	console.join();
+	require(clients == std::vector<std::string> (2U, suspendClient.sun_path),
+		"a wake came from another socket than the suspend");
+	require(holdsSocket(suspendClient));
+	(void)::close(server);
+}
+
+/* A suspend that was aborted has been given up: a later request does not wait
+ * for its reply, which the guest may never send. */
+void anAbortedSuspendIsNotWaitedFor()
+{
+	using namespace std::chrono_literals;
+	const ::uml::device::GuestConsoleRun run {true};
+	const int server = bindServer(consolePath());
+	sockaddr_un suspendClient {};
+	sockaddr_un next {};
+	std::thread console {[&] {
+		socklen_t suspendLength {};
+		sockaddr_un client {};
+		socklen_t length {};
+		expectRequest(server, "suspend", suspendClient, suspendLength);
+		sendRawReply(server, suspendClient, suspendLength, 0U, 0U, "", 3U);
+		expectRequest(server, "wake", client, length);
+		require(sendReply(server, client, length, 0U, "running"));
+		expectRequest(server, "sync", next, length);
+		require(sendReply(server, next, length, 0U, "synced in 1 ms"));
+	}};
+	require(::uml::device::suspend_guest() ==
+		::uml::device::GuestSuspension::unconfirmed);
+	const auto started = std::chrono::steady_clock::now();
+	require(::uml::device::request_guest_writeback(2000ms, 0U) ==
+		::uml::device::GuestWriteback::done,
+		"an abandoned suspend held the console");
+	require(std::chrono::steady_clock::now() - started < 1000ms);
+	console.join();
+	require(std::strcmp(suspendClient.sun_path, next.sun_path) != 0 &&
+		!holdsSocket(suspendClient),
+		"the socket a reply is still owed to was kept");
+	(void)::close(server);
+}
+
+/* A request that could not be sent keeps the socket. */
+void anUnsentRequestKeepsTheSocket()
+{
+	const ::uml::device::GuestConsoleRun run {true};
+	const int server = bindServer(consolePath());
+	const auto earlier = acknowledgedSuspend(server);
+	require(::unlink(consolePath().c_str()) == 0);
+	require(::uml::device::suspend_guest() ==
+		::uml::device::GuestSuspension::none);
+	require(holdsSocket(earlier),
+		"a request that was not sent closed the socket");
+	(void)::close(server);
+}
+
+/* A console that was bound again, by a guest that started afresh, gets a new
+ * socket. */
+void aConsoleBoundAgainGetsANewSocket()
+{
+	const ::uml::device::GuestConsoleRun run {true};
+	int server = bindServer(consolePath());
+	const auto before = acknowledgedSuspend(server);
+	/* The earlier guest's socket may still be open. */
+	const int earlier = server;
+	server = bindServer(consolePath());
+	const auto after = acknowledgedSuspend(server);
+	(void)::close(earlier);
+	require(std::strcmp(before.sun_path, after.sun_path) != 0 &&
+		!holdsSocket(before) && holdsSocket(after),
+		"the socket of the earlier console was kept");
+	require(holdsTheConsoleAndOneSocket());
+	(void)::close(server);
+}
+
+/* A run that returns closes its socket, and so does one that starts. */
+void aRunsBoundariesCloseTheSocket()
+{
+	sockaddr_un client {};
+	{
+		const ::uml::device::GuestConsoleRun run {true};
+		const int server = bindServer(consolePath());
+		client = acknowledgedSuspend(server);
+		require(holdsSocket(client));
+		(void)::close(server);
+	}
+	require(!holdsSocket(client), "the run's end left the socket open");
+
+	const ::uml::device::GuestConsoleRun run {true};
+	const int server = bindServer(consolePath());
+	client = acknowledgedSuspend(server);
+	require(holdsSocket(client));
+	(void)::close(server);
+	const ::uml::device::GuestConsoleRun next {true};
+	require(!holdsSocket(client),
+		"a new run left an earlier one's socket open");
+}
+
+/* What the console of the stress heard and saw. */
+struct StressCounts final {
+	std::uint64_t suspends {0};
+	std::uint64_t wakes {0};
+	std::uint64_t trims {0};
+	/* Left on the console by the close of an earlier reply's socket, and
+	 * taken between requests. */
+	std::uint64_t resetsBetweenRequests {0};
+	/* Pending right after "suspended", where a suspended guest's wake check
+	 * looks: the close of the suspend's socket raced the send. */
+	std::uint64_t resetsAfterSuspended {0};
+};
+
+/* A guest's console that answers in turn, on one thread. `answered` counts the
+ * requests whose reply's send has returned. */
+void serveStress(int server, const std::atomic_bool &done,
+	std::atomic<std::uint64_t> &answered, StressCounts &counts)
+{
+	sockaddr_un client {};
+	socklen_t length {};
+	while (!done.load()) {
+		pollfd waiting {server, POLLIN, 0};
+		if (::poll(&waiting, 1, 20) <= 0)
+			continue;
+		if (uml::testing::takeLeftReset(server)) {
+			++counts.resetsBetweenRequests;
+			continue;
+		}
+		length = sizeof(client);
+		const auto command = receiveRequest(server, client, length);
+		if (command == "suspend") {
+			require(sendReply(server, client, length, 0U, "suspended"));
+			if (uml::testing::takeLeftReset(server))
+				++counts.resetsAfterSuspended;
+			++counts.suspends;
+		} else if (command == "wake") {
+			require(sendReply(server, client, length, 0U, "running"));
+			++counts.wakes;
+		} else {
+			require(command == "trim on", "heard " + command);
+			require(sendReply(server, client, length, 0U, "on"));
+			++counts.trims;
+		}
+		answered.fetch_add(1U);
+	}
+}
+
+std::size_t openDescriptors()
+{
+	std::size_t count = 0U;
+	for (int descriptor = 0; descriptor < 1024; ++descriptor)
+		count += ::fcntl(descriptor, F_GETFD) != -1;
+	return count;
+}
+
+/*
+ * Suspend and resume in a loop against a console served on its own thread,
+ * with other requests in between, for a few seconds. No reset is pending where
+ * the guest looks for a wake, every request is answered, and the host opens no
+ * socket beyond the one it keeps.
+ *
+ * One thread makes every call, each call waits for its reply, and the next one
+ * starts only once the console has left the send of that reply, which a
+ * Darwin host needs.
+ */
+void suspendCyclesAmongOtherRequests()
+{
+	const ::uml::device::GuestConsoleRun run {true};
+	const int server = bindServer(consolePath());
+	/* The socket the run keeps opens with its first request. */
+	(void)answeredOnce(server, "wake", 0U, "running", [] {
+		require(::uml::device::wake_guest());
+	});
+	const auto descriptors = openDescriptors();
+	StressCounts counts;
+	std::atomic_bool done {false};
+	std::atomic<std::uint64_t> answered {0};
+	std::thread console {serveStress, server, std::cref(done),
+		std::ref(answered), std::ref(counts)};
+	std::uint64_t requests = 0U;
+	const auto settled = [&] {
+		++requests;
+		require(waitUntil([&] { return answered.load() >= requests; },
+			std::chrono::seconds {10},
+			std::chrono::steady_clock::duration::zero()),
+			"the console did not answer");
+	};
+	const auto until = std::chrono::steady_clock::now() + std::chrono::seconds {5};
+	std::uint64_t cycles = 0U;
+	while (cycles < 100000U && std::chrono::steady_clock::now() < until) {
+		const auto suspension = ::uml::device::suspend_guest();
+		settled();
+		require(suspension == ::uml::device::GuestSuspension::system);
+		/* Another caller's request while the suspend's socket is kept. */
+		if (cycles % 2U == 0U) {
+			require(::uml::device::set_guest_page_cache_trim(true) ==
+				::uml::device::GuestRequest::done);
+			settled();
+		}
+		require(::uml::device::resume_guest(suspension) ==
+			::uml::device::GuestRequest::done);
+		settled();
+		/* And one with no socket kept. */
+		if (cycles % 3U == 0U) {
+			require(::uml::device::wake_guest());
+			settled();
+		}
+		++cycles;
+	}
+	done.store(true);
+	console.join();
+	std::printf("cycles=%llu suspends=%llu wakes=%llu trims=%llu "
+		"resets-between=%llu resets-after-suspended=%llu\n",
+		static_cast<unsigned long long>(cycles),
+		static_cast<unsigned long long>(counts.suspends),
+		static_cast<unsigned long long>(counts.wakes),
+		static_cast<unsigned long long>(counts.trims),
+		static_cast<unsigned long long>(counts.resetsBetweenRequests),
+		static_cast<unsigned long long>(counts.resetsAfterSuspended));
+	require(cycles > 0U && counts.suspends == cycles);
+	require(answered.load() == requests, "a request too many was sent");
+	require(counts.resetsAfterSuspended == 0U,
+		"a suspend's socket closed during the guest's reply");
+	require(openDescriptors() == descriptors, "a descriptor was left open");
+	require(holdsTheConsoleAndOneSocket(), "a reply socket was left behind");
+	(void)::close(server);
+}
+
 /* Runs a group under a private $TMPDIR, which must hold this process's run
  * directory. */
 void runPrivately(void (*group)())
@@ -1785,9 +2274,23 @@ int main(int argc, char **argv)
 			theMemoryReplyIsParsedStrictly();
 			aMemoryRequestReadsTheGuestsFigures();
 			aSilentGuestIsWaitedForUpToTheBound();
-			aWaitingMemoryRequestDoesNotHoldTheConsole();
+			aWakeWaitsForAMemoryRequestsReply();
 			aMemoryRequestDoesNotWaitForRoomInAFullQueue();
 		});
+	} else if (selected == "socket") {
+		runPrivately([] {
+			oneSocketServesEveryRequest();
+			aSocketIsReplacedOnlyAfterAnUnansweredRequestsTime();
+			anAbortedSuspendsSocketStays();
+			anAbortedSuspendIsNotWaitedFor();
+			anUnsentRequestKeepsTheSocket();
+			aConsoleBoundAgainGetsANewSocket();
+			aRunsBoundariesCloseTheSocket();
+		});
+	} else if (selected == "reply-floor") {
+		runPrivately(aRequestSentAfterAReplacementHasAWaitOfItsOwn);
+	} else if (selected == "suspend-stress") {
+		runPrivately(suspendCyclesAmongOtherRequests);
 	} else if (selected == "suspend-statement") {
 		runPrivately(aSuspendStatesWhetherItSynced);
 	} else if (selected == "suspend-timeout") {

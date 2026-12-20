@@ -35,6 +35,7 @@ struct GraphicsNoticeBanner: View {
         .padding(.horizontal, 24)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("graphics-notice")
+        .turnedSlot(.graphics)
         // It appears over the guest unasked; VoiceOver says so without
         // moving from where the person is.
         .onAppear { VoiceOver.announce("\(GraphicsNotice.title). \(GraphicsNotice.detail)") }
@@ -63,21 +64,23 @@ struct SessionNoticesOverlay: View {
     @Environment(AppModel.self) private var model
     @Environment(\.heatQuestionPatience) private var patience
     @Environment(\.alertIsUp) private var alertIsUp
+    @Environment(\.androidTurn) private var turn
 
     var body: some View {
         let denial = model.networkDenialShowing
         let opening = model.androidApps.open.pending.flatMap { $0.stage == .opening || $0.stage == .launching ? $0.request : nil }
         let failure = model.androidApps.open.banner
-        let showing = denial != nil || model.graphicsNotice.isShowing || model.edgesNoticeShowing
-            || model.thermalNotice.isShowing || model.cameraNoticeShowing || opening != nil || failure != nil
-            || model.locationBanner != nil || model.locationConfirmationShowing || model.clipboardNotice != nil
-            || model.clipboardOffer != nil
+        let showing = model.noticesShowing
         VStack(spacing: StatsPlacement.noticeGap) {
+            // Android's sensor asks, or a scan could not be answered: first, over everything else.
+            FaceIDPromptSlot()
             // The Paste card neither moves nor fades while it can be tapped: iOS asks the person for permission
             // when a tap lands on a control that does. So it is above the column, where no later notice pushes it
             // and no scroll view clips it, it comes and goes with no transition, and it draws over a notice that
             // slides in or out below it. Each offer draws a fresh control (`ClipboardOffer.swift`).
-            if let offer = model.clipboardOffer, let paste = model.clipboardPaste {
+            if let offer = model.clipboardOffer, let paste = model.clipboardPaste,
+                TurnedViews.pasteCardTurns || turn == .upright
+            {
                 ClipboardOfferBanner(paste: paste, close: { model.endClipboardOffer() })
                     .id(offer.id)
                     .transaction { $0.animation = nil }
@@ -88,7 +91,12 @@ struct SessionNoticesOverlay: View {
                 column(denial: denial, opening: opening, failure: failure)
             }
         }
-        .padding(.top, showing ? StatsPlacement.noticeTop(statsShowing: model.session.showStats, lift: model.hudLift) : 0)
+        .padding(
+            .top,
+            showing
+                ? TurnedHudPlacement.noticeTop(
+                    turn: turn, statsShowing: model.session.showStats, lift: model.hudLift(turn: turn)) : 0
+        )
         .animation(.easeInOut(duration: 0.2), value: denial)
         .animation(.easeInOut(duration: 0.2), value: model.graphicsNotice.isShowing)
         .animation(.easeInOut(duration: 0.2), value: model.edgesNoticeShowing)
@@ -97,6 +105,8 @@ struct SessionNoticesOverlay: View {
         .animation(.easeInOut(duration: 0.2), value: model.locationBanner)
         .animation(.easeInOut(duration: 0.2), value: model.locationConfirmationShowing)
         .animation(.easeInOut(duration: 0.2), value: model.clipboardNotice)
+        .animation(.easeInOut(duration: 0.25), value: model.faceID.request?.id)
+        .animation(.easeInOut(duration: 0.25), value: model.faceID.failure)
         .animation(.easeInOut(duration: 0.2), value: opening)
         .animation(.easeInOut(duration: 0.2), value: failure)
         // The thermal notice's words ask before the frame rate limit goes. The

@@ -79,6 +79,18 @@
             "AndariumPreview/resources",
           ],
         }, {
+          "path": "Background.xcstrings",
+          "target-membership": [
+            "Andarium/resources",
+            "AndariumPreview/resources",
+          ],
+        }, {
+          "path": "WhatsNewBackground.xcstrings",
+          "target-membership": [
+            "Andarium/resources",
+            "AndariumPreview/resources",
+          ],
+        }, {
           "path": "WhatsNewJIT.xcstrings",
           "target-membership": [
             "Andarium/resources",
@@ -203,7 +215,7 @@
             "/usr/bin/env python3 -B \"$SRCROOT/../scripts/check-no-fexcore.py\" \"$TARGET_BUILD_DIR/$WRAPPER_NAME\" &&",
             "/usr/bin/env python3 -B \"$SRCROOT/../scripts/check-no-x86-engine.py\" \"$TARGET_BUILD_DIR/$WRAPPER_NAME\" &&",
             "/usr/bin/env python3 -B \"$SRCROOT/../scripts/check-no-aot-diagnostics.py\" \"$TARGET_BUILD_DIR/$WRAPPER_NAME\" &&",
-            "/usr/bin/env python3 -B \"$SRCROOT/scripts/check-release-archive.py\" \"$TARGET_BUILD_DIR/$WRAPPER_NAME\"",
+            "/usr/bin/env python3 -B \"$SRCROOT/scripts/check-release-archive.py\" --configuration \"$CONFIGURATION\" \"$TARGET_BUILD_DIR/$WRAPPER_NAME\"",
             "",
           ],
         },
@@ -232,8 +244,8 @@
         "GENERATE_INFOPLIST_FILE": "YES",
         "INFOPLIST_FILE": "Config/Info.plist",
         "INFOPLIST_KEY_CFBundleDisplayName": "Andarium",
-        "INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription": "Andarium uses Bluetooth only when you turn on Bluetooth LE, so that apps in the virtual machine can use it.",
         "INFOPLIST_KEY_NSCameraUsageDescription": "Andarium uses the camera only when you turn on Camera, so that apps in the virtual machine can use it.",
+        "INFOPLIST_KEY_NSFaceIDUsageDescription": "Andarium uses Face ID only when you turn on Face ID in Android, so that apps in the virtual machine can check it's you.",
         "INFOPLIST_KEY_NSLocalNetworkUsageDescription": "Apps running in Andarium use this to connect to devices on your local network. Internet access doesn't need it.",
         "INFOPLIST_KEY_NSLocationWhenInUseUsageDescription": "Andarium shares this device's location only when you turn on Location, so that apps in the virtual machine can use it.",
         "INFOPLIST_KEY_NSMicrophoneUsageDescription": "Andarium records from the microphone only when you turn on Microphone, so that apps in the virtual machine can use it.",
@@ -387,6 +399,7 @@
         "INFOPLIST_FILE": "Config/Info.plist",
         "INFOPLIST_KEY_CFBundleDisplayName": "Andarium",
         "INFOPLIST_KEY_NSCameraUsageDescription": "Andarium uses the camera only when you turn on Camera, so that apps in the virtual machine can use it.",
+        "INFOPLIST_KEY_NSFaceIDUsageDescription": "Andarium uses Face ID only when you turn on Face ID in Android, so that apps in the virtual machine can check it's you.",
         "INFOPLIST_KEY_NSLocationWhenInUseUsageDescription": "Andarium shares this device's location only when you turn on Location, so that apps in the virtual machine can use it.",
         "INFOPLIST_KEY_NSMicrophoneUsageDescription": "Andarium records from the microphone only when you turn on Microphone, so that apps in the virtual machine can use it.",
         "INFOPLIST_KEY_UIApplicationSceneManifest_Generation": "NO",

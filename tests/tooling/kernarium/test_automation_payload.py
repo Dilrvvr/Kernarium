@@ -8,6 +8,7 @@ __import__("sys").dont_write_bytecode = True
 
 import argparse
 import pathlib
+import plistlib  # noqa: E402
 import sys
 import tempfile
 import unittest
@@ -142,6 +143,30 @@ class AutomationPayloadTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(kernarium.KernariumError, "release"):
             kernarium.require_automation_boot("Linux version 6.18\n")
+
+    def test_only_the_bundle_the_runner_launches_is_accepted(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            app = pathlib.Path(name) / "Kernarium.app"
+            app.mkdir()
+            with self.assertRaisesRegex(kernarium.KernariumError, "cannot read the Info.plist"):
+                kernarium.require_launched_identifier(app)
+            (app / "Info.plist").write_text("not a property list")
+            with self.assertRaisesRegex(kernarium.KernariumError, "cannot read the Info.plist"):
+                kernarium.require_launched_identifier(app)
+            with (app / "Info.plist").open("wb") as stream:
+                plistlib.dump({"CFBundleIdentifier": "org.example.Other"}, stream)
+            with self.assertRaisesRegex(
+                kernarium.KernariumError,
+                f"is 'org.example.Other', but the runner launches '{kernarium.BUNDLE_ID}'",
+            ):
+                kernarium.require_launched_identifier(app)
+            with (app / "Info.plist").open("wb") as stream:
+                plistlib.dump({"CFBundleName": "Unnamed"}, stream)
+            with self.assertRaisesRegex(kernarium.KernariumError, "is None"):
+                kernarium.require_launched_identifier(app)
+            with (app / "Info.plist").open("wb") as stream:
+                plistlib.dump({"CFBundleIdentifier": kernarium.BUNDLE_ID}, stream)
+            kernarium.require_launched_identifier(app)
 
     def test_a_boot_with_a_host_fast_path_off_is_refused(self) -> None:
         with self.assertRaisesRegex(kernarium.KernariumError, "fast path off"):

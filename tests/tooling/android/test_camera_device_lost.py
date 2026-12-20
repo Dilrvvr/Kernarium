@@ -120,7 +120,7 @@ class SensorCallbackTests(unittest.TestCase):
             or shutil.which("g++")
         )
         if compiler is None:
-            raise unittest.SkipTest("no C++ compiler")
+            raise RuntimeError("no C++ compiler (Apple Command Line Tools)")
         cls.probe = Path(cls.directory) / "probe"
         subprocess.run(
             [

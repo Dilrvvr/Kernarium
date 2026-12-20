@@ -55,7 +55,8 @@ struct SessionView: View {
             power: pressPower, powerHold: holdPower,
             volumeUp: { pressVolume(up: true) }, volumeDown: { pressVolume(up: false) },
             back: pressBack, home: pressHome,
-            settings: { settings = true }
+            settings: { settings = true },
+            overview: {}
         )
     }
 
@@ -100,30 +101,41 @@ struct SessionView: View {
                     // As on the device, a touch on the guest closes the keys and
                     // still reaches the guest.
                     .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in model.session.closeSideKeys() })
+                    // Android's screen gives way to the key bar, as the device's does.
+                    .padding(.bottom, model.keyBarGivesRoom ? KeyBar.room(pad: model.keyBarPad) : 0)
             }
-            .overlay(alignment: .top) {
-                if model.session.showStats {
+            .overlay {
+                SessionHud {
                     StatsPill(
                         readout: model.session.readout, memoryMiB: guestModel.memoryMiB, recovery: mode == .recovery,
                         jit: model.runOnJit)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                        .padding(.top, StatsPlacement.capsuleTop(lift: model.hudLift))
-                        .allowsHitTesting(false)
+                } notices: {
+                    // The study screens draw the notices themselves (`NoticeStudy.swift`).
+                    switch NoticeStudy.current {
+                    case .notices: NoticeStudyColumn()
+                    case nil: SessionNoticesOverlay()
+                    }
                 }
             }
-            .overlay(alignment: .top) {
-                // The study screens draw the notices themselves (`NoticeStudy.swift`).
-                switch NoticeStudy.current {
-                case .notices: NoticeStudyColumn()
-                case nil: SessionNoticesOverlay()
+            .overlay { UprightPasteCard() }
+            .overlay {
+                if !model.keyBarShown {
+                    SideKeysOverlay(
+                        mode: mode, lit: screen != .off,
+                        open: $model.session.sideKeysOpen, leading: model.sessionPreset.leftEdge,
+                        tip: SideKeysTip(offersInstall: model.capabilities.offersApkInstall(in: mode)), actions: keyActions
+                    )
                 }
             }
             .overlay {
-                SideKeysOverlay(
-                    mode: mode, lit: screen != .off,
-                    open: $model.session.sideKeysOpen, leading: model.sessionPreset.leftEdge,
-                    tip: SideKeysTip(offersInstall: model.capabilities.offersApkInstall(in: mode)), actions: keyActions
-                )
+                // While VoiceOver runs, and for the rest of a run it has run in, the key bar
+                // replaces the side keys. VoiceOver's order is Android's screen, then the bar.
+                if model.keyBarShown {
+                    SideKeysBar(
+                        recovery: mode == .recovery, actions: keyActions,
+                        volume: mode == .recovery ? nil : model.keyBarVolumeChannel())
+                        .accessibilitySortPriority(0)
+                }
             }
         }
     }
@@ -145,7 +157,9 @@ struct SessionView: View {
             } else {
                 switch screen {
                 case .home:
-                    if let mock = NoticeMockScreen.stored {
+                    if let faceID = FaceIDPreview.androidScreen {
+                        faceID.view
+                    } else if let mock = NoticeMockScreen.stored {
                         mock.view
                     } else {
                         GuestHomeScreen(onSearch: { withAnimation(.easeOut(duration: 0.2)) { screen = .search } })

@@ -85,9 +85,9 @@ and the whole export conversion is Metal-host only, so a host with
 dma-buf keeps its GBM export untouched.
 ---
  src/proxy/proxy_context.c  |  23 ++-
- src/vrend/vrend_renderer.c | 341 ++++++++++++++++++++++++++++++++++---
- src/vrend/vrend_renderer.h |   8 +
- 3 files changed, 340 insertions(+), 32 deletions(-)
+ src/vrend/vrend_renderer.c | 379 ++++++++++++++++++++++++++++++++++---
+ src/vrend/vrend_renderer.h |  10 +
+ 3 files changed, 380 insertions(+), 32 deletions(-)
 
 diff --git a/src/proxy/proxy_context.c b/src/proxy/proxy_context.c
 index 4f87d5accabf1929a5b174d4a5f95419aa699e61..64f318d741670840cddc388cb88d257723323687 100644
@@ -135,10 +135,22 @@ index 4f87d5accabf1929a5b174d4a5f95419aa699e61..64f318d741670840cddc388cb88d2577
        close_res_fd = true;
     }
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index ec9cabedb541a490be7d8c9e8a19de13de2b8e86..2da1139dee334b41aa07acbe08a35ad0be094398 100644
+index ec9cabedb541a490be7d8c9e8a19de13de2b8e86..d50b3142f0731ec1e8c9bc3d3c677a6f46859783 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
-@@ -3120,6 +3120,18 @@ static void vrend_hw_set_zsurf_texture(struct vrend_context *ctx)
+@@ -854,6 +854,11 @@ struct vrend_context {
+    struct list_head sub_ctxs;
+    struct list_head vrend_resources;
+ 
++   /* Exported resources this context's GL has drawn into since their segment
++    * was last written; the context's next fence owes the copy. Only a
++    * resource that another context imports ever joins a list. */
++   struct list_head shm_export_dirty;
++
+ #ifdef ENABLE_VIDEO
+    struct vrend_video_context *video;
+ #endif
+@@ -3120,6 +3125,18 @@ static void vrend_hw_set_zsurf_texture(struct vrend_context *ctx)
     }
  }
  
@@ -157,7 +169,7 @@ index ec9cabedb541a490be7d8c9e8a19de13de2b8e86..2da1139dee334b41aa07acbe08a35ad0
  static void vrend_hw_set_color_surface(struct vrend_sub_context *sub_ctx, GLuint index)
  {
     struct vrend_surface *surf = sub_ctx->surf[index];
-@@ -4902,6 +4914,16 @@ void vrend_clear(struct vrend_context *ctx, unsigned buffers,
+@@ -4902,6 +4919,16 @@ void vrend_clear(struct vrend_context *ctx, unsigned buffers,
  
     vrend_use_program(NULL);
  
@@ -174,7 +186,7 @@ index ec9cabedb541a490be7d8c9e8a19de13de2b8e86..2da1139dee334b41aa07acbe08a35ad0
     glDisable(GL_SCISSOR_TEST);
  
     float colorf[4];
-@@ -4967,6 +4989,9 @@ int vrend_clear_texture(struct vrend_context* ctx,
+@@ -4967,6 +4994,9 @@ int vrend_clear_texture(struct vrend_context* ctx,
        ((uint8_t*)data)[2] = temp;
     }
  
@@ -184,7 +196,7 @@ index ec9cabedb541a490be7d8c9e8a19de13de2b8e86..2da1139dee334b41aa07acbe08a35ad0
     if (vrend_state.use_gles) {
        glClearTexSubImageEXT(res->gl_id, level,
                              box->x, box->y, box->z,
-@@ -5004,6 +5029,13 @@ void vrend_clear_surface(struct vrend_context *ctx, uint32_t surf_handle,
+@@ -5004,6 +5034,13 @@ void vrend_clear_surface(struct vrend_context *ctx, uint32_t surf_handle,
        return;
     }
  
@@ -198,7 +210,7 @@ index ec9cabedb541a490be7d8c9e8a19de13de2b8e86..2da1139dee334b41aa07acbe08a35ad0
     if (render_condition_enabled == false)
        vrend_pause_render_condition(ctx, true);
  
-@@ -5645,6 +5677,9 @@ static void vrend_draw_bind_images_shader(struct vrend_sub_context *sub_ctx, int
+@@ -5645,6 +5682,9 @@ static void vrend_draw_bind_images_shader(struct vrend_sub_context *sub_ctx, int
           return;
        }
  
@@ -208,7 +220,7 @@ index ec9cabedb541a490be7d8c9e8a19de13de2b8e86..2da1139dee334b41aa07acbe08a35ad0
        glBindImageTexture(vrend_state.use_gles ? image_unit : binding,
                           tex_id, level, layered, first_layer, access, iview->format);
     }
-@@ -6045,6 +6080,14 @@ int vrend_draw_vbo(struct vrend_context *ctx,
+@@ -6045,6 +6085,14 @@ int vrend_draw_vbo(struct vrend_context *ctx,
     if (ctx->sub->blend_state_dirty)
        vrend_patch_blend_state(sub_ctx);
  
@@ -223,25 +235,12 @@ index ec9cabedb541a490be7d8c9e8a19de13de2b8e86..2da1139dee334b41aa07acbe08a35ad0
     // enable primitive-mode-dependent shader variants
     if (sub_ctx->prim_mode != (int)info->mode) {
        // Only refresh shader program when switching in/out of GL_POINTS primitive mode
-@@ -7606,12 +7649,239 @@ static void vrend_pipe_resource_detach_iov(struct pipe_resource *pres,
+@@ -7606,12 +7654,262 @@ static void vrend_pipe_resource_detach_iov(struct pipe_resource *pres,
     res->num_iovs = 0;
  }
  
 -static enum virgl_resource_fd_type vrend_pipe_resource_export_fd(UNUSED struct pipe_resource *pres,
 -                                                                 UNUSED int *fd,
-+/* Exported resources GL has drawn into since their segment was last written.
-+ * Only a resource that another context imports ever joins this list. */
-+static struct list_head vrend_shm_export_dirty_list;
-+static bool vrend_shm_export_dirty_list_ready;
-+
-+static void vrend_shm_export_dirty_list_init(void)
-+{
-+   if (!vrend_shm_export_dirty_list_ready) {
-+      list_inithead(&vrend_shm_export_dirty_list);
-+      vrend_shm_export_dirty_list_ready = true;
-+   }
-+}
-+
 +#ifdef ENABLE_METAL
 +/* GL_AMD_pinned_memory is the one GL entry point that takes pages the caller
 + * allocated. Pinning a shared segment turns a refresh into a GPU-side copy of
@@ -319,6 +318,8 @@ index ec9cabedb541a490be7d8c9e8a19de13de2b8e86..2da1139dee334b41aa07acbe08a35ad0
 +   return !staged || !vrend_storage_refused("a texture's read-back");
 +}
 +
++static void vrend_resource_flush_shm_export(struct vrend_resource *res, bool now);
++
 +/* GL is about to write an exported resource. From here until the segment is
 + * next written, GL holds the newer pixels: a GL read must not refresh the
 + * texture from the segment, and the next fence owes the importer a copy. The
@@ -327,14 +328,32 @@ index ec9cabedb541a490be7d8c9e8a19de13de2b8e86..2da1139dee334b41aa07acbe08a35ad0
 + * buffers that never bind the framebuffer again, so every write marks it. */
 +static void vrend_resource_gl_write(struct vrend_resource *res, bool whole)
 +{
-+   if (likely(!res || !res->shm_import_borrowed) || res->shm_export_dirty)
++   if (likely(!res || !res->shm_import_borrowed))
 +      return;
 +
-+   if (!whole)
++   /* The copy is queued on the context that wrote, behind its own work, and
++    * the fence of that context covers it: another context's fence must not
++    * carry it, or the writer's fence could retire before the copy runs. */
++   struct vrend_context *ctx = vrend_state.current_ctx ? vrend_state.current_ctx
++                                                       : vrend_state.ctx0;
++
++   if (res->shm_export_dirty) {
++      if (res->shm_export_ctx == ctx)
++         return;
++      /* A second context writes what another has not yet copied out: the
++       * first writer's pixels go to the segment now, behind its own work, so
++       * that the context that writes last owes the copy of both. */
++      if (!whole)
++         vrend_resource_flush_shm_export(res, false);
++      if (res->shm_export_dirty)
++         list_del(&res->shm_export_head);
++   } else if (!whole) {
 +      vrend_resource_sync_shm_import(res);
-+   vrend_shm_export_dirty_list_init();
++   }
++
 +   res->shm_export_dirty = true;
-+   list_addtail(&res->shm_export_head, &vrend_shm_export_dirty_list);
++   res->shm_export_ctx = ctx;
++   list_addtail(&res->shm_export_head, &ctx->shm_export_dirty);
 +}
 +
 +/* A texture whose read-back the host driver refused stays on the list: the
@@ -352,19 +371,35 @@ index ec9cabedb541a490be7d8c9e8a19de13de2b8e86..2da1139dee334b41aa07acbe08a35ad0
 +   list_del(&res->shm_export_head);
 +}
 +
-+/* Write every exported resource GL has written back to the segment its
-+ * importer reads, ahead of a fence: the guest fences its work before it
-+ * passes a buffer on, so the fence that follows a write is the earliest point
-+ * another consumer can look at the pixels. The copy runs in the current GL
-+ * context; one that wrote earlier was flushed when it stopped being current. */
-+static void vrend_resource_flush_shm_exports(void)
++/* Write every exported resource this context's GL has written back to the
++ * segment its importer reads, ahead of the context's fence: the guest fences
++ * its work before it passes a buffer on, so the fence that follows a write is
++ * the earliest point another consumer can look at the pixels. The copy runs
++ * in the current GL context, which is the context's own. */
++static void vrend_resource_flush_shm_exports(struct vrend_context *ctx)
 +{
-+   if (!vrend_shm_export_dirty_list_ready)
++   list_for_each_entry_safe(struct vrend_resource, res,
++                            &ctx->shm_export_dirty, shm_export_head)
++      vrend_resource_flush_shm_export(res, false);
++}
++
++/* A context that ends takes no more fences, so what it wrote reaches the
++ * segments now; a read-back the host driver refused stays owed by the host's
++ * own context. */
++static void vrend_resource_hand_over_shm_exports(struct vrend_context *ctx)
++{
++   if (!ctx->ctx_id || !vrend_state.ctx0)
 +      return;
 +
 +   list_for_each_entry_safe(struct vrend_resource, res,
-+                            &vrend_shm_export_dirty_list, shm_export_head)
-+      vrend_resource_flush_shm_export(res, false);
++                            &ctx->shm_export_dirty, shm_export_head) {
++      vrend_resource_flush_shm_export(res, true);
++      if (res->shm_export_dirty) {
++         list_del(&res->shm_export_head);
++         res->shm_export_ctx = vrend_state.ctx0;
++         list_addtail(&res->shm_export_head, &vrend_state.ctx0->shm_export_dirty);
++      }
++   }
 +}
 +
 +#ifdef ENABLE_METAL
@@ -465,7 +500,23 @@ index ec9cabedb541a490be7d8c9e8a19de13de2b8e86..2da1139dee334b41aa07acbe08a35ad0
        *fd = os_dupfd_cloexec(shm_res->host_shm->fd);
        return *fd >= 0 ? VIRGL_RESOURCE_FD_SHM : VIRGL_RESOURCE_FD_INVALID;
     }
-@@ -9309,28 +9579,10 @@ static int vrend_resource_import_shm(struct vrend_resource *gr,
+@@ -8173,6 +8471,7 @@ void vrend_destroy_context(struct vrend_context *ctx)
+    }
+ 
+    vrend_clicbs->make_current(ctx->sub->gl_context);
++   vrend_resource_hand_over_shm_exports(ctx);
+    /* reset references on framebuffers */
+    vrend_set_framebuffer_state(ctx, 0, NULL, 0);
+ 
+@@ -8242,6 +8541,7 @@ struct vrend_context *vrend_create_context(int id, uint32_t nlen, const char *de
+ 
+    list_inithead(&grctx->sub_ctxs);
+    list_inithead(&grctx->vrend_resources);
++   list_inithead(&grctx->shm_export_dirty);
+ 
+ #ifdef ENABLE_VIDEO
+    grctx->video = vrend_video_create_context(grctx);
+@@ -9309,28 +9609,10 @@ static int vrend_resource_import_shm(struct vrend_resource *gr,
                   offset);
     }
  
@@ -498,7 +549,7 @@ index ec9cabedb541a490be7d8c9e8a19de13de2b8e86..2da1139dee334b41aa07acbe08a35ad0
  
     gr->shm_import_map = map;
     gr->shm_import_size = res->map_size;
-@@ -9347,6 +9599,10 @@ void vrend_resource_sync_shm_import(struct vrend_resource *res)
+@@ -9347,6 +9629,10 @@ void vrend_resource_sync_shm_import(struct vrend_resource *res)
     if (likely(!res || !res->shm_import_map || res->shm_import_image))
        return;
  
@@ -509,7 +560,7 @@ index ec9cabedb541a490be7d8c9e8a19de13de2b8e86..2da1139dee334b41aa07acbe08a35ad0
     const struct vrend_format_table *entry = &tex_conv_table[res->shm_import_format];
     const uint32_t blocksize = util_format_get_blocksize(res->shm_import_format);
     const uint32_t width = res->base.width0;
-@@ -9383,7 +9639,11 @@ void vrend_renderer_resource_destroy(struct vrend_resource *res)
+@@ -9383,7 +9669,11 @@ void vrend_renderer_resource_destroy(struct vrend_resource *res)
     if (res->shm_import_image)
        virgl_egl_host_pointer_image_destroy(egl, res->shm_import_image);
  #endif
@@ -522,7 +573,7 @@ index ec9cabedb541a490be7d8c9e8a19de13de2b8e86..2da1139dee334b41aa07acbe08a35ad0
        munmap(res->shm_import_map, res->shm_import_size);
  
     if (has_bit(res->storage_bits, VREND_STORAGE_GL_TEXTURE)) {
-@@ -9784,6 +10044,11 @@ static int vrend_renderer_transfer_write_iov(struct vrend_context *ctx,
+@@ -9784,6 +10074,11 @@ static int vrend_renderer_transfer_write_iov(struct vrend_context *ctx,
  {
     void *data;
  
@@ -534,7 +585,7 @@ index ec9cabedb541a490be7d8c9e8a19de13de2b8e86..2da1139dee334b41aa07acbe08a35ad0
     if ((is_only_bit(res->storage_bits, VREND_STORAGE_GUEST_MEMORY) ||
         has_bit(res->storage_bits, VREND_STORAGE_HOST_SYSTEM_MEMORY)) && res->iov) {
        return virgl_copy_iovec(iov, num_iovs, info->offset,
-@@ -10453,6 +10718,9 @@ static int vrend_renderer_transfer_send_iov(struct vrend_context *ctx,
+@@ -10453,6 +10748,9 @@ static int vrend_renderer_transfer_send_iov(struct vrend_context *ctx,
                                              const struct iovec *iov, int num_iovs,
                                              const struct vrend_transfer_info *info)
  {
@@ -544,7 +595,7 @@ index ec9cabedb541a490be7d8c9e8a19de13de2b8e86..2da1139dee334b41aa07acbe08a35ad0
     if ((is_only_bit(res->storage_bits, VREND_STORAGE_GUEST_MEMORY) ||
         has_bit(res->storage_bits, VREND_STORAGE_HOST_SYSTEM_MEMORY)) && res->iov) {
        return virgl_copy_iovec(res->iov, res->num_iovs, info->box->x,
-@@ -11212,6 +11480,12 @@ void vrend_renderer_resource_copy_region(struct vrend_context *ctx,
+@@ -11212,6 +11510,12 @@ void vrend_renderer_resource_copy_region(struct vrend_context *ctx,
        return;
     }
  
@@ -557,7 +608,7 @@ index ec9cabedb541a490be7d8c9e8a19de13de2b8e86..2da1139dee334b41aa07acbe08a35ad0
     VREND_DEBUG(dbg_copy_resource, ctx, "COPY_REGION: From %s ms:%d [%d, %d, %d]+[%d, %d, %d] lvl:%d "
                                     "To %s ms:%d [%d, %d, %d]\n",
                                     util_format_name(src_res->base.format), src_res->base.nr_samples,
-@@ -11683,9 +11957,6 @@ static void vrend_renderer_blit_int(struct vrend_context *ctx,
+@@ -11683,9 +11987,6 @@ static void vrend_renderer_blit_int(struct vrend_context *ctx,
        .swizzle =  {0, 1, 2, 3}
     };
  
@@ -567,7 +618,7 @@ index ec9cabedb541a490be7d8c9e8a19de13de2b8e86..2da1139dee334b41aa07acbe08a35ad0
     /* We create the texture views in this function instead of doing it in
      * vrend_renderer_prepare_blit_extra_info because we also delete them here */
     if ((src_res->base.format != info->src.format) && has_feature(feat_texture_view) &&
-@@ -11773,6 +12044,18 @@ void vrend_renderer_blit(struct vrend_context *ctx,
+@@ -11773,6 +12074,18 @@ void vrend_renderer_blit(struct vrend_context *ctx,
        return;
     }
  
@@ -586,20 +637,28 @@ index ec9cabedb541a490be7d8c9e8a19de13de2b8e86..2da1139dee334b41aa07acbe08a35ad0
     if (info->render_condition_enable == false)
        vrend_pause_render_condition(ctx, true);
  
-@@ -11872,6 +12155,8 @@ int vrend_renderer_create_fence(struct vrend_context *ctx,
+@@ -11872,6 +12185,16 @@ int vrend_renderer_create_fence(struct vrend_context *ctx,
     fence->flags = flags;
     fence->fence_id = fence_id;
  
-+   vrend_resource_flush_shm_exports();
++   /* The fence has to be created on the GL context that holds the context's
++    * work: a fence on another one would not wait for what this one still has
++    * queued. */
++   if (ctx != vrend_state.current_ctx && !vrend_hw_switch_context(ctx, true)) {
++      /* A context in error has no GL context to put a fence on. */
++      free(fence);
++      return EINVAL;
++   }
++   vrend_resource_flush_shm_exports(ctx);
 +
  #ifdef HAVE_EPOXY_EGL_H
     if (vrend_state.use_egl_fence) {
        fence->eglsyncobj = virgl_egl_fence_create(egl);
 diff --git a/src/vrend/vrend_renderer.h b/src/vrend/vrend_renderer.h
-index 059849b47138ea699983b2c6e37320e5b25f91e9..15aaf56d386b91e1ea6faf38a9128d3007237d55 100644
+index 059849b47138ea699983b2c6e37320e5b25f91e9..1acc4031e570be71bd63c60998d549d1073aeffd 100644
 --- a/src/vrend/vrend_renderer.h
 +++ b/src/vrend/vrend_renderer.h
-@@ -132,6 +132,14 @@ struct vrend_resource {
+@@ -132,6 +132,16 @@ struct vrend_resource {
     uint32_t shm_import_stride;
     uint32_t shm_import_offset;
     uint32_t shm_import_format;
@@ -608,9 +667,11 @@ index 059849b47138ea699983b2c6e37320e5b25f91e9..15aaf56d386b91e1ea6faf38a9128d30
 +    * segment's owner instead of unmapping it twice. */
 +   bool shm_import_borrowed;
 +
-+   /* GL wrote this exported resource since its segment was last updated. */
++   /* GL wrote this exported resource since its segment was last updated. It
++    * is on the list of the context that wrote it, which owes the copy. */
 +   bool shm_export_dirty;
 +   struct list_head shm_export_head;
++   struct vrend_context *shm_export_ctx;
  
     uint32_t blob_id;
     struct list_head head;

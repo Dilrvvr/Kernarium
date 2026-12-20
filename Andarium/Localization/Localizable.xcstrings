@@ -104,6 +104,74 @@
         }
       }
     },
+    "%@ can’t reach Android" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لا يمكن لـ ⁨%@⁩ الاتصال بـ Android"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ no puede comunicarse con Android"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@がAndroidに接続できません"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@无法连接Android"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@無法連線到Android"
+          }
+        }
+      }
+    },
+    "%@ changed on this %@" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تغيّر ⁨%1$@⁩ على هذا الـ ⁨%2$@⁩"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ ha cambiado en este %2$@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この%2$@の%1$@が変更されました"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此%2$@上的%1$@已更改"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此%2$@上的%1$@已變更"
+          }
+        }
+      }
+    },
     "%@ exported" : {
       "localizations" : {
         "ar" : {
@@ -207,6 +275,40 @@
         }
       }
     },
+    "%@ in Android" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "‏⁨%@⁩ في Android"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ en Android"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android用%@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用于Android的%@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用於Android的%@"
+          }
+        }
+      }
+    },
     "%@ is free. Free up space, then resume: %@ needs %@ free." : {
       "localizations" : {
         "ar" : {
@@ -271,6 +373,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@已安裝到虛擬機器中。"
+          }
+        }
+      }
+    },
+    "%@ is locked" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "‏⁨%@⁩ مقفل"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ está bloqueado"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@がロックされています"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@已锁定"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@已鎖定"
           }
         }
       }
@@ -442,6 +578,74 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@是最大容量"
+          }
+        }
+      }
+    },
+    "%@ isn’t set up" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لم يتم إعداد ⁨%@⁩"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ no está configurado"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@が設定されていません"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@未设置"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@未設定"
+          }
+        }
+      }
+    },
+    "%@ isn’t set up on this %@" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لم يتم إعداد ⁨%1$@⁩ على هذا الـ ⁨%2$@⁩"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ no está configurado en este %2$@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この%2$@では%1$@が設定されていません"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此%2$@未设置%1$@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此%2$@未設定%1$@"
           }
         }
       }
@@ -2115,6 +2319,40 @@
         }
       }
     },
+    "A computer over USB or an app on this device can connect without confirmation." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يمكن لكمبيوتر متصل عبر USB أو لتطبيق على هذا الجهاز الاتصال بدون تأكيد."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un ordenador por USB o una app de este dispositivo puede conectarse sin confirmación."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "USB接続したコンピュータやこのデバイス上のアプリが、確認なしで接続できます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通过USB连接的电脑或此设备上的应用可以未经确认直接连接。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "透過USB連接的電腦或此裝置上的應用程式可以未經確認直接連線。"
+          }
+        }
+      }
+    },
     "A copy signed by someone else is installed. Uninstall it in Android first." : {
       "localizations" : {
         "ar" : {
@@ -2733,6 +2971,40 @@
         }
       }
     },
+    "Access" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "الوصول"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Acceso"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アクセス"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "访问方式"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "存取方式"
+          }
+        }
+      }
+    },
     "Accessibility" : {
       "localizations" : {
         "ar" : {
@@ -2870,6 +3142,40 @@
         }
       }
     },
+    "ADB over network turns off when Recovery restarts or stops." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يتوقف ADB عبر الشبكة عند إعادة تشغيل وضع الاسترداد أو إيقافه."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ADB por red se desactiva cuando el modo de recuperación se reinicia o se detiene."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリモードが再起動または終了すると、“ネットワーク経由のADB”はオフになります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复模式重启或停止时，“通过网络使用ADB”会自动关闭。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "復原模式重新啟動或停止時，「透過網路使用ADB」會自動關閉。"
+          }
+        }
+      }
+    },
     "Add" : {
       "localizations" : {
         "ar" : {
@@ -2972,6 +3278,40 @@
         }
       }
     },
+    "Add the fingerprint again in Android" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إعادة إضافة بصمة الإصبع في Android"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vuelve a añadir la huella en Android"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidで指紋を追加し直してください"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在Android中重新添加指纹"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請在Android中重新新增指紋"
+          }
+        }
+      }
+    },
     "Add to Home Screen" : {
       "localizations" : {
         "ar" : {
@@ -3036,6 +3376,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "將「%@」加入主畫面"
+          }
+        }
+      }
+    },
+    "Adding a fingerprint" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "جارٍ إضافة بصمة إصبع"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Añadiendo una huella"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "指紋を追加中"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在添加指纹"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在新增指紋"
           }
         }
       }
@@ -3314,36 +3688,70 @@
         }
       }
     },
-    "Allow Bluetooth access" : {
+    "Allow %@ access" : {
       "localizations" : {
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "السماح بالوصول إلى Bluetooth"
+            "value" : "السماح بالوصول إلى ⁨%@⁩"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Permitir el acceso a Bluetooth"
+            "value" : "Permitir el acceso a %@"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Bluetoothへのアクセスを許可"
+            "value" : "%@へのアクセスを許可"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "允许访问蓝牙"
+            "value" : "允许使用%@"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "允許取用藍牙"
+            "value" : "允許使用%@"
+          }
+        }
+      }
+    },
+    "Allow %@ in Settings, then try again." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "السماح باستخدام ⁨%@⁩ من الإعدادات، ثم إعادة المحاولة."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Permite el acceso a %@ en Ajustes y vuelve a intentarlo."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“設定”で%@を許可してから、もう一度お試しください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在“设置”中允许使用%@，然后重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請在「設定」中允許使用%@，然後再試一次。"
           }
         }
       }
@@ -3554,6 +3962,74 @@
         }
       }
     },
+    "An update in progress will be interrupted." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "سينقطع أي تحديث جارٍ."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se interrumpirá la actualización en curso."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "進行中のアップデートは中断されます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在进行的更新将会中断。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在進行的更新將會中斷。"
+          }
+        }
+      }
+    },
+    "An update in progress will be interrupted. To start the virtual machine again, close Andarium in the App Switcher and open it again." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "سينقطع أي تحديث جارٍ. لبدء الجهاز الافتراضي من جديد، يلزم إغلاق Andarium من مُبدِّل التطبيقات ثم فتحه من جديد."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se interrumpirá la actualización en curso. Para iniciar de nuevo la máquina virtual, cierra Andarium desde el selector de apps y vuelve a abrirlo."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "進行中のアップデートは中断されます。仮想マシンをもう一度起動するには、AppスイッチャーでAndariumを終了してから開き直してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在进行的更新将会中断。要再次启动虚拟机，请在App切换器中关闭Andarium后重新打开。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在進行的更新將會中斷。若要再次啟動虛擬機器，請在App切換器中關閉Andarium後重新打開。"
+          }
+        }
+      }
+    },
     "Andarium" : {
       "comment" : "The name of the app.",
       "localizations" : {
@@ -3757,40 +4233,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium不完整"
-          }
-        }
-      }
-    },
-    "Andarium is not allowed to use Bluetooth. Turning this on offers to open Settings." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "لا يُسمح لـ Andarium باستخدام Bluetooth. عند تشغيل هذا الخيار، سيُعرض عليك فتح الإعدادات."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andarium no tiene permiso para usar Bluetooth. Al activar esta opción, puedes abrir Ajustes."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "AndariumはBluetoothの使用を許可されていません。オンにすると“設定”を開くよう案内されます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andarium未获准使用蓝牙。打开此开关会提示你前往“设置”。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andarium未獲允許使用藍牙。開啟此開關會提示你前往「設定」。"
           }
         }
       }
@@ -4168,6 +4610,74 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "新的電腦或應用程式連線時，Android會要求允許。Android停止或USB偵錯關閉後，此功能會關閉。"
+          }
+        }
+      }
+    },
+    "Android asks for a fingerprint" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يطلب Android بصمة إصبع"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android pide una huella"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidが指紋を求めています"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android正在请求指纹"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android正在要求指紋"
+          }
+        }
+      }
+    },
+    "Android asks for a fingerprint." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يطلب Android بصمة إصبع."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android pide una huella."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidが指紋を求めています。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android正在请求指纹。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android正在要求指紋。"
           }
         }
       }
@@ -4616,6 +5126,41 @@
         }
       }
     },
+    "Android is running. The keys at the bottom of the screen are Back, Home, Overview, Volume, Settings, and Power." : {
+      "comment" : "Said by VoiceOver as Android starts while VoiceOver is on: the keys are in a row at the bottom of the screen, in this order.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "‏Android قيد التشغيل. الأزرار في أسفل الشاشة هي رجوع، والرئيسية، ونظرة عامة، ومستوى الصوت، والإعدادات، والتشغيل."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android está en ejecución. Los botones de la parte inferior de la pantalla son Atrás, Inicio, Recientes, Volumen, Configuración y Encendido."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidが動作中です。画面の下にあるキーは、戻る、ホーム、概要、音量、設定、電源です。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android正在运行。屏幕底部的按键有“返回”、“主屏幕”、“概览”、“音量”、“设置”和“电源”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android正在執行。螢幕底部的按鍵有「返回」、「主畫面」、「總覽」、「音量」、「設定」和「電源」。"
+          }
+        }
+      }
+    },
     "Android is running. The side keys on the screen edge have Back, Home and Settings." : {
       "localizations" : {
         "ar" : {
@@ -4786,72 +5331,36 @@
         }
       }
     },
-    "Android keeps running in a small window. Close it to pause Android." : {
-      "comment" : "The note under Home's Background section while Picture in Picture is chosen.",
+    "Android keeps the keys in software, so root can get past the check." : {
       "localizations" : {
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "يستمر Android في العمل داخل نافذة صغيرة. عند إغلاق النافذة يتوقف Android مؤقتًا."
+            "value" : "يحفظ Android المفاتيح برمجيًا، لذا يمكن لصلاحيات Root تجاوز التحقق."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android sigue en ejecución en una ventana pequeña. Ciérrala para pausarlo."
+            "value" : "Android guarda las claves en software, así que root puede saltarse la comprobación."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Androidは小さなウインドウで実行を続けます。閉じると一時停止します。"
+            "value" : "Androidは鍵をソフトウェアで保管するため、rootなら認証を回避できます。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android在小窗口中继续运行。关闭即可暂停。"
+            "value" : "Android将密钥保存在软件中，因此Root可以绕过验证。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android在小視窗中繼續執行。關閉即可暫停。"
-          }
-        }
-      }
-    },
-    "Android pauses while you are away." : {
-      "comment" : "The note under Home's Background section while Pause Android is chosen.",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "يتوقف Android مؤقتًا أثناء وجودك خارج التطبيق."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android se pausa cuando sales de la app."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "離れている間、Androidは一時停止します。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "离开期间Android会暂停。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "離開期間Android會暫停。"
+            "value" : "Android將金鑰保存在軟體中，因此Root可以繞過驗證。"
           }
         }
       }
@@ -5059,41 +5568,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android避開相機和底部橫條。"
-          }
-        }
-      }
-    },
-    "Android stays in a small window" : {
-      "comment" : "The line under \"Picture in Picture\" in the \"When you leave\" menu.",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "يبقى Android في نافذة صغيرة"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android se queda en una pequeña ventana"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Androidは小さなウインドウに表示されます"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android显示在小窗口中"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android顯示在小視窗中"
           }
         }
       }
@@ -5610,6 +6084,40 @@
         }
       }
     },
+    "Answers Android with %@." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يستجيب لـ Android باستخدام ⁨%@⁩."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Responde a Android con %@."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@でAndroidに応答します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用%@回应Android。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用%@回應Android。"
+          }
+        }
+      }
+    },
     "answers on port 8080" : {
       "localizations" : {
         "ar" : {
@@ -5640,6 +6148,108 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在連接埠8080上回應"
+          }
+        }
+      }
+    },
+    "Any device on your network can connect without confirmation." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يمكن لأي جهاز على شبكتك الاتصال بدون تأكيد."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cualquier dispositivo de tu red puede conectarse sin confirmación."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同じネットワーク上のすべてのデバイスが確認なしで接続できます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同一网络上的任何设备都可以未经确认直接连接。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同一網路上的任何裝置都可以未經確認直接連線。"
+          }
+        }
+      }
+    },
+    "Anyone whose face this %@ knows can approve." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "أي شخص يتعرف هذا الـ ⁨%@⁩ على وجهه يمكنه الموافقة."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cualquier persona cuya cara reconozca este %@ puede superarla."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この%@に顔が登録されている人なら誰でも承認できます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "凡是面容已录入此%@的人都能通过验证。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "凡是臉孔已加入此%@的人都能通過驗證。"
+          }
+        }
+      }
+    },
+    "Anyone whose fingerprint this %@ knows can approve." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "أي شخص يتعرف هذا الـ ⁨%@⁩ على بصمته يمكنه الموافقة."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cualquier persona cuya huella reconozca este %@ puede superarla."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この%@に指紋が登録されている人なら誰でも承認できます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "凡是指纹已录入此%@的人都能通过验证。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "凡是指紋已加入此%@的人都能通過驗證。"
           }
         }
       }
@@ -6055,6 +6665,74 @@
         }
       }
     },
+    "Apps in Android will ask for your PIN instead, and some may ask you to sign in again. Your setup stays for when you turn it back on." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ستطلب التطبيقات في Android رمز PIN بدلًا من ذلك، وقد يطلب بعضها تسجيل الدخول مرة أخرى. يبقى الإعداد محفوظًا لحين تشغيله مجددًا."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Las apps de Android te pedirán el PIN en su lugar, y algunas pueden pedirte que vuelvas a iniciar sesión. Tu configuración se guarda para cuando lo vuelvas a activar."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidのアプリでは代わりにPINが求められ、再度サインインが必要になるアプリもあります。設定は残るので、もう一度オンにすればそのまま使えます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android中的应用将改为要求输入PIN码，部分应用可能需要重新登录。你的设置会保留，重新开启后即可使用。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android中的應用程式將改為要求輸入PIN碼，部分應用程式可能需要重新登入。你的設定會保留，重新開啟後即可使用。"
+          }
+        }
+      }
+    },
+    "Apps see a strong fingerprint check." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تتعامل معه التطبيقات كتحقق قوي ببصمة الإصبع."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Las apps ven una comprobación de huella segura."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アプリには強力な指紋認証として扱われます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "应用会将其视为强指纹验证。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "應用程式會將其視為高強度指紋驗證。"
+          }
+        }
+      }
+    },
     "Apps you allow in Magisk can read and change everything in the virtual machine, including other apps’ data. Some apps don’t run on a rooted device. You can turn root off whenever the virtual machine is stopped." : {
       "comment" : "Body of the alert that asks before root access is turned on.",
       "localizations" : {
@@ -6298,41 +6976,6 @@
         }
       }
     },
-    "Background" : {
-      "comment" : "Home section: what Android does when the person leaves Andarium.",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "الخلفية"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Segundo plano"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "バックグラウンド"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "后台"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "背景"
-          }
-        }
-      }
-    },
     "Backup" : {
       "comment" : "Home section about backups of the virtual machine's data.",
       "localizations" : {
@@ -6364,109 +7007,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "備份"
-          }
-        }
-      }
-    },
-    "Bluetooth is restricted" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "‏Bluetooth مقيَّد"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bluetooth está restringido"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bluetoothが制限されています"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "蓝牙受限"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "藍牙受到限制"
-          }
-        }
-      }
-    },
-    "Bluetooth is restricted on this device. Turning this on explains why." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "‏Bluetooth مقيَّد على هذا الجهاز. يوضح تشغيل هذا الخيار السبب."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bluetooth está restringido en este dispositivo. Al activar esta opción verás por qué."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このデバイスではBluetoothが制限されています。オンにすると理由が表示されます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此设备上的蓝牙受到限制。打开此开关会说明原因。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此裝置上的藍牙受到限制。開啟此開關會說明原因。"
-          }
-        }
-      }
-    },
-    "Bluetooth LE" : {
-      "comment" : "The row under Capabilities that lets the virtual machine use Bluetooth Low Energy devices. LE stands for Low Energy.",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bluetooth LE"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bluetooth LE"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bluetooth LE"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "低功耗蓝牙"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "低功耗藍牙"
           }
         }
       }
@@ -7705,6 +8245,75 @@
         }
       }
     },
+    "Collecting logs from Recovery…" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "جارٍ جمع السجلات من وضع الاسترداد…"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recopilando registros del modo de recuperación…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリモードからログを収集中…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在从恢复模式收集日志…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在從復原模式收集日誌…"
+          }
+        }
+      }
+    },
+    "Color" : {
+      "comment" : "Heading over the Wide color switch in the Display sheet, below the resolutions and the 120 Hz row. The sheet opens only while Android is stopped and its footer says a change takes effect at the next start. The whole section is the one switch.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "الألوان"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Color"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "カラー"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "色彩"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "色彩"
+          }
+        }
+      }
+    },
     "Copied" : {
       "localizations" : {
         "ar" : {
@@ -8077,6 +8686,41 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "版權"
+          }
+        }
+      }
+    },
+    "Couldn’t change Android’s volume." : {
+      "comment" : "Said once by VoiceOver when Android does not answer a swipe on the Volume key; the key then keeps the last level it knew.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تعذر تغيير مستوى الصوت في Android."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo cambiar el volumen de Android."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidの音量を変更できませんでした。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法调整Android的音量。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法調整Android的音量。"
           }
         }
       }
@@ -9935,41 +10579,6 @@
         }
       }
     },
-    "Everything pauses" : {
-      "comment" : "The line under \"Pause Android\" in the \"When you leave\" menu.",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "يتوقف كل شيء مؤقتًا"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Se pausa todo"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "すべて一時停止"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "全部暂停"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "全部暫停"
-          }
-        }
-      }
-    },
     "Export" : {
       "localizations" : {
         "ar" : {
@@ -10069,6 +10678,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "延伸至底部"
+          }
+        }
+      }
+    },
+    "Face ID" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Face ID"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Face ID"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Face ID"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "面容ID"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Face ID"
           }
         }
       }
@@ -10344,6 +10987,108 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "適用於會閃退的舊應用程式：Android會以更接近舊版本的方式執行它。"
+          }
+        }
+      }
+    },
+    "Force stop" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "فرض الإيقاف"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Forzar detención"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "強制終了"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "强制停止"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "強制停止"
+          }
+        }
+      }
+    },
+    "Force stop Recovery?" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "فرض إيقاف وضع الاسترداد؟"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Forzar la detención del modo de recuperación?"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリモードを強制終了しますか？"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要强制停止恢复模式吗？"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要強制停止復原模式嗎？"
+          }
+        }
+      }
+    },
+    "Force stop…" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "فرض الإيقاف…"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Forzar detención…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "強制終了…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "强制停止…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "強制停止…"
           }
         }
       }
@@ -12067,40 +12812,6 @@
         }
       }
     },
-    "iOS is not allowing Andarium to use Bluetooth. Turn on Bluetooth for Andarium in Settings, then come back to use it." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "لا يسمح iOS لـ Andarium باستخدام Bluetooth. يلزم تشغيل Bluetooth لـ Andarium من الإعدادات ثم العودة لاستخدامه."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iOS no permite que Andarium use Bluetooth. Activa el permiso de Bluetooth para Andarium en Ajustes y vuelve a la app."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iOSはAndariumによるBluetoothの使用を許可していません。“設定”でAndariumの“Bluetooth”をオンにしてから、このアプリに戻って使用してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iOS不允许Andarium使用蓝牙。请在“设置”中为Andarium打开“蓝牙”，然后返回使用。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iOS不允許Andarium使用藍牙。請在「設定」中為Andarium開啟「藍牙」，然後回來使用。"
-          }
-        }
-      }
-    },
     "is forwarded to port 8080 in Android" : {
       "localizations" : {
         "ar" : {
@@ -12579,41 +13290,6 @@
         }
       }
     },
-    "Keep media playing" : {
-      "comment" : "A choice of Home's \"When you leave\": Android keeps running while one of its apps plays music, a podcast or other media.",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "استمرار تشغيل الوسائط"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mantener la reproducción"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "メディアの再生を続ける"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "继续播放媒体"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "持續播放媒體"
-          }
-        }
-      }
-    },
     "Kernel" : {
       "comment" : "The Linux kernel the virtual machine runs.",
       "localizations" : {
@@ -12645,6 +13321,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "核心"
+          }
+        }
+      }
+    },
+    "Leave Apply from ADB on the Recovery screen first, or use Force stop." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يلزم الخروج من «Apply from ADB» على شاشة الاسترداد أولًا، أو استخدام «فرض الإيقاف»."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Primero sal de «Apply from ADB» en la pantalla del modo de recuperación o usa «Forzar detención»."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "先にリカバリモードの画面で“Apply from ADB”を終了するか、“強制終了”を使ってください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请先在恢复模式屏幕上退出“Apply from ADB”，或使用“强制停止”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請先在復原模式畫面上退出「Apply from ADB」，或使用「強制停止」。"
           }
         }
       }
@@ -12886,6 +13596,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "載入復原系統"
+          }
+        }
+      }
+    },
+    "Local network" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "الشبكة المحلية"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Red local"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ローカルネットワーク"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本地网络"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "區域網路"
           }
         }
       }
@@ -13752,76 +14496,6 @@
         }
       }
     },
-    "Music and podcasts go on" : {
-      "comment" : "The line under \"Keep media playing\" in the \"When you leave\" menu.",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تستمر الموسيقى والبودكاست"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "La música y los podcasts continúan"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "音楽とポッドキャストは再生を続けます"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "音乐和播客继续播放"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "音樂和Podcast繼續播放"
-          }
-        }
-      }
-    },
-    "Music and podcasts keep playing after you leave. Other apps pause." : {
-      "comment" : "The note under Home's Background section while Keep media playing is chosen.",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تستمر الموسيقى والبودكاست في التشغيل بعد المغادرة. تتوقف التطبيقات الأخرى مؤقتًا."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "La música y los podcasts siguen reproduciéndose al salir. Las demás apps se pausan."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "離れたあとも音楽とポッドキャストは再生が続きます。ほかのアプリは一時停止します。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "离开后音乐和播客继续播放。其他应用会暂停。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "離開後音樂和Podcast繼續播放。其他應用程式會暫停。"
-          }
-        }
-      }
-    },
     "Name" : {
       "localizations" : {
         "ar" : {
@@ -13960,7 +14634,7 @@
       }
     },
     "Needs a newer Android version." : {
-      "comment" : "The line under the Whole screen choice of Screen area while the installed Android release cannot be told where the camera is; the choice is dimmed.",
+      "comment" : "The line under a choice or a switch of the Display sheet that the installed Android release cannot do: the Whole screen choice of Screen area while the release cannot be told where the camera is, and the Wide color switch while the release does not support wide color. The choice or the switch is dimmed.",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
@@ -13990,6 +14664,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "需要較新版本的Android。"
+          }
+        }
+      }
+    },
+    "Needs a passcode on this %@" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يتطلب رمز دخول على هذا الـ ⁨%@⁩"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Necesita un código en este %@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この%@にパスコードが必要です"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此%@需要设置密码"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此%@需要設定密碼"
           }
         }
       }
@@ -14161,6 +14869,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "下次啟動：%@"
+          }
+        }
+      }
+    },
+    "Next, in Android: set a PIN, then add a fingerprint in Settings." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "بعد ذلك في Android: تعيين رمز PIN، ثم إضافة بصمة إصبع من الإعدادات."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ahora, en Android: configura un PIN y luego añade una huella en Ajustes."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "次に、Androidの“設定”でPINを設定してから指紋を追加してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "接下来在Android的“设置”中设置PIN码，然后添加指纹。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "接下來在Android的「設定」中設定PIN碼，然後新增指紋。"
           }
         }
       }
@@ -14748,6 +15490,75 @@
         }
       }
     },
+    "Not available in the iOS Simulator." : {
+      "comment" : "The line under the dimmed Wide color switch in the Display sheet when the application runs in the iOS Simulator, which offers no wide color. Only developers see it.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "غير متوفر في محاكي iOS."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No disponible en el simulador de iOS."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOSシミュレータでは使用できません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS模拟器中不可用。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS模擬器中無法使用。"
+          }
+        }
+      }
+    },
+    "Not available in this install" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "غير متوفر في هذا التثبيت"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No disponible en esta instalación"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このインストールでは使用できません"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此安装方式不可用"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此安裝方式無法使用"
+          }
+        }
+      }
+    },
     "Not confirmed. Send it again to check; it won’t arrive twice." : {
       "localizations" : {
         "ar" : {
@@ -15085,6 +15896,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "稍後再說"
+          }
+        }
+      }
+    },
+    "Not recognized" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لم يتم التعرف"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se ha reconocido"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "認識されませんでした"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能识别"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法辨識"
           }
         }
       }
@@ -15602,40 +16447,6 @@
         }
       }
     },
-    "Only Bluetooth Low Energy devices that don’t need pairing." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "يقتصر هذا الخيار على أجهزة Bluetooth منخفضة الطاقة التي لا تتطلب اقترانًا."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Solo dispositivos Bluetooth de bajo consumo que no requieran emparejamiento."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ペアリング不要のBluetooth Low Energyデバイスのみ使用できます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仅支持无需配对的低功耗蓝牙设备。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "僅支援無需配對的低功耗藍牙裝置。"
-          }
-        }
-      }
-    },
     "Open ${target}" : {
       "localizations" : {
         "ar" : {
@@ -15735,6 +16546,41 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "打開「設定」"
+          }
+        }
+      }
+    },
+    "Open Settings from the keys at the bottom of the screen to turn on Android’s screen reader." : {
+      "comment" : "Spoken hint of the display that shows Android while no screen reader of Android is on and the keys are in a row at the bottom of the screen. Settings is Andarium's Settings.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يمكن فتح الإعدادات من الأزرار في أسفل الشاشة لتشغيل قارئ الشاشة في Android."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abre Configuración desde los botones de la parte inferior de la pantalla para activar el lector de pantalla de Android."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidのスクリーンリーダーをオンにするには、画面の下にあるキーから「設定」を開いてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要开启Android的屏幕阅读器，请在屏幕底部的按键中打开“设置”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "若要開啟Android的螢幕閱讀器，請在螢幕底部的按鍵中打開「設定」。"
           }
         }
       }
@@ -16012,6 +16858,40 @@
         }
       }
     },
+    "Opens Power, Up, Down and Settings" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يفتح التشغيل ولأعلى ولأسفل والإعدادات"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Muestra los controles de encendido, Arriba, Abajo y Configuración"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "電源、上、下、設定を開きます"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开电源、向上、向下和设置"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打開電源、向上、向下和設定"
+          }
+        }
+      }
+    },
     "Opens Power, volume, Back, Home and Settings" : {
       "localizations" : {
         "ar" : {
@@ -16217,37 +17097,71 @@
         }
       }
     },
-    "Pause Android" : {
-      "comment" : "A choice of Home's \"When you leave\": Android pauses while Andarium is out of the foreground.",
+    "Over USB from a computer, run:" : {
       "localizations" : {
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "إيقاف Android مؤقتًا"
+            "value" : "من كمبيوتر عبر USB، يمكن تنفيذ التالي:"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Pausar Android"
+            "value" : "Por USB desde un ordenador, ejecuta:"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Androidを一時停止"
+            "value" : "USB接続したコンピュータで次を実行："
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "暂停Android"
+            "value" : "在通过USB连接的电脑上运行："
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "暫停Android"
+            "value" : "在透過USB連線的電腦上執行："
+          }
+        }
+      }
+    },
+    "Overview" : {
+      "comment" : "Key under Android's screen that opens Android's list of recent apps (its Overview). Spoken by VoiceOver as the key's name.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "نظرة عامة"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recientes"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "概要"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "概览"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "總覽"
           }
         }
       }
@@ -16386,41 +17300,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "效能"
-          }
-        }
-      }
-    },
-    "Picture in Picture" : {
-      "comment" : "A choice of Home's \"When you leave\": Android keeps running in a small window over the person's other apps. iOS's own name for the feature.",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "صورة داخل الصورة"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Imagen dentro de imagen"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ピクチャ・イン・ピクチャ"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "画中画"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "子母畫面"
           }
         }
       }
@@ -16850,6 +17729,142 @@
         }
       }
     },
+    "Power off" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إيقاف التشغيل"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apagar"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "電源オフ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关机"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "關機"
+          }
+        }
+      }
+    },
+    "Power off Recovery?" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إيقاف تشغيل وضع الاسترداد؟"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Apagar el modo de recuperación?"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリモードの電源をオフにしますか？"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要关闭恢复模式吗？"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要關閉復原模式嗎？"
+          }
+        }
+      }
+    },
+    "Power off…" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إيقاف التشغيل…"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apagar…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "電源オフ…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关机…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "關機…"
+          }
+        }
+      }
+    },
+    "Powering off Recovery" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "جارٍ إيقاف تشغيل وضع الاسترداد"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apagando el modo de recuperación"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリモードの電源をオフにしています"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在关闭恢复模式"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在關閉復原模式"
+          }
+        }
+      }
+    },
     "Precise Location is off, so Android sees only your area. Turn it on for Andarium in Settings." : {
       "localizations" : {
         "ar" : {
@@ -17225,6 +18240,312 @@
         }
       }
     },
+    "Reboot to Android" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إعادة التشغيل إلى Android"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reiniciar en Android"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidに再起動"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重启到Android"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新啟動至Android"
+          }
+        }
+      }
+    },
+    "Reboot to Android?" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إعادة التشغيل إلى Android؟"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Reiniciar en Android?"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidに再起動しますか？"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要重启到Android吗？"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要重新啟動至Android嗎？"
+          }
+        }
+      }
+    },
+    "Reboot to Android…" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إعادة التشغيل إلى Android…"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reiniciar en Android…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidに再起動…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重启到Android…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新啟動至Android…"
+          }
+        }
+      }
+    },
+    "Reboot to Recovery" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إعادة التشغيل إلى وضع الاسترداد"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reiniciar en modo de recuperación"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリモードに再起動"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重启到恢复模式"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新啟動至復原模式"
+          }
+        }
+      }
+    },
+    "Reboot to Recovery?" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إعادة التشغيل إلى وضع الاسترداد؟"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Reiniciar en modo de recuperación?"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリモードに再起動しますか？"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要重启到恢复模式吗？"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要重新啟動至復原模式嗎？"
+          }
+        }
+      }
+    },
+    "Reboot to Recovery…" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إعادة التشغيل إلى وضع الاسترداد…"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reiniciar en modo de recuperación…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリモードに再起動…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重启到恢复模式…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新啟動至復原模式…"
+          }
+        }
+      }
+    },
+    "Reboot, ADB, stats and options" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إعادة التشغيل وADB والإحصائيات والخيارات"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reiniciar, ADB, estadísticas y opciones"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "再起動、ADB、統計情報、オプション"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重启、ADB、统计和选项"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新啟動、ADB、統計資訊和選項"
+          }
+        }
+      }
+    },
+    "Rebooting to Android" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "جارٍ إعادة التشغيل إلى Android"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reiniciando en Android"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidに再起動中"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在重启到Android"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在重新啟動至Android"
+          }
+        }
+      }
+    },
+    "Rebooting to Recovery" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "جارٍ إعادة التشغيل إلى وضع الاسترداد"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reiniciando en modo de recuperación"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリモードに再起動中"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在重启到恢复模式"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在重新啟動至復原模式"
+          }
+        }
+      }
+    },
     "Recovery" : {
       "localizations" : {
         "ar" : {
@@ -17259,36 +18580,343 @@
         }
       }
     },
-    "Recovery is running. The side keys have Up and Down to move, and Power to choose." : {
+    "Recovery command failed" : {
       "localizations" : {
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "وضع الاسترداد قيد التشغيل. الأزرار الجانبية: لأعلى ولأسفل للتنقل، والتشغيل للاختيار."
+            "value" : "فشل الأمر في وضع الاسترداد"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "El modo de recuperación está activo. Usa los botones laterales Arriba y Abajo para desplazarte y Encendido para seleccionar."
+            "value" : "Falló el comando del modo de recuperación"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "リカバリモードが動作中です。サイドキーの“上”と“下”で移動し、“電源”で選択します。"
+            "value" : "リカバリモードのコマンドに失敗しました"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "恢复模式正在运行。侧边按键中的“向上”和“向下”用于移动，“电源”用于选择。"
+            "value" : "恢复模式命令失败"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "復原模式正在執行。側邊按鍵中的「向上」和「向下」用於移動，「電源」用於選擇。"
+            "value" : "復原模式命令失敗"
+          }
+        }
+      }
+    },
+    "Recovery couldn’t carry out the command." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تعذر على وضع الاسترداد تنفيذ الأمر."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El modo de recuperación no pudo ejecutar el comando."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリモードはコマンドを実行できませんでした。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复模式无法执行该命令。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "復原模式無法執行該命令。"
+          }
+        }
+      }
+    },
+    "Recovery didn’t power off in time. Check the Recovery screen." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لم يتم إيقاف تشغيل وضع الاسترداد في الوقت المحدد. يمكن التحقق من شاشة الاسترداد."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El modo de recuperación no se apagó a tiempo. Comprueba la pantalla del modo de recuperación."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリモードの電源が時間内にオフになりませんでした。リカバリモードの画面を確認してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复模式未能在规定时间内关机。请检查恢复模式屏幕。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "復原模式未能在時間內關機。請檢查復原模式畫面。"
+          }
+        }
+      }
+    },
+    "Recovery didn’t restart in time. Check the Recovery screen." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لم تتم إعادة تشغيل وضع الاسترداد في الوقت المحدد. يمكن التحقق من شاشة الاسترداد."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El modo de recuperación no se reinició a tiempo. Comprueba la pantalla del modo de recuperación."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリモードが時間内に再起動しませんでした。リカバリモードの画面を確認してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复模式未能在规定时间内重启。请检查恢复模式屏幕。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "復原模式未能在時間內重新啟動。請檢查復原模式畫面。"
+          }
+        }
+      }
+    },
+    "Recovery didn’t stop in time. Close Andarium in the App Switcher, then open it again." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لم يتوقف وضع الاسترداد في الوقت المحدد. يلزم إغلاق Andarium من مُبدِّل التطبيقات ثم فتحه من جديد."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El modo de recuperación no se detuvo a tiempo. Cierra Andarium desde el selector de apps y vuelve a abrirlo."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリモードが時間内に停止しませんでした。AppスイッチャーでAndariumを終了してから、もう一度開いてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复模式未能在规定时间内停止。请在App切换器中关闭Andarium后重新打开。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "復原模式未能在時間內停止。請在App切換器中關閉Andarium後重新打開。"
+          }
+        }
+      }
+    },
+    "Recovery is running. The keys at the bottom of the screen are Up and Down to move, Power to choose, and Settings." : {
+      "comment" : "Said by VoiceOver as Recovery starts while VoiceOver is on: Recovery's four keys are in a row at the bottom of the screen.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "وضع الاسترداد قيد التشغيل. الأزرار في أسفل الشاشة: لأعلى ولأسفل للتنقل، والتشغيل للاختيار، والإعدادات."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El modo de recuperación está activo. Los botones de la parte inferior de la pantalla son Arriba y Abajo para desplazarte, Encendido para seleccionar, y Configuración."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリモードが動作中です。画面の下にあるキーは、「上」と「下」で移動し、「電源」で選択します。「設定」もあります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复模式正在运行。屏幕底部的按键中，“向上”和“向下”用于移动，“电源”用于选择，还有“设置”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "復原模式正在執行。螢幕底部的按鍵中，「向上」和「向下」用於移動，「電源」用於選擇，還有「設定」。"
+          }
+        }
+      }
+    },
+    "Recovery is running. The side keys have Up and Down to move, Power to choose, and Settings." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "وضع الاسترداد قيد التشغيل. الأزرار الجانبية: لأعلى ولأسفل للتنقل، والتشغيل للاختيار، والإعدادات."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El modo de recuperación está activo. Usa los botones laterales Arriba y Abajo para desplazarte y Encendido para seleccionar. También tienes Configuración."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリモードが動作中です。サイドキーの“上”と“下”で移動し、“電源”で選択、そして“設定”があります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复模式正在运行。侧边按键中的“向上”和“向下”用于移动，“电源”用于选择，还有“设置”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "復原模式正在執行。側邊按鍵中的「向上」和「向下」用於移動，「電源」用於選擇，還有「設定」。"
+          }
+        }
+      }
+    },
+    "Recovery isn’t answering yet. Try again in a moment." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لا يستجيب وضع الاسترداد بعد. يمكن إعادة المحاولة بعد قليل."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El modo de recuperación aún no responde. Inténtalo de nuevo en unos instantes."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリモードがまだ応答していません。しばらくしてからやり直してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复模式尚未响应。请稍后再试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "復原模式尚未回應。請稍後再試。"
+          }
+        }
+      }
+    },
+    "Recovery log not saved" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لم يتم حفظ سجل الاسترداد"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se guardó el registro de recuperación"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリモードのログを保存できませんでした"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未保存恢复模式日志"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未儲存復原模式日誌"
+          }
+        }
+      }
+    },
+    "Recovery stopped responding while carrying out the command." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "توقف وضع الاسترداد عن الاستجابة أثناء تنفيذ الأمر."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El modo de recuperación dejó de responder mientras ejecutaba el comando."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "コマンドの実行中にリカバリモードが応答しなくなりました。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "执行命令时恢复模式停止响应。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "執行命令時復原模式停止回應。"
           }
         }
       }
@@ -17393,6 +19021,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "移除%@"
+          }
+        }
+      }
+    },
+    "Remove the fingerprint in Android and add it again. Some apps may ask you to sign in again." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إزالة بصمة الإصبع في Android ثم إضافتها مجددًا. قد تطلب بعض التطبيقات تسجيل الدخول مرة أخرى."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Elimina la huella en Android y vuelve a añadirla. Algunas apps pueden pedirte que vuelvas a iniciar sesión."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidで指紋を削除して、もう一度追加してください。再度サインインが必要になるアプリもあります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在Android中删除指纹并重新添加。部分应用可能需要你重新登录。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請在Android中刪除指紋並重新新增。部分應用程式可能需要你重新登入。"
           }
         }
       }
@@ -17706,6 +19368,40 @@
         }
       }
     },
+    "Restart Android to use it again. Your PIN still works." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يلزم إعادة تشغيل Android لاستخدامه مجددًا. لا يزال رمز PIN يعمل."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reinicia Android para volver a usarlo. Tu PIN sigue funcionando."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "もう一度使うにはAndroidを再起動してください。PINは引き続き使えます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重启Android后才能再次使用。PIN码仍然可用。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新啟動Android後才能再次使用。PIN碼仍然可用。"
+          }
+        }
+      }
+    },
     "Restarting" : {
       "localizations" : {
         "ar" : {
@@ -17978,6 +19674,40 @@
         }
       }
     },
+    "Result unknown" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "النتيجة غير معروفة"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Resultado desconocido"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "結果が不明です"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "结果未知"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "結果未知"
+          }
+        }
+      }
+    },
     "Resume" : {
       "localizations" : {
         "ar" : {
@@ -18042,6 +19772,41 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在繼續…"
+          }
+        }
+      }
+    },
+    "Rich colors, smooth gradients." : {
+      "comment" : "The note under the Wide color switch in the Display sheet, in one short line that fits beside the switch on an iPhone: what it gives, richer colors and smooth gradients (no banding). It is replaced by the reason while the switch is dimmed. The sheet says nothing of a restart; its footer does.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ألوان غنية وتدرجات سلسة."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Más color, degradados suaves."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "より豊かな色彩と滑らかな階調。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "色彩更丰富，渐变更顺滑。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "色彩更豐富，漸層更平滑。"
           }
         }
       }
@@ -18358,6 +20123,74 @@
         }
       }
     },
+    "Save recovery log…" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "حفظ سجل الاسترداد…"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Guardar registro de recuperación…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリモードのログを保存…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存恢复模式日志…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "儲存復原模式日誌…"
+          }
+        }
+      }
+    },
+    "Saving recovery log" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "جارٍ حفظ سجل الاسترداد"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Guardando el registro de recuperación"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリモードのログを保存中"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在保存恢复模式日志"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在儲存復原模式日誌"
+          }
+        }
+      }
+    },
     "Screen area" : {
       "comment" : "Heading over the screen area choices in the Display sheet: how much of the screen the virtual machine's display takes. Applies at the next start.",
       "localizations" : {
@@ -18492,6 +20325,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "搜尋Android應用程式"
+          }
+        }
+      }
+    },
+    "Security" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "الأمن"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seguridad"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セキュリティ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安全"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安全性"
           }
         }
       }
@@ -18838,6 +20705,40 @@
         }
       }
     },
+    "Set up %@ on this %@, then try again." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إعداد ⁨%1$@⁩ على هذا الـ ⁨%2$@⁩، ثم إعادة المحاولة."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Configura %1$@ en este %2$@ y vuelve a intentarlo."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この%2$@で%1$@を設定してから、もう一度お試しください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在此%2$@上设置%1$@，然后重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請在此%2$@上設定%1$@，然後再試一次。"
+          }
+        }
+      }
+    },
     "Set up virtual machine" : {
       "localizations" : {
         "ar" : {
@@ -19038,6 +20939,41 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "設定虛擬機器需要%1$@可用空間，此%2$@只有%3$@。請在「設定」>「一般」>「%4$@儲存空間」中釋出空間。"
+          }
+        }
+      }
+    },
+    "Setup needs the built-in screen reader, so open Settings from the keys at the bottom of the screen to turn it on. You can switch to your own later." : {
+      "comment" : "Spoken hint of the display that shows Android, while Android's first-run setup runs and no screen reader of Android is on, and the keys are in a row at the bottom of the screen. The built-in screen reader is TalkBack; Settings is one of Andarium's keys. Your own is another screen reader the person installs in Android.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يتطلب الإعداد قارئ الشاشة المدمج، لذا يمكن فتح الإعدادات من الأزرار في أسفل الشاشة لتشغيله. يمكن التبديل لاحقًا إلى قارئ الشاشة الخاص بك."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para configurar Android necesitas el lector de pantalla integrado. Abre Configuración desde los botones de la parte inferior de la pantalla y actívalo. Después puedes cambiar al tuyo."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セットアップには内蔵のスクリーンリーダーが必要です。画面の下にあるキーから「設定」を開いてオンにしてください。あとでほかのスクリーンリーダーに切り替えられます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "首次设置需要内置屏幕阅读器。请在屏幕底部的按键中打开“设置”来开启它。之后可以切换为你自己的屏幕阅读器。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "首次設定需要內建螢幕閱讀器。請在螢幕底部的按鍵中打開「設定」來開啟它。之後可以切換成你自己的螢幕閱讀器。"
           }
         }
       }
@@ -21160,6 +23096,40 @@
         }
       }
     },
+    "Stop Android to change this." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يلزم إيقاف Android لتغيير هذا الخيار."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Detén Android para cambiar esto."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "変更するにはAndroidを停止してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停止Android后才能更改。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停止Android後才能更改。"
+          }
+        }
+      }
+    },
     "Stop the transfer?" : {
       "localizations" : {
         "ar" : {
@@ -21259,6 +23229,74 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium離開前景時已停止。"
+          }
+        }
+      }
+    },
+    "Stopping Recovery" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "جارٍ إيقاف وضع الاسترداد"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deteniendo el modo de recuperación"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリモードを停止中"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在停止恢复模式"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在停止復原模式"
+          }
+        }
+      }
+    },
+    "Stopping the virtual machine…" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "جارٍ إيقاف الجهاز الافتراضي…"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deteniendo la máquina virtual…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仮想マシンを停止中…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在停止虚拟机…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在停止虛擬機器…"
           }
         }
       }
@@ -22123,6 +24161,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此裝置上的相機受到限制。開啟此開關會說明原因。"
+          }
+        }
+      }
+    },
+    "The connection closed before Recovery replied. Check the Recovery screen." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "انقطع الاتصال قبل استجابة وضع الاسترداد. يمكن التحقق من شاشة الاسترداد."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La conexión se cerró antes de que respondiera el modo de recuperación. Comprueba la pantalla del modo de recuperación."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリモードの応答前に接続が閉じられました。リカバリモードの画面を確認してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复模式响应前连接已关闭。请检查恢复模式屏幕。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "復原模式回應前連線已關閉。請檢查復原模式畫面。"
           }
         }
       }
@@ -24855,40 +26927,6 @@
         }
       }
     },
-    "This device has no Bluetooth to share." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "لا يحتوي هذا الجهاز على Bluetooth لمشاركته."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Este dispositivo no tiene Bluetooth para compartir."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このデバイスには利用可能なBluetoothがありません。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此设备没有可供使用的蓝牙。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此裝置沒有可供使用的藍牙。"
-          }
-        }
-      }
-    },
     "This device has no camera to share." : {
       "localizations" : {
         "ar" : {
@@ -25027,40 +27065,6 @@
         }
       }
     },
-    "This device’s settings, such as Screen Time or a profile, do not let apps use Bluetooth, so Andarium cannot share it." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تمنع إعدادات هذا الجهاز، مثل مدة استخدام الجهاز أو ملف تعريف، التطبيقات من استخدام Bluetooth، لذا لا يمكن لـ Andarium مشاركته."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Los ajustes de este dispositivo, como Tiempo de uso o un perfil, impiden que las apps usen Bluetooth, por lo que Andarium no puede compartirlo."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このデバイスの設定（“スクリーンタイム”やプロファイルなど）でアプリによるBluetoothの使用が許可されていないため、AndariumはBluetoothを共有できません。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此设备的设置（例如“屏幕使用时间”或描述文件）不允许App使用蓝牙，因此Andarium无法共享蓝牙。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此裝置的設定（例如「螢幕使用時間」或描述檔）不允許App使用藍牙，因此Andarium無法分享藍牙。"
-          }
-        }
-      }
-    },
     "This isn’t an Android app that Andarium can open." : {
       "localizations" : {
         "ar" : {
@@ -25091,6 +27095,41 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "這不是Andarium可以打開的Android應用程式。"
+          }
+        }
+      }
+    },
+    "This screen only shows standard colors." : {
+      "comment" : "The line under the dimmed Wide color switch in the Display sheet while the screen the window is on has no wide color range (a standard screen). The switch shows the choice that is kept and cannot be changed.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تعرض هذه الشاشة الألوان القياسية فقط."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esta pantalla solo muestra colores estándar."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この画面は標準の色しか表示できません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此屏幕只能显示标准色彩。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此螢幕只能顯示標準色彩。"
           }
         }
       }
@@ -25193,6 +27232,41 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "只有在虛擬機器停止時才能執行此動作。"
+          }
+        }
+      }
+    },
+    "To come back to VoiceOver, touch the keys at the bottom of the screen." : {
+      "comment" : "Said after Android's own screen reader was turned on, and in the hint of Android's screen: the keys that take the touches back for VoiceOver are the row at the bottom of the screen.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "للعودة إلى التعليق الصوتي، يمكن لمس الأزرار في أسفل الشاشة."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para volver a VoiceOver, toca los botones de la parte inferior de la pantalla."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VoiceOverに戻るには、画面の下にあるキーに触れてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要回到旁白，请触摸屏幕底部的按键。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "若要回到旁白，請觸碰螢幕底部的按鍵。"
           }
         }
       }
@@ -25398,6 +27472,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "按住「%@」"
+          }
+        }
+      }
+    },
+    "Touch ID" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Touch ID"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Touch ID"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Touch ID"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "触控ID"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Touch ID"
           }
         }
       }
@@ -25749,6 +27857,40 @@
         }
       }
     },
+    "Turn off %@ in Android?" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إيقاف ⁨%@⁩ في Android؟"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Desactivar %@ en Android?"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidで%@をオフにしますか？"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要在Android中关闭%@吗？"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要在Android中關閉%@嗎？"
+          }
+        }
+      }
+    },
     "Turn off for “%@”?" : {
       "comment" : "The title of the alert that asks before Old app compatibility is turned off for an app that is open; the app's own name is quoted.",
       "localizations" : {
@@ -25919,6 +28061,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "開啟"
+          }
+        }
+      }
+    },
+    "Turn on %@ for Andarium in Settings." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تشغيل ⁨%@⁩ لـ Andarium من الإعدادات."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Activa %@ para Andarium en Ajustes."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“設定”でAndariumの%@をオンにしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在“设置”中为Andarium开启%@。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請在「設定」中為Andarium開啟%@。"
           }
         }
       }
@@ -26368,6 +28544,41 @@
         }
       }
     },
+    "Turns Android’s screen off or on." : {
+      "comment" : "Spoken hint of the Power key under Android's screen: it turns Android's screen off or on, it does not shut Android down.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يطفئ شاشة Android أو يشغّلها."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apaga o enciende la pantalla de Android."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidの画面のオンとオフを切り替えます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭或开启Android的屏幕。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "關閉或開啟Android的螢幕。"
+          }
+        }
+      }
+    },
     "Unfinished update" : {
       "localizations" : {
         "ar" : {
@@ -26398,6 +28609,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "未完成的更新"
+          }
+        }
+      }
+    },
+    "Unlock this %@ with its passcode, then try again." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "فتح قفل هذا الـ ⁨%@⁩ برمز الدخول، ثم إعادة المحاولة."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desbloquea este %@ con su código y vuelve a intentarlo."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この%@をパスコードでロック解除してから、もう一度お試しください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请用密码解锁此%@，然后重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請用密碼解鎖此%@，然後再試一次。"
           }
         }
       }
@@ -26675,6 +28920,108 @@
         }
       }
     },
+    "USB and this device" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "‏USB وهذا الجهاز"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "USB y este dispositivo"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "USBとこのデバイス"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "USB和此设备"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "USB與此裝置"
+          }
+        }
+      }
+    },
+    "Use %@" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "استخدام ⁨%@⁩"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usar %@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@を使用"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用%@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用%@"
+          }
+        }
+      }
+    },
+    "Use %@ to unlock Android and sign in to apps." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "استخدام ⁨%@⁩ لفتح قفل Android وتسجيل الدخول إلى التطبيقات."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usa %@ para desbloquear Android e iniciar sesión en apps."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@でAndroidのロックを解除したり、アプリにサインインしたりできます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用%@解锁Android并登录应用。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用%@解鎖Android並登入應用程式。"
+          }
+        }
+      }
+    },
     "Use the pointer as touch" : {
       "comment" : "Switch: clicks of a mouse or trackpad are touches of the screen.",
       "localizations" : {
@@ -26917,6 +29264,41 @@
         }
       }
     },
+    "Volume" : {
+      "comment" : "Key under Android's screen that changes Android's media volume; VoiceOver users swipe up or down on it, and it says the level as a percentage.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "الصوت"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Volumen"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "音量"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "音量"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "音量"
+          }
+        }
+      }
+    },
     "Volume down" : {
       "localizations" : {
         "ar" : {
@@ -27088,6 +29470,40 @@
         }
       }
     },
+    "Waiting for Recovery…" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "بانتظار وضع الاسترداد…"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esperando al modo de recuperación…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リカバリモードを待機中…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在等待恢复模式…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在等待復原模式…"
+          }
+        }
+      }
+    },
     "What’s New" : {
       "localizations" : {
         "ar" : {
@@ -27191,41 +29607,6 @@
         }
       }
     },
-    "When you leave" : {
-      "comment" : "The row of Home's Background section whose menu says what Android does when the person leaves Andarium. Its current choice is the line under it.",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "عند مغادرة التطبيق"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Al salir de la app"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "離れたとき"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "离开时"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "離開時"
-          }
-        }
-      }
-    },
     "Whole screen" : {
       "comment" : "A choice of Screen area: the virtual machine's display takes every edge of the screen, and Android is told where the camera, the bar at the bottom and the rounded corners are.",
       "localizations" : {
@@ -27257,6 +29638,41 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "全螢幕"
+          }
+        }
+      }
+    },
+    "Wide color" : {
+      "comment" : "The title of the switch in the Display sheet that asks for the wide (Display P3) color range at the next start. It is on unless the person turned it off, and dimmed, in the choice that is kept, where the screen, the Android version or the Simulator cannot show it. Voice Control matches this name.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "نطاق ألوان واسع"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gama cromática amplia"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "広色域"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "广色域"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "廣色域"
           }
         }
       }

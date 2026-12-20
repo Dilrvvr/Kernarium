@@ -2,12 +2,12 @@
 
 #include "guest_console.hpp"
 
+#include "console_channel.hpp"
 #include "sockets/socket_paths.hpp"
 
 #include <TargetConditionals.h>
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cerrno>
 #include <charconv>
 #include <chrono>
@@ -25,46 +25,15 @@
 #include <sys/un.h>
 #include <system_error>
 #include <thread>
+#include <utility>
 #include <unistd.h>
 
 namespace uml::device {
 
 namespace {
 
-/* arch/um/drivers/mconsole.h. The guest refuses anything else. */
-constexpr std::uint32_t consoleMagic = 0xcafebabeU;
-constexpr std::uint32_t consoleVersion = 2U;
-constexpr std::size_t maximumConsoleData = 512U;
-
-struct Request final {
-	std::uint32_t magic;
-	std::uint32_t version;
-	std::uint32_t length;
-	std::array<char, maximumConsoleData> data;
-};
-
-struct Reply final {
-	std::uint32_t error;
-	std::uint32_t more;
-	std::uint32_t length;
-	std::array<char, maximumConsoleData> data;
-};
-
-using Clock = std::chrono::steady_clock;
-using Deadline = Clock::time_point;
-
-enum class ExchangeResult {
-	notSent,
-	/* No complete reply arrived by the deadline. */
-	pending,
-	accepted,
-	/* A part of the reply carried the error flag. */
-	rejected,
-	/* A datagram is no reply of the kind the guest's driver sends: shorter than
-	 * its header, or advertising more text than it carries. What it said
-	 * cannot be trusted either way. */
-	malformed,
-};
+using Clock = ConsoleChannel::Clock;
+using Deadline = ConsoleChannel::Deadline;
 
 /* The final reply of a SysRq request names its key and whether the operation
  * ran (arch/um/drivers/mconsole_kern.c with_console()). The text the
@@ -99,25 +68,23 @@ constexpr std::chrono::milliseconds suspendRetryWindow {
 	std::chrono::seconds {2}};
 
 /* The guest answers most requests at once, so one that has no reply within
- * replyWait is left pending. It answers a suspend only once it has synced its
- * filesystems and reached the sleep boundary, or given the suspend up, which
- * can take longer: a guest with much dirty data syncs for seconds, and one
- * whose own wake sources kept ending the suspend has entered it several times.
- * The whole suspend, the first request and the busy retries after it, has one
- * deadline from the first send. The wait ends with the reply, so only such a
- * guest spends it, and it leaves most of the time iOS grants an application it
- * backgrounds. A suspend with no reply by then is aborted, not trusted: a
- * guest whose freezer is held keeps trying for 80 s and then fails. */
-constexpr std::chrono::milliseconds replyWait {std::chrono::seconds {2}};
+ * console_reply_wait is left pending. It answers a suspend only once it has
+ * synced its filesystems and reached the sleep boundary, or given the suspend
+ * up, which can take longer: a guest with much dirty data syncs for seconds,
+ * and one whose own wake sources kept ending the suspend has entered it
+ * several times. The whole suspend, the first request and the busy retries
+ * after it, has one deadline from the first send. The wait ends with the reply,
+ * so only such a guest spends it, and it leaves most of the time iOS grants an
+ * application it backgrounds. A suspend with no reply by then is aborted, not
+ * trusted: a guest whose freezer is held keeps trying for 80 s and then
+ * fails. */
+constexpr std::chrono::milliseconds replyWait = console_reply_wait;
 constexpr std::chrono::milliseconds suspendDeadline {std::chrono::seconds {10}};
 /* A busy retry whose reply could not arrive before the deadline is not sent. */
 constexpr std::chrono::milliseconds suspendRetryGuard {
 	std::chrono::seconds {1}};
-/* A request that finds no room in the console's queue tries again at this
- * interval, within its own reply wait. */
-constexpr std::chrono::milliseconds sendRetryPause {2};
 
-/* A reply socket's identifier is this many hexadecimal digits, so the widest
+/* A client socket's identifier is this many hexadecimal digits, so the widest
  * reply path is known before any request is sent. */
 constexpr std::size_t clientIdDigits = 8U;
 constexpr std::size_t socketPathLimit = sizeof(sockaddr_un {}.sun_path);
@@ -141,7 +108,9 @@ std::timed_mutex consoleMutex;
 bool consoleAdopted;
 std::unique_ptr<SocketPath> consoleGuard;
 std::unique_ptr<DirectoryPath> runDirectoryGuard;
-std::atomic_uint32_t nextClientId;
+/* The run's channel to its guest, made at the first request when no run made
+ * one. Guarded by consoleMutex; a memory query keeps it for its reply. */
+std::shared_ptr<ConsoleChannel> consoleChannel;
 
 /* One console per process. Two guests in one process cannot both own the
  * kernel's single console anyway, and embedded runs are serialized. */
@@ -248,212 +217,6 @@ void releaseConsoleGuard()
 	consoleAdopted = false;
 }
 
-[[nodiscard]] bool fillAddress(sockaddr_un &address, const std::string &path)
-{
-	if (path.size() >= sizeof(address.sun_path))
-		return false;
-	address = {};
-	address.sun_family = AF_UNIX;
-	std::memcpy(address.sun_path, path.c_str(), path.size() + 1U);
-	return true;
-}
-
-/*
- * The reply comes back to the sender's address, so the client has to be bound.
- * Darwin does not autobind a Unix datagram socket, so this binds next to the
- * guest's console. Each request binds a new name, so a reply that arrives
- * after its request gave up finds no socket instead of the next request's. A
- * reply that has not arrived within a receive's wait is left pending, and the
- * client may receive again: a request that matters past its wait keeps its
- * client, and with it the socket, for as long as it is read.
- */
-class Client final {
-public:
-	explicit Client(const GuestConsoleLocation &location)
-	{
-		std::array<char, clientIdDigits + 1U> id {};
-		(void)std::snprintf(id.data(), id.size(), "%08x",
-			static_cast<unsigned int>(nextClientId.fetch_add(
-				1U, std::memory_order_relaxed)));
-		path_ = location.client_prefix + id.data();
-		(void)::unlink(path_.c_str());
-		if (!fillAddress(console_, location.console))
-			return;
-		descriptor_ = ::socket(AF_UNIX, SOCK_DGRAM, 0);
-		if (descriptor_ < 0)
-			return;
-		sockaddr_un address {};
-		if (!fillAddress(address, path_) ||
-		    ::bind(descriptor_, reinterpret_cast<sockaddr *>(&address),
-			    sizeof(address)) != 0) {
-			::close(descriptor_);
-			descriptor_ = -1;
-			return;
-		}
-		/* A terminating signal while the request waits would otherwise
-		 * leave the reply socket, and with it the run's directory. */
-		try {
-			auto guard = std::make_unique<SocketPath>(path_);
-			guard->adopt();
-			guard_ = std::move(guard);
-		} catch (...) {
-		}
-	}
-
-	~Client()
-	{
-		if (descriptor_ >= 0)
-			::close(descriptor_);
-		guard_.reset();
-		(void)::unlink(path_.c_str());
-	}
-
-	Client(const Client &) = delete;
-	Client &operator=(const Client &) = delete;
-
-	[[nodiscard]] bool usable() const noexcept { return descriptor_ >= 0; }
-
-	/* One attempt, which does not wait for room in the console's queue. The
-	 * queue holds a few requests, and Darwin refuses a datagram that does not
-	 * fit at once (ENOBUFS), whether the send blocks or not, instead of
-	 * waiting for room as Linux does. False when nothing was sent; `full` then
-	 * says whether the reason was the lack of room. */
-	[[nodiscard]] bool trySend(std::string_view command,
-		bool *full = nullptr) const noexcept
-	{
-		Request request {consoleMagic, consoleVersion,
-			static_cast<std::uint32_t>(command.size()), {}};
-		if (full != nullptr)
-			*full = false;
-		if (!usable() || command.size() >= request.data.size())
-			return false;
-		std::memcpy(request.data.data(), command.data(), command.size());
-		const auto sent = ::sendto(descriptor_, &request, sizeof(request),
-			MSG_DONTWAIT, reinterpret_cast<const sockaddr *>(&console_),
-			sizeof(console_));
-		if (sent == static_cast<ssize_t>(sizeof(request)))
-			return true;
-		if (full != nullptr && sent < 0)
-			*full = errno == ENOBUFS || errno == EAGAIN;
-		return false;
-	}
-
-	/* Sends the request, and while the console's queue has no room tries
-	 * again a short while apart, until `deadline`, the request's own reply
-	 * deadline. False when nothing was sent, which a lack of room still is
-	 * at the deadline. */
-	[[nodiscard]] bool send(std::string_view command,
-		std::chrono::steady_clock::time_point deadline) const noexcept
-	{
-		for (;;) {
-			bool full = false;
-			if (trySend(command, &full))
-				return true;
-			const auto now = std::chrono::steady_clock::now();
-			if (!full || now >= deadline)
-				return false;
-			std::this_thread::sleep_for(
-				std::min<std::chrono::steady_clock::duration>(
-					sendRetryPause, deadline - now));
-		}
-	}
-
-	/* Collects the reply to the request, waiting until `deadline` for it as a
-	 * whole, every part of a multipart reply included. A deadline that has
-	 * passed only takes what has arrived. A reply that is not complete by then
-	 * leaves the request pending, and the client may receive again.
-	 *
-	 * The parts that arrived before a deadline stay with the client, text and
-	 * error flag both: the next receive continues the reply and delivers it
-	 * whole, so the end of a reply that was refused at its start is still a
-	 * refusal. `response` takes nothing until the reply is complete.
-	 *
-	 * The error flag of any part makes the reply rejected, though the guest
-	 * sets it on the first part only. A datagram that is shorter than the
-	 * reply header, longer than a reply can be, or advertises more text than
-	 * it carries, is malformed, and ends the reply it was part of. */
-	[[nodiscard]] ExchangeResult receive(std::string &response,
-		Deadline deadline) const
-	{
-		constexpr auto header = static_cast<ssize_t>(sizeof(Reply) -
-			maximumConsoleData);
-		for (;;) {
-			const auto remaining =
-				std::chrono::duration_cast<std::chrono::microseconds>(
-					deadline - Clock::now());
-			int flags = 0;
-			if (remaining.count() <= 0) {
-				flags = MSG_DONTWAIT;
-			} else {
-				const timeval timeout {
-					.tv_sec = static_cast<decltype(timeval::tv_sec)>(
-						remaining.count() / 1000000),
-					.tv_usec = static_cast<decltype(timeval::tv_usec)>(
-						remaining.count() % 1000000)};
-				(void)::setsockopt(descriptor_, SOL_SOCKET, SO_RCVTIMEO,
-					&timeout, sizeof(timeout));
-			}
-			/* One byte more than any reply is long, so that a datagram
-			 * that is longer, which recv would cut to fit, shows. */
-			std::array<char, sizeof(Reply) + 1U> datagram {};
-			const auto received = ::recv(descriptor_, datagram.data(),
-				datagram.size(), flags);
-			if (received < 0) {
-				if (errno == EINTR)
-					continue;
-				return ExchangeResult::pending;
-			}
-			if (received < header ||
-			    received > static_cast<ssize_t>(sizeof(Reply))) {
-				partial_.clear();
-				partialRejected_ = false;
-				return ExchangeResult::malformed;
-			}
-			Reply reply {};
-			std::memcpy(&reply, datagram.data(),
-				static_cast<std::size_t>(received));
-			if (reply.length > maximumConsoleData ||
-			    reply.length > static_cast<std::size_t>(received - header)) {
-				partial_.clear();
-				partialRejected_ = false;
-				return ExchangeResult::malformed;
-			}
-			auto length = static_cast<std::size_t>(reply.length);
-			/* The guest's driver counts the NUL that ends each reply in
-			 * the reply's length. It ends the text and is no part of it. */
-			if (length != 0U && reply.data[length - 1U] == '\0')
-				--length;
-			partial_.append(reply.data.data(), length);
-			partialRejected_ = partialRejected_ || reply.error != 0U;
-			if (reply.more == 0U) {
-				const bool rejected = partialRejected_;
-				response.append(partial_);
-				partial_.clear();
-				partialRejected_ = false;
-				return rejected ? ExchangeResult::rejected :
-					ExchangeResult::accepted;
-			}
-		}
-	}
-
-	/* The same, waiting up to `wait` from now. */
-	[[nodiscard]] ExchangeResult receive(std::string &response,
-		std::chrono::milliseconds wait) const
-	{
-		return receive(response, Clock::now() + wait);
-	}
-
-private:
-	int descriptor_ {-1};
-	std::string path_;
-	sockaddr_un console_ {};
-	std::unique_ptr<SocketPath> guard_;
-	/* The parts of the reply that a receive took before its deadline, and
-	 * whether any of them carried the error flag. One thread reads a client. */
-	mutable std::string partial_;
-	mutable bool partialRejected_ {false};
-};
-
 /*
  * The guest created this socket, so it can only be adopted once it exists.
  * The location belongs to this process, which makes anything at that path
@@ -491,37 +254,45 @@ void adoptConsolePath(const std::string &path)
 	return error == std::errc {} && end == text.data() + text.size();
 }
 
-/* Sends one command to the location's console from a client of its own and
- * collects the reply. `deadline` is the request's whole: the console's queue
- * may have no room for the request, which is then tried again a short while
- * apart (Client::send), and the time that takes is not waited for again by the
- * reply. A queue that still has no room at the deadline is nothing sent. */
-[[nodiscard]] ExchangeResult exchange(
+[[nodiscard]] const std::shared_ptr<ConsoleChannel> &runChannel()
+{
+	if (!consoleChannel)
+		consoleChannel = std::make_shared<ConsoleChannel>();
+	return consoleChannel;
+}
+
+/* Sends one command and collects its reply. `deadline` is the request's whole:
+ * the console may be owed an earlier reply, or its queue may have no room, and
+ * the time that takes is not waited for again by the reply. A queue that still
+ * has no room at the deadline is nothing sent. */
+[[nodiscard]] ConsoleResult exchange(
 	const GuestConsoleLocation &location,
 	std::string_view command,
 	std::string &response,
 	Deadline deadline)
 {
-	const Client client {location};
-	if (!client.send(command, deadline))
-		return ExchangeResult::notSent;
-	return client.receive(response, deadline);
+	const auto &channel = runChannel();
+	const auto sent = channel->send(location, command, deadline);
+	if (!sent.request)
+		return sent.result;
+	return channel->receive(*sent.request, response, deadline);
 }
 
 /* The same, for a wait counted from now. A reply that was asked to be waited
  * for gets at least a millisecond after a send that used the wait up in
  * finding room, and a zero wait only takes what has arrived. */
-[[nodiscard]] ExchangeResult exchange(
+[[nodiscard]] ConsoleResult exchange(
 	const GuestConsoleLocation &location,
 	std::string_view command,
 	std::string &response,
 	std::chrono::milliseconds wait = replyWait)
 {
 	const auto deadline = Clock::now() + std::max(wait, std::chrono::milliseconds {0});
-	const Client client {location};
-	if (!client.send(command, deadline))
-		return ExchangeResult::notSent;
-	return client.receive(response, wait.count() > 0 ?
+	const auto &channel = runChannel();
+	const auto sent = channel->send(location, command, deadline);
+	if (!sent.request)
+		return sent.result;
+	return channel->receive(*sent.request, response, wait.count() > 0 ?
 		std::max(deadline, Clock::now() + std::chrono::milliseconds {1}) :
 		deadline);
 }
@@ -555,13 +326,15 @@ void adoptConsolePath(const std::string &path)
 		return GuestWriteback::unanswered;
 	std::string response;
 	switch (exchange(location, "sysrq s", response, deadline)) {
-	case ExchangeResult::notSent:
+	case ConsoleResult::not_sent:
 		return GuestWriteback::unreachable;
-	case ExchangeResult::pending:
+	case ConsoleResult::busy:
+		return GuestWriteback::busy;
+	case ConsoleResult::pending:
 		return GuestWriteback::unanswered;
-	case ExchangeResult::malformed:
+	case ConsoleResult::malformed:
 		return GuestWriteback::refused;
-	case ExchangeResult::rejected:
+	case ConsoleResult::rejected:
 		/* The final reply comes last, after any console text. */
 		if (response.ends_with(writebackDisabled)) {
 			std::fputs(
@@ -570,7 +343,7 @@ void adoptConsolePath(const std::string &path)
 				stderr);
 		}
 		return GuestWriteback::refused;
-	case ExchangeResult::accepted:
+	case ConsoleResult::accepted:
 		break;
 	}
 	if (!response.ends_with(writebackAcknowledgement))
@@ -592,26 +365,32 @@ void adoptConsolePath(const std::string &path)
 {
 	std::string response;
 	switch (exchange(location, "sync", response, deadline)) {
-	case ExchangeResult::notSent:
+	case ConsoleResult::not_sent:
 		return GuestWriteback::unreachable;
-	case ExchangeResult::pending:
+	case ConsoleResult::busy:
+		std::fprintf(stderr,
+			"Guest console: an earlier request was still unanswered "
+			"after %lld ms; no filesystem sync was sent\n",
+			static_cast<long long>(wait.count()));
+		return GuestWriteback::busy;
+	case ConsoleResult::pending:
 		std::fprintf(stderr,
 			"Guest console: the guest did not confirm its filesystem sync "
 			"within %lld ms; it may still be writing\n",
 			static_cast<long long>(wait.count()));
 		return GuestWriteback::unanswered;
-	case ExchangeResult::malformed:
+	case ConsoleResult::malformed:
 		std::fputs("Guest console: the guest's filesystem sync reply is "
 			"malformed\n", stderr);
 		return GuestWriteback::refused;
-	case ExchangeResult::rejected:
+	case ConsoleResult::rejected:
 		if (response == unknownCommand)
 			return requestSysrqWriteback(location, deadline, settleMs);
 		std::fprintf(stderr,
 			"Guest console: the guest refused its filesystem sync (%s)\n",
 			response.c_str());
 		return GuestWriteback::refused;
-	case ExchangeResult::accepted:
+	case ConsoleResult::accepted:
 		break;
 	}
 	if (!isSyncAcknowledgement(response)) {
@@ -753,8 +532,8 @@ namespace {
  * fails, so a host that took the silence for a suspended guest would
  * hibernate one that runs. The wake edge is an interrupt command that the
  * guest answers while its suspend blocks, and it makes the PM core give an
- * attempt up before the devices are touched. The request's own socket, kept
- * for this, then carries the guest's final word.
+ * attempt up before the devices are touched. The suspend's request, still
+ * owed its reply, then carries the guest's final word.
  *
  * Only a reply that arrived before the wake proves the suspend: the guest
  * replies "suspended" before it checks for a wakeup, so one that follows the
@@ -762,33 +541,38 @@ namespace {
  * anything else is unconfirmed, and its resume wakes it.
  */
 [[nodiscard]] GuestSuspension abortSuspend(
-	const GuestConsoleLocation &location, const Client &request,
+	const GuestConsoleLocation &location, ConsoleChannel::Pending &request,
 	GuestSuspendSync &sync)
 {
+	const auto channel = runChannel();
 	std::string response;
-	switch (request.receive(response, std::chrono::milliseconds {0})) {
-	case ExchangeResult::accepted:
+	switch (channel->receive(request, response, Clock::now())) {
+	case ConsoleResult::accepted:
 		return suspendAccepted(response, sync);
-	case ExchangeResult::rejected:
+	case ConsoleResult::rejected:
 		return suspendRefused(response);
-	case ExchangeResult::notSent:
-	case ExchangeResult::pending:
-	case ExchangeResult::malformed:
+	case ConsoleResult::not_sent:
+	case ConsoleResult::busy:
+	case ConsoleResult::pending:
+	case ConsoleResult::malformed:
 		break;
 	}
 	std::string woken;
 	(void)exchange(location, "wake", woken);
 	response.clear();
-	const auto result = request.receive(response, replyWait);
-	const bool refused = result == ExchangeResult::rejected;
+	const auto result =
+		channel->receive(request, response, Clock::now() + replyWait);
+	const bool refused = result == ConsoleResult::rejected;
+	/* The host stops waiting here, whatever the guest does later. */
+	channel->give_up(request);
 	std::fprintf(stderr,
 		"Guest console: suspend was not confirmed within %lld s; woken, it "
 		"keeps running (final reply: %s)\n",
 		static_cast<long long>(
 			std::chrono::duration_cast<std::chrono::seconds>(
 				suspendDeadline).count()),
-		result == ExchangeResult::pending ? "none" :
-			result == ExchangeResult::malformed ? "malformed" :
+		result == ConsoleResult::pending ? "none" :
+			result == ConsoleResult::malformed ? "malformed" :
 			response.c_str());
 	return refused ? GuestSuspension::none : GuestSuspension::unconfirmed;
 }
@@ -812,19 +596,18 @@ GuestSuspension suspend_guest(GuestSuspendSync *sync) noexcept
 		 * CPUs, interrupts, and timekeeping have reached the platform sleep
 		 * boundary. The separate wake request remains queued on the console
 		 * descriptor until the kernel has resumed it. The request that is
-		 * waiting for its reply keeps its socket, which a timeout then
-		 * reads again. */
-		std::unique_ptr<Client> request;
+		 * waiting for its reply is what a timeout then reads again. */
+		const auto channel = runChannel();
+		std::shared_ptr<ConsoleChannel::Pending> request;
 		std::string response;
-		auto result = ExchangeResult::notSent;
+		auto result = ConsoleResult::not_sent;
 		const auto ask = [&] {
 			response.clear();
-			request = std::make_unique<Client>(*location);
-			if (!request->send("suspend", deadline)) {
-				result = ExchangeResult::notSent;
-				return;
-			}
-			result = request->receive(response, deadline);
+			auto sent = channel->send(*location, "suspend", deadline);
+			request = std::move(sent.request);
+			result = request ?
+				channel->receive(*request, response, deadline) :
+				sent.result;
 		};
 		ask();
 		/* A guest that was busy, as when a wake source fired while it synced,
@@ -833,7 +616,7 @@ GuestSuspension suspend_guest(GuestSuspendSync *sync) noexcept
 		 * request of ours is still in flight. */
 		std::chrono::steady_clock::time_point retryDeadline;
 		bool retrying = false;
-		while (result == ExchangeResult::rejected &&
+		while (result == ConsoleResult::rejected &&
 		       response.starts_with(suspendBusy)) {
 			if (!retrying) {
 				retryDeadline = std::chrono::steady_clock::now() +
@@ -848,17 +631,18 @@ GuestSuspension suspend_guest(GuestSuspendSync *sync) noexcept
 		}
 		GuestSuspension suspension = GuestSuspension::none;
 		switch (result) {
-		case ExchangeResult::accepted:
+		case ConsoleResult::accepted:
 			suspension = suspendAccepted(response, stated);
 			break;
-		case ExchangeResult::notSent:
+		case ConsoleResult::not_sent:
+		case ConsoleResult::busy:
 			break;
-		case ExchangeResult::rejected:
+		case ConsoleResult::rejected:
 			/* The guest refused, or kept refusing. */
 			suspension = suspendRefused(response);
 			break;
-		case ExchangeResult::pending:
-		case ExchangeResult::malformed:
+		case ConsoleResult::pending:
+		case ConsoleResult::malformed:
 			/* A reply that is no reply proves nothing: it is aborted like
 			 * silence. */
 			suspension = abortSuspend(*location, *request, stated);
@@ -885,14 +669,16 @@ namespace {
 		adoptConsolePath(location->console);
 		std::string response;
 		switch (exchange(*location, command, response, wait)) {
-		case ExchangeResult::notSent:
+		case ConsoleResult::not_sent:
 			return GuestRequest::unreachable;
-		case ExchangeResult::pending:
-		case ExchangeResult::malformed:
+		case ConsoleResult::busy:
+			return GuestRequest::busy;
+		case ConsoleResult::pending:
+		case ConsoleResult::malformed:
 			return GuestRequest::unanswered;
-		case ExchangeResult::rejected:
+		case ConsoleResult::rejected:
 			return GuestRequest::refused;
-		case ExchangeResult::accepted:
+		case ConsoleResult::accepted:
 			return GuestRequest::done;
 		}
 		return GuestRequest::refused;
@@ -930,9 +716,13 @@ GuestRequest set_guest_page_cache_trim_nowait(bool enabled) noexcept
 		if (!location)
 			return GuestRequest::unreachable;
 		adoptConsolePath(location->console);
-		const Client client {*location};
-		return client.trySend(enabled ? "trim on" : "trim off") ?
-			GuestRequest::sent : GuestRequest::unreachable;
+		/* A deadline that is now waits for nothing. */
+		const auto sent = runChannel()->send(*location,
+			enabled ? "trim on" : "trim off", Clock::now());
+		if (sent.request)
+			return GuestRequest::sent;
+		return sent.result == ConsoleResult::busy ?
+			GuestRequest::busy : GuestRequest::unreachable;
 	} catch (...) {
 		return GuestRequest::unreachable;
 	}
@@ -956,6 +746,8 @@ GuestConsoleRun::GuestConsoleRun(bool active) noexcept
 		if (!location)
 			return;
 		releaseConsoleGuard();
+		consoleChannel = std::make_shared<ConsoleChannel>();
+		guest_descriptor_ = consoleChannel->open_pair();
 		if constexpr (!ownRunDirectory) {
 			removeConsoleSocket(*location);
 			return;
@@ -991,6 +783,7 @@ GuestConsoleRun::~GuestConsoleRun()
 	try {
 		std::lock_guard lock(consoleMutex);
 		releaseConsoleGuard();
+		consoleChannel.reset();
 		if (const auto &location = guest_console_location())
 			removeConsoleSocket(*location);
 		runDirectoryGuard.reset();
@@ -998,7 +791,12 @@ GuestConsoleRun::~GuestConsoleRun()
 	}
 }
 
-
+std::optional<std::string> GuestConsoleRun::guest_argument() const
+{
+	if (guest_descriptor_ < 0)
+		return std::nullopt;
+	return "mconsole.fd=" + std::to_string(guest_descriptor_);
+}
 
 std::optional<GuestMemoryFigures> parse_guest_memory_reply(
 	std::string_view text) noexcept
@@ -1043,9 +841,14 @@ std::optional<GuestMemoryFigures> parse_guest_memory_reply(
 
 class GuestMemoryQuery::State final {
 public:
-	explicit State(const GuestConsoleLocation &location) : client(location) {}
+	State(std::shared_ptr<ConsoleChannel> owner,
+		std::shared_ptr<ConsoleChannel::Pending> sent) noexcept
+		: channel(std::move(owner)), request(std::move(sent))
+	{
+	}
 
-	Client client;
+	std::shared_ptr<ConsoleChannel> channel;
+	std::shared_ptr<ConsoleChannel::Pending> request;
 };
 
 GuestMemoryQuery::GuestMemoryQuery(std::unique_ptr<State> state) noexcept
@@ -1067,13 +870,16 @@ std::optional<GuestMemoryQuery> GuestMemoryQuery::start() noexcept
 		if (!location)
 			return std::nullopt;
 		adoptConsolePath(location->console);
-		auto state = std::make_unique<State>(*location);
 		/* One attempt, whatever the queue: the console's lock is held, and a
 		 * caller's lifecycle lock behind it. The query owns no reply
-		 * deadline here, so it does not wait for room. */
-		if (!state->client.trySend("mem"))
+		 * deadline here, so it does not wait for room, or for an earlier
+		 * reply. */
+		auto channel = runChannel();
+		auto sent = channel->send(*location, "mem", Clock::now());
+		if (!sent.request)
 			return std::nullopt;
-		return GuestMemoryQuery(std::move(state));
+		return GuestMemoryQuery(std::make_unique<State>(
+			std::move(channel), std::move(sent.request)));
 	} catch (...) {
 		return std::nullopt;
 	}
@@ -1084,16 +890,18 @@ GuestMemoryResult GuestMemoryQuery::await(std::chrono::milliseconds wait,
 {
 	try {
 		std::string response;
-		switch (state_->client.receive(response, wait)) {
-		case ExchangeResult::notSent:
+		switch (state_->channel->receive(*state_->request, response,
+			Clock::now() + wait)) {
+		case ConsoleResult::not_sent:
+		case ConsoleResult::busy:
 			return GuestMemoryResult::unreachable;
-		case ExchangeResult::pending:
+		case ConsoleResult::pending:
 			return GuestMemoryResult::unanswered;
-		case ExchangeResult::rejected:
+		case ConsoleResult::rejected:
 			return GuestMemoryResult::refused;
-		case ExchangeResult::malformed:
+		case ConsoleResult::malformed:
 			return GuestMemoryResult::malformed;
-		case ExchangeResult::accepted:
+		case ConsoleResult::accepted:
 			break;
 		}
 		const auto parsed = parse_guest_memory_reply(response);

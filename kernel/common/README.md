@@ -158,6 +158,11 @@ named `guest-*` / `kernel-darwin-*` tests enforce them.
   boundaries (`cond_resched()`, `schedule()`, retry/TLB walks). Idle vCPUs wait
   in one `kevent()` with a critical one-shot deadline timer, never blocking
   with pending IPIs (`kernel-darwin-ipi-drain`).
+- The timer poll, the idle wait, and IRQ dispatch read the sleep-inclusive
+  Darwin continuous clock and compare it only with deadlines made from it
+  (`kernel-darwin-ipi-drain`). The guest's clocksource and scheduler clock
+  stay on `CLOCK_MONOTONIC`, which follows the host's rate adjustment because
+  a guest has no NTP; the persistent wall clock uses `CLOCK_REALTIME`.
 - Host descriptor events are dispatched by one CPU at a time under a
   non-blocking token: CPU0 normally dispatches (and skips sleeping if its
   pre-idle dispatch handled an event, `kernel-darwin-irq-edge`), while another
@@ -237,6 +242,13 @@ named `guest-*` / `kernel-darwin-*` tests enforce them.
     lists `XBGR2101010` and `ABGR2101010`. The connector refuses HDR metadata
     other than static type 1 with an EOTF of 0 to 3
     ([`gpu/README.md`](gpu/README.md#colour-description-virtio_gpu_f_uml_color)).
+  - With `VIRTIO_GPU_F_UML_VIRGL_CTX_FENCE`, a DRM file whose Virgl context
+    names no rings has its own fence timeline for its `EXECBUFFER` fences, so
+    a client's fence is not signalled with, or after, another client's earlier
+    one; a submission that takes another file's fence as an input waits for it
+    in the ioctl, and a Venus context keeps its rings
+    ([`gpu/README.md`](gpu/README.md#virgl-fence-timelines-virtio_gpu_f_uml_virgl_ctx_fence);
+    `guest-virtgpu-fence-timeline`).
   - Pre-context handles attach on context creation; the primary plane accepts
     XRGB8888 and ARGB8888 (plus additional 32-bit RGB orders on
     [Android](../mainline-6.18/README.md#android-product)).
@@ -254,6 +266,13 @@ named `guest-*` / `kernel-darwin-*` tests enforce them.
   suspend entry boundary (`suspended, synced` when `sync_on_suspend` ran,
   `suspended, not synced` when disabled, or `suspended` when answered by a
   guest-initiated suspend).
+- With `mconsole.fd=<descriptor>` mconsole serves the connected Unix datagram
+  socket that the host passes in and opens none of its own, and sends no
+  notification: it greets with identifier 0, and each request (protocol 3)
+  carries a non-zero identifier that its reply echoes. A request that is not
+  whole, or carries no identifier, is dropped; one of another version is
+  refused. A kernel without the parameter serves the path console (protocol 2).
+  Neither end opens or closes a socket per request, which a Darwin host needs.
 - Mconsole commands: `mem` replies `total=<n> available=<n> free=<n>` in bytes;
   `sync` runs asynchronously on its own work item and replies `synced in <n> ms`
   after writeback returns (independent of SysRq); `sysrq`/`stack` stream kernel
@@ -263,6 +282,9 @@ named `guest-*` / `kernel-darwin-*` tests enforce them.
   (`darwin_net_kern.guest_wake=0` disables it); Virtio input is not a wake
   source (the host sends an explicit wake with forwarded keys). `virt_wifi`
   stays associated across suspend via wake-on-WLAN.
+- A client that closes while its reply is being sent leaves `ECONNRESET` on
+  the console socket. It is no wake, and it does not cost the next reply
+  (`kernel-darwin-irq-edge`, `kernel-darwin-mconsole-suspend`).
 - A wake request arriving during or queued ahead of a host-requested suspend
   cancels it (`Suspend failed: -16`), and `-EBUSY` retries up to three times
   (assuming `CONFIG_PREEMPT_NONE=y`; `guest-suspend-holds`,

@@ -33,6 +33,9 @@ UML_ANDROID_MULTILIB := true
 # A user build of the inherited Cuttlefish product adds ro.adb.secure=0 to the product
 # partition; this keeps the build type's value (see the adb paragraph below).
 UML_ANDROID_KEEP_ADB_SECURE := true
+# The inherited Cuttlefish product asks a remote server for attestation keys and allows no
+# other. No server registers the software KeyMint, which signs with its own keys instead.
+UML_ANDROID_DISABLE_REMOTE_PROVISIONING := true
 # The compressed EROFS of the five read-only partitions and of every APEX
 # payload: the compressor with its level, and the physical cluster size in
 # bytes. These two lines are the only place either value is written;
@@ -145,30 +148,21 @@ PRODUCT_COPY_FILES += \
 PRODUCT_COPY_FILES += \
     frameworks/native/data/etc/android.hardware.sensor.compass.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/kernarium_compass/android.hardware.sensor.compass.xml
 
-# Bluetooth is offered only to a host that says so at boot
-# (androidboot.kernarium.bluetooth=1, ro.boot.kernarium.bluetooth in the guest):
-# then init starts the Bluetooth HAL (overlay/bluetooth), the platform rc
-# kernarium_bluetooth.rc sets the stack to Low Energy GATT alone, and
-# SystemConfig (route p0007) reads this directory, which nothing else reads and
-# which holds the two features that make system_server start the Bluetooth
-# service and the component overrides that enable the Settings pages that need
-# it (kernarium_bluetooth_settings.xml, applied to the packages as they are
-# scanned, so no state outlives a boot). Without the argument Android starts with
-# no Bluetooth at all, from the same image. The inherited product's
-# unavailable-feature file would cancel the declaration (SystemConfig applies it
-# after reading every directory), so it is left out; BOARD_HAVE_BLUETOOTH stays
-# false, which keeps the Cuttlefish HAL and its virtual controller out. The
-# HAL's fragment declares IBluetoothHci/default on every boot, and no process
-# serves it without the argument.
+# A fingerprint sensor exists only on a device whose host approves scans: the
+# host selects the "biometric" ODM SKU at boot ("haptics_biometric" together
+# with haptics), the ODM manifest of that SKU (BoardConfig.mk) alone declares
+# the fingerprint HAL, and its init script (overlay/biometric) alone starts it.
+# SystemConfig (route p0007) reads this directory only for those two SKUs. It
+# holds the feature that makes the framework start the fingerprint service and
+# the component override that enables the Settings page (and disables the
+# Identity Check promotions), so a boot of any other SKU has no sensor, no
+# process, no port and no setting. The inherited virtual fingerprint HAL and
+# its feature file stay excluded below.
 PRODUCT_PACKAGES += \
-    android.hardware.bluetooth-service.andarium \
-    kernarium_bluetooth.rc \
-    kernarium_bluetooth_settings.xml
+    android.hardware.biometrics.fingerprint-service.andarium \
+    kernarium_biometric_settings.xml
 PRODUCT_COPY_FILES += \
-    frameworks/native/data/etc/android.hardware.bluetooth.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/kernarium_bluetooth/android.hardware.bluetooth.xml \
-    frameworks/native/data/etc/android.hardware.bluetooth_le.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/kernarium_bluetooth/android.hardware.bluetooth_le.xml
-PRODUCT_COPY_FILES_EXCLUDE += \
-    device/google/cuttlefish/shared/bluetooth/excluded_hardware.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/bluetooth_excluded_hardware.xml
+    frameworks/native/data/etc/android.hardware.fingerprint.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/kernarium_biometric/android.hardware.fingerprint.xml
 
 PRODUCT_NAME := lineage_andarium
 PRODUCT_DEVICE := andarium
@@ -586,6 +580,13 @@ PRODUCT_SYSTEM_EXT_PROPERTIES += ro.kernarium.display_edges=1
 # release manifest records as the boot option "edges".
 PRODUCT_SYSTEM_EXT_PROPERTIES += ro.kernarium.display_edges_boot=1
 
+# The composer (route p0017) takes the host's wide-colour argument
+# (androidboot.kernarium.wide_colour=1, overlay/config/init.vendor.rc) and
+# then asks SurfaceFlinger for the 10-bit client target, so that a gradient
+# shows the steps of 10 bits; the property marks an image that does, which the
+# release manifest records as the boot option "wide_colour".
+PRODUCT_SYSTEM_EXT_PROPERTIES += ro.kernarium.wide_colour_boot=1
+
 # The speech property names the host wire protocol major.
 PRODUCT_PACKAGES += KernariumSpeech kernarium_speech_relay
 PRODUCT_SYSTEM_EXT_PROPERTIES += ro.kernarium.speech=1
@@ -618,6 +619,13 @@ PRODUCT_PACKAGES += kernarium_reclaim_boot_apps_script
 # while "Set time zone automatically" is on, and leaves a zone the user chose
 # with it off alone. It runs from system_ext in a core domain of its own.
 PRODUCT_PACKAGES += kernarium_time_zone_script
+
+# The setup wizard of a new guest starts in the language of the host's person: the host
+# application passes it once (ro.boot.kernarium.language) for a guest that has not finished
+# its first start, and before the framework starts this script stores it as the guest's
+# language setting when the guest holds none and Android has never run on its data. It runs
+# from system_ext in a core domain of its own.
+PRODUCT_PACKAGES += kernarium_language_script
 
 # Android hides its on-screen keyboard while a hardware keyboard is attached unless
 # "Show on-screen keyboard" is on. The SettingsProvider overlay turns it off for a new
@@ -704,6 +712,11 @@ PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST += system/bin/kernarium_vk_surfac
 PRODUCT_PACKAGES += kernarium_egl_configs
 PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST += system/bin/kernarium_egl_configs
 
+# Scenes of full-screen layers in chosen colour encodings, for the check of what
+# the composer lists, puts on a plane and describes on a wide-colour boot.
+PRODUCT_PACKAGES += kernarium_colour_layers
+PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST += system/bin/kernarium_colour_layers
+
 # A check of the 10-bit and half-float render targets: it asks which EGL configs
 # ordinary and explicit requests get, renders into RGBA_1010102 and RGBA_FP16
 # through EGL and Vulkan, reads the values back and shows a window of each on
@@ -731,10 +744,12 @@ PRODUCT_PACKAGES += kernarium_image_reader
 # they decode, to 3840x2160. The store
 # admits as many instances as the properties allow and reports the pixel rate
 # the host sustains as the capacity of the real-time streams of each direction.
-# That capacity is the largest performance point the XML publishes: 3840x2160 at
-# 13 frames per second is 107827200 luma samples per second for the encoders,
-# and 3840x2160 at 55 frames per second is 456192000 for the decoders (CTS
-# wants the largest point to use at least 60% of the capacity). A decoder keeps
+# That capacity follows the largest performance point the XML publishes (CTS
+# wants the largest point to use at least 60% of the capacity): 3840x2160 at 13
+# frames per second is 107827200 luma samples per second for the encoders, which
+# state 108000000, and 3840x2160 at 30 frames per second is 248832000 for the
+# decoders, which state 400000000: two 3840x2160 streams at 24 frames per second
+# (398131200) run at once, and the largest point uses 62% of it. A decoder keeps
 # its pool of decoded pictures in the guest's 8 GiB, about 0.9 GiB for a 4K
 # stream, so four decoders may run at once where the encoders allow eight. The
 # extended policy adds the calls the service's seccomp policy lacks for the V4L2
@@ -754,7 +769,7 @@ PRODUCT_VENDOR_PROPERTIES += \
     ro.vendor.v4l2_codec2.decoder.supported.hevc=true \
     ro.vendor.v4l2_codec2.decoder.supported.vp9=true \
     ro.vendor.v4l2_codec2.decode_concurrent_instances=4 \
-    ro.vendor.v4l2_codec2.video_decode_pixel_rate=456192000
+    ro.vendor.v4l2_codec2.video_decode_pixel_rate=400000000
 
 PRODUCT_PACKAGE_OVERLAYS += device/kernarium/andarium/overlay
 

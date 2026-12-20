@@ -4,6 +4,7 @@ import Foundation
 
 public struct SpeechRetention {
     public static let idleDuration: TimeInterval = 300
+    /// Whether a screen reader runs: the voices in use are then kept warm (`SpeechWarmth`).
     public var reader = false
     private var lastRender: TimeInterval?
 

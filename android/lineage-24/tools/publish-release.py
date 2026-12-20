@@ -33,6 +33,7 @@ from release_common import (  # noqa: E402
     error,
     fail,
     parse_env,
+    partition_digests,
     payload_specs,
     read_routes,
     require_release_build_variant,
@@ -160,6 +161,35 @@ def display_edges_boot(archive: zipfile.ZipFile, display_edges: int | None) -> b
     if display_edges is None:
         fail(f"the image sets {DISPLAY_EDGES_BOOT_PROPERTY} but carries no display edges helper")
     return True
+
+
+# The property the product sets for an image whose composer takes androidboot.kernarium.wide_colour=1 and then asks
+# SurfaceFlinger for the 10-bit client target (the same file); the manifest names it as the boot option "wide_colour".
+WIDE_COLOUR_BOOT_PROPERTY = "ro.kernarium.wide_colour_boot"
+
+
+def wide_colour_boot(archive: zipfile.ZipFile) -> bool:
+    """Whether the image takes wide colour at boot, from the system_ext properties the product sets. The property is
+    1 or absent; the host passes the argument, and the application offers the switch, only to a release that names it."""
+    text = None
+    if SYSTEM_EXT_PROPERTIES in archive.namelist():
+        text = read_properties(archive, SYSTEM_EXT_PROPERTIES).get(WIDE_COLOUR_BOOT_PROPERTY)
+    if text is None:
+        return False
+    if text != "1":
+        fail(f"the image's {WIDE_COLOUR_BOOT_PROPERTY} is not 1: {text}")
+    return True
+
+
+def marked_boot_options_of(archive: zipfile.ZipFile, display_edges: int | None) -> dict[str, str]:
+    """The boot properties the image marks, as `boot_options_of` takes them: each one the product sets to 1 and the
+    publisher verified, and no other."""
+    marked = {}
+    if display_edges_boot(archive, display_edges):
+        marked[DISPLAY_EDGES_BOOT_PROPERTY] = "1"
+    if wide_colour_boot(archive):
+        marked[WIDE_COLOUR_BOOT_PROPERTY] = "1"
+    return marked
 
 
 # The media bridge's reader tool, and the property that names the protocol version it speaks (the same file).
@@ -525,13 +555,11 @@ def main() -> None:
         )
         # What a start of the image can take beyond the ordinary one, as the image
         # itself says: the verifier required the init file that turns the host's
-        # safe-mode argument into Android's safe mode and the Bluetooth HAL that init
-        # starts for a host that offers Bluetooth, and the manifest names each option
-        # only because the file that makes the image take it is in the image.
+        # safe-mode argument into Android's safe mode, and the manifest names each
+        # option only because the file that makes the image take it is in the image.
         display_edges = display_edges_version(archive)
         boot_options = boot_options_of(
-            archive.namelist(),
-            {DISPLAY_EDGES_BOOT_PROPERTY: "1"} if display_edges_boot(archive, display_edges) else None,
+            archive.namelist(), marked_boot_options_of(archive, display_edges)
         )
         # The ABIs the image enables, in its own preference order.
         abi_list = [
@@ -708,6 +736,7 @@ def main() -> None:
             }
             if root is not None:
                 manifest["root"] = root
+            manifest["partitions"] = partition_digests(staging / "guest/partition-layout.json")
             for relative, (role, file_format) in sorted(payload_specs(manifest).items()):
                 payload = staging / relative
                 regular_file(payload, f"published payload {relative}")

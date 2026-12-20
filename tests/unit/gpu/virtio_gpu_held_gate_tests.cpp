@@ -20,6 +20,7 @@
 #include "held_gate_support.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
@@ -27,6 +28,7 @@
 #include <thread>
 
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -499,6 +501,55 @@ void theFencePollWaitsForTheGate()
     });
 }
 
+/* A closing gate answers the held fences without the renderer, which may
+ * never be asked about them again. The idle trim does not wait for them: the
+ * context is quiet from the answer, and is trimmed once the gate opens.
+ * Mutants: holdBegun() without noteFencesAnswered(), or without the arming of
+ * the idle trim's timer. */
+void anAnsweredFenceDoesNotHoldTheIdleTrimBack(std::uint32_t capset)
+{
+    const bool venus = capset == protocol::venusCapsetId;
+    const unsigned perQuietPeriod =
+        venus ? 1U : ContextIdleTracker::reportsPerIdlePeriod;
+    const HeldSetup setup {
+        .renderer = [](FenceHoldingRenderer& renderer) {
+            renderer.followIdleContexts(std::chrono::milliseconds {30});
+        },
+    };
+    withOpenGate([&](OpenGate& open) {
+        const auto reports = [&] {
+            return venus ? open.renderer.vulkanIdleReports()
+                         : open.renderer.glIdleReports();
+        };
+        auto context = heldContextId;
+        if (venus) {
+            context = otherContextA;
+            (void)sendOpen(open, contextCreate(context, capset));
+        }
+        /* The new context has had its trims, and no timer runs. */
+        awaitCondition([&] { return reports() == perQuietPeriod; });
+        const auto answered = open.guest.controlUsed();
+        (void)open.guest.post(fencedSubmit(context, heldFenceId));
+        open.guest.kickControl();
+        awaitCondition([&] { return open.renderer.fencesCreated() == 1; });
+        settle(open.socket);
+        require(open.gate.hold(std::chrono::milliseconds {500}));
+        awaitCondition([&] { return open.guest.controlUsed() == answered + 1U; });
+        open.gate.release();
+        awaitCondition([&] { return reports() == 2 * perQuietPeriod; });
+    }, setup);
+}
+
+void anAnsweredVirglFenceDoesNotHoldTheIdleTrimBack()
+{
+    anAnsweredFenceDoesNotHoldTheIdleTrimBack(protocol::virglCapsetId);
+}
+
+void anAnsweredVenusFenceDoesNotHoldTheIdleTrimBack()
+{
+    anAnsweredFenceDoesNotHoldTheIdleTrimBack(protocol::venusCapsetId);
+}
+
 /* The gate closes while a pass of the server is inside the first of two fenced
  * submissions the guest sent together: the fence the guest is owed for the
  * first is answered by the closing, before the second, which the held gate
@@ -522,6 +573,86 @@ void aClosingInTheMiddleOfABatchAnswersTheFencesInOrder()
         open.gate.release();
         settle(open.socket);
         require(open.guest.controlUsed() == 3, "a request was answered twice");
+    });
+}
+
+/* A closing is not done when no call of the device is running: the guest's
+ * contexts hand work to driver threads of their own, which reaches the host's
+ * GPU after the guest's calls have returned. The device settles it when the
+ * gate closes, within the hold's budget, and the hold reports the renderer
+ * that could not as not drained, whether it waited for the guest to be quiet
+ * or not.
+ * Mutant: the device does not ask the renderer to settle, or ignores its
+ * answer, or gives it a bound of its own. */
+void aHoldWaitsForTheRenderersWorkToLeaveTheHostGpu()
+{
+    using std::chrono::milliseconds;
+    withOpenGate([](OpenGate& open) {
+        /* The connection's own reset settled once, with nothing to settle. */
+        const auto before = open.renderer.quiesceTimeouts().size();
+        open.renderer.setQuiesce(0, milliseconds {300});
+        const auto began = RequestGate::Clock::now();
+        require(open.gate.hold(milliseconds {2000}), "the hold gave up on a renderer that settled");
+        require(RequestGate::Clock::now() - began >= milliseconds {280},
+                "the hold was done before the renderer's work had left the host's GPU");
+        const auto timeouts = open.renderer.quiesceTimeouts();
+        require(timeouts.size() == before + 1 && timeouts.back() > milliseconds {1000} &&
+                    timeouts.back() <= milliseconds {2000},
+                "the renderer was not given the hold's budget");
+        open.gate.release();
+        settle(open.socket);
+
+        open.renderer.setQuiesce(ETIMEDOUT);
+        require(!open.gate.hold(milliseconds {1000}),
+                "a renderer with work in flight was taken for quiet");
+        open.gate.release();
+        settle(open.socket);
+
+        const auto waited = open.gate.holdWhenQuiet(
+            milliseconds {0}, RequestGate::Clock::now() + milliseconds {5000}, milliseconds {1000});
+        require(waited.outcome == RequestGate::Quiet::idle && !waited.drained,
+                "the hold that waited for quiet took work in flight for drained");
+        open.gate.release();
+        settle(open.socket);
+
+        /* Still at it when the budget ends. */
+        open.renderer.setQuiesce(0, milliseconds {600});
+        require(!open.gate.hold(milliseconds {150}), "a hold was done while the renderer was settling");
+        awaitCondition([&] { return open.renderer.quiesceTimeouts().size() == before + 4; });
+        require(open.renderer.quiesceTimeouts().back() <= milliseconds {150},
+                "the renderer was given more than the hold's budget");
+        open.gate.release();
+    });
+}
+
+/* A closing whose hold has given up (its budget passed while a call of the
+ * device was still running) is still noticed once that call returns, but the
+ * device asks the renderer for nothing: the budget it would have had is gone,
+ * and the hold has said so. A hold that follows is settled as ever.
+ * Mutant: the device asks the renderer to settle a closing whose deadline has
+ * passed. */
+void aNoticeThatComesAfterTheBudgetRunsNothingOnTheRenderer()
+{
+    using std::chrono::milliseconds;
+    withOpenGate([](OpenGate& open) {
+        open.renderer.setSubmitDelay(milliseconds {400});
+        (void)open.guest.post(unfencedSubmit(heldContextId));
+        open.guest.kickControl();
+        awaitCondition([&] { return !open.renderer.submitTimes().empty(); });
+        const auto before = open.renderer.quiesceTimeouts().size();
+        require(!open.gate.hold(milliseconds {100}),
+                "a hold was done while a call of the device was running");
+        awaitCondition([&] { return open.guest.controlUsed() == 2; });
+        std::this_thread::sleep_for(milliseconds {300});
+        require(open.renderer.quiesceTimeouts().size() == before,
+                "the renderer was asked to settle a closing whose time was over");
+        open.gate.release();
+        settle(open.socket);
+
+        require(open.gate.hold(milliseconds {2000}), "the next hold was not settled");
+        require(open.renderer.quiesceTimeouts().size() == before + 1,
+                "a hold that followed a late notice did not settle the renderer");
+        open.gate.release();
     });
 }
 
@@ -668,30 +799,51 @@ void theDebugLogNamesTheHeldCommands()
 {
     const auto text = captureStdout([] {
         withClosedGate([&](Held& held) {
-            (void)send(held, transferHost3d(GpuCommand::transferFromHost3d, heldContextId, 11));
-            (void)send(held, submitOf(heldContextId, heldFenceId, {virglCommand(8, 0), virglCommand(9, 0)}));
-            (void)send(held, fencedDraw(heldContextId, heldFenceId + 1));
-            (void)send(held, fencedEmptySubmit(heldContextId, heldFenceId + 2));
-            (void)send(held, fencedEmptySubmit(heldContextId, heldFenceId + 3));
-            (void)send(held, resourceCreate3d(heldContextId, 11));
-            (void)send(held, contextDestroy(heldContextId));
+            /* The closing of the gate wakes the server for a pass of its
+             * own. Once the server has drained that wake and then answered a
+             * message, the pass is over and meets nothing posted below. */
+            awaitCondition([&] {
+                pollfd wake {.fd = held.gate.wakeDescriptor(), .events = POLLIN};
+                return ::poll(&wake, 1, 0) == 0;
+            });
+            settle(held.socket);
+            /* First those that wait, published together: one pass parks them
+             * all, answers none, and writes its line all the same. */
+            auto& guest = held.guest;
+            (void)guest.place(transferHost3d(GpuCommand::transferFromHost3d, heldContextId, 11));
+            (void)guest.place(submitOf(heldContextId, heldFenceId, {virglCommand(8, 0), virglCommand(9, 0)}));
+            (void)guest.place(fencedDraw(heldContextId, heldFenceId + 1));
+            (void)guest.place(fencedEmptySubmit(heldContextId, heldFenceId + 2));
+            (void)guest.place(fencedEmptySubmit(heldContextId, heldFenceId + 3));
+            guest.publishControl();
+            guest.kickControl();
+            awaitCondition([&] {
+                std::array<std::uint32_t, 1> waiter {};
+                return held.gate.waiters(waiter) != 0;
+            });
+            settle(held.socket);
+            require(held.answered() == 0, "a request of the log row that must wait was answered");
+            (void)guest.place(resourceCreate3d(heldContextId, 11));
+            (void)guest.place(contextDestroy(heldContextId));
+            guest.publishControl();
             requireAnsweredWithoutTheGpu(held, 2, "the log row's kept requests were not answered while held");
             held.renderer.retireFences();
             held.gate.release();
             awaitCondition([&] { return held.answered() == 7; });
         });
     });
-    const auto expected =
-        "queue 0, 5 waiting, in order: "
+    const std::string parked =
         "TRANSFER_FROM_HOST_3D ctx=3; "
         "SUBMIT_3D ctx=3 fence size=8 first=cmd8/len0 cmds=8,9; "
         "SUBMIT_3D ctx=3 fence size=52 first=cmd8/len12 cmds=8; "
         "SUBMIT_3D ctx=3 fence size=0 x2";
-    require(text.find(expected) != std::string::npos, "the log of the held commands is not as expected: " + text);
+    require(text.find("queue 0, 5 waiting, in order: " + parked) != std::string::npos,
+            "the log of the held commands is not as expected: " + text);
     require(text.find("request gate opened with 5 request(s) waiting") != std::string::npos,
             "the opening line is missing: " + text);
     /* What arrived while the gate held, as it arrived. */
-    require(text.find("request gate held: queue 0, 5 parked now, 5 new: ") != std::string::npos,
+    require(text.find("request gate held: queue 0, 5 parked now, 5 new: " + parked + "\n") !=
+                std::string::npos,
             "the line of the parked requests is missing: " + text);
     /* The line of what the hold did, with the first request that waited. */
     require(text.find("held requests: waited=5 answered=0 spooled=2 peak_entries=2 peak_bytes=") != std::string::npos &&
@@ -726,8 +878,12 @@ int main(int argc, char** argv)
         {"stopped-cursor-ring", aStoppedCursorRingLeavesTheControlRingsParkedRequestAlone},
         {"end-with-parked", aGuestThatEndsWithRequestsParkedIsAnsweredOnce},
         {"idle-trim-waits", theIdleTrimWaitsForTheGate},
+        {"answered-virgl-fence-idle-trim", anAnsweredVirglFenceDoesNotHoldTheIdleTrimBack},
+        {"answered-venus-fence-idle-trim", anAnsweredVenusFenceDoesNotHoldTheIdleTrimBack},
         {"fence-poll-waits", theFencePollWaitsForTheGate},
         {"closing-mid-batch", aClosingInTheMiddleOfABatchAnswersTheFencesInOrder},
+        {"hold-waits-for-renderer", aHoldWaitsForTheRenderersWorkToLeaveTheHostGpu},
+        {"late-notice-runs-nothing", aNoticeThatComesAfterTheBudgetRunsNothingOnTheRenderer},
         {"memory-evaluation-waits", theMemoryEvaluationWaitsForTheGate},
         {"timer-does-not-postpone-hold", aDevicesTimerDoesNotPostponeAQuietHold},
         {"guest-ends-while-held", aGuestThatEndsWhileHeldIsAnsweredWithoutTheGpu},

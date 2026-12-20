@@ -16,8 +16,10 @@
 extern "C" {
 #include "irq.h"
 }
+#include "../reset_sockets.hpp"
 extern "C" {
 #include "irq.h"
+void os_irq_wake_on_input_only(int);
 int os_setup_epoll(); int os_add_epoll_fd(int,int,void*);
 int os_del_epoll_fd(int); int os_waiting_for_events_epoll(); void os_close_epoll_fd();
 void *os_epoll_get_data_pointer(int); int os_epoll_triggered(int,int);
@@ -25,7 +27,7 @@ int darwin_irq_set_notification(int,int); int os_irq_wake_pending();
 void panic(const char*,...) { std::abort(); }
 }
 // The notification thread names itself first; every pass of its loop reads the
-// clock, so the reads count its wake-ups.
+// poll clock, so the reads count its wake-ups.
 static thread_local bool notify_thread=false;
 static std::atomic<long> thread_loops{0};
 extern "C" {
@@ -34,6 +36,9 @@ long long os_nsecs(void) {
  if (notify_thread) thread_loops++;
  timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return t.tv_sec*1000000000LL+t.tv_nsec;
 }
+// The clock the backend reads: the poll clock, which the fixture serves from the
+// same host clock.
+unsigned long long darwin_poll_nsecs(void) { return (unsigned long long)os_nsecs(); }
 }
 // What the dispatch calls, and the idle secondary the notification thread wakes.
 // `shot' names a CPU that tries to dispatch once, from inside the next handler,
@@ -113,7 +118,46 @@ static void settle() {
  }
  assert(!"the notification thread settles");
 }
+// The backend's next poll reports that a signal interrupted it, once per count.
+static std::atomic<int> interrupted_polls{0};
+extern "C" int test_poll(pollfd *fds, nfds_t count, int timeout) {
+ if (interrupted_polls>0) { interrupted_polls--; errno=EINTR; return -1; }
+ return poll(fds,count,timeout);
+}
+// A reset left on a socket polls as input with nothing queued. Through a
+// descriptor marked input-only it wakes nothing, and the check takes it; a
+// request that is queued wakes, and stays. Another descriptor keeps it.
+static void a_left_reset_is_no_input() {
+ int token=1;
+ int console=bound_socket("console"), other=bound_socket("other"), sender=bound_socket("sender");
+ assert(os_add_epoll_fd(1,console,&token)==0 && os_add_epoll_fd(1,other,&token)==0);
+ os_irq_wake_on_input_only(console);
+ assert(os_irq_wake_pending()==0);
+ leave_reset(other);
+ assert(os_irq_wake_pending()==1 && polls_readable(other) && taken_error(other)==ECONNRESET);
+ leave_reset(console);
+ assert(polls_readable(console) && os_irq_wake_pending()==0 && !polls_readable(console));
+ const sockaddr_un name=socket_name("console");
+ assert(sendto(sender,"req",3,0,reinterpret_cast<const sockaddr*>(&name),sizeof name)==3);
+ leave_reset(console);
+ assert(os_irq_wake_pending()==1);
+ // An interrupted poll is made again, not read as no input.
+ interrupted_polls=1;
+ assert(os_irq_wake_pending()==1 && interrupted_polls==0);
+ char request[8]; assert(recv(console,request,sizeof request,0)==3);
+ assert(os_irq_wake_pending()==0);
+ // Another descriptor's input still wakes when the console only had a reset.
+ const sockaddr_un beside=socket_name("other");
+ assert(sendto(sender,"req",3,0,reinterpret_cast<const sockaddr*>(&beside),sizeof beside)==3);
+ leave_reset(console);
+ assert(os_irq_wake_pending()==1 && !polls_readable(console));
+ assert(recv(other,request,sizeof request,0)==3 && os_irq_wake_pending()==0);
+ assert(os_del_epoll_fd(console)==0 && os_del_epoll_fd(other)==0);
+ close(console); close(other); close(sender);
+ unlink("console"); unlink("other"); unlink("sender");
+}
 int main() {
+ a_left_reset_is_no_input();
  idle_queue=kqueue(); assert(idle_queue>=0);
  struct kevent wake; EV_SET(&wake,DARWIN_IRQ_IDLE_WAKE_IDENT,EVFILT_USER,EV_ADD|EV_CLEAR,0,0,nullptr);
  assert(kevent(idle_queue,&wake,1,nullptr,0,nullptr)==0);
@@ -336,5 +380,5 @@ int main() {
   }
   holder.join(); stress=false;
  }
- os_close_epoll_fd(); puts("PASS IRQ reentry, MOD rearm, wake source, drain/refill, EOF, early registration, dispatch token and its result, takeover wake, idle wait wake, parked thread, token handshake, shutdown");
+ os_close_epoll_fd(); puts("PASS IRQ reentry, MOD rearm, wake source, left reset, drain/refill, EOF, early registration, dispatch token and its result, takeover wake, idle wait wake, parked thread, token handshake, shutdown");
 }

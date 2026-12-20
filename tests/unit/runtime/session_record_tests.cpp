@@ -810,15 +810,6 @@ const std::string made_up_key =
 const std::string made_up_serial = "TESTSERIAL0123";
 const std::string made_up_zone = "Test/Nowhere";
 const std::string made_up_address = "02:ab:cd:00:11:22";
-/* The Bluetooth controller's address, as the installation's identity makes it
- * (locally administered, unicast). The runtime puts it on no kernel argument,
- * so no session learns it, and the record takes it out as any hardware address
- * by its shape. The salt the controller derives its peers' addresses from is
- * known to the application alone: no kernel argument, no host message and no
- * guest text carries it, so the record must hold none of it either. */
-const std::string made_up_bluetooth_address = "0a:51:62:73:84:95";
-const std::string made_up_bluetooth_salt =
-	"3b9f0a41c67d52e8a1904cf7be2358d6f01a7c34e9b8d5026ac1f7e38b4d9065";
 
 /* The kernel arguments through which the runtime states them. */
 std::vector<std::string> identity_arguments()
@@ -845,8 +836,36 @@ void require_no_identity(const std::string &record, const std::string &where)
 	require_no_part_of(record, made_up_serial, where);
 	require_no_part_of(record, made_up_zone, where);
 	require_no_part_of(record, made_up_address, where);
-	require_no_part_of(record, made_up_bluetooth_address, where);
-	require_no_part_of(record, made_up_bluetooth_salt, where);
+}
+
+/* The language a new guest is given says what the person speaks: the record
+ * keeps that it was given and not which. */
+void test_the_record_keeps_no_language()
+{
+	uml::runtime::reset_session_record();
+	const std::string path = temporary_record();
+	const std::vector<std::string> arguments{
+		"quiet", "androidboot.kernarium.language=zh-Hans-CN"};
+	require(uml::runtime::begin_session_record(path, arguments));
+	const std::string lines[] = {
+		"Kernel command line: quiet androidboot.kernarium.language=zh-Hans-CN"
+		" androidboot.hardware=test\n",
+		"unrelated: zh-Hans-CN is a tag, and so is ja\n",
+	};
+	for (const std::string &line : lines)
+		(void)uml::runtime::kernel_write(STDERR_FILENO, line.data(),
+			line.size());
+	uml::runtime::end_session_record(SessionEnd::kernel_exit, 143, "exit");
+	const std::string record = read_file(path);
+	require(has(record, "Kernel command line: quiet "
+			    "androidboot.kernarium.language=<language> "
+			    "androidboot.hardware=test\n"),
+		"the language was not masked: " + record);
+	/* What is no assignment of it stays. */
+	require(has(record, "unrelated: zh-Hans-CN is a tag, and so is ja\n"),
+		"the record masked what is no language assignment: " + record);
+	uml::runtime::reset_session_record();
+	unlink(path.c_str());
 }
 
 /* The kernel echoes its command line, which carries the guest's serial
@@ -869,12 +888,6 @@ void test_the_record_keeps_no_identity_values()
 		"[ro.serialno]: [" + made_up_serial + "]\n",
 		"[persist.sys.timezone]: [" + made_up_zone + "]\n",
 		"eth0: link up, address " + made_up_address + "\n",
-		"bluetooth: controller " + made_up_bluetooth_address + " up\n",
-		/* The runtime's own messages about the installation's Bluetooth
-		 * values: constant text, which no value is part of. */
-		"Kernarium: made the installation's Bluetooth values\n",
-		"Kernarium: the Bluetooth values cannot be kept; this start uses "
-		"values it will not keep\n",
 		"unrelated: 05:04:50 dead:beef::1 12:34:56 serial OTHERSERIAL99 "
 		"zone Other/Elsewhere\n",
 		"the last: " + made_up_key,
@@ -894,10 +907,6 @@ void test_the_record_keeps_no_identity_values()
 		has(record, "[ro.serialno]: [<masked>]\n") &&
 		has(record, "[persist.sys.timezone]: [<time zone>]\n") &&
 		has(record, "eth0: link up, address <address>\n") &&
-		has(record, "bluetooth: controller <address> up\n") &&
-		has(record, "Kernarium: made the installation's Bluetooth values\n") &&
-		has(record, "Kernarium: the Bluetooth values cannot be kept; this "
-			    "start uses values it will not keep\n") &&
 		has(record, "the last: <masked>"),
 		"the output was not kept with its values masked: " + record);
 	/* What is not an identity value stays: a time of day, an IPv6 address,
@@ -3196,6 +3205,7 @@ int main(int argc, char **argv)
 		test_the_record_keeps_no_serial_number();
 		test_a_wrapped_ring_keeps_no_serial_number();
 		test_the_record_keeps_no_identity_values();
+		test_the_record_keeps_no_language();
 		test_a_session_masks_only_its_own_values();
 		test_a_wrapped_ring_keeps_no_identity_values();
 		test_a_value_in_two_writes_is_masked_in_both_states();

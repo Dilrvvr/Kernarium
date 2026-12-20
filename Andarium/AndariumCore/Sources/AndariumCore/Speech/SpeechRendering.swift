@@ -14,7 +14,14 @@ public protocol SpeechRendering: AnyObject {
     func cancelPrewarm(token: UInt64)
     func replaceAfterStopTimeout(token: UInt64)
     func retainVoices(_ identifiers: Set<String>)
+    /// When each of the two synthesizers is next due to render the voice again to stay warm (`SpeechWarmth.due`).
+    func keepWarmDue(for voice: SpeechVoice) -> [TimeInterval]
     func release()
+}
+
+extension SpeechRendering {
+    /// A renderer that keeps no record of warmth has nothing to keep warm.
+    public func keepWarmDue(for voice: SpeechVoice) -> [TimeInterval] { [] }
 }
 
 public enum SpeechRenderEvent: Sendable {

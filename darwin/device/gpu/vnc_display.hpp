@@ -81,8 +81,12 @@ public:
     [[nodiscard]] PresentOutcome presentMetal(
         const MetalScanout& scanout) noexcept override;
     [[nodiscard]] bool needsFullCpuFallback() const noexcept override;
+    [[nodiscard]] bool needsFullCpuFallbackFor(
+        const FrameDescription& next) const noexcept override;
     [[nodiscard]] DisplayStatistics statistics() const noexcept override;
     void recordCpuFallbackFrame() noexcept override;
+    [[nodiscard]] bool settleFrames(
+        std::chrono::milliseconds timeout) noexcept override;
 #if UML_GPU_VNC_STARTUP_TESTING
     [[nodiscard]] std::array<std::uint8_t, 4> pixelForTesting(
         std::uint32_t x, std::uint32_t y) noexcept;
@@ -153,6 +157,19 @@ private:
      * observing a first client without also observing its full-frame demand. */
     std::atomic<std::uint64_t> clientState_ {};
     std::atomic<std::uint32_t> fullFrameEpoch_ {};
+    /* RFB is a 24-bit sRGB protocol and carries no colour tag, so a Display P3
+     * frame is converted to sRGB by the gamut map (gamut_map.hpp), never
+     * tagged. The colour class of the image the framebuffer holds, as the
+     * last CPU update or readback left it: a frame of another class asks
+     * for a whole frame (needsFullCpuFallbackFor), since the part of the
+     * image the update leaves alone is in the old class. */
+    std::atomic<std::uint8_t> cpuColour_ {};
+    /* A frame of colour `colour` is about to change the framebuffer: one of
+     * another class than the image holds makes the image incomplete until a
+     * whole frame arrives. */
+    void noteImageColour(FrameColour colour) noexcept;
+    /* Frames converted that way, from either thread. */
+    std::atomic<std::uint64_t> convertedFrames_ {};
     /* Orders the GPU thread's "remember, then see no client" against the
      * event thread's "count the first client, then refresh what was
      * remembered", so no scanout dropped for lack of a client escapes both. */

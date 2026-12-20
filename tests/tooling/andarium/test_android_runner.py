@@ -23,12 +23,16 @@ import pathlib
 import plistlib  # noqa: E402
 import random
 import re
+import shlex  # noqa: E402
+import signal  # noqa: E402
 import socket
 import stat
 import subprocess
 import sys
 import tempfile
+import time  # noqa: E402
 import unittest
+from collections.abc import Callable  # noqa: E402
 from unittest import mock
 
 REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
@@ -38,6 +42,9 @@ sys.path.insert(0, str(REPOSITORY / "tests" / "perf"))
 import run_ios_device_android as runner  # noqa: E402
 
 DEVICE = "fake-device"
+# The runner asks this host for a system alert, in place of the repository's
+# automation script (which would reach the fake devicectl).
+AUTOMATION = shlex.join([sys.executable, "-B", str(HERE / "fake_automation_host.py")])
 # The test guest every run of these tests names, as every caller must.
 INSTANCE = ["--setting", "ANDARIUM_GUEST_INSTANCE=runner-test"]
 EXISTING = {"keep.txt": b"the owner's file", "rootfs.erofs": b"x" * 64}
@@ -175,6 +182,8 @@ class Scratch:
         argv = [
             "--device",
             DEVICE,
+            "--automation",
+            AUTOMATION,
             "--poll-interval",
             "0.05",
             "--launch-settle",
@@ -1281,6 +1290,190 @@ class AndroidRunnerTests(unittest.TestCase):
         self.assertEqual(outcome.devicectl("device", "install", "app"), [])
         self.assertEqual(outcome.tool("launch"), [])
 
+    def run_with_app(self, *arguments: str, **keywords: object) -> Outcome:
+        return self.run_android(
+            "--app",
+            str(self.scratch.app(automation=True)),
+            "--script",
+            str(self.scratch.script),
+            *arguments,
+            **keywords,
+        )
+
+    def another_device(self, name: str) -> None:
+        """Fresh fakes and container, for the next case of a test."""
+        self.scratch = Scratch(self.scratch.root / name)
+
+    def assert_nothing_installed_or_started(self, outcome: Outcome) -> None:
+        self.assertEqual(outcome.devicectl("device", "install", "app"), [])
+        self.assertEqual(outcome.devicectl("device", "copy"), [])
+        for tool in ("launch", "iproxy", "adb", "idevicecrashreport", "codesign"):
+            self.assertEqual(outcome.tool(tool), [], tool)
+        self.assertFalse(outcome.artifacts.exists())
+        self.assertIn("no summary was written", outcome.out)
+
+    def test_a_system_alert_that_is_up_stops_the_run_before_the_install(self) -> None:
+        for mode, kind in (
+            ("trust", "trust prompt"),
+            ("local-network", "local network prompt"),
+            ("unknown", "unknown system alert"),
+        ):
+            with self.subTest(mode=mode):
+                self.another_device(mode)
+                outcome = self.run_with_app(environment={"FAKE_ALERT": mode})
+                self.assertEqual(outcome.status, 1)
+                self.assertIn(f"a system alert is up: {kind}", outcome.err)
+                self.assertNotIn("Traceback", outcome.err)
+                # The alert's own words are never repeated, and it is left alone.
+                for word in ("Invented", "invented", "Secret"):
+                    self.assertNotIn(word, outcome.err + outcome.out)
+                (asked,) = outcome.tool("automation")
+                self.assertEqual(asked["args"][-1], "tree")
+                self.assert_nothing_installed_or_started(outcome)
+
+    def test_a_run_with_no_system_alert_asks_before_the_install_and_before_the_launch(
+        self,
+    ) -> None:
+        outcome = self.run_with_app()
+        self.assertEqual(outcome.status, 0, outcome.err)
+        self.assertEqual(outcome.out.count("system alert check: no system alert is up"), 2)
+        steps = [
+            "devicectl " + " ".join(c["args"][:3]) if c["tool"] == "devicectl" else c["tool"]
+            for c in outcome.commands
+        ]
+        first, second = [i for i, step in enumerate(steps) if step == "automation"]
+        self.assertLess(first, steps.index("devicectl device install app"))
+        self.assertLess(steps.index("devicectl device install app"), second)
+        self.assertLess(second, steps.index("launch"))
+
+    def test_a_run_that_installs_nothing_asks_once(self) -> None:
+        # With no install the count's question is the last one before the
+        # launch: asking again would follow nothing that takes time.
+        outcome = self.run_android("--script", str(self.scratch.script))
+        self.assertEqual(outcome.status, 0, outcome.err)
+        self.assertEqual(outcome.out.count("system alert check: no system alert is up"), 1)
+        self.assertEqual(outcome.devicectl("device", "install", "app"), [])
+        self.assertEqual(len(outcome.tool("launch")), 1)
+        self.assertEqual(len(outcome.tool("automation")), 1)
+
+    def test_an_alert_that_comes_up_during_the_install_stops_the_run_before_the_launch(
+        self,
+    ) -> None:
+        outcome = self.run_with_app(environment={"FAKE_ALERT_AFTER_INSTALL": "trust"})
+        self.assertEqual(outcome.status, 1)
+        self.assertIn("a system alert is up: trust prompt", outcome.err)
+        self.assertEqual(len(outcome.devicectl("device", "install", "app")), 1)
+        self.assertEqual(len(outcome.tool("automation")), 2)
+        for tool in ("launch", "iproxy", "adb"):
+            self.assertEqual(outcome.tool(tool), [], tool)
+
+    def test_an_alert_that_comes_up_while_the_reports_are_moved_stops_the_run_before_the_install(
+        self,
+    ) -> None:
+        # The move copies every report and takes minutes on a real store: the
+        # alert is asked for after it, right before the install.
+        self.hold_reports(23)
+        outcome = self.run_with_app(
+            "--move-device-reports", environment={"FAKE_ALERT_AFTER_MOVE": "trust"}
+        )
+        self.assertEqual(outcome.status, 1)
+        self.assertIn("a system alert is up: trust prompt", outcome.err)
+        self.assertEqual(len(outcome.tool("idevicecrashreport")), 1)
+        steps = [
+            "devicectl " + " ".join(c["args"][:3]) if c["tool"] == "devicectl" else c["tool"]
+            for c in outcome.commands
+        ]
+        self.assertEqual(steps.count("automation"), 1)
+        self.assertLess(steps.index("idevicecrashreport"), steps.index("automation"))
+        self.assertEqual(outcome.devicectl("device", "install", "app"), [])
+        for tool in ("launch", "iproxy", "adb"):
+            self.assertEqual(outcome.tool(tool), [], tool)
+
+    def test_a_cable_that_goes_while_the_reports_are_copied_stops_the_run_before_the_mover(
+        self,
+    ) -> None:
+        self.hold_reports(23)
+        outcome = self.run_with_app(
+            "--move-device-reports", environment={"FAKE_TRANSPORT_AFTER_COPY": "localNetwork"}
+        )
+        self.assertEqual(outcome.status, 1)
+        self.assertIn(
+            "idevicecrashreport reaches a device only over this Mac's USB cable", outcome.err
+        )
+        self.assertEqual(outcome.tool("idevicecrashreport"), [])
+        self.assertEqual(outcome.devicectl("device", "install", "app"), [])
+        self.assertEqual(len((self.scratch.state / "crash-logs.txt").read_text().split()), 23)
+
+    def test_a_host_that_cannot_be_asked_does_not_stop_the_run(self) -> None:
+        for mode, reason in (
+            ("nohost", "no automation host is serving the device"),
+            ("fail", "the automation host could not read SpringBoard"),
+            ("garbage", "the automation host's answer was not an element tree"),
+        ):
+            with self.subTest(mode=mode):
+                self.another_device(mode)
+                outcome = self.run_with_app(environment={"FAKE_ALERT": mode})
+                self.assertEqual(outcome.status, 0, outcome.err)
+                line = f"system alert check: not made ({reason}); the run goes on without it"
+                self.assertEqual(outcome.out.count(line), 2)
+                self.assertEqual(len(outcome.devicectl("device", "install", "app")), 1)
+                self.assertEqual(len(outcome.tool("launch")), 1)
+
+    def test_a_device_reached_over_the_network_is_refused_before_the_install(self) -> None:
+        outcome = self.run_with_app(environment={"FAKE_TRANSPORT": "localNetwork"})
+        self.assertEqual(outcome.status, 1)
+        self.assertIn(
+            "iproxy reaches a device only over this Mac's USB cable, and this device is "
+            "reached over the network; iproxy was not started",
+            outcome.err,
+        )
+        self.assertNotIn(DEVICE, outcome.err)
+        self.assert_nothing_installed_or_started(outcome)
+
+    def test_a_device_whose_transport_is_not_read_is_refused_before_the_install(self) -> None:
+        outcome = self.run_with_app(environment={"FAKE_TRANSPORT": "none"})
+        self.assertEqual(outcome.status, 1)
+        self.assertIn("the device's transport could not be read", outcome.err)
+        self.assert_nothing_installed_or_started(outcome)
+
+    def test_a_device_on_this_macs_cable_is_asked_for_its_transport_and_gets_its_tunnel(
+        self,
+    ) -> None:
+        outcome = self.run_with_app(environment={"FAKE_TRANSPORT": "wired"})
+        self.assertEqual(outcome.status, 0, outcome.err)
+        steps = [
+            "devicectl " + " ".join(c["args"][:3]) if c["tool"] == "devicectl" else c["tool"]
+            for c in outcome.commands
+        ]
+        self.assertLess(
+            steps.index("devicectl device info details"),
+            steps.index("devicectl device install app"),
+        )
+        self.assertEqual(len(outcome.tool("iproxy")), 1)
+
+    def test_the_tunnel_is_not_started_for_a_device_reached_over_the_network(self) -> None:
+        scratch = self.scratch
+        port = free_port()
+        log = scratch.root / "iproxy.log"
+        environment = {
+            "PATH": os.pathsep.join([str(scratch.bin), "/usr/bin", "/bin"]),
+            "FAKE_STATE": str(scratch.state),
+            "FAKE_TRANSPORT": "localNetwork",
+        }
+        with mock.patch.dict(os.environ, environment):
+            tunnel = runner.Iproxy(
+                "iproxy", DEVICE, port, log, runner.ios_device.device_pattern(DEVICE)
+            )
+            with self.assertRaises(runner.ios_device.DeviceError) as caught:
+                tunnel.__enter__()
+        self.assertIn("iproxy was not started", str(caught.exception))
+        self.assertFalse(log.exists())
+        # Only the transport was asked for.
+        recorded = [
+            json.loads(line) for line in (scratch.state / "commands.jsonl").read_text().splitlines()
+        ]
+        self.assertEqual([c["args"][:3] for c in recorded], [["device", "info", "details"]])
+
     def test_a_locked_device_is_not_touched(self) -> None:
         outcome = self.run_android(
             "--app", str(self.scratch.app(automation=True)), environment={"FAKE_LOCKED": "1"}
@@ -1596,6 +1789,177 @@ class AndroidRunnerTests(unittest.TestCase):
             sizes = {name: len((pathlib.Path(directory) / name).read_bytes()) for name in kept}
         self.assertEqual(sizes["launch-4-logcat.txt"], runner.LAUNCH_LOGCAT_TAIL)
         self.assertEqual(sizes["launch-4-logcat-g.txt"], len("buffers\n"))
+
+
+class FakeToolsEndWithTheirParent(unittest.TestCase):
+    """A test the system ends (a timeout's SIGTERM, a SIGKILL) runs no cleanup,
+    and the console or the tunnel its runner started would wait for ever: the
+    fakes end when their parent does."""
+
+    # A stand-in for the runner: it starts the fake as the runner does, says
+    # its pid, and waits.
+    PARENT = (
+        "import subprocess, sys; "
+        "child = subprocess.Popen([sys.executable, '-S', '-B', *sys.argv[1:]], "
+        "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+        "print(child.pid, flush=True); child.wait()"
+    )
+
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.state = pathlib.Path(directory.name).resolve()
+        patcher = mock.patch.dict(os.environ, {"FAKE_STATE": str(self.state)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def end_of_the_parent(
+        self,
+        *arguments: str,
+        started: str,
+        ready: Callable[[], bool] = lambda: True,
+        **environment: str,
+    ) -> bool:
+        """Whether the fake ends within a few seconds of the death of its
+        parent, once it has `started` (a tool name its record shows) and
+        `ready` says it waits."""
+        parent = subprocess.Popen(
+            [
+                sys.executable,
+                "-S",
+                "-B",
+                "-c",
+                self.PARENT,
+                str(HERE / "fake_device_tools.py"),
+                *arguments,
+            ],
+            stdout=subprocess.PIPE,
+            text=True,
+            env={**os.environ, **environment},
+        )
+        assert parent.stdout is not None
+        # Whatever the test does, neither process outlives it.
+        self.addCleanup(parent.stdout.close)
+        self.addCleanup(parent.wait)
+        self.addCleanup(parent.kill)
+        pid = int(parent.stdout.readline())
+        self.addCleanup(self.end_process, pid)
+        deadline = time.monotonic() + 10
+        record = self.state / "commands.jsonl"
+        while not (record.exists() and started in record.read_text() and ready()):
+            self.assertLess(time.monotonic(), deadline, "the fake did not start")
+            time.sleep(0.02)
+        # A fake that ended on its own (a port that was taken) proves nothing.
+        self.assertTrue(self.alive(pid), "the fake ended before its parent did")
+        # What the system does to a test that is out of time.
+        parent.kill()
+        parent.wait(timeout=10)
+        deadline = time.monotonic() + 10
+        while self.alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        return not self.alive(pid)
+
+    @staticmethod
+    def alive(pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+
+    @classmethod
+    def end_process(cls, pid: int) -> None:
+        """Ends the process of a pid this test recorded, once."""
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+
+    def test_a_tunnel_ends_when_its_parent_does(self) -> None:
+        port = free_port()
+
+        def listening() -> bool:
+            # The tunnel records its command before it binds the port.
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=1).close()
+            except OSError:
+                return False
+            return True
+
+        self.assertTrue(
+            self.end_of_the_parent(
+                "iproxy", "-u", DEVICE, f"{port}:{port}", started="iproxy", ready=listening
+            )
+        )
+
+    def test_a_fake_whose_parent_was_gone_before_it_started_ends_too(self) -> None:
+        # The stand-in parent ends at once; its shell starts the fake half a
+        # second later, so that the fake's parent is init when it reads it.
+        port = free_port()
+        parent = subprocess.run(
+            [
+                sys.executable,
+                "-S",
+                "-B",
+                "-c",
+                "import subprocess, sys; "
+                "child = subprocess.Popen(['/bin/sh', '-c', 'sleep 0.5; exec \"$0\" \"$@\"', "
+                "sys.executable, '-S', '-B', *sys.argv[1:]], stdin=subprocess.DEVNULL, "
+                "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); print(child.pid)",
+                str(HERE / "fake_device_tools.py"),
+                "iproxy",
+                "-u",
+                DEVICE,
+                f"{port}:{port}",
+            ],
+            stdout=subprocess.PIPE,
+            text=True,
+            timeout=30,
+            check=True,
+        )
+        pid = int(parent.stdout)
+        self.addCleanup(self.end_process, pid)
+        record = self.state / "commands.jsonl"
+        deadline = time.monotonic() + 10
+        while not (record.exists() and "iproxy" in record.read_text()):
+            self.assertLess(time.monotonic(), deadline, "the fake did not start")
+            time.sleep(0.02)
+        deadline = time.monotonic() + 10
+        while self.alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(self.alive(pid))
+
+    def test_a_console_ends_when_its_parent_does(self) -> None:
+        self.assertTrue(
+            self.end_of_the_parent(
+                "xcrun", "devicectl", "device", "process", "launch", started="launch"
+            )
+        )
+
+    def test_a_console_that_stays_silent_ends_when_its_parent_does(self) -> None:
+        (self.state / "poweroff").write_text("")
+        self.assertTrue(
+            self.end_of_the_parent(
+                "xcrun",
+                "devicectl",
+                "device",
+                "process",
+                "launch",
+                started="launch",
+                FAKE_CONSOLE="silent",
+            )
+        )
+
+    def test_a_console_that_refuses_ends_when_its_parent_does(self) -> None:
+        self.assertTrue(
+            self.end_of_the_parent(
+                "xcrun",
+                "devicectl",
+                "device",
+                "process",
+                "launch",
+                started="launch",
+                FAKE_GUEST_REFUSAL="refused",
+            )
+        )
 
 
 if __name__ == "__main__":

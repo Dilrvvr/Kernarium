@@ -229,6 +229,11 @@ VncDisplay::VncDisplay(
     screenGuard.release();
 }
 
+bool VncDisplay::settleFrames(std::chrono::milliseconds timeout) noexcept
+{
+    return !metalReadback_ || metalReadback_->settle(timeout);
+}
+
 VncDisplay::~VncDisplay()
 {
     if (metalReadback_)
@@ -393,6 +398,7 @@ void VncDisplay::update(
     const auto mode = geometry_.activeGuestSize();
     const auto target = readbackTarget();
     const auto& placed = target.placement;
+    const auto colour = frameColour(description);
     /* The CPU path now owns the image, so a remembered native scanout would
      * only overwrite it with an older one. */
     metalReadback_->forget();
@@ -405,9 +411,13 @@ void VncDisplay::update(
          * scales a native scanout. */
         if (!stagingImage_ || stagingImage_->width() != mode.width ||
             stagingImage_->height() != mode.height) {
+            /* It keeps the ten bits of a frame that has them, as the glass's
+             * framebuffer does: the staged texture is then sampled and
+             * rounded once, the way a native texture is, and a Display P3
+             * frame is mapped from its 10-bit codes. */
             stagingImage_.reset();
-            stagingImage_ =
-                std::make_unique<ScanoutFramebuffer>(mode.width, mode.height);
+            stagingImage_ = std::make_unique<ScanoutFramebuffer>(
+                mode.width, mode.height, FramebufferStorage::lazy, true);
         }
         const auto staged = stagingImage_->update(
             source,
@@ -432,7 +442,8 @@ void VncDisplay::update(
                 .y = staged.y,
                 .width = staged.width,
                 .height = staged.height,
-            });
+            },
+            stagingImage_->depth() == FrameDepth::ten);
         if (!scanout) {
             reportStagingFailure();
             return;
@@ -460,9 +471,19 @@ void VncDisplay::update(
             placed.x + destinationX,
             placed.y + destinationY,
             width,
-            height);
+            height,
+            colour == FrameColour::displayP3);
         if (rectangle.width == 0 || rectangle.height == 0)
             return;
+        /* The image has this frame's class from here, and an update that
+         * wrote nothing (above) leaves the class as it was. A readback of
+         * the other class that was in flight is older than this copy and is
+         * dropped by the epoch, so it cannot write the class back. The
+         * scaled path above notes the class of its frame when the GPU
+         * publishes it (publishMetalFrame). */
+        noteImageColour(colour);
+        if (colour == FrameColour::displayP3)
+            convertedFrames_.fetch_add(1, std::memory_order_relaxed);
         complete = rectangle.x == placed.x && rectangle.y == placed.y &&
             rectangle.width == placed.width &&
             rectangle.height == placed.height;
@@ -537,6 +558,29 @@ void VncDisplay::presentStaged(
     scanoutLock.unlock();
     if (outcome == PresentOutcome::unsupported)
         reportStagingFailure();
+}
+
+void VncDisplay::noteImageColour(FrameColour colour) noexcept
+{
+    if (static_cast<std::uint8_t>(colour) !=
+        cpuColour_.load(std::memory_order_relaxed)) {
+        cpuColour_.store(
+            static_cast<std::uint8_t>(colour), std::memory_order_relaxed);
+        fullFrameEpoch_.store(0, std::memory_order_release);
+    }
+}
+
+bool VncDisplay::needsFullCpuFallbackFor(
+    const FrameDescription& next) const noexcept
+{
+    if (needsFullCpuFallback())
+        return true;
+    /* The update that changes the class asks for the whole frame itself, not
+     * the one after it. With no client the next frame is full anyway. */
+    return stateClientCount(clientState_.load(std::memory_order_acquire)) !=
+            0 &&
+        static_cast<std::uint8_t>(frameColour(next)) !=
+        cpuColour_.load(std::memory_order_relaxed);
 }
 
 bool VncDisplay::needsFullCpuFallback() const noexcept
@@ -660,8 +704,11 @@ void VncDisplay::recordFullFrame(const std::uint32_t epoch) noexcept
 
 DisplayStatistics VncDisplay::statistics() const noexcept
 {
-    return metalReadback_ ? metalReadback_->statistics()
-                          : DisplayStatistics {};
+    auto statistics = metalReadback_ ? metalReadback_->statistics()
+                                     : DisplayStatistics {};
+    statistics.convertedFrames =
+        convertedFrames_.load(std::memory_order_relaxed);
+    return statistics;
 }
 
 void VncDisplay::recordCpuFallbackFrame() noexcept
@@ -690,9 +737,16 @@ bool VncDisplay::publishMetalFrame(
             frame.destinationX,
             frame.destinationY,
             frame.width,
-            frame.height);
+            frame.height,
+            frame.colour == FrameColour::displayP3);
         if (rectangle.width == 0 || rectangle.height == 0)
             return false;
+        /* The image now has the class of this frame, which the CPU path's
+         * partial updates after it are compared with; a complete frame
+         * records itself below, after this. */
+        noteImageColour(frame.colour);
+        if (frame.colour == FrameColour::displayP3)
+            convertedFrames_.fetch_add(1, std::memory_order_relaxed);
         {
             std::lock_guard lock(framebuffer_);
             rfbMarkRectAsModified(

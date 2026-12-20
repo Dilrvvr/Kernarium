@@ -178,6 +178,54 @@ class RuntimeBuild(unittest.TestCase):
         ):
             self.assertEqual(stage[stage.index(flag) + 1], value, flag)
 
+    def test_the_debian_layout_is_the_default_and_reaches_the_stage_step(self) -> None:
+        self.build()
+        mesa = next(c for c in self.commands if c[:3] == ["meson", "setup", str(self.mesa_build())])
+        loader = next(
+            c for c in self.commands if c[:2] == ["cmake", "-S"] and "-DUPDATE_DEPS=OFF" in c
+        )
+        self.assertIn("--libdir=lib/x86_64-linux-gnu", mesa)
+        self.assertIn("-DCMAKE_INSTALL_LIBDIR=lib/x86_64-linux-gnu", loader)
+        stage = self.commands[-1]
+        self.assertEqual(stage[stage.index("--layout") + 1], "debian")
+
+    def test_the_arch_layout_builds_into_usr_lib_and_reaches_the_stage_step(self) -> None:
+        self.options.layout = "arch"
+        self.build()
+        mesa = next(c for c in self.commands if c[:3] == ["meson", "setup", str(self.mesa_build())])
+        loader = next(
+            c for c in self.commands if c[:2] == ["cmake", "-S"] and "-DUPDATE_DEPS=OFF" in c
+        )
+        self.assertEqual([arg for arg in mesa if arg.startswith("--libdir")], ["--libdir=lib"])
+        self.assertIn("-DCMAKE_INSTALL_LIBDIR=lib", loader)
+        self.assertFalse([arg for arg in mesa + loader if "x86_64-linux-gnu" in arg])
+        stage = self.commands[-1]
+        self.assertEqual(stage[stage.index("--layout") + 1], "arch")
+        self.assertEqual(stage[stage.index("--architecture") + 1], "amd64")
+
+    def test_a_layout_is_chosen_on_the_command_line(self) -> None:
+        required = [
+            "--sources",
+            "/s",
+            "--work-root",
+            "/w",
+            "--runtime-root",
+            "/r",
+            "--receipt",
+            "/c",
+            "--closure-root",
+            "/z",
+        ]
+        self.assertEqual(runtime_build.parse_arguments(required).layout, "debian")
+        self.assertEqual(
+            runtime_build.parse_arguments([*required, "--layout", "arch"]).layout, "arch"
+        )
+        with mock.patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(SystemExit):
+            runtime_build.parse_arguments([*required, "--layout", "ubuntu"])
+
+    def mesa_build(self) -> Path:
+        return self.options.work_root.resolve() / "build/mesa"
+
     def test_mesa_finds_both_pinned_pkgconfig_dependencies_for_each_architecture(self) -> None:
         # Mesa 26.3.1 requires venus-protocol == 1.1.3 and wayland-protocols >= 1.49.
         sources = {

@@ -108,6 +108,8 @@ def build_payload(options: argparse.Namespace) -> kernarium.Payload:
 
 def main(argv: list[str] | None = None) -> int:
     options = parse_arguments(argv)
+    if options.app is not None:
+        kernarium.require_launched_identifier(options.app.resolve())
     redact = ios_device.device_redactor(options.device)
     try:
         ios_device_reports.preflight(options, [kernarium.APPLICATION])

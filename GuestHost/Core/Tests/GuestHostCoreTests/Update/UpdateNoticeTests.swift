@@ -55,20 +55,42 @@ final class FakeUpdateFetcher: UpdateFetching, @unchecked Sendable {
     }
 }
 
-/// Ticks on the main actor and keeps the longest time between two ticks, so a
-/// test can tell whether something held the main actor.
-@MainActor
-private final class Heartbeat {
-    private var last = ContinuousClock.now
-    private(set) var longest = Duration.zero
-    var running = true
+/// A decode that waits until the test lets it go, and keeps whether it was
+/// let go. It blocks the thread it runs on, and only the main actor runs the
+/// test, so a decode on the main actor can never be let go.
+private final class HeldDecode: @unchecked Sendable {
+    /// A failure bound only: a decode off the main actor is let go at once.
+    private static let giveUp: DispatchTimeInterval = .seconds(10)
 
-    func run() async {
-        while running {
-            let now = ContinuousClock.now
-            longest = max(longest, now - last)
-            last = now
-            try? await Task.sleep(for: .milliseconds(5))
+    /// Yields once, when the decode has begun.
+    let begun: AsyncStream<Void>
+    private let begin: AsyncStream<Void>.Continuation
+    private let release = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var outcome: Bool?
+
+    init() {
+        let stream = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+        begun = stream.stream
+        begin = stream.continuation
+    }
+
+    /// Whether the decode was let go; nil until it ended.
+    var wasLetGo: Bool? { lock.withLock { outcome } }
+
+    func letGo() { release.signal() }
+
+    /// Ends `begun`, so that a test waiting for the decode to begin is told
+    /// when no decode will: it fails instead of waiting for ever.
+    func finish() { begin.finish() }
+
+    var decode: UpdateNotice.Decode {
+        { [self] data, appIdentifier, installedBuild, os, links in
+            begin.yield()
+            let letGo = release.wait(timeout: .now() + Self.giveUp) == .success
+            lock.withLock { outcome = letGo }
+            return UpdateFile.read(
+                data, appIdentifier: appIdentifier, installedBuild: installedBuild, os: os, links: links)
         }
     }
 }
@@ -106,25 +128,34 @@ struct UpdateNoticeTests {
         let state = State()
         let notice: UpdateNotice
 
+        /// `decode` is the notice's own unless a test supplies one.
         @MainActor
         init(
             app: UpdateNotice.App, configuration: UpdateConfiguration, answers: [UpdateFetch], host: UpdateHost = .device,
-            os: UpdateOSVersion = UpdateFixture.os, store prepared: ((MemoryUpdateStore) -> Void)? = nil
+            os: UpdateOSVersion = UpdateFixture.os, store prepared: ((MemoryUpdateStore) -> Void)? = nil,
+            decode: UpdateNotice.Decode? = nil
         ) {
             fetcher = FakeUpdateFetcher(answers)
             prepared?(store)
             let state = state
             let clock = clock
-            notice = UpdateNotice(
-                configuration: configuration, app: app, store: store, fetcher: fetcher, host: host, os: os,
-                now: { clock.now },
-                wait: { duration in
-                    state.waits.append(duration)
-                    if state.cancelWait { throw CancellationError() }
-                    if state.slowWait { try await Task.sleep(for: .milliseconds(100)) }
-                },
-                canOpen: { url in state.installed.contains(url.scheme ?? "") },
-                open: { url in state.opened.append(url) })
+            let now: () -> Date = { clock.now }
+            let wait: (Duration) async throws -> Void = { duration in
+                state.waits.append(duration)
+                if state.cancelWait { throw CancellationError() }
+                if state.slowWait { try await Task.sleep(for: .milliseconds(100)) }
+            }
+            let canOpen: (URL) -> Bool = { url in state.installed.contains(url.scheme ?? "") }
+            let open: (URL) -> Void = { url in state.opened.append(url) }
+            if let decode {
+                notice = UpdateNotice(
+                    configuration: configuration, app: app, store: store, fetcher: fetcher, host: host, os: os,
+                    now: now, wait: wait, decode: decode, canOpen: canOpen, open: open)
+            } else {
+                notice = UpdateNotice(
+                    configuration: configuration, app: app, store: store, fetcher: fetcher, host: host, os: os,
+                    now: now, wait: wait, canOpen: canOpen, open: open)
+            }
         }
     }
 
@@ -138,9 +169,11 @@ struct UpdateNoticeTests {
 
     private func harness(
         _ answers: [UpdateFetch], host: UpdateHost = .device, app: UpdateNotice.App? = nil,
-        store: ((MemoryUpdateStore) -> Void)? = nil
+        store: ((MemoryUpdateStore) -> Void)? = nil, decode: UpdateNotice.Decode? = nil
     ) -> Harness {
-        Harness(app: app ?? self.app, configuration: configuration, answers: answers, host: host, store: store)
+        Harness(
+            app: app ?? self.app, configuration: configuration, answers: answers, host: host, store: store,
+            decode: decode)
     }
 
     // MARK: Reading
@@ -245,22 +278,35 @@ struct UpdateNoticeTests {
         #expect(h.fetcher.count == 1, "the day is used up")
     }
 
-    /// A body of the largest size that is slow to decode (each element fails)
-    /// must not hold the main actor, which draws Home.
-    @Test func aLargeBodyIsDecodedOffTheMainActor() async {
+    /// The largest body that is slow to decode (each element fails) is no
+    /// answer, read by the notice's own decode, and uses up the day.
+    @Test func aLargeBodyOfFailingEntriesIsNoAnswerAndUsesUpTheDay() async {
         let body = Data(("{\"apps\": [" + String(repeating: "{},", count: 340_000) + "{}]}").utf8)
         #expect(body.count < UpdateFile.largestBytes)
         let h = harness([.data(body)])
-        let beat = Heartbeat()
-        let ticking = Task { await beat.run() }
         await h.notice.readWhenHomeShows(moment: { true })
-        // The ticker records a long gap when it next runs, so let it.
-        try? await Task.sleep(for: .milliseconds(50))
-        beat.running = false
-        await ticking.value
         #expect(h.notice.offer == nil)
-        #expect(h.store.record.attempted != nil)
-        #expect(beat.longest < .milliseconds(300), "the main actor was held for \(beat.longest)")
+        #expect(h.store.record.attempted == h.clock.now)
+        #expect(h.store.record.found == nil)
+    }
+
+    /// A body is untrusted and up to 1 MiB, and is decoded off the main
+    /// actor, which draws Home. The decode is held until the main actor, which
+    /// is running this test, lets it go: only a decode off the main actor is.
+    @Test func theBodyIsDecodedWhileTheMainActorIsFree() async {
+        let held = HeldDecode()
+        let h = harness([file()], decode: held.decode)
+        let read = Task {
+            await h.notice.readWhenHomeShows(moment: { true })
+            held.finish()
+        }
+        var begun = held.begun.makeAsyncIterator()
+        #expect(await begun.next() != nil, "the body was never decoded")
+        #expect(h.notice.reading, "the decode has begun")
+        held.letGo()
+        await read.value
+        #expect(held.wasLetGo == true, "the decode held the main actor")
+        #expect(h.notice.offer?.build == 16, "the answer is what the decode read")
     }
 
     @Test func aTamperedKeptVersionShowsNothing() throws {

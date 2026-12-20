@@ -3530,7 +3530,7 @@ index d3f6fbd6c3accb83412ab9d13bbefd9477d5cc0b..980349a5425b5adcd93b919213c33eff
  		return ret;
  
 diff --git a/drivers/media/virtio/virtio_video_device.c b/drivers/media/virtio/virtio_video_device.c
-index c5890d5ffd08efc55661477756ad3b7a6cb1ae2e..13a3bd600f6958d3e5aa767f35e4fc0848cab3f8 100644
+index 1758272844a7185d0e102509c2308545c46a3c78..c979ec4d984cf4e42ae477cbc858cee21fca8131 100644
 --- a/drivers/media/virtio/virtio_video_device.c
 +++ b/drivers/media/virtio/virtio_video_device.c
 @@ -333,22 +333,25 @@ static size_t virtio_video_sglist_capacity(struct vb2_buffer *vb,

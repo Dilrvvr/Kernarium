@@ -3,25 +3,21 @@ From: Yi Xie <imxieyi@users.noreply.github.com>
 Date: Wed, 26 Aug 2026 06:15:50 +0000
 Subject: [PATCH] Settings omit unavailable Bluetooth controls
 
-A product without a Bluetooth controller has no Bluetooth. Remove the
-Bluetooth developer option and the media output switcher, and disable the
-connected-device and Bluetooth activities, including their intent routes,
-so no Settings screen or external intent reaches a Bluetooth page the
-product cannot serve. A boot whose host shares a Bluetooth LE controller
-has the connected devices, connection preferences, Bluetooth dashboard,
-device details and previously connected pages and the two Bluetooth
-shortcut aliases again: the system configuration of the Bluetooth
-permission directory, which only such a boot reads, overrides their
-default state while the packages are scanned. No boot stores a component
-state, and the tile rules that stored the connected devices and Bluetooth
-shortcut states are removed. A state stored by an earlier image would
-still win over the override, so a receiver for the broadcast that the
-platform sends each user once after the build fingerprint changes,
-before boot completed, returns those seven components to their default
-state. The pairing page, device picker, hearing device pages and audio
-sharing pages stay disabled, and the "Pair new device" rows of the
-connected devices and Bluetooth pages are unavailable: Bluetooth here is
-for LE, central only, and refuses pairing.
+This product has no Bluetooth hardware. Remove the Bluetooth developer
+option and the media output switcher, and disable the connected-device
+and Bluetooth activities, including their intent routes, so no Settings
+screen or external intent reaches a Bluetooth page. The
+connected-devices and Bluetooth shortcut tiles are no longer enabled at
+runtime: an alias does not take the state of its target, so the
+shortcut alias was enabled from the first boot until a Settings
+activity updated the tiles, and the shortcut picker listed it.
+
+Settings search still offered pages that no activity opens: the
+connected devices, connection preferences and Bluetooth pages, the
+Bluetooth scanning page and its Location services row, the Bluetooth
+developer pages and Bluetooth tethering. Their search index providers
+and the row's controller now report them only where the device has the
+Bluetooth feature; a device that has it is unchanged.
 
 The Accessibility page built a hearing devices row from a controller
 that dereferences the Bluetooth manager, which a device without an
@@ -42,23 +38,27 @@ pages that crash without an adapter or have nothing to show.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- AndroidManifest.xml                           | 21 +++++++
- res/xml/accessibility_settings.xml            |  9 ---
- res/xml/development_settings.xml              |  5 --
- res/xml/sound_settings.xml                    |  9 ---
- .../android/settings/SettingsActivity.java    | 11 ----
- .../AccessibilityDetailsSettingsFragment.java |  3 +-
- .../accessibility/AccessibilitySettings.java  |  7 ---
- .../accessibility/HearingAidHelper.java       | 17 ++++-
- .../bluetooth/BluetoothComponentReset.java    | 63 +++++++++++++++++++
- .../BluetoothPairingPreferenceController.java |  4 +-
- .../AddDevicePreferenceController.java        |  6 +-
- .../DevelopmentSettingsDashboardFragment.java |  2 -
- 12 files changed, 105 insertions(+), 52 deletions(-)
- create mode 100644 src/com/android/settings/bluetooth/BluetoothComponentReset.java
+ AndroidManifest.xml                             | 13 +++++++++++++
+ res/xml/accessibility_settings.xml              |  9 ---------
+ res/xml/development_settings.xml                |  5 -----
+ res/xml/sound_settings.xml                      |  9 ---------
+ src/com/android/settings/SettingsActivity.java  | 11 -----------
+ .../AccessibilityDetailsSettingsFragment.java   |  3 ++-
+ .../accessibility/AccessibilitySettings.java    |  7 -------
+ .../accessibility/HearingAidHelper.java         | 17 ++++++++++++++---
+ ...dvancedConnectedDeviceDashboardFragment.java |  8 ++++++++
+ .../BluetoothDashboardFragment.java             | 10 +++++++++-
+ .../ConnectedDeviceDashboardFragment.java       | 10 +++++++++-
+ .../DevelopmentSettingsDashboardFragment.java   |  2 --
+ .../BluetoothDevelopmentSettingsFragment.kt     |  4 +++-
+ .../SnoopLoggerFiltersDashboard.java            |  5 ++++-
+ .../location/BluetoothScanningFragment.java     |  6 ++++++
+ ...esBluetoothScanningPreferenceController.java |  2 ++
+ .../settings/network/tether/TetherSettings.java |  6 ++++--
+ 17 files changed, 74 insertions(+), 53 deletions(-)
 
 diff --git a/AndroidManifest.xml b/AndroidManifest.xml
-index e45bc1b23bf66abe198c3c9aac4d468cc21cc028..8eb4f85e0daa22ccda1d9b96abb277ba2af22088 100644
+index e45bc1b23bf66abe198c3c9aac4d468cc21cc028..904d33195fe732516f090396600d0633fedbe89f 100644
 --- a/AndroidManifest.xml
 +++ b/AndroidManifest.xml
 @@ -367,6 +367,7 @@
@@ -117,22 +117,7 @@ index e45bc1b23bf66abe198c3c9aac4d468cc21cc028..8eb4f85e0daa22ccda1d9b96abb277ba
              android:label="@string/accessibility_hearing_device_pairing_title"
              android:permission="android.permission.BLUETOOTH_SCAN"
              android:exported="true">
-@@ -3724,6 +3731,14 @@
-             </intent-filter>
-         </activity>
- 
-+        <!-- After an image update, the Bluetooth pages return to the state the boot gives them. -->
-+        <receiver android:name=".bluetooth.BluetoothComponentReset"
-+            android:exported="false">
-+            <intent-filter>
-+                <action android:name="android.intent.action.PRE_BOOT_COMPLETED" />
-+            </intent-filter>
-+        </receiver>
-+
-         <receiver android:name=".bluetooth.LeAudioProfileEnablementRequestReceiver"
-             android:exported="true"
-             android:permission="android.permission.BLUETOOTH_PRIVILEGED">
-@@ -5457,6 +5472,7 @@
+@@ -5457,6 +5464,7 @@
  
          <activity android:name="Settings$AdvancedConnectedDeviceActivity"
                    android:exported="true"
@@ -140,7 +125,7 @@ index e45bc1b23bf66abe198c3c9aac4d468cc21cc028..8eb4f85e0daa22ccda1d9b96abb277ba
                    android:label="@string/connected_device_connections_title">
              <intent-filter android:priority="1">
                  <action android:name="com.android.settings.ADVANCED_CONNECTED_DEVICE_SETTINGS" />
-@@ -5488,6 +5504,7 @@
+@@ -5488,6 +5496,7 @@
          <activity android:name="Settings$BluetoothDeviceDetailActivity"
                    android:label="@string/device_details_title"
                    android:exported="true"
@@ -148,7 +133,7 @@ index e45bc1b23bf66abe198c3c9aac4d468cc21cc028..8eb4f85e0daa22ccda1d9b96abb277ba
                    android:permission="android.permission.BLUETOOTH_CONNECT">
              <intent-filter android:priority="1">
                  <action android:name="com.android.settings.BLUETOOTH_DEVICE_DETAIL_SETTINGS" />
-@@ -5505,6 +5522,7 @@
+@@ -5505,6 +5514,7 @@
              android:name=".Settings$PreviouslyConnectedDeviceActivity"
              android:label="@string/connected_device_saved_title"
              android:exported="true"
@@ -156,7 +141,7 @@ index e45bc1b23bf66abe198c3c9aac4d468cc21cc028..8eb4f85e0daa22ccda1d9b96abb277ba
              android:permission="android.permission.BLUETOOTH_CONNECT"
              android:icon="@drawable/ic_homepage_connected_device">
              <intent-filter android:priority="1">
-@@ -5975,6 +5993,7 @@
+@@ -5975,6 +5985,7 @@
          <activity android:name="Settings$BluetoothDashboardActivity"
              android:label="@string/bluetooth_settings_title"
              android:permission="android.permission.BLUETOOTH_CONNECT"
@@ -164,7 +149,7 @@ index e45bc1b23bf66abe198c3c9aac4d468cc21cc028..8eb4f85e0daa22ccda1d9b96abb277ba
              android:exported="true">
              <intent-filter>
                  <action android:name="android.settings.BLUETOOTH_DASHBOARD_SETTINGS" />
-@@ -5987,6 +6006,7 @@
+@@ -5987,6 +5998,7 @@
          <activity
              android:name="com.android.settings.connecteddevice.audiosharing.AudioSharingActivity"
              android:label="@string/audio_sharing_title"
@@ -172,7 +157,7 @@ index e45bc1b23bf66abe198c3c9aac4d468cc21cc028..8eb4f85e0daa22ccda1d9b96abb277ba
              android:exported="true">
              <intent-filter>
                  <action android:name="com.android.settings.BLUETOOTH_AUDIO_SHARING_SETTINGS" />
-@@ -5998,6 +6018,7 @@
+@@ -5998,6 +6010,7 @@
  
          <activity
              android:name="com.android.settings.connecteddevice.audiosharing.audiostreams.AudioStreamConfirmDialogActivity"
@@ -341,121 +326,87 @@ index a2c6925d2ec4dc0a7d7b9eaf78233eec133b23e3..dbca981b250135701dfe36bb996900fa
          HearingAidProfile hearingAidProfile = mProfileManager.getHearingAidProfile();
          if (hearingAidProfile != null && !hearingAidProfile.isProfileReady()) {
              return false;
-diff --git a/src/com/android/settings/bluetooth/BluetoothComponentReset.java b/src/com/android/settings/bluetooth/BluetoothComponentReset.java
-new file mode 100644
-index 0000000000000000000000000000000000000000..a7cdb614f5620fcfe1cd2f1fe9ce1beb6c497cda
---- /dev/null
-+++ b/src/com/android/settings/bluetooth/BluetoothComponentReset.java
-@@ -0,0 +1,63 @@
-+/*
-+ * Copyright (C) 2026 The Android Open Source Project
-+ *
-+ * Licensed under the Apache License, Version 2.0 (the "License");
-+ * you may not use this file except in compliance with the License.
-+ * You may obtain a copy of the License at
-+ *
-+ *      http://www.apache.org/licenses/LICENSE-2.0
-+ *
-+ * Unless required by applicable law or agreed to in writing, software
-+ * distributed under the License is distributed on an "AS IS" BASIS,
-+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-+ * See the License for the specific language governing permissions and
-+ * limitations under the License.
-+ */
-+
-+package com.android.settings.bluetooth;
-+
-+import android.content.BroadcastReceiver;
-+import android.content.ComponentName;
-+import android.content.Context;
-+import android.content.Intent;
+diff --git a/src/com/android/settings/connecteddevice/AdvancedConnectedDeviceDashboardFragment.java b/src/com/android/settings/connecteddevice/AdvancedConnectedDeviceDashboardFragment.java
+index db22d13648120942761d33bc506488bff0bc8eac..bad0abf7adceedec5fa5daa0e8fe8a6b50d13950 100644
+--- a/src/com/android/settings/connecteddevice/AdvancedConnectedDeviceDashboardFragment.java
++++ b/src/com/android/settings/connecteddevice/AdvancedConnectedDeviceDashboardFragment.java
+@@ -17,6 +17,7 @@ package com.android.settings.connecteddevice;
+ 
+ import android.app.settings.SettingsEnums;
+ import android.content.Context;
 +import android.content.pm.PackageManager;
-+
-+import com.android.settings.Settings;
-+
-+/**
-+ * Returns the connected devices and Bluetooth pages to the state their boot gives them, once for
-+ * each user after an image update.
-+ *
-+ * <p>The manifest disables these pages and the system configuration of a boot with Bluetooth
-+ * enables them while the packages are scanned. A component state stored for a user wins over both,
-+ * and earlier images stored one: an enabled page, and the shortcut left disabled by a tile rule.
-+ * The platform sends this broadcast to a user once after the build fingerprint changes, before
-+ * boot completed. The default state hands each page back to its boot, and nothing here stores a
-+ * state, so a user's own choice made after the update is not touched by an ordinary boot.
-+ */
-+public class BluetoothComponentReset extends BroadcastReceiver {
-+    private static final String PRE_BOOT_COMPLETED = "android.intent.action.PRE_BOOT_COMPLETED";
-+    private static final String BLUETOOTH_SETTINGS_ALIAS =
-+            "com.android.settings.bluetooth.BluetoothSettings";
-+
-+    @Override
-+    public void onReceive(Context context, Intent intent) {
-+        if (!PRE_BOOT_COMPLETED.equals(intent.getAction())) {
-+            return;
-+        }
-+        final PackageManager pm = context.getPackageManager();
-+        final String[] names = {
-+                Settings.ConnectedDeviceDashboardActivity.class.getName(),
-+                Settings.AdvancedConnectedDeviceActivity.class.getName(),
-+                Settings.BluetoothDashboardActivity.class.getName(),
-+                Settings.BluetoothDeviceDetailActivity.class.getName(),
-+                Settings.PreviouslyConnectedDeviceActivity.class.getName(),
-+                BLUETOOTH_SETTINGS_ALIAS,
-+                Settings.BluetoothSettingsActivity.class.getName(),
-+        };
-+        for (String name : names) {
-+            pm.setComponentEnabledSetting(new ComponentName(context, name),
-+                    PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, PackageManager.DONT_KILL_APP);
-+        }
-+    }
-+}
-diff --git a/src/com/android/settings/bluetooth/BluetoothPairingPreferenceController.java b/src/com/android/settings/bluetooth/BluetoothPairingPreferenceController.java
-index c83558606869faad3e65730a8edf3584cb4e88aa..1fc472a9cefebbe2a06e99401b2adc199a9fc1b2 100644
---- a/src/com/android/settings/bluetooth/BluetoothPairingPreferenceController.java
-+++ b/src/com/android/settings/bluetooth/BluetoothPairingPreferenceController.java
-@@ -45,7 +45,8 @@ public class BluetoothPairingPreferenceController extends AbstractPreferenceCont
+ import android.provider.SearchIndexableResource;
  
-     @Override
-     public boolean isAvailable() {
--        return true;
-+        // The Bluetooth controller of this product refuses pairing: there is nothing to pair.
-+        return false;
-     }
- 
-     @Override
-@@ -79,6 +80,7 @@ public class BluetoothPairingPreferenceController extends AbstractPreferenceCont
-         mPreference.setIcon(R.drawable.ic_add_24dp);
-         mPreference.setOrder(order);
-         mPreference.setTitle(R.string.bluetooth_pairing_pref_title);
-+        mPreference.setVisible(isAvailable());
- 
-         return mPreference;
-     }
-diff --git a/src/com/android/settings/connecteddevice/AddDevicePreferenceController.java b/src/com/android/settings/connecteddevice/AddDevicePreferenceController.java
-index fa6fa7c69b1debbbac5c8862b2941ea6a70f30db..c96816bca0bef7ad420005596ff30584368c9067 100644
---- a/src/com/android/settings/connecteddevice/AddDevicePreferenceController.java
-+++ b/src/com/android/settings/connecteddevice/AddDevicePreferenceController.java
-@@ -20,7 +20,6 @@ import android.content.BroadcastReceiver;
+ import androidx.annotation.NonNull;
+@@ -118,6 +119,13 @@ public class AdvancedConnectedDeviceDashboardFragment extends DashboardFragment
+      */
+     public static final BaseSearchIndexProvider SEARCH_INDEX_DATA_PROVIDER =
+             new BaseSearchIndexProvider() {
++                @Override
++                protected boolean isPageSearchEnabled(Context context) {
++                    // The page's activity is disabled on a device without Bluetooth.
++                    return context.getPackageManager().hasSystemFeature(
++                            PackageManager.FEATURE_BLUETOOTH);
++                }
++
+                 @Override
+                 public List<SearchIndexableResource> getXmlResourcesToIndex(
+                         Context context, boolean enabled) {
+diff --git a/src/com/android/settings/connecteddevice/BluetoothDashboardFragment.java b/src/com/android/settings/connecteddevice/BluetoothDashboardFragment.java
+index 6c3c5621be91c515334470eb5e7f5b9df0e6eb5f..288ff31101c70b90f1a53d780c266ca3837a52a6 100644
+--- a/src/com/android/settings/connecteddevice/BluetoothDashboardFragment.java
++++ b/src/com/android/settings/connecteddevice/BluetoothDashboardFragment.java
+@@ -19,6 +19,7 @@ import android.app.Activity;
+ import android.app.settings.SettingsEnums;
  import android.content.Context;
  import android.content.Intent;
- import android.content.IntentFilter;
--import android.content.pm.PackageManager;
- 
- import androidx.preference.Preference;
- import androidx.preference.PreferenceScreen;
-@@ -78,9 +77,8 @@ public class AddDevicePreferenceController extends BasePreferenceController
++import android.content.pm.PackageManager;
+ import android.os.Bundle;
+ import android.text.TextUtils;
+ import android.util.Log;
+@@ -178,7 +179,14 @@ public class BluetoothDashboardFragment extends DashboardFragment {
+      * For Search.
+      */
+     public static final BaseSearchIndexProvider SEARCH_INDEX_DATA_PROVIDER =
+-            new BaseSearchIndexProvider(R.xml.bluetooth_screen);
++            new BaseSearchIndexProvider(R.xml.bluetooth_screen) {
++                @Override
++                protected boolean isPageSearchEnabled(Context context) {
++                    // The page's activity is disabled on a device without Bluetooth.
++                    return context.getPackageManager().hasSystemFeature(
++                            PackageManager.FEATURE_BLUETOOTH);
++                }
++            };
  
      @Override
-     public int getAvailabilityStatus() {
--        return mContext.getPackageManager().hasSystemFeature(PackageManager.FEATURE_BLUETOOTH)
--                ? AVAILABLE
--                : UNSUPPORTED_ON_DEVICE;
-+        // The Bluetooth controller of this product refuses pairing: there is nothing to pair.
-+        return UNSUPPORTED_ON_DEVICE;
-     }
+     public @Nullable String getPreferenceScreenBindingKey(@NonNull Context context) {
+diff --git a/src/com/android/settings/connecteddevice/ConnectedDeviceDashboardFragment.java b/src/com/android/settings/connecteddevice/ConnectedDeviceDashboardFragment.java
+index bb1726214679c6997fbbf78ef180e4e5009e09a3..2a7d47dda0e20b510bcdb867e1d09f573647e8cc 100644
+--- a/src/com/android/settings/connecteddevice/ConnectedDeviceDashboardFragment.java
++++ b/src/com/android/settings/connecteddevice/ConnectedDeviceDashboardFragment.java
+@@ -18,6 +18,7 @@ package com.android.settings.connecteddevice;
+ import android.app.settings.SettingsEnums;
+ import android.content.Context;
+ import android.content.Intent;
++import android.content.pm.PackageManager;
+ import android.net.Uri;
+ import android.text.TextUtils;
+ import android.util.Log;
+@@ -172,6 +173,13 @@ public class ConnectedDeviceDashboardFragment extends DashboardFragment {
  
-     @Override
+     /** For Search. */
+     public static final BaseSearchIndexProvider SEARCH_INDEX_DATA_PROVIDER =
+-            new BaseSearchIndexProvider(R.xml.connected_devices);
++            new BaseSearchIndexProvider(R.xml.connected_devices) {
++                @Override
++                protected boolean isPageSearchEnabled(Context context) {
++                    // The page's activity is disabled on a device without Bluetooth.
++                    return context.getPackageManager().hasSystemFeature(
++                            PackageManager.FEATURE_BLUETOOTH);
++                }
++            };
+ }
+ // LINT.ThenChange(ConnectedDeviceDashboardScreen.kt)
 diff --git a/src/com/android/settings/development/DevelopmentSettingsDashboardFragment.java b/src/com/android/settings/development/DevelopmentSettingsDashboardFragment.java
 index 0d6ff75450c7f3b4b0be913be4838974df635a16..94e2df9a594c1a1e2ac65c9177f0a5ffb96ab1b9 100644
 --- a/src/com/android/settings/development/DevelopmentSettingsDashboardFragment.java
@@ -469,3 +420,116 @@ index 0d6ff75450c7f3b4b0be913be4838974df635a16..94e2df9a594c1a1e2ac65c9177f0a5ff
          controllers.add(new OemUnlockPreferenceController(context, activity, fragment));
          controllers.add(new Enable16kPagesPreferenceController(context, fragment));
          controllers.add(new PictureColorModePreferenceController(context, lifecycle));
+diff --git a/src/com/android/settings/development/bluetooth/BluetoothDevelopmentSettingsFragment.kt b/src/com/android/settings/development/bluetooth/BluetoothDevelopmentSettingsFragment.kt
+index 442bd24deb23ca4818bb91ce88cbf25397d899d2..b128da683174aebd61420151badbc8d459e9327e 100644
+--- a/src/com/android/settings/development/bluetooth/BluetoothDevelopmentSettingsFragment.kt
++++ b/src/com/android/settings/development/bluetooth/BluetoothDevelopmentSettingsFragment.kt
+@@ -25,6 +25,7 @@ import android.content.BroadcastReceiver
+ import android.content.Context
+ import android.content.Intent
+ import android.content.IntentFilter
++import android.content.pm.PackageManager
+ import android.os.Bundle
+ import android.os.PowerManager
+ import android.os.UserManager
+@@ -212,7 +213,8 @@ class BluetoothDevelopmentSettingsFragment :
+         val SEARCH_INDEX_DATA_PROVIDER =
+             object : BaseSearchIndexProvider(R.xml.bluetooth_development_settings) {
+                 override fun isPageSearchEnabled(context: Context) =
+-                    DevelopmentSettingsEnabler.isDevelopmentSettingsEnabled(context)
++                    DevelopmentSettingsEnabler.isDevelopmentSettingsEnabled(context) &&
++                        context.packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH)
+ 
+                 override fun createPreferenceControllers(context: Context) =
+                     buildPreferenceControllers(context, null, null, null)
+diff --git a/src/com/android/settings/development/snooplogger/SnoopLoggerFiltersDashboard.java b/src/com/android/settings/development/snooplogger/SnoopLoggerFiltersDashboard.java
+index 50e00dc3c4e113138052b64de0a0f7643c1eda5c..25e0edd842bf5e044be3b91607dfef6e88f2c1a2 100644
+--- a/src/com/android/settings/development/snooplogger/SnoopLoggerFiltersDashboard.java
++++ b/src/com/android/settings/development/snooplogger/SnoopLoggerFiltersDashboard.java
+@@ -18,6 +18,7 @@ package com.android.settings.development.snooplogger;
+ 
+ import android.app.settings.SettingsEnums;
+ import android.content.Context;
++import android.content.pm.PackageManager;
+ import android.provider.SearchIndexableResource;
+ 
+ import com.android.settings.R;
+@@ -75,7 +76,9 @@ public class SnoopLoggerFiltersDashboard extends DashboardFragment implements
+ 
+                 @Override
+                 protected boolean isPageSearchEnabled(Context context) {
+-                    return DevelopmentSettingsEnabler.isDevelopmentSettingsEnabled(context);
++                    return DevelopmentSettingsEnabler.isDevelopmentSettingsEnabled(context)
++                            && context.getPackageManager().hasSystemFeature(
++                                    PackageManager.FEATURE_BLUETOOTH);
+                 }
+             };
+ }
+diff --git a/src/com/android/settings/location/BluetoothScanningFragment.java b/src/com/android/settings/location/BluetoothScanningFragment.java
+index 22528d13ffa846db57163cdde56b01707db9966f..cdf4f39c35e766f6f46dac3f8424e27f64c0197f 100644
+--- a/src/com/android/settings/location/BluetoothScanningFragment.java
++++ b/src/com/android/settings/location/BluetoothScanningFragment.java
+@@ -18,6 +18,7 @@ package com.android.settings.location;
+ 
+ import android.app.settings.SettingsEnums;
+ import android.content.Context;
++import android.content.pm.PackageManager;
+ 
+ import com.android.settings.R;
+ import com.android.settings.dashboard.DashboardFragment;
+@@ -72,6 +73,11 @@ public class BluetoothScanningFragment extends DashboardFragment {
+      */
+     public static final BaseSearchIndexProvider SEARCH_INDEX_DATA_PROVIDER =
+             new BaseSearchIndexProvider(R.xml.location_services_bluetooth_scanning) {
++                @Override
++                protected boolean isPageSearchEnabled(Context context) {
++                    return context.getPackageManager().hasSystemFeature(
++                            PackageManager.FEATURE_BLUETOOTH);
++                }
+ 
+                 @Override
+                 public List<AbstractPreferenceController> createPreferenceControllers(Context
+diff --git a/src/com/android/settings/location/LocationServicesBluetoothScanningPreferenceController.java b/src/com/android/settings/location/LocationServicesBluetoothScanningPreferenceController.java
+index ccda5722b04a5eb253f223e512cd809f16dce500..c086c7ab05933d5f2aecf349a2da2cc5d869de0e 100644
+--- a/src/com/android/settings/location/LocationServicesBluetoothScanningPreferenceController.java
++++ b/src/com/android/settings/location/LocationServicesBluetoothScanningPreferenceController.java
+@@ -16,6 +16,7 @@
+ package com.android.settings.location;
+ 
+ import android.content.Context;
++import android.content.pm.PackageManager;
+ import android.os.UserManager;
+ import android.provider.Settings;
+ 
+@@ -54,6 +55,7 @@ public class LocationServicesBluetoothScanningPreferenceController extends
+     @AvailabilityStatus
+     public int getAvailabilityStatus() {
+         return mContext.getResources().getBoolean(R.bool.config_show_location_scanning)
++                && mContext.getPackageManager().hasSystemFeature(PackageManager.FEATURE_BLUETOOTH)
+                 ? AVAILABLE
+                 : UNSUPPORTED_ON_DEVICE;
+     }
+diff --git a/src/com/android/settings/network/tether/TetherSettings.java b/src/com/android/settings/network/tether/TetherSettings.java
+index fea832dfb6447c6d61a9e99958a52bccd76634b4..a23f5681c00f212de48dc55bd0afae8bdc5ac7d7 100644
+--- a/src/com/android/settings/network/tether/TetherSettings.java
++++ b/src/com/android/settings/network/tether/TetherSettings.java
+@@ -32,6 +32,7 @@ import android.content.BroadcastReceiver;
+ import android.content.Context;
+ import android.content.Intent;
+ import android.content.IntentFilter;
++import android.content.pm.PackageManager;
+ import android.hardware.usb.UsbManager;
+ import android.net.ConnectivityManager;
+ import android.net.EthernetManager;
+@@ -683,8 +684,9 @@ public class TetherSettings extends RestrictedDashboardFragment
+                         keys.add(KEY_USB_TETHER_SETTINGS);
+                     }
+ 
+-                    final boolean bluetoothAvailable =
+-                            tm.getTetherableBluetoothRegexs().length != 0;
++                    final boolean bluetoothAvailable = context.getPackageManager()
++                            .hasSystemFeature(PackageManager.FEATURE_BLUETOOTH)
++                            && tm.getTetherableBluetoothRegexs().length != 0;
+                     if (!bluetoothAvailable) {
+                         keys.add(KEY_ENABLE_BLUETOOTH_TETHERING);
+                     }
