@@ -46,6 +46,7 @@ HARDWARE_ONLY = {
     "positions-unaligned",
     "conditional",
     "measured",
+    "executes",
 }
 
 

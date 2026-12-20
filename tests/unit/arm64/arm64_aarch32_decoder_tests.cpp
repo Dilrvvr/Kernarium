@@ -99,7 +99,7 @@ const char *sysreg_name(SysReg sysreg)
 {
 	static const char *const names[] = {
 		"none", "tpidruro", "tpidrurw_read", "tpidrurw_write", "cntfrq",
-		"cntvct", "cp15_dsb", "cp15_dmb", "cp15_isb",
+		"cntvct", "cp15_dsb", "cp15_dmb", "cp15_isb", "read_zero",
 	};
 	return names[static_cast<std::size_t>(sysreg)];
 }
@@ -234,16 +234,19 @@ void test_forms()
 		{Isa::a32, 0xe320f000, "NOP_A1", ok, Reason::none},
 		{Isa::a32, 0xe320f0ff, "DBG_A1", ok, Reason::none},
 		{Isa::a32, 0xe320f0a0, "ReservedHint", nop, Reason::none},
-		/* SWP is not in Armv8 AArch32 at all; SETEND and the privileged
-		 * forms are UNDEFINED at EL0. */
+		/* SWP is not in Armv8 AArch32 at all; SETEND BE and the privileged
+		 * forms are UNDEFINED at EL0, and SETEND LE is a NOP. */
 		{Isa::a32, 0xe1000090, "Undefined", bad, Reason::unallocated},
+		{Isa::a32, 0xf1010000, "SETEND_A1", nop, Reason::none},
 		{Isa::a32, 0xf1010200, "SETEND_A1", bad, Reason::profile},
+		{Isa::t16, 0xb6500000, "SETEND_T1", nop, Reason::none},
 		{Isa::t16, 0xb6580000, "SETEND_T1", bad, Reason::profile},
 		{Isa::a32, 0xe14f0000, "MRS_A1_AS", bad, Reason::profile},
 		{Isa::a32, 0xe10f0000, "MRS_A1_AS", ok, Reason::none},
 		{Isa::a32, 0xe128f000, "MSR_r_A1_AS", ok, Reason::none},
 		{Isa::a32, 0xe16ff000, "MSR_r_A1_AS", bad, Reason::profile},
-		{Isa::a32, 0xe8d00006, "LDM_u_A1_AS", bad, Reason::profile},
+		{Isa::a32, 0xe8f00006, "LDM_A1", ok, Reason::none},
+		{Isa::a32, 0xe8d08002, "LDM_e_A1_AS", bad, Reason::profile},
 		{Isa::a32, 0xf96d0513, "SRSDB_A1_AS", bad, Reason::profile},
 		{Isa::a32, 0xf8bd0a00, "RFEIA_A1_AS", bad, Reason::profile},
 		{Isa::a32, 0xe160006e, "ERET_A1", bad, Reason::profile},
@@ -406,6 +409,12 @@ void test_coprocessor_registers()
 		{Isa::t32, 0xee1d0f70, SysReg::tpidruro},
 		{Isa::t32, 0xee0d0f50, SysReg::tpidrurw_write},
 		{Isa::t32, 0xec510f1e, SysReg::cntvct},
+		/* PMUSERENR and the Jazelle ID register read as zero. */
+		{Isa::a32, 0xee191f1e, SysReg::read_zero},
+		{Isa::a32, 0xeef01e10, SysReg::read_zero},
+		{Isa::a32, 0xeef0fe10, SysReg::read_zero},
+		{Isa::t32, 0xee191f1e, SysReg::read_zero},
+		{Isa::t32, 0xeef01e10, SysReg::read_zero},
 	};
 	for (const Case &c : cases) {
 		const Instruction result = decode(c.isa, c.word, complete);
@@ -859,6 +868,242 @@ void test_unpredictable_pins(const std::string &directory)
 	require(count > 300, "the pinned encodings are missing rows");
 }
 
+/* The words a Cortex-A72 runs that the profile or the decode index leaves out
+ * (decode.cpp, measured_neighbour): each decodes as the neighbouring word, with
+ * its own word kept, and a neighbour that is refused refuses it for the same
+ * reason. */
+void expect_neighbour(Isa isa, std::uint32_t word, std::uint32_t neighbour, bool executes)
+{
+	const Instruction got = decode(isa, word, complete);
+	Instruction want = decode(isa, neighbour, complete);
+	want.word = word;
+	if (!same(got, want) || (got.status != Status::undefined) != executes)
+		fail_word("neighbour", isa, word, got);
+}
+
+void expect_refused(Isa isa, std::uint32_t word, Form form, Reason reason, ItState it = {})
+{
+	const Instruction got = decode(isa, word, complete, it);
+	if (got.status != Status::undefined || got.reason != reason || got.form != form
+		|| got.cond != 14)
+		fail_word("refused", isa, word, got);
+}
+
+/* Every word that differs from `word` in exactly one bit outside `free` is
+ * not one `special` picks out: the widenings of a mask or a pattern that a
+ * Cortex-A72 measurement fixed bit by bit. */
+template <typename Special>
+void expect_no_widening(Isa isa, std::uint32_t word, std::uint32_t free, Special special)
+{
+	const unsigned first = isa == Isa::t16 ? 16 : 0;
+	for (unsigned bit = first; bit < 32; ++bit) {
+		if ((free >> bit & 1U) != 0)
+			continue;
+		const std::uint32_t flipped = word ^ 1U << bit;
+		const Instruction got = decode(isa, flipped, complete);
+		if (special(got))
+			fail_word("one bit from a measured word", isa, flipped, got);
+	}
+}
+
+void test_a72_executes()
+{
+	/* LDM and STM of user registers: the plain transfer for each of the four modes, each base
+	 * and several lists (an STM that stores the PC runs too), and with W set the same one
+	 * without writeback. */
+	std::size_t user = 0;
+	for (std::uint32_t mode = 0; mode < 4; ++mode)
+		for (std::uint32_t load = 0; load < 2; ++load)
+			for (const std::uint32_t base : {0U, 2U, 13U, 14U})
+				for (const std::uint32_t list : {0x0001U, 0x0006U, 0x4001U, 0x2000U, 0x00ffU,
+					     0x8002U, 0x8000U}) {
+					const std::uint32_t word = 0xe8400000U | mode << 23 | load << 20
+						| base << 16 | list;
+					const bool exception_return = load != 0 && (list & 0x8000U) != 0;
+					if (exception_return) {
+						/* LDM (exception return) stays refused, W clear or set. */
+						expect_refused(Isa::a32, word, Form::LDM_e_A1_AS, Reason::profile);
+						expect_refused(Isa::a32, word | 1U << 21, Form::LDM_e_A1_AS,
+							Reason::profile);
+						continue;
+					}
+					expect_neighbour(Isa::a32, word, word & ~(1U << 22), true);
+					expect_neighbour(Isa::a32, word | 1U << 21, word & ~(1U << 22), true);
+					if (decode(Isa::a32, word | 1U << 21, complete).operands.wback)
+						fail_word("user registers with W set write back", Isa::a32, word,
+							decode(Isa::a32, word | 1U << 21, complete));
+					++user;
+				}
+	require(user == 4 * 2 * 4 * 7 - 4 * 4 * 2, "the user-register block transfers were all checked");
+	/* An empty list is a NOP whatever the mode, W, the base (the PC too) and the condition;
+	 * the same list without the S bit stays UNPREDICTABLE. */
+	std::size_t empty = 0;
+	for (std::uint32_t mode = 0; mode < 4; ++mode)
+		for (std::uint32_t load = 0; load < 2; ++load)
+			for (std::uint32_t writeback = 0; writeback < 2; ++writeback)
+				for (const std::uint32_t base : {0U, 3U, 13U, 14U, 15U})
+					for (const std::uint32_t condition : {14U, 0U, 13U}) {
+						const std::uint32_t word = condition << 28 | 0x08400000U | mode << 23
+							| writeback << 21 | load << 20 | base << 16;
+						const Instruction got = decode(Isa::a32, word, complete);
+						if (got.status != Status::nop || got.reason != Reason::none
+							|| got.form != (load != 0 ? Form::LDM_u_A1_AS : Form::STM_u_A1_AS)
+							|| got.cond != condition || got.length != 4 || got.word != word)
+							fail_word("an empty list of user registers", Isa::a32, word, got);
+						const Instruction plain = decode(Isa::a32, word & ~(1U << 22), complete);
+						if (plain.status != Status::undefined || plain.reason != Reason::unpredictable)
+							fail_word("an empty list of plain registers", Isa::a32,
+								word & ~(1U << 22), plain);
+						++empty;
+					}
+	require(empty == 4 * 2 * 2 * 5 * 3, "the empty lists were all checked");
+	/* The PC as the base with a list and a conditional-space word stay refused. */
+	expect_refused(Isa::a32, 0xe8df0006, Form::LDM_A1, Reason::unpredictable);
+	expect_refused(Isa::a32, 0xe8ff0006, Form::LDM_A1, Reason::unpredictable);
+	require(decode(Isa::a32, 0xf8d00006, complete).status == Status::undefined,
+		"an unconditional-space word is not a user-register transfer");
+	require(decode(Isa::a32, 0xf8d00000, complete).status == Status::undefined,
+		"an unconditional-space empty list is not a user-register transfer");
+
+	/* A32 LDRD and STRD with P clear and W set, which no row owns: the post-indexed word. */
+	for (const std::uint32_t word : {0xe0e020d0U, 0xe0e020f0U, 0xe0a020d0U, 0xe0a020f0U,
+		     0x00e020d0U, 0xe0e5a0d4U, 0xe0e4c0f8U, 0xe0e3e0d0U})
+		expect_neighbour(Isa::a32, word, word & ~(1U << 21), (word >> 12 & 1U) == 0
+			&& (word >> 12 & 15U) < 14U && (word >> 16 & 15U) != (word >> 12 & 15U)
+			&& (word >> 16 & 15U) != 15U);
+	/* An odd register, the link register and a base that is a transfer register refuse as the
+	 * post-indexed word does. */
+	expect_refused(Isa::a32, 0xe0e030d0, Form::LDRD_i_A1_post, Reason::unpredictable);
+	expect_refused(Isa::a32, 0xe0e0e0d0, Form::LDRD_i_A1_post, Reason::unpredictable);
+	expect_refused(Isa::a32, 0xe0e220d0, Form::LDRD_i_A1_post, Reason::unpredictable);
+	expect_refused(Isa::a32, 0xe0e030f0, Form::STRD_i_A1_post, Reason::unpredictable);
+	require(decode(Isa::a32, 0xf0e020d0, complete).form == Form::Undefined,
+		"the unconditional space has no LDRD");
+
+	/* T32 STRD (immediate) with the PC as the base: the offset form at the word-aligned PC,
+	 * with no writeback, whatever the P, U and W bits say. */
+	for (const std::uint32_t word : {0xe9cf0102U, 0xe94f0102U, 0xe9ef0102U, 0xe96f0102U,
+		     0xe8ef0102U, 0xe86f0102U, 0xe9cf2306U, 0xe9cf5400U, 0xe9cfc300U}) {
+		const Instruction got = decode(Isa::t32, word, complete);
+		const bool pre = (word >> 24 & 1U) != 0;
+		if (got.status != Status::ok || got.form != (pre && (word >> 21 & 1U) == 0
+				? Form::STRD_i_T1_off : pre ? Form::STRD_i_T1_pre : Form::STRD_i_T1_post)
+			|| got.operands.n != 15 || got.operands.wback || !got.operands.index
+			|| got.operands.t != static_cast<std::int32_t>(word >> 12 & 15U)
+			|| got.operands.t2 != static_cast<std::int32_t>(word >> 8 & 15U)
+			|| got.operands.add != ((word >> 23 & 1U) != 0)
+			|| got.operands.imm32 != (pre ? static_cast<std::int64_t>(word & 0xffU) * 4 : 0)
+			|| got.word != word || got.cond != 14)
+			fail_word("STRD with the PC as its base", Isa::t32, word, got);
+	}
+	/* The PC as a transfer register, the exclusive store beside it and the load stay as they were. */
+	expect_refused(Isa::t32, 0xe9cff102, Form::STRD_i_T1_off, Reason::unpredictable);
+	expect_refused(Isa::t32, 0xe9cf0f02, Form::STRD_i_T1_off, Reason::unpredictable);
+	expect_refused(Isa::t32, 0xe84f0102, Form::STREX_T1, Reason::unpredictable);
+	require(decode(Isa::t32, 0xe95f0102, complete).form == Form::LDRD_l_T1,
+		"LDRD with the PC as its base stays the literal form");
+
+	/* SETEND LE is a NOP in A32 and in T16, in an IT block too; every other word is refused. */
+	for (const std::uint32_t word : {0xf1010100U, 0xf1010200U, 0xf1010300U, 0xf1010800U,
+		     0xf1018000U})
+		expect_refused(Isa::a32, word, Form::SETEND_A1, Reason::profile);
+	for (const std::uint32_t word : {0xb6580000U, 0xb6510000U, 0xb6520000U, 0xb6540000U})
+		expect_refused(Isa::t16, word, Form::SETEND_T1, Reason::profile);
+	for (const std::uint32_t mask : {8U, 0b1100U}) {
+		const Instruction got = decode(Isa::t16, 0xb6500000, complete, ItState::from_it(0, mask));
+		if (got.status != Status::nop || got.form != Form::SETEND_T1 || got.reason != Reason::none)
+			fail_word("SETEND LE in an IT block", Isa::t16, 0xb6500000, got);
+	}
+	/* SETEND BE in an IT block that fails: the core enters big-endian whatever the condition. */
+	expect_refused(Isa::t16, 0xb6580000, Form::SETEND_T1, Reason::profile, ItState::from_it(0, 8));
+	/* No word one bit from SETEND LE (every should-be-zero bit and the condition included) is
+	 * a SETEND that runs. */
+	const auto setend_runs = [](const Instruction &got) {
+		return (got.form == Form::SETEND_A1 || got.form == Form::SETEND_T1)
+			&& got.status != Status::undefined;
+	};
+	expect_no_widening(Isa::a32, 0xf1010000, 0, setend_runs);
+	expect_no_widening(Isa::t16, 0xb6500000, 0, setend_runs);
+
+	/* PMUSERENR read into the PC changes nothing, where the Jazelle ID register clears the
+	 * flags: a NOP for the first, the zero read for the second. */
+	for (const Isa isa : {Isa::a32, Isa::t32}) {
+		const Instruction quiet = decode(isa, 0xee19ff1e, complete);
+		if (quiet.status != Status::nop || quiet.reason != Reason::none
+			|| quiet.sysreg != SysReg::none || quiet.form != (isa == Isa::a32 ? Form::MRC_A1 : Form::MRC_T1))
+			fail_word("PMUSERENR into the PC", isa, 0xee19ff1e, quiet);
+		const Instruction flags = decode(isa, 0xeef0fe10, complete);
+		if (flags.status != Status::ok || flags.sysreg != SysReg::read_zero || flags.operands.t != 15)
+			fail_word("JIDR into the PC", isa, 0xeef0fe10, flags);
+		/* TPIDRURO, TPIDRURW and CNTFRQ into the PC change nothing either; into another register
+		 * they read the register. */
+		for (const std::uint32_t word : {0xee1dff70U, 0xee1dff50U, 0xee1eff10U}) {
+			const Instruction ignored = decode(isa, word, complete);
+			if (ignored.status != Status::nop || ignored.reason != Reason::none
+				|| ignored.sysreg != SysReg::none
+				|| ignored.form != (isa == Isa::a32 ? Form::MRC_A1 : Form::MRC_T1))
+				fail_word("a read into the PC", isa, word, ignored);
+			const Instruction read = decode(isa, (word & ~0xf000U) | 0xe000U, complete);
+			if (read.status != Status::ok || read.sysreg == SysReg::none || read.operands.t != 14)
+				fail_word("a read into the link register", isa, word, read);
+		}
+		/* No word one bit away reads zero or runs as a NOP the same way (the condition and the
+		 * destination register of an A32 word are free). */
+		const std::uint32_t free = isa == Isa::a32 ? 0xe000f000U : 0xf000U;
+		const auto reads_zero = [](const Instruction &got) {
+			return got.status == Status::ok && got.sysreg == SysReg::read_zero;
+		};
+		expect_no_widening(isa, 0xee191f1e, free, reads_zero);
+		expect_no_widening(isa, 0xeef01e10, free, reads_zero);
+		const auto ignored_read = [](const Instruction &got) {
+			const std::uint32_t body = got.word & 0x0fffffffU;
+			return got.status == Status::nop && (got.form == Form::MRC_A1 || got.form == Form::MRC_T1)
+				&& body != 0x0e19ff1eU && body != 0x0e1dff70U && body != 0x0e1dff50U
+				&& body != 0x0e1eff10U;
+		};
+		for (const std::uint32_t word : {0xee19ff1eU, 0xee1dff70U, 0xee1dff50U, 0xee1eff10U})
+			expect_no_widening(isa, word, isa == Isa::a32 ? 0xe0000000U : 0U, ignored_read);
+	}
+
+	/* An MSR whose x field is set writes PSTATE.E from bit 9 of its value: an immediate with
+	 * that bit clear executes and one with it set stays refused; a register form executes
+	 * (the engines raise the undefined instruction for a set bit when it runs). */
+	for (const std::uint32_t word : {0xe322f4ffU, 0xe326f4ffU, 0xe32af001U, 0xe32ef1ffU,
+		     0xe322f000U, 0xe322f180U}) {
+		const Instruction got = decode(Isa::a32, word, complete);
+		if (got.status != Status::ok || got.form != Form::MSR_i_A1_AS
+			|| (got.operands.imm32 >> 9 & 1) != 0)
+			fail_word("MSR with the x field and a clear E bit", Isa::a32, word, got);
+	}
+	for (const std::uint32_t word : {0xe322fc02U, 0xe322ff80U, 0xe326fc03U, 0xe32efcffU})
+		expect_refused(Isa::a32, word, Form::MSR_i_A1_AS, Reason::profile);
+	for (const std::uint32_t word : {0xe122f002U, 0xe126f002U, 0xe12ef003U, 0xe12ff000U,
+		     0x0122f002U}) {
+		const Instruction got = decode(Isa::a32, word, complete);
+		if (got.status != Status::ok || got.form != Form::MSR_r_A1_AS)
+			fail_word("MSR with the x field from a register", Isa::a32, word, got);
+	}
+	for (const std::uint32_t word : {0xf3828200U, 0xf3808f00U, 0xf3828300U}) {
+		const Instruction got = decode(Isa::t32, word, complete);
+		if (got.status != Status::ok || got.form != Form::MSR_r_T1_AS)
+			fail_word("MSR t32 with the x field from a register", Isa::t32, word, got);
+	}
+	/* The SPSR, the banked registers and the program counter as the source stay refused. */
+	expect_refused(Isa::a32, 0xe162f002, Form::MSR_r_A1_AS, Reason::profile);
+	expect_refused(Isa::a32, 0xe122f00f, Form::MSR_r_A1_AS, Reason::unpredictable);
+	expect_refused(Isa::t32, 0xf3928200, Form::MSR_r_T1_AS, Reason::profile);
+	require(decode(Isa::t32, 0xf3808800, complete).status == Status::ok,
+		"MSR APSR_nzcvq of a register stays");
+
+	/* PMUSERENR and the Jazelle ID register read zero; their writes, the neighbouring
+	 * registers and the other coprocessor 14 words stay refused. */
+	for (const std::uint32_t word : {0xee091f1eU, 0xee191f3eU, 0xee191f1fU, 0xee1a1f1eU,
+		     0xee391f1eU, 0xeef01e30U, 0xeef01e11U, 0xeed01e10U, 0xeef11e10U, 0xee001e10U})
+		if (decode(Isa::a32, word, complete).status != Status::undefined)
+			fail_word("a coprocessor word beside the zero registers", Isa::a32, word,
+				decode(Isa::a32, word, complete));
+}
+
 void test_t16_space(const std::string &directory)
 {
 	std::uint32_t next = 0;
@@ -899,6 +1144,7 @@ int main(int argc, char **argv)
 	test_operands();
 	test_thumb_it();
 	test_measured_encodings();
+	test_a72_executes();
 	test_samples(argv[1]);
 	test_unpredictable_pins(argv[1]);
 	test_t16_space(argv[1]);

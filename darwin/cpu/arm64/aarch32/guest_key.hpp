@@ -37,7 +37,7 @@ namespace uml::cpu::arm64::aarch32 {
  * selects T32, so the key carries PSTATE.T and no stub switches the state.
  * The IT state is not part of the key: a block never ends inside an IT
  * block, and an entry in the middle of one runs a single instruction at a
- * time. CPSR.E is not part of it because SETEND is UNDEFINED. */
+ * time. CPSR.E is not part of it because SETEND BE is UNDEFINED. */
 
 /* How a translation's guest words are laid out and fetched. */
 enum class GuestIsa : std::uint8_t {

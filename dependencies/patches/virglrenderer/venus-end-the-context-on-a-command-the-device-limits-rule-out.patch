@@ -1,0 +1,396 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 12:01:45 +0900
+Subject: [PATCH] venus: end the context on a command the device limits rule
+ out
+
+Add vkr_validate.{h,c}: the one place that checks a command a guest
+wrote by hand against the valid-usage rules before the host driver
+sees it. The device keeps a copy of the limits it reports to the guest
+(struct vkr_validate_limits, filled in vkCreateDevice), and a check
+compares the guest's value with it. A command that breaks a rule is
+refused: the renderer logs the command and the rule once, with nothing
+the guest sent, and ends the context through vkr_context_set_fatal.
+
+The flag that ends a context is atomic: the rings of one context run
+on their own threads and may refuse at once, and the first refusal is
+the one that logs.
+
+A pNext chain is walked once, by vkr_validate_pnext. A command names
+the structure types it looks for, and gets the first structure of each
+back; a chain that holds one of those types twice is refused, which is
+what the specification's sType-unique statement of the parent structure
+says, so no later check sees a structure that an earlier one did not.
+
+A check refuses only what a valid-usage statement rules out, reads no
+state of the host driver, and costs a valid recording command a few
+integer compares on data its handler already reads.
+
+vkCmdBeginRendering is the first user. It refuses a null pRenderingInfo,
+a colorAttachmentCount above maxColorAttachments
+(VUID-VkRenderingInfo-colorAttachmentCount-06106) and a layerCount above
+maxFramebufferLayers (VUID-VkRenderingInfo-layerCount-07817).
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/meson.build                |   1 +
+ src/venus/vkr_command_buffer.c |  17 ++++-
+ src/venus/vkr_context.h        |  16 ++++-
+ src/venus/vkr_cs.h             |  12 ++--
+ src/venus/vkr_device.c         |   1 +
+ src/venus/vkr_device.h         |   4 ++
+ src/venus/vkr_validate.c       |  56 +++++++++++++++++
+ src/venus/vkr_validate.h       | 111 +++++++++++++++++++++++++++++++++
+ 8 files changed, 208 insertions(+), 10 deletions(-)
+ create mode 100644 src/venus/vkr_validate.c
+ create mode 100644 src/venus/vkr_validate.h
+
+diff --git a/src/meson.build b/src/meson.build
+index 0cafd3bbb5a447764ac4931ad2a15a46834bc0a7..a91031602a107cf8a83e38af7c72aa91c4fd7247 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -94,6 +94,7 @@ venus_sources = [
+    'venus/vkr_renderer.c',
+    'venus/vkr_ring.c',
+    'venus/vkr_transport.c',
++   'venus/vkr_validate.c',
+ ]
+ 
+ venus_codegen = custom_target(
+diff --git a/src/venus/vkr_command_buffer.c b/src/venus/vkr_command_buffer.c
+index 6953d70987fa69ba0779991e17a3c3ca1fe16856..f732f7062b4b1f20f38b34da44e0f2c02b0eff90 100644
+--- a/src/venus/vkr_command_buffer.c
++++ b/src/venus/vkr_command_buffer.c
+@@ -821,9 +821,24 @@ vkr_dispatch_vkCmdEndConditionalRenderingEXT(
+ }
+ 
+ static void
+-vkr_dispatch_vkCmdBeginRendering(UNUSED struct vn_dispatch_context *ctx,
++vkr_dispatch_vkCmdBeginRendering(struct vn_dispatch_context *dispatch,
+                                  struct vn_command_vkCmdBeginRendering *args)
+ {
++   struct vkr_context *ctx = dispatch->data;
++   const struct vkr_command_buffer *cmd =
++      vkr_command_buffer_from_handle(args->commandBuffer);
++   const struct vkr_validate_limits *limits = &cmd->device->limits;
++   const VkRenderingInfo *info = args->pRenderingInfo;
++
++   if (!VKR_VALIDATE(ctx, info, "vkCmdBeginRendering",
++                     "VUID-vkCmdBeginRendering-pRenderingInfo-parameter") ||
++       !VKR_VALIDATE(ctx, info->colorAttachmentCount <= limits->max_color_attachments,
++                     "vkCmdBeginRendering",
++                     "VUID-VkRenderingInfo-colorAttachmentCount-06106") ||
++       !VKR_VALIDATE(ctx, info->layerCount <= limits->max_framebuffer_layers,
++                     "vkCmdBeginRendering", "VUID-VkRenderingInfo-layerCount-07817"))
++      return;
++
+    VKR_CMD_CALL(CmdBeginRendering, args, args->pRenderingInfo);
+ }
+ 
+diff --git a/src/venus/vkr_context.h b/src/venus/vkr_context.h
+index b672ac1faf41bb0e1b4c78f86c7a4c44f13e7a21..680be8d38ec8d603b863f94acbce5554ad7f24ce 100644
+--- a/src/venus/vkr_context.h
++++ b/src/venus/vkr_context.h
+@@ -119,7 +119,9 @@ struct vkr_context {
+    mtx_t resource_mutex;
+    struct hash_table *resource_table;
+ 
+-   bool cs_fatal_error;
++   /* Set by the decoder, the encoder, a ring thread or a refusal, and never
++    * cleared; the rings of one context set it at the same time. */
++   atomic_bool cs_fatal_error;
+    struct vkr_cs_encoder encoder;
+    struct vkr_cs_decoder decoder;
+    struct vn_dispatch_context dispatch;
+@@ -188,13 +190,21 @@ vkr_context_get_resource(struct vkr_context *ctx, uint32_t res_id)
+ static inline void
+ vkr_context_set_fatal(struct vkr_context *ctx)
+ {
+-   ctx->cs_fatal_error = true;
++   atomic_store_explicit(&ctx->cs_fatal_error, true, memory_order_relaxed);
++}
++
++/* Sets the flag, and says whether it was set already: of the threads that end
++ * the context at once, exactly one is told it was first. */
++static inline bool
++vkr_context_exchange_fatal(struct vkr_context *ctx)
++{
++   return atomic_exchange_explicit(&ctx->cs_fatal_error, true, memory_order_relaxed);
+ }
+ 
+ static inline bool
+ vkr_context_get_fatal(struct vkr_context *ctx)
+ {
+-   return ctx->cs_fatal_error;
++   return atomic_load_explicit(&ctx->cs_fatal_error, memory_order_relaxed);
+ }
+ 
+ /* The codec yields NULL for a non-dispatchable handle that the guest sends as
+diff --git a/src/venus/vkr_cs.h b/src/venus/vkr_cs.h
+index 5e7d4b1db5f05d00e564b1bf1410d2f3c1446a16..e7b6c0d3958211677cdba169867733da7031cced 100644
+--- a/src/venus/vkr_cs.h
++++ b/src/venus/vkr_cs.h
+@@ -16,7 +16,7 @@
+ #define VKR_CS_DECODER_TEMP_POOL_MAX_SIZE (1u * 1024 * 1024 * 1024)
+ 
+ struct vkr_cs_encoder {
+-   bool *fatal_error;
++   atomic_bool *fatal_error;
+ 
+    /* protect stream resource */
+    mtx_t mutex;
+@@ -64,7 +64,7 @@ struct vkr_cs_decoder {
+    const struct hash_table *object_table;
+    mtx_t *object_mutex;
+ 
+-   bool *fatal_error;
++   atomic_bool *fatal_error;
+    struct vkr_cs_decoder_temp_pool temp_pool;
+ 
+    /* Support vkExecuteCommandStreamsMESA for command buffer recording and indirect
+@@ -83,7 +83,7 @@ struct vkr_cs_decoder {
+ };
+ 
+ static inline int
+-vkr_cs_encoder_init(struct vkr_cs_encoder *enc, bool *fatal_error)
++vkr_cs_encoder_init(struct vkr_cs_encoder *enc, atomic_bool *fatal_error)
+ {
+    memset(enc, 0, sizeof(*enc));
+    enc->fatal_error = fatal_error;
+@@ -100,7 +100,7 @@ vkr_cs_encoder_fini(struct vkr_cs_encoder *enc)
+ static inline void
+ vkr_cs_encoder_set_fatal(const struct vkr_cs_encoder *enc)
+ {
+-   *enc->fatal_error = true;
++   atomic_store_explicit(enc->fatal_error, true, memory_order_relaxed);
+ }
+ 
+ void
+@@ -209,13 +209,13 @@ vkr_cs_decoder_reset(struct vkr_cs_decoder *dec);
+ static inline void
+ vkr_cs_decoder_set_fatal(const struct vkr_cs_decoder *dec)
+ {
+-   *((struct vkr_cs_decoder *)dec)->fatal_error = true;
++   atomic_store_explicit(dec->fatal_error, true, memory_order_relaxed);
+ }
+ 
+ static inline bool
+ vkr_cs_decoder_get_fatal(const struct vkr_cs_decoder *dec)
+ {
+-   return *dec->fatal_error;
++   return atomic_load_explicit(dec->fatal_error, memory_order_relaxed);
+ }
+ 
+ static inline void
+diff --git a/src/venus/vkr_device.c b/src/venus/vkr_device.c
+index b6bb7e28035062198276c339707681b0f96c88ac..5a90acd31622d227d79001933f49bcff292dd7a3 100644
+--- a/src/venus/vkr_device.c
++++ b/src/venus/vkr_device.c
+@@ -287,6 +287,7 @@ vkr_dispatch_vkCreateDevice(struct vn_dispatch_context *dispatch,
+    }
+ 
+    dev->physical_device = physical_dev;
++   vkr_validate_limits_init(&dev->limits, &physical_dev->properties.limits);
+ 
+    for (const VkBaseInStructure *in = args->pCreateInfo->pNext; in; in = in->pNext) {
+       if (in->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR) {
+diff --git a/src/venus/vkr_device.h b/src/venus/vkr_device.h
+index 16e07b305b02bc165b1e44535297503f36c260f2..3bf72ea66886f7b756aff620b6c560b0f66e873b 100644
+--- a/src/venus/vkr_device.h
++++ b/src/venus/vkr_device.h
+@@ -11,12 +11,16 @@
+ #include <vn_protocol_renderer_util.h>
+ 
+ #include "vkr_context.h"
++#include "vkr_validate.h"
+ 
+ struct vkr_device {
+    struct vkr_object base;
+ 
+    struct vkr_physical_device *physical_device;
+ 
++   /* What the guest's commands are checked against; vkr_validate.h. */
++   struct vkr_validate_limits limits;
++
+    struct vn_device_proc_table proc_table;
+ 
+    struct list_head queues;
+diff --git a/src/venus/vkr_validate.c b/src/venus/vkr_validate.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..66a4e2576878336af208eead88c692f8ec18117f
+--- /dev/null
++++ b/src/venus/vkr_validate.c
+@@ -0,0 +1,56 @@
++/*
++ * Copyright 2026 The linux-um-darwin Authors
++ * SPDX-License-Identifier: MIT
++ */
++
++#include "vkr_validate.h"
++
++#include "vkr_context.h"
++
++void
++vkr_validate_limits_init(struct vkr_validate_limits *limits,
++                         const VkPhysicalDeviceLimits *device_limits)
++{
++   limits->max_bound_descriptor_sets = device_limits->maxBoundDescriptorSets;
++   limits->max_push_constants_size = device_limits->maxPushConstantsSize;
++   limits->max_color_attachments = device_limits->maxColorAttachments;
++   limits->max_viewports = device_limits->maxViewports;
++   limits->max_vertex_input_bindings = device_limits->maxVertexInputBindings;
++   limits->max_vertex_input_attributes = device_limits->maxVertexInputAttributes;
++   limits->max_vertex_input_binding_stride = device_limits->maxVertexInputBindingStride;
++   limits->max_vertex_input_attribute_offset =
++      device_limits->maxVertexInputAttributeOffset;
++   limits->max_framebuffer_layers = device_limits->maxFramebufferLayers;
++}
++
++void
++vkr_validate_end_context(struct vkr_context *ctx, const char *command, const char *rule)
++{
++   /* One line per context: what follows the first refusal is the context
++    * winding down. */
++   if (!vkr_context_exchange_fatal(ctx))
++      vkr_log("%s refused: %s", command, rule);
++}
++
++bool
++vkr_validate_pnext_scan(struct vkr_context *ctx,
++                        const char *command,
++                        const char *rule,
++                        const void *pnext,
++                        struct vkr_validate_pnext_slot *slots,
++                        uint32_t slot_count)
++{
++   for (const void *s = pnext; s; s = vkr_pnext_get_next(s)) {
++      const VkStructureType type = vkr_pnext_get_stype(s);
++
++      for (uint32_t i = 0; i < slot_count; i++) {
++         if (slots[i].type != type)
++            continue;
++         if (!VKR_VALIDATE(ctx, !slots[i].found, command, rule))
++            return false;
++         slots[i].found = s;
++      }
++   }
++
++   return true;
++}
+diff --git a/src/venus/vkr_validate.h b/src/venus/vkr_validate.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..509a38561a424c57972afd8ed71b91a2d89da052
+--- /dev/null
++++ b/src/venus/vkr_validate.h
+@@ -0,0 +1,111 @@
++/*
++ * Copyright 2026 The linux-um-darwin Authors
++ * SPDX-License-Identifier: MIT
++ */
++
++#ifndef VKR_VALIDATE_H
++#define VKR_VALIDATE_H
++
++#include "vkr_common.h"
++
++struct vkr_context;
++
++/* The checks of what a guest hands the renderer.
++ *
++ * A command the guest wrote itself can name a value that no application can
++ * pass through a conforming Vulkan driver, and the host driver is built to
++ * trust its caller.  This layer refuses such a command: the context ends, and
++ * the driver never sees the value.  Three rules hold for every check.
++ *
++ *  - It refuses only input that a valid-usage statement of the specification
++ *    rules out, and the call names that statement.  Where the specification
++ *    allows the input, there is no check, whatever a driver does with it.
++ *  - It reads nothing from the driver.  A limit is the one the guest reads
++ *    from the device (the properties the physical device holds), and an
++ *    object's property is what the guest's own create info said.
++ *  - On a valid draw, bind or push it is integer compares on data the handler
++ *    already reads: no lock, no lookup, no allocation.  A check that cannot be
++ *    that cheap belongs in a creation command, never in a recording one.
++ */
++
++/* The limits the checks compare with.  They are copied once, when the device
++ * is made, so that a handler which holds the device reads them from the one
++ * cache line they fill, next to the device's other hot fields.
++ */
++struct vkr_validate_limits {
++   uint32_t max_bound_descriptor_sets;
++   uint32_t max_push_constants_size;
++   uint32_t max_color_attachments;
++   uint32_t max_viewports;
++   uint32_t max_vertex_input_bindings;
++   uint32_t max_vertex_input_attributes;
++   uint32_t max_vertex_input_binding_stride;
++   uint32_t max_vertex_input_attribute_offset;
++   uint32_t max_framebuffer_layers;
++};
++
++void
++vkr_validate_limits_init(struct vkr_validate_limits *limits,
++                         const VkPhysicalDeviceLimits *device_limits);
++
++/* Ends the context, after saying once which command and which rule did it.
++ * `command` and `rule` are fixed strings: nothing the guest sent is logged.
++ * Out of line and cold. */
++#if defined(__GNUC__)
++__attribute__((cold))
++#endif
++void
++vkr_validate_end_context(struct vkr_context *ctx, const char *command, const char *rule);
++
++/* Ends the context, and is false, so that a caller can return it as its
++ * verdict.  The constant is in view of the compiler: a handler that returns
++ * after a refusal keeps nothing live across the call, so its valid path needs
++ * no stack frame of its own. */
++static inline bool
++vkr_validate_refuse(struct vkr_context *ctx, const char *command, const char *rule)
++{
++   vkr_validate_end_context(ctx, command, rule);
++   return false;
++}
++
++/* True when `ok` holds; otherwise refuses the command.  The refusal is out of
++ * line and cold, so that the valid path is the compare and a branch. */
++#define VKR_VALIDATE(ctx, ok, command, rule)                                             \
++   (likely(ok) || vkr_validate_refuse((ctx), (command), (rule)))
++
++/* A structure type that a check looks for in a pNext chain, and the first
++ * structure of that type the chain holds. */
++struct vkr_validate_pnext_slot {
++   VkStructureType type;
++   const void *found;
++};
++
++/* Walks a pNext chain once, and fills the slots.  The specification gives
++ * every structure of a chain its own sType (`rule` is that statement of the
++ * command's structure), and the driver walks the whole chain: a type met
++ * twice would have its second structure unchecked.  So a type that a slot
++ * names and the chain holds twice ends the context.  The slots' `found` start
++ * as null.  Only the types a slot names are scanned: they are the structures
++ * that the checks of this layer read. */
++bool
++vkr_validate_pnext_scan(struct vkr_context *ctx,
++                        const char *command,
++                        const char *rule,
++                        const void *pnext,
++                        struct vkr_validate_pnext_slot *slots,
++                        uint32_t slot_count);
++
++/* The common case, a chain of none, costs a test. */
++static inline bool
++vkr_validate_pnext(struct vkr_context *ctx,
++                   const char *command,
++                   const char *rule,
++                   const void *pnext,
++                   struct vkr_validate_pnext_slot *slots,
++                   uint32_t slot_count)
++{
++   return likely(!pnext) ||
++          vkr_validate_pnext_scan(ctx, command, rule, pnext, slots, slot_count);
++}
++
++#endif /* VKR_VALIDATE_H */

@@ -33,11 +33,15 @@
 // starts at its end, starts far past it, starts so near the top of 32 bits that
 // the sum of first and count wraps, or holds more elements than any array of
 // the driver. The driver uses what lies inside the array and ignores the
-// rest, so the command buffer ends, and the renderer and the host live on. The
-// faults of the unfixed driver lie past the end of a heap block, at an
-// unmapped address or beyond the stack, so each row runs in a child process
-// under Guard Malloc, as venus_row_runner.hpp describes. What a call that lies
-// inside the arrays does is the business of the tests that draw with it.
+// rest, so the command buffer ends, and the renderer and the host live on. With
+// the renderer's input check in place, a call that lies past a limit of the
+// device no longer reaches the driver's clipping from a guest, and the rows of
+// those calls (refusals() below) take the check's refusal in place of the
+// driver's answer. The faults of the unfixed driver lie past the end of a heap
+// block, at an unmapped address or beyond the stack, so each row runs in a
+// child process under Guard Malloc, as venus_row_runner.hpp describes. What a
+// call that lies inside the arrays does is the business of the tests that draw
+// with it.
 //
 // The test drives the real vkr renderer in-process against the real host
 // Vulkan driver, with hand-encoded Venus command streams.
@@ -46,6 +50,7 @@
 #include "venus_row_runner.hpp"
 
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <functional>
@@ -3097,8 +3102,84 @@ void checkAnotherContext(const char* name, const DeviceExtras& device) {
     requireAnswered(fresh.ask(buffer), createBuffer, VK_SUCCESS, lost.c_str());
 }
 
+// The rows whose calls lie past a limit of the device, and the line the
+// renderer logs when its input check refuses the call by the valid-usage
+// statement it breaks. A row names its refusal here and not in its plan, so
+// that the plans stay what they were when the driver alone clipped the call.
+struct Refusal {
+    const char* row;
+    const char* line;
+};
+
+const std::vector<Refusal>& refusals() {
+    static const std::vector<Refusal> all = {
+        {"viewport", "vkCmdSetViewport refused: VUID-vkCmdSetViewport-firstViewport-01223"},
+        {"viewport-with-count",
+            "vkCmdSetViewportWithCount refused: VUID-vkCmdSetViewportWithCount-viewportCount-03394"},
+        {"scissor", "vkCmdSetScissor refused: VUID-vkCmdSetScissor-firstScissor-00592"},
+        {"scissor-with-count",
+            "vkCmdSetScissorWithCount refused: VUID-vkCmdSetScissorWithCount-scissorCount-03397"},
+        {"vertex-input-binding",
+            "vkCmdSetVertexInputEXT refused: VUID-VkVertexInputBindingDescription2EXT-binding-04796"},
+        {"vertex-input-location",
+            "vkCmdSetVertexInputEXT refused: "
+            "VUID-VkVertexInputAttributeDescription2EXT-location-06228"},
+        {"bind-vertex-buffers",
+            "vkCmdBindVertexBuffers refused: VUID-vkCmdBindVertexBuffers-firstBinding-00625"},
+        {"bind-vertex-buffers-with-strides",
+            "vkCmdBindVertexBuffers3KHR refused: "
+            "VUID-vkCmdBindVertexBuffers3KHR-firstBinding-13071"},
+        {"begin-rendering-colour-attachments",
+            "vkCmdBeginRendering refused: VUID-VkRenderingInfo-colorAttachmentCount-06106"},
+        {"clear-attachments-colour-attachment",
+            "vkCmdClearAttachments refused: VUID-vkCmdClearAttachments-aspectMask-07271"},
+        {"rendering-attachment-locations",
+            "vkCmdSetRenderingAttachmentLocations refused: "
+            "VUID-VkRenderingAttachmentLocationInfo-colorAttachmentCount-09514"},
+        {"rendering-input-attachment-indices",
+            "vkCmdSetRenderingInputAttachmentIndices refused: "
+            "VUID-VkRenderingInputAttachmentIndexInfo-colorAttachmentCount-09525"},
+        {"bind-descriptor-sets",
+            "vkCmdBindDescriptorSets refused: VUID-vkCmdBindDescriptorSets-firstSet-00360"},
+        {"push-descriptor-set",
+            "vkCmdPushDescriptorSet refused: VUID-vkCmdPushDescriptorSet-set-00364"},
+        {"clear-attachments-layers",
+            "vkCmdClearAttachments refused: VUID-vkCmdClearAttachments-pRects-06937"},
+        {"render-pass-sample-locations",
+            "vkCmdBeginRenderPass2 refused: "
+            "VUID-VkAttachmentSampleLocationsEXT-attachmentIndex-01531"},
+        {"push-constants", "vkCmdPushConstants refused: VUID-vkCmdPushConstants-size-00371"},
+    };
+    return all;
+}
+
+// The refusal a row may take for one of its calls, or null for a row whose
+// calls the host serves throughout.
+const char* refusalOf(const char* row) {
+    for (const Refusal& refusal : refusals())
+        if (std::strcmp(refusal.row, row) == 0)
+            return refusal.line;
+    return nullptr;
+}
+
+// A call the renderer did not serve was refused by the row's valid-usage
+// statement and by that alone: its line is in the log once, and the context of
+// another guest is served after it.
+void requireRefused(const char* name, const char* line, const DeviceExtras& device) {
+    const std::string row = std::string(name) + ": ";
+    if (!rendererSaidWithin(line))
+        std::fprintf(stderr, "  expected: %s\n", line);
+    require(rendererSaid(line), row + "the call was not refused by the valid-usage statement");
+    require(refusalsLogged() == 1, row + "the renderer did not log the refusal once");
+    checkAnotherContext(name, device);
+    std::fprintf(stderr, "  refused by the input check, another context served\n");
+}
+
 // A row: the plan's device, a recording command buffer, the objects, the calls,
-// and a command buffer that ends.
+// and a command buffer that ends. A call that lies past a limit of the device
+// is refused by the renderer's input check, which ends the context (refusals()
+// above): the row of such calls ends there, after the check that another
+// context is served. The calls that are served go on as before.
 Row rowOf(const Plan& plan) {
     const DeviceExtras device = plan.device;
     Row row{plan.name,
@@ -3127,8 +3208,11 @@ Row rowOf(const Plan& plan) {
                     requireAnswered(session.ask(stream), plan.answers->command,
                         plan.answers->result,
                         (where + ", or the command did not answer as the row expects").c_str());
-                } else {
-                    require(session.send(stream), where);
+                } else if (!session.send(stream)) {
+                    const char* const line = refusalOf(plan.name);
+                    require(line != nullptr, where);
+                    requireRefused(plan.name, line, device);
+                    return;
                 }
             }
             Stream end;

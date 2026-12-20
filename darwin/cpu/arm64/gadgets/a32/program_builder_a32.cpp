@@ -786,7 +786,15 @@ Translator::Result Translator::emit_double(const Instruction &in,
 		mode = 9;
 		word |= std::uint64_t{address} << 32;
 	} else {
-		const std::uintptr_t rn = source(o.n, scratch0);
+		/* A T32 STRD with the PC as its base stores at the word-aligned
+		 * PC, and the decoder drops its writeback. */
+		std::uintptr_t rn;
+		if (thumb_ && !load && o.n == 15) {
+			set_scratch(scratch0, pc_aligned());
+			rn = scratch0;
+		} else {
+			rn = source(o.n, scratch0);
+		}
 		word |= rn << 16;
 		/* The register forms are the A32 encodings with bit 22 clear. */
 		const bool by_register = !thumb_ && (in.word & (1U << 22)) == 0;
@@ -1120,12 +1128,23 @@ Translator::Result Translator::emit_system(const Instruction &in,
 	case Family::msr: {
 		const unsigned mask = thumb_ ? in.word >> 10 & 3U :
 					       in.word >> 18 & 3U;
+		const bool x_field = ((thumb_ ? in.word >> 9 : in.word >> 17) & 1U) != 0 &&
+				     in.form != Form::MSR_i_A1_AS;
 		std::uintptr_t rn;
 		if (in.form == Form::MSR_i_A1_AS) {
 			set_scratch(scratch0, static_cast<std::uint32_t>(o.imm32));
 			rn = scratch0;
 		} else {
 			rn = static_cast<std::uintptr_t>(o.n) * 8U;
+		}
+		if (mask == 0 && !x_field)
+			return {};
+		if (x_field) {
+			/* The x field writes PSTATE.E from bit 9 of the value, which is not
+			 * implemented: a set bit is an undefined instruction. */
+			push(G::msr_endian_check);
+			push(rn);
+			push(key_);
 		}
 		if (mask == 0)
 			return {};
@@ -1156,6 +1175,15 @@ Translator::Result Translator::emit_system(const Instruction &in,
 		case SysReg::cntvct:
 			push(G::read_cntvct);
 			push(t | static_cast<std::uint64_t>(o.t2) * 8U << 8);
+			return {};
+		case SysReg::read_zero:
+			/* MRC to the PC transfers the flags: zero clears them. */
+			if (o.t == 15) {
+				push(G::zero_flags);
+				return {false, true};
+			}
+			push(G::read_zero);
+			push(t);
 			return {};
 		case SysReg::cp15_dsb:
 			push(G::cp15_dsb);
