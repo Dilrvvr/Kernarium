@@ -27,6 +27,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <iterator>
 #include <optional>
 #include <string>
 #include <vector>
@@ -869,6 +870,134 @@ void far(std::uint32_t buffer_bytes)
 		static_cast<unsigned long long>(machine.engine.code_buffer_wraps()));
 }
 
+/* Register-only vector instructions run on the translator without publishing
+ * the registers that have no host register between them: the next instruction
+ * that can fault or leave the block publishes them. A block of such
+ * instructions followed by each kind of exit must leave the state that the
+ * same instructions leave one dispatch at a time, where every instruction
+ * boundary is an exit. The sequences write the same registers more than once,
+ * with a destination that is also the key or the state of an AES round. The
+ * exits include the memory forms of the same instructions, which are never
+ * deferred: a fault in one must find every register of the instructions
+ * before it. */
+void deferred_publication()
+{
+	using Bytes = std::vector<std::uint8_t>;
+	struct Step {
+		Bytes bytes;
+		const char *text;
+	};
+	const Step aes_chain[] = {
+		{{0xc4, 0xe2, 0x7d, 0xdc, 0xc1}, "vaesenc ymm0, ymm0, ymm1"},
+		{{0xc4, 0xe2, 0x7d, 0xdc, 0xc2}, "vaesenc ymm0, ymm0, ymm2"},
+		{{0xc4, 0xe2, 0x7d, 0xdd, 0xc3}, "vaesenclast ymm0, ymm0, ymm3"},
+		{{0xc4, 0xe2, 0x5d, 0xde, 0xe1}, "vaesdec ymm4, ymm4, ymm1"},
+		{{0xc4, 0xe2, 0x5d, 0xdf, 0xe3}, "vaesdeclast ymm4, ymm4, ymm3"},
+		{{0xc4, 0xe2, 0x7d, 0xdc, 0xc9}, "vaesenc ymm1, ymm0, ymm1"},
+		{{0xc4, 0xe2, 0x55, 0xde, 0xed}, "vaesdec ymm5, ymm5, ymm5"},
+	};
+	const Step product_chain[] = {
+		{{0xc4, 0xe3, 0x75, 0x44, 0xf2, 0x00}, "vpclmulqdq ymm6, ymm1, ymm2, 0x00"},
+		{{0xc5, 0xdd, 0xef, 0xe6}, "vpxor ymm4, ymm4, ymm6"},
+		{{0xc4, 0xe3, 0x75, 0x44, 0xf2, 0x11}, "vpclmulqdq ymm6, ymm1, ymm2, 0x11"},
+		{{0xc5, 0xd5, 0xef, 0xee}, "vpxor ymm5, ymm5, ymm6"},
+		{{0xc4, 0xe3, 0x75, 0x44, 0xfa, 0x01}, "vpclmulqdq ymm7, ymm1, ymm2, 0x01"},
+		{{0xc4, 0xe3, 0x75, 0x44, 0xfa, 0x10}, "vpclmulqdq ymm7, ymm1, ymm2, 0x10"},
+		{{0xc5, 0xd5, 0xef, 0xef}, "vpxor ymm5, ymm5, ymm7"},
+	};
+	const Step mixed_chain[] = {
+		{{0xc5, 0xf5, 0xdb, 0xce}, "vpand ymm1, ymm1, ymm6"},
+		{{0xc5, 0xed, 0xeb, 0xd7}, "vpor ymm2, ymm2, ymm7"},
+		{{0xc4, 0xe2, 0x65, 0x00, 0xdd}, "vpshufb ymm3, ymm3, ymm5"},
+		{{0xc5, 0xfd, 0x6f, 0xf4}, "vmovdqa ymm6, ymm4"},
+		{{0xc4, 0xe3, 0x7d, 0x39, 0xf7, 0x01}, "vextracti128 xmm7, ymm6, 1"},
+		{{0xc4, 0xe3, 0x75, 0x38, 0xcf, 0x01}, "vinserti128 ymm1, ymm1, xmm7, 1"},
+		{{0xc4, 0xe2, 0x7d, 0xdc, 0xc1}, "vaesenc ymm0, ymm0, ymm1"},
+		{{0xc5, 0xe9, 0xef, 0xd2}, "vpxor xmm2, xmm2, xmm2"},
+		{{0xc5, 0xf8, 0x77}, "vzeroupper"},
+		{{0xc4, 0xe3, 0x75, 0x44, 0xf2, 0x00}, "vpclmulqdq ymm6, ymm1, ymm2, 0x00"},
+	};
+	const Step exits[] = {
+		{{0x0f, 0x05}, "syscall"},
+		{{0x48, 0x8b, 0x06}, "mov rax, [rsi]"},
+		{{0xc5, 0xfe, 0x6f, 0x16}, "vmovdqu ymm2, [rsi]"},
+		{{0xc5, 0xe5, 0xef, 0x1e}, "vpxor ymm3, ymm3, [rsi]"},
+		{{0xc4, 0xe2, 0x75, 0xdc, 0x0e}, "vaesenc ymm1, ymm1, [rsi]"},
+		{{0xc4, 0xe3, 0x75, 0x44, 0x0e, 0x00}, "vpclmulqdq ymm1, ymm1, [rsi], 0x00"},
+		{{0x0f, 0xae, 0x17}, "ldmxcsr [rdi]"},
+		{{0xcc}, "int3"},
+		{{0x48, 0xf7, 0xf1}, "div rcx"},
+	};
+	struct Chain {
+		const char *name;
+		const Step *steps;
+		std::size_t count;
+	};
+	const Chain chains[] = {
+		{"AES rounds", aes_chain, std::size(aes_chain)},
+		{"carry-less products", product_chain, std::size(product_chain)},
+		{"mixed", mixed_chain, std::size(mixed_chain)},
+	};
+	std::uint64_t seed = 0x243f6a8885a308d3ULL;
+	const auto next = [&seed] {
+		seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+		return static_cast<std::byte>(seed >> 56);
+	};
+	for (const auto &chain : chains) {
+		for (const auto &exit : exits) {
+			/* No instruction before the exit, the first alone, then all. */
+			for (const std::size_t length : {std::size_t{0}, std::size_t{1}, chain.count}) {
+				const std::string label = std::string{"deferred "} + chain.name + " (" +
+					std::to_string(length) + ") then " + exit.text;
+				Program program;
+				for (std::size_t index = 0; index < length; ++index)
+					program.add_bytes(chain.steps[index].bytes);
+				program.add_bytes(exit.bytes).add({0x0f, 0x05});
+				const auto count = length + 1;
+				x86_64::CpuState start = entry_state();
+				for (auto &vector : start.vectors)
+					for (auto &byte : vector)
+						byte = next();
+				start.gpr(Register::rsi) = unmapped;
+				start.gpr(Register::rdi) = first_load;
+				start.gpr(Register::rcx) = 0;
+				Machine whole{program};
+				Machine steps{program};
+				for (auto *machine : {&whole, &steps}) {
+					fill(*machine);
+					/* Flush-to-zero, which ends the dispatch for LDMXCSR. */
+					machine->put(first_load, 0x9f80);
+				}
+				auto together = start;
+				const auto after = whole.run(together, 4096);
+				auto one_by_one = start;
+				uml::cpu::ExecutionResult last{};
+				std::size_t retired = 0;
+				for (std::size_t index = 0; index < count; ++index) {
+					last = steps.run(one_by_one, 1, true);
+					retired += last.retired_instructions;
+					if (last.reason == ExitReason::memory_fault ||
+						last.reason == ExitReason::system_call)
+						break;
+				}
+				dump(label, after, together, whole.digest());
+				expect(after.reason == last.reason, label, "reason");
+				expect(after.retired_instructions == retired, label, "retired");
+				expect(together.rip == one_by_one.rip, label, "rip");
+				expect(together.registers == one_by_one.registers, label, "registers");
+				expect(together.mxcsr == one_by_one.mxcsr, label, "mxcsr");
+				bool same = true;
+				for (std::size_t reg = 0; reg < together.vectors.size(); ++reg)
+					same = same && together.vectors[reg] == one_by_one.vectors[reg];
+				expect(same, label, "vector registers");
+				if (after.reason == ExitReason::memory_fault)
+					expect(after.fault.address == last.fault.address &&
+						after.fault.access == last.fault.access, label, "fault");
+			}
+		}
+	}
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -906,6 +1035,7 @@ int main(int argc, char **argv)
 		stepped_locked_add();
 		vector_exits();
 		redefinitions();
+		deferred_publication();
 	}
 	std::printf("exit state checks: %d, failed: %d\n", cases, failures);
 	return failures != 0 ? 1 : 0;

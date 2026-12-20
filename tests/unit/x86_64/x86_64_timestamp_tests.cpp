@@ -4,12 +4,14 @@
 #include "cpu/x86_64/jit/fex_engine.hpp"
 #include "cpu/x86_64/segments.hpp"
 #include "cpu/x86_64/timestamp.hpp"
+#include "fex_emitted_registers.hpp"
 #include "platform/apple/host_features.hpp"
 #include "x86_64_flat_memory.hpp"
 
 #include <cinttypes>
 #include <cstdio>
 #include <string_view>
+#include <vector>
 
 namespace {
 
@@ -68,6 +70,34 @@ bool check(const char *name, const Sample &first, const Sample &second, unsigned
 	return pass;
 }
 
+/* The counter reads in the blocks the JIT emits for the guest instruction at
+ * one address: MRS from CNTVCT_EL0 and from CNTVCTSS_EL0, and how many of the
+ * first have an ISB directly before them. */
+struct CounterReads {
+	unsigned plain{};
+	unsigned ordered{};
+	unsigned isb_before_plain{};
+};
+
+constexpr std::uint32_t isb_sy = 0xd5033fdfU;
+constexpr std::uint32_t mrs_cntvct_el0 = 0xd53be040U;
+constexpr std::uint32_t mrs_cntvctss_el0 = 0xd53be0c0U;
+
+void count_counter_reads(const std::uint32_t *words, const std::vector<bool> &reached,
+	CounterReads &reads)
+{
+	for (std::size_t index = 0; index < reached.size(); ++index) {
+		if (!reached[index])
+			continue;
+		if ((words[index] & ~31U) == mrs_cntvct_el0) {
+			++reads.plain;
+			reads.isb_before_plain += index != 0U && words[index - 1U] == isb_sy;
+		} else if ((words[index] & ~31U) == mrs_cntvctss_el0) {
+			++reads.ordered;
+		}
+	}
+}
+
 } // namespace
 
 unsigned x86::timestamp_shift() noexcept
@@ -90,13 +120,16 @@ int main(int argc, char **argv)
 		return 1;
 	}
 
+	/* Neither is at address 0: the emitted-code scan names a block by its
+	 * guest address and takes zero for none. */
+	constexpr unsigned rdtsc = 32;
 	constexpr unsigned after_rdtsc = 2;
 	constexpr unsigned rdtscp = 16;
 	constexpr unsigned after_rdtscp = 3;
 	uml::test::x86_64_flat_memory::FlatMemory memory;
-	memory.load(0, {0x0f, 0x31, 0xf4}); // RDTSC; HLT
+	memory.load(rdtsc, {0x0f, 0x31, 0xf4}); // RDTSC; HLT
 	memory.load(rdtscp, {0x0f, 0x01, 0xf9, 0xf4}); // RDTSCP; HLT
-	const auto gadget_tsc = gadgets::build(memory, 0, 1);
+	const auto gadget_tsc = gadgets::build(memory, rdtsc, 1);
 	const auto gadget_tscp = gadgets::build(memory, rdtscp, 1);
 	if (gadget_tsc.status != gadgets::BuildStatus::built ||
 		gadget_tscp.status != gadgets::BuildStatus::built) {
@@ -106,7 +139,7 @@ int main(int argc, char **argv)
 	const auto run_gadgets = [&](const gadgets::Program &program, x86::CpuState &cpu) {
 		return gadgets::execute(program, cpu, memory, 1).retired_instructions;
 	};
-	const auto gadget_first = sample(0, after_rdtsc, [&](auto &cpu) {
+	const auto gadget_first = sample(rdtsc, after_rdtsc, [&](auto &cpu) {
 		return run_gadgets(gadget_tsc.program, cpu);
 	});
 	const auto gadget_second = sample(rdtscp, after_rdtscp, [&](auto &cpu) {
@@ -116,16 +149,48 @@ int main(int argc, char **argv)
 
 	const auto &host = uml::platform::apple::probed_host_capabilities();
 	x86::jit::FexEngine engine{host};
+	/* The engine installs FEXCore's executable-memory hooks with its first
+	 * address space; wrap them, and run from a second space, whose code
+	 * buffer they see. */
 	engine.apply_changes(1, x86::ExecutionMode::long64,
 		{.mapping_sequence = 1, .code_sequence = 1}, false);
+	uml::testing::fex::EmittedRegisterScan::install();
+	constexpr unsigned long generation = 2;
+	engine.apply_changes(generation, x86::ExecutionMode::long64,
+		{.mapping_sequence = 1, .code_sequence = 1}, false);
+	uml::testing::fex::EmittedRegisterScan emitted;
+	CounterReads rdtsc_reads;
+	CounterReads rdtscp_reads;
+	emitted.observe([&](std::uint64_t rip, const std::uint32_t *words,
+				const std::vector<bool> &reached) {
+		if (rip == rdtsc)
+			count_counter_reads(words, reached, rdtsc_reads);
+		else if (rip == rdtscp)
+			count_counter_reads(words, reached, rdtscp_reads);
+	});
 	const auto run_jit = [&](x86::CpuState &cpu) {
-		return engine.run(cpu, memory, {.generation = 1, .instruction_budget = 1,
+		return engine.run(cpu, memory, {.generation = generation, .instruction_budget = 1,
 			.orders_stores = false, .single_instruction = true})
 			.execution.retired_instructions;
 	};
-	const auto jit_first = sample(0, after_rdtsc, run_jit);
+	const auto jit_first = sample(rdtsc, after_rdtsc, run_jit);
 	const auto jit_second = sample(rdtscp, after_rdtscp, run_jit);
 	const auto jit_pass = check("JIT", jit_first, jit_second, expected_shift);
 	const auto handover_pass = check("gadgets to JIT", gadget_second, jit_first, expected_shift);
-	return gadget_pass && jit_pass && handover_pass ? 0 : 1;
+
+	/* RDTSC reads the counter without waiting for earlier instructions. RDTSCP
+	 * waits, through the counter's self-synchronizing form or an ISB before
+	 * the plain read, and the block of either holds exactly one read. */
+	emitted.scan();
+	const bool rdtsc_unordered = rdtsc_reads.plain == 1U && rdtsc_reads.ordered == 0U &&
+		rdtsc_reads.isb_before_plain == 0U;
+	const bool rdtscp_ordered = rdtscp_reads.plain + rdtscp_reads.ordered == 1U &&
+		rdtscp_reads.plain == rdtscp_reads.isb_before_plain;
+	const bool emitted_pass = rdtsc_unordered && rdtscp_ordered && emitted.passed();
+	std::printf("%s JIT counter reads rdtsc plain=%u ordered=%u isb=%u rdtscp plain=%u "
+		"ordered=%u isb=%u emitted-registers %s\n",
+		emitted_pass ? "PASS" : "FAIL", rdtsc_reads.plain, rdtsc_reads.ordered,
+		rdtsc_reads.isb_before_plain, rdtscp_reads.plain, rdtscp_reads.ordered,
+		rdtscp_reads.isb_before_plain, emitted.summary().c_str());
+	return gadget_pass && jit_pass && handover_pass && emitted_pass ? 0 : 1;
 }
