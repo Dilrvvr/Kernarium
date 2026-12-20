@@ -80,8 +80,8 @@ public struct Lifecycle: Equatable, Sendable {
         guard phase == .home else { return .relaunchRequired }
         guard host.runsGuestGraphics else { return .needsNewerChip }
         guard guest != nil else { return .noGuest }
-        guard host.hasRoom(for: Limits.startReserveBytes) else {
-            return .lowSpace(neededBytes: Limits.startReserveBytes, freeBytes: host.freeStorageBytes)
+        guard host.hasRoom(for: plan.startReserveBytes) else {
+            return .lowSpace(neededBytes: plan.startReserveBytes, freeBytes: host.freeStorageBytes)
         }
         switch plan {
         case .blocked(let reason):

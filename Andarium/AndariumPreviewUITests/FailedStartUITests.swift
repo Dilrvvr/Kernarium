@@ -169,6 +169,51 @@ final class FailedStartUITests: XCTestCase {
         }
     }
 
+    /// A start that ended before the runtime ran the guest (the disk, the display, the runtime library): the
+    /// screen says the machine could not start, whatever the cause, and the report names it.
+    @MainActor
+    func testAStartThatNeverReachedTheRuntimeSaysItCouldNotStartAndNamesTheCause() {
+        let app = launch("failed-before-runtime")
+        XCTAssertTrue(app.staticTexts["The virtual machine could not start"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["To start it again, close Andarium in the App Switcher and open it again."].exists)
+        XCTAssertTrue(text(app, containing: "it could not start (the display is not ready)").exists, "the report's cause")
+        XCTAssertTrue(app.buttons["Copy report"].exists)
+        XCTAssertFalse(howToFix(app).exists)
+        XCTAssertFalse(app.staticTexts["The virtual machine stopped unexpectedly"].exists)
+    }
+
+    /// Every status the runtime returns lands on one screen, where only the status names the cause.
+    @MainActor
+    func testARuntimeStatusSaysTheGuestStoppedAndNamesOnlyItsNumber() {
+        let app = launch("failed")
+        XCTAssertTrue(app.staticTexts["The virtual machine stopped unexpectedly"].waitForExistence(timeout: 20))
+        XCTAssertTrue(text(app, containing: "runtime result -11").exists, "the report's status")
+        XCTAssertFalse(app.staticTexts["The virtual machine could not start"].exists)
+    }
+
+    /// A guest the restart guard stopped: the same headline, and the report says it kept restarting.
+    @MainActor
+    func testARestartLoopTheGuardStoppedSaysSoInTheReport() {
+        let app = launch("failed-loop")
+        XCTAssertTrue(app.staticTexts["The virtual machine stopped unexpectedly"].waitForExistence(timeout: 20))
+        XCTAssertTrue(text(app, containing: "the virtual machine kept restarting").exists)
+        XCTAssertFalse(howToFix(app).exists)
+    }
+
+    @MainActor
+    func testTheEndsOfAStartThatNeverReachedTheRuntimePassTheAccessibilityAudit() throws {
+        for screen in ["failed-before-runtime", "failed-loop"] {
+            let app = launch(screen)
+            XCTAssertTrue(app.buttons["Copy report"].waitForExistence(timeout: 20), screen)
+            try app.performAccessibilityAudit(for: [.sufficientElementDescription, .trait]) { issue in
+                let element = issue.element.map { "\($0.label) (\($0.identifier))" } ?? "no element"
+                XCTFail("\(screen): \(issue.compactDescription): \(element)")
+                return true
+            }
+            app.terminate()
+        }
+    }
+
     @MainActor
     func testAnotherEndOffersNoButtonWhateverTheInstallationLacks() {
         for screen in ["failed", "stopped"] {

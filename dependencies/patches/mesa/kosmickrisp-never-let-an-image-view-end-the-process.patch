@@ -23,6 +23,9 @@ waiting for the result and a refusal would surface later as a lost
 device. Metal's pixel-format compatibility is still left to Metal, and
 a cube view's faces need not be square: the chroma planes of a 4:2:2
 cube image are not, and Metal views them.
+A view of a type that is no array and cube takes one slice, as Metal
+asserts, so the view of a 2D array image through a plain 2D type with
+more than one is refused too.
 
 kosmickrisp_invalid_view_type aborts with that assertion before this
 change and passes after it. It asks the bridge for each impossible view
@@ -33,18 +36,18 @@ assertions, as the driver ships.
 
 Register this topic’s test independently of skipped topics.
 ---
- src/kosmickrisp/bridge/mtl_texture.m          |  68 ++++
+ src/kosmickrisp/bridge/mtl_texture.m          |  78 +++++
  src/kosmickrisp/vulkan/kk_image_view.c        |  50 ++-
  src/kosmickrisp/vulkan/meson.build            |  20 ++
  .../vulkan/tests/test_invalid_view_type.c     | 327 ++++++++++++++++++
- 4 files changed, 460 insertions(+), 5 deletions(-)
+ 4 files changed, 470 insertions(+), 5 deletions(-)
  create mode 100644 src/kosmickrisp/vulkan/tests/test_invalid_view_type.c
 
 diff --git a/src/kosmickrisp/bridge/mtl_texture.m b/src/kosmickrisp/bridge/mtl_texture.m
-index b4426dcf2f80c7956b40c706fc161ded30c9f2d2..9320029691f089126ac509fa07240d5de7d54aee 100644
+index b4426dcf2f80c7956b40c706fc161ded30c9f2d2..ca20e0bd09934c241bccb8cd299de051863d8848 100644
 --- a/src/kosmickrisp/bridge/mtl_texture.m
 +++ b/src/kosmickrisp/bridge/mtl_texture.m
-@@ -73,6 +73,70 @@
+@@ -73,6 +73,80 @@
     return map[swizzle];
  }
  
@@ -100,6 +103,16 @@ index b4426dcf2f80c7956b40c706fc161ded30c9f2d2..9320029691f089126ac509fa07240d5d
 +       slices.length > source_slices - slices.location)
 +      return false;
 +
++   /* A view of a type that is no array has one slice: Metal ends the process
++    * for a 2D or 1D view of several. A cube takes six and is held to that
++    * below. */
++   const bool slice_array = type == MTLTextureType1DArray ||
++                            type == MTLTextureType2DArray ||
++                            type == MTLTextureTypeCubeArray ||
++                            type == MTLTextureType2DMultisampleArray;
++   if (!slice_array && type != MTLTextureTypeCube && slices.length != 1u)
++      return false;
++
 +   /* A cube view's faces need not be square: a 4:2:2 cube image's chroma
 +    * planes are twice as tall as they are wide, and Metal views them as
 +    * cubes. */
@@ -115,7 +128,7 @@ index b4426dcf2f80c7956b40c706fc161ded30c9f2d2..9320029691f089126ac509fa07240d5d
  mtl_texture *
  mtl_new_texture_view_with(mtl_texture *texture, const struct kk_view_layout *layout)
  {
-@@ -81,6 +145,8 @@
+@@ -81,6 +155,8 @@
        MTLTextureType type = mtl_texture_view_type(layout->view_type, layout->sample_count_sa);
        NSRange levels = NSMakeRange(layout->base_level, layout->num_levels);
        NSRange slices = NSMakeRange(layout->base_array_layer, layout->array_len);
@@ -124,7 +137,7 @@ index b4426dcf2f80c7956b40c706fc161ded30c9f2d2..9320029691f089126ac509fa07240d5d
        MTLTextureSwizzleChannels swizzle = MTLTextureSwizzleChannelsMake(mtl_texture_swizzle(layout->swizzle.red),
                                                                          mtl_texture_swizzle(layout->swizzle.green),
                                                                          mtl_texture_swizzle(layout->swizzle.blue),
-@@ -97,6 +163,8 @@
+@@ -97,6 +173,8 @@
        MTLTextureType type = mtl_texture_view_type(layout->view_type, layout->sample_count_sa);
        NSRange levels = NSMakeRange(layout->base_level, layout->num_levels);
        NSRange slices = NSMakeRange(layout->base_array_layer, layout->array_len);

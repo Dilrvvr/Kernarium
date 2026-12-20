@@ -186,11 +186,95 @@ struct SessionRecordTests {
             "hibernation-restore-failed": "Android could not resume",
             "host-fault": "Andarium crashed",
             "process-exit": "Andarium crashed",
+            "restart-loop": "Android stopped",
         ]
         for (end, title) in titles {
             let ended = try #require(SessionRecord(text: record("state ended\nend \(end)\nstatus 11\npid 9\n")))
             #expect(ended.notice(endedOutOfForeground: false)?.title == title, "\(end)")
         }
+    }
+
+    /// A record still running whose process an uncaught exception ended (the start record says so, C25) is
+    /// Andarium's own crash. Left to the memory figure, the card said iOS ended it whenever the last
+    /// checkpoint was near the limit, and "stopped unexpectedly" otherwise.
+    @Test func anUncaughtExceptionIsAnAndariumCrashNotIOSEndingIt() throws {
+        let crashed = SessionEndNotice(
+            title: "Andarium crashed",
+            text: "Andarium stopped on an error of its own while Android was running.")
+        let near = try #require(SessionRecord(text: record(
+            "state running\nend running\nstatus 0\npid 7\nstarted 1794114339\n",
+            memory: "memory at 1794114400 footprint 5905580032 peak 5905580032 available 104857600")))
+        let roomy = try #require(SessionRecord(text: record(
+            "state running\nend running\nstatus 0\npid 7\nstarted 1794114339\n")))
+        func start(
+            process: Int = 7, at seconds: Int = 1_794_114_339, orphaned: Bool = false,
+            exception: StartRecord.UncaughtException? = .init(name: "NSGenericException", reason: "bad constraint")
+        ) -> StartRecord {
+            StartRecord(
+                translatedLibraries: .on, engine: .jit, processID: process,
+                at: Date(timeIntervalSince1970: TimeInterval(seconds)), orphaned: orphaned, exception: exception)
+        }
+        for ended in [near, roomy] {
+            #expect(ended.notice(endedOutOfForeground: false, start: start()) == crashed)
+            // Out of the foreground it is still Andarium's own error, not the pause marker's.
+            #expect(ended.notice(endedOutOfForeground: true, start: start()) == crashed)
+            // A start with no exception, another process's start, one begun after the session, and one
+            // that belongs to no session say nothing of this session's end.
+            #expect(ended.notice(endedOutOfForeground: false, start: start(exception: nil)) != crashed)
+            #expect(ended.notice(endedOutOfForeground: false, start: start(process: 8)) != crashed)
+            #expect(ended.notice(endedOutOfForeground: false, start: start(at: 1_794_114_400)) != crashed)
+            #expect(ended.notice(endedOutOfForeground: false, start: start(orphaned: true)) != crashed)
+            #expect(ended.notice(endedOutOfForeground: false, start: nil) != crashed)
+        }
+        #expect(near.notice(endedOutOfForeground: false, start: start(exception: nil))?.title == "iOS ended Andarium")
+        #expect(near.notice(endedOutOfForeground: false, start: nil)?.title == "iOS ended Andarium")
+        #expect(roomy.notice(endedOutOfForeground: true, start: start(exception: nil)) == nil)
+        // An end the record itself names keeps its own notice.
+        let panicked = try #require(SessionRecord(text: record(
+            "state ended\nend guest-panic\nstatus 6\npid 7\nstarted 1794114339\nmessage x\n")))
+        #expect(panicked.notice(endedOutOfForeground: false, start: start())?.title == "Android’s kernel panicked")
+    }
+
+    @Test func theNoticeOfAnUncaughtExceptionIsReadFromTheDiagnosticsFolder() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("andarium-notice-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = directory.appendingPathComponent(BugReportAttachments.sessionRecord)
+        try record(
+            "state running\nend running\nstatus 0\npid 7\nstarted 1794114339\n",
+            memory: "memory at 1794114400 footprint 5905580032 peak 5905580032 available 104857600"
+        ).write(to: session, atomically: true, encoding: .utf8)
+        let startFile = directory.appendingPathComponent(BugReportAttachments.startRecord)
+        var start = StartRecord(
+            translatedLibraries: .on, engine: .jit, processID: 7, at: Date(timeIntervalSince1970: 1_794_114_339))
+        #expect(start.write(to: startFile))
+        // No exception: iOS ended the process.
+        #expect(title(of: PreviousSession.read(in: directory, endedOutOfForeground: false)) == "iOS ended Andarium")
+        #expect(UncaughtExceptionNote.note(name: "NSGenericException", reason: "bad", in: startFile))
+        start = try #require(StartRecord.read(at: startFile))
+        #expect(start.exception != nil)
+        #expect(title(of: PreviousSession.read(in: directory, endedOutOfForeground: false)) == "Andarium crashed")
+    }
+
+    private func title(of previous: (record: SessionRecord, notice: HomeNotice?)?) -> String? {
+        guard case let .sessionEnded(notice)? = previous?.notice else { return nil }
+        return notice.title
+    }
+
+    /// The end a stopped restart loop leaves is no orderly end: it is not "restarted", which the record
+    /// said before the loop guard said otherwise, and the summary carries the guard's reason.
+    @Test func aStoppedRestartLoopIsNotAnOrderlyEnd() throws {
+        let stopped = try #require(SessionRecord(text: record(
+            "state ended\nend restart-loop\nstatus -100\npid 9\n"
+                + "message the guest restarted 5 times in a row within 15 s of booting; not booting it again\n")))
+        #expect(!stopped.orderly)
+        #expect(stopped.status == -100)
+        #expect(stopped.summary.hasPrefix(
+            "The previous session ended: restart-loop: the guest restarted 5 times in a row"))
+        #expect(stopped.notice(endedOutOfForeground: false)?.title == "Android stopped")
+        // Out of the foreground changes nothing: this end is no iOS suspension.
+        #expect(stopped.notice(endedOutOfForeground: true)?.title == "Android stopped")
     }
 
     @Test func anOrderlyEndHasNoNotice() throws {

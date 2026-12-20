@@ -88,6 +88,22 @@ enum class ExitDrainOutcome {
 /* The token of the calling thread, as exit_drain_caller() reports one. */
 [[nodiscard]] std::uintptr_t exit_drain_thread_token() noexcept;
 
+/* What the process tells the owner of its session record of a fault of the
+ * host's own code (device/guest_end/host_fault.hpp), once, from the handler:
+ * the signal, the interrupted instruction and the faulting address. The
+ * handler calls it after it has said what happened and before the socket
+ * paths are removed and the host's GPU work is settled, so it only formats
+ * into static storage and makes system calls. The device layer knows nothing
+ * of the runtime that owns the record: the runtime names the observer. */
+using HostFaultObserver = void (*)(int signal, std::uintptr_t program_counter,
+	std::uintptr_t address) noexcept;
+
+/* Names the observer from now on; null for none. Any thread. */
+void set_host_fault_observer(HostFaultObserver observer) noexcept;
+
+/* The observer, or null. Async-signal-safe. */
+[[nodiscard]] HostFaultObserver host_fault_observer() noexcept;
+
 /* Starts the thread that runs the callbacks. Once per process, before any
  * path that drains; false when the thread or its wake-up channel cannot be
  * made, and drain_before_exit() then reports not_started. */

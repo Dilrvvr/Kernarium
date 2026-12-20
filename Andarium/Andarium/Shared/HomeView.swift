@@ -128,7 +128,8 @@ struct HomeView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(StartSpaceWords.message(
-                neededBytes: Limits.startReserveBytes, freeBytes: model.host.freeStorageBytes, device: model.host.name).keepingTogether)
+                neededBytes: model.startBlockedNeededBytes, freeBytes: model.host.freeStorageBytes,
+                device: model.host.name).keepingTogether)
         }
         .alert(StorageSizeWords.largest(gib: model.largestStorageGiB), isPresented: $model.largestStorageSizeShowing) {
             Button("OK", role: .cancel) {}
@@ -333,7 +334,7 @@ struct HomeView: View {
                 symbol: "externaldrive.badge.exclamationmark", color: .orange,
                 title: String(localized: "\(Formats.size(bytes: model.host.freeStorageBytes)) free on this \(model.host.name)"),
                 text: SnapshotWords.lowSpaceText(
-                    hasSnapshots: model.snapshots.count > 0, startReserve: Formats.size(bytes: Limits.startReserveBytes),
+                    hasSnapshots: !model.snapshots.isEmpty, startReserve: Formats.size(bytes: model.nextStartReserveBytes),
                     device: model.host.name)
             )
         }
@@ -483,7 +484,8 @@ struct StartButton: View {
     }
 
     private var blocked: Bool {
-        !model.plan.allowsStart || !model.host.runsGuestGraphics || model.jitCoordinator.startWaitsForStikDebug
+        !model.plan.allowsStart || !model.host.runsGuestGraphics || model.carriesNoSystem
+            || model.jitCoordinator.startWaitsForStikDebug
     }
 
     private var title: String {
@@ -610,7 +612,7 @@ struct WelcomeView: View {
                     .frame(width: 220, height: 50)
             }
             .buttonStyle(.glassProminent)
-            .disabled(!model.host.runsGuestGraphics)
+            .disabled(!model.host.runsGuestGraphics || model.carriesNoSystem)
             .padding(.top, 28)
             // A first start can be of another profile: the way to the others.
             ProfileLaunchCapsule()
@@ -827,6 +829,8 @@ struct EraseCard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        // A copy with no usable system cannot delete the guest's files (`AppModel.erase`).
+        .disabled(model.carriesNoSystem)
         .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 26))
     }
 }

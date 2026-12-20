@@ -74,6 +74,18 @@ public enum StartPlan: Equatable, Sendable {
         }
     }
 
+    /// The free space a start of this plan needs: Android's first start writes
+    /// the most (`Limits.firstStartReserveBytes`), every other start its own
+    /// writes (`Limits.startReserveBytes`). The start verdict, Home's low-space
+    /// card and the refused start's alert all read it from here, so that they
+    /// name the figure the start really needs.
+    public var startReserveBytes: UInt64 {
+        switch self {
+        case .firstStart: Limits.firstStartReserveBytes
+        case .normal, .update, .unfinishedUpdate, .blocked: Limits.startReserveBytes
+        }
+    }
+
     /// What a start in `mode` is, for the words and steps of the boot.
     public func bootKind(_ mode: StartMode) -> BootKind {
         if mode == .recovery { return .recovery }
