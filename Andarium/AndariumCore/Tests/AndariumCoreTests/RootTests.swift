@@ -502,9 +502,11 @@ struct RootRulesTests {
 
 struct RootFallbackRecordTests {
     private func record(
-        end: String, status: Int = 0, boot: String? = "unfinished", running: Bool = false, ramdisk: String? = "root"
+        end: String, status: Int = 0, boot: String? = "unfinished", running: Bool = false, ramdisk: String? = "root",
+        message: String? = nil
     ) throws -> SessionRecord {
         var text = "uml-session 8\nstate \(running ? "running" : "ended")\nend \(end)\nstatus \(status)\npid 1\n"
+        if let message { text += "message \(message)\n" }
         if let boot { text += "boot \(boot)\nrestarts 0\n" }
         if let ramdisk { text += "ramdisk \(ramdisk)\n" }
         return try #require(SessionRecord(text: text))
@@ -529,6 +531,15 @@ struct RootFallbackRecordTests {
         #expect(!RootFallbackRule.endedBeforeBoot(try record(end: "failed", ramdisk: "recovery")))
         #expect(!RootFallbackRule.endedBeforeBoot(try record(end: "failed", ramdisk: nil)))
         #expect(!RootFallbackRule.endedBeforeBoot(try record(end: "failed", running: true)))
+    }
+
+    /// A "failed" end that names its cause is the host's: the loader refused the kernel, or a guest disk could not
+    /// be locked again on resume. The Magisk ramdisk had nothing to do with it, and a stock start would fail the same.
+    @Test func aFailedEndThatNamesItsCauseIsNotAFailedStartWithRoot() throws {
+        #expect(!RootFallbackRule.endedBeforeBoot(
+            try record(end: "failed", status: 126, boot: "unobserved", message: "UML ELF: invalid AArch64 ET_DYN image")))
+        #expect(!RootFallbackRule.endedBeforeBoot(
+            try record(end: "failed", status: 70, message: "a guest disk changed or cannot be relocked on resume (errno 9)")))
     }
 
     /// A guest that restarted until the runtime's guard stopped it ends its last session as "restart-loop"

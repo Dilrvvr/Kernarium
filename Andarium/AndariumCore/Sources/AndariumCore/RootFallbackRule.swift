@@ -32,9 +32,12 @@ public enum RootFallbackRule {
     /// What the application asked for is no evidence, only the record of the
     /// boot that ran: a boot that restarted into recovery, one the runtime
     /// never began and a record of a runtime that does not name the ramdisk or
-    /// the boot are not failed starts with root. A record still running (the
-    /// system or the person ended the process), a host fault, an orderly end
-    /// and a hibernation failure are ordinary and take today's paths.
+    /// the boot are not failed starts with root. A "failed" end that names its
+    /// cause (a kernel the loader refused, a guest disk that could not be
+    /// locked again on resume) is the host's, not the ramdisk's. A record
+    /// still running (the system or the person ended the process), a host
+    /// fault, an orderly end and a hibernation failure are ordinary and take
+    /// today's paths.
     public static func endedBeforeBoot(_ record: SessionRecord) -> Bool {
         guard !record.running, record.ramdisk == .root else { return false }
         switch record.bootProgress {
@@ -42,7 +45,8 @@ public enum RootFallbackRule {
         case .completed?, nil: return false
         }
         switch record.end {
-        case "guest-panic", "kernel-abort", "failed", "restart-loop": return true
+        case "guest-panic", "kernel-abort", "restart-loop": return true
+        case "failed": return record.message?.isEmpty ?? true
         case "kernel-exit": return record.status != 0
         default: return false
         }
