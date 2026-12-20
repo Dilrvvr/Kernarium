@@ -134,6 +134,22 @@ inline bool awaitCompleted(
         format == MTLPixelFormatBGR10A2Unorm;
 }
 
+/* The format a scanout is drawn in when it cannot be copied as it is: the
+ * source's own encoding, so an sRGB texture stays comparable to a copied one.
+ * A ten-bit source is drawn at ten bits (RGB10A2Unorm, which keeps them for
+ * the one rounding) only where the guest declared a 10-bit scanout
+ * (MetalScanout::tenBitAllowed); any other scanout is drawn at 8 bits. */
+[[nodiscard]] inline MTLPixelFormat scanoutDrawnFormat(
+    MTLPixelFormat source, bool tenBitAllowed) noexcept
+{
+    if (tenBitAllowed && isTenBitPixelFormat(source))
+        return MTLPixelFormatRGB10A2Unorm;
+    return source == MTLPixelFormatBGRA8Unorm_sRGB ||
+            source == MTLPixelFormatRGBA8Unorm_sRGB ?
+        MTLPixelFormatBGRA8Unorm_sRGB :
+        MTLPixelFormatBGRA8Unorm;
+}
+
 /* The pass for one colour attachment format. A one-layer 2D-array texture
  * needs its own fragment stage; forTexture() picks the one that reads it. */
 struct ScanoutPipelines final {

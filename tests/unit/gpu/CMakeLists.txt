@@ -1929,8 +1929,9 @@ if(TARGET uml_gpu_display)
         UNIT_DIRECTORY
     )
 
-    # Which textures the scanout pass binds. The textures are stand-ins that
-    # answer the properties the rule reads; no Metal device is opened.
+    # Which textures the scanout pass binds, and the format it draws a scanout
+    # in. The textures are stand-ins that answer the properties the rule reads;
+    # no Metal device is opened.
     uml_add_gpu_unit_test(
         gpu-scanout-pass-binding
         uml_gpu_scanout_pass_binding_tests
@@ -2013,8 +2014,9 @@ if(TARGET uml_gpu_display)
         set_tests_properties(gpu-native-ten-bit-presentation PROPERTIES SKIP_RETURN_CODE 77)
 
         # A native presentation takes only a scanout texture the scanout pass
-        # binds. Nothing is drawn into a view; it skips on a host with no
-        # Metal device.
+        # binds, and a readback that draws a scanout draws ten bits only for a
+        # scanout the guest declared in a 10-bit format. Nothing is drawn into
+        # a view; it skips on a host with no Metal device.
         uml_add_gpu_unit_test(
             gpu-scanout-pass-device
             uml_gpu_scanout_pass_device_tests

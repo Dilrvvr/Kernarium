@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-/* Which textures the scanout pass binds. The pass reads a scanout as a float 2D texture, so a texture it cannot
+/* Which textures the scanout pass binds, and the format it draws a scanout
+ * in. The pass reads a scanout as a float 2D texture, so a texture it cannot
  * bind (an integer format, or one a shader may not read) is not presented
  * and the scanout is shown from the CPU. The textures here are stand-ins
  * that answer the three properties the rule reads: no Metal device is
- * opened. */
+ * opened. A drawn scanout keeps the ten bits of its source only where the
+ * guest declared a 10-bit scanout. */
 
 #include "metal_scanout_shader.hpp"
 
@@ -15,6 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 
+using uml::gpu::scanoutDrawnFormat;
 using uml::gpu::scanoutPassBinds;
 using uml::gpu::scanoutPassFormat;
 
@@ -133,6 +136,39 @@ void aTextureMustAlsoBeOfASampledShape()
     require(!scanoutPassBinds(nil), "no texture was bound");
 }
 
+void aDrawnScanoutIsTenBitsOnlyWhereTheGuestDeclaredIt()
+{
+    /* A ten-bit source keeps its ten bits when the guest declared them. */
+    require(scanoutDrawnFormat(MTLPixelFormatBGR10A2Unorm, true) ==
+            MTLPixelFormatRGB10A2Unorm,
+        "a declared BGR10A2 scanout was not drawn at ten bits");
+    require(scanoutDrawnFormat(MTLPixelFormatRGB10A2Unorm, true) ==
+            MTLPixelFormatRGB10A2Unorm,
+        "a declared RGB10A2 scanout was not drawn at ten bits");
+    /* Any other scanout is drawn at eight, whatever its texture holds. */
+    require(scanoutDrawnFormat(MTLPixelFormatBGR10A2Unorm, false) ==
+            MTLPixelFormatBGRA8Unorm,
+        "an undeclared BGR10A2 scanout was drawn at ten bits");
+    require(scanoutDrawnFormat(MTLPixelFormatRGB10A2Unorm, false) ==
+            MTLPixelFormatBGRA8Unorm,
+        "an undeclared RGB10A2 scanout was drawn at ten bits");
+    /* An 8-bit source keeps its encoding, declared or not. */
+    for (const bool declared : {false, true}) {
+        require(scanoutDrawnFormat(MTLPixelFormatBGRA8Unorm, declared) ==
+                MTLPixelFormatBGRA8Unorm,
+            "a BGRA8 scanout changed its drawn format");
+        require(scanoutDrawnFormat(MTLPixelFormatRGBA8Unorm, declared) ==
+                MTLPixelFormatBGRA8Unorm,
+            "an RGBA8 scanout changed its drawn format");
+        require(scanoutDrawnFormat(MTLPixelFormatBGRA8Unorm_sRGB, declared) ==
+                MTLPixelFormatBGRA8Unorm_sRGB,
+            "a BGRA8 sRGB scanout lost its encoding");
+        require(scanoutDrawnFormat(MTLPixelFormatRGBA8Unorm_sRGB, declared) ==
+                MTLPixelFormatBGRA8Unorm_sRGB,
+            "an RGBA8 sRGB scanout lost its encoding");
+    }
+}
+
 } // namespace
 
 int main()
@@ -141,6 +177,7 @@ int main()
         theFormatsThePassReads();
         aTextureIsBoundOnlyWithShaderReadAndASampledFormat();
         aTextureMustAlsoBeOfASampledShape();
+        aDrawnScanoutIsTenBitsOnlyWhereTheGuestDeclaredIt();
     }
     std::puts("scanout-pass-binding: ok");
     return 0;
