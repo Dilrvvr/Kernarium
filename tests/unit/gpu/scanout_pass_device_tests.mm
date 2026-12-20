@@ -107,8 +107,10 @@ void thePresentationBindsOnlyWhatThePassReads()
         MetalPresentation presentation(side, side);
         id<MTLDevice> device = (__bridge id<MTLDevice>)presentation.device();
         require(device != nil, "the presentation has no Metal device");
-        auto scanout = wholeScanout(
-            texture(device, item.format, item.usage), side, side);
+        /* The scanout names the texture by pointer: this reference keeps it
+         * alive. */
+        id<MTLTexture> source = texture(device, item.format, item.usage);
+        auto scanout = wholeScanout(source, side, side);
         /* The ten-bit pass is built for a ten-bit texture of a declared
          * scanout; this test is about what is accepted. */
         scanout.tenBitAllowed = false;
@@ -142,9 +144,10 @@ struct Published {
         published.formats.push_back(static_cast<std::uint32_t>(frame.format));
         return true;
     });
-    auto scanout = wholeScanout(
-        texture(device, format, MTLTextureUsageShaderRead), side, side,
-        flipped);
+    /* The scanout names the texture by pointer: this reference keeps it
+     * alive. */
+    id<MTLTexture> source = texture(device, format, MTLTextureUsageShaderRead);
+    auto scanout = wholeScanout(source, side, side, flipped);
     scanout.tenBitAllowed = tenBitAllowed;
     const auto outcome = readback.present(
         scanout,
