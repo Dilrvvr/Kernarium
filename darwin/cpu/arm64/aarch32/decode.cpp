@@ -153,9 +153,20 @@ bool reserved_hint_violated(Isa isa, std::uint32_t word) noexcept
 	return false;
 }
 
+/* An A32 or T32 CPSIE or CPSID with an empty mask (A, I and F clear) and the
+ * mode field zero: a Cortex-A72 treats it as a NOP, as it does the valid
+ * forms at EL0. Any other mode, with or without the M bit, and an IT block
+ * stay refused. */
+bool empty_cps_mask(std::uint32_t word, bool thumb, ItState it) noexcept
+{
+	const unsigned imod = thumb ? word >> 9 & 3U : word >> 18 & 3U;
+	const unsigned flags = thumb ? word >> 5 & 7U : word >> 6 & 7U;
+	return !it.active() && (imod >> 1) == 1 && flags == 0 && (word & 0x1FU) == 0;
+}
+
 /* The encodings the XML calls UNPREDICTABLE that execute, because Arm cores
  * run them and code in use holds them. Each form's program sets the operands
- * before that check.
+ * before that check, except where noted.
  *
  * CMP (register) T2 of two low registers (0x4500..0x453f) is the compare,
  * which unoptimized Clang emits. T32 STM, STMDB, LDM and LDMDB of one
@@ -163,8 +174,16 @@ bool reserved_hint_violated(Isa isa, std::uint32_t word) noexcept
  * one. The XML's other conditions on those four still hold: not the PC as the
  * base, no writeback of a base in the list, neither the SP nor the PC stored,
  * the SP not loaded, and the PC loaded in an IT block only by its last
- * instruction. */
-bool executes_although_unpredictable(Form form, const Operands &operands, ItState it) noexcept
+ * instruction.
+ *
+ * A Cortex-A72 measurement decides the rest: T16 MOV (register) T2 of
+ * 0x0000..0x003f in an IT block is the flagless MOV<c> of its registers; a
+ * conditional A32 CSDB and a T32 CSDB in an IT block are NOPs, and SSBB and
+ * PSSBB in an IT block are the barrier, as DSB is; a CPS with an empty mask
+ * is a NOP in A32 and T32 but not in T16 (the program stops before it sets
+ * the CPS operands, so the word decides). */
+bool executes_although_unpredictable(Form form, std::uint32_t word, const Operands &operands,
+	ItState it) noexcept
 {
 	const unsigned list = operands.registers;
 	const auto listed = [list](int index) { return (list >> index & 1U) != 0; };
@@ -179,6 +198,22 @@ bool executes_although_unpredictable(Form form, const Operands &operands, ItStat
 	case Form::LDM_T2:
 	case Form::LDMDB_T1:
 		return one_word && !(listed(15) && it.active() && !it.last());
+	case Form::MOV_r_T2:
+	case Form::CSDB_A1:
+	case Form::CSDB_T1:
+	case Form::SSBB_T1:
+	case Form::PSSBB_T1:
+		return true;
+	case Form::CPSID_A1_AS:
+	case Form::CPSID_A1_ASM:
+	case Form::CPSIE_A1_AS:
+	case Form::CPSIE_A1_ASM:
+		return empty_cps_mask(word, false, it);
+	case Form::CPSID_T2_AS:
+	case Form::CPSID_T2_ASM:
+	case Form::CPSIE_T2_AS:
+	case Form::CPSIE_T2_ASM:
+		return empty_cps_mask(word, true, it);
 	default:
 		return false;
 	}
@@ -232,7 +267,7 @@ void decode_form(Instruction &result, const Row &row, std::uint32_t word, ItStat
 		result.reason = Reason::none;
 		return;
 	case Outcome::unpredictable:
-		if (!executes_although_unpredictable(result.form, result.operands, it)) {
+		if (!executes_although_unpredictable(result.form, word, result.operands, it)) {
 			undefine(result, unpredictable_reason(result.form, word, profile));
 			return;
 		}
@@ -312,7 +347,9 @@ Instruction decode_row(Isa isa, std::uint32_t word, const Row *row, ItState it,
 		decode_form(result, *row, word, it, profile);
 	}
 	const FormInfo &info = result.info();
-	if (info.conditional && result.status != Status::undefined) {
+	/* UDF in an IT block is undefined whatever the block's condition. */
+	const bool permanently_undefined = result.form == Form::UDF_T1 || result.form == Form::UDF_T2;
+	if (info.conditional && result.status != Status::undefined && !permanently_undefined) {
 		if (info.cond_low != kNoCond)
 			result.cond = static_cast<std::uint8_t>(field(word, info.cond_low, 4));
 		else if (result.in_it)

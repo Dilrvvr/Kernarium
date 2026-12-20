@@ -106,6 +106,49 @@ struct Sample final {
 	return samples;
 }
 
+/* SSBB and PSSBB are a DSB SY, as they are in the shared semantics and the
+ * JIT and on a Cortex-A72, which has no speculation barrier of its own: the
+ * stream built for each, in A32 and T32, is the one built for DSB SY at the
+ * same address, and not the one built for a NOP. A barrier leaves no state
+ * the corpus could compare, so the stream is what holds the engine to it. */
+void check_speculation_barriers()
+{
+	const auto profile = ::uml::cpu::arm64::gadgets::a32::decode_profile(
+		::uml::cpu::arm64::gadgets::BuildOptions{});
+	const auto stream = [&profile](std::uint32_t word, bool thumb) {
+		const std::uint16_t halfwords[2] = {
+			static_cast<std::uint16_t>(word >> 16),
+			static_cast<std::uint16_t>(word)};
+		const auto code = thumb
+			? std::as_bytes(std::span{halfwords})
+			: std::as_bytes(std::span{&word, 1});
+		const auto output = ::uml::cpu::arm64::gadgets::a32::build(
+			{.key = thumb ? decode::t32_key(code_base)
+				      : decode::a32_key(code_base),
+				.code = code, .single = true},
+			{}, std::pmr::get_default_resource(), {},
+			::uml::cpu::arm64::gadgets::BuildOptions{}, profile, budget);
+		const auto words = output.result.program.words();
+		return std::vector<std::uintptr_t>(words.begin(), words.end());
+	};
+	const struct {
+		bool thumb;
+		std::uint32_t nop, dsb, ssbb, pssbb;
+	} sets[] = {
+		{false, 0xe320f000U, 0xf57ff04fU, 0xf57ff040U, 0xf57ff044U},
+		{true, 0xf3af8000U, 0xf3bf8f4fU, 0xf3bf8f40U, 0xf3bf8f44U},
+	};
+	for (const auto &set : sets) {
+		const auto barrier = stream(set.dsb, set.thumb);
+		require(barrier != stream(set.nop, set.thumb),
+			"DSB SY builds the stream of a NOP");
+		require(stream(set.ssbb, set.thumb) == barrier,
+			"SSBB is not built as a DSB SY");
+		require(stream(set.pssbb, set.thumb) == barrier,
+			"PSSBB is not built as a DSB SY");
+	}
+}
+
 class Runner final {
 public:
 	Runner()
@@ -246,6 +289,7 @@ int main(int argc, char **argv)
 	aarch32::reset_a32_library_exits();
 	aarch32::count_a32_library_exits(true);
 	check_fp_state_trait();
+	check_speculation_barriers();
 	Runner runner;
 	std::set<std::pair<char, std::uint32_t>> seen;
 	for (const auto &sample : read_samples(argv[1])) {
