@@ -661,6 +661,17 @@ gadget a32_read_cntfrq
 	str w9, [_vcpu, x8]
 	next_gadget
 
+/* A register that reads zero (PMUSERENR, the Jazelle ID register), to a
+ * register or, as MRC to the PC, to the flags. */
+gadget a32_read_zero
+	ldr x8, [_stream], #8
+	str wzr, [_vcpu, x8]
+	next_gadget
+
+gadget a32_zero_flags
+	mov w27, wzr
+	next_gadget
+
 /* MRRC CNTVCT: [rt offset[0:8], rt2 offset[8:16]] */
 gadget a32_read_cntvct
 	ldr x8, [_stream], #8

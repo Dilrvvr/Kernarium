@@ -324,6 +324,10 @@ def library_mnemonics() -> list[str]:
 def plan_of(row: FormRow) -> tuple[str, int, int]:
     """(family, sub, aux) for a form of the base or simd level, or
     ("none", 0, 0)."""
+    if row.mnemonic == "SETEND" and row.level == "base":
+        # The profile leaves SETEND out, but the decoder runs SETEND LE as a
+        # NOP (the endianness is little already); SETEND BE never decodes.
+        return ("hint", 0, 0)
     if row.availability != "implemented":
         return ("none", 0, 0)
     if row.level == "simd":

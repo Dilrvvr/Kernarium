@@ -28,17 +28,28 @@ exclusions:
   NOPs.
 - Every UNPREDICTABLE encoding, privileged or debug form, and excluded legacy
   form (such as `SWP`/`SWPB`, which the guest kernel emulates behind `abi.swp`,
-  and `SETEND`) is UNDEFINED; the decoder never guesses. The exceptions execute
-  because Arm cores run them and code in use holds them. Two come from code in
-  use: `CMP` (register, T2) of two low registers (`0x4500`..`0x453f`) is the
-  compare, and T32 `STM`, `STMDB`, `LDM` and `LDMDB` of one register move that
-  one word. Four come from a Cortex-A72 measurement: `MOV` (register, T2) of
+  and `SETEND BE`) is UNDEFINED; the decoder never guesses. The exceptions
+  execute because Arm cores run them and code in use holds them. Two come from
+  code in use: `CMP` (register, T2) of two low registers (`0x4500`..`0x453f`) is
+  the compare, and T32 `STM`, `STMDB`, `LDM` and `LDMDB` of one register move
+  that one word. Ten come from a Cortex-A72 measurement: `MOV` (register, T2) of
   `0x0000`..`0x003f` in an IT block is the flagless `MOV<c>`; `CSDB` with a
-  condition (A32) or in an IT block (T32) is a NOP; `SSBB` and `PSSBB`, in an
-  IT block too, are a `DSB SY` in every engine; and `CPSIE`/`CPSID` (A32, T32)
-  outside an IT block with `A`, `I` and `F` clear and a zero mode field is a
-  NOP, while the T16 forms and any other mode stay UNDEFINED. Other cores were
-  not measured.
+  condition (A32) or in an IT block (T32) is a NOP; `SSBB` and `PSSBB`, in an IT
+  block too, are a `DSB SY` in every engine; `CPSIE`/`CPSID` (A32, T32) outside
+  an IT block with `A`, `I` and `F` clear and a zero mode field is a NOP, while
+  the T16 forms and any other mode stay UNDEFINED; A32 `LDM` and `STM` of the
+  user registers (the `^` form) with write-back clear are the plain transfer of
+  the same list (write-back set, an empty list and an `LDM` of the PC stay
+  UNDEFINED); A32 `LDRD` and `STRD` with P clear and W set are the post-indexed
+  instruction; T32 `STRD` (immediate) with the PC as its base stores at the
+  word-aligned PC, plus or minus the offset when pre-indexed, and does not write
+  back; `SETEND LE` (A32, T16, in an IT block too) is a NOP, while `SETEND BE`
+  stays UNDEFINED, as does `MSR` with the `x` field and bit 9 of its value set
+  (an immediate that clears it executes, and a register form stays UNDEFINED),
+  since the guest has no PSTATE.E; and `MRC` of PMUSERENR (`p15, 0, <Rt>, c9,
+  c14, 0`) and of the Jazelle ID register (`p14, 7, <Rt>, c0, c0, 0`) read zero,
+  into the PC the first changing nothing and the second clearing the flags.
+  Other cores were not measured.
   `tests/unit/arm64/aarch32_decoder/unpredictable_pins.tsv` pins a refused word
   of each kind with the nearest word that executes. It is hand-curated: no
   generator writes it, unlike the other files in that directory. The decoder

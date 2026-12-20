@@ -196,6 +196,8 @@ POLICY_WORDS = tuple(
         (0xEE070F9A, "cp15_dsb"),
         (0xEE070F95, "cp15_isb"),
         (0xEC510F1E, "cntvct"),
+        (0xEE191F1E, "read_zero"),
+        (0xEEF01E10, "read_zero"),
     )
     for isa in ("A32", "T32")
 )
@@ -245,6 +247,8 @@ def build_samples(
                         continue
                     seen.add((isa, word))
                     expected = reference.decode(isa, word, 0, features)
+                    if reference.neighbour:
+                        continue  # decoded as another form; the decoder tests and pins hold it
                     sample = Sample(isa, word, row.kind, form.name, clean, False, "-", False)
                     sample.expected = expected
                     # An UNPREDICTABLE word that a measured core runs is picked as the

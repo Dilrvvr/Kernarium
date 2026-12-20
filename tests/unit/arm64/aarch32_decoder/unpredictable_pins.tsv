@@ -403,3 +403,27 @@ measured-a72	T32	f3af8708	00	CPSID_T2_ASM	undefined	unpredictable	CPSID t32 with
 measured-a72	T32	f3af8710	00	CPSID_T2_ASM	undefined	unpredictable	CPSID t32 with an empty mask, M and mode bit 4
 measured-a72	T32	f3af8500	08	CPSIE_T2_ASM	undefined	unpredictable	CPSIE t32 with M and an empty mask in an IT block
 measured-a72	T32	f3af8700	08	CPSID_T2_ASM	undefined	unpredictable	CPSID t32 with M and an empty mask in an IT block
+measured-a72	A32	e8d00006	00	LDM_A1	ok	none	LDM of user registers with W clear: the plain LDM, as a Cortex-A72 runs it
+measured-a72	A32	e8c00006	00	STM_A1	ok	none	STM of user registers with W clear: the plain STM, as a Cortex-A72 runs it
+measured-a72	A32	e0e020d0	00	LDRD_i_A1_post	ok	none	LDRD with P clear and W set: the post-indexed LDRD, as a Cortex-A72 runs it
+measured-a72	A32	e0e020f0	00	STRD_i_A1_post	ok	none	STRD with P clear and W set: the post-indexed STRD, as a Cortex-A72 runs it
+measured-a72	T32	e9cf0102	00	STRD_i_T1_off	ok	none	STRD with the PC as its base: the aligned PC plus the offset, no writeback, as a Cortex-A72 runs it
+measured-a72	T32	e86f0102	00	STRD_i_T1_post	ok	none	STRD with the PC as its base and W set, P clear: stores at the aligned PC, no writeback
+measured-a72	A32	f1010000	00	SETEND_A1	nop	none	SETEND LE: a NOP, as a Cortex-A72 runs it
+measured-a72	T16	b6500000	00	SETEND_T1	nop	none	SETEND LE: a NOP, as a Cortex-A72 runs it
+measured-a72	T16	b6500000	08	SETEND_T1	nop	none	SETEND LE in an IT block: a NOP, as a Cortex-A72 runs it
+measured-a72	A32	e322f4ff	00	MSR_i_A1_AS	ok	none	MSR with the x field set and bit 9 of the immediate clear: only the flags and GE bits it names
+measured-a72	A32	ee191f1e	00	MRC_A1	ok	none	MRC p15, 0, r1, c9, c14, 0 (PMUSERENR) reads zero, as a Cortex-A72 runs it
+measured-a72	A32	eef01e10	00	MRC_A1	ok	none	MRC p14, 7, r1, c0, c0, 0 (the Jazelle ID register) reads zero, as a Cortex-A72 runs it
+measured-a72	A32	ee19ff1e	00	MRC_A1	nop	none	MRC p15, 0, pc, c9, c14, 0 (PMUSERENR into APSR_nzcv) changes nothing on a Cortex-A72
+measured-a72	T32	ee19ff1e	00	MRC_T1	nop	none	MRC p15, 0, pc, c9, c14, 0 (PMUSERENR into APSR_nzcv) changes nothing on a Cortex-A72
+measured-a72	A32	e8f00006	00	LDM_u_A1_AS	undefined	profile	LDM of user registers with W set (should be zero): refused, beside the one with W clear
+measured-a72	A32	e8d08002	00	LDM_e_A1_AS	undefined	profile	LDM of user registers with the PC in the list is an exception return
+measured-a72	A32	e8d00000	00	LDM_A1	undefined	unpredictable	LDM of user registers with an empty list
+measured-a72	A32	e0e030d0	00	LDRD_i_A1_post	undefined	unpredictable	LDRD with P clear and W set and an odd register, as the post-indexed one
+measured-a72	T32	e9cff102	00	STRD_i_T1_off	undefined	unpredictable	STRD with the PC as its base and as a transfer register
+measured-a72	A32	f1010200	00	SETEND_A1	undefined	profile	SETEND BE: the endianness state is not modelled
+measured-a72	T16	b6580000	00	SETEND_T1	undefined	profile	SETEND BE: the endianness state is not modelled
+measured-a72	A32	e322fc02	00	MSR_i_A1_AS	undefined	profile	MSR with the x field set and bit 9 of the immediate set: PSTATE.E is not modelled
+measured-a72	A32	e122f002	00	MSR_r_A1_AS	undefined	profile	MSR with the x field set from a register: bit 9 is not known
+measured-a72	A32	ee091f1e	00	MCR_A1	undefined	profile	MCR p15, 0, r1, c9, c14, 0 (PMUSERENR write): faults at EL0

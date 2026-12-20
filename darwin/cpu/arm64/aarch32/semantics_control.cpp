@@ -154,6 +154,14 @@ bool exec_system(Exec &x, const OpInfo &info)
 			x.set_reg(o.t2, static_cast<std::uint32_t>(count >> 32));
 			return true;
 		}
+		case SysReg::read_zero:
+			/* MRC to the PC transfers the flags: APSR_nzcv takes bits
+			 * 31:28 of the zero. */
+			if (o.t == 15)
+				x.cpu.nzcv &= 0x0fff'ffffU;
+			else
+				x.set_reg(o.t, 0U);
+			return true;
 		case SysReg::cp15_dmb:
 		case SysReg::cp15_dsb:
 		case SysReg::cp15_isb:

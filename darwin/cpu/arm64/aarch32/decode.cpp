@@ -92,18 +92,27 @@ constexpr std::uint32_t field(std::uint32_t word, unsigned low, unsigned width) 
  * at the same word positions in A32 and T32. */
 SysReg coprocessor_register(Form form, std::uint32_t word) noexcept
 {
-	if (!(field(word, 8, 1) == 1))
-		return SysReg::none; /* coprocessor 14 */
 	const bool read = field(word, 20, 1) != 0;
 	const unsigned opc1 = field(word, 21, 3);
 	const unsigned crn = field(word, 16, 4);
 	const unsigned crm = field(word, 0, 4);
 	const unsigned opc2 = field(word, 5, 3);
+	if (!(field(word, 8, 1) == 1)) {
+		/* Coprocessor 14: only the Jazelle ID register, which a Cortex-A72
+		 * reads as zero at EL0 (MRC p14, 7, <Rt>, c0, c0, 0). */
+		const bool mrc = form == Form::MRC_A1 || form == Form::MRC_T1;
+		return mrc && read && opc1 == 7 && crn == 0 && crm == 0 && opc2 == 0 ? SysReg::read_zero
+										       : SysReg::none;
+	}
 	switch (form) {
 	case Form::MRC_A1:
 	case Form::MRC_T1:
 		if (!read || opc1 != 0)
 			return SysReg::none;
+		/* PMUSERENR, which reads zero while the guest has no user access
+		 * to a performance monitor. */
+		if (crn == 9 && crm == 14 && opc2 == 0)
+			return SysReg::read_zero;
 		if (crn == 13 && crm == 0 && opc2 == 3)
 			return SysReg::tpidruro;
 		if (crn == 13 && crm == 0 && opc2 == 2)
@@ -219,6 +228,17 @@ bool executes_although_unpredictable(Form form, std::uint32_t word, const Operan
 	}
 }
 
+/* SETEND LE, the one SETEND the profile runs: A32 0xF1010000 and T16 0xB650,
+ * in an IT block too, with every should-be-zero bit clear. A Cortex-A72 runs
+ * it as a NOP (the endianness is already little) and switches to big-endian
+ * for SETEND BE, which stays refused with the PSTATE.E state it would set. */
+bool setend_little(Form form, std::uint32_t word) noexcept
+{
+	if (form == Form::SETEND_A1)
+		return word == 0xF1010000U;
+	return form == Form::SETEND_T1 && word == 0xB6500000U;
+}
+
 /* The reason an operand program's UNPREDICTABLE outcome gives. VMULL (integer)
  * T1 calls a missing FEAT_PMULL UNPREDICTABLE where its A1 twin calls it
  * UNDEFINED, and tests the IT block first. For the polynomial multiply of
@@ -246,6 +266,12 @@ void decode_form(Instruction &result, const Row &row, std::uint32_t word, ItStat
 		return;
 	}
 	if (info.availability == Availability::undefined_at_el0) {
+		/* SETEND LE leaves the endianness the profile has: a NOP. */
+		if (setend_little(result.form, word)) {
+			result.status = Status::nop;
+			result.reason = Reason::none;
+			return;
+		}
 		undefine(result, Reason::profile);
 		return;
 	}
@@ -289,6 +315,16 @@ void decode_form(Instruction &result, const Row &row, std::uint32_t word, ItStat
 			undefine(result, Reason::profile);
 			return;
 		}
+		/* A Cortex-A72 changes nothing for a read of PMUSERENR into the PC
+		 * (APSR_nzcv), where the Jazelle ID register of coprocessor 14 clears
+		 * the flags. */
+		if (result.sysreg == SysReg::read_zero && field(word, 8, 1) == 1
+			&& result.operands.t == 15) {
+			result.sysreg = SysReg::none;
+			result.status = Status::nop;
+			result.reason = Reason::none;
+			return;
+		}
 		break;
 	case Check::apsr:
 		/* Only the APSR is reachable at EL0, never an SPSR. */
@@ -296,10 +332,13 @@ void decode_form(Instruction &result, const Row &row, std::uint32_t word, ItStat
 			undefine(result, Reason::profile);
 			return;
 		}
-		/* An MSR whose x field is set would write PSTATE.E (the endianness the
-		 * profile does not implement); the c field is ignored at EL0. */
+		/* An MSR whose x field is set writes PSTATE.E from bit 9 of its value,
+		 * the endianness the profile does not implement, and no other bit at
+		 * EL0 (the c field is ignored too): an immediate with that bit clear
+		 * writes nothing there and executes; a register's bit is not known. */
 		if (std::string_view(info.mnemonic) == "MSR"
-			&& (field(word, result.isa == Isa::a32 ? 16 : 8, 4) & 2U) != 0) {
+			&& (field(word, result.isa == Isa::a32 ? 16 : 8, 4) & 2U) != 0
+			&& (result.form != Form::MSR_i_A1_AS || (result.operands.imm32 >> 9 & 1) != 0)) {
 			undefine(result, Reason::profile);
 			return;
 		}
@@ -321,10 +360,72 @@ void decode_form(Instruction &result, const Row &row, std::uint32_t word, ItStat
 	result.reason = Reason::none;
 }
 
+/* The word a Cortex-A72 executes in place of one that the profile or the
+ * decode index leaves out, or the word itself. Each is measured to be the
+ * neighbouring encoding, and the XML calls it UNPREDICTABLE or privileged at
+ * EL0 (the LDRD and STRD case lists it, with the neighbour among the allowed
+ * outcomes):
+ *
+ * - An A32 LDM or STM of user registers (the S bit set; an LDM with the PC in
+ *   its list is an exception return and stays refused) with W clear is the LDM
+ *   or STM without the S bit: at EL0 the user registers are the registers. With
+ *   W set the A72 does the same and does not write back; that word stays
+ *   refused as a should-be-zero violation.
+ * - An A32 LDRD or STRD with P clear and W set, which no row owns, is the
+ *   post-indexed one.
+ * - A T32 STRD (immediate) with the PC as the base, which the index leaves out,
+ *   stores at the word-aligned PC value, plus or minus the offset unless P is
+ *   clear, and does not write back: decode as the neighbour with another base
+ *   register (one that neither transfer register is), then name the PC.
+ *
+ * A word whose neighbour is itself refused is refused for that reason. */
+std::uint32_t measured_neighbour(Isa isa, std::uint32_t word, const Row *row) noexcept
+{
+	if (isa == Isa::a32) {
+		if ((word >> 28) == 0xF)
+			return word;
+		if (row != nullptr) {
+			const Form form = static_cast<Form>(row->form);
+			if ((form == Form::LDM_u_A1_AS || form == Form::STM_u_A1_AS) && field(word, 21, 1) == 0)
+				return word & ~(1U << 22);
+			return word;
+		}
+		return (word & 0x0F3000D0U) == 0x002000D0U ? word & ~(1U << 21) : word;
+	}
+	if (isa == Isa::t32 && row == nullptr) {
+		const std::uint32_t half = word >> 16;
+		const bool strd_pc = (half & 0xFE50U) == 0xE840U && (half & 0xFU) == 0xFU
+			&& ((half >> 8 & 1U) | (half >> 5 & 1U)) != 0;
+		if (strd_pc) {
+			unsigned base = 0;
+			while (base == field(word, 12, 4) || base == field(word, 8, 4))
+				++base;
+			return (word & ~0x000F0000U) | base << 16;
+		}
+	}
+	return word;
+}
+
 /* Decodes a word whose row is `row` (null: no encoding owns it). */
 Instruction decode_row(Isa isa, std::uint32_t word, const Row *row, ItState it,
 	const Profile &profile) noexcept
 {
+	if (isa != Isa::t16) {
+		const std::uint32_t neighbour = measured_neighbour(isa, word, row);
+		if (neighbour != word) {
+			Instruction result = decode_row(isa, neighbour, find_row(isa, neighbour), it, profile);
+			result.word = word;
+			if (isa == Isa::t32 && result.status == Status::ok) {
+				result.operands.n = 15;
+				result.operands.wback = false;
+				if (!result.operands.index) {
+					result.operands.index = true;
+					result.operands.imm32 = 0;
+				}
+			}
+			return result;
+		}
+	}
 	Instruction result;
 	result.isa = isa;
 	result.length = isa == Isa::t16 ? 2 : 4;

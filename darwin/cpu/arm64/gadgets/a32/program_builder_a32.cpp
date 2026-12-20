@@ -786,7 +786,15 @@ Translator::Result Translator::emit_double(const Instruction &in,
 		mode = 9;
 		word |= std::uint64_t{address} << 32;
 	} else {
-		const std::uintptr_t rn = source(o.n, scratch0);
+		/* A T32 STRD with the PC as its base stores at the word-aligned
+		 * PC, and the decoder drops its writeback. */
+		std::uintptr_t rn;
+		if (thumb_ && !load && o.n == 15) {
+			set_scratch(scratch0, pc_aligned());
+			rn = scratch0;
+		} else {
+			rn = source(o.n, scratch0);
+		}
 		word |= rn << 16;
 		/* The register forms are the A32 encodings with bit 22 clear. */
 		const bool by_register = !thumb_ && (in.word & (1U << 22)) == 0;
@@ -1156,6 +1164,15 @@ Translator::Result Translator::emit_system(const Instruction &in,
 		case SysReg::cntvct:
 			push(G::read_cntvct);
 			push(t | static_cast<std::uint64_t>(o.t2) * 8U << 8);
+			return {};
+		case SysReg::read_zero:
+			/* MRC to the PC transfers the flags: zero clears them. */
+			if (o.t == 15) {
+				push(G::zero_flags);
+				return {false, true};
+			}
+			push(G::read_zero);
+			push(t);
 			return {};
 		case SysReg::cp15_dsb:
 			push(G::cp15_dsb);

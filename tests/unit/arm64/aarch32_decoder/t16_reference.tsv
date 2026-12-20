@@ -196,7 +196,7 @@ b618	b618	SETPAN_T1	t2SETPAN	0	undefined	profile
 b619	b61f	SETPAN_T1	t2SETPAN	1	undefined	profile
 b620	b63f	Undefined	-	0	undefined	unallocated
 b640	b64f	SETEND_T1	-	0	undefined	profile
-b650	b650	SETEND_T1	tSETEND	0	undefined	profile
+b650	b650	SETEND_T1	tSETEND	0	nop	none
 b651	b657	SETEND_T1	-	0	undefined	profile
 b658	b658	SETEND_T1	tSETEND	0	undefined	profile
 b659	b65f	SETEND_T1	-	0	undefined	profile

@@ -48,6 +48,7 @@ class Reference:
         self.storage = {id(m): storage_type(m.cpp) for m in model.member_list}
         self.last: evaluator.Evaluator | None = None
         self.measured = False  # the last decode ran an UNPREDICTABLE encoding by a measurement
+        self.neighbour = False  # the last decode ran the word beside the one it was given
 
     def program_ast(self, form: tm.FormModel):
         """The form's own Decode pseudocode, parsed: forms that share an
@@ -87,9 +88,35 @@ class Reference:
         return fnv(words)
 
     def decode(self, isa: str, word: int, it_state: int, features: set[str]) -> Expected:
-        thumb = isa != "A32"
         self.measured = False
+        self.neighbour = False
         row = render.walk_tree(self.trees, self.rows, isa, word)
+        name = None if row is None else self.model.forms[row.form].name
+        neighbour = measured_neighbour(isa, word, name)
+        if neighbour == word:
+            return self.decode_row(isa, word, row, it_state, features)
+        result = self.decode_row(
+            isa,
+            neighbour,
+            render.walk_tree(self.trees, self.rows, isa, neighbour),
+            it_state,
+            features,
+        )
+        self.measured = self.neighbour = True
+        if isa == "T32" and result.status == "ok":
+            # The base register becomes the PC, whose word-aligned value the
+            # engines read, and nothing is written back.
+            ev = self.last
+            ev.locals["n"] = 15
+            ev.locals["wback"] = False
+            if not ev.locals["index"]:
+                ev.locals["index"] = True
+                ev.locals["imm32"] = evaluator.Bits(32, 0)
+            result.digest = self.digest(ev)
+        return result
+
+    def decode_row(self, isa: str, word: int, row, it_state: int, features: set[str]) -> Expected:
+        thumb = isa != "A32"
         if row is None:
             return Expected("Undefined", "undefined", "unallocated", "none", 14, 0)
         if row.kind == "reserved_hint":
@@ -102,6 +129,10 @@ class Reference:
             result.reason = "unpredictable"
             return result
         if form.availability == "undefined_at_el0":
+            if setend_little(form.name, word):
+                result.status, result.reason = "nop", "none"
+                self.measured = True
+                return result
             result.reason = "profile"
             return result
         if form.feature is not None and form.feature not in features:
@@ -137,18 +168,26 @@ class Reference:
                 return result
             self.measured = form.name in MEASURED_FORMS or form.name in CPS_A32 | CPS_T32
         sysreg = "none"
+        quiet = False
         if form.check == "coprocessor":
             sysreg = coprocessor_register(form.name, word)
             if sysreg == "none":
                 result.reason = "profile"
                 return result
+            self.measured = self.measured or sysreg == "read_zero"
+            if sysreg == "read_zero" and word >> 8 & 1 and evaluator.to_int(ev.locals["t"]) == 15:
+                # PMUSERENR into the PC changes nothing on a Cortex-A72
+                sysreg = "none"
+                quiet = True
         elif form.check == "apsr":
             if ev.locals.get("read_spsr") or ev.locals.get("write_spsr"):
                 result.reason = "profile"
                 return result
             if form.name.startswith("MSR") and msr_mask(fields, word) & 2:
-                result.reason = "profile"  # the x field would write PSTATE.E
-                return result
+                if form.name != "MSR_i_A1_AS" or evaluator.to_int(ev.locals["imm32"]) >> 9 & 1:
+                    result.reason = "profile"  # the x field would write PSTATE.E
+                    return result
+                self.measured = True  # an immediate that leaves E clear writes nothing there
         elif form.check == "fpscr":
             if word >> 16 & 0xF != 1:
                 result.reason = "profile"
@@ -160,7 +199,7 @@ class Reference:
         ):
             result.reason = "unpredictable"
             return result
-        result.status = "nop" if form.nop else "ok"
+        result.status = "nop" if form.nop or quiet else "ok"
         result.reason = "none"
         result.sysreg = sysreg
         result.digest = self.digest(ev) if result.status == "ok" else 0
@@ -255,6 +294,39 @@ def executes_although_unpredictable(form: str, ev, word: int) -> bool:
     return not (pc and ev.it_active and not ev.it_last)
 
 
+def setend_little(form: str, word: int) -> bool:
+    """SETEND LE with every should-be-zero bit clear, the one SETEND the profile
+    runs (a NOP, in an IT block too): the endianness is already little."""
+    if form == "SETEND_A1":
+        return word == 0xF1010000
+    return form == "SETEND_T1" and word == 0xB6500000
+
+
+def measured_neighbour(isa: str, word: int, form: str | None) -> int:
+    """The word a Cortex-A72 executes in place of one the profile or the decode
+    index leaves out, or the word itself (decode.cpp, measured_neighbour): an A32
+    LDM or STM of user registers with W clear is the one without the S bit; an
+    A32 LDRD or STRD with P clear and W set that no row owns is the one with W
+    clear; a T32 STRD (immediate) with the PC as the base that the index leaves
+    out is the one with another base register, to be named the PC again."""
+    if isa == "A32":
+        if word >> 28 == 0xF:
+            return word
+        if form is not None:
+            if form in ("LDM_u_A1_AS", "STM_u_A1_AS") and not word >> 21 & 1:
+                return word & ~(1 << 22)
+            return word
+        return word & ~(1 << 21) if word & 0x0F3000D0 == 0x002000D0 else word
+    if isa == "T32" and form is None:
+        half = word >> 16
+        if half & 0xFE50 == 0xE840 and half & 0xF == 0xF and (half >> 8 & 1 or half >> 5 & 1):
+            base = 0
+            while base in (word >> 12 & 0xF, word >> 8 & 0xF):
+                base += 1
+            return word & ~0x000F0000 | base << 16
+    return word
+
+
 def reserved_hint_violation(isa: str, word: int) -> bool:
     """The should-be bits of the hint spaces that the decode index leaves out: a
     reserved hint whose SBO or SBZ bits differ is UNPREDICTABLE."""
@@ -274,14 +346,18 @@ def msr_mask(fields: dict, word: int) -> int:
 
 def coprocessor_register(form: str, word: int) -> str:
     """The register a permitted coprocessor access names."""
-    if not word >> 8 & 1:
-        return "none"  # coprocessor 14
     read = word >> 20 & 1
     opc1 = word >> 21 & 7
     crn = word >> 16 & 0xF
     crm = word & 0xF
     opc2 = word >> 5 & 7
     kind = form.split("_")[0]
+    if not word >> 8 & 1:
+        # Coprocessor 14: the Jazelle ID register, which reads zero.
+        jidr = kind == "MRC" and read and opc1 == 7 and crn == 0 and crm == 0 and opc2 == 0
+        return "read_zero" if jidr else "none"
+    if kind == "MRC" and read and opc1 == 0 and crn == 9 and crm == 14 and opc2 == 0:
+        return "read_zero"  # PMUSERENR
     if kind == "MRC" and read and opc1 == 0 and crm == 0:
         return {(13, 3): "tpidruro", (13, 2): "tpidrurw_read", (14, 0): "cntfrq"}.get(
             (crn, opc2), "none"

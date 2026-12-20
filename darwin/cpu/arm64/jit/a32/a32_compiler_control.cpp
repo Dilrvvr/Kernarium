@@ -313,6 +313,20 @@ A32Compiler::Flow A32Compiler::emit_coprocessor() {
     done(dest);
     return Flow::next;
   }
+  case SysReg::read_zero: {
+    const unsigned t = static_cast<unsigned>(o.t);
+    if (t == 15U) {
+      // MRC to the PC transfers the flags: zero clears N, Z, C and V.
+      emit(enc::movz(0, 0));
+      emit(enc::msr_nzcv(0));
+      store_flags();
+      return Flow::next;
+    }
+    const auto dest = def(t, false, fallback_n);
+    emit(enc::movz(dest.native.host, 0));
+    done(dest);
+    return Flow::next;
+  }
   case SysReg::tpidrurw_write: {
     const unsigned source = use(static_cast<unsigned>(o.t), fallback_n);
     emitter_.store_x(source, 15, offsetof(CpuState, tls));
