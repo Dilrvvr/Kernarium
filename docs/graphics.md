@@ -288,6 +288,19 @@ pass through these paths. Object creation (the create-info of pipelines,
 pipeline layouts, descriptor set layouts, render passes, query pools and
 descriptor update templates, and what an image view names beyond its aspects,
 levels and layers) and the other `vkGet*` commands are not covered.
+The renderer's input validation (`vkr_validate`) ends the context of a command
+that breaks a Vulkan valid-usage rule which the device's own limits or the
+command's own arrays decide: viewport, scissor, vertex-binding, descriptor-set
+and push-constant ranges, vertex input, colour and layer counts of a rendering
+and of a framebuffer, clear rectangles, render pass, pipeline layout,
+descriptor set layout and descriptor pool creation, specialization entries,
+image view ranges, and a `pNext` chain that repeats a structure type. It logs
+the command and the rule once and refuses only input a rule makes invalid: a
+field the specification says the device ignores is served, such as the
+inheritance info of a primary command buffer, of one that continues no render
+pass, or of one that names a render pass. A valid call pays integer compares on
+values its handler already reads; the limits are the physical device's, copied
+when the device is created.
 `vkCreatePipelineCache` ignores guest data and `vkGetPipelineCacheData` returns
 an empty cache so guests cannot feed serialized pipelines to the host driver
 (guest SPIR-V still enters SPIR-V-to-NIR).

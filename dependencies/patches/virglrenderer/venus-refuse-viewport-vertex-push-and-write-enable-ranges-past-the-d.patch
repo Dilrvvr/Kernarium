@@ -1,0 +1,455 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 12:18:30 +0900
+Subject: [PATCH] venus: refuse viewport, vertex, push and write-enable ranges
+ past the device
+
+The recording commands below end the context when an argument reaches
+past a limit the device reports, before the driver sees it:
+
+- vkCmdSetViewport, vkCmdSetScissor: first plus count beyond
+  maxViewports (VUID-vkCmdSetViewport-firstViewport-01223,
+  VUID-vkCmdSetScissor-firstScissor-00592); vkCmdSetViewportWithCount,
+  vkCmdSetScissorWithCount: count beyond it (-03394, -03397);
+- vkCmdBindVertexBuffers, vkCmdBindVertexBuffers2,
+  vkCmdBindVertexBuffers3KHR: first plus count beyond
+  maxVertexInputBindings (VUID-vkCmdBindVertexBuffers-firstBinding-
+  00625, VUID-vkCmdBindVertexBuffers2-firstBinding-03356,
+  VUID-vkCmdBindVertexBuffers3KHR-firstBinding-13071), and a stride
+  beyond maxVertexInputBindingStride, in pStrides of the second and in
+  a binding of the third that sets one (VUID-vkCmdBindVertexBuffers2-
+  pStrides-03362, VUID-VkBindVertexBuffer3InfoKHR-setStride-13126);
+- vkCmdSetVertexInputEXT: a count, binding, location, stride or offset
+  beyond the vertex input limits (VUID-vkCmdSetVertexInputEXT-
+  vertexBindingDescriptionCount-04791, -vertexAttributeDescription
+  Count-04792, VUID-VkVertexInputBindingDescription2EXT-binding-04796,
+  -stride-04797, VUID-VkVertexInputAttributeDescription2EXT-location-
+  06228, -binding-06229, -offset-06230);
+- vkCmdBindDescriptorSets, vkCmdBindDescriptorSets2: first set plus
+  count beyond maxBoundDescriptorSets (VUID-vkCmdBindDescriptorSets-
+  firstSet-00360, VUID-VkBindDescriptorSetsInfo-firstSet-00360), which
+  no layout has more sets than; vkCmdPushDescriptorSet,
+  vkCmdPushDescriptorSet2: a set at or beyond it (-set-00364);
+- vkCmdPushConstants, vkCmdPushConstants2: an offset or size beyond
+  maxPushConstantsSize (VUID-vkCmdPushConstants-offset-00370, -size-
+  00371 and the VkPushConstantsInfo ones), an offset or size that is
+  not a multiple of four (-00368, -00369) and a size of zero
+  (-size-arraylength);
+- vkCmdSetColorWriteEnableEXT: a count beyond maxColorAttachments
+  (VUID-vkCmdSetColorWriteEnableEXT-attachmentCount-06656).
+
+A count of zero, and a range that ends at the limit, are served. The
+specification states no limit for the first attachment and count of
+vkCmdSetColorBlend*EXT and vkCmdSetColorWriteMaskEXT, so they are not
+checked. Each check is an integer compare, done in 64 bits where two
+arguments are added, on arguments and on the limits the device holds.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/venus/vkr_command_buffer.c | 176 ++++++++++++++++++++++++++++++---
+ src/venus/vkr_validate.c       |  49 +++++++++
+ src/venus/vkr_validate.h       |  17 ++++
+ 3 files changed, 226 insertions(+), 16 deletions(-)
+
+diff --git a/src/venus/vkr_command_buffer.c b/src/venus/vkr_command_buffer.c
+index 6619e776c03867aa539c20c6550c83c0f5ae775b..5025b4f40c4cffbdb3c56c73e4742ac5b52630c9 100644
+--- a/src/venus/vkr_command_buffer.c
++++ b/src/venus/vkr_command_buffer.c
+@@ -23,6 +23,11 @@
+       _vk->cmd_name(args->commandBuffer, ##__VA_ARGS__);                                 \
+    } while (0)
+ 
++/* The limits of the device a command buffer was made on.  The handler reads
++ * the command buffer's device for the driver's entry point as well. */
++#define VKR_CMD_LIMITS(args)                                                             \
++   (&vkr_command_buffer_from_handle((args)->commandBuffer)->device->limits)
++
+ static void
+ vkr_dispatch_vkCreateCommandPool(struct vn_dispatch_context *dispatch,
+                                  struct vn_command_vkCreateCommandPool *args)
+@@ -163,17 +168,29 @@ vkr_dispatch_vkCmdBindPipeline(UNUSED struct vn_dispatch_context *dispatch,
+ }
+ 
+ static void
+-vkr_dispatch_vkCmdSetViewport(UNUSED struct vn_dispatch_context *dispatch,
++vkr_dispatch_vkCmdSetViewport(struct vn_dispatch_context *dispatch,
+                               struct vn_command_vkCmdSetViewport *args)
+ {
++   if (!VKR_VALIDATE(dispatch->data,
++                     vkr_validate_range_fits(args->firstViewport, args->viewportCount,
++                                             VKR_CMD_LIMITS(args)->max_viewports),
++                     "vkCmdSetViewport", "VUID-vkCmdSetViewport-firstViewport-01223"))
++      return;
++
+    VKR_CMD_CALL(CmdSetViewport, args, args->firstViewport, args->viewportCount,
+                 args->pViewports);
+ }
+ 
+ static void
+-vkr_dispatch_vkCmdSetScissor(UNUSED struct vn_dispatch_context *dispatch,
++vkr_dispatch_vkCmdSetScissor(struct vn_dispatch_context *dispatch,
+                              struct vn_command_vkCmdSetScissor *args)
+ {
++   if (!VKR_VALIDATE(dispatch->data,
++                     vkr_validate_range_fits(args->firstScissor, args->scissorCount,
++                                             VKR_CMD_LIMITS(args)->max_viewports),
++                     "vkCmdSetScissor", "VUID-vkCmdSetScissor-firstScissor-00592"))
++      return;
++
+    VKR_CMD_CALL(CmdSetScissor, args, args->firstScissor, args->scissorCount,
+                 args->pScissors);
+ }
+@@ -229,9 +246,20 @@ vkr_dispatch_vkCmdSetStencilReference(UNUSED struct vn_dispatch_context *dispatc
+ }
+ 
+ static void
+-vkr_dispatch_vkCmdBindDescriptorSets(UNUSED struct vn_dispatch_context *dispatch,
++vkr_dispatch_vkCmdBindDescriptorSets(struct vn_dispatch_context *dispatch,
+                                      struct vn_command_vkCmdBindDescriptorSets *args)
+ {
++   /* The bound is the device's: the most sets any layout has (00286).  The
++    * layout's own set count is the narrower bound, which the layer does not
++    * record. */
++   if (!VKR_VALIDATE(dispatch->data,
++                     vkr_validate_range_fits(
++                        args->firstSet, args->descriptorSetCount,
++                        VKR_CMD_LIMITS(args)->max_bound_descriptor_sets),
++                     "vkCmdBindDescriptorSets",
++                     "VUID-vkCmdBindDescriptorSets-firstSet-00360"))
++      return;
++
+    VKR_CMD_CALL(CmdBindDescriptorSets, args, args->pipelineBindPoint, args->layout,
+                 args->firstSet, args->descriptorSetCount, args->pDescriptorSets,
+                 args->dynamicOffsetCount, args->pDynamicOffsets);
+@@ -245,9 +273,16 @@ vkr_dispatch_vkCmdBindIndexBuffer(UNUSED struct vn_dispatch_context *dispatch,
+ }
+ 
+ static void
+-vkr_dispatch_vkCmdBindVertexBuffers(UNUSED struct vn_dispatch_context *dispatch,
++vkr_dispatch_vkCmdBindVertexBuffers(struct vn_dispatch_context *dispatch,
+                                     struct vn_command_vkCmdBindVertexBuffers *args)
+ {
++   if (!VKR_VALIDATE(
++          dispatch->data,
++          vkr_validate_range_fits(args->firstBinding, args->bindingCount,
++                                  VKR_CMD_LIMITS(args)->max_vertex_input_bindings),
++          "vkCmdBindVertexBuffers", "VUID-vkCmdBindVertexBuffers-firstBinding-00625"))
++      return;
++
+    VKR_CMD_CALL(CmdBindVertexBuffers, args, args->firstBinding, args->bindingCount,
+                 args->pBuffers, args->pOffsets);
+ }
+@@ -512,9 +547,24 @@ vkr_dispatch_vkCmdCopyQueryPoolResults(UNUSED struct vn_dispatch_context *dispat
+ }
+ 
+ static void
+-vkr_dispatch_vkCmdPushConstants(UNUSED struct vn_dispatch_context *dispatch,
++vkr_dispatch_vkCmdPushConstants(struct vn_dispatch_context *dispatch,
+                                 struct vn_command_vkCmdPushConstants *args)
+ {
++   const struct vkr_validate_limits *limits = VKR_CMD_LIMITS(args);
++
++   if (!VKR_VALIDATE(dispatch->data, !(args->offset & 3), "vkCmdPushConstants",
++                     "VUID-vkCmdPushConstants-offset-00368") ||
++       !VKR_VALIDATE(dispatch->data, !(args->size & 3), "vkCmdPushConstants",
++                     "VUID-vkCmdPushConstants-size-00369") ||
++       !VKR_VALIDATE(dispatch->data, args->size > 0, "vkCmdPushConstants",
++                     "VUID-vkCmdPushConstants-size-arraylength") ||
++       !VKR_VALIDATE(dispatch->data, args->offset < limits->max_push_constants_size,
++                     "vkCmdPushConstants", "VUID-vkCmdPushConstants-offset-00370") ||
++       !VKR_VALIDATE(dispatch->data,
++                     args->size <= limits->max_push_constants_size - args->offset,
++                     "vkCmdPushConstants", "VUID-vkCmdPushConstants-size-00371"))
++      return;
++
+    VKR_CMD_CALL(CmdPushConstants, args, args->layout, args->stageFlags, args->offset,
+                 args->size, args->pValues);
+ }
+@@ -707,9 +757,26 @@ vkr_dispatch_vkCmdDrawIndirectByteCountEXT(
+ }
+ 
+ static void
+-vkr_dispatch_vkCmdBindVertexBuffers2(UNUSED struct vn_dispatch_context *dispatch,
++vkr_dispatch_vkCmdBindVertexBuffers2(struct vn_dispatch_context *dispatch,
+                                      struct vn_command_vkCmdBindVertexBuffers2 *args)
+ {
++   if (!VKR_VALIDATE(
++          dispatch->data,
++          vkr_validate_range_fits(args->firstBinding, args->bindingCount,
++                                  VKR_CMD_LIMITS(args)->max_vertex_input_bindings),
++          "vkCmdBindVertexBuffers2", "VUID-vkCmdBindVertexBuffers2-firstBinding-03356"))
++      return;
++
++   if (args->pStrides) {
++      const VkDeviceSize max_stride = VKR_CMD_LIMITS(args)->max_vertex_input_binding_stride;
++      for (uint32_t i = 0; i < args->bindingCount; i++) {
++         if (!VKR_VALIDATE(dispatch->data, args->pStrides[i] <= max_stride,
++                           "vkCmdBindVertexBuffers2",
++                           "VUID-vkCmdBindVertexBuffers2-pStrides-03362"))
++            return;
++      }
++   }
++
+    VKR_CMD_CALL(CmdBindVertexBuffers2, args, args->firstBinding, args->bindingCount,
+                 args->pBuffers, args->pOffsets, args->pSizes, args->pStrides);
+ }
+@@ -773,9 +840,14 @@ vkr_dispatch_vkCmdSetPrimitiveTopology(UNUSED struct vn_dispatch_context *dispat
+ }
+ 
+ static void
+-vkr_dispatch_vkCmdSetScissorWithCount(UNUSED struct vn_dispatch_context *dispatch,
++vkr_dispatch_vkCmdSetScissorWithCount(struct vn_dispatch_context *dispatch,
+                                       struct vn_command_vkCmdSetScissorWithCount *args)
+ {
++   if (!VKR_VALIDATE(
++          dispatch->data, args->scissorCount <= VKR_CMD_LIMITS(args)->max_viewports,
++          "vkCmdSetScissorWithCount", "VUID-vkCmdSetScissorWithCount-scissorCount-03397"))
++      return;
++
+    VKR_CMD_CALL(CmdSetScissorWithCount, args, args->scissorCount, args->pScissors);
+ }
+ 
+@@ -795,9 +867,15 @@ vkr_dispatch_vkCmdSetStencilTestEnable(UNUSED struct vn_dispatch_context *dispat
+ }
+ 
+ static void
+-vkr_dispatch_vkCmdSetViewportWithCount(UNUSED struct vn_dispatch_context *dispatch,
++vkr_dispatch_vkCmdSetViewportWithCount(struct vn_dispatch_context *dispatch,
+                                        struct vn_command_vkCmdSetViewportWithCount *args)
+ {
++   if (!VKR_VALIDATE(dispatch->data,
++                     args->viewportCount <= VKR_CMD_LIMITS(args)->max_viewports,
++                     "vkCmdSetViewportWithCount",
++                     "VUID-vkCmdSetViewportWithCount-viewportCount-03394"))
++      return;
++
+    VKR_CMD_CALL(CmdSetViewportWithCount, args, args->viewportCount, args->pViewports);
+ }
+ 
+@@ -941,7 +1019,10 @@ static void
+ vkr_dispatch_vkCmdPushDescriptorSet(struct vn_dispatch_context *dispatch,
+                                     struct vn_command_vkCmdPushDescriptorSet *args)
+ {
+-   if (vkr_context_refuse_incomplete_writes(dispatch->data, "vkCmdPushDescriptorSet",
++   if (!VKR_VALIDATE(dispatch->data,
++                     args->set < VKR_CMD_LIMITS(args)->max_bound_descriptor_sets,
++                     "vkCmdPushDescriptorSet", "VUID-vkCmdPushDescriptorSet-set-00364") ||
++       vkr_context_refuse_incomplete_writes(dispatch->data, "vkCmdPushDescriptorSet",
+                                             args->descriptorWriteCount,
+                                             args->pDescriptorWrites))
+       return;
+@@ -952,17 +1033,29 @@ vkr_dispatch_vkCmdPushDescriptorSet(struct vn_dispatch_context *dispatch,
+ 
+ static void
+ vkr_dispatch_vkCmdSetColorWriteEnableEXT(
+-   UNUSED struct vn_dispatch_context *dispatch,
++   struct vn_dispatch_context *dispatch,
+    struct vn_command_vkCmdSetColorWriteEnableEXT *args)
+ {
++   if (!VKR_VALIDATE(dispatch->data,
++                     args->attachmentCount <= VKR_CMD_LIMITS(args)->max_color_attachments,
++                     "vkCmdSetColorWriteEnableEXT",
++                     "VUID-vkCmdSetColorWriteEnableEXT-attachmentCount-06656"))
++      return;
++
+    VKR_CMD_CALL(CmdSetColorWriteEnableEXT, args, args->attachmentCount,
+                 args->pColorWriteEnables);
+ }
+ 
+ static void
+-vkr_dispatch_vkCmdSetVertexInputEXT(UNUSED struct vn_dispatch_context *dispatch,
++vkr_dispatch_vkCmdSetVertexInputEXT(struct vn_dispatch_context *dispatch,
+                                     struct vn_command_vkCmdSetVertexInputEXT *args)
+ {
++   if (!vkr_validate_vertex_input(
++          dispatch->data, VKR_CMD_LIMITS(args), args->vertexBindingDescriptionCount,
++          args->pVertexBindingDescriptions, args->vertexAttributeDescriptionCount,
++          args->pVertexAttributeDescriptions))
++      return;
++
+    VKR_CMD_CALL(CmdSetVertexInputEXT, args, args->vertexBindingDescriptionCount,
+                 args->pVertexBindingDescriptions, args->vertexAttributeDescriptionCount,
+                 args->pVertexAttributeDescriptions);
+@@ -1196,16 +1289,45 @@ vkr_dispatch_vkCmdSetRenderingInputAttachmentIndices(
+ }
+ 
+ static void
+-vkr_dispatch_vkCmdBindDescriptorSets2(UNUSED struct vn_dispatch_context *dispatch,
++vkr_dispatch_vkCmdBindDescriptorSets2(struct vn_dispatch_context *dispatch,
+                                       struct vn_command_vkCmdBindDescriptorSets2 *args)
+ {
++   const VkBindDescriptorSetsInfo *info = args->pBindDescriptorSetsInfo;
++
++   if (!VKR_VALIDATE(dispatch->data,
++                     vkr_validate_range_fits(
++                        info->firstSet, info->descriptorSetCount,
++                        VKR_CMD_LIMITS(args)->max_bound_descriptor_sets),
++                     "vkCmdBindDescriptorSets2",
++                     "VUID-VkBindDescriptorSetsInfo-firstSet-00360"))
++      return;
++
+    VKR_CMD_CALL(CmdBindDescriptorSets2, args, args->pBindDescriptorSetsInfo);
+ }
+ 
+ static void
+-vkr_dispatch_vkCmdPushConstants2(UNUSED struct vn_dispatch_context *dispatch,
++vkr_dispatch_vkCmdPushConstants2(struct vn_dispatch_context *dispatch,
+                                  struct vn_command_vkCmdPushConstants2 *args)
+ {
++   if (VKR_REFUSE_NULL_HANDLE(dispatch->data, args->pPushConstantsInfo))
++      return;
++
++   const struct vkr_validate_limits *limits = VKR_CMD_LIMITS(args);
++   const VkPushConstantsInfo *info = args->pPushConstantsInfo;
++
++   if (!VKR_VALIDATE(dispatch->data, !(info->offset & 3), "vkCmdPushConstants2",
++                     "VUID-VkPushConstantsInfo-offset-00368") ||
++       !VKR_VALIDATE(dispatch->data, !(info->size & 3), "vkCmdPushConstants2",
++                     "VUID-VkPushConstantsInfo-size-00369") ||
++       !VKR_VALIDATE(dispatch->data, info->size > 0, "vkCmdPushConstants2",
++                     "VUID-VkPushConstantsInfo-size-arraylength") ||
++       !VKR_VALIDATE(dispatch->data, info->offset < limits->max_push_constants_size,
++                     "vkCmdPushConstants2", "VUID-VkPushConstantsInfo-offset-00370") ||
++       !VKR_VALIDATE(dispatch->data,
++                     info->size <= limits->max_push_constants_size - info->offset,
++                     "vkCmdPushConstants2", "VUID-VkPushConstantsInfo-size-00371"))
++      return;
++
+    VKR_CMD_CALL(CmdPushConstants2, args, args->pPushConstantsInfo);
+ }
+ 
+@@ -1214,6 +1336,11 @@ vkr_dispatch_vkCmdPushDescriptorSet2(struct vn_dispatch_context *dispatch,
+                                      struct vn_command_vkCmdPushDescriptorSet2 *args)
+ {
+    if (VKR_REFUSE_NULL_HANDLE(dispatch->data, args->pPushDescriptorSetInfo) ||
++       !VKR_VALIDATE(dispatch->data,
++                     args->pPushDescriptorSetInfo->set <
++                        VKR_CMD_LIMITS(args)->max_bound_descriptor_sets,
++                     "vkCmdPushDescriptorSet2",
++                     "VUID-VkPushDescriptorSetInfo-set-00364") ||
+        vkr_context_refuse_incomplete_writes(
+           dispatch->data, "vkCmdPushDescriptorSet2",
+           args->pPushDescriptorSetInfo->descriptorWriteCount,
+@@ -1478,10 +1605,27 @@ vkr_dispatch_vkCmdBindIndexBuffer3KHR(
+ }
+ 
+ static void
+-vkr_dispatch_vkCmdBindVertexBuffers3KHR(
+-   UNUSED struct vn_dispatch_context *dispatch,
+-   struct vn_command_vkCmdBindVertexBuffers3KHR *args)
++vkr_dispatch_vkCmdBindVertexBuffers3KHR(struct vn_dispatch_context *dispatch,
++                                        struct vn_command_vkCmdBindVertexBuffers3KHR *args)
+ {
++   if (!VKR_VALIDATE(
++          dispatch->data,
++          vkr_validate_range_fits(args->firstBinding, args->bindingCount,
++                                  VKR_CMD_LIMITS(args)->max_vertex_input_bindings),
++          "vkCmdBindVertexBuffers3KHR",
++          "VUID-vkCmdBindVertexBuffers3KHR-firstBinding-13071"))
++      return;
++
++   const VkDeviceSize max_stride = VKR_CMD_LIMITS(args)->max_vertex_input_binding_stride;
++   for (uint32_t i = 0; i < args->bindingCount; i++) {
++      const VkBindVertexBuffer3InfoKHR *binding = &args->pBindingInfos[i];
++      if (!VKR_VALIDATE(dispatch->data,
++                        !binding->setStride || binding->addressRange.stride <= max_stride,
++                        "vkCmdBindVertexBuffers3KHR",
++                        "VUID-VkBindVertexBuffer3InfoKHR-setStride-13126"))
++         return;
++   }
++
+    VKR_CMD_CALL(CmdBindVertexBuffers3KHR, args, args->firstBinding,
+                 args->bindingCount, args->pBindingInfos);
+ }
+diff --git a/src/venus/vkr_validate.c b/src/venus/vkr_validate.c
+index ecaf10bda2a4fe1f382fcbfd01dcd2317219435b..e8dc1a99b13f3495145cc63e2d62be8beff9de03 100644
+--- a/src/venus/vkr_validate.c
++++ b/src/venus/vkr_validate.c
+@@ -1144,3 +1144,52 @@ vkr_validate_descriptor_set_allocate_info(struct vkr_context *ctx,
+                         "VUID-VkDescriptorSetVariableDescriptorCountAllocateInfo-"
+                         "pDescriptorCounts-parameter"));
+ }
++
++bool
++vkr_validate_vertex_input(struct vkr_context *ctx,
++                          const struct vkr_validate_limits *limits,
++                          uint32_t binding_count,
++                          const VkVertexInputBindingDescription2EXT *bindings,
++                          uint32_t attribute_count,
++                          const VkVertexInputAttributeDescription2EXT *attributes)
++{
++   static const char command[] = "vkCmdSetVertexInputEXT";
++
++   if (!VKR_VALIDATE(ctx, binding_count <= limits->max_vertex_input_bindings, command,
++                     "VUID-vkCmdSetVertexInputEXT-vertexBindingDescriptionCount-04791") ||
++       !VKR_VALIDATE(
++          ctx, attribute_count <= limits->max_vertex_input_attributes, command,
++          "VUID-vkCmdSetVertexInputEXT-vertexAttributeDescriptionCount-04792") ||
++       !VKR_VALIDATE(
++          ctx, !binding_count || bindings, command,
++          "VUID-vkCmdSetVertexInputEXT-pVertexBindingDescriptions-parameter") ||
++       !VKR_VALIDATE(
++          ctx, !attribute_count || attributes, command,
++          "VUID-vkCmdSetVertexInputEXT-pVertexAttributeDescriptions-parameter"))
++      return false;
++
++   for (uint32_t i = 0; i < binding_count; i++) {
++      if (!VKR_VALIDATE(ctx, bindings[i].binding < limits->max_vertex_input_bindings,
++                        command,
++                        "VUID-VkVertexInputBindingDescription2EXT-binding-04796") ||
++          !VKR_VALIDATE(ctx,
++                        bindings[i].stride <= limits->max_vertex_input_binding_stride,
++                        command, "VUID-VkVertexInputBindingDescription2EXT-stride-04797"))
++         return false;
++   }
++
++   for (uint32_t i = 0; i < attribute_count; i++) {
++      if (!VKR_VALIDATE(ctx, attributes[i].location < limits->max_vertex_input_attributes,
++                        command,
++                        "VUID-VkVertexInputAttributeDescription2EXT-location-06228") ||
++          !VKR_VALIDATE(ctx, attributes[i].binding < limits->max_vertex_input_bindings,
++                        command,
++                        "VUID-VkVertexInputAttributeDescription2EXT-binding-06229") ||
++          !VKR_VALIDATE(
++             ctx, attributes[i].offset <= limits->max_vertex_input_attribute_offset,
++             command, "VUID-VkVertexInputAttributeDescription2EXT-offset-06230"))
++         return false;
++   }
++
++   return true;
++}
+diff --git a/src/venus/vkr_validate.h b/src/venus/vkr_validate.h
+index 460a727414a0cb4f3bf0443f6cbae5916084d09c..ef03a3b65cc0656a07ea97f1e57f39828f5c2609 100644
+--- a/src/venus/vkr_validate.h
++++ b/src/venus/vkr_validate.h
+@@ -110,6 +110,15 @@ vkr_validate_pnext(struct vkr_context *ctx,
+           vkr_validate_pnext_scan(ctx, command, rule, pnext, slots, slot_count);
+ }
+ 
++/* A range of slots that starts at `first` and holds `count` lies within the
++ * `limit` slots there are.  The sum is made in 64 bits, so that no pair
++ * wraps. */
++static inline bool
++vkr_validate_range_fits(uint32_t first, uint32_t count, uint32_t limit)
++{
++   return (uint64_t)first + count <= limit;
++}
++
+ /* Recording commands.  Each takes the decoded arguments and returns false
+  * after ending the context. */
+ 
+@@ -153,6 +162,14 @@ vkr_validate_command_buffer_begin_info(struct vkr_context *ctx,
+                                        VkCommandBufferLevel level,
+                                        const VkCommandBufferBeginInfo *info);
+ 
++bool
++vkr_validate_vertex_input(struct vkr_context *ctx,
++                          const struct vkr_validate_limits *limits,
++                          uint32_t binding_count,
++                          const VkVertexInputBindingDescription2EXT *bindings,
++                          uint32_t attribute_count,
++                          const VkVertexInputAttributeDescription2EXT *attributes);
++
+ /* Creation commands.  Each takes the decoded create info, before the driver
+  * sees it, and returns false after ending the context. */
+ 

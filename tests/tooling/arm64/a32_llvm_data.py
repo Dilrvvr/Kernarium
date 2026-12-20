@@ -196,6 +196,8 @@ POLICY_WORDS = tuple(
         (0xEE070F9A, "cp15_dsb"),
         (0xEE070F95, "cp15_isb"),
         (0xEC510F1E, "cntvct"),
+        (0xEE191F1E, "read_zero"),
+        (0xEEF01E10, "read_zero"),
     )
     for isa in ("A32", "T32")
 )
@@ -245,6 +247,8 @@ def build_samples(
                         continue
                     seen.add((isa, word))
                     expected = reference.decode(isa, word, 0, features)
+                    if reference.neighbour:
+                        continue  # decoded as another form; the decoder tests and pins hold it
                     sample = Sample(isa, word, row.kind, form.name, clean, False, "-", False)
                     sample.expected = expected
                     # An UNPREDICTABLE word that a measured core runs is picked as the
@@ -270,6 +274,8 @@ def build_samples(
         samples.append(sample)
     for sample in violation_samples(model, seed):
         sample.expected = reference.decode(sample.isa, sample.word, 0, features)
+        if reference.neighbour:
+            continue  # decoded as another form; the decoder tests and pins hold it
         samples.append(sample)
     decode_samples(tool, runner, [s for s in samples if not s.violation])
     return samples
@@ -394,6 +400,8 @@ def t16_reference(model: tm.Model, reference, features: set[str], tool: Path, ru
 # An instruction the reference accepts and LLVM rejects must be listed here.
 LLVM_REJECTS_ACCEPTED = {
     "ReservedHint": "the reserved hint space executes as a NOP; LLVM rejects it",
+    "LDM_u": "an LDM of user registers with an empty list is a NOP on a Cortex-A72; LLVM rejects it",
+    "STM_u": "an STM of user registers with an empty list is a NOP on a Cortex-A72; LLVM rejects it",
 }
 # A word in an allocated encoding that the reference calls unallocated (a
 # Decode UNDEFINED) while LLVM decodes it.

@@ -1,0 +1,113 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 12:07:09 +0900
+Subject: [PATCH] venus: refuse a specialization entry that reaches past its
+ data
+
+vkCreateGraphicsPipelines, vkCreateComputePipelines and
+vkCreateRayTracingPipelinesKHR refuse a shader stage whose
+specialization entry starts at or after the end of the data
+(VUID-VkSpecializationInfo-offset-00773) or is longer than the data that
+follows its offset (-pMapEntries-00774), and one that names entries or
+data it does not send (-pMapEntries-parameter, -pData-parameter).
+
+The check runs when a pipeline is made. The entry's own offset and size
+are all it reads.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/venus/vkr_pipeline.c | 10 +++++++++-
+ src/venus/vkr_validate.c | 30 ++++++++++++++++++++++++++++++
+ src/venus/vkr_validate.h |  8 ++++++++
+ 3 files changed, 47 insertions(+), 1 deletion(-)
+
+diff --git a/src/venus/vkr_pipeline.c b/src/venus/vkr_pipeline.c
+index 92f6ce3ff724e3642a308628a98de8207ecb6148..fee068880b6d04357128883ccb6765ed9f15420a 100644
+--- a/src/venus/vkr_pipeline.c
++++ b/src/venus/vkr_pipeline.c
+@@ -237,7 +237,9 @@ vkr_dispatch_vkCreateGraphicsPipelines(struct vn_dispatch_context *dispatch,
+          vkr_context_set_fatal(ctx);
+          return;
+       }
+-      if (!vkr_validate_graphics_pipeline_create_info(ctx, &dev->limits, info))
++      if (!vkr_validate_graphics_pipeline_create_info(ctx, &dev->limits, info) ||
++          !vkr_validate_pipeline_stage_specializations(ctx, "vkCreateGraphicsPipelines",
++                                                       info->stageCount, info->pStages))
+          return;
+    }
+ 
+@@ -263,6 +265,9 @@ vkr_dispatch_vkCreateComputePipelines(struct vn_dispatch_context *dispatch,
+          vkr_context_set_fatal(ctx);
+          return;
+       }
++      if (!vkr_validate_pipeline_stage_specializations(ctx, "vkCreateComputePipelines", 1,
++                                                       &info->stage))
++         return;
+    }
+ 
+    if (!vkr_compute_pipeline_create_array(ctx, args, &arr))
+@@ -295,6 +300,9 @@ vkr_dispatch_vkCreateRayTracingPipelinesKHR(
+          vkr_context_set_fatal(ctx);
+          return;
+       }
++      if (!vkr_validate_pipeline_stage_specializations(
++             ctx, "vkCreateRayTracingPipelinesKHR", info->stageCount, info->pStages))
++         return;
+    }
+ 
+    if (!vkr_ray_tracing_pipeline_create_array(ctx, args, &arr))
+diff --git a/src/venus/vkr_validate.c b/src/venus/vkr_validate.c
+index b3f9f0ac2fdd58600d52e33591d03045716a64eb..b7e72abdead94ea625886dc584d33557c124a014 100644
+--- a/src/venus/vkr_validate.c
++++ b/src/venus/vkr_validate.c
+@@ -607,3 +607,33 @@ vkr_validate_graphics_pipeline_create_info(struct vkr_context *ctx,
+ 
+    return true;
+ }
++
++bool
++vkr_validate_pipeline_stage_specializations(struct vkr_context *ctx,
++                                            const char *command,
++                                            uint32_t stage_count,
++                                            const VkPipelineShaderStageCreateInfo *stages)
++{
++   for (uint32_t i = 0; i < stage_count; i++) {
++      const VkSpecializationInfo *info = stages[i].pSpecializationInfo;
++      if (!info)
++         continue;
++
++      if (!VKR_VALIDATE(ctx, !info->mapEntryCount || info->pMapEntries, command,
++                        "VUID-VkSpecializationInfo-pMapEntries-parameter") ||
++          !VKR_VALIDATE(ctx, !info->dataSize || info->pData, command,
++                        "VUID-VkSpecializationInfo-pData-parameter"))
++         return false;
++
++      for (uint32_t e = 0; e < info->mapEntryCount; e++) {
++         const VkSpecializationMapEntry *entry = &info->pMapEntries[e];
++         if (!VKR_VALIDATE(ctx, entry->offset < info->dataSize, command,
++                           "VUID-VkSpecializationInfo-offset-00773") ||
++             !VKR_VALIDATE(ctx, entry->size <= info->dataSize - entry->offset, command,
++                           "VUID-VkSpecializationInfo-pMapEntries-00774"))
++            return false;
++      }
++   }
++
++   return true;
++}
+diff --git a/src/venus/vkr_validate.h b/src/venus/vkr_validate.h
+index 5787507a08a8ff495c274fe9a9ed2bc98487e35e..efcece747adb9a977ff5286a45a3a40163b96bd5 100644
+--- a/src/venus/vkr_validate.h
++++ b/src/venus/vkr_validate.h
+@@ -179,4 +179,12 @@ vkr_validate_graphics_pipeline_create_info(struct vkr_context *ctx,
+                                            const struct vkr_validate_limits *limits,
+                                            const VkGraphicsPipelineCreateInfo *info);
+ 
++/* The specialization constants of the stages of a pipeline: each entry lies
++ * within the data that comes with it. */
++bool
++vkr_validate_pipeline_stage_specializations(struct vkr_context *ctx,
++                                            const char *command,
++                                            uint32_t stage_count,
++                                            const VkPipelineShaderStageCreateInfo *stages);
++
+ #endif /* VKR_VALIDATE_H */
