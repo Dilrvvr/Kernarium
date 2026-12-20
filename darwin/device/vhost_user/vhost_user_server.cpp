@@ -1786,6 +1786,13 @@ void VhostUserServer::forgetKeyedEntry(std::deque<KeyedRequest>::iterator entry)
         if (waiting == keyedKeys_.end())
             continue;
         waiting->second.bytes -= std::min(waiting->second.bytes, entry->cost);
+        for (const auto owner : entry->owners) {
+            auto& owners = waiting->second.owners;
+            const auto held = std::find_if(owners.begin(), owners.end(),
+                [owner](const auto& use) { return use.first == owner; });
+            if (held != owners.end() && --held->second == 0)
+                owners.erase(held);
+        }
         if (--waiting->second.requests == 0)
             keyedKeys_.erase(waiting);
     }
@@ -1843,7 +1850,7 @@ void VhostUserServer::runKeyedRequests() {
             RequestGate::Entry looking;
             if (requestGate_)
                 looking = requestGate_->enter();
-            if (looking && device_->retireDueWork() && !notifiesInBand())
+            if ((!requestGate_ || looking) && device_->retireDueWork() && !notifiesInBand())
                 drainQueueCompletions();
         }
         /* The keys of the requests that stay: whatever of theirs is younger
@@ -2332,6 +2339,14 @@ void VhostUserServer::processQueue(std::uint32_t index) {
                 if (use.requests++ == 0)
                     use.since = std::chrono::steady_clock::now();
                 use.bytes += cost;
+                for (const auto owner : verdict.owners) {
+                    const auto held = std::find_if(use.owners.begin(), use.owners.end(),
+                        [owner](const auto& entry) { return entry.first == owner; });
+                    if (held != use.owners.end())
+                        ++held->second;
+                    else
+                        use.owners.emplace_back(owner, 1U);
+                }
             }
             keyedBytes_ += cost;
             ++keyedCounts_[index];
@@ -2340,6 +2355,7 @@ void VhostUserServer::processQueue(std::uint32_t index) {
                 .queueIndex = index,
                 .request = std::move(request),
                 .keys = std::move(verdict.keys),
+                .owners = std::move(verdict.owners),
                 .cost = cost,
             });
             ++queue.lastAvailable;

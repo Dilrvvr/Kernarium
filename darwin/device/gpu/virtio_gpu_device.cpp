@@ -2109,9 +2109,12 @@ std::optional<VirtioGpuDevice::OrderingKeys> VirtioGpuDevice::orderingKeys(
         return OrderingKeys {};
     case protocol::GpuCommand::resourceCreate2d:
         return OrderingKeys {.resource = resourceNamedBy<protocol::GpuResourceCreate2d>(request)};
-    case protocol::GpuCommand::resourceUnref:
     case protocol::GpuCommand::resourceDetachBacking:
         return OrderingKeys {.resource = resourceNamedBy<protocol::GpuResourceReference>(request)};
+    case protocol::GpuCommand::resourceUnref:
+        return OrderingKeys {
+            .resource = resourceNamedBy<protocol::GpuResourceReference>(request),
+            .releases = true};
     case protocol::GpuCommand::transferToHost2d:
         return OrderingKeys {.resource = resourceNamedBy<protocol::GpuTransferToHost2d>(request)};
     case protocol::GpuCommand::resourceAttachBacking:
@@ -2126,10 +2129,15 @@ std::optional<VirtioGpuDevice::OrderingKeys> VirtioGpuDevice::orderingKeys(
     case protocol::GpuCommand::transferToHost3d:
     case protocol::GpuCommand::transferFromHost3d:
         return OrderingKeys {.resource = resourceNamedBy<protocol::GpuTransferHost3d>(request)};
+    /* The host-visible aperture is shared by every mapped blob. */
     case protocol::GpuCommand::resourceMapBlob:
-        return OrderingKeys {.resource = resourceNamedBy<protocol::GpuResourceMapBlob>(request)};
+        return OrderingKeys {
+            .resource = resourceNamedBy<protocol::GpuResourceMapBlob>(request),
+            .aperture = true};
     case protocol::GpuCommand::resourceUnmapBlob:
-        return OrderingKeys {.resource = resourceNamedBy<protocol::GpuResourceUnmapBlob>(request)};
+        return OrderingKeys {
+            .resource = resourceNamedBy<protocol::GpuResourceUnmapBlob>(request),
+            .aperture = true};
     /* What changes or presents the scanout, with a resource or with none. */
     case protocol::GpuCommand::setScanout:
         return OrderingKeys {
@@ -2144,6 +2152,18 @@ std::optional<VirtioGpuDevice::OrderingKeys> VirtioGpuDevice::orderingKeys(
         return OrderingKeys {.scanout = true};
     }
     return std::nullopt;
+}
+
+VirtioGpuDevice::ReleaseEffects VirtioGpuDevice::releaseEffects(
+    std::uint32_t resourceId) const noexcept
+{
+    ReleaseEffects effects;
+    effects.scanout = resourceId != 0 && scanoutResource_ == resourceId;
+    if (const auto blob = blobResources_.find(resourceId); blob != blobResources_.end()) {
+        effects.aperture =
+            blob->second.mappingState != BlobResource::MappingState::unmapped;
+    }
+    return effects;
 }
 
 std::vector<std::uint32_t> VirtioGpuDevice::contextsHolding(

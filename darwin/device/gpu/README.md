@@ -75,14 +75,25 @@ guest that relies on the host serving contexts in the order it queued them
 leaves the option off.
 
 What is kept stays in order by keys. A request declares the keys it touches:
-its context (when not 0), every resource it names, and the scanout for what
-changes or presents one. `VirtioGpuDevice::orderingKeys` states them for every
-command, and a unit test walks every command. Requests that share a key run in
-arrival order, so a request of the control queue with a key in common with a
-kept one is kept behind it, whatever its context. A request of
-the device's own context that names a resource also waits for the kept
-requests of a context that holds the resource. A key lives as long as a kept
-request carries it.
+its context (when not 0), every resource it names, the scanout for what
+changes or presents one, and the host-visible aperture for what maps or
+unmaps a blob. The release of a resource also takes the scanout when the
+resource is the one shown and the aperture when it is a mapped blob; that is
+read from the device when the request is met (`releaseEffects`).
+`VirtioGpuDevice::orderingKeys` states the rest for every command, and a unit
+test walks every command. Requests that share a key run in arrival order, so a
+request of the control queue with a key in common with a kept one is kept
+behind it, whatever its context. A request of the device's own context that
+names a resource also waits for the kept requests of the contexts that hold
+the resource, by the host's ledger and by the kept requests that name it, whose
+attachment the ledger does not know yet. A change of the scanout does not: a
+guest that parks orders what a context drew by fences, and the compositor's
+frame is not held for what another context has still to draw. A key lives as
+long as a kept request carries it.
+
+The keys cover what a request names. What a submission uses inside its stream
+is reached through the context key, the ledger and the kept requests above,
+not named.
 
 A context cannot hold the others back for long:
 
@@ -93,9 +104,12 @@ A context cannot hold the others back for long:
   (`DeferredFences::maximumFenceWait`), and runs;
 - when the server's own bounds are reached, every kept context is released the
   same way;
-- a request that carries a device-timeline fence is not kept: it releases the
-  contexts it would wait for, and is answered once nothing older of its keys
-  waits, within a pass of the server.
+- a request that carries a device-timeline fence is not kept: it releases its
+  own context, if it is busy, and the contexts that have requests kept under
+  its keys or that those wait behind, and is answered once nothing older of
+  its keys waits, within a pass of the server. The same releases follow a
+  context over its share. Only a context the guest has made is remembered as
+  released, until its fences fall below the limit or none are left.
 
 ## Scanout of a busy texture
 

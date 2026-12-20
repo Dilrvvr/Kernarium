@@ -168,6 +168,7 @@ private:
         std::uint32_t queueIndex {};
         std::vector<std::uint8_t> request;
         std::vector<std::uint64_t> keys;
+        std::vector<std::uint64_t> owners;
         /* What it counts against the parked bytes. */
         std::size_t cost {};
     };

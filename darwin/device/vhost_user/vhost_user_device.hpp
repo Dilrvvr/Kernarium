@@ -16,6 +16,7 @@
 #include <string>
 #include <type_traits>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace uml::platform {
@@ -230,6 +231,9 @@ public:
         std::uint32_t requests {};
         std::size_t bytes {};
         std::chrono::steady_clock::time_point since;
+        /* Whom the requests that wait under this key belong to, or wait
+         * behind, each with how many of them do (ParkVerdict::owners). */
+        std::vector<std::pair<std::uint64_t, std::uint32_t>> owners;
     };
     using ParkedKeys = std::unordered_map<std::uint64_t, ParkedKey>;
     struct ParkVerdict final {
@@ -246,6 +250,11 @@ public:
         };
         Kind kind {Kind::run};
         std::vector<std::uint64_t> keys;
+        /* Whom the kept request belongs to, or waits behind: the server
+         * keeps it with each key of the request (ParkedKey::owners), for the
+         * device to read when a later request names the same thing. Only for
+         * `park`. */
+        std::vector<std::uint64_t> owners;
     };
     /* What to do with a request taken from an enabled ring while the gate is
      * open, before it is offered to processQueue(). Called on the server's

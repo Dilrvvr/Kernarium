@@ -30,13 +30,14 @@ struct BusyContextParking final {
 
 /* The orders a request joins. A key names what the request touches, and the
  * requests that share one run in the order they came: its context, each
- * resource it names, and the scanout. The kind is in the top half, so that a
- * context and a resource of the same number are two keys. */
+ * resource it names, the scanout and the aperture. The kind is in the top
+ * half, so that a context and a resource of the same number are two keys. */
 namespace parking_key {
 
 inline constexpr std::uint64_t contextKind = 0;
 inline constexpr std::uint64_t resourceKind = std::uint64_t {1} << 32U;
 inline constexpr std::uint64_t scanoutKind = std::uint64_t {2} << 32U;
+inline constexpr std::uint64_t apertureKind = std::uint64_t {3} << 32U;
 
 [[nodiscard]] constexpr std::uint64_t context(std::uint32_t id) noexcept
 {
@@ -48,8 +49,10 @@ inline constexpr std::uint64_t scanoutKind = std::uint64_t {2} << 32U;
     return resourceKind | id;
 }
 
-/* One key for the device's only scanout. */
+/* One key for the device's only scanout, and one for its host-visible
+ * aperture, which the mapping of every blob shares. */
 inline constexpr std::uint64_t scanout = scanoutKind;
+inline constexpr std::uint64_t aperture = apertureKind;
 
 [[nodiscard]] constexpr bool isContext(std::uint64_t key) noexcept
 {

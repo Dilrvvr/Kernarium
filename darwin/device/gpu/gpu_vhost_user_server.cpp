@@ -453,25 +453,29 @@ public:
      * command that fills the ring by itself.
      *
      * A request orders itself by what it touches (parking_key): its context,
-     * each resource it names and, when it changes or presents the scanout,
-     * the scanout. It waits behind every earlier waiting request that shares
-     * a key, whether or not its own context is busy, so that nothing it does
-     * goes ahead of what came before it on the same context, resource or
-     * scanout. Only a busy Virgl context starts a wait; a request of the
-     * device's own context that names a resource a waiting context holds also
-     * waits behind that context, except one that changes the scanout: a
-     * guest that parks orders what a context drew by fences, and a
-     * compositor's frame is not held for what another context has still to
-     * draw.
+     * each resource it names, the scanout when it changes or presents it or
+     * releases the resource that is shown, and the aperture when it maps,
+     * unmaps or releases a mapped blob. It waits behind every earlier waiting
+     * request that shares a key, whether or not its own context is busy, so
+     * that nothing it does goes ahead of what came before it on the same
+     * context, resource, scanout or aperture. Only a busy Virgl context
+     * starts a wait. A request of the device's own context that names a
+     * resource also waits behind the contexts that hold it, by the host's
+     * ledger and by the requests that wait to attach it, except one that
+     * changes or presents the scanout: a guest that parks orders what a
+     * context drew by fences, and a compositor's frame is not held for what
+     * another context has still to draw.
      *
      * What cannot wait is let through, never left at the head of the ring
      * for long: a request that carries a fence on the device's timeline
      * answers in order across contexts and cannot be moved behind others, and
      * a context that has as many requests waiting as it may, or that the
-     * server's bounds ask to drain, has the contexts it waits for released.
-     * A released context runs as it did before any limit, until its fences
-     * fall below the limit; the head of the ring waits for what it ran ahead
-     * of to run, one pass of the server. */
+     * server's bounds ask to drain, has the contexts it waits for released:
+     * those that have requests waiting under its keys, and those the requests
+     * there wait behind (ParkVerdict::owners). A released context runs as it
+     * did before any limit, until its fences fall below the limit; the head
+     * of the ring waits for what it ran ahead of to run, one pass of the
+     * server. */
     [[nodiscard]] ParkVerdict parkVerdict(
         std::uint32_t index,
         std::span<const std::uint8_t> request,
@@ -499,21 +503,42 @@ public:
         if (context != 0)
             join(parking_key::context(context));
         if (const auto names = VirtioGpuDevice::orderingKeys(request)) {
-            if (names->resource != 0)
+            bool scanout = names->scanout;
+            bool aperture = names->aperture;
+            if (names->resource != 0) {
                 join(parking_key::resource(names->resource));
-            if (names->scanout)
+                if (names->releases) {
+                    /* What the release ends beyond the resource is state of
+                     * the device, not of the request. */
+                    const auto effects = gpu_.releaseEffects(names->resource);
+                    scanout = scanout || effects.scanout;
+                    aperture = aperture || effects.aperture;
+                }
+            }
+            if (scanout)
                 join(parking_key::scanout);
+            if (aperture)
+                join(parking_key::aperture);
             if (context == 0 && names->resource != 0 && !names->scanout) {
+                /* The contexts that hold the resource, by the host's ledger
+                 * and by the requests that wait to make it theirs: the
+                 * ledger does not know a context holds a resource until the
+                 * request that attaches it has run. */
                 for (const auto holder : gpu_.contextsHolding(names->resource)) {
                     if (parked.contains(parking_key::context(holder)))
                         join(parking_key::context(holder));
+                }
+                if (const auto kept = parked.find(parking_key::resource(names->resource));
+                    kept != parked.end()) {
+                    for (const auto& [owner, count] : kept->second.owners)
+                        join(owner);
                 }
             }
         }
         if (!waits && !startsWaiting(context))
             return {};
         if (fencesDeviceTimeline(false, request)) {
-            release(keys);
+            letRun(context, keys, parked);
             return waits ? ParkVerdict {.kind = ParkVerdict::Kind::retry} : ParkVerdict {};
         }
         if (context != 0) {
@@ -521,11 +546,28 @@ public:
             if (held != parked.end() &&
                 (held->second.requests >= parking_.contextRequests ||
                     held->second.bytes + request.size() > parking_.contextBytes)) {
-                released_.insert(context);
+                letRun(context, keys, parked);
                 return {.kind = ParkVerdict::Kind::retry};
             }
         }
-        return {.kind = ParkVerdict::Kind::park, .keys = std::move(keys)};
+        ParkVerdict verdict {.kind = ParkVerdict::Kind::park};
+        const auto belongTo = [&](std::uint64_t owner) {
+            if (std::find(verdict.owners.begin(), verdict.owners.end(), owner) ==
+                verdict.owners.end()) {
+                verdict.owners.push_back(owner);
+            }
+        };
+        for (const auto key : keys) {
+            /* A context key is its context's own. */
+            if (parking_key::isContext(key))
+                belongTo(key);
+            if (const auto kept = parked.find(key); kept != parked.end()) {
+                for (const auto& [owner, count] : kept->second.owners)
+                    belongTo(owner);
+            }
+        }
+        verdict.keys = std::move(keys);
+        return verdict;
     }
 
     [[nodiscard]] bool parkedMayRun(
@@ -544,7 +586,7 @@ public:
         /* What has waited as long as a fence is kept waits no longer. */
         if (std::chrono::steady_clock::now() - use.since < parking_.wait)
             return false;
-        released_.insert(context);
+        releaseContext(context);
         return true;
     }
 
@@ -557,7 +599,7 @@ public:
     {
         for (const auto& [key, use] : parked) {
             if (parking_key::isContext(key))
-                released_.insert(static_cast<std::uint32_t>(key));
+                releaseContext(static_cast<std::uint32_t>(key));
         }
     }
 
@@ -690,6 +732,7 @@ public:
         }();
         if (destroyed) {
             /* As for a context the guest destroyed with the gate open. */
+            released_.erase(*destroyed);
             const bool held = !fences_.empty();
             fences_.forgetContext(*destroyed);
             if (held)
@@ -1418,8 +1461,13 @@ private:
      * A context below the limit is released no longer. */
     [[nodiscard]] bool startsWaiting(std::uint32_t context)
     {
-        if (context == 0 || fences_.empty() || gpu_.isVenusContext(context))
+        if (context == 0 || gpu_.isVenusContext(context))
             return false;
+        if (fences_.empty()) {
+            /* Nothing is in flight, so nobody is let run any longer. */
+            released_.clear();
+            return false;
+        }
         if (fences_.busyCount(context) < parking_.fenceLimit) {
             if (!released_.empty())
                 released_.erase(context);
@@ -1428,12 +1476,34 @@ private:
         return !released_.contains(context);
     }
 
-    /* The contexts among `keys` run without waiting from here on. */
-    void release(const std::vector<std::uint64_t>& keys)
+    /* The context runs without waiting from here on. Only a context the
+     * guest has made is remembered: a number a request names is not a context
+     * of its own accord, and the set holds what is alive. */
+    void releaseContext(std::uint32_t context)
     {
+        if (context != 0 && gpu_.hasContext(context))
+            released_.insert(context);
+    }
+
+    /* A request that cannot wait lets run what it would wait behind: its own
+     * context, if it is busy, the contexts that have requests waiting under
+     * its keys, and those that the requests under its keys wait behind or
+     * belong to (ParkVerdict::owners), as far as they were known when those
+     * were kept. */
+    void letRun(
+        std::uint32_t context,
+        const std::vector<std::uint64_t>& keys,
+        const ParkedKeys& parked)
+    {
+        if (fences_.busyCount(context) >= parking_.fenceLimit)
+            releaseContext(context);
         for (const auto key : keys) {
-            if (parking_key::isContext(key))
-                released_.insert(static_cast<std::uint32_t>(key));
+            const auto kept = parked.find(key);
+            if (kept == parked.end())
+                continue;
+            /* The owners of a context's key include the context. */
+            for (const auto& [owner, count] : kept->second.owners)
+                releaseContext(static_cast<std::uint32_t>(owner));
         }
     }
 
