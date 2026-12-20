@@ -92,8 +92,7 @@ struct ArrangementOptions {
  * the crop region comes back from the camera service and the camera HAL a pixel
  * or two off, so a region of fewer than about 28 pixels on a side is no longer
  * the one an application asked for within 5 percent (the CTS digital zoom
- * test's check of the front camera, whose platform zoom of 94.5 outlived a
- * 2016 x 1512 array). */
+ * test fails a 2016 x 1512 array at a zoom of 94.5). */
 inline constexpr std::uint32_t minimumZoomedExtent = 32;
 
 /* The largest zoom ratio a camera that states a pixel array of this size can

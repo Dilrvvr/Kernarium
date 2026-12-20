@@ -40,12 +40,39 @@ ORACLES = {"qemu", "pi4", "pi5", "profile"}
 # The inventory levels whose executed entries the corpus owes cases.
 REQUIRED_LEVELS = {"base", "simd", "complete"}
 # Suites whose golden only hardware can settle.
-HARDWARE_ONLY = {"unaligned", "fpscr-reserved", "positions-unaligned"}
+HARDWARE_ONLY = {
+    "unaligned",
+    "fpscr-reserved",
+    "positions-unaligned",
+    "conditional",
+    "measured",
+}
 
 
 def require(condition: bool, message: str) -> None:
     if not condition:
         raise SystemExit(f"error: {message}")
+
+
+def settled_by_hardware(suite: str, oracle: str) -> bool:
+    """Whether a record of this suite and oracle may exist."""
+    return not (suite in HARDWARE_ONLY and oracle in ("qemu", "profile"))
+
+
+def check_hardware_only() -> None:
+    """The producer refuses the same suites as this test, and a record of one
+    from an oracle that is not hardware fails the rule check_source applies."""
+    require(
+        HARDWARE_ONLY == producer().HARDWARE_ONLY,
+        "the hardware-only suites differ from the producer's",
+    )
+    for suite in sorted(HARDWARE_ONLY):
+        for oracle in ("qemu", "profile"):
+            require(
+                not settled_by_hardware(suite, oracle),
+                f"a {suite}-{oracle} record would pass",
+            )
+        require(settled_by_hardware(suite, "pi4"), f"a {suite}-pi4 record would fail")
 
 
 def producer():
@@ -92,7 +119,7 @@ def check_source() -> dict:
             f"{record['name']}: named for its suite and oracle",
         )
         require(
-            not (suite in HARDWARE_ONLY and oracle in ("qemu", "profile")),
+            settled_by_hardware(suite, oracle),
             f"{record['name']}: only hardware settles this suite",
         )
         keys = set()
@@ -270,6 +297,7 @@ def check_wire() -> None:
 
 
 def main() -> int:
+    check_hardware_only()
     prior = check_source()
     check_derived(prior)
     check_coverage(prior)

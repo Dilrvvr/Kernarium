@@ -421,34 +421,11 @@ void an_undefined_instruction_does_not_retire() {
     require(cpu.pc == aarch32::a32_key(code_base + 4));
 }
 
-void a_conditional_undefined_word_is_skipped_when_its_condition_fails() {
-    /* An unallocated coprocessor word under a condition that fails
-	 * retires like any skipped instruction; one that passes is the
-	 * undefined-instruction exit. Coprocessor 7 is in no profile. */
-    const std::uint32_t mrc_p7 = 0x0e10'0710U; /* mrceq p7, 0, r0, c0, c0, 0 */
-    for (const bool pass : {false, true}) {
-        Guest guest{pass ? 946UL : 947UL};
-        guest.a32(0, {a::cmp_r0_0, mrc_p7, a::svc});
-        auto cpu = a32_state();
-        cpu.registers[0] = pass ? 0 : 1;
-        const auto result = guest.run(cpu);
-        if (pass) {
-            require(result.reason == ExitReason::illegal_instruction);
-            require(result.retired_instructions == 1);
-            require(cpu.pc == aarch32::a32_key(code_base + 4));
-        } else {
-            require(result.reason == ExitReason::system_call);
-            require(result.retired_instructions == 3);
-        }
-    }
-}
-
 /* What the gadget engine does with a conditional undefined word under a
- * failing and a passing condition, for each decode reason (the table and the
- * three engines' records: aarch32_conditional_undefined_words.hpp). It skips
- * the words the table marks and faults on the rest; the JIT and the semantic
- * library fault on all of them (arm64_jit_a32_control_tests.cpp,
- * arm64_aarch32_semantics_tests.cpp). */
+ * failing and a passing condition, for each decode reason (the table of
+ * aarch32_conditional_undefined_words.hpp): the illegal-instruction exit at
+ * the word, as the JIT and the semantic library do
+ * (arm64_jit_a32_control_tests.cpp, arm64_aarch32_semantics_tests.cpp). */
 [[nodiscard]] ::uml::cpu::HostCapabilities host_lacking(conditional::Lacks lacks) {
     namespace platform = ::uml::platform;
     auto host = ::uml::cpu::host_capabilities();
@@ -469,32 +446,34 @@ void a_conditional_undefined_word_is_skipped_when_its_condition_fails() {
     return host;
 }
 
-void an_undefined_word_follows_its_condition_in_some_places_only() {
+void an_undefined_word_faults_whatever_its_condition() {
     unsigned long generation = 6000;
     for (const auto& entry : conditional::words) {
         for (const bool pass : {false, true}) {
             Guest guest{generation++, host_lacking(entry.lacks)};
-            if (entry.thumb)
+            if (conditional::thumb(entry) && entry.isa == conditional::Isa::t16)
+                guest.t32(0,
+                    {t::cmp_r0_0, t::it_eq, static_cast<std::uint16_t>(entry.word), t::svc});
+            else if (conditional::thumb(entry))
                 guest.t32(0,
                     {t::cmp_r0_0, t::it_eq, static_cast<std::uint16_t>(entry.word >> 16),
                         static_cast<std::uint16_t>(entry.word), t::svc});
             else
                 guest.a32(0, {a::cmp_r0_0, entry.word, a::svc});
-            auto cpu = entry.thumb ? t32_state() : a32_state();
+            auto cpu = conditional::thumb(entry) ? t32_state() : a32_state();
             cpu.registers[0] = pass ? 0 : 1;
             const auto result = guest.run(cpu);
-            const std::size_t before = entry.thumb ? 2 : 1;
-            if (pass || !entry.gadget_skips) {
-                if (result.reason != ExitReason::illegal_instruction ||
-                    result.retired_instructions != before) {
-                    std::fprintf(stderr, "%s (condition %s): expected the illegal exit\n",
-                        entry.name, pass ? "passes" : "fails");
-                    require(false);
-                }
-            } else if (result.reason != ExitReason::system_call ||
-                result.retired_instructions != before + 2U) {
-                std::fprintf(stderr, "%s (condition fails): expected the word skipped (%d, %zu)\n",
-                    entry.name, static_cast<int>(result.reason), result.retired_instructions);
+            const std::size_t before = conditional::thumb(entry) ? 2 : 1;
+            /* The word is where the exit leaves the PC, and the IT block is
+             * not advanced past it. */
+            const auto at = conditional::thumb(entry) ? aarch32::t32_key(code_base + 4)
+                                                       : aarch32::a32_key(code_base + 4);
+            if (result.reason != ExitReason::illegal_instruction ||
+                result.retired_instructions != before || cpu.pc != at ||
+                cpu.a32_itstate != (conditional::thumb(entry) ? 0x08 : 0)) {
+                std::fprintf(stderr, "%s (condition %s): exit %d after %zu, expected the illegal exit after %zu at the word\n",
+                    entry.name, pass ? "passes" : "fails", static_cast<int>(result.reason),
+                    result.retired_instructions, before);
                 require(false);
             }
         }
@@ -3788,8 +3767,7 @@ int main() {
     a_fault_inside_an_it_block_keeps_its_itstate();
     a_supervisor_call_inside_an_it_block_resumes_mid_block();
     an_undefined_instruction_does_not_retire();
-    a_conditional_undefined_word_is_skipped_when_its_condition_fails();
-    an_undefined_word_follows_its_condition_in_some_places_only();
+    an_undefined_word_faults_whatever_its_condition();
     a_breakpoint_reports_its_immediate();
     interworking_branches_switch_state_both_ways();
     a_cached_return_to_the_top_of_memory_leaves_like_a_cold_one();

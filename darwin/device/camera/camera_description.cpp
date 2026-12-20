@@ -451,11 +451,12 @@ std::vector<CameraDescription> arrangeCameras(std::span<const CameraInfo> infos,
         }
         // A fitted array is far smaller than the sensor's, and the zoom the platform states for the format is the sensor's:
         // the camera is stated up to what the array it states can honour. An array that was not made smaller is the
-        // sensor's own and the zoom stays the platform's word.
-        if (!camera.raw() && fitPixelArrayToStreams(camera.info, camera.jpegSizes, camera.video)) {
-            const float honoured = maximumZoomOfPixelArray(camera.info.pixelArrayWidth, camera.info.pixelArrayHeight);
-            camera.info.zoomMaximum = std::min(camera.info.zoomMaximum, std::max(honoured, camera.info.zoomMinimum));
-        }
+        // sensor's own and the zoom stays the platform's word. A camera arranged again is not fitted again, so what the
+        // fitting stated of its zoom is kept in its info and holds its zoom as it did.
+        if (!camera.raw() && fitPixelArrayToStreams(camera.info, camera.jpegSizes, camera.video))
+            camera.info.pixelArrayZoomMaximum = maximumZoomOfPixelArray(camera.info.pixelArrayWidth, camera.info.pixelArrayHeight);
+        if (!camera.raw() && camera.info.pixelArrayZoomMaximum > 0)
+            camera.info.zoomMaximum = std::min(camera.info.zoomMaximum, std::max(camera.info.pixelArrayZoomMaximum, camera.info.zoomMinimum));
         cameras.push_back(std::move(camera));
     }
 
