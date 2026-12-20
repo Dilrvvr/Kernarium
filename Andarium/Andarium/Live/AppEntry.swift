@@ -221,15 +221,16 @@ struct AppEntry {
     /// `environment` is the launch's unless a test supplies another.
     /// `packagedKernel` is the release of the kernel the application carries
     /// unless a test states another.
+    /// `systemFolder` is the system the application carries (its bundle's) unless a test states another.
     func makeModel(
         freeSpace: @escaping @Sendable () -> UInt64 = { AppEntry.freeStorageBytes() },
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        packagedKernel: String? = AppEntry.packagedKernel
+        packagedKernel: String? = AppEntry.packagedKernel,
+        systemFolder: URL? = Bundle.main.resourceURL?.appendingPathComponent(SystemFolder.name)
     ) -> AppModel {
         let launch = overrides
         let bundle = Bundle.main
         let version = Self.appVersion(bundle)
-        let systemFolder = bundle.resourceURL?.appendingPathComponent(SystemFolder.name)
         let host = Self.hostDevice()
         // A UI test of the hardware keyboard and mouse opens the session with
         // no guest behind it.
@@ -300,6 +301,8 @@ struct AppEntry {
         )
         if let id = target.machineID { model.smsSender = GuestSms.SenderMemory(defaults: defaults, owner: id) }
         model.machines = makeSwitcher(for: model)
+        // Without a usable system there is no runtime to make below, and no start to offer.
+        model.carriesNoSystem = carried == nil
         // An iPhone's guest follows the device's orientation; a harness launch
         // may state it for another device.
         model.followsDeviceOrientation = launch.followsDeviceOrientation

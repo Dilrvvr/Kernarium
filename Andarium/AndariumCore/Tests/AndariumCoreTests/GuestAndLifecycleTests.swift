@@ -166,6 +166,48 @@ struct LifecycleTests {
         #expect(life.phase == .home)
     }
 
+    /// Android's first start writes about 2.1 GiB, so the start verdict asks for
+    /// the first-start reserve and not the ordinary one: with 2 GiB free a first
+    /// start is refused before the boot, where it would otherwise stall on a full
+    /// disk with no word (C28), and the same free space still starts a normal one.
+    @Test func aFirstStartNeedsTheFirstStartReserve() {
+        var tight = ipad
+        tight.freeStorageBytes = 2 * Limits.bytesPerGiB
+        #expect(Limits.firstStartReserveBytes > tight.freeStorageBytes)
+        #expect(tight.freeStorageBytes > Limits.startReserveBytes)
+
+        var first = Lifecycle(guest: Guest.fresh(on: tight))
+        let verdict = first.start(.normal, host: tight, plan: .firstStart)
+        #expect(verdict == .lowSpace(neededBytes: Limits.firstStartReserveBytes, freeBytes: tight.freeStorageBytes))
+        #expect(first.phase == .home)
+
+        var again = Lifecycle(guest: Guest.fresh(on: tight))
+        #expect(again.start(.normal, host: tight, plan: .normal) == .allowed(.normal))
+
+        var roomy = ipad
+        roomy.freeStorageBytes = Limits.firstStartReserveBytes
+        var enough = Lifecycle(guest: Guest.fresh(on: roomy))
+        #expect(enough.start(.normal, host: roomy, plan: .firstStart) == .allowed(.firstStart))
+    }
+
+    /// Recovery on a guest with no data is a first start's disk work too, so it
+    /// asks the same.
+    @Test func theReserveBelongsToThePlanNotTheMode() {
+        #expect(StartPlan.firstStart.startReserveBytes == Limits.firstStartReserveBytes)
+        for plan: StartPlan in [
+            .normal, .update(from: "a", to: "b"), .unfinishedUpdate(to: "b", canRetry: true, canRestore: false),
+            .blocked(.mismatch),
+        ] {
+            #expect(plan.startReserveBytes == Limits.startReserveBytes, "\(plan)")
+        }
+        var tight = ipad
+        tight.freeStorageBytes = 2 * Limits.bytesPerGiB
+        let life = Lifecycle(guest: Guest.fresh(on: tight))
+        #expect(
+            life.startVerdict(.recovery, host: tight, plan: .firstStart)
+                == .lowSpace(neededBytes: Limits.firstStartReserveBytes, freeBytes: tight.freeStorageBytes))
+    }
+
     @Test func aFirstStartBootsThenRuns() {
         var life = Lifecycle(guest: Guest.fresh(on: ipad))
         #expect(life.start(.normal, host: ipad, plan: .firstStart) == .allowed(.firstStart))

@@ -8,6 +8,7 @@
  */
 #include "uml/emulator.h"
 #include "context.hpp"
+#include "device/guest_end/exit_drain.hpp"
 #include "emulator_test_support.hpp"
 #include "require.hpp"
 #include "restart_loop_guard.hpp"
@@ -24,6 +25,7 @@
 #include <fcntl.h>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -51,12 +53,17 @@ struct Script final {
 	int during_result{};
 	uml_emulator_run_end during{};
 	uml_emulator_run_end during_console{};
+	/* What the loader says of a kernel it refused (uml_elf_run notes it, and
+	 * clears it first, in a product); the scripted kernel stands in for it. */
+	const char *loader_failure{};
 };
 
 Script script;
 
 int scripted_kernel(int, char *const[], char *const[])
 {
+	::uml::runtime::note_loader_failure(script.loader_failure != nullptr ?
+		std::string_view{script.loader_failure} : std::string_view{});
 	if (script.disk >= 0) {
 		struct flock lock {};
 		lock.l_type = F_WRLCK;
@@ -402,6 +409,86 @@ void test_healthy_boots_on_an_unread_console_are_never_limited()
 	close(other);
 }
 
+std::string read_record(const std::string &path)
+{
+	std::string text;
+	if (FILE *file = std::fopen(path.c_str(), "r"); file != nullptr) {
+		char buffer[4096];
+		std::size_t count;
+		while ((count = std::fread(buffer, 1, sizeof(buffer), file)) > 0)
+			text.append(buffer, count);
+		std::fclose(file);
+	}
+	return text;
+}
+
+bool says(const std::string &text, const std::string &part)
+{
+	return text.find(part) != std::string::npos;
+}
+
+/* The session record of a run says what its kernel returned when the run
+ * failed, and says it of no other end. A run that has a session record also
+ * has the host's fault handler tell it of a fault. */
+void test_a_failed_run_records_what_its_kernel_returned()
+{
+	const uml::testing::ScratchSubdirectory directory{"run-end-record.XXXXXX"};
+	const auto path = (directory.path() / "session").string();
+	const auto argument = "--session-record=" + path;
+	auto emulator = make_emulator(scripted_kernel);
+
+	::uml::device::set_host_fault_observer(nullptr);
+	script = {.emulator = emulator.get(), .status = 7};
+	require(run(emulator.get(), argument.c_str()) == 7,
+		"the kernel's status was changed");
+	auto record = read_record(path);
+	require(says(record, "end failed\nstatus 7\n"),
+		"a kernel that returned 7 with no word was recorded wrong: " + record);
+	require(::uml::device::host_fault_observer() ==
+			&::uml::runtime::record_host_signal,
+		"a run with a session record did not name the fault observer");
+
+	/* The guest's own ends, and the person's stop, say no status. */
+	script = {.emulator = emulator.get(), .report = true,
+		.kind = GuestShutdownKind::restart, .command = "recovery",
+		.status = 7};
+	require(run(emulator.get(), argument.c_str()) == 7);
+	record = read_record(path);
+	require(says(record, "end restarted\nstatus 0\n"),
+		"a restart carried the kernel's status: " + record);
+	script = {.emulator = emulator.get(), .report = true,
+		.kind = GuestShutdownKind::power_off, .status = 7};
+	require(run(emulator.get(), argument.c_str()) == 7);
+	require(says(read_record(path), "end powered-off\nstatus 0\n"),
+		"a power-off carried the kernel's status");
+	script = {.emulator = emulator.get(), .report = true,
+		.kind = GuestShutdownKind::restart, .request_stop = true,
+		.status = 7};
+	require(run(emulator.get(), argument.c_str()) == 7);
+	require(says(read_record(path), "end stopped\nstatus 0\n"),
+		"a stop carried the kernel's status");
+
+	/* A run that follows a failed one starts from its own status. */
+	script = {.emulator = emulator.get(), .status = 9};
+	require(run(emulator.get(), argument.c_str()) == 9);
+	require(says(read_record(path), "end failed\nstatus 9\n"),
+		"the second failed run kept the first one's status");
+	script = {.emulator = emulator.get(), .status = 0};
+	require(run(emulator.get(), argument.c_str()) == 0);
+	require(says(read_record(path), "end failed\nstatus 0\n"),
+		"a kernel that returned 0 with no word was recorded wrong");
+
+	/* A kernel the loader refused says why in the record. */
+	script = {.emulator = emulator.get(), .status = 126,
+		.loader_failure = "UML ELF: invalid AArch64 ET_DYN image\n"};
+	require(run(emulator.get(), argument.c_str()) == 126);
+	record = read_record(path);
+	require(says(record, "end failed\nstatus 126\n") &&
+			says(record, "UML ELF: invalid AArch64 ET_DYN image"),
+		"the loader's reason was not recorded: " + record);
+	::uml::device::set_host_fault_observer(nullptr);
+}
+
 void test_a_finished_run_releases_its_disk_lock()
 {
 	const uml::testing::ScratchSubdirectory directory{"run-end-lock.XXXXXX"};
@@ -442,6 +529,7 @@ int main()
 		test_the_console_says_when_the_boot_finished();
 		test_a_finished_boot_then_unfinished_ones_reach_the_limit();
 		test_healthy_boots_on_an_unread_console_are_never_limited();
+		test_a_failed_run_records_what_its_kernel_returned();
 		test_a_finished_run_releases_its_disk_lock();
 	} catch (const std::exception &error) {
 		std::fprintf(stderr, "run end test failed: %s\n", error.what());

@@ -11,6 +11,7 @@
 #include <mach/mach.h>
 #include <dlfcn.h>
 #include <errno.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,6 +25,24 @@
 #include <vector>
 
 namespace {
+
+/* A reason the loader refuses a kernel: said on the standard error and kept
+ * for the record of the run that it ends (note_loader_failure), whose reader
+ * has nothing else to say why the kernel never ran. */
+__attribute__((format(printf, 1, 2)))
+void loader_failed(const char *format, ...) noexcept
+{
+	char message[240];
+	va_list arguments;
+	va_start(arguments, format);
+	const int length = vsnprintf(message, sizeof(message), format, arguments);
+	va_end(arguments);
+	if (length < 0)
+		return;
+	(void)fputs(message, stderr);
+	::uml::runtime::note_loader_failure({message,
+		std::min(static_cast<size_t>(length), sizeof(message) - 1)});
+}
 
 struct LoadedSegment final {
 	uintptr_t begin{};
@@ -158,7 +177,7 @@ private:
 	    (current_protection & (VM_PROT_READ | VM_PROT_EXECUTE)) !=
 		(VM_PROT_READ | VM_PROT_EXECUTE) ||
 	    (maximum_protection & VM_PROT_EXECUTE) == 0) {
-		fprintf(stderr,
+		loader_failed(
 			"UML ELF: cannot alias signed kernel text at %#lx: %s\n",
 			static_cast<unsigned long>(destination),
 			mach_error_string(result));
@@ -234,14 +253,14 @@ private:
 		if (result == KERN_INVALID_ADDRESS || address >= maximum)
 			return 0;
 		if (result != KERN_SUCCESS || size == 0) {
-			fprintf(stderr,
+			loader_failed(
 				"UML ELF: cannot audit Darwin VM protections: %s\n",
 				mach_error_string(result));
 			return -1;
 		}
 		if ((info.protection & (VM_PROT_WRITE | VM_PROT_EXECUTE)) ==
 		    (VM_PROT_WRITE | VM_PROT_EXECUTE)) {
-			fprintf(stderr,
+			loader_failed(
 				"UML ELF: writable-executable Darwin VM region at %#lx\n",
 				static_cast<unsigned long>(address));
 			return -1;
@@ -334,21 +353,21 @@ private:
 		case UML_DT_PLTREL:
 			saw_pltrel = true;
 			if (entry.un.value != UML_DT_RELA_VALUE) {
-				fprintf(stderr, "UML ELF: non-RELA PLT relocations\n");
+				loader_failed("UML ELF: non-RELA PLT relocations\n");
 				return -1;
 			}
 			break;
 		case UML_DT_RELR:
 		case UML_DT_RELRSZ:
 		case UML_DT_RELRENT:
-			fprintf(stderr, "UML ELF: packed RELR is not supported\n");
+			loader_failed("UML ELF: packed RELR is not supported\n");
 			return -1;
 		default:
 			break;
 		}
 	}
 	if (!terminated) {
-		fprintf(stderr, "UML ELF: unterminated dynamic table\n");
+		loader_failed("UML ELF: unterminated dynamic table\n");
 		return -1;
 	}
 	if (info.relaent == 0)
@@ -358,11 +377,11 @@ private:
 	if (info.relaent != sizeof(uml_elf64_rela) ||
 	    info.syment != sizeof(uml_elf64_sym) ||
 	    relasz % info.relaent != 0 || pltrelsz % info.relaent != 0) {
-		fprintf(stderr, "UML ELF: unexpected dynamic entry size\n");
+		loader_failed("UML ELF: unexpected dynamic entry size\n");
 		return -1;
 	}
 	if (pltrelsz != 0 && !saw_pltrel) {
-		fprintf(stderr, "UML ELF: PLT relocation encoding is unspecified\n");
+		loader_failed("UML ELF: PLT relocation encoding is unspecified\n");
 		return -1;
 	}
 
@@ -390,7 +409,7 @@ private:
 	if (!assign_table(rela_address, relasz, info.rela, info.rela_count) ||
 	    !assign_table(jmprel_address, pltrelsz, info.jmprel,
 		info.jmprel_count)) {
-		fprintf(stderr, "UML ELF: relocation table is outside loaded segments\n");
+		loader_failed("UML ELF: relocation table is outside loaded segments\n");
 		return -1;
 	}
 	if (info.strsz != 0) {
@@ -398,7 +417,7 @@ private:
 		if (strtab_address == 0 ||
 		    !runtime_address(bias, strtab_address, address) ||
 		    !loaded_range_inside(segments, address, info.strsz)) {
-			fprintf(stderr, "UML ELF: string table is outside loaded segments\n");
+			loader_failed("UML ELF: string table is outside loaded segments\n");
 			return -1;
 		}
 		info.strtab = reinterpret_cast<const char *>(address);
@@ -407,12 +426,12 @@ private:
 		uintptr_t address;
 		if (!runtime_address(bias, symtab_address, address) ||
 		    address % alignof(uml_elf64_sym) != 0) {
-			fprintf(stderr, "UML ELF: invalid symbol table address\n");
+			loader_failed("UML ELF: invalid symbol table address\n");
 			return -1;
 		}
 		const auto available = loaded_bytes_available(segments, address);
 		if (available < sizeof(uml_elf64_sym)) {
-			fprintf(stderr, "UML ELF: symbol table is outside loaded segments\n");
+			loader_failed("UML ELF: symbol table is outside loaded segments\n");
 			return -1;
 		}
 		info.symtab = reinterpret_cast<const uml_elf64_sym *>(address);
@@ -434,7 +453,7 @@ private:
 		    destination_address % alignof(uintptr_t) != 0 ||
 		    !loaded_range_inside(segments, destination_address,
 			sizeof(uintptr_t))) {
-			fprintf(stderr, "UML ELF: relocation destination is out of range\n");
+			loader_failed("UML ELF: relocation destination is out of range\n");
 			return -1;
 		}
 		auto *destination = reinterpret_cast<uintptr_t *>(destination_address);
@@ -442,7 +461,7 @@ private:
 
 		if (type == UML_R_AARCH64_RELATIVE) {
 			if (!checked_add_signed(bias, rela.addend, value)) {
-				fprintf(stderr, "UML ELF: relative relocation overflows\n");
+				loader_failed("UML ELF: relative relocation overflows\n");
 				return -1;
 			}
 			*destination = value;
@@ -451,12 +470,12 @@ private:
 		if (type != UML_R_AARCH64_ABS64 &&
 		    type != UML_R_AARCH64_GLOB_DAT &&
 		    type != UML_R_AARCH64_JUMP_SLOT) {
-			fprintf(stderr, "UML ELF: unsupported relocation %u\n", type);
+			loader_failed("UML ELF: unsupported relocation %u\n", type);
 			return -1;
 		}
 		if (info.symtab == nullptr || info.strtab == nullptr ||
 		    symbol_index >= info.symbol_count) {
-			fprintf(stderr, "UML ELF: relocation has invalid symbol index\n");
+			loader_failed("UML ELF: relocation has invalid symbol index\n");
 			return -1;
 		}
 
@@ -464,14 +483,14 @@ private:
 		if (symbol.name >= info.strsz ||
 		    memchr(info.strtab + symbol.name, '\0',
 			info.strsz - symbol.name) == nullptr) {
-			fprintf(stderr, "UML ELF: invalid symbol name\n");
+			loader_failed("UML ELF: invalid symbol name\n");
 			return -1;
 		}
 		if (symbol.shndx != UML_SHN_UNDEF) {
 			if (!runtime_address(bias, symbol.value, value) ||
 			    !loaded_range_inside(segments, value,
 				std::max<size_t>(1, symbol.size))) {
-				fprintf(stderr, "UML ELF: defined symbol is out of range\n");
+				loader_failed("UML ELF: defined symbol is out of range\n");
 				return -1;
 			}
 		} else {
@@ -479,14 +498,14 @@ private:
 			void *resolved = resolve_symbol(name);
 			if (resolved == nullptr &&
 			    UML_ELF64_ST_BIND(symbol.info) != UML_STB_WEAK) {
-				fprintf(stderr, "UML ELF: unresolved Darwin symbol: %s\n",
+				loader_failed("UML ELF: unresolved Darwin symbol: %s\n",
 					name);
 				return -1;
 			}
 			value = reinterpret_cast<uintptr_t>(resolved);
 		}
 		if (!checked_add_signed(value, rela.addend, value)) {
-			fprintf(stderr, "UML ELF: symbol relocation overflows\n");
+			loader_failed("UML ELF: symbol relocation overflows\n");
 			return -1;
 		}
 		*destination = value;
@@ -507,7 +526,7 @@ private:
 		const auto page = (destination - minimum) / page_size;
 		if (page < page_protections.size() &&
 		    (page_protections[page] & PROT_EXEC) != 0) {
-			fprintf(stderr,
+			loader_failed(
 				"UML ELF: relocation targets immutable signed text\n");
 			return -1;
 		}
@@ -522,7 +541,7 @@ private:
 {
 	if (image == nullptr || image_size < sizeof(uml_elf64_ehdr) ||
 	    reinterpret_cast<uintptr_t>(image) % alignof(uml_elf64_ehdr) != 0) {
-		fprintf(stderr, "UML ELF: invalid AArch64 ET_DYN image\n");
+		loader_failed("UML ELF: invalid AArch64 ET_DYN image\n");
 		return 126;
 	}
 	const auto *bytes = static_cast<const unsigned char *>(image);
@@ -539,14 +558,14 @@ private:
 	    header->phoff % alignof(uml_elf64_phdr) != 0 ||
 	    !range_inside(image_size, header->phoff,
 		static_cast<uint64_t>(header->phnum) * header->phentsize)) {
-		fprintf(stderr, "UML ELF: invalid AArch64 ET_DYN image\n");
+		loader_failed("UML ELF: invalid AArch64 ET_DYN image\n");
 		return 126;
 	}
 	const auto *programs = reinterpret_cast<const uml_elf64_phdr *>(
 		bytes + header->phoff);
 	const size_t page_size = static_cast<size_t>(getpagesize());
 	if ((load_bias & (page_size - 1U)) != 0U) {
-		fprintf(stderr, "UML ELF: load bias is not host-page aligned\n");
+		loader_failed("UML ELF: load bias is not host-page aligned\n");
 		return 126;
 	}
 	/* The image is the signed carrier when it is the process's own
@@ -561,7 +580,7 @@ private:
 		reinterpret_cast<uintptr_t>(image) % page_size == 0;
 #if DARWIN_UML_SIGNED_KERNEL_CARRIER
 	if (!carrier) {
-		fprintf(stderr,
+		loader_failed(
 			"UML ELF: image does not match the signed kernel carrier\n");
 		return 126;
 	}
@@ -583,7 +602,7 @@ private:
 		    !runtime_address(load_bias, program.vaddr, segment_begin) ||
 		    !checked_add(segment_begin, program.memsz, segment_end) ||
 		    !align_up(segment_end, page_size, page_end)) {
-			fprintf(stderr, "UML ELF: invalid load segment\n");
+			loader_failed("UML ELF: invalid load segment\n");
 			return 126;
 		}
 		const auto page_begin = align_down(segment_begin, page_size);
@@ -593,7 +612,7 @@ private:
 	}
 	if (segments.empty() || maximum <= minimum ||
 	    maximum - minimum > SIZE_MAX) {
-		fprintf(stderr, "UML ELF: image has no valid loadable segments\n");
+		loader_failed("UML ELF: image has no valid loadable segments\n");
 		return 126;
 	}
 	uintptr_t entry_address;
@@ -601,7 +620,7 @@ private:
 	    entry_address % alignof(uint32_t) != 0 ||
 	    !loaded_range_inside(segments, entry_address,
 		sizeof(uint32_t), UML_PF_X)) {
-		fprintf(stderr, "UML ELF: entry point is outside executable segments\n");
+		loader_failed("UML ELF: entry point is outside executable segments\n");
 		return 126;
 	}
 
@@ -618,7 +637,7 @@ private:
 	 */
 	const bool in_window = window_end != 0U;
 	if (in_window && (minimum < window_start || maximum > window_end)) {
-		fprintf(stderr,
+		loader_failed(
 			"UML ELF: kernel image %#llx..%#llx lies outside the "
 			"reserved window %#llx..%#llx\n",
 			static_cast<unsigned long long>(minimum),
@@ -635,11 +654,11 @@ private:
 			PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
 	Reservation reservation{mapped, reservation_length, in_window};
 	if (mapped == MAP_FAILED) {
-		perror("UML ELF mmap");
+		loader_failed("UML ELF mmap: %s\n", strerror(errno));
 		return 126;
 	}
 	if (reinterpret_cast<uintptr_t>(mapped) != minimum) {
-		fprintf(stderr,
+		loader_failed(
 			"UML ELF: preferred kernel address unavailable: "
 			"wanted %#llx..%#llx, Darwin offered %#llx\n",
 			static_cast<unsigned long long>(minimum),
@@ -673,7 +692,7 @@ private:
 			    !checked_add(static_cast<uintptr_t>(program.offset),
 				program.filesz, file_end) ||
 			    !align_up(file_end, page_size, source_end)) {
-				fprintf(stderr,
+				loader_failed(
 					"UML ELF: signed text segment is not immutable\n");
 				return 126;
 			}
@@ -702,7 +721,7 @@ private:
 			if (write_end > write_begin &&
 			    mprotect(reinterpret_cast<void *>(write_begin),
 				write_end - write_begin, PROT_READ | PROT_WRITE) != 0) {
-				perror("UML ELF mprotect load");
+				loader_failed("UML ELF mprotect load: %s\n", strerror(errno));
 				return 126;
 			}
 			const uintptr_t destination = start +
@@ -724,7 +743,7 @@ private:
 		const auto first_page = (start - minimum) / page_size;
 		const auto last_page = (end - minimum) / page_size;
 		if (last_page > page_count) {
-			fprintf(stderr, "UML ELF: segment page range is invalid\n");
+			loader_failed("UML ELF: segment page range is invalid\n");
 			return 126;
 		}
 		for (size_t page = first_page; page < last_page; ++page)
@@ -741,14 +760,14 @@ private:
 		    program.filesz % sizeof(uml_elf64_dyn) != 0 ||
 		    program.vaddr % alignof(uml_elf64_dyn) != 0 ||
 		    program.filesz > SIZE_MAX) {
-			fprintf(stderr, "UML ELF: invalid dynamic segment\n");
+			loader_failed("UML ELF: invalid dynamic segment\n");
 			return 126;
 		}
 		uintptr_t address;
 		if (!runtime_address(load_bias, program.vaddr, address) ||
 		    !loaded_range_inside(segments, address,
 			static_cast<size_t>(program.filesz))) {
-			fprintf(stderr, "UML ELF: dynamic segment is outside loaded data\n");
+			loader_failed("UML ELF: dynamic segment is outside loaded data\n");
 			return 126;
 		}
 		dynamic = reinterpret_cast<const uml_elf64_dyn *>(address);
@@ -783,7 +802,7 @@ private:
 		    (PROT_WRITE | PROT_EXEC))
 			protection &= ~PROT_EXEC;
 		if (page == entry_page && (protection & PROT_EXEC) == 0) {
-			fprintf(stderr,
+			loader_failed(
 				"UML ELF: entry page cannot be made executable safely\n");
 			return 126;
 		}
@@ -791,7 +810,7 @@ private:
 			sys_icache_invalidate(reinterpret_cast<void *>(address), page_size);
 		if (mprotect(reinterpret_cast<void *>(address), page_size,
 			protection) != 0) {
-			perror("UML ELF mprotect final");
+			loader_failed("UML ELF mprotect final: %s\n", strerror(errno));
 			return 126;
 		}
 	}
@@ -815,11 +834,12 @@ extern "C" int uml_elf_run(const void *image, size_t image_size,
 	int argc, char **argv, char **envp, void (*entering)(void *),
 	void *context)
 {
+	::uml::runtime::note_loader_failure({});
 	try {
 		return run_elf(image, image_size, load_bias, window_start,
 			window_end, argc, argv, envp, entering, context);
 	} catch (...) {
-		fprintf(stderr, "UML ELF: loader allocation or host failure\n");
+		loader_failed("UML ELF: loader allocation or host failure\n");
 		return 126;
 	}
 }

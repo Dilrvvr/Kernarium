@@ -280,13 +280,15 @@ struct AppEntry {
         CaptureState.begin(screen: screen)
         applyColorScheme()
         let lowSpace = lowSpace || ["create-low-space", "start-low-space", "home-low-space", "add-home-wait-space"].contains(screen)
+            || FailedStartPreview.lowSpaceScreens.contains(screen)
         let host = WhatsNewPreview.host(for: screen) ?? SnapshotPreview.host(for: screen)
             ?? PreviewData.host(
                 lowSpace: lowSpace, device: device ?? Self.screenDevices[screen],
                 entitlements: entitlements ?? Self.screenEntitlements[screen])
         var guest: Guest? = PreviewData.sampleGuest(on: host)
         if let memoryMiB { guest?.memoryMiB = memoryMiB }
-        if ["welcome", "welcome-menu", "welcome-entitlements", "create", "create-low-space"].contains(screen) {
+        if ["welcome", "welcome-menu", "welcome-entitlements", "create", "create-low-space"].contains(screen)
+            || FailedStartPreview.welcomeScreens.contains(screen) {
             guest = nil
         }
         let model = AppModel(
@@ -754,6 +756,7 @@ struct AppEntry {
         UpdatePreview.apply(screen: screen, to: model)
         RootPreview.apply(screen: screen, to: model, freeze: freeze)
         FaceIDPreview.apply(screen: screen, to: model)
+        FailedStartPreview.apply(screen: screen, to: model)
         AndroidTurnPreview.apply(to: model)
         #if FEEDBACK_MAIL
         FeedbackPreview.configure(screen: screen, model: model)
