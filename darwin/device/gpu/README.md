@@ -80,7 +80,7 @@ A display presents a scanout's texture only when the scanout pass can bind it
 (`scanoutPassBinds`): a 2D texture, or a 2D array of one layer, that shaders may
 read, in one of the 8-bit or 10-bit unsigned-normalised formats the pass reads
 as float (the formats `MetalReadback` lists). Any other texture is
-`unsupported`, and the flush shows the scanout from its mapped pixels instead.
+`unsupported`, and the flush shows the scanout through the CPU path instead.
 
 ## Leaving the process
 
