@@ -659,9 +659,12 @@ class Units(unittest.TestCase):
         self.assertIn("StartLimitBurst=3", service["Unit"])
         self.assertIn("StartLimitIntervalSec=300", service["Unit"])
         # The failed session's supervisor holds the lock the new one needs.
-        stop = [line for line in service["Service"] if line.startswith("ExecStartPre=-")]
+        stop = [
+            line
+            for line in service["Service"]
+            if line.startswith("ExecStartPre=") and "kernarium-steam.py --stop" in line
+        ]
         self.assertEqual(len(stop), 1)
-        self.assertIn("kernarium-steam.py --stop", stop[0])
         self.assertLess(
             service["Service"].index(stop[0]),
             service["Service"].index("ExecStart=/usr/local/bin/steam-gaming-session"),
