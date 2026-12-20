@@ -16,39 +16,31 @@ bench` times the reads; the guest runner does not.
 
 from __future__ import annotations
 
-# Standalone runners must not leave source-adjacent bytecode caches.
-__import__("sys").dont_write_bytecode = True
-
 import pathlib
 import sys
 
-
 REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
-# python3 -I leaves the script's own directory off sys.path.
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-
-from guest import Guest  # noqa: E402
-from probe_runner import (  # noqa: E402
-    GUEST_DIRECTORY,
-    X86_64,
-    build_probes,
-    parse_arguments,
-)
-
-
 PROBE = pathlib.Path(__file__).with_name("rdtscp_probe.cpp")
-PROBES = {"rdtscp-probe": ("x86-64", X86_64)}
 PROBE_TIMEOUT_SECONDS = 120
 EXPECTED = ("rdtscp-probe ok",)
 
 
 def main() -> int:
+    # Standalone runners must not leave source-adjacent bytecode caches.
+    sys.dont_write_bytecode = True
+    # python3 -I leaves the script's own directory off sys.path.
+    sys.path[:0] = [
+        str(pathlib.Path(__file__).resolve().parent),
+        str(REPOSITORY / "tests" / "integration" / "support"),
+    ]
+    from guest import Guest
+    from probe_runner import GUEST_DIRECTORY, X86_64, build_probes, parse_arguments
+
     arguments = parse_arguments(
         __doc__, compiler_help="clang driver with an x86-64 Linux target and ld.lld"
     )
 
-    payloads = build_probes(arguments.compiler, PROBE, PROBES)
+    payloads = build_probes(arguments.compiler, PROBE, {"rdtscp-probe": ("x86-64", X86_64)})
     with Guest(
         arguments.emulator,
         arguments.rootfs,

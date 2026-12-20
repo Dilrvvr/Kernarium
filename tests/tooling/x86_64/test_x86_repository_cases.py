@@ -10,10 +10,11 @@ that agree and disagree with the declaration.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 __import__("sys").dont_write_bytecode = True
 
 import argparse
-from dataclasses import replace
 import importlib.util
 import pathlib
 import struct
