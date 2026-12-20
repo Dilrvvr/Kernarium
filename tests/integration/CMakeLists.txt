@@ -431,6 +431,22 @@ if(NOT UML_LTP_JOBS MATCHES "^[1-9][0-9]*$")
     message(FATAL_ERROR "UML_LTP_JOBS must be a positive integer")
 endif()
 
+# The LTP campaigns boot the unified image unless UML_LTP_ROOTFS names another
+# root image, such as the arm64 LTP image tools/rootfs/ltp-arm64 derives.
+set(UML_LTP_ROOTFS
+    ""
+    CACHE FILEPATH
+    "Root image the LTP campaigns boot (default: UML_INTEGRATION_ROOTFS)"
+)
+if(UML_LTP_ROOTFS)
+    if(NOT EXISTS "${UML_LTP_ROOTFS}")
+        message(FATAL_ERROR "UML_LTP_ROOTFS does not exist: ${UML_LTP_ROOTFS}")
+    endif()
+    set(_uml_ltp_rootfs "${UML_LTP_ROOTFS}")
+else()
+    set(_uml_ltp_rootfs "${UML_INTEGRATION_ROOTFS}")
+endif()
+
 # These are explicit guest campaigns, deliberately outside ordinary CTest.
 add_custom_target(
     guest-smp-parallel
@@ -451,7 +467,7 @@ function(uml_add_ltp_engine_campaign ENGINE)
         COMMAND
             ${CMAKE_COMMAND} -E env PYTHONDONTWRITEBYTECODE=1 ${Python3_EXECUTABLE}
             ${PROJECT_SOURCE_DIR}/tests/integration/ltp/run_guest_ltp.py --emulator
-            $<TARGET_FILE:uml-darwin> --rootfs ${UML_INTEGRATION_ROOTFS} --manifest
+            $<TARGET_FILE:uml-darwin> --rootfs ${_uml_ltp_rootfs} --manifest
             ${PROJECT_SOURCE_DIR}/tests/integration/ltp/verified-tests.tsv --modules-builtin
             ${_uml_integration_modules_builtin} --engine ${ENGINE} --results-dir ${_results} --jobs
             ${UML_LTP_JOBS}

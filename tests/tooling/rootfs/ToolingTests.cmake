@@ -34,6 +34,15 @@ uml_add_tooling_test(
     TIMEOUT 30
 )
 
+# The arm64 LTP derivation checks its source, its pins and its result.
+uml_add_tooling_test(
+    NAME rootfs-ltp-arm64-image
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_ltp_arm64_image.py
+    LABELS rootfs;audit
+    TIMEOUT 30
+)
+
 uml_add_tooling_test(
     NAME rootfs-overlay-launcher-options
     COMMAND ${Python3_EXECUTABLE} -B

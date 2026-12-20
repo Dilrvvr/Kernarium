@@ -445,7 +445,9 @@ The full LTP campaign is opt-in and runs only on the gadget or JIT engines.
 `tests/integration/ltp/verified-tests.tsv` and `disabled-tests.tsv` are the
 exact manifests; a disabled case is an intentional product or kernel-policy
 exclusion, and a kernel feature is never enabled solely to raise the count.
-The runner uses `/opt/ltp` from `rootfs.erofs` and the kernel bundle's
+The runner uses `/opt/ltp` from `rootfs.erofs` (the CMake variable
+`UML_LTP_ROOTFS` chooses another root image, such as the [arm64 LTP
+image](../tools/rootfs/ltp-arm64/README.md)) and the kernel bundle's
 `modules.builtin` (the shipped kernels have `CONFIG_MODULES=n`). Case bounds
 are sized on the gadget engine and scaled for `--engine jit`, which compiles
 every exec'd process from scratch
