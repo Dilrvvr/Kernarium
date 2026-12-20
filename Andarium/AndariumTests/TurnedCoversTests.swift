@@ -61,6 +61,16 @@ struct TurnedCoversTests {
         }
     }
 
+    /// The turn the views draw for on the display the test runs on: Android's where the display is an iPhone's, which
+    /// does not fold, and upright where the interface turns itself or a folding phone's cover keeps its own plan for
+    /// the pieces (`AppModel.androidTurn`, which `TurnedViewsTests` pins on scripted displays). The hosted window is
+    /// the Simulator's own display, so on the iPhone Duo's cover the covers stay upright in every turn.
+    static func drawnTurn(_ asked: AndroidTurn, on model: AppModel) -> AndroidTurn {
+        let drawn: AndroidTurn = model.foldPose == .plain && !model.hostDrivesGuestRotation ? asked : .upright
+        #expect(model.androidTurn == drawn, "\(asked): the views draw for \(model.androidTurn), not \(drawn)")
+        return drawn
+    }
+
     /// What is read from `first` to `second` goes the way of the person's down, and both are on the glass.
     private static func expectReads(
         _ first: String, then second: String, in found: [(label: String, frame: CGRect)], turn: AndroidTurn,
@@ -102,8 +112,8 @@ struct TurnedCoversTests {
         let controller = try await hosted(
             RootView(entry: AppEntry(overrides: LaunchOverrides())), model: model, in: lease)
         Self.expectReads(
-            "Installing Notes", then: "Copying the files to Android", in: Self.frames(of: controller), turn: turn,
-            glass: lease.window.bounds)
+            "Installing Notes", then: "Copying the files to Android", in: Self.frames(of: controller),
+            turn: Self.drawnTurn(turn, on: model), glass: lease.window.bounds)
     }
 
     @Test(arguments: turns)
@@ -124,10 +134,11 @@ struct TurnedCoversTests {
         let title = try #require(Self.frame(of: "Installing Notes", in: Self.frames(of: controller)))
         let frame = lease.window.convert(button.accessibilityFrame, from: lease.window.screen.coordinateSpace)
         // The button is under the words for the person: toward the person's bottom from the title.
-        let way = Self.towardPersonsBottom(turn)
+        let drawn = Self.drawnTurn(turn, on: model)
+        let way = Self.towardPersonsBottom(drawn)
         #expect(
             (frame.midX - title.midX) * way.dx + (frame.midY - title.midY) * way.dy > 20,
-            "\(turn): Cancel \(frame) is not under the title \(title)")
+            "\(drawn): Cancel \(frame) is not under the title \(title)")
         #expect(button.accessibilityActivate())
         #expect(cancelled == 1)
     }
@@ -144,7 +155,7 @@ struct TurnedCoversTests {
             RootView(entry: AppEntry(overrides: LaunchOverrides())), model: model, in: lease)
         Self.expectReads(
             SpacePauseWords.title(pause), then: SpacePauseWords.detail(pause), in: Self.frames(of: controller),
-            turn: turn, glass: lease.window.bounds)
+            turn: Self.drawnTurn(turn, on: model), glass: lease.window.bounds)
     }
 
     @Test(arguments: turns)
