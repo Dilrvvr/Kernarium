@@ -17,38 +17,6 @@ arm64-v8a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.d
 arm64-v8a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.dedicated.buffer#bind_export_import_bind	vkAllocateMemory of the imported Android hardware buffer returns VK_ERROR_INVALID_EXTERNAL_HANDLE
 arm64-v8a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.dedicated.buffer#export_bind_import_bind	vkAllocateMemory of the imported Android hardware buffer returns VK_ERROR_INVALID_EXTERNAL_HANDLE
 arm64-v8a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.dedicated.buffer#export_import_bind_bind	vkAllocateMemory of the imported Android hardware buffer returns VK_ERROR_INVALID_EXTERNAL_HANDLE
-arm64-v8a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.color_component_type_ext#dont_care	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-arm64-v8a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.color_component_type_ext#fixed	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-arm64-v8a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.random#buffer_sizes	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-arm64-v8a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.random#color_depth_stencil_sizes	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-arm64-v8a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.random#color_sizes	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-arm64-v8a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.random#sample_buffers	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-arm64-v8a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.random#surface_type	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-arm64-v8a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#alpha_mask_size	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-arm64-v8a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#alpha_size	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-arm64-v8a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#bind_to_texture_rgb	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-arm64-v8a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#bind_to_texture_rgba	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-arm64-v8a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#blue_size	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-arm64-v8a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#buffer_size	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-arm64-v8a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#color_buffer_type	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-arm64-v8a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#config_caveat	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-arm64-v8a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#depth_size	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-arm64-v8a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#green_size	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-arm64-v8a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#level	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-arm64-v8a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#luminance_size	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-arm64-v8a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#max_swap_interval	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-arm64-v8a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#min_swap_interval	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-arm64-v8a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#native_renderable	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-arm64-v8a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#native_visual_type	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-arm64-v8a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#recordable_android	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-arm64-v8a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#red_size	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-arm64-v8a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#sample_buffers	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-arm64-v8a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#samples	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-arm64-v8a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#stencil_size	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-arm64-v8a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#surface_type	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-arm64-v8a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#transparent_blue_value	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-arm64-v8a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#transparent_green_value	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-arm64-v8a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#transparent_red_value	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
 arm64-v8a	CtsOsTestCases[run-on-work-profile]	android.os.storage.cts.StorageManagerCrossProfileUSBTest#testGetStorageVolumeUSBWorkProfile	the main user's USB storage volume is not present in the work profile's storage
 armeabi-v7a	CtsOsTestCases[run-on-work-profile]	android.os.storage.cts.StorageManagerCrossProfileUSBTest#testGetStorageVolumeUSBWorkProfile	the main user's USB storage volume is not present in the work profile's storage
 arm64-v8a	CtsBionicTestCases	pwd#getpwent_iterate	the CTS release predates a fix or flag the build carries
@@ -73,41 +41,26 @@ arm64-v8a	CtsUsesNativeLibraryTest	android.appmanifest.cts.UsesNativeLibraryTest
 arm64-v8a	CtsUsesNativeLibraryTest	android.appmanifest.cts.UsesNativeLibraryTestCase#testOldAppDependsOnNonExistingLib	the module's host test cannot execute its own aapt2 on a macOS test host
 arm64-v8a	CtsUsesNativeLibraryTest	android.appmanifest.cts.UsesNativeLibraryTestCase#testNewAppDependsOnNonExistingLib_withCompatEnabled_installFail	the module's host test cannot execute its own aapt2 on a macOS test host
 arm64-v8a	CtsUsesNativeLibraryTest	android.appmanifest.cts.UsesNativeLibraryTestCase#testOldAppDependsOnSomePublicLibraries	the module's host test cannot execute its own aapt2 on a macOS test host
-arm64-v8a	CtsCameraTestCases	android.camera.cts.HeifWriterTest#testHeif[adoptShellPerm=false]	unclassified
-arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.BurstCaptureTest#testJpegBurst[adoptShellPerm=false]	unclassified
 arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.CaptureRequestTest#testAeModeAndLock[adoptShellPerm=false]	unclassified
-arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.CaptureRequestTest#testAntiBandingModes[adoptShellPerm=false]	unclassified
-arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.CaptureRequestTest#testColorCorrectionControl[adoptShellPerm=false]	unclassified
 arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.CaptureRequestTest#testFlashControl[adoptShellPerm=false]	unclassified
-arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.CaptureRequestTest#testFlashTurnOff[adoptShellPerm=false]	unclassified
-arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.CaptureRequestTest#testZoomTimestampIncrease[adoptShellPerm=false]	unclassified
-arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.FastBasicsTest#testCamera2[adoptShellPerm=false]	unclassified
-arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.ImageReaderTest#testDiscardFreeBuffers[adoptShellPerm=false]	unclassified
-arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.ImageReaderTest#testFlexibleYuvWithTimestampBase[adoptShellPerm=false]	unclassified
-arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.ImageReaderTest#testFlexibleYuv[adoptShellPerm=false]	unclassified
 arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.ImageReaderTest#testImageReaderBuilderImageFormatOverride[adoptShellPerm=false]	unclassified
 arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.ImageReaderTest#testImageReaderBuilderImageFormatOverride[adoptShellPerm=true]	unclassified
-arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.ImageReaderTest#testJpeg[adoptShellPerm=false]	unclassified
 arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.ImageReaderTest#testLongProcessingRepeatingFlexibleYuv[adoptShellPerm=false]	unclassified
-arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.ImageReaderTest#testYuvAndJpegWithUsageFlag[adoptShellPerm=false]	unclassified
-arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.ImageReaderTest#testYuvAndJpeg[adoptShellPerm=false]	unclassified
-arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.ImageWriterTest#testYuvImageWriterReaderOperationAlt[adoptShellPerm=false]	unclassified
-arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.ImageWriterTest#testYuvImageWriterReaderOperation[adoptShellPerm=false]	unclassified
-arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.MultiViewTest#testTextureImageWriterReaderOperation[adoptShellPerm=false]	unclassified
-arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.ReadoutTimestampTest#testReadoutTimestamp	unclassified
 arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.RobustnessTest#testAeAndAfCausality[adoptShellPerm=false]	unclassified
-arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.RobustnessTest#testAeThenAfTrigger[adoptShellPerm=false]	unclassified
-arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.RobustnessTest#testAfThenAeTrigger[adoptShellPerm=false]	unclassified
-arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.RobustnessTest#testBasicTriggerSequence[adoptShellPerm=false]	unclassified
 arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.RobustnessTest#testSimultaneousTriggers[adoptShellPerm=false]	unclassified
-arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.StaticMetadataTest#testHwSupportedLevel[adoptShellPerm=false]	the front camera's stills are limited to about 3 MP, less than its declared sensor area
 arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.StillCaptureTest#testAeCompensation[adoptShellPerm=false]	unclassified
-arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.StillCaptureTest#testFocalLengths[adoptShellPerm=false]	unclassified
-arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.StillCaptureTest#testJpegExif[adoptShellPerm=false]	unclassified
-arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.SurfaceViewPreviewTest#testCameraPreview[adoptShellPerm=false]	unclassified
-arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.SurfaceViewPreviewTest#testSurfaceSetWithDiscardFreeBuffers[adoptShellPerm=false]	unclassified
-arm64-v8a	CtsCameraTestCases	android.hardware.cts.CameraTest#testVideoSnapshot	unclassified
-arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.SurfaceViewPreviewTest#testBasicTestPatternPreview[adoptShellPerm=false]	the test pattern preview returns captures out of order
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.BurstCaptureTest#testJpegBurst[adoptShellPerm=false]	auto exposure and white balance do not converge within 150 frames; release 39 fails it too
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.RobustnessTest#testAfThenAeTrigger[adoptShellPerm=false]	the HAL reports the host's searching state during a precapture sequence; release 39 fails it too; a HAL fix for the next image removes the entry
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.RobustnessTest#testAeThenAfTrigger[adoptShellPerm=false]	the HAL reports the host's searching state during a precapture sequence; release 39 fails it too; a HAL fix for the next image removes the entry
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.RobustnessTest#testBasicTriggerSequence[adoptShellPerm=false]	the HAL reports the host's searching state during a precapture sequence; release 39 fails it too; a HAL fix for the next image removes the entry
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.CaptureRequestTest#testFocusDistanceControl[adoptShellPerm=false]	camera 4 reports the same focus distance in two adjacent results, which the monotonicity check refuses; seen on the iPhone, where release 39 fails it too; cause not known
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.CameraGPURecordingTest#testCameraGpuEncoderPath[adoptShellPerm=false]	no image arrives within 3000 ms for the video-snapshot request of the GPU recording; seen on the iPhone, where release 39 fails it too; cause not known
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.ImageReaderTest#testRepeatingJpeg[adoptShellPerm=false]	the session does not close within 3000 ms after a repeating full-size JPEG request; seen on the iPhone, where release 39 fails it too; cause not known
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.RobustnessTest#testMandatoryOutputCombinations[adoptShellPerm=false]	a mandatory stream combination with a still capture returns fewer than three results, or does not close, within 3000 ms; seen on the iPhone, where release 39 fails it too; cause not known
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.StillCaptureTest#testAeRegions[adoptShellPerm=false]	auto white balance does not reach its converged state within 100 results; seen on the iPhone, where release 39 fails it too; cause not known
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.StillCaptureTest#testAfRegions[adoptShellPerm=false]	auto white balance does not reach its converged state within 100 results; seen on the iPhone, where release 39 fails it too; cause not known
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.ImageReaderTest#testAllOutputYUVResolutions[adoptShellPerm=false]	the centre patches of a YUV frame and the JPEG of the same frame differ by more than the tolerance of 40, at a YUV size that varies between runs; seen on the iPhone, where release 39 fails it too, and once on the iPad; cause not known
+arm64-v8a	CtsCameraTestCases	android.hardware.camera2.cts.ConcurrentCameraTest#testMandatoryConcurrentStreamCombination[adoptShellPerm=false]	a mandatory concurrent stream combination with a still capture returns fewer than three results, or does not close, within 3000 ms; seen on the iPhone, where release 39 fails it too; cause not known
 arm64-v8a	CtsContentTestCases	android.content.cts.AvailableIntentsTest#testAlarmClockDismissAlarm	the product ships no app that handles the intent
 arm64-v8a	CtsContentTestCases	android.content.cts.AvailableIntentsTest#testAlarmClockSetAlarm	the product ships no app that handles the intent
 arm64-v8a	CtsContentTestCases	android.content.cts.AvailableIntentsTest#testAlarmClockSetTimer	the product ships no app that handles the intent
@@ -136,38 +89,6 @@ armeabi-v7a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer
 armeabi-v7a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.suballocated.device_only#import_twice	vkAllocateMemory of the imported Android hardware buffer returns VK_ERROR_INVALID_EXTERNAL_HANDLE
 armeabi-v7a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.suballocated.host_visible#import_multiple_times	vkAllocateMemory of the imported Android hardware buffer returns VK_ERROR_INVALID_EXTERNAL_HANDLE
 armeabi-v7a	CtsDeqpTestCases	dEQP-VK.api.external.memory.android_hardware_buffer.suballocated.host_visible#import_twice	host graphics API limit
-armeabi-v7a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.color_component_type_ext#dont_care	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-armeabi-v7a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.color_component_type_ext#fixed	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-armeabi-v7a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.random#buffer_sizes	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-armeabi-v7a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.random#color_depth_stencil_sizes	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-armeabi-v7a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.random#color_sizes	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-armeabi-v7a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.random#sample_buffers	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-armeabi-v7a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.random#surface_type	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-armeabi-v7a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#alpha_mask_size	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-armeabi-v7a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#alpha_size	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-armeabi-v7a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#bind_to_texture_rgb	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-armeabi-v7a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#bind_to_texture_rgba	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-armeabi-v7a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#blue_size	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-armeabi-v7a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#buffer_size	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-armeabi-v7a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#color_buffer_type	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-armeabi-v7a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#config_caveat	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-armeabi-v7a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#depth_size	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-armeabi-v7a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#green_size	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-armeabi-v7a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#level	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-armeabi-v7a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#luminance_size	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-armeabi-v7a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#max_swap_interval	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-armeabi-v7a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#min_swap_interval	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-armeabi-v7a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#native_renderable	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-armeabi-v7a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#native_visual_type	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-armeabi-v7a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#recordable_android	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-armeabi-v7a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#red_size	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-armeabi-v7a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#sample_buffers	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-armeabi-v7a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#samples	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-armeabi-v7a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#stencil_size	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-armeabi-v7a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#surface_type	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-armeabi-v7a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#transparent_blue_value	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-armeabi-v7a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#transparent_green_value	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
-armeabi-v7a	CtsDeqpTestCases	dEQP-EGL.functional.choose_config.simple.selection_and_sort#transparent_red_value	the image's libEGL hides EGL_EXT_config_select_group, so the test expects another config order
 arm64-v8a	CtsDisplayTestCases	android.display.cts.DisplayEventTest#testDisplayRefreshRateChangedEvent	the CTS package is newer than the build
 arm64-v8a	CtsDisplayTestCases	android.display.cts.DisplayEventTest#testNoDisplayRefreshRateChangedEvent	the CTS package is newer than the build
 armeabi-v7a	CtsDisplayTestCases	android.display.cts.DisplayEventTest#testDisplayRefreshRateChangedEvent	the CTS package is newer than the build
@@ -242,21 +163,8 @@ arm64-v8a	CtsInstantAppsHostTestCases	android.appsecurity.cts.EphemeralTest#test
 arm64-v8a	CtsIntentSignatureTestCases	android.signature.cts.intent.IntentTest#shouldNotFindUnexpectedIntents	the test requires a remote connection to DynamicConfigService
 arm64-v8a	CtsJobSchedulerTestCases	android.jobscheduler.cts.JobSchedulingTest#testAnr_onStartJob	the product's hardware timeout multiplier
 arm64-v8a	CtsJobSchedulerTestCases	android.jobscheduler.cts.JobSchedulingTest#testAnr_onStopJob	the product's hardware timeout multiplier
-arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.AttestKeyTest#testEcAttestKey	the image inherits remote-provisioning-only attestation, so a device the server refuses gets no local key
-arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.AttestKeyTest#testRsaAttestKey	the image inherits remote-provisioning-only attestation, so a device the server refuses gets no local key
-arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.DeviceOwnerKeyManagementTest#testAllVariationsOfDeviceIdAttestation	the image inherits remote-provisioning-only attestation, so a device the server refuses gets no local key
-arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.KeyAttestationTest#testAttestationKmVersionMatchesFeatureVersion	the image inherits remote-provisioning-only attestation, so a device the server refuses gets no local key
-arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.KeyAttestationTest#testCurve25519Attestation	the image inherits remote-provisioning-only attestation, so a device the server refuses gets no local key
-arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.KeyAttestationTest#testEcAttestation	the image inherits remote-provisioning-only attestation, so a device the server refuses gets no local key
-arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.KeyAttestationTest#testEcAttestation_KeyStoreExceptionWhenRequestingUniqueId	the image inherits remote-provisioning-only attestation, so a device the server refuses gets no local key
-arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.KeyAttestationTest#testEcAttestation_TooLargeChallenge	the image inherits remote-provisioning-only attestation, so a device the server refuses gets no local key
-arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.KeyAttestationTest#testEcAttestation_UniqueIdWorksWithCorrectPermission	the image inherits remote-provisioning-only attestation, so a device the server refuses gets no local key
-arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.KeyAttestationTest#testMlDsaAttestation	the image inherits remote-provisioning-only attestation, so a device the server refuses gets no local key
-arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.KeyAttestationTest#testRsaAttestation	the image inherits remote-provisioning-only attestation, so a device the server refuses gets no local key
-arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.KeyAttestationTest#testRsaAttestation_TooLargeChallenge	the image inherits remote-provisioning-only attestation, so a device the server refuses gets no local key
 arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.KeyAttestationTest#testEcAttestation_DeviceLocked	accepted product deviation (userdebug build and its features)
 arm64-v8a	CtsKeystoreTestCases	android.keystore.cts.KeyAttestationTest#testRsaAttestation_DeviceLocked	accepted product deviation (userdebug build and its features)
-armeabi-v7a	CtsLibcoreOjTestCases	tck.java.time.TCKLocalDateTime#test_plusWeeks_maximum	unclassified
 arm64-v8a	CtsLocaleConfigTestCases	com.android.cts.localeconfig.LocaleConfigAppUpdateTest#testUpgradedApk_removeLocaleConfig_ClearAppLocales	the CTS release predates a fix or flag the build carries
 arm64-v8a	CtsLocaleConfigTestCases	com.android.cts.localeconfig.LocaleConfigAppUpdateTest#testUpgradedApk_setFromApp_KeepAppLocales	the CTS release predates a fix or flag the build carries
 arm64-v8a	CtsLocaleConfigTestCases	com.android.cts.localeconfig.LocaleConfigTest#testNoLocaleConfigTag	the CTS release predates a fix or flag the build carries
@@ -269,31 +177,7 @@ arm64-v8a	CtsMatchFlagTestCases	android.matchflags.cts.MatchFlagTests#startNoBro
 arm64-v8a	CtsMediaAudioTestCases	android.media.audio.cts.AudioManagerTest#testHandleBluetoothActiveDeviceChanged	the guest lacks the hardware the test needs
 arm64-v8a	CtsMediaAudioTestCases	android.media.audio.cts.AudioTrackTest#testPlaybackHeadPositionIncrease	the playback head position assertion fails
 armeabi-v7a	CtsMediaAudioTestCases	android.media.audio.cts.AudioManagerTest#testHandleBluetoothActiveDeviceChanged	the guest lacks the hardware the test needs
-arm64-v8a	CtsMediaDecoderTestCases	android.media.decoder.cts.DecoderBlockModelTest#testDecoderBlockModel[0_c2.v4l2.avc.decoder_video/avc]	the block model decoder thread ends with an IllegalStateException
-arm64-v8a	CtsMediaDecoderTestCases	android.media.decoder.cts.DecoderBlockModelTest#testDecoderBlockModel[2_c2.v4l2.vp9.decoder_video/x-vnd.on2.vp9]	the block model decoder thread ends with an IllegalStateException
 arm64-v8a	CtsMediaDecoderTestCases	android.media.decoder.cts.DecoderConformanceTest#testDecoderConformance[228_c2.v4l2.vp9.decoder]	the decoder refuses a call in the released state
-arm64-v8a	CtsMediaDrmFrameworkTestCases	android.media.drmframework.cts.MediaDrmCodecBlockModelTest#testDecodeShortEncryptedVideoWithBlockPerBuffer[0_c2.v4l2.avc.decoder_{2}]	the block model decoder thread of the encrypted video reports an error
-arm64-v8a	CtsMediaDrmFrameworkTestCases	android.media.drmframework.cts.MediaDrmCodecBlockModelTest#testDecodeShortEncryptedVideoWithBlockPerBuffer[1_c2.v4l2.hevc.decoder_{2}]	the block model decoder thread of the encrypted video reports an error
-arm64-v8a	CtsMediaDrmFrameworkTestCases	android.media.drmframework.cts.MediaDrmCodecBlockModelTest#testDecodeShortEncryptedVideoWithSharedBlock[0_c2.v4l2.avc.decoder_{2}]	the block model decoder thread of the encrypted video reports an error
-arm64-v8a	CtsMediaDrmFrameworkTestCases	android.media.drmframework.cts.MediaDrmCodecBlockModelTest#testDecodeShortEncryptedVideoWithSharedBlock[1_c2.v4l2.hevc.decoder_{2}]	the block model decoder thread of the encrypted video reports an error
-arm64-v8a	CtsMediaDrmFrameworkTestCases	android.media.drmframework.cts.MediaDrmCodecCryptoAsyncTest#testShortEncryptedVideoUsingNonSecureCodecInBlockModel	the block model playback of the encrypted video fails
-arm64-v8a	CtsMediaEditingTestCases	android.media.mediaediting.cts.TranscodeQualityTest#transcodeTest[9_transcode_hevc_To_avc_642x642_30fps__ssim]	unclassified
-arm64-v8a	CtsMediaEditingTestCases	android.media.mediaediting.cts.TransformReverseTransformIdentityTest#transformTest[0_transform_ScaleX_1_ScaleY_2_avc_642_642_to_642_1284]	unclassified
-arm64-v8a	CtsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#testEncode[56_c2.v4l2.avc.encoder_video/avc_4,096x2,304_true_TEST_MODE_SPECIFIC]	the playback decoder's coded buffer is too small for these streams
-arm64-v8a	CtsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#testEncode[57_c2.v4l2.avc.encoder_video/avc_2,304x4,096_true_TEST_MODE_SPECIFIC]	the playback decoder's coded buffer is too small for these streams
-arm64-v8a	CtsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#testEncode[59_c2.v4l2.avc.encoder_video/avc_4,094x2,302_true_TEST_MODE_SPECIFIC]	the playback decoder's coded buffer is too small for these streams
-arm64-v8a	CtsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#testEncode[60_c2.v4l2.avc.encoder_video/avc_2,302x4,094_true_TEST_MODE_SPECIFIC]	the playback decoder's coded buffer is too small for these streams
-arm64-v8a	CtsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#testEncode[68_c2.v4l2.avc.encoder_video/avc_2,368x3,088_true_TEST_MODE_SPECIFIC]	the playback decoder's coded buffer is too small for these streams
-arm64-v8a	CtsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#testEncode[70_c2.v4l2.avc.encoder_video/avc_3,088x2,368_true_TEST_MODE_SPECIFIC]	the playback decoder's coded buffer is too small for these streams
-arm64-v8a	CtsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#testEncode[72_c2.v4l2.avc.encoder_video/avc_2,238x2,080_true_TEST_MODE_SPECIFIC]	the playback decoder's coded buffer is too small for these streams
-arm64-v8a	CtsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#testEncode[73_c2.v4l2.avc.encoder_video/avc_2,080x2,238_true_TEST_MODE_SPECIFIC]	the playback decoder's coded buffer is too small for these streams
-arm64-v8a	CtsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#testEncode[81_c2.v4l2.avc.encoder_video/avc_3,480x1,576_true_TEST_MODE_SPECIFIC]	the playback decoder's coded buffer is too small for these streams
-arm64-v8a	CtsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#testEncode[82_c2.v4l2.avc.encoder_video/avc_1,576x3,480_true_TEST_MODE_SPECIFIC]	the playback decoder's coded buffer is too small for these streams
-arm64-v8a	CtsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#testEncode[89_c2.v4l2.avc.encoder_video/avc_4,096x2,302_true_TEST_MODE_SPECIFIC]	the playback decoder's coded buffer is too small for these streams
-arm64-v8a	CtsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#testEncode[90_c2.v4l2.avc.encoder_video/avc_2,304x4,094_true_TEST_MODE_SPECIFIC]	the playback decoder's coded buffer is too small for these streams
-arm64-v8a	CtsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#testEncode[91_c2.v4l2.avc.encoder_video/avc_4,094x2,304_true_TEST_MODE_SPECIFIC]	the playback decoder's coded buffer is too small for these streams
-arm64-v8a	CtsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#testEncode[92_c2.v4l2.avc.encoder_video/avc_2,302x4,096_true_TEST_MODE_SPECIFIC]	the playback decoder's coded buffer is too small for these streams
-arm64-v8a	CtsMediaMiscTestCases	android.media.misc.cts.MediaCodecListTest#testAllHardwareAcceleratedVideoCodecsPublishPerformancePoints	the hardware codecs publish performance points as frame-rate ranges, not standard points
 arm64-v8a	CtsMediaProviderTestCases	android.provider.cts.media.MediaStoreIntentsTest#testPickAudioDir[0]	accepted product deviation (userdebug build and its features)
 arm64-v8a	CtsMediaProviderTestCases	android.provider.cts.media.MediaStoreIntentsTest#testPickAudioDir[1]	accepted product deviation (userdebug build and its features)
 arm64-v8a	CtsMediaProviderTestCases	android.provider.cts.media.MediaStoreIntentsTest#testViewImageDir[0]	accepted product deviation (userdebug build and its features)
@@ -302,15 +186,10 @@ arm64-v8a	CtsMediaProviderTestCases	android.provider.cts.media.MediaStoreIntents
 arm64-v8a	CtsMediaProviderTestCases	android.provider.cts.media.MediaStoreIntentsTest#testViewVideoDir[1]	accepted product deviation (userdebug build and its features)
 arm64-v8a	CtsMediaRecorderTestCases	android.media.recorder.cts.MediaRecorderTest#testProfileAvcBaselineLevel1	the encoder reports AVC level 4 for a level 1 profile
 arm64-v8a	CtsMediaV2TestCases	android.mediav2.cts.AdaptivePlaybackTest#testAdaptivePlayback[8_c2.v4l2.vp9.decoder_video/x-vnd.on2.vp9]	the adaptive playback times out
-arm64-v8a	CtsMediaV2TestCases	android.mediav2.cts.DecoderDynamicColorAspectTest#testDynamicColorAspect[4_c2.v4l2.vp9.decoder_video/x-vnd.on2.vp9]	the decoder output reports a mismatching color range in some runs
 arm64-v8a	CtsMediaV2TestCases	android.mediav2.cts.DecoderDynamicColorAspectTest#testDynamicColorAspect[5_c2.v4l2.vp9.decoder_video/x-vnd.on2.vp9]	the decoder output reports a mismatching color range in some runs
-arm64-v8a	CtsMediaV2TestCases	android.mediav2.cts.NativeAMediaCodecInfoTest#testAMediaCodecInfoGetPerformancePointNative[0_c2.v4l2.avc.decoder_video/avc]	the codec's performance points do not cover the format the test asks about
-arm64-v8a	CtsMediaV2TestCases	android.mediav2.cts.NativeAMediaCodecInfoTest#testAMediaCodecInfoGetPerformancePointNative[1_c2.v4l2.avc.encoder_video/avc]	the codec's performance points do not cover the format the test asks about
-arm64-v8a	CtsMediaV2TestCases	android.mediav2.cts.NativeAMediaCodecInfoTest#testAMediaCodecInfoGetPerformancePointNative[2_c2.v4l2.hevc.decoder_video/hevc]	the codec's performance points do not cover the format the test asks about
-arm64-v8a	CtsMediaV2TestCases	android.mediav2.cts.NativeAMediaCodecInfoTest#testAMediaCodecInfoGetPerformancePointNative[3_c2.v4l2.hevc.encoder_video/hevc]	the codec's performance points do not cover the format the test asks about
-arm64-v8a	CtsMediaV2TestCases	android.mediav2.cts.NativeAMediaCodecInfoTest#testAMediaCodecInfoGetPerformancePointNative[4_c2.v4l2.vp9.decoder_video/x-vnd.on2.vp9]	the codec's performance points do not cover the format the test asks about
 arm64-v8a	CtsMediaV2TestCases	android.mediav2.cts.VideoTranscoderTest#testTranscode[87_c2.v4l2.hevc.encoder_video/hevc_c2.android.vp9.decoder_video/x-vnd.on2.vp9_512kbps_30fps_surfaceabgr2101010_tonemapno_surface]	a pending dequeue of an encoder output buffer is cancelled
 arm64-v8a	CtsMediaV2TestCases	android.mediav2.cts.VideoTranscoderTest#testTranscode[89_c2.v4l2.hevc.encoder_video/hevc_c2.android.vp9.decoder_video/x-vnd.on2.vp9_512kbps_30fps_yuvp010_tonemapno_surface]	a pending dequeue of an encoder output buffer is cancelled
+arm64-v8a	CtsMediaV2TestCases	android.mediav2.cts.VideoTranscoderTest#testTranscode[94_c2.v4l2.hevc.encoder_video/hevc_c2.android.av1-dav1d.decoder_video/av01_512kbps_30fps_surfaceabgr2101010_tonemapno_surface]	a pending dequeue of an encoder output buffer is cancelled
 arm64-v8a	CtsMediaV2TestCases	android.mediav2.cts.VideoTranscoderTest#testTranscode[95_c2.v4l2.hevc.encoder_video/hevc_c2.android.av1.decoder_video/av01_512kbps_30fps_surfaceabgr2101010_tonemapno_surface]	a pending dequeue of an encoder output buffer is cancelled
 arm64-v8a	CtsMediaV2TestCases	android.mediav2.cts.VideoTranscoderTest#testTranscode[96_c2.v4l2.hevc.encoder_video/hevc_c2.android.av1-dav1d.decoder_video/av01_512kbps_30fps_yuvp010_tonemapno_surface]	a pending dequeue of an encoder output buffer is cancelled
 arm64-v8a	CtsMediaV2TestCases	android.mediav2.cts.VideoTranscoderTest#testTranscode[97_c2.v4l2.hevc.encoder_video/hevc_c2.android.av1.decoder_video/av01_512kbps_30fps_yuvp010_tonemapno_surface]	a pending dequeue of an encoder output buffer is cancelled
@@ -323,8 +202,8 @@ arm64-v8a	CtsNetTestCases	android.net.cts.DnsResolverTest#testRawQueryNXDomain	t
 arm64-v8a	CtsNetTestCases	android.net.cts.DnsResolverTest#testRawQueryNXDomainInline	the resolver answers a query for a non-existent name with another response code than the test expects
 arm64-v8a	CtsNetTestCases	android.net.cts.DnsTest#testDnsWorks	no IPv6 connectivity on the default network
 arm64-v8a	CtsNetTestCases	android.net.cts.MultinetworkApiTest#testResNApi	the resolver answers a query for a non-existent name with another response code than the test expects
-arm64-v8a	CtsPackageInstallerCUJDeveloperVerificationTestCases	android.packageinstaller.criticaluserjourney.cts.DeveloperVerificationViaSessionTest#newInstall_launchGrantPermission_multiPackage_userBypass_success	background activity start grace period under load
-arm64-v8a	CtsPackageInstallerCUJDeveloperVerificationTestCases	android.packageinstaller.criticaluserjourney.cts.DeveloperVerificationViaSessionTest#update_launchGrantPermission_multiPackage_userBypass_success	background activity start grace period under load
+arm64-v8a	CtsPackageInstallerCUJDeveloperVerificationTestCases	android.packageinstaller.criticaluserjourney.cts.DeveloperVerificationViaSessionTest#newInstall_launchGrantPermission_multiPackage_userBypass_success	background activity start grace period, which depends on host load
+arm64-v8a	CtsPackageInstallerCUJDeveloperVerificationTestCases	android.packageinstaller.criticaluserjourney.cts.DeveloperVerificationViaSessionTest#update_launchGrantPermission_multiPackage_userBypass_success	background activity start grace period, which depends on host load
 arm64-v8a	CtsPermissionPolicyTestCases	android.permissionpolicy.cts.NoReceiveSmsPermissionTest#testAppSpecificSmsToken	SMS is not supported
 arm64-v8a	CtsPermissionPolicyTestCases	android.permissionpolicy.cts.NoReceiveSmsPermissionTest#testReceiveTextMessage	no active telephony subscription
 arm64-v8a	CtsPermissionTestCases	android.permission.cts.ProviderPermissionTest#testManageDocuments	a shipped package requests a permission the test refuses
@@ -395,14 +274,12 @@ arm64-v8a	CtsStrictJavaPackagesTestCases	android.compat.sjp.cts.StrictJavaPackag
 arm64-v8a	CtsStrictJavaPackagesTestCases	android.compat.sjp.cts.StrictJavaPackagesTest#testSystemServerClasspath_nonDuplicateApexJarClasses	a shipped package requests a permission the test refuses
 arm64-v8a	CtsStrictJavaPackagesTestCases	android.compat.sjp.cts.StrictJavaPackagesTest#testSystemServerClasspath_nonDuplicateClasses	a shipped package requests a permission the test refuses
 arm64-v8a	CtsSurfaceControlTests	android.view.surfacecontrol.cts.SurfaceSyncGroupTests#testProcessCrash	the product's hardware timeout multiplier
-armeabi-v7a	CtsSurfaceControlTests	android.view.surfacecontrol.cts.SurfaceControlViewHostTests#testFocusNavigationWithKeys	unclassified
 armeabi-v7a	CtsSurfaceControlTests	android.view.surfacecontrol.cts.SurfaceSyncGroupTests#testProcessCrash	the product's hardware timeout multiplier
 arm64-v8a	CtsSystemApiSignatureTestCases	android.signature.cts.api.system.SignatureTest#testCannotAccessUnexpectedClasses	the test requires a remote connection to DynamicConfigService
 arm64-v8a	CtsSystemApiSignatureTestCases	android.signature.cts.api.system.SignatureTest#testRuntimeCompatibilityWithCurrentApi	the test requires a remote connection to DynamicConfigService
 arm64-v8a	CtsSystemApiSignatureTestCases	android.signature.cts.api.system.SignatureTest#testRuntimeCompatibilityWithPreviousApis	the test requires a remote connection to DynamicConfigService
 arm64-v8a	CtsVideoTestCases	android.video.cts.HevcVp9ClaimsPerformanceTest#testDeviceClaimsPerformanceSupported[2_[video/hevc, video/x-vnd.on2.vp9]_3,840_2,160_60_decode]	the decoder is not listed in the media codec list
-arm64-v8a	CtsVideoTestCases	android.video.cts.VideoCodecClaimsPerformanceTest#testDeviceClaimsPerformanceSupported[51_video/avc_1,920_1,080_30_decode]	software codec speed
-arm64-v8a	CtsViewTestCases	android.view.cts.PixelCopyTest#testVideoProducer	unclassified
+arm64-v8a	CtsVideoTestCases	android.video.cts.VideoCodecClaimsPerformanceTest#testDeviceClaimsPerformanceSupported[51_video/avc_1,920_1,080_30_decode]	software codec speed, which depends on host load
 arm64-v8a	CtsWifiAtomHostTestCases	android.cts.statsdatom.wifi.WifiStatsTests#testWifiLockHighPerf	no Bluetooth adapter: the device test reports an invalid method null
 arm64-v8a	CtsWifiAtomHostTestCases	android.cts.statsdatom.wifi.WifiStatsTests#testWifiLockHighPerfDeprecated	no Bluetooth adapter: the device test reports an invalid method null
 arm64-v8a	CtsWifiAtomHostTestCases	android.cts.statsdatom.wifi.WifiStatsTests#testWifiLockLowLatency	no Bluetooth adapter: the device test reports an invalid method null
@@ -411,30 +288,29 @@ arm64-v8a	CtsWifiAtomHostTestCases	android.cts.statsdatom.wifi.WifiStatsTests#te
 arm64-v8a	CtsWifiAtomHostTestCases	android.cts.statsdatom.wifi.WifiStatsTests#testWifiScanLogsScanAtoms	no Bluetooth adapter: the device test reports an invalid method null
 arm64-v8a	CtsWifiAtomHostTestCases	android.cts.statsdatom.wifi.WifiStatsTests#testWifiScanLogsStateChangedAtoms	no Bluetooth adapter: the device test reports an invalid method null
 arm64-v8a	CtsWifiTestCases	android.net.wifi.cts.WifiManagerTest#testPasspointCapability	the product excludes android.hardware.wifi.passpoint (recorded deviation)
-arm64-v8a	CtsWindowManagerDeviceActivity	android.server.wm.activity.ActivityManagerGetConfigTests#testDeviceConfig	unclassified
-arm64-v8a	CtsWindowManagerDeviceActivity	android.server.wm.activity.AmProfileTests#testAmStartStartProfilerNoSamplingNoStreaming	software codec speed
-arm64-v8a	CtsWindowManagerDeviceActivity	android.server.wm.activity.AmProfileTests#testAmStartStartProfilerNoSamplingStreaming	software codec speed
+arm64-v8a	CtsWindowManagerDeviceActivity	android.server.wm.activity.AmProfileTests#testAmStartStartProfilerNoSamplingNoStreaming	profiler start within the test's time limit, which depends on host load
+arm64-v8a	CtsWindowManagerDeviceActivity	android.server.wm.activity.AmProfileTests#testAmStartStartProfilerNoSamplingStreaming	profiler start within the test's time limit, which depends on host load
 arm64-v8a	CtsWindowManagerDeviceOther	android.server.wm.other.TaskMoveTests#testStartActivityWithMovableTaskRequired_withoutPermission	starting the activity without the permission raises no SecurityException
-arm64-v8a	CtsWindowManagerHostTestCases	com.android.cts.windowmanager.deviceside.PersistsAcrossRebootsTest#testPersistsAcrossReboots	test harness race around a reboot: the device is reported unresponsive in some runs
-arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.DecoderLowLatencyTest#testLowLatencyVideoSdk[9_video/av01_c2.android.av1-dav1d.decoder]	software codec speed
+arm64-v8a	CtsWindowManagerHostTestCases	com.android.cts.windowmanager.deviceside.PersistsAcrossRebootsTest#testPersistsAcrossReboots	the emulator exits when the guest reboots, so tradefed loses the device and the module never finishes
+arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.DecoderLowLatencyTest#testLowLatencyVideoSdk[9_video/av01_c2.android.av1-dav1d.decoder]	software codec speed, which depends on host load
 arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[10_c2.android.hevc.decoder_fullhd]	software codec speed
 arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[11_c2.android.hevc.decoder_uhd]	software codec speed
 arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[13_c2.android.mpeg4.decoder_360p]	software codec speed
 arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[14_c2.android.mpeg4.decoder_hd]	software codec speed
-arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[16_c2.android.vp8.decoder_vga]	software codec speed
-arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[17_c2.android.vp8.decoder_hd]	software codec speed
-arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[18_c2.android.vp8.decoder_fullhd]	software codec speed
-arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[20_c2.android.vp9.decoder_vga]	software codec speed
-arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[21_c2.android.vp9.decoder_hd]	software codec speed
-arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[22_c2.android.vp9.decoder_fullhd]	software codec speed
+arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[16_c2.android.vp8.decoder_vga]	software codec speed, which depends on host load
+arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[17_c2.android.vp8.decoder_hd]	software codec speed, which depends on host load
+arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[18_c2.android.vp8.decoder_fullhd]	software codec speed, which depends on host load
+arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[20_c2.android.vp9.decoder_vga]	software codec speed, which depends on host load
+arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[21_c2.android.vp9.decoder_hd]	software codec speed, which depends on host load
+arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[22_c2.android.vp9.decoder_fullhd]	software codec speed, which depends on host load
 arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[24_c2.android.av1-dav1d.decoder_cif]	software codec speed
 arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[26_c2.android.av1-dav1d.decoder_vga]	software codec speed
 arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[28_c2.android.av1-dav1d.decoder_sd]	software codec speed
-arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[29_c2.android.av1.decoder_sd]	software codec speed
-arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[2_c2.android.avc.decoder_hd]	software codec speed
-arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[30_c2.android.av1-dav1d.decoder_hd]	software codec speed
-arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[31_c2.android.av1.decoder_hd]	software codec speed
-arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[3_c2.android.avc.decoder_fullhd]	software codec speed
+arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[29_c2.android.av1.decoder_sd]	software codec speed, which depends on host load
+arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[2_c2.android.avc.decoder_hd]	software codec speed, which depends on host load
+arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[30_c2.android.av1-dav1d.decoder_hd]	software codec speed, which depends on host load
+arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[31_c2.android.av1.decoder_hd]	software codec speed, which depends on host load
+arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[3_c2.android.avc.decoder_fullhd]	software codec speed, which depends on host load
 arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[7_c2.android.hevc.decoder_vga]	software codec speed
 arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[8_c2.android.hevc.decoder_sd]	software codec speed
 arm64-v8a	MctsMediaDecoderTestCases	android.media.decoder.cts.VideoDecoderPerfTest#testPerf[9_c2.android.hevc.decoder_hd]	software codec speed
@@ -455,9 +331,8 @@ arm64-v8a	MctsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#t
 arm64-v8a	MctsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#testEncode[548_c2.android.av1.encoder_video/av01_1,071x1,920_true_TEST_MODE_SPECIFIC]	software codec speed
 arm64-v8a	MctsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#testEncode[551_c2.android.av1.encoder_video/av01_1,920x1,072_true_TEST_MODE_SPECIFIC]	software codec speed
 arm64-v8a	MctsMediaEncoderTestCases	android.media.encoder.cts.VideoEncoderTest#testEncode[552_c2.android.av1.encoder_video/av01_1,072x1,920_true_TEST_MODE_SPECIFIC]	software codec speed
-arm64-v8a	MctsMediaMiscTestCases	android.media.misc.cts.MediaCodecListTest#testAllHardwareAcceleratedVideoCodecsPublishPerformancePoints	the hardware codecs publish performance points as frame-rate ranges, not standard points
 arm64-v8a	MctsVideoTestCases	android.video.cts.VideoEncoderDecoderTest#testPerf[video/3gpp_c2.android.h263.encoder_176x144_0]	software codec speed
-arm64-v8a	MctsVideoTestCases	android.video.cts.VideoEncoderDecoderTest#testPerf[video/av01_c2.android.av1.encoder_320x240_0]	software codec speed
+arm64-v8a	MctsVideoTestCases	android.video.cts.VideoEncoderDecoderTest#testPerf[video/av01_c2.android.av1.encoder_320x240_0]	software codec speed, which depends on host load
 arm64-v8a	MctsVideoTestCases	android.video.cts.VideoEncoderDecoderTest#testPerf[video/avc_c2.android.avc.encoder_1,280x720_0]	software codec speed
 arm64-v8a	MctsVideoTestCases	android.video.cts.VideoEncoderDecoderTest#testPerf[video/avc_c2.android.avc.encoder_1,280x720_2]	software codec speed
 arm64-v8a	MctsVideoTestCases	android.video.cts.VideoEncoderDecoderTest#testPerf[video/avc_c2.android.avc.encoder_1,920x1,080_0]	software codec speed
@@ -467,10 +342,10 @@ arm64-v8a	MctsVideoTestCases	android.video.cts.VideoEncoderDecoderTest#testPerf[
 arm64-v8a	MctsVideoTestCases	android.video.cts.VideoEncoderDecoderTest#testPerf[video/avc_c2.android.avc.encoder_720x480_0]	software codec speed
 arm64-v8a	MctsVideoTestCases	android.video.cts.VideoEncoderDecoderTest#testPerf[video/avc_c2.android.avc.encoder_720x480_2]	software codec speed
 arm64-v8a	MctsVideoTestCases	android.video.cts.VideoEncoderDecoderTest#testPerf[video/mp4v-es_c2.android.mpeg4.encoder_176x144_0]	software codec speed
-arm64-v8a	MctsVideoTestCases	android.video.cts.VideoEncoderDecoderTest#testPerf[video/x-vnd.on2.vp8_c2.android.vp8.encoder_1,280x720_0]	software codec speed
-arm64-v8a	MctsVideoTestCases	android.video.cts.VideoEncoderDecoderTest#testPerf[video/x-vnd.on2.vp8_c2.android.vp8.encoder_1,920x1,080_0]	software codec speed
-arm64-v8a	MctsVideoTestCases	android.video.cts.VideoEncoderDecoderTest#testPerf[video/x-vnd.on2.vp8_c2.android.vp8.encoder_320x180_0]	software codec speed
-arm64-v8a	MctsVideoTestCases	android.video.cts.VideoEncoderDecoderTest#testPerf[video/x-vnd.on2.vp8_c2.android.vp8.encoder_640x360_0]	software codec speed
-arm64-v8a	MctsVideoTestCases	android.video.cts.VideoEncoderDecoderTest#testPerf[video/x-vnd.on2.vp9_c2.android.vp9.encoder_1,280x720_0]	software codec speed
-arm64-v8a	MctsVideoTestCases	android.video.cts.VideoEncoderDecoderTest#testPerf[video/x-vnd.on2.vp9_c2.android.vp9.encoder_320x180_0]	software codec speed
-arm64-v8a	MctsVideoTestCases	android.video.cts.VideoEncoderDecoderTest#testPerf[video/x-vnd.on2.vp9_c2.android.vp9.encoder_640x360_0]	software codec speed
+arm64-v8a	MctsVideoTestCases	android.video.cts.VideoEncoderDecoderTest#testPerf[video/x-vnd.on2.vp8_c2.android.vp8.encoder_1,280x720_0]	software codec speed, which depends on host load
+arm64-v8a	MctsVideoTestCases	android.video.cts.VideoEncoderDecoderTest#testPerf[video/x-vnd.on2.vp8_c2.android.vp8.encoder_1,920x1,080_0]	software codec speed, which depends on host load
+arm64-v8a	MctsVideoTestCases	android.video.cts.VideoEncoderDecoderTest#testPerf[video/x-vnd.on2.vp8_c2.android.vp8.encoder_320x180_0]	software codec speed, which depends on host load
+arm64-v8a	MctsVideoTestCases	android.video.cts.VideoEncoderDecoderTest#testPerf[video/x-vnd.on2.vp8_c2.android.vp8.encoder_640x360_0]	software codec speed, which depends on host load
+arm64-v8a	MctsVideoTestCases	android.video.cts.VideoEncoderDecoderTest#testPerf[video/x-vnd.on2.vp9_c2.android.vp9.encoder_1,280x720_0]	software codec speed, which depends on host load
+arm64-v8a	MctsVideoTestCases	android.video.cts.VideoEncoderDecoderTest#testPerf[video/x-vnd.on2.vp9_c2.android.vp9.encoder_320x180_0]	software codec speed, which depends on host load
+arm64-v8a	MctsVideoTestCases	android.video.cts.VideoEncoderDecoderTest#testPerf[video/x-vnd.on2.vp9_c2.android.vp9.encoder_640x360_0]	software codec speed, which depends on host load
