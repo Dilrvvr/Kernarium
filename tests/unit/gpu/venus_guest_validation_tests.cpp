@@ -376,9 +376,9 @@ DeviceExtras libraryDevice()
     return extras;
 }
 
-// A pipeline layout may name a null set layout, and a command may bind a null set, where the graphics pipeline
-// library feature is on: the layout is then made with the flag for independent sets. The second version of the
-// bind is the one of maintenance 6.
+// A command may bind a null set where the graphics pipeline library feature is on: that needs the device alone.
+// A pipeline layout may name a null set layout where it is made with the flag for independent sets, which the
+// layout of twoLayoutsWithAGap sets. The second version of the bind is the one of maintenance 6.
 DeviceExtras nullSetsDevice(bool v2)
 {
     DeviceExtras extras = libraryDevice();

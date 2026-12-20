@@ -11,13 +11,18 @@ and its list of sets, the image's format, extent and levels, the view's
 image, the cache's blob and the memory's size, file descriptors and
 accounting are all in place when the table first holds the object.
 
+The helper that adds a device's object links it into the device's list first
+and enters it in the context's table last, the order that the lists of pool
+objects and the device's own creation already follow.
+
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  src/venus/vkr_descriptor_set.c |  8 ++++---
+ src/venus/vkr_device.h         |  5 +++--
  src/venus/vkr_device_memory.c  | 21 +++++++++---------
  src/venus/vkr_image.c          | 40 ++++++++++++++++++++--------------
  src/venus/vkr_pipeline.c       |  4 +++-
- 4 files changed, 43 insertions(+), 30 deletions(-)
+ 5 files changed, 46 insertions(+), 32 deletions(-)
 
 diff --git a/src/venus/vkr_descriptor_set.c b/src/venus/vkr_descriptor_set.c
 index ea56c163a7c87bd32a2f63774ac1b2f08712daef..1bf6fb0f7fccd658570edcafdb3d8c67ca6088a6 100644
@@ -43,6 +48,27 @@ index ea56c163a7c87bd32a2f63774ac1b2f08712daef..1bf6fb0f7fccd658570edcafdb3d8c67
  }
  
  static void
+diff --git a/src/venus/vkr_device.h b/src/venus/vkr_device.h
+index 3bf72ea66886f7b756aff620b6c560b0f66e873b..987dc2381c5fe82fa5cde0453d110e47cb684422 100644
+--- a/src/venus/vkr_device.h
++++ b/src/venus/vkr_device.h
+@@ -77,13 +77,14 @@ vkr_device_add_object(struct vkr_context *ctx,
+                       struct vkr_device *dev,
+                       struct vkr_object *obj)
+ {
+-   vkr_context_add_object(ctx, obj);
+-
+    assert(vkr_device_should_track_object(obj));
+ 
++   /* the device tracks obj before the table lets another ring find it */
+    mtx_lock(&dev->object_mutex);
+    list_add(&obj->track_head, &dev->objects);
+    mtx_unlock(&dev->object_mutex);
++
++   vkr_context_add_object(ctx, obj);
+ }
+ 
+ static inline void
 diff --git a/src/venus/vkr_device_memory.c b/src/venus/vkr_device_memory.c
 index 4f42d1937d392c0fe950a45ecec003952834bca2..c78977cbfaaa98c7f92a42bc78fa82b629e35d1d 100644
 --- a/src/venus/vkr_device_memory.c
