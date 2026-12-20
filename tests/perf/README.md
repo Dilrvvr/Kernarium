@@ -74,7 +74,10 @@ python3 tests/perf/run_ios_device_android.py --device DEVICE-UDID \
 Linux device workloads run through `run_ios_device_workload.py`
 ([Kernarium](../../Kernarium/README.md#automation-runs)), Android device
 workloads through `run_ios_device_android.py`
-([Andarium](../../Andarium/README.md#automation)).
+([Andarium](../../Andarium/README.md#automation)). A device on another Mac runs
+through the [device route](../../docs/testing.md); a routed summary says which
+wall-clock rows include the route's latency, and they are not comparable with
+earlier rows.
 
 For x86 dispatch qualification, `inspect_x86_dispatch.py` prints selector
 instruction ranges and dynamic imports from digest-pinned guest ELF files
