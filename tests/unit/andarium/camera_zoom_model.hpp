@@ -11,18 +11,18 @@
 //      about the array's centre and multiplies the result's region by it;
 //   4. the camera's own result_crop_region (camera_crop.hpp, the real header).
 //
+// Modelled: the 15 steps, their centred crop regions, the strict shrinking, the 5 percent likeness of width and height, the centring.
+// Not modelled: the likeness check's comparison of the centres of the request's and the result's regions.
+//
 // What is exact and what is not. Part 3 is the arithmetic of the HAL's source, in the single precision it has. Part 2
 // was NOT read from Android's source: it is the arithmetic that reproduces the one residual a device's log holds (the
 // residual {77, 115, 3955, 2870} of a 52 x 38 request on a 4032 x 3024 array, ratio 77.5385, with a crop region's
-// corners taken as inclusive pixels and scaled about (width / 2 - 1, height / 2 - 1)). Part 1 is the CTS test as
-// described in its public source, which these tests could not fetch: the 15 steps, the crop of a step as a region
-// centred in the array with even sides, the strict shrinking of the result's region, the 5 percent likeness of its
-// width and height to the request's, and its centring within 1 percent. The test's likeness check also compares the
-// centres of the two regions, and that comparison is NOT modelled: a result centre within a pixel of the request's is
-// the most the arithmetic here gives, and the device runs that this model is checked against show two errors per
-// sweep, which a centre check of that strictness would not leave. The model reproduces what those runs showed (no
-// error on arrays of 3088 x 2316 and 4032 x 3024 at the zoom of the front camera, two per sweep on 2016 x 1512), and
-// its limits are the limits of those runs.
+// corners taken as inclusive pixels and scaled about (width / 2 - 1, height / 2 - 1)); that the ratio it sends is cut to
+// the camera's maximum zoom is an assumption, which the logged request (below the maximum) does not test. Part 1 is the
+// CTS test as described in its public source, which these tests could not fetch. A result centre within a pixel of the request's is the most the arithmetic
+// here gives, and the device runs that this model is checked against show two errors per sweep, which a centre check of
+// that strictness would not leave. The model reproduces what those runs showed (no error on arrays of 3088 x 2316 and
+// 4032 x 3024 at the zoom of the front camera, two per sweep on 2016 x 1512), and its limits are the limits of those runs.
 #pragma once
 
 #include <algorithm>
@@ -104,10 +104,12 @@ struct Split {
 // The pixel the service scales about: one before half the array, on each axis.
 inline float scaling_centre(std::int32_t extent) { return static_cast<float>(extent / 2 - 1); }
 
-inline Split split_zoom_from_crop(Rect crop, const CropRegion& array)
+// The ratio is the one the region asks for, and never more than the camera's maximum zoom `max_zoom`: a crop region of whole
+// even pixels at a zoom just below the maximum can be a pixel smaller than the array holds at the maximum.
+inline Split split_zoom_from_crop(Rect crop, const CropRegion& array, float max_zoom)
 {
-    const float ratio = std::min(static_cast<float>(array.width) / static_cast<float>(crop.width),
-                                 static_cast<float>(array.height) / static_cast<float>(crop.height));
+    const float ratio = std::min({static_cast<float>(array.width) / static_cast<float>(crop.width),
+                                  static_cast<float>(array.height) / static_cast<float>(crop.height), max_zoom});
     const auto scaled = [&](std::int32_t value, std::int32_t extent) {
         const float centre = scaling_centre(extent);
         const float result = std::min(std::max((static_cast<float>(value) - centre) * ratio + centre, 0.0f), static_cast<float>(extent) - 1.0f);
@@ -177,7 +179,7 @@ inline SweepErrors digital_zoom_sweep(const CropRegion& array, float max_zoom)
     for (int step = 0; step < sweep_steps; ++step) {
         const float zoom = sweep_zoom(max_zoom, step);
         const Rect asked = crop_region_for_zoom(zoom, array.width, array.height);
-        const Split split = split_zoom_from_crop(asked, array);
+        const Split split = split_zoom_from_crop(asked, array, max_zoom);
         const Rect got = join_zoom_and_crop(through_the_camera(split.residual, split.ratio, max_zoom, array), split.ratio, array);
         const auto note = [&](const char* what) {
             errors.steps += "step " + std::to_string(step) + " " + what + " asked " + std::to_string(asked.width) + "x" +
