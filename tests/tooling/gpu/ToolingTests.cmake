@@ -158,9 +158,9 @@ uml_add_tooling_test(
 )
 
 uml_add_tooling_test(
-    NAME vulkan-deferred-release
+    NAME vulkan-handle-memory
     COMMAND ${Python3_EXECUTABLE}
-        ${PROJECT_SOURCE_DIR}/tests/tooling/gpu/test_vk_deferred_release.py
+        ${PROJECT_SOURCE_DIR}/tests/tooling/gpu/test_vk_handle_memory.py
     LABELS gpu;vulkan
     TIMEOUT 120
 )

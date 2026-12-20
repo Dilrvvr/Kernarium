@@ -278,29 +278,8 @@ the application names reaches the pool. It also keeps every memory object a comm
 names, up to 4096, and fails with `VK_ERROR_TOO_MANY_OBJECTS` when a full list
 holds only memory that is still there. A submit of a command buffer that failed
 recording, or that names memory freed since it was recorded, loses the queue
-instead of running it. Memory freed after the submit, while the GPU still runs
-the work, leaves the address space at once, so no command recorded or submitted
-later reaches it, and its Metal storage is let go only after the work that
-could use it has reported: the free takes no lock of the queue and an idle
-queue lets go at once. The same holds for every storage the driver gives back,
-except a buffer over imported host memory, which goes at once because the host
-unmaps that memory when it is freed. What a recorded or submitted command
-buffer names is not released or recycled until the commits that could read it
-have reported: a command buffer holds a reference to the storage of each event,
-query pool and descriptor pool its commands name until it is reset or freed, and
-the upload storage of a submitted command buffer returns to its command pool
-(up to 32 pieces ready and 32 held) only once the commits have reported. A valid
-application pays for it with a destroyed event, query pool or descriptor pool
-keeping its storage until the recordings that name it are reset, and with a
-command pool holding up to twice the upload storage when frames are in flight
-behind the one it resets. The storage given up and not yet let go counts
-against the memory pool and is bounded at 512 MiB and 8192 entries: past that
-no storage is made. Only `vkAllocateMemory`, which holds none of the device's
-locks, waits for the queue to report, for two seconds at most, and only when
-what is listed could make the room; every other allocation sweeps once and fails
-(the staging of acceleration structures included), and the release of idle
-cached memory takes no lock of a device. The device lets go of the rest when it
-is destroyed, except after a queue that stopped answering, which keeps it.
+instead of running it; memory freed after the submit, while the GPU still runs
+the work, is not held back.
 A build of acceleration structures is held to memory objects too: the vertices,
 indices, transform and boxes of each geometry, the instances of a top-level
 build and the scratch (aligned to 256 bytes, of the size the size query
@@ -326,8 +305,9 @@ The iOS Simulator's software driver records commands for later and does not
 pass through these paths. Object creation (the create-info of pipelines,
 pipeline layouts, descriptor set layouts, render passes, query pools and
 descriptor update templates) and the other `vkGet*` commands are not covered.
-Memory that a descriptor set names and that is freed between the recording and
-the submit of a command buffer is not noted.
+Handle-named objects freed between the recording and the submit of a command
+buffer (events, query pools, descriptor sets) are not noted, and neither is
+memory that a descriptor set names and that is freed before the submit.
 The renderer's input validation (`vkr_validate`) ends the context of a command
 that breaks a Vulkan valid-usage rule which the device's own limits or the
 command's own arrays decide: viewport, scissor, vertex-binding, descriptor-set

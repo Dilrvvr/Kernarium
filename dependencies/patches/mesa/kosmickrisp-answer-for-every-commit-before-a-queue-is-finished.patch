@@ -311,7 +311,7 @@ index 0000000000000000000000000000000000000000..7260a330db1f8e6f2fb16036d97d3bec
 +
 +#endif /* KK_EXIT_QUIESCE_H */
 diff --git a/src/kosmickrisp/vulkan/kk_query_pool.c b/src/kosmickrisp/vulkan/kk_query_pool.c
-index bbcb02028c9399c4a4a6526f7b59ddce48570b83..cb4fb26e8d06622da3b48454d3de4188e8273bab 100644
+index 412d28739559bc171c0d0bf3e2621b901f4e3dcd..9817d67a956def63aeac3dd41c57a55ed7a84a4a 100644
 --- a/src/kosmickrisp/vulkan/kk_query_pool.c
 +++ b/src/kosmickrisp/vulkan/kk_query_pool.c
 @@ -14,6 +14,7 @@
@@ -322,7 +322,7 @@ index bbcb02028c9399c4a4a6526f7b59ddce48570b83..cb4fb26e8d06622da3b48454d3de4188
  #include "kk_physical_device.h"
  #include "kk_query_retire.h"
  #include "kk_query_table.h"
-@@ -861,6 +862,14 @@ kk_query_wait_for_available(struct kk_device *dev, struct kk_query_pool *pool,
+@@ -863,6 +864,14 @@ kk_query_wait_for_available(struct kk_device *dev, struct kk_query_pool *pool,
        if (status != VK_SUCCESS)
           return status;
  
