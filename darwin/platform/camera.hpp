@@ -167,6 +167,9 @@ struct CameraInfo {
     // The full field of view, in pixels, and its horizontal angle in degrees.
     std::uint32_t pixelArrayWidth {};
     std::uint32_t pixelArrayHeight {};
+    // The largest zoom the pixel array honours, where the device made the array smaller than the sensor's (a camera
+    // arranged again keeps it); zero from a platform, whose array and zoomMaximum are the sensor's own.
+    float pixelArrayZoomMaximum {};
     float horizontalFieldOfView {};
     float aperture {};                // f-number; zero when unknown
     float minimumFocusDistanceMillimetres {};  // zero for a fixed focus

@@ -26,6 +26,10 @@ final class FaceIDUITests: XCTestCase {
         app.descendants(matching: .any)[identifier].firstMatch
     }
 
+    /// The device's word in the app's lines, as `HostDevice.name` says it.
+    @MainActor
+    private var device: String { UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone" }
+
     @MainActor
     func testTheSwitchIsOffInSecurityAboveTheRootSwitch() {
         let app = launch("home-faceid")
@@ -90,7 +94,7 @@ final class FaceIDUITests: XCTestCase {
             "VoiceOver does not read it as a warning")
         let points = [
             app.staticTexts["Apps see a strong fingerprint check."].firstMatch,
-            app.staticTexts["Anyone whose face this iPhone knows can approve."].firstMatch,
+            app.staticTexts["Anyone whose face this \(device) knows can approve."].firstMatch,
         ]
         for point in points {
             XCTAssertTrue(point.exists, "a plain point is missing")
@@ -131,14 +135,27 @@ final class FaceIDUITests: XCTestCase {
         assertTheMissCardShows(app)
     }
 
+    /// The card's words and its button are drawn inside the screen and clear of the side keys. `isHittable` is not
+    /// asked: where the card's container starts at the display's own top (an iPad, whose top safe area is nothing),
+    /// the accessibility hit test answers a point on the card with the display's element, though the card is drawn
+    /// and takes the tap (`testAMissWaitsForATapOfItsOwn` taps Try Again).
     @MainActor
     private func assertTheMissCardShows(_ app: XCUIApplication) {
         let banner = element(app, "faceid-banner")
         XCTAssertTrue(banner.exists, "no card after a miss")
         let words = banner.staticTexts["Not recognized"].firstMatch
         XCTAssertTrue(words.exists, "the card does not say Not recognized")
-        XCTAssertTrue(words.isHittable, "Not recognized is not on screen")
-        XCTAssertTrue(banner.buttons["Try Again"].firstMatch.isHittable, "Try Again cannot be tapped")
+        let again = banner.buttons["Try Again"].firstMatch
+        XCTAssertTrue(again.exists, "the card has no Try Again")
+        let screen = app.windows.firstMatch.frame
+        let keys = element(app, "side-keys")
+        for (piece, name) in [(words, "Not recognized"), (again, "Try Again")] {
+            XCTAssertFalse(piece.frame.isEmpty, "\(name) has no frame")
+            XCTAssertTrue(screen.contains(piece.frame), "\(name) at \(piece.frame) is not on the screen \(screen)")
+            XCTAssertFalse(
+                keys.exists && piece.frame.intersects(keys.frame),
+                "\(name) at \(piece.frame) lies under the side keys at \(keys.frame)")
+        }
     }
 
     /// An iPhone held sideways turns the control to the person's top, the edge the side keys are on:
@@ -203,7 +220,6 @@ final class FaceIDUITests: XCTestCase {
     /// those. A picture of each is attached to the result, named for the device and what it shows.
     @MainActor
     func testATouchIDDeviceSaysTouchIDOnEveryScreen() {
-        let device = UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
         let touch = ["-biometry", "touchID"]
 
         var app = launch("home-faceid", touch)

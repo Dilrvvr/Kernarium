@@ -116,6 +116,19 @@ struct LocalizationTests {
         #expect(ScreenReaderWords.didntStart == Self.didNotStartWords["en"])
     }
 
+    /// `text` without the isolate Foundation puts round each argument of a localized string where the language runs
+    /// right to left, inside the isolates the language's own joining string puts round it. iOS 27 isolates an
+    /// argument as first-strong (U+2068); iOS 26 as the direction of its first strong letter, right to left (U+2067)
+    /// for an Arabic sentence. Both are drawn and spoken alike, so the test holds the joining and not which of the
+    /// two the system writes. A left-to-right isolate round an Arabic sentence would draw it differently and stays.
+    private static func withoutArgumentIsolates(_ text: String) -> String {
+        var plain = text
+        for isolate in ["\u{2068}", "\u{2067}"] {
+            plain = plain.replacingOccurrences(of: "\u{2068}" + isolate, with: "\u{2068}")
+        }
+        return plain.replacingOccurrences(of: "\u{2069}\u{2069}", with: "\u{2069}")
+    }
+
     /// The failure VoiceOver is told is its title and its reason joined as the
     /// language joins sentences: Chinese and Japanese put no space between.
     @Test(arguments: ["en"] + LocalizationTests.languages)
@@ -131,14 +144,11 @@ struct LocalizationTests {
         for (on, title) in titles {
             let said = ScreenReaderWords.changeFailure(turningOn: on, reason: reason, in: strings)
             let sentence = text(String.LocalizationValue(title), in: language)
-            // Arabic isolates each sentence from the other and opens the line with the right-to-left mark. Foundation
-            // isolates each argument of the joining string too, so a sentence stands between two pairs of isolates.
+            // Arabic isolates each sentence from the other and opens the line with the right-to-left mark.
             let joined =
                 language == "ar"
                 ? "\u{200F}\u{2068}\(sentence)\u{2069} \u{2068}\(reason)\u{2069}" : sentence + space + reason
-            let once = said.replacingOccurrences(of: "\u{2068}\u{2068}", with: "\u{2068}")
-                .replacingOccurrences(of: "\u{2069}\u{2069}", with: "\u{2069}")
-            #expect(once == joined, "\(language)")
+            #expect(Self.withoutArgumentIsolates(said) == joined, "\(language)")
         }
     }
 
