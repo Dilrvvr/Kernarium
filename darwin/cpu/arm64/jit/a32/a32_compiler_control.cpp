@@ -259,6 +259,13 @@ A32Compiler::Flow A32Compiler::emit_status_register(const OpInfo &info) {
   } else {
     value = use(static_cast<unsigned>(o.n), fallback_n);
   }
+  if ((mask & 2U) != 0U) {
+    // The x field writes PSTATE.E from bit 9 of the value, the endianness the
+    // profile does not implement: a set bit is an undefined instruction.
+    const auto big_endian = cold_exit(ColdPath::Kind::illegal);
+    emit(enc::ubfx(0, value, 9, 1));
+    compare_zero(big_endian, 0, false, true);
+  }
   if ((mask & 8U) != 0U) {
     emit(enc::msr_nzcv(value));
     store_flags();
@@ -290,19 +297,9 @@ A32Compiler::Flow A32Compiler::emit_coprocessor() {
   case SysReg::tpidruro:
   case SysReg::tpidrurw_read:
   case SysReg::cntfrq: {
+    // An MRC to the PC never gets here: the decoder makes it a NOP, as on a
+    // Cortex-A72.
     const unsigned t = static_cast<unsigned>(o.t);
-    if (t == 15U) {
-      // MRC to the PC transfers the flags: APSR_nzcv takes bits 31:28.
-      if (inst.sysreg == SysReg::tpidruro)
-        emitter_.load_w(0, 15, offsetof(CpuState, a32_tpidruro));
-      else if (inst.sysreg == SysReg::tpidrurw_read)
-        emitter_.load_w(0, 15, offsetof(CpuState, tls));
-      else
-        emit(0xd53b'e000U); // mrs x0, cntfrq_el0
-      emit(enc::msr_nzcv(0));
-      store_flags();
-      return Flow::next;
-    }
     const auto dest = def(t, false, fallback_n);
     if (inst.sysreg == SysReg::tpidruro)
       emitter_.load_w(dest.native.host, 15, offsetof(CpuState, a32_tpidruro));
@@ -310,6 +307,20 @@ A32Compiler::Flow A32Compiler::emit_coprocessor() {
       emitter_.load_w(dest.native.host, 15, offsetof(CpuState, tls));
     else
       emit(0xd53b'e000U | dest.native.host); // mrs xN, cntfrq_el0
+    done(dest);
+    return Flow::next;
+  }
+  case SysReg::read_zero: {
+    const unsigned t = static_cast<unsigned>(o.t);
+    if (t == 15U) {
+      // MRC to the PC transfers the flags: zero clears N, Z, C and V.
+      emit(enc::movz(0, 0));
+      emit(enc::msr_nzcv(0));
+      store_flags();
+      return Flow::next;
+    }
+    const auto dest = def(t, false, fallback_n);
+    emit(enc::movz(dest.native.host, 0));
     done(dest);
     return Flow::next;
   }

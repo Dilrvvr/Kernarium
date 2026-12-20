@@ -295,7 +295,8 @@ bool within_coverage(const Case &test)
 {
 	bool covered = true;
 	for_each_instruction(test, Profile{}, [&](const ProgramStep &step) {
-		covered = !step.instruction.legal() || a32_semantics_covers(step.instruction.form);
+		covered = !step.instruction.legal() || step.instruction.status == Status::nop
+			|| a32_semantics_covers(step.instruction.form);
 		return covered;
 	});
 	return covered;
