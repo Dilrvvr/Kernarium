@@ -917,16 +917,27 @@ void deferred_publication()
 		{{0xc5, 0xf8, 0x77}, "vzeroupper"},
 		{{0xc4, 0xe3, 0x75, 0x44, 0xf2, 0x00}, "vpclmulqdq ymm6, ymm1, ymm2, 0x00"},
 	};
-	const Step exits[] = {
-		{{0x0f, 0x05}, "syscall"},
-		{{0x48, 0x8b, 0x06}, "mov rax, [rsi]"},
-		{{0xc5, 0xfe, 0x6f, 0x16}, "vmovdqu ymm2, [rsi]"},
-		{{0xc5, 0xe5, 0xef, 0x1e}, "vpxor ymm3, ymm3, [rsi]"},
-		{{0xc4, 0xe2, 0x75, 0xdc, 0x0e}, "vaesenc ymm1, ymm1, [rsi]"},
-		{{0xc4, 0xe3, 0x75, 0x44, 0x0e, 0x00}, "vpclmulqdq ymm1, ymm1, [rsi], 0x00"},
-		{{0x0f, 0xae, 0x17}, "ldmxcsr [rdi]"},
-		{{0xcc}, "int3"},
-		{{0x48, 0xf7, 0xf1}, "div rcx"},
+	/* What each exit does, alone and at the end of a run: the reason that ends
+	 * the dispatch, and whether the instruction retires and RIP moves past it,
+	 * or it stops at its own address with a fault. */
+	struct Exit {
+		Bytes bytes;
+		const char *text;
+		ExitReason reason;
+		bool retires;
+	};
+	const Exit exits[] = {
+		{{0x0f, 0x05}, "syscall", ExitReason::system_call, true},
+		{{0x48, 0x8b, 0x06}, "mov rax, [rsi]", ExitReason::memory_fault, false},
+		{{0xc5, 0xfe, 0x6f, 0x16}, "vmovdqu ymm2, [rsi]", ExitReason::memory_fault, false},
+		{{0xc5, 0xe5, 0xef, 0x1e}, "vpxor ymm3, ymm3, [rsi]", ExitReason::memory_fault, false},
+		{{0xc4, 0xe2, 0x75, 0xdc, 0x0e}, "vaesenc ymm1, ymm1, [rsi]",
+			ExitReason::memory_fault, false},
+		{{0xc4, 0xe3, 0x75, 0x44, 0x0e, 0x00}, "vpclmulqdq ymm1, ymm1, [rsi], 0x00",
+			ExitReason::memory_fault, false},
+		{{0x0f, 0xae, 0x17}, "ldmxcsr [rdi]", ExitReason::instruction_budget, true},
+		{{0xcc}, "int3", ExitReason::breakpoint, true},
+		{{0x48, 0xf7, 0xf1}, "div rcx", ExitReason::floating_point_trap, false},
 	};
 	struct Chain {
 		const char *name;
@@ -953,7 +964,6 @@ void deferred_publication()
 				for (std::size_t index = 0; index < length; ++index)
 					program.add_bytes(chain.steps[index].bytes);
 				program.add_bytes(exit.bytes).add({0x0f, 0x05});
-				const auto count = length + 1;
 				x86_64::CpuState start = entry_state();
 				for (auto &vector : start.vectors)
 					for (auto &byte : vector)
@@ -968,31 +978,61 @@ void deferred_publication()
 					/* Flush-to-zero, which ends the dispatch for LDMXCSR. */
 					machine->put(first_load, 0x9f80);
 				}
+				/* Where the exit leaves RIP, and what has retired by then. */
+				const auto exit_rip = program.at[length + (exit.retires ? 1 : 0)];
+				const std::size_t exit_retired = length + (exit.retires ? 1 : 0);
+				const auto expect_exit = [&](const uml::cpu::ExecutionResult &result,
+					const x86_64::CpuState &cpu, ExitReason reason, std::size_t retired,
+					const char *which) {
+					const std::string where = label + " " + which;
+					expect(result.reason == reason, where, "reason");
+					expect(result.retired_instructions == retired, where, "retired");
+					expect(cpu.rip == exit_rip, where, "rip");
+					if (reason == ExitReason::memory_fault)
+						expect_fault(result, unmapped, MemoryAccess::read, where);
+					/* The one exit that ends the dispatch with a retired instruction
+					 * and no event is the flush-to-zero change, which has taken effect. */
+					if (reason == ExitReason::instruction_budget)
+						expect(cpu.mxcsr == 0x9f80, where, "mxcsr");
+				};
+
+				/* One instruction at a time, a budget of one: each setup step
+				 * retires and advances, so the exit is the instruction the
+				 * run stops at. */
+				auto one_by_one = start;
+				bool reached = true;
+				for (std::size_t index = 0; index < length && reached; ++index) {
+					const auto step = steps.run(one_by_one, 1, true);
+					reached = step.reason == ExitReason::instruction_budget &&
+						step.retired_instructions == 1 &&
+						one_by_one.rip == program.at[index + 1];
+					expect(reached, label, "a setup step retires one instruction and advances");
+					if (!reached)
+						std::printf("  step %zu: reason=%d retired=%zu rip=%llx, expected rip=%llx\n",
+							index, static_cast<int>(step.reason), step.retired_instructions,
+							static_cast<unsigned long long>(one_by_one.rip),
+							static_cast<unsigned long long>(program.at[index + 1]));
+				}
+				if (!reached)
+					continue;
+				const auto last = steps.run(one_by_one, 1, true);
+				expect_exit(last, one_by_one, exit.reason, exit.retires ? 1 : 0, "on its own");
+
+				/* The whole run reaches the same exit with the same state. */
 				auto together = start;
 				const auto after = whole.run(together, 4096);
-				auto one_by_one = start;
-				uml::cpu::ExecutionResult last{};
-				std::size_t retired = 0;
-				for (std::size_t index = 0; index < count; ++index) {
-					last = steps.run(one_by_one, 1, true);
-					retired += last.retired_instructions;
-					if (last.reason == ExitReason::memory_fault ||
-						last.reason == ExitReason::system_call)
-						break;
-				}
 				dump(label, after, together, whole.digest());
-				expect(after.reason == last.reason, label, "reason");
-				expect(after.retired_instructions == retired, label, "retired");
-				expect(together.rip == one_by_one.rip, label, "rip");
+				expect_exit(after, together, exit.reason, exit_retired, "in the run");
 				expect(together.registers == one_by_one.registers, label, "registers");
 				expect(together.mxcsr == one_by_one.mxcsr, label, "mxcsr");
 				bool same = true;
-				for (std::size_t reg = 0; reg < together.vectors.size(); ++reg)
+				bool changed = length == 0;
+				for (std::size_t reg = 0; reg < together.vectors.size(); ++reg) {
 					same = same && together.vectors[reg] == one_by_one.vectors[reg];
+					changed = changed || together.vectors[reg] != start.vectors[reg];
+				}
 				expect(same, label, "vector registers");
-				if (after.reason == ExitReason::memory_fault)
-					expect(after.fault.address == last.fault.address &&
-						after.fault.access == last.fault.access, label, "fault");
+				expect(changed, label, "the instructions before the exit changed a register");
 			}
 		}
 	}
