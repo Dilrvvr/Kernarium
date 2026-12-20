@@ -220,19 +220,23 @@ struct DescriptorSetLayoutSpec {
     std::optional<std::vector<std::vector<VkDescriptorType>>> mutableLists;
     // The last structure of the chain, twice.
     bool repeatLast = false;
+    // A VkDescriptorSetLayoutBindingFlagsCreateInfo of these flags, one for each
+    // binding in the order of the array, in place of `bindingFlags`.
+    std::vector<std::uint32_t> flagValues = {};
 };
 
 inline void encodeDescriptorSetLayoutInfo(Stream& s, const DescriptorSetLayoutSpec& spec)
 {
     Chain chain;
-    if (spec.bindingFlags) {
-        const std::uint32_t count = *spec.bindingFlags;
+    if (spec.bindingFlags || !spec.flagValues.empty()) {
+        const std::vector<std::uint32_t> values = spec.flagValues.empty()
+            ? std::vector<std::uint32_t>(*spec.bindingFlags, 0) : spec.flagValues;
         chain.push_back({VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO,
-            [count](Stream& f) {
-                f.u32(count);
-                if (encodeArraySize(f, "VkDescriptorSetLayoutBindingFlagsCreateInfo.pBindingFlags", count))
-                    for (std::uint32_t i = 0; i < count; ++i)
-                        f.u32(0);
+            [values](Stream& f) {
+                f.u32(static_cast<std::uint32_t>(values.size()));
+                if (encodeArraySize(f, "VkDescriptorSetLayoutBindingFlagsCreateInfo.pBindingFlags", values.size()))
+                    for (const std::uint32_t value : values)
+                        f.u32(value);
             }});
     }
     if (spec.mutableLists)
@@ -284,6 +288,8 @@ struct DescriptorPoolSpec {
     std::optional<std::vector<std::vector<VkDescriptorType>>> mutableLists;
     // The structure of the chain, twice.
     bool repeatLast = false;
+    // A VkDescriptorPoolInlineUniformBlockCreateInfo of this many bindings.
+    std::optional<std::uint32_t> inlineBindings;
 };
 
 inline void encodeCreateDescriptorPool(Stream& s, std::uint64_t deviceId, const DescriptorPoolSpec& spec,
@@ -292,6 +298,11 @@ inline void encodeCreateDescriptorPool(Stream& s, std::uint64_t deviceId, const 
     Chain chain;
     if (spec.mutableLists)
         chain.push_back(mutableLink(*spec.mutableLists));
+    if (spec.inlineBindings) {
+        const std::uint32_t bindings = *spec.inlineBindings;
+        chain.push_back({VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_INLINE_UNIFORM_BLOCK_CREATE_INFO,
+            [bindings](Stream& f) { f.u32(bindings); }});
+    }
     s.command(createDescriptorPool, reply);
     s.u64(deviceId);
     s.ptr(true);
@@ -310,7 +321,7 @@ inline void encodeCreateDescriptorPool(Stream& s, std::uint64_t deviceId, const 
 inline void encodeDescriptorPool(Stream& s, std::uint64_t deviceId, std::uint64_t id,
     std::uint32_t maxSets, VkDescriptorType type, std::uint32_t descriptorCount)
 {
-    encodeCreateDescriptorPool(s, deviceId, {maxSets, {{type, descriptorCount}}, std::nullopt, false}, id);
+    encodeCreateDescriptorPool(s, deviceId, {maxSets, {{type, descriptorCount}}, std::nullopt, false, std::nullopt}, id);
 }
 
 struct AllocateSpec {
@@ -320,20 +331,25 @@ struct AllocateSpec {
     std::optional<std::uint32_t> variableCounts;
     // The structure of the chain, twice.
     bool repeatChain = false;
+    // A VkDescriptorSetVariableDescriptorCountAllocateInfo of these counts, one
+    // for each set, in place of `variableCounts`.
+    std::vector<std::uint32_t> variableValues = {};
 };
 
 inline void encodeAllocateDescriptorSets(Stream& s, std::uint64_t deviceId,
     const AllocateSpec& spec, std::uint64_t firstSet, bool reply = false)
 {
     Chain chain;
-    if (spec.variableCounts) {
-        const std::uint32_t count = *spec.variableCounts;
+    if (spec.variableCounts || !spec.variableValues.empty()) {
+        const std::vector<std::uint32_t> values = spec.variableValues.empty()
+            ? std::vector<std::uint32_t>(*spec.variableCounts, 0) : spec.variableValues;
         chain.push_back({VK_STRUCTURE_TYPE_DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_ALLOCATE_INFO,
-            [count](Stream& f) {
-                f.u32(count);
-                if (encodeArraySize(f, "VkDescriptorSetVariableDescriptorCountAllocateInfo.pDescriptorCounts", count))
-                    for (std::uint32_t i = 0; i < count; ++i)
-                        f.u32(0);
+            [values](Stream& f) {
+                f.u32(static_cast<std::uint32_t>(values.size()));
+                if (encodeArraySize(f, "VkDescriptorSetVariableDescriptorCountAllocateInfo.pDescriptorCounts",
+                        values.size()))
+                    for (const std::uint32_t value : values)
+                        f.u32(value);
             }});
     }
     s.command(allocateDescriptorSets, reply);
@@ -1006,7 +1022,8 @@ inline void encodeBindVertexBuffers(Stream& s, std::uint64_t commandBuffer, int 
 // vkCmdBindDescriptorSets (version 1) or vkCmdBindDescriptorSets2 of these sets
 // from the set `first`, to the graphics bind point, with no dynamic offsets.
 inline void encodeBindDescriptorSets(Stream& s, std::uint64_t commandBuffer, bool version2,
-    std::uint64_t layout, std::uint32_t first, const std::vector<std::uint64_t>& sets)
+    std::uint64_t layout, std::uint32_t first, const std::vector<std::uint64_t>& sets,
+    std::uint32_t dynamicOffsets = 0, bool offsetsAbsent = false)
 {
     s.command(version2 ? cmdBindDescriptorSets2 : cmdBindDescriptorSets);
     s.u64(commandBuffer);
@@ -1023,7 +1040,11 @@ inline void encodeBindDescriptorSets(Stream& s, std::uint64_t commandBuffer, boo
     s.arraySize(sets.size());
     for (const std::uint64_t set : sets)
         s.u64(set);
-    s.u32(0); s.arraySize(0);                   // no dynamic offsets
+    s.u32(dynamicOffsets);
+    // The offsets, all zero, or the array left out whatever the count says.
+    s.arraySize(offsetsAbsent ? 0 : dynamicOffsets);
+    for (std::uint32_t i = 0; !offsetsAbsent && i < dynamicOffsets; ++i)
+        s.u32(0);
 }
 
 // vkCmdPushDescriptorSet (version 1) or vkCmdPushDescriptorSet2 of one write of
@@ -1053,6 +1074,172 @@ inline void encodePushDescriptorSet(Stream& s, std::uint64_t commandBuffer, bool
     s.arraySize(1);                             // pBufferInfo
     s.u64(buffer); s.u64(0); s.u64(256);
     s.arraySize(0);                             // pTexelBufferView
+}
+
+// One VkWriteDescriptorSet. The array of the type is the one a valid write
+// carries; `arrays` names how many elements each of the three arrays holds, the
+// count of the write being independent of them, so that a row can send a write
+// with the array of its type absent.
+struct WriteSpec {
+    std::uint64_t set = 0;
+    std::uint32_t binding = 0;
+    std::uint32_t element = 0;
+    std::uint32_t count = 1;
+    VkDescriptorType type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    // What the write names: a buffer, an image view, a texel buffer view.
+    std::uint64_t object = 0;
+    // The array of the type is absent.
+    bool absent = false;
+    // A VkWriteDescriptorSetInlineUniformBlock of this many bytes (a multiple
+    // of four), with the data absent when `inlineAbsent` says so.
+    std::optional<std::uint32_t> inlineBytes;
+    bool inlineAbsent = false;
+};
+
+inline bool isImageDescriptor(VkDescriptorType type)
+{
+    return type == VK_DESCRIPTOR_TYPE_SAMPLER || type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ||
+        type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE || type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ||
+        type == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;
+}
+
+inline void encodeWriteDescriptorSet(Stream& s, const WriteSpec& write)
+{
+    Chain chain;
+    if (write.inlineBytes) {
+        const std::uint32_t bytes = *write.inlineBytes;
+        const bool absent = write.inlineAbsent;
+        chain.push_back({VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_INLINE_UNIFORM_BLOCK, [bytes, absent](Stream& f) {
+            f.u32(bytes);
+            if (absent) {
+                f.arraySize(0);
+                return;
+            }
+            f.arraySize(bytes);
+            const std::vector<std::uint8_t> data(bytes, 0);
+            f.blob(data.data(), data.size());
+        }});
+    }
+    encodeHead(s, VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, chain);
+    s.u64(write.set);
+    s.u32(write.binding); s.u32(write.element);
+    s.u32(write.count);
+    s.u32(write.type);
+    const bool images = isImageDescriptor(write.type);
+    const bool texels = write.type == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER ||
+        write.type == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER;
+    const bool buffers = write.type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
+        write.type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ||
+        write.type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC ||
+        write.type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC;
+    // pImageInfo
+    if (images && !write.absent) {
+        s.arraySize(write.count);
+        for (std::uint32_t i = 0; i < write.count; ++i) {
+            s.u64(0); s.u64(write.object); s.u32(VK_IMAGE_LAYOUT_GENERAL);
+        }
+    } else {
+        s.arraySize(0);
+    }
+    // pBufferInfo
+    if (buffers && !write.absent) {
+        s.arraySize(write.count);
+        for (std::uint32_t i = 0; i < write.count; ++i) {
+            s.u64(write.object); s.u64(0); s.u64(256);
+        }
+    } else {
+        s.arraySize(0);
+    }
+    // pTexelBufferView
+    if (texels && !write.absent) {
+        s.arraySize(write.count);
+        for (std::uint32_t i = 0; i < write.count; ++i)
+            s.u64(write.object);
+    } else {
+        s.arraySize(0);
+    }
+}
+
+// vkCmdPushDescriptorSet (version 1) or vkCmdPushDescriptorSet2 of these writes
+// to the set `set` of the layout, to the graphics bind point.
+inline void encodePushDescriptorWrites(Stream& s, std::uint64_t commandBuffer, bool version2,
+    std::uint64_t layout, std::uint32_t set, const std::vector<WriteSpec>& writes)
+{
+    s.command(version2 ? cmdPushDescriptorSet2 : cmdPushDescriptorSet);
+    s.u64(commandBuffer);
+    if (version2) {
+        s.ptr(true);
+        encodeHead(s, VK_STRUCTURE_TYPE_PUSH_DESCRIPTOR_SET_INFO);
+        s.u32(VK_SHADER_STAGE_VERTEX_BIT);
+    } else {
+        s.u32(VK_PIPELINE_BIND_POINT_GRAPHICS);
+    }
+    s.u64(layout);
+    s.u32(set);
+    s.u32(static_cast<std::uint32_t>(writes.size()));
+    s.arraySize(writes.size());
+    for (const WriteSpec& write : writes)
+        encodeWriteDescriptorSet(s, write);
+}
+
+// One VkCopyDescriptorSet.
+struct CopySpec {
+    std::uint64_t srcSet = 0;
+    std::uint32_t srcBinding = 0;
+    std::uint32_t srcElement = 0;
+    std::uint64_t dstSet = 0;
+    std::uint32_t dstBinding = 0;
+    std::uint32_t dstElement = 0;
+    std::uint32_t count = 1;
+};
+
+// vkUpdateDescriptorSets of these writes and copies.
+inline void encodeUpdateDescriptorSets(Stream& s, std::uint64_t deviceId,
+    const std::vector<WriteSpec>& writes, const std::vector<CopySpec>& copies = {},
+    bool copiesAbsent = false)
+{
+    s.command(updateDescriptorSets);
+    s.u64(deviceId);
+    s.u32(static_cast<std::uint32_t>(writes.size()));
+    s.arraySize(writes.size());
+    for (const WriteSpec& write : writes)
+        encodeWriteDescriptorSet(s, write);
+    s.u32(static_cast<std::uint32_t>(copies.size()));
+    // The copies, or the array left out whatever the count says.
+    s.arraySize(copiesAbsent ? 0 : copies.size());
+    for (const CopySpec& copy : copiesAbsent ? std::vector<CopySpec> {} : copies) {
+        encodeHead(s, VK_STRUCTURE_TYPE_COPY_DESCRIPTOR_SET);
+        s.u64(copy.srcSet); s.u32(copy.srcBinding); s.u32(copy.srcElement);
+        s.u64(copy.dstSet); s.u32(copy.dstBinding); s.u32(copy.dstElement);
+        s.u32(copy.count);
+    }
+}
+
+// A view of the whole of the buffer, as a texel buffer of one float.
+inline void encodeCreateBufferView(Stream& s, std::uint64_t deviceId, std::uint64_t buffer, std::uint64_t id)
+{
+    s.command(createBufferView);
+    s.u64(deviceId);
+    s.ptr(true);
+    s.u32(VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO); s.u64(0);
+    s.u32(0); s.u64(buffer);
+    s.u32(VK_FORMAT_R32_SFLOAT); s.u64(0); s.u64(256);
+    s.ptr(false);
+    s.ptr(true); s.u64(id);
+}
+
+inline void encodeResetDescriptorPool(Stream& s, std::uint64_t deviceId, std::uint64_t pool)
+{
+    s.command(resetDescriptorPool);
+    s.u64(deviceId); s.u64(pool);
+    s.u32(0);
+}
+
+inline void encodeDestroy(Stream& s, Cmd command, std::uint64_t deviceId, std::uint64_t object)
+{
+    s.command(command);
+    s.u64(deviceId); s.u64(object);
+    s.ptr(false);                               // pAllocator
 }
 
 inline void encodePushConstants(Stream& s, std::uint64_t commandBuffer, bool version2,

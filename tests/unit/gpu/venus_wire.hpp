@@ -99,6 +99,9 @@ enum Cmd : std::uint32_t {
     // The commands of a command buffer that carry an index, a first and a count,
     // or an attachment or set number, which a guest chooses.
     createDescriptorSetLayout = 72, createDescriptorPool = 74, allocateDescriptorSets = 77,
+    createBufferView = 52, getPhysicalDeviceProperties2 = 148, destroyPipelineLayout = 69,
+    destroyDescriptorSetLayout = 73,
+    destroyDescriptorPool = 75, resetDescriptorPool = 76,
     createSampler = 70, resetQueryPool = 171,
     cmdSetViewport = 94, cmdSetScissor = 95, cmdBindDescriptorSets = 103,
     cmdBindVertexBuffers = 105, cmdClearAttachments = 121, cmdPushConstants = 132,
@@ -234,6 +237,16 @@ inline void encodeChainedFields(Stream& s, std::uint32_t type, const DeviceExtra
     } else if (type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_2D_VIEW_OF_3D_FEATURES_EXT) {
         // image2DViewOf3D and sampler2DViewOf3D, both on.
         for (const VkBool32 feature : {1, 1})
+            s.u32(feature);
+    } else if (type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES) {
+        // The twenty features in the order the structure has them; the partially
+        // bound and the variable descriptor count are the eighteenth and the
+        // nineteenth.
+        for (std::uint32_t feature = 0; feature < 20; ++feature)
+            s.u32(feature == 17 || feature == 18 ? VK_TRUE : VK_FALSE);
+    } else if (type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INLINE_UNIFORM_BLOCK_FEATURES) {
+        // inlineUniformBlock on, and its update after bind off.
+        for (const VkBool32 feature : {1, 0})
             s.u32(feature);
     } else if (type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES) {
         // globalPriorityQuery to pushDescriptor, in the order the structure has

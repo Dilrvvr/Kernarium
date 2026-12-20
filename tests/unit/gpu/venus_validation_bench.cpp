@@ -2,9 +2,11 @@
 
 // What the renderer's input checks cost a recording command. A guest records
 // tight batches of the commands that carry a check on their valid path (the
-// viewport, the scissor, the vertex buffer bind and the push constants) into
-// one command buffer that is never submitted, and the program prints the median
-// time the renderer takes per command. The same program is linked against the
+// viewport, the scissor, the vertex buffer bind, the push constants, the
+// descriptor set bind with its dynamic offsets and the push of four writes)
+// into one command buffer that is never submitted, and of the descriptor
+// update that needs no command buffer, and the program prints the median time
+// the renderer takes per command. The same program is linked against the
 // renderer of two builds, with and without the checks, and the two are run in
 // alternating blocks (A B B A), as tests/perf/README.md describes for a paired
 // measurement; the difference of the two medians is what a valid call pays.
@@ -82,6 +84,32 @@ Options parse(int argc, char** argv)
     return options;
 }
 
+// The objects of the descriptor scenarios.
+constexpr std::uint64_t dynamicSetLayout = 300;
+constexpr std::uint64_t pushSetLayout = 301;
+constexpr std::uint64_t plainSetLayout = 302;
+constexpr std::uint64_t bindLayout = 303;
+constexpr std::uint64_t pushLayout = 304;
+constexpr std::uint64_t dynamicPool = 305;
+constexpr std::uint64_t plainPool = 306;
+constexpr std::uint64_t firstDynamicSet = 310;   // four sets of the dynamic layout
+constexpr std::uint64_t plainSet = 320;
+constexpr std::uint32_t dynamicOffsetsOfFourSets = 8;
+
+// Four writes of buffers to bindings 0 to 3.
+std::vector<WriteSpec> fourWrites(std::uint64_t set)
+{
+    std::vector<WriteSpec> writes;
+    for (std::uint32_t binding = 0; binding < 4; ++binding) {
+        WriteSpec write;
+        write.set = set;
+        write.binding = binding;
+        write.object = bufferId;
+        writes.push_back(write);
+    }
+    return writes;
+}
+
 // The commands one iteration records.
 std::vector<Scenario> scenarios()
 {
@@ -96,6 +124,15 @@ std::vector<Scenario> scenarios()
         {"set-scissor", 1, scissor},
         {"bind-vertex-buffers", 1, vertexBuffer},
         {"push-constants", 1, pushConstants},
+        {"bind-descriptor-sets", 1, [](Stream& s) {
+            encodeBindDescriptorSets(s, commandBufferId, false, bindLayout, 0,
+                {firstDynamicSet, firstDynamicSet + 1, firstDynamicSet + 2, firstDynamicSet + 3},
+                dynamicOffsetsOfFourSets);
+        }},
+        {"push-descriptor-set", 1, [](Stream& s) {
+            encodePushDescriptorWrites(s, commandBufferId, false, pushLayout, 0, fourWrites(0));
+        }},
+        {"update-descriptor-sets", 1, [](Stream& s) { encodeUpdateDescriptorSets(s, deviceId, fourWrites(plainSet)); }},
         {"mixed", 4, [=](Stream& s) { viewport(s); scissor(s); vertexBuffer(s); pushConstants(s); }},
     };
 }
@@ -137,7 +174,34 @@ void bringUp(Session& session)
         encodeRecordingCommandBuffer(s);
         encodeCreateDescriptorSetLayout(s, deviceId, {}, setLayoutId);
         encodePipelineLayout(s, deviceId, {{setLayoutId}, {{VK_SHADER_STAGE_VERTEX_BIT, 0, 128}}}, layoutId);
-        encodeBuffer(s, bufferId, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+        encodeBuffer(s, bufferId, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+        // Four sets that take one dynamic uniform and one dynamic storage buffer each, the layout that
+        // binds them, a push descriptor layout of four uniform buffers, and a set of four uniform buffers
+        // to update.
+        DescriptorSetLayoutSpec dynamic;
+        dynamic.bindings = {{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, VK_SHADER_STAGE_ALL},
+            {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, 1, VK_SHADER_STAGE_ALL}};
+        DescriptorSetLayoutSpec uniforms;
+        for (std::uint32_t binding = 0; binding < 4; ++binding)
+            uniforms.bindings.push_back({binding, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_ALL});
+        DescriptorSetLayoutSpec push = uniforms;
+        push.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT;
+        encodeCreateDescriptorSetLayout(s, deviceId, dynamic, dynamicSetLayout);
+        encodeCreateDescriptorSetLayout(s, deviceId, push, pushSetLayout);
+        encodeCreateDescriptorSetLayout(s, deviceId, uniforms, plainSetLayout);
+        encodePipelineLayout(s, deviceId,
+            {{dynamicSetLayout, dynamicSetLayout, dynamicSetLayout, dynamicSetLayout}, {}}, bindLayout);
+        encodePipelineLayout(s, deviceId, {{pushSetLayout}, {}}, pushLayout);
+        encodeCreateDescriptorPool(s, deviceId,
+            {4, {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 4}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, 4}},
+                std::nullopt, false, std::nullopt}, dynamicPool);
+        encodeCreateDescriptorPool(s, deviceId,
+            {1, {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 4}}, std::nullopt, false, std::nullopt}, plainPool);
+        encodeAllocateDescriptorSets(s, deviceId, {dynamicPool, {dynamicSetLayout, dynamicSetLayout}, std::nullopt},
+            firstDynamicSet);
+        encodeAllocateDescriptorSets(s, deviceId, {dynamicPool, {dynamicSetLayout, dynamicSetLayout}, std::nullopt},
+            firstDynamicSet + 2);
+        encodeAllocateDescriptorSets(s, deviceId, {plainPool, {plainSetLayout}, std::nullopt}, plainSet);
     });
     const std::uint32_t type = memoryTypeOf(session, getBufferMemoryRequirements, bufferId);
     send(session, [type](Stream& s) {
@@ -160,7 +224,8 @@ int main(int argc, char** argv)
     require(vkr_renderer_init(vkrRendererThreadSync | vkrRendererAsyncFenceCb, &callbacks),
         "the Venus renderer could not be initialised");
     {
-        const DeviceExtras device;
+        DeviceExtras device;
+        device.extensions = {VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME};
         Session session(1,
             [&device](Stream& s) {
                 encodeInstanceAndDevice(s, VK_API_VERSION_1_3, instanceId, physDevId, deviceId, device);

@@ -19,14 +19,17 @@ namespace uml::gpu::testing::venus {
 enum Id : std::uint64_t {
     instanceId = 1, physDevId = 2, deviceId = 3,
     imageId = 10, memoryId = 11, viewId = 12, conversionId = 13,
-    bufferId = 20, bufferMemoryId = 21,
+    bufferId = 20, bufferMemoryId = 21, bufferViewId = 22,
     poolId = 40, commandBufferId = 41, secondaryCommandBufferId = 42,
     otherSecondaryCommandBufferId = 43,
     setLayoutId = 50, layoutId = 51, descriptorPoolId = 52,
-    emptySetLayoutId = 53, pushSetLayoutId = 54,
+    emptySetLayoutId = 53, pushSetLayoutId = 54, dynamicSetLayoutId = 55, narrowLayoutId = 56,
+    updateLayoutId = 57, secondPushSetLayoutId = 58, secondDynamicSetLayoutId = 59,
+    inlineSetLayoutId = 62, secondDescriptorPoolId = 63,
     renderPassId = 60, framebufferId = 61,
     libraryId = 70,
     probePoolId = 99, validId = 100, invalidId = 101, validSetId = 110, invalidSetId = 111,
+    dynamicSetId = 112, updateSetId = 120, copySetId = 121, inlineSetId = 122,
 };
 constexpr std::uint32_t extent = 16;
 constexpr std::uint64_t memorySize = 64 * 1024;

@@ -85,6 +85,20 @@ struct Limits {
     std::uint32_t maxImageArrayLayers = 0;
     std::uint32_t maxFramebufferLayers = 0;
     std::uint32_t maxColorAttachments = 0;
+    // What the descriptor checks compare with, as the device states it.  The
+    // dynamic descriptors of a set are bounded by VkPhysicalDeviceLimits and, where
+    // the device states them, by the update-after-bind and the maintenance7
+    // limits: the check holds a pipeline layout to the widest of them, so a
+    // count at the first is always valid and one past the widest never is.
+    std::uint32_t maxDescriptorSetUniformBuffersDynamic = 0;
+    std::uint32_t maxDescriptorSetStorageBuffersDynamic = 0;
+    std::uint32_t widestDynamicUniform = 0;
+    std::uint32_t widestDynamicStorage = 0;
+    // The widest total of dynamic buffers of both kinds, 0 where the device
+    // states none.
+    std::uint32_t widestDynamicTotal = 0;
+    // 0 where the device has no push descriptors.
+    std::uint32_t maxPushDescriptors = 0;
 };
 
 // Where the reply to vkGetPhysicalDeviceProperties holds each limit, from its
@@ -94,6 +108,8 @@ constexpr std::size_t maxImageArrayLayersAt = 336;
 constexpr std::size_t maxPushConstantsSizeAt = 352;
 constexpr std::size_t maxBoundDescriptorSetsAt = 380;
 constexpr std::size_t maxPerStageDescriptorInputAttachmentsAt = 404;
+constexpr std::size_t maxDescriptorSetUniformBuffersDynamicAt = 420;
+constexpr std::size_t maxDescriptorSetStorageBuffersDynamicAt = 428;
 constexpr std::size_t maxVertexInputAttributesAt = 444;
 constexpr std::size_t maxVertexInputBindingsAt = 448;
 constexpr std::size_t maxVertexInputAttributeOffsetAt = 452;
@@ -109,6 +125,68 @@ void requireLimit(std::uint32_t value, std::uint32_t minimum, const char* name)
         return;
     std::fprintf(stderr, "  limit %s is %u, the specification's minimum is %u\n", name, value, minimum);
     uml::testing::fail("a limit the properties reply holds is not one a device has");
+}
+
+// The limits of the descriptor checks that VkPhysicalDeviceLimits does not hold,
+// from the reply to vkGetPhysicalDeviceProperties2 for the chain of the three
+// structures that state them.  The reply names the chain first, in the order
+// of the request and with the last structure's fields first (each structure's
+// pointer and type, then, once the chain ends, the fields from the last to the
+// first), so the fields follow the type of the last structure.
+void learnDescriptorLimits(Session& session, Limits& limits)
+{
+    constexpr std::uint32_t chain[] = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES,
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES,
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_7_PROPERTIES_KHR};
+    Stream s;
+    s.command(getPhysicalDeviceProperties2, true);
+    s.u64(physDevId);
+    s.ptr(true);
+    s.u32(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2);
+    for (const std::uint32_t type : chain) {
+        s.ptr(true);
+        s.u32(type);
+    }
+    s.ptr(false);                               // the end of the chain
+    const Answer answer = session.ask(s);
+    require(answer.submitted && answer.command == static_cast<std::int32_t>(getPhysicalDeviceProperties2),
+        "the properties of the physical device were not answered with the descriptor limits");
+    const std::uint8_t* reply = session.replyData();
+    const auto at = [reply](std::size_t offset) {
+        std::uint32_t value = 0;
+        std::memcpy(&value, reply + offset, sizeof(value));
+        return value;
+    };
+    // The first type of the chain, then the others each a pointer (eight bytes)
+    // and a type later.
+    std::size_t first = 0;
+    for (; first + 4 <= replyBytesKept / 2; first += 4) {
+        if (at(first) == chain[0])
+            break;
+    }
+    require(first + 4 <= replyBytesKept / 2 && at(first + 12) == chain[1] && at(first + 24) == chain[2],
+        "the reply to the properties with descriptor limits is not laid out as its encoder lays it out");
+    constexpr std::size_t maintenance7Words = 8, indexingWords = 23;
+    const std::size_t maintenance7 = first + 24 + 4 + 8;
+    const std::size_t indexing = maintenance7 + maintenance7Words * 4;
+    const std::size_t push = indexing + indexingWords * 4;
+    require(push + 4 < replyBytesKept, "the descriptor limits are past the part of the reply that is kept");
+
+    limits.maxPushDescriptors = at(push);
+    const std::uint32_t uabUniform = at(indexing + 17 * 4), uabStorage = at(indexing + 19 * 4);
+    const std::uint32_t totalUniform = at(maintenance7 + 2 * 4), totalStorage = at(maintenance7 + 3 * 4);
+    const std::uint32_t total = at(maintenance7 + 4 * 4);
+    const std::uint32_t uabTotalUniform = at(maintenance7 + 5 * 4), uabTotalStorage = at(maintenance7 + 6 * 4);
+    const std::uint32_t uabTotal = at(maintenance7 + 7 * 4);
+    limits.widestDynamicUniform = std::max({limits.maxDescriptorSetUniformBuffersDynamic, uabUniform,
+        totalUniform, uabTotalUniform});
+    limits.widestDynamicStorage = std::max({limits.maxDescriptorSetStorageBuffersDynamic, uabStorage,
+        totalStorage, uabTotalStorage});
+    limits.widestDynamicTotal = std::max(total, uabTotal);
+    requireLimit(limits.widestDynamicUniform, 8, "the widest dynamic uniform buffers");
+    requireLimit(limits.widestDynamicStorage, 4, "the widest dynamic storage buffers");
+    require(limits.maxPushDescriptors < 0x7fffffffU && limits.widestDynamicTotal < 0x7fffffffU,
+        "a limit the properties reply holds is not one a device has");
 }
 
 Limits learnLimits(Session& session)
@@ -138,6 +216,8 @@ Limits learnLimits(Session& session)
     limits.maxImageArrayLayers = at(maxImageArrayLayersAt);
     limits.maxFramebufferLayers = at(maxFramebufferLayersAt);
     limits.maxColorAttachments = at(maxColorAttachmentsAt);
+    limits.maxDescriptorSetUniformBuffersDynamic = at(maxDescriptorSetUniformBuffersDynamicAt);
+    limits.maxDescriptorSetStorageBuffersDynamic = at(maxDescriptorSetStorageBuffersDynamicAt);
     // The minimums are the specification's.
     requireLimit(limits.maxBoundDescriptorSets, 4, "maxBoundDescriptorSets");
     requireLimit(limits.maxPushConstantsSize, 128, "maxPushConstantsSize");
@@ -153,6 +233,9 @@ Limits learnLimits(Session& session)
     // The rows build arrays of a limit's size, and the checks hold for a limit
     // that is a multiple of four, as every device's is.
     require(limits.maxPushConstantsSize % 4 == 0, "maxPushConstantsSize is not a multiple of four");
+    requireLimit(limits.maxDescriptorSetUniformBuffersDynamic, 8, "maxDescriptorSetUniformBuffersDynamic");
+    requireLimit(limits.maxDescriptorSetStorageBuffersDynamic, 4, "maxDescriptorSetStorageBuffersDynamic");
+    learnDescriptorLimits(session, limits);
     return limits;
 }
 
@@ -585,6 +668,24 @@ Fixture setToPush()
         send(session, [&limits](Stream& s) {
             encodeCreateDescriptorSetLayout(s, deviceId, {}, emptySetLayoutId);
             DescriptorSetLayoutSpec push = bindingOf(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
+            push.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT;
+            encodeCreateDescriptorSetLayout(s, deviceId, push, pushSetLayoutId);
+            std::vector<std::uint64_t> layouts(limits.maxBoundDescriptorSets - 1, emptySetLayoutId);
+            layouts.push_back(pushSetLayoutId);
+            encodePipelineLayout(s, deviceId, {layouts, {}}, layoutId);
+        });
+        recording()(session, limits);
+    };
+}
+
+// The same, of a push descriptor set of one sampled image and the view that a push writes.
+Fixture setToPushImage()
+{
+    return [](Session& session, const Limits& limits) {
+        imageWithView()(session, limits);
+        send(session, [&limits](Stream& s) {
+            encodeCreateDescriptorSetLayout(s, deviceId, {}, emptySetLayoutId);
+            DescriptorSetLayoutSpec push = bindingOf(VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE);
             push.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT;
             encodeCreateDescriptorSetLayout(s, deviceId, push, pushSetLayoutId);
             std::vector<std::uint64_t> layouts(limits.maxBoundDescriptorSets - 1, emptySetLayoutId);
@@ -2954,6 +3055,1036 @@ std::vector<Check> colorWriteChecks()
     return checks;
 }
 
+// ---------------------------------------------------------------- descriptor metadata
+
+constexpr std::uint32_t variableBit = VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT;
+
+DeviceExtras inlineUniformDevice()
+{
+    DeviceExtras extras;
+    extras.features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INLINE_UNIFORM_BLOCK_FEATURES};
+    return extras;
+}
+
+DeviceExtras pushInlineDevice()
+{
+    DeviceExtras extras = pushDescriptorDevice();
+    extras.features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INLINE_UNIFORM_BLOCK_FEATURES};
+    return extras;
+}
+
+DeviceExtras pushMutableDevice()
+{
+    DeviceExtras extras = mutableDescriptorDevice();
+    extras.extensions.push_back(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
+    return extras;
+}
+
+// A device whose set layouts may hold a binding that takes a variable count of
+// descriptors.
+DeviceExtras variableCountDevice()
+{
+    DeviceExtras extras;
+    extras.features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES};
+    return extras;
+}
+
+// A device that states the totals of its dynamic buffers.
+DeviceExtras maintenance7Device()
+{
+    DeviceExtras extras;
+    extras.extensions = {VK_KHR_MAINTENANCE_7_EXTENSION_NAME};
+    return extras;
+}
+
+Binding bindingAt(std::uint32_t number, VkDescriptorType type, std::uint32_t count = 1)
+{
+    return {number, type, count, VK_SHADER_STAGE_ALL};
+}
+
+DescriptorSetLayoutSpec layoutOfBindings(std::vector<Binding> bindings, std::uint32_t flags = 0)
+{
+    DescriptorSetLayoutSpec spec;
+    spec.bindings = std::move(bindings);
+    spec.flags = flags;
+    return spec;
+}
+
+DescriptorSetLayoutSpec pushLayoutOf(std::vector<Binding> bindings)
+{
+    return layoutOfBindings(std::move(bindings), VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT);
+}
+
+// A set layout of one binding of dynamic buffers of each kind that has any.
+DescriptorSetLayoutSpec dynamicLayoutOf(std::uint32_t uniform, std::uint32_t storage)
+{
+    DescriptorSetLayoutSpec spec;
+    if (uniform)
+        spec.bindings.push_back(bindingAt(static_cast<std::uint32_t>(spec.bindings.size()),
+            VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, uniform));
+    if (storage)
+        spec.bindings.push_back(bindingAt(static_cast<std::uint32_t>(spec.bindings.size()),
+            VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, storage));
+    return spec;
+}
+
+WriteSpec writeOf(std::uint64_t set, std::uint32_t binding, VkDescriptorType type, std::uint64_t object,
+    std::uint32_t count = 1, std::uint32_t element = 0)
+{
+    WriteSpec write;
+    write.set = set;
+    write.binding = binding;
+    write.element = element;
+    write.count = count;
+    write.type = type;
+    write.object = object;
+    return write;
+}
+
+// A set layout, and the statement it breaks, for the commands that take the same
+// create info of a layout.
+using LayoutSpecs = std::function<DescriptorSetLayoutSpec(const Limits&)>;
+
+Check limitedLayoutCheck(const std::string& name, const char* command, const char* rule, const DeviceExtras& device,
+    LayoutSpecs valid, LayoutSpecs invalid, bool support)
+{
+    return {keep(name), command, rule, device, nullptr,
+        [valid, support](Stream& s, const Limits& l, bool reply) {
+            if (support)
+                encodeGetDescriptorSetLayoutSupport(s, deviceId, valid(l), reply);
+            else
+                encodeCreateDescriptorSetLayout(s, deviceId, valid(l), validId, reply);
+        },
+        [invalid, support](Stream& s, const Limits& l, bool) {
+            if (support)
+                encodeGetDescriptorSetLayoutSupport(s, deviceId, invalid(l));
+            else
+                encodeCreateDescriptorSetLayout(s, deviceId, invalid(l), invalidId);
+        },
+        !support};
+}
+
+std::vector<Check> setLayoutMetadataChecks()
+{
+    std::vector<Check> checks;
+    // The create and the support query of a layout say the same of the same info.
+    const auto both = [&checks](const std::string& name, const char* rule, const DeviceExtras& device, LayoutSpecs valid,
+                          LayoutSpecs invalid) {
+        checks.push_back(limitedLayoutCheck("descriptor-set-layout-" + name, "vkCreateDescriptorSetLayout", rule, device,
+            valid, invalid, false));
+        checks.push_back(limitedLayoutCheck("descriptor-set-layout-support-" + name, "vkGetDescriptorSetLayoutSupport",
+            rule, device, valid, invalid, true));
+    };
+    const auto fixed = [](DescriptorSetLayoutSpec spec) -> LayoutSpecs {
+        return [spec](const Limits&) { return spec; };
+    };
+    const auto flagged = [](std::vector<Binding> bindings, std::vector<std::uint32_t> flags) {
+        DescriptorSetLayoutSpec spec = layoutOfBindings(std::move(bindings));
+        spec.flagValues = std::move(flags);
+        return spec;
+    };
+    constexpr VkDescriptorType uniform = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+
+    // The binding that takes a variable count is the one of the highest number.
+    both("with-a-variable-count-on-a-binding-below-the-last",
+        "VUID-VkDescriptorSetLayoutBindingFlagsCreateInfo-pBindingFlags-03004", variableCountDevice(),
+        fixed(flagged({bindingAt(0, uniform), bindingAt(1, uniform)}, {0, variableBit})),
+        fixed(flagged({bindingAt(0, uniform), bindingAt(1, uniform)}, {variableBit, 0})));
+    both("with-a-variable-count-on-a-binding-numbered-out-of-order",
+        "VUID-VkDescriptorSetLayoutBindingFlagsCreateInfo-pBindingFlags-03004", variableCountDevice(),
+        fixed(flagged({bindingAt(5, uniform), bindingAt(2, uniform)}, {variableBit, 0})),
+        fixed(flagged({bindingAt(5, uniform), bindingAt(2, uniform)}, {0, variableBit})));
+    both("with-a-variable-count-on-a-dynamic-binding",
+        "VUID-VkDescriptorSetLayoutBindingFlagsCreateInfo-pBindingFlags-03015", variableCountDevice(),
+        fixed(flagged({bindingAt(0, uniform)}, {variableBit})),
+        fixed(flagged({bindingAt(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)}, {variableBit})));
+
+    // The layout of a push descriptor set holds the kinds a push carries, and no
+    // more of them than a push does.
+    both("of-push-descriptors-with-a-dynamic-binding", "VUID-VkDescriptorSetLayoutCreateInfo-flags-00280",
+        pushDescriptorDevice(), fixed(pushLayoutOf({bindingAt(0, uniform)})),
+        fixed(pushLayoutOf({bindingAt(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC)})));
+    both("of-push-descriptors-with-an-inline-uniform-block", "VUID-VkDescriptorSetLayoutCreateInfo-flags-02208",
+        pushInlineDevice(), fixed(pushLayoutOf({bindingAt(0, uniform)})),
+        fixed(pushLayoutOf({bindingAt(0, VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK, 16)})));
+    DescriptorSetLayoutSpec pushMutable = pushLayoutOf({bindingAt(0, VK_DESCRIPTOR_TYPE_MUTABLE_EXT)});
+    pushMutable.mutableLists = std::vector<std::vector<VkDescriptorType>> {
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}};
+    both("of-push-descriptors-with-a-mutable-binding", "VUID-VkDescriptorSetLayoutCreateInfo-flags-04591",
+        pushMutableDevice(), fixed(pushLayoutOf({bindingAt(0, uniform)})), fixed(pushMutable));
+    both("of-more-push-descriptors-than-the-device-pushes", "VUID-VkDescriptorSetLayoutCreateInfo-flags-00281",
+        pushDescriptorDevice(),
+        [](const Limits& l) { return pushLayoutOf({bindingAt(0, uniform, l.maxPushDescriptors)}); },
+        [](const Limits& l) { return pushLayoutOf({bindingAt(0, uniform, over(l.maxPushDescriptors))}); });
+    both("of-push-descriptors-in-two-bindings-past-the-most-a-device-pushes",
+        "VUID-VkDescriptorSetLayoutCreateInfo-flags-00281", pushDescriptorDevice(),
+        [](const Limits& l) { return pushLayoutOf({bindingAt(0, uniform, l.maxPushDescriptors - 1), bindingAt(1, uniform)}); },
+        [](const Limits& l) { return pushLayoutOf({bindingAt(0, uniform, l.maxPushDescriptors), bindingAt(1, uniform)}); });
+
+    // A binding number names one binding.
+    both("with-a-binding-number-named-twice", "VUID-VkDescriptorSetLayoutCreateInfo-binding-00279", plainDevice(),
+        fixed(layoutOfBindings({bindingAt(0, uniform), bindingAt(1, uniform)})),
+        fixed(layoutOfBindings({bindingAt(0, uniform), bindingAt(0, uniform)})));
+    both("with-a-binding-number-named-twice-out-of-order", "VUID-VkDescriptorSetLayoutCreateInfo-binding-00279",
+        plainDevice(), fixed(layoutOfBindings({bindingAt(2, uniform), bindingAt(0, uniform), bindingAt(1, uniform)})),
+        fixed(layoutOfBindings({bindingAt(1, uniform), bindingAt(0, uniform), bindingAt(1, uniform)})));
+    both("with-a-binding-number-named-twice-where-one-holds-no-descriptors",
+        "VUID-VkDescriptorSetLayoutCreateInfo-binding-00279", plainDevice(),
+        fixed(layoutOfBindings({bindingAt(0, uniform, 0), bindingAt(1, uniform)})),
+        fixed(layoutOfBindings({bindingAt(0, uniform, 0), bindingAt(0, uniform)})));
+
+    // What the layer keeps of a layout does not change what the host makes of one.
+    checks.push_back(controls("descriptor-set-layout-of-bindings-numbered-out-of-order-and-apart-is-served", plainDevice(),
+        nullptr,
+        [](Stream& s, const Limits&, bool reply) {
+            encodeCreateDescriptorSetLayout(s, deviceId,
+                layoutOfBindings({bindingAt(9, uniform), bindingAt(3, uniform, 0), bindingAt(0, uniform, 2)}), validId, reply);
+        },
+        true));
+    return checks;
+}
+
+// ---------------------------------------------------------------- pipeline layout of the sets
+
+using LayoutsOfSets = std::function<std::vector<DescriptorSetLayoutSpec>(const Limits&)>;
+
+// The set layouts, from the id given, and the pipeline layout of all of them.
+Call pipelineLayoutOfSets(LayoutsOfSets sets, std::uint64_t firstId, std::uint64_t layoutObject)
+{
+    return [sets, firstId, layoutObject](Stream& s, const Limits& l, bool reply) {
+        const std::vector<DescriptorSetLayoutSpec> specs = sets(l);
+        std::vector<std::uint64_t> ids;
+        for (std::size_t i = 0; i < specs.size(); ++i) {
+            encodeCreateDescriptorSetLayout(s, deviceId, specs[i], firstId + i);
+            ids.push_back(firstId + i);
+        }
+        encodePipelineLayout(s, deviceId, {ids, {}}, layoutObject, reply);
+    };
+}
+
+constexpr std::uint64_t validLayoutsAt = 200;
+constexpr std::uint64_t invalidLayoutsAt = 210;
+
+Check layoutOfSetsCheck(const char* name, const char* rule, const DeviceExtras& device, LayoutsOfSets valid,
+    LayoutsOfSets invalid)
+{
+    return {name, layoutCommand, rule, device, nullptr, pipelineLayoutOfSets(valid, validLayoutsAt, validId),
+        pipelineLayoutOfSets(invalid, invalidLayoutsAt, invalidId), true};
+}
+
+// The most dynamic uniform and storage buffers of one layout that the device's own limits allow
+// together.
+std::pair<std::uint32_t, std::uint32_t> mostDynamicBuffers(const Limits& l)
+{
+    std::uint32_t uniforms = l.maxDescriptorSetUniformBuffersDynamic;
+    std::uint32_t storages = l.maxDescriptorSetStorageBuffersDynamic;
+    if (l.widestDynamicTotal) {
+        uniforms = std::min(uniforms, l.widestDynamicTotal);
+        storages = std::min(storages, l.widestDynamicTotal - uniforms);
+    }
+    return {uniforms, storages};
+}
+
+[[noreturn]] void skipRow(const char* why)
+{
+    std::fprintf(stderr, "%s; skipping\n", why);
+    std::exit(77);
+}
+
+// Whether the rows that create a set layout of 2^31 dynamic descriptors in each of two bindings are asked for. The
+// layer holds a pipeline layout to the sum of its set layouts, which a 32-bit sum would wrap, so the rows send such
+// layouts; a set layout of that many dynamic uniform buffers faults the host's own descriptor set layout creation
+// (kk_CreateDescriptorSetLayout) on the real driver, so they run only where the environment asks for them.
+bool wideDynamicLayoutsAsked()
+{
+    const char* asked = std::getenv("UML_TEST_VENUS_WIDE_DYNAMIC_LAYOUTS");
+    return asked != nullptr && std::strcmp(asked, "1") == 0;
+}
+
+std::vector<Check> pipelineLayoutMetadataChecks()
+{
+    std::vector<Check> checks;
+    constexpr VkDescriptorType uniform = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+
+    checks.push_back(layoutOfSetsCheck("pipeline-layout-of-two-push-descriptor-set-layouts",
+        "VUID-VkPipelineLayoutCreateInfo-pSetLayouts-00293", pushDescriptorDevice(),
+        [](const Limits&) {
+            return std::vector<DescriptorSetLayoutSpec> {pushLayoutOf({bindingAt(0, uniform)}),
+                layoutOfBindings({bindingAt(0, uniform)})};
+        },
+        [](const Limits&) {
+            return std::vector<DescriptorSetLayoutSpec> {pushLayoutOf({bindingAt(0, uniform)}),
+                pushLayoutOf({bindingAt(0, uniform)})};
+        }));
+
+    // The dynamic descriptors of all the layouts are no more than the device's
+    // widest bound: the layout at that bound is served, and one descriptor more
+    // is not.
+    checks.push_back(layoutOfSetsCheck("pipeline-layout-of-more-dynamic-uniform-buffers-than-the-device-has",
+        "VUID-VkPipelineLayoutCreateInfo-pSetLayouts-03038", plainDevice(),
+        [](const Limits& l) {
+            return std::vector<DescriptorSetLayoutSpec> {dynamicLayoutOf(l.widestDynamicUniform, 0)};
+        },
+        [](const Limits& l) {
+            return std::vector<DescriptorSetLayoutSpec> {dynamicLayoutOf(l.widestDynamicUniform, 0), dynamicLayoutOf(1, 0)};
+        }));
+    checks.push_back(layoutOfSetsCheck("pipeline-layout-of-more-dynamic-uniform-buffers-in-one-layout-than-the-device-has",
+        "VUID-VkPipelineLayoutCreateInfo-pSetLayouts-03038", plainDevice(),
+        [](const Limits& l) {
+            return std::vector<DescriptorSetLayoutSpec> {dynamicLayoutOf(l.widestDynamicUniform, 0)};
+        },
+        [](const Limits& l) {
+            return std::vector<DescriptorSetLayoutSpec> {dynamicLayoutOf(over(l.widestDynamicUniform), 0)};
+        }));
+    checks.push_back(layoutOfSetsCheck("pipeline-layout-of-more-dynamic-storage-buffers-than-the-device-has",
+        "VUID-VkPipelineLayoutCreateInfo-pSetLayouts-03040", plainDevice(),
+        [](const Limits& l) {
+            return std::vector<DescriptorSetLayoutSpec> {dynamicLayoutOf(0, l.widestDynamicStorage)};
+        },
+        [](const Limits& l) {
+            return std::vector<DescriptorSetLayoutSpec> {dynamicLayoutOf(0, l.widestDynamicStorage), dynamicLayoutOf(0, 1)};
+        }));
+    checks.push_back(layoutOfSetsCheck("pipeline-layout-of-more-dynamic-storage-buffers-in-one-layout-than-the-device-has",
+        "VUID-VkPipelineLayoutCreateInfo-pSetLayouts-03040", plainDevice(),
+        [](const Limits& l) {
+            return std::vector<DescriptorSetLayoutSpec> {dynamicLayoutOf(0, l.widestDynamicStorage)};
+        },
+        [](const Limits& l) {
+            return std::vector<DescriptorSetLayoutSpec> {dynamicLayoutOf(0, over(l.widestDynamicStorage))};
+        }));
+    // The dynamic buffers of both kinds together, which a device states with
+    // maintenance7 and the layer holds a layout to when the guest is offered it.
+    checks.push_back(layoutOfSetsCheck("pipeline-layout-of-more-dynamic-buffers-in-all-than-the-device-has",
+        "VUID-VkPipelineLayoutCreateInfo-pSetLayouts-10006", maintenance7Device(),
+        [](const Limits& l) {
+            if (!l.widestDynamicTotal)
+                skipRow("the device states no total of dynamic buffers");
+            const std::uint32_t storages = std::min(l.widestDynamicStorage, l.widestDynamicTotal);
+            const std::uint32_t uniforms = l.widestDynamicTotal - storages;
+            if (uniforms > l.widestDynamicUniform)
+                skipRow("the totals of the dynamic buffers of the device leave no layout that only the sum breaks");
+            return std::vector<DescriptorSetLayoutSpec> {dynamicLayoutOf(uniforms, storages)};
+        },
+        [](const Limits& l) {
+            if (!l.widestDynamicTotal)
+                skipRow("the device states no total of dynamic buffers");
+            const std::uint32_t storages = std::min(l.widestDynamicStorage, l.widestDynamicTotal);
+            const std::uint32_t uniforms = l.widestDynamicTotal + 1 - storages;
+            if (uniforms > l.widestDynamicUniform)
+                skipRow("the totals of the dynamic buffers of the device leave no layout that only the sum breaks");
+            return std::vector<DescriptorSetLayoutSpec> {dynamicLayoutOf(uniforms, storages)};
+        }));
+    // The dynamic descriptors of a layout are counted in more than 32 bits.
+    checks.push_back(layoutOfSetsCheck("pipeline-layout-of-dynamic-uniform-buffers-whose-count-wraps-in-32-bits",
+        "VUID-VkPipelineLayoutCreateInfo-pSetLayouts-03038", plainDevice(),
+        [](const Limits& l) {
+            if (!wideDynamicLayoutsAsked())
+                skipRow("a set layout of 2^31 dynamic descriptors is sent only when UML_TEST_VENUS_WIDE_DYNAMIC_LAYOUTS=1");
+            return std::vector<DescriptorSetLayoutSpec> {dynamicLayoutOf(l.maxDescriptorSetUniformBuffersDynamic, 0)};
+        },
+        [](const Limits&) {
+            DescriptorSetLayoutSpec wide;
+            wide.bindings = {bindingAt(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 0x80000000U),
+                bindingAt(1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 0x80000000U)};
+            return std::vector<DescriptorSetLayoutSpec> {wide};
+        }));
+    checks.push_back(layoutOfSetsCheck("pipeline-layout-of-dynamic-storage-buffers-whose-count-wraps-in-32-bits",
+        "VUID-VkPipelineLayoutCreateInfo-pSetLayouts-03040", plainDevice(),
+        [](const Limits& l) {
+            if (!wideDynamicLayoutsAsked())
+                skipRow("a set layout of 2^31 dynamic descriptors is sent only when UML_TEST_VENUS_WIDE_DYNAMIC_LAYOUTS=1");
+            return std::vector<DescriptorSetLayoutSpec> {dynamicLayoutOf(0, l.maxDescriptorSetStorageBuffersDynamic)};
+        },
+        [](const Limits&) {
+            DescriptorSetLayoutSpec wide;
+            wide.bindings = {bindingAt(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, 0x80000000U),
+                bindingAt(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, 0x80000000U)};
+            return std::vector<DescriptorSetLayoutSpec> {wide};
+        }));
+    // A layout of the sets that holds no dynamic descriptors adds none.
+    checks.push_back(controls("pipeline-layout-of-the-widest-dynamic-layout-and-plain-layouts-is-served", plainDevice(),
+        nullptr,
+        pipelineLayoutOfSets(
+            [](const Limits& l) {
+                const auto most = mostDynamicBuffers(l);
+                return std::vector<DescriptorSetLayoutSpec> {layoutOfBindings({bindingAt(0, uniform)}),
+                    dynamicLayoutOf(most.first, most.second), layoutOfBindings({})};
+            },
+            validLayoutsAt, validId),
+        true));
+    return checks;
+}
+
+// ---------------------------------------------------------------- allocation of the sets
+
+std::vector<Check> descriptorSetAllocationChecks()
+{
+    std::vector<Check> checks;
+    constexpr const char* command = "vkAllocateDescriptorSets";
+
+    // A binding of up to four descriptors that takes a variable count.
+    const Fixture variableLayout = [](Session& session, const Limits&) {
+        send(session, [](Stream& s) {
+            DescriptorSetLayoutSpec spec = layoutOfBindings({bindingAt(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 4)});
+            spec.flagValues = {variableBit};
+            encodeCreateDescriptorSetLayout(s, deviceId, spec, setLayoutId);
+            encodeDescriptorPool(s, deviceId, descriptorPoolId, 2, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 8);
+        });
+    };
+    const auto variableCounts = [](std::uint32_t count, std::uint64_t firstSet) -> Call {
+        return [count, firstSet](Stream& s, const Limits&, bool reply) {
+            AllocateSpec spec {descriptorPoolId, {setLayoutId}, std::nullopt};
+            spec.variableValues = {count};
+            encodeAllocateDescriptorSets(s, deviceId, spec, firstSet, reply);
+        };
+    };
+    checks.push_back({"descriptor-set-allocation-of-more-variable-descriptors-than-the-binding-holds", command,
+        "VUID-VkDescriptorSetAllocateInfo-pSetLayouts-09380", variableCountDevice(), variableLayout,
+        variableCounts(4, validSetId), variableCounts(5, invalidSetId), true});
+    checks.push_back({"descriptor-set-allocation-of-more-variable-descriptors-than-the-binding-holds-by-far", command,
+        "VUID-VkDescriptorSetAllocateInfo-pSetLayouts-09380", variableCountDevice(), variableLayout,
+        variableCounts(4, validSetId), variableCounts(0xffffffffU, invalidSetId), true});
+    checks.push_back(controls("descriptor-set-allocation-of-no-variable-descriptors-is-served", variableCountDevice(),
+        variableLayout, variableCounts(0, validSetId), true));
+
+    // The sets of a push descriptor layout are not allocated.
+    const Fixture plainAndPushLayouts = [](Session& session, const Limits&) {
+        send(session, [](Stream& s) {
+            encodeCreateDescriptorSetLayout(s, deviceId, bindingOf(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER), setLayoutId);
+            encodeCreateDescriptorSetLayout(s, deviceId, pushLayoutOf({bindingAt(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)}),
+                pushSetLayoutId);
+            encodeDescriptorPool(s, deviceId, descriptorPoolId, 2, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2);
+        });
+    };
+    const auto allocateOf = [](std::uint64_t layout, std::uint64_t firstSet) -> Call {
+        return [layout, firstSet](Stream& s, const Limits&, bool reply) {
+            encodeAllocateDescriptorSets(s, deviceId, {descriptorPoolId, {layout}, std::nullopt}, firstSet, reply);
+        };
+    };
+    checks.push_back({"descriptor-set-allocation-of-a-push-descriptor-layout", command,
+        "VUID-VkDescriptorSetAllocateInfo-pSetLayouts-00308", pushDescriptorDevice(), plainAndPushLayouts,
+        allocateOf(setLayoutId, validSetId), allocateOf(pushSetLayoutId, invalidSetId), true});
+    checks.push_back({"descriptor-set-allocation-of-no-layout", command,
+        "VUID-VkDescriptorSetAllocateInfo-pSetLayouts-parameter", plainDevice(), plainAndPushLayouts,
+        allocateOf(setLayoutId, validSetId), allocateOf(0, invalidSetId), true});
+    return checks;
+}
+
+// ---------------------------------------------------------------- binds and pushes of the sets
+
+// A pipeline layout of one empty set layout, a set of it, a set of a layout whose dynamic descriptors of the two
+// kinds together are 2^32 (which a 32-bit count would make none), and a command buffer that is recording. The
+// layout is sent only where the environment asks for the wide rows (wideDynamicLayoutsAsked above).
+Fixture wideSetOfDynamicBuffers()
+{
+    return [](Session& session, const Limits& limits) {
+        if (!wideDynamicLayoutsAsked())
+            skipRow("a set layout of 2^31 dynamic descriptors is sent only when UML_TEST_VENUS_WIDE_DYNAMIC_LAYOUTS=1");
+        send(session, [](Stream& s) {
+            encodeCreateDescriptorSetLayout(s, deviceId, {}, emptySetLayoutId);
+            DescriptorSetLayoutSpec wide;
+            wide.bindings = {bindingAt(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 0x80000000U),
+                bindingAt(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, 0x80000000U)};
+            encodeCreateDescriptorSetLayout(s, deviceId, wide, dynamicSetLayoutId);
+            encodePipelineLayout(s, deviceId, {{emptySetLayoutId}, {}}, narrowLayoutId);
+            DescriptorPoolSpec pool;
+            pool.maxSets = 2;
+            pool.sizes = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 0x80000000U},
+                {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, 0x80000000U}};
+            encodeCreateDescriptorPool(s, deviceId, pool, descriptorPoolId);
+            encodeAllocateDescriptorSets(s, deviceId, {descriptorPoolId, {emptySetLayoutId}, std::nullopt}, validSetId);
+            encodeAllocateDescriptorSets(s, deviceId, {descriptorPoolId, {dynamicSetLayoutId}, std::nullopt}, dynamicSetId);
+        });
+        recording()(session, limits);
+    };
+}
+
+// A pipeline layout of two set layouts, the second of one dynamic uniform
+// buffer, a set of each, and a command buffer that is recording.
+Fixture twoLayoutsOfSets()
+{
+    return [](Session& session, const Limits& limits) {
+        send(session, [](Stream& s) {
+            encodeCreateDescriptorSetLayout(s, deviceId, bindingOf(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER), setLayoutId);
+            encodeCreateDescriptorSetLayout(s, deviceId, dynamicLayoutOf(1, 1), dynamicSetLayoutId);
+            encodePipelineLayout(s, deviceId, {{setLayoutId, dynamicSetLayoutId}, {}}, narrowLayoutId);
+            DescriptorPoolSpec pool;
+            pool.maxSets = 2;
+            pool.sizes = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1}, {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1},
+                {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, 1}};
+            encodeCreateDescriptorPool(s, deviceId, pool, descriptorPoolId);
+            encodeAllocateDescriptorSets(s, deviceId, {descriptorPoolId, {setLayoutId}, std::nullopt}, validSetId);
+            encodeAllocateDescriptorSets(s, deviceId, {descriptorPoolId, {dynamicSetLayoutId}, std::nullopt}, dynamicSetId);
+        });
+        recording()(session, limits);
+    };
+}
+
+std::vector<Check> descriptorSetMetadataBindChecks()
+{
+    std::vector<Check> checks;
+    for (const bool v2 : {false, true}) {
+        const DeviceExtras device = v2 ? descriptorSets2Device() : plainDevice();
+        const char* command = v2 ? "vkCmdBindDescriptorSets2" : "vkCmdBindDescriptorSets";
+        const std::string version = v2 ? "bind-descriptor-sets-2" : "bind-descriptor-sets";
+        const char* firstRule = v2 ? "VUID-VkBindDescriptorSetsInfo-firstSet-00360"
+                                   : "VUID-vkCmdBindDescriptorSets-firstSet-00360";
+        const char* countRule = v2 ? "VUID-VkBindDescriptorSetsInfo-dynamicOffsetCount-00359"
+                                   : "VUID-vkCmdBindDescriptorSets-dynamicOffsetCount-00359";
+        const char* layoutOfSetRule = v2 ? "VUID-VkBindDescriptorSetsInfo-pDescriptorSets-00358"
+                                         : "VUID-vkCmdBindDescriptorSets-pDescriptorSets-00358";
+        const char* layoutRule = v2 ? "VUID-VkBindDescriptorSetsInfo-None-09495"
+                                    : "VUID-vkCmdBindDescriptorSets-layout-parameter";
+        const auto bind = [v2](std::uint64_t layout, std::uint32_t first, std::vector<std::uint64_t> sets,
+                              std::uint32_t offsets, bool absent = false) -> Call {
+            return [=](Stream& s, const Limits&, bool) {
+                encodeBindDescriptorSets(s, commandBufferId, v2, layout, first, sets, offsets, absent);
+            };
+        };
+        // The set of the plain layout, then the set of the dynamic one with its two offsets.
+        const Call valid = bind(narrowLayoutId, 0, {validSetId, dynamicSetId}, 2);
+        const auto row = [&](const std::string& what, const char* rule, Call invalid) {
+            checks.push_back(recordingCheck(keep(version + what), command, rule, device, twoLayoutsOfSets(), valid,
+                std::move(invalid)));
+        };
+        row("-past-the-last-set-of-the-layout", firstRule, bind(narrowLayoutId, 1, {dynamicSetId, dynamicSetId}, 4));
+        row("-from-a-first-set-whose-end-wraps", firstRule, bind(narrowLayoutId, 0xffffffffU, {dynamicSetId, dynamicSetId}, 4));
+        row("-of-a-set-with-dynamic-descriptors-the-layout-has-none-for", layoutOfSetRule,
+            bind(narrowLayoutId, 0, {dynamicSetId, validSetId}, 2));
+        row("-of-a-set-with-no-dynamic-descriptors-the-layout-has-some-for", layoutOfSetRule,
+            bind(narrowLayoutId, 0, {validSetId, validSetId}, 0));
+        row("-with-fewer-offsets-than-dynamic-descriptors", countRule, bind(narrowLayoutId, 0, {validSetId, dynamicSetId}, 1));
+        row("-with-no-offsets-for-dynamic-descriptors", countRule, bind(narrowLayoutId, 0, {validSetId, dynamicSetId}, 0));
+        row("-with-more-offsets-than-dynamic-descriptors", countRule, bind(narrowLayoutId, 0, {validSetId, dynamicSetId}, 3));
+        row("-with-offsets-for-sets-that-have-none", countRule, bind(narrowLayoutId, 0, {validSetId}, 1));
+        row("-of-no-layout", layoutRule, bind(0, 0, {validSetId, dynamicSetId}, 2));
+        // The array of offsets that the count names is not on the wire.
+        if (v2) {
+            row("-with-an-array-of-offsets-that-is-left-out", "VUID-VkBindDescriptorSetsInfo-pDynamicOffsets-parameter",
+                bind(narrowLayoutId, 0, {validSetId, dynamicSetId}, 2, true));
+        } else {
+            checks.push_back({keep(version + "-with-an-array-of-offsets-that-is-left-out"), command,
+                "VUID-vkCmdBindDescriptorSets-pDynamicOffsets-parameter", device, twoLayoutsOfSets(), valid,
+                bind(narrowLayoutId, 0, {validSetId, dynamicSetId}, 2, true), false, true});
+        }
+        // The dynamic descriptors of both kinds of one layout are counted in more than 32 bits: a set of 2^32 of
+        // them is not one of a layout that has none.
+        checks.push_back(recordingCheck(keep(version + "-of-a-set-whose-dynamic-descriptors-of-both-kinds-wrap-in-32-bits"),
+            command, layoutOfSetRule, device, wideSetOfDynamicBuffers(), bind(narrowLayoutId, 0, {validSetId}, 0),
+            bind(narrowLayoutId, 0, {dynamicSetId}, 0)));
+        // What the layer accepts of a bind that the layout and the sets agree on.
+        checks.push_back(controls(keep(version + "-of-the-first-set-alone-is-served"), device, twoLayoutsOfSets(),
+            bind(narrowLayoutId, 0, {validSetId}, 0)));
+        checks.push_back(controls(keep(version + "-of-the-last-set-alone-is-served"), device, twoLayoutsOfSets(),
+            bind(narrowLayoutId, 1, {dynamicSetId}, 2)));
+        checks.push_back(controls(keep(version + "-of-no-sets-is-served"), device, twoLayoutsOfSets(),
+            bind(narrowLayoutId, 2, {}, 0)));
+    }
+    return checks;
+}
+
+std::vector<Check> descriptorPushMetadataChecks()
+{
+    std::vector<Check> checks;
+    for (const bool v2 : {false, true}) {
+        const DeviceExtras device = v2 ? descriptorSets2Device() : pushDescriptorDevice();
+        const char* command = v2 ? "vkCmdPushDescriptorSet2" : "vkCmdPushDescriptorSet";
+        const std::string version = v2 ? "push-descriptor-set-2" : "push-descriptor-set";
+        const char* pushRule = v2 ? "VUID-VkPushDescriptorSetInfo-set-00365" : "VUID-vkCmdPushDescriptorSet-set-00365";
+        const char* writesRule = v2 ? "VUID-VkPushDescriptorSetInfo-pDescriptorWrites-06494"
+                                    : "VUID-vkCmdPushDescriptorSet-pDescriptorWrites-06494";
+        const char* layoutRule = v2 ? "VUID-VkPushDescriptorSetInfo-None-09495" : "VUID-vkCmdPushDescriptorSet-layout-parameter";
+        // The push set is the last of the layout, and the sets before it are empty.
+        const auto push = [v2](std::uint64_t layout, bool pushSet, WriteSpec write) -> Call {
+            return [=](Stream& s, const Limits& l, bool) {
+                encodePushDescriptorWrites(s, commandBufferId, v2, layout, pushSet ? l.maxBoundDescriptorSets - 1 : 0, {write});
+            };
+        };
+        const WriteSpec uniform = writeOf(0, 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, bufferId);
+        const Call valid = push(layoutId, true, uniform);
+        const auto row = [&](const std::string& what, const char* rule, Call invalid) {
+            checks.push_back(recordingCheck(keep(version + what), command, rule, device, setToPush(), valid,
+                std::move(invalid)));
+        };
+        row("-of-a-set-that-is-not-a-push-set", pushRule, push(layoutId, false, uniform));
+        row("-of-no-layout", layoutRule, push(0, true, uniform));
+        row("-to-a-binding-the-layout-lacks", "VUID-VkWriteDescriptorSet-dstBinding-00316",
+            push(layoutId, true, writeOf(0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, bufferId)));
+        row("-of-a-type-the-binding-lacks", "VUID-VkWriteDescriptorSet-descriptorType-00319",
+            push(layoutId, true, writeOf(0, 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, bufferId)));
+        row("-past-the-end-of-the-binding", "VUID-VkWriteDescriptorSet-dstArrayElement-00321",
+            push(layoutId, true, writeOf(0, 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, bufferId, 2)));
+        row("-from-an-element-past-the-end-of-the-binding", "VUID-VkWriteDescriptorSet-dstArrayElement-00321",
+            push(layoutId, true, writeOf(0, 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, bufferId, 1, 1)));
+        WriteSpec absent = uniform;
+        absent.absent = true;
+        row("-with-no-buffers-for-a-buffer-binding", "VUID-VkWriteDescriptorSet-descriptorType-00324",
+            push(layoutId, true, absent));
+        // The images of an image binding: the rule of the command that pushes.
+        const WriteSpec image = writeOf(0, 0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, viewId);
+        WriteSpec noImages = image;
+        noImages.absent = true;
+        checks.push_back(recordingCheck(keep(version + "-with-no-images-for-an-image-binding"), command, writesRule,
+            device, setToPushImage(), push(layoutId, true, image), push(layoutId, true, noImages)));
+        checks.push_back(controls(keep(version + "-of-no-writes-is-served"), device, setToPush(),
+            [v2](Stream& s, const Limits& l, bool) {
+                encodePushDescriptorWrites(s, commandBufferId, v2, layoutId, l.maxBoundDescriptorSets - 1, {});
+            }));
+    }
+    return checks;
+}
+
+// ---------------------------------------------------------------- updates of the sets
+
+// A layout of every kind of binding a write or a copy names, a pool of them, two sets,
+// and the objects the writes name, the first set written throughout.
+//   0: two uniform buffers, 1: one uniform buffer (so a range goes on from 0 to 1),
+//   2: one storage buffer, 3: one sampled image, 4: one uniform texel buffer, 5: none.
+Fixture descriptorTargets()
+{
+    return [](Session& session, const Limits& limits) {
+        bufferOf(VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+            VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT)(session, limits);
+        imageWithView()(session, limits);
+        send(session, [](Stream& s) {
+            encodeCreateBufferView(s, deviceId, bufferId, bufferViewId);
+            encodeCreateDescriptorSetLayout(s, deviceId,
+                layoutOfBindings({bindingAt(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2),
+                    bindingAt(1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER), bindingAt(2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+                    bindingAt(3, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE), bindingAt(4, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER),
+                    bindingAt(5, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 0),
+                    bindingAt(6, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC),
+                    bindingAt(7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC)}),
+                updateLayoutId);
+            DescriptorPoolSpec pool;
+            pool.maxSets = 2;
+            pool.sizes = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 8}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4},
+                {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 4}, {VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 4},
+                {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 2}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, 2}};
+            encodeCreateDescriptorPool(s, deviceId, pool, descriptorPoolId);
+            encodeAllocateDescriptorSets(s, deviceId, {descriptorPoolId, {updateLayoutId, updateLayoutId}, std::nullopt},
+                updateSetId);
+            encodeUpdateDescriptorSets(s, deviceId,
+                {writeOf(updateSetId, 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, bufferId, 3),
+                    writeOf(updateSetId, 2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, bufferId),
+                    writeOf(updateSetId, 3, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, viewId),
+                    writeOf(updateSetId, 4, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, bufferViewId)});
+        });
+    };
+}
+
+std::vector<Check> descriptorUpdateChecks()
+{
+    std::vector<Check> checks;
+    constexpr const char* command = "vkUpdateDescriptorSets";
+    const DeviceExtras device = plainDevice();
+    const auto update = [](WriteSpec write) -> Call {
+        return [write](Stream& s, const Limits&, bool) { encodeUpdateDescriptorSets(s, deviceId, {write}); };
+    };
+    const WriteSpec uniform = writeOf(updateSetId, 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, bufferId);
+    const Call valid = update(uniform);
+    const auto row = [&](const char* name, const char* rule, Call invalid, Call nearest = nullptr) {
+        checks.push_back(recordingCheck(name, command, rule, device, descriptorTargets(), nearest ? nearest : valid,
+            std::move(invalid)));
+    };
+    const auto withSet = [&](std::uint64_t set) { WriteSpec w = uniform; w.set = set; return w; };
+
+    row("update-descriptor-sets-of-no-set", "VUID-VkWriteDescriptorSet-dstSet-00320", update(withSet(0)));
+    row("update-descriptor-sets-of-a-binding-the-layout-lacks", "VUID-VkWriteDescriptorSet-dstBinding-00316",
+        update(writeOf(updateSetId, 9, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, bufferId)));
+    row("update-descriptor-sets-of-a-binding-numbered-far-past-the-last", "VUID-VkWriteDescriptorSet-dstBinding-00316",
+        update(writeOf(updateSetId, 0xffffffffU, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, bufferId)));
+    row("update-descriptor-sets-of-a-binding-that-holds-no-descriptors", "VUID-VkWriteDescriptorSet-dstBinding-00316",
+        update(writeOf(updateSetId, 5, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, bufferId)));
+    row("update-descriptor-sets-of-a-type-the-binding-lacks", "VUID-VkWriteDescriptorSet-descriptorType-00319",
+        update(writeOf(updateSetId, 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, bufferId)));
+    row("update-descriptor-sets-from-an-element-past-the-last-binding", "VUID-VkWriteDescriptorSet-dstArrayElement-00321",
+        update(writeOf(updateSetId, 7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, bufferId, 1, 1)),
+        update(writeOf(updateSetId, 7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, bufferId, 1, 0)));
+    // An element and a count whose sum wraps past 2^32 reach no further than the end.
+    row("update-descriptor-sets-from-an-element-whose-end-wraps", "VUID-VkWriteDescriptorSet-dstArrayElement-00321",
+        update(writeOf(updateSetId, 7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, bufferId, 1, 0xffffffffU)),
+        update(writeOf(updateSetId, 7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, bufferId, 1, 0)));
+    // An element past a binding goes on into the next, which holds another type.
+    row("update-descriptor-sets-from-an-element-past-a-binding-into-one-of-another-type",
+        "VUID-VkWriteDescriptorSet-descriptorCount-00317",
+        update(writeOf(updateSetId, 2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, bufferId, 1, 1)),
+        update(writeOf(updateSetId, 2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, bufferId, 1, 0)));
+    row("update-descriptor-sets-of-a-range-that-goes-on-into-a-binding-of-another-type",
+        "VUID-VkWriteDescriptorSet-descriptorCount-00317",
+        update(writeOf(updateSetId, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, bufferId, 2)),
+        update(writeOf(updateSetId, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, bufferId, 1)));
+    // The range goes on from a binding into the next of the same type.
+    checks.push_back(controls("update-descriptor-sets-of-a-range-that-goes-on-into-the-next-binding-is-served", device,
+        descriptorTargets(), update(writeOf(updateSetId, 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, bufferId, 3))));
+    checks.push_back(controls("update-descriptor-sets-of-a-range-from-the-last-element-of-a-binding-is-served", device,
+        descriptorTargets(), update(writeOf(updateSetId, 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, bufferId, 2, 1))));
+    WriteSpec noBuffers = uniform;
+    noBuffers.absent = true;
+    row("update-descriptor-sets-with-no-buffers-for-a-buffer-binding", "VUID-VkWriteDescriptorSet-descriptorType-00324",
+        update(noBuffers));
+    WriteSpec noImages = writeOf(updateSetId, 3, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, viewId);
+    const Call validImage = update(noImages);
+    noImages.absent = true;
+    row("update-descriptor-sets-with-no-images-for-an-image-binding", "VUID-vkUpdateDescriptorSets-pDescriptorWrites-06493",
+        update(noImages), validImage);
+    WriteSpec noTexels = writeOf(updateSetId, 4, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, bufferViewId);
+    const Call validTexel = update(noTexels);
+    noTexels.absent = true;
+    row("update-descriptor-sets-with-no-views-for-a-texel-buffer-binding", "VUID-VkWriteDescriptorSet-descriptorType-02994",
+        update(noTexels), validTexel);
+    // Every kind of buffer binding names its buffers.
+    WriteSpec noStorage = writeOf(updateSetId, 2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, bufferId);
+    const Call validStorage = update(noStorage);
+    noStorage.absent = true;
+    row("update-descriptor-sets-with-no-buffers-for-a-storage-buffer-binding", "VUID-VkWriteDescriptorSet-descriptorType-00324",
+        update(noStorage), validStorage);
+    WriteSpec noDynamicUniform = writeOf(updateSetId, 6, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, bufferId);
+    const Call validDynamicUniform = update(noDynamicUniform);
+    noDynamicUniform.absent = true;
+    row("update-descriptor-sets-with-no-buffers-for-a-dynamic-uniform-buffer-binding",
+        "VUID-VkWriteDescriptorSet-descriptorType-00324", update(noDynamicUniform), validDynamicUniform);
+    WriteSpec noDynamicStorage = writeOf(updateSetId, 7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, bufferId);
+    const Call validDynamicStorage = update(noDynamicStorage);
+    noDynamicStorage.absent = true;
+    row("update-descriptor-sets-with-no-buffers-for-a-dynamic-storage-buffer-binding",
+        "VUID-VkWriteDescriptorSet-descriptorType-00324", update(noDynamicStorage), validDynamicStorage);
+    // A write of no descriptors names none.
+    WriteSpec noDescriptors = uniform;
+    noDescriptors.count = 0;
+    noDescriptors.absent = true;
+    checks.push_back(controls("update-descriptor-sets-of-a-write-of-no-descriptors-is-served", device, descriptorTargets(),
+        update(noDescriptors)));
+    // The writes after the first are held to the layout as the first is.
+    row("update-descriptor-sets-of-a-second-write-to-a-binding-the-layout-lacks", "VUID-VkWriteDescriptorSet-dstBinding-00316",
+        [uniform](Stream& s, const Limits&, bool) {
+            encodeUpdateDescriptorSets(s, deviceId, {uniform, writeOf(updateSetId, 9, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, bufferId)});
+        },
+        [uniform](Stream& s, const Limits&, bool) { encodeUpdateDescriptorSets(s, deviceId, {uniform, uniform}); });
+    // A write to the second set, which no write made before.
+    checks.push_back(controls("update-descriptor-sets-of-the-second-set-is-served", device, descriptorTargets(),
+        update(withSet(copySetId))));
+    checks.push_back(controls("update-descriptor-sets-of-no-writes-and-no-copies-is-served", device, descriptorTargets(),
+        [](Stream& s, const Limits&, bool) { encodeUpdateDescriptorSets(s, deviceId, {}); }));
+
+    // Copies.
+    const CopySpec copy = {updateSetId, 0, 0, copySetId, 0, 0, 1};
+    const Call validCopy = [copy](Stream& s, const Limits&, bool) { encodeUpdateDescriptorSets(s, deviceId, {}, {copy}); };
+    const auto copyRow = [&](const char* name, const char* rule, CopySpec bad) {
+        row(name, rule, [bad](Stream& s, const Limits&, bool) { encodeUpdateDescriptorSets(s, deviceId, {}, {bad}); },
+            validCopy);
+    };
+    CopySpec noSource = copy;
+    noSource.srcSet = 0;
+    copyRow("update-descriptor-sets-of-a-copy-from-no-set", "VUID-VkCopyDescriptorSet-srcSet-parameter", noSource);
+    CopySpec noTarget = copy;
+    noTarget.dstSet = 0;
+    copyRow("update-descriptor-sets-of-a-copy-to-no-set", "VUID-VkCopyDescriptorSet-dstSet-parameter", noTarget);
+    CopySpec noSourceBinding = copy;
+    noSourceBinding.srcBinding = 9;
+    copyRow("update-descriptor-sets-of-a-copy-from-a-binding-the-layout-lacks", "VUID-VkCopyDescriptorSet-srcBinding-00345",
+        noSourceBinding);
+    CopySpec noTargetBinding = copy;
+    noTargetBinding.dstBinding = 9;
+    copyRow("update-descriptor-sets-of-a-copy-to-a-binding-the-layout-lacks", "VUID-VkCopyDescriptorSet-dstBinding-00347",
+        noTargetBinding);
+    CopySpec noSourceDescriptors = copy;
+    noSourceDescriptors.srcBinding = 5;
+    copyRow("update-descriptor-sets-of-a-copy-from-a-binding-that-holds-no-descriptors",
+        "VUID-VkCopyDescriptorSet-srcBinding-00345", noSourceDescriptors);
+    CopySpec pastSource = {updateSetId, 7, 1, copySetId, 7, 0, 1};
+    copyRow("update-descriptor-sets-of-a-copy-from-past-the-end-of-the-last-binding", "VUID-VkCopyDescriptorSet-srcArrayElement-00346",
+        pastSource);
+    CopySpec pastTarget = {updateSetId, 7, 0, copySetId, 7, 1, 1};
+    copyRow("update-descriptor-sets-of-a-copy-to-past-the-end-of-the-last-binding", "VUID-VkCopyDescriptorSet-dstArrayElement-00348",
+        pastTarget);
+    CopySpec otherType = {updateSetId, 0, 0, copySetId, 2, 0, 1};
+    copyRow("update-descriptor-sets-of-a-copy-between-bindings-of-two-types", "VUID-VkCopyDescriptorSet-dstBinding-02632",
+        otherType);
+    checks.push_back(controls("update-descriptor-sets-of-a-copy-that-goes-on-into-the-next-binding-is-served", device,
+        descriptorTargets(),
+        [](Stream& s, const Limits&, bool) {
+            encodeUpdateDescriptorSets(s, deviceId, {}, {{updateSetId, 0, 0, copySetId, 0, 0, 3}});
+        }));
+    // A copy goes on into bindings of other types, as the descriptors of both sets do.
+    checks.push_back(controls("update-descriptor-sets-of-a-copy-that-goes-on-into-a-binding-of-another-type-is-served",
+        device, descriptorTargets(),
+        [](Stream& s, const Limits&, bool) {
+            encodeUpdateDescriptorSets(s, deviceId, {}, {{updateSetId, 0, 0, copySetId, 0, 0, 4}});
+        }));
+    // The array of copies that the count names: the generated decoder checks the count against the array.
+    checks.push_back({"update-descriptor-sets-with-no-array-for-the-copies", command,
+        "VUID-vkUpdateDescriptorSets-pDescriptorCopies-parameter", device, descriptorTargets(), validCopy,
+        [copy](Stream& s, const Limits&, bool) { encodeUpdateDescriptorSets(s, deviceId, {}, {copy}, true); }, false,
+        true});
+    return checks;
+}
+
+// A layout of one inline uniform block, a pool that has room for one, and a set.
+Fixture inlineBlockTargets()
+{
+    return [](Session& session, const Limits&) {
+        send(session, [](Stream& s) {
+            encodeCreateDescriptorSetLayout(s, deviceId,
+                layoutOfBindings({bindingAt(0, VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK, 16)}), inlineSetLayoutId);
+            DescriptorPoolSpec pool;
+            pool.maxSets = 1;
+            pool.sizes = {{VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK, 16}};
+            pool.inlineBindings = 1;
+            encodeCreateDescriptorPool(s, deviceId, pool, descriptorPoolId);
+            encodeAllocateDescriptorSets(s, deviceId, {descriptorPoolId, {inlineSetLayoutId}, std::nullopt}, inlineSetId);
+        });
+    };
+}
+
+std::vector<Check> inlineBlockWriteChecks()
+{
+    std::vector<Check> checks;
+    const auto inlineWrite = [](std::uint32_t bytes, bool absent) {
+        WriteSpec write = writeOf(inlineSetId, 0, VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK, 0, 16);
+        write.inlineBytes = bytes;
+        write.inlineAbsent = absent;
+        return write;
+    };
+    const auto update = [](WriteSpec write) -> Call {
+        return [write](Stream& s, const Limits&, bool) { encodeUpdateDescriptorSets(s, deviceId, {write}); };
+    };
+    const Call valid = update(inlineWrite(16, false));
+    // The bytes that the size names: the generated decoder checks the size against the array.
+    checks.push_back({"update-descriptor-sets-of-an-inline-block-with-no-bytes", "vkUpdateDescriptorSets",
+        "VUID-VkWriteDescriptorSet-descriptorType-02221", inlineUniformDevice(), inlineBlockTargets(), valid,
+        update(inlineWrite(16, true)), false, true});
+    checks.push_back(recordingCheck("update-descriptor-sets-of-an-inline-block-of-fewer-bytes-than-the-write-names",
+        "vkUpdateDescriptorSets", "VUID-VkWriteDescriptorSet-descriptorType-02221", inlineUniformDevice(),
+        inlineBlockTargets(), valid, update(inlineWrite(8, false))));
+    checks.push_back(recordingCheck("update-descriptor-sets-of-an-inline-block-of-more-bytes-than-the-write-names",
+        "vkUpdateDescriptorSets", "VUID-VkWriteDescriptorSet-descriptorType-02221", inlineUniformDevice(),
+        inlineBlockTargets(), valid, update(inlineWrite(32, false))));
+    return checks;
+}
+
+// A layout whose bindings are numbered apart, and the sets of layouts that hold a variable count of descriptors or a
+// mutable binding: the writes to them are held to what the layout and the set say.
+Fixture sparseTargets()
+{
+    return [](Session& session, const Limits& limits) {
+        bufferOf(VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT)(session, limits);
+        send(session, [](Stream& s) {
+            encodeCreateDescriptorSetLayout(s, deviceId,
+                layoutOfBindings({bindingAt(7, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER), bindingAt(2, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2)}),
+                updateLayoutId);
+            encodeDescriptorPool(s, deviceId, descriptorPoolId, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 3);
+            encodeAllocateDescriptorSets(s, deviceId, {descriptorPoolId, {updateLayoutId}, std::nullopt}, updateSetId);
+        });
+    };
+}
+
+Fixture variableTargets()
+{
+    return [](Session& session, const Limits& limits) {
+        bufferOf(VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT)(session, limits);
+        send(session, [](Stream& s) {
+            DescriptorSetLayoutSpec spec = layoutOfBindings({bindingAt(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 4)});
+            spec.flagValues = {variableBit};
+            encodeCreateDescriptorSetLayout(s, deviceId, spec, updateLayoutId);
+            encodeDescriptorPool(s, deviceId, descriptorPoolId, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 4);
+            AllocateSpec allocate {descriptorPoolId, {updateLayoutId}, std::nullopt};
+            allocate.variableValues = {2};
+            encodeAllocateDescriptorSets(s, deviceId, allocate, updateSetId);
+        });
+    };
+}
+
+Fixture mutableTargets()
+{
+    return [](Session& session, const Limits& limits) {
+        bufferOf(VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)(session, limits);
+        send(session, [](Stream& s) {
+            DescriptorSetLayoutSpec spec = layoutOfBindings({bindingAt(0, VK_DESCRIPTOR_TYPE_MUTABLE_EXT, 2)});
+            spec.mutableLists = std::vector<std::vector<VkDescriptorType>> {
+                {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}};
+            encodeCreateDescriptorSetLayout(s, deviceId, spec, updateLayoutId);
+            DescriptorPoolSpec pool;
+            pool.maxSets = 1;
+            pool.sizes = {{VK_DESCRIPTOR_TYPE_MUTABLE_EXT, 2}};
+            pool.mutableLists = std::vector<std::vector<VkDescriptorType>> {
+                {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}};
+            encodeCreateDescriptorPool(s, deviceId, pool, descriptorPoolId);
+            encodeAllocateDescriptorSets(s, deviceId, {descriptorPoolId, {updateLayoutId}, std::nullopt}, updateSetId);
+        });
+    };
+}
+
+// A mutable binding followed by one of the type a write names: a write that starts in the mutable binding reaches it.
+Fixture mutableThenUniformTargets()
+{
+    return [](Session& session, const Limits& limits) {
+        bufferOf(VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)(session, limits);
+        send(session, [](Stream& s) {
+            DescriptorSetLayoutSpec spec = layoutOfBindings(
+                {bindingAt(0, VK_DESCRIPTOR_TYPE_MUTABLE_EXT, 1), bindingAt(1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1)});
+            spec.mutableLists = std::vector<std::vector<VkDescriptorType>> {
+                {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}, {}};
+            encodeCreateDescriptorSetLayout(s, deviceId, spec, updateLayoutId);
+            DescriptorPoolSpec pool;
+            pool.maxSets = 1;
+            pool.sizes = {{VK_DESCRIPTOR_TYPE_MUTABLE_EXT, 1}, {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1}};
+            pool.mutableLists = std::vector<std::vector<VkDescriptorType>> {
+                {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}, {}};
+            encodeCreateDescriptorPool(s, deviceId, pool, descriptorPoolId);
+            encodeAllocateDescriptorSets(s, deviceId, {descriptorPoolId, {updateLayoutId}, std::nullopt}, updateSetId);
+        });
+    };
+}
+
+std::vector<Check> descriptorSetShapeChecks()
+{
+    std::vector<Check> checks;
+    constexpr const char* command = "vkUpdateDescriptorSets";
+    constexpr VkDescriptorType uniform = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    const auto update = [](WriteSpec write) -> Call {
+        return [write](Stream& s, const Limits&, bool) { encodeUpdateDescriptorSets(s, deviceId, {write}); };
+    };
+
+    // Bindings numbered apart: a lookup finds the numbers the layout has, a range goes on to the binding of the next
+    // number and ends with the last.
+    const Call sparseValid = update(writeOf(updateSetId, 2, uniform, bufferId, 3));
+    const auto sparse = [&](const char* name, const char* rule, WriteSpec bad) {
+        checks.push_back(recordingCheck(name, command, rule, plainDevice(), sparseTargets(), sparseValid, update(bad)));
+    };
+    sparse("update-descriptor-sets-of-a-layout-numbered-apart-to-a-binding-in-the-gap",
+        "VUID-VkWriteDescriptorSet-dstBinding-00316", writeOf(updateSetId, 5, uniform, bufferId));
+    sparse("update-descriptor-sets-of-a-layout-numbered-apart-to-a-binding-below-the-first",
+        "VUID-VkWriteDescriptorSet-dstBinding-00316", writeOf(updateSetId, 0, uniform, bufferId));
+    sparse("update-descriptor-sets-of-a-layout-numbered-apart-past-the-last-binding",
+        "VUID-VkWriteDescriptorSet-dstArrayElement-00321", writeOf(updateSetId, 2, uniform, bufferId, 4));
+    checks.push_back(controls("update-descriptor-sets-of-a-layout-numbered-apart-to-the-last-binding-is-served", plainDevice(),
+        sparseTargets(), update(writeOf(updateSetId, 7, uniform, bufferId))));
+
+    // A variable binding holds the descriptors its set was allocated with.
+    const Call variableValid = update(writeOf(updateSetId, 0, uniform, bufferId, 2));
+    const auto variable = [&](const char* name, WriteSpec bad) {
+        checks.push_back(recordingCheck(name, command, "VUID-VkWriteDescriptorSet-dstArrayElement-00321",
+            variableCountDevice(), variableTargets(), variableValid, update(bad)));
+    };
+    variable("update-descriptor-sets-of-more-descriptors-than-the-set-was-allocated-with",
+        writeOf(updateSetId, 0, uniform, bufferId, 3));
+    variable("update-descriptor-sets-from-an-element-past-the-descriptors-the-set-was-allocated-with",
+        writeOf(updateSetId, 0, uniform, bufferId, 1, 2));
+    checks.push_back(controls("update-descriptor-sets-of-the-last-descriptor-the-set-was-allocated-with-is-served",
+        variableCountDevice(), variableTargets(), update(writeOf(updateSetId, 0, uniform, bufferId, 1, 1))));
+
+    // A mutable binding takes a write of any type that its list holds.
+    checks.push_back(controls("update-descriptor-sets-of-a-mutable-binding-is-served", mutableDescriptorDevice(),
+        mutableTargets(),
+        [](Stream& s, const Limits&, bool) {
+            encodeUpdateDescriptorSets(s, deviceId,
+                {writeOf(updateSetId, 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, bufferId),
+                    writeOf(updateSetId, 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, bufferId, 1, 1)});
+        }));
+    checks.push_back(recordingCheck("update-descriptor-sets-of-a-mutable-binding-past-its-last-descriptor", command,
+        "VUID-VkWriteDescriptorSet-dstArrayElement-00321", mutableDescriptorDevice(), mutableTargets(),
+        update(writeOf(updateSetId, 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, bufferId, 2)),
+        update(writeOf(updateSetId, 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, bufferId, 3))));
+    // A write that starts in a mutable binding goes on to the bindings after it, of the type the write names.
+    checks.push_back(controls("update-descriptor-sets-from-a-mutable-binding-on-to-a-binding-of-the-type-written-is-served",
+        mutableDescriptorDevice(), mutableThenUniformTargets(), update(writeOf(updateSetId, 0, uniform, bufferId, 2))));
+    return checks;
+}
+
+// ---------------------------------------------------------------- lifetime of what the layer keeps
+
+std::vector<Row> descriptorLifetimeRows()
+{
+    std::vector<Row> rows;
+
+    // What a set and a pipeline layout keep of their set layout outlives the set layout.
+    rows.push_back(Row {"descriptor-set-layout-destroyed-before-its-set-and-its-pipeline-layout", [](Session& session) {
+        const Limits limits = learnLimits(session);
+        bufferOf(VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT)(session, limits);
+        send(session, [](Stream& s) {
+            encodeCreateDescriptorSetLayout(s, deviceId, bindingOf(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC), setLayoutId);
+            encodePipelineLayout(s, deviceId, {{setLayoutId}, {}}, layoutId);
+            encodeCreateDescriptorPool(s, deviceId, {1, {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1}}, std::nullopt, false, std::nullopt},
+                descriptorPoolId);
+            encodeAllocateDescriptorSets(s, deviceId, {descriptorPoolId, {setLayoutId}, std::nullopt}, validSetId);
+        });
+        recording()(session, limits);
+        send(session, [](Stream& s) { encodeDestroy(s, destroyDescriptorSetLayout, deviceId, setLayoutId); });
+
+        // The layer holds a bind and a write to what the layout said.
+        Stream good;
+        encodeBindDescriptorSets(good, commandBufferId, false, layoutId, 0, {validSetId}, 1);
+        encodeUpdateDescriptorSets(good, deviceId, {writeOf(validSetId, 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, bufferId)});
+        require(session.send(good), "a bind and a write that agree with the destroyed layout were refused");
+        require(refusalsLogged() == 0, "the renderer refused a call that agrees with the destroyed layout");
+
+        Bystander bystander(plainDevice());
+        Stream bad;
+        encodeUpdateDescriptorSets(bad, deviceId, {writeOf(validSetId, 3, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, bufferId)});
+        require(!session.ask(bad).submitted, "a write to a binding the destroyed layout lacked was served");
+        require(rendererSaid("vkUpdateDescriptorSets refused: VUID-VkWriteDescriptorSet-dstBinding-00316"),
+            "the renderer did not refuse the write to the set of a destroyed layout");
+        require(refusalsLogged() == 1, "the renderer did not log the refusal once");
+        bystander.requireServed();
+    }, true, setupOf(plainDevice())});
+
+    // Whatever the order in which the objects go, nothing of them stays.
+    rows.push_back(Row {"descriptor-objects-destroyed-and-reset-in-any-order", [](Session& session) {
+        const Limits limits = learnLimits(session);
+        send(session, [](Stream& s) {
+            encodeCreateDescriptorSetLayout(s, deviceId, dynamicLayoutOf(2, 1), setLayoutId);
+            encodeCreateDescriptorSetLayout(s, deviceId, bindingOf(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER), emptySetLayoutId);
+            encodePipelineLayout(s, deviceId, {{setLayoutId, emptySetLayoutId}, {}}, layoutId);
+            encodePipelineLayout(s, deviceId, {{emptySetLayoutId, setLayoutId}, {}}, validId);
+            DescriptorPoolSpec pool;
+            pool.maxSets = 2;
+            pool.sizes = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 4}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, 2},
+                {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2}};
+            encodeCreateDescriptorPool(s, deviceId, pool, descriptorPoolId);
+            encodeCreateDescriptorPool(s, deviceId, pool, secondDescriptorPoolId);
+            encodeAllocateDescriptorSets(s, deviceId, {descriptorPoolId, {setLayoutId, emptySetLayoutId}, std::nullopt}, validSetId);
+            encodeAllocateDescriptorSets(s, deviceId, {secondDescriptorPoolId, {setLayoutId, emptySetLayoutId}, std::nullopt},
+                updateSetId);
+            // the second pool's sets go with its reset, and it is allocated from again
+            encodeResetDescriptorPool(s, deviceId, secondDescriptorPoolId);
+            encodeAllocateDescriptorSets(s, deviceId, {secondDescriptorPoolId, {setLayoutId}, std::nullopt}, copySetId);
+            // the first pool goes with its sets, then a pipeline layout, then the set layout
+            encodeDestroy(s, destroyDescriptorPool, deviceId, descriptorPoolId);
+            encodeDestroy(s, destroyPipelineLayout, deviceId, layoutId);
+            encodeDestroy(s, destroyDescriptorSetLayout, deviceId, setLayoutId);
+        });
+        require(refusalsLogged() == 0, "the renderer refused objects that were made and destroyed in order");
+        requireFreshContextServed(plainDevice());
+        (void)limits;
+    }, true, setupOf(plainDevice())});
+
+    // An allocation that the pool cannot serve leaves the sets of no pool and none of what they would keep.
+    rows.push_back(Row {"descriptor-set-allocation-that-fails-leaves-nothing", [](Session& session) {
+        const Limits limits = learnLimits(session);
+        send(session, [](Stream& s) {
+            encodeCreateDescriptorSetLayout(s, deviceId, dynamicLayoutOf(1, 0), setLayoutId);
+            encodeDescriptorPool(s, deviceId, descriptorPoolId, 2, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 2);
+        });
+        Stream tooMany;
+        encodeAllocateDescriptorSets(tooMany, deviceId, {descriptorPoolId, {setLayoutId, setLayoutId, setLayoutId}, std::nullopt},
+            validSetId, true);
+        const Answer failed = session.ask(tooMany);
+        require(failed.submitted && failed.command == static_cast<std::int32_t>(allocateDescriptorSets),
+            "the allocation that the pool cannot serve was not answered");
+        // A driver is not bound to fail an allocation that exceeds its pool; the row has nothing to show when it serves it.
+        if (failed.result == VK_SUCCESS)
+            skipRow("the driver served more sets than the pool holds");
+        require(refusalsLogged() == 0, "the renderer refused an allocation that only the pool could not serve");
+        Stream good;
+        encodeAllocateDescriptorSets(good, deviceId, {descriptorPoolId, {setLayoutId, setLayoutId}, std::nullopt}, validSetId, true);
+        requireAnswered(session.ask(good), allocateDescriptorSets, VK_SUCCESS,
+            "an allocation of the pool's own size was not served after one it could not serve");
+        (void)limits;
+    }, true, setupOf(plainDevice())});
+    return rows;
+}
+
 // ---------------------------------------------------------------- rows
 
 const std::vector<Row>& rows()
@@ -2980,6 +4111,14 @@ const std::vector<Row>& rows()
         add(colorWriteChecks());
         add(framebufferChecks());
         add(descriptorSetBindChecks());
+        add(setLayoutMetadataChecks());
+        add(pipelineLayoutMetadataChecks());
+        add(descriptorSetAllocationChecks());
+        add(descriptorSetMetadataBindChecks());
+        add(descriptorPushMetadataChecks());
+        add(descriptorUpdateChecks());
+        add(inlineBlockWriteChecks());
+        add(descriptorSetShapeChecks());
         add(beginInfoChecks());
         // The device with ray tracing pipelines exists where the host is asked
         // for ray tracing; the test names each of these rows alone.
@@ -2991,6 +4130,8 @@ const std::vector<Row>& rows()
         for (const Check& check : checks)
             table.push_back(checkRow(check));
         table.push_back(ringRefusalRow());
+        for (Row& row : descriptorLifetimeRows())
+            table.push_back(std::move(row));
         return table;
     }();
     return all;
