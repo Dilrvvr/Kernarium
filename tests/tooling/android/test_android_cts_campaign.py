@@ -17,6 +17,7 @@ import os
 import pathlib
 import re
 import shlex
+import shutil
 import socket
 import struct
 import subprocess
@@ -2493,6 +2494,68 @@ esac""",
         self.assertIn("iproxy was not started", caught.exception.reason)
         self.assertEqual(len(made), 1)
 
+    def test_a_device_reached_through_a_network_relay_is_not_refused_for_its_transport(self):
+        # The refusal is iproxy's: a relay reaches the device by its own route, so
+        # the transport is not even asked, and the rows run as on a cable.
+        self.write("transport", "localNetwork")
+        self.configure(relay="/bin/relay", iproxy="")
+        asked = []
+        self.patch(
+            ios_device,
+            "device_transport",
+            lambda device, timeout=30: asked.append(device) or "localNetwork",
+        )
+        campaign = self.run_campaign()
+        self.assertEqual(self.final(campaign)["status"], "ok")
+        self.assertEqual(asked, [])
+        self.assertEqual(campaign.evaluate()["verdict"], "PASS")
+        self.assertEqual(self.device.calls[:2], ["report_slots", "install"])
+        self.assert_given_back()
+
+    def test_the_tunnel_of_a_relay_is_made_for_a_device_that_is_not_on_this_macs_cable(self):
+        made = []
+        self.patch(
+            cts_device,
+            "Tunnel",
+            lambda *arguments, **keywords: made.append((arguments, keywords)) or "tunnel",
+        )
+        self.write("transport", "localNetwork")
+        control = cts_device.DeviceControl(
+            dataclasses.replace(self.spec, relay="/bin/relay", iproxy=""), lambda text: None
+        )
+        control._redact = ios_device.device_pattern("device")
+        control.require_cable()  # the relay's own route: nothing is refused
+        self.assertEqual(control.tunnel(1234, self.state / "relay.log"), "tunnel")
+        ((arguments, keywords),) = made
+        self.assertEqual(arguments[:3], ("/bin/relay", "device", 1234))
+        self.assertEqual(keywords, {"network": True})
+        # The same device on iproxy is refused, and iproxy is not made.
+        usb = cts_device.DeviceControl(self.spec, lambda text: None)
+        usb._redact = control._redact
+        with self.assertRaises(cts_device.DeviceUnavailable) as caught:
+            usb.tunnel(1234, self.state / "iproxy.log")
+        self.assertTrue(caught.exception.fatal)
+        self.assertEqual(len(made), 1)
+
+    def test_the_test_guest_is_launched_in_the_language_the_spec_names(self):
+        launched = []
+        self.patch(
+            cts_device.ios_device,
+            "Console",
+            lambda *arguments, **keywords: launched.append(keywords) or "console",
+        )
+        for spec, expected in (
+            (self.spec, "(en)"),
+            (dataclasses.replace(self.spec, language="zh-Hans"), "(zh-Hans)"),
+        ):
+            control = cts_device.DeviceControl(spec, lambda text: None)
+            control._redact = ios_device.device_pattern("device")
+            self.assertEqual(control.run_device_console({}, self.state / "guest.log"), "console")
+            self.assertEqual(launched[-1]["arguments"], ("-AppleLanguages", expected))
+        for bad in ("", "en US", "en)", "(en", "e", "-AppleLanguages"):
+            with self.assertRaises(ValueError):
+                cts_device.language_arguments(bad)
+
     def test_the_automation_command_is_an_option_of_the_device_run(self):
         full = ["--place", "device:camera", "--output", "x", "--device", "d"]
         full += ["--device-lease", "lease", "--device-thermal", "thermal"]
@@ -3199,6 +3262,82 @@ touch {state}/asked
             process = tunnel.process
         self.assertIsNotNone(process.poll())
 
+    def test_the_usb_tunnel_is_iproxys_own_command(self):
+        tunnel = self.tunnel("iproxy", 1234)
+        self.assertEqual(tunnel.command, ["iproxy", "-u", "d", "1234:1234"])
+        self.assertEqual(tunnel.kind, "iproxy")
+
+    def relay_tunnel(self, program, port):
+        redact = ios_device.device_pattern("d")
+        log = self.state / "tunnel.log"
+        return cts_device.Tunnel(str(program), "d", port, log, redact, network=True)
+
+    def test_a_network_relay_is_run_as_program_device_port(self):
+        tunnel = self.relay_tunnel("relay", 1234)
+        self.assertEqual(tunnel.command, ["relay", "d", "1234"])
+        self.assertEqual(tunnel.kind, "network relay")
+        # The relay listens on the port itself, and the tunnel is the relay's own
+        # process once it does.
+        listen = (
+            "import socket, sys, time; "
+            's = socket.create_server(("127.0.0.1", int(sys.argv[2]))); '
+            "time.sleep(30)"
+        )
+        self.script(
+            "relay",
+            f'echo "$1 $2" > {self.state}/relay.argv\n'
+            f'exec {shlex.quote(sys.executable)} -c {shlex.quote(listen)} "$1" "$2"',
+        )
+        port = free_port()
+        with self.relay_tunnel(self.state / "relay", port) as tunnel:
+            self.assertTrue(tunnel.owns())
+            process = tunnel.process
+        self.assertEqual((self.state / "relay.argv").read_text(), f"d {port}\n")
+        self.assertIsNotNone(process.poll())
+
+    def test_a_network_relay_whose_child_listens_is_not_the_tunnels(self):
+        # The relay's child holds the port, as a launcher's would, and ends by
+        # itself: the tunnel does not own the port, and a guest is not given a
+        # port another process holds.
+        listen = (
+            "import socket, sys, time; "
+            's = socket.create_server(("127.0.0.1", int(sys.argv[1]))); '
+            "time.sleep(3)"
+        )
+        self.script(
+            "relay",
+            f'{shlex.quote(sys.executable)} -c {shlex.quote(listen)} "$2" &\nwait',
+        )
+        patcher = unittest.mock.patch.object(cts_device.Tunnel, "LISTEN_SECONDS", 0.5, create=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        with self.assertRaises(cts_guest.GuestError) as raised:
+            with self.relay_tunnel(self.state / "relay", free_port()):
+                pass
+        self.assertIn("network relay did not listen", str(raised.exception))
+
+    def test_a_network_relay_that_ended_is_named_as_one(self):
+        self.script("relay", "exit 3")
+        with self.assertRaises(cts_guest.GuestError) as raised:
+            with self.relay_tunnel(self.state / "relay", free_port()):
+                pass
+        self.assertEqual(str(raised.exception), "network relay ended with status 3")
+
+    def test_the_device_has_the_relay_as_its_tunnel_when_it_names_one(self):
+        def tunnel(spec):
+            control = cts_device.DeviceControl(spec, lambda text: None)
+            control._redact = ios_device.device_pattern("device")
+            return control.tunnel(1234, self.state / "t")
+
+        usb = tunnel(self.spec)
+        self.assertEqual(
+            (usb.kind, usb.command), ("iproxy", ["iproxy", "-u", "device", "1234:1234"])
+        )
+        net = tunnel(dataclasses.replace(self.spec, relay="/bin/relay"))
+        self.assertEqual(
+            (net.kind, net.command), ("network relay", ["/bin/relay", "device", "1234"])
+        )
+
     def test_a_guest_left_on_the_device_keeps_the_verdict_from_passing(self):
         self.write("erase-fails")
         campaign = self.run_campaign()
@@ -3505,6 +3644,28 @@ class DeviceRun(unittest.TestCase):
         field = cts_device.DeviceSpec.__dataclass_fields__["nominal_hold_seconds"]
         self.assertEqual(field.default, 60 * floor)
 
+    def test_the_relay_option_replaces_the_usb_tunnel_program(self):
+        full = ["--place", "device:camera", "--output", "x", "--device", "d"]
+        full += ["--device-lease", "lease", "--device-thermal", "thermal", "--device-app", "A.app"]
+        self.assertEqual(runner.parse_arguments(full).device_relay, "")
+        with tempfile.TemporaryDirectory() as directory:
+            campaign = types.SimpleNamespace(
+                directory=pathlib.Path(directory), note=lambda text: None
+            )
+            tools = (pathlib.Path(directory), pathlib.Path(directory))
+
+            def made(*given):
+                options = runner.parse_arguments([*full, *given])
+                return runner.device_worker(options, campaign, {"release_id": "r"}, "adb", tools)
+
+            usb = made("--device-iproxy", "sh").spec
+            self.assertEqual((usb.iproxy, usb.relay), (shutil.which("sh"), ""))
+            net = made("--device-relay", "sh", "--device-iproxy", "no-such-iproxy").spec
+            self.assertEqual((net.iproxy, net.relay), ("", shutil.which("sh")))
+            with self.assertRaises(runner.CampaignError) as raised:
+                made("--device-relay", "no-such-relay")
+            self.assertIn("no no-such-relay program", str(raised.exception))
+
     def test_a_run_on_the_device_needs_a_lease_and_a_thermal_command(self):
         asked = ["--place", "device:camera", "--output", "x", "--device", "d"]
         asked += ["--device-app", "A.app"]
@@ -3590,12 +3751,53 @@ class DeviceRun(unittest.TestCase):
             ):
                 found = runner.identity_of(options, suite, self.modules, release)
             self.assertEqual(found["platform"], "ios-device")
+            self.assertNotIn("language", found)
+            options.device_language = "zh-Hans"
+            with unittest.mock.patch.object(
+                runner.android_instance,
+                "read_release",
+                return_value=types.SimpleNamespace(release_id="R"),
+            ):
+                self.assertEqual(
+                    runner.identity_of(options, suite, self.modules, release)["language"], "zh-Hans"
+                )
             self.assertEqual(found["emulator_sha256"], runner.digest_file(app / "Andarium"))
             self.assertEqual((found["cpus"], found["memory"]), (6, "1536M"))
             self.assertEqual(
                 found["release_manifest_sha256"],
                 runner.digest_file(release / "release-manifest.json"),
             )
+
+    def test_the_language_of_the_test_guests_is_english_unless_another_is_named(self):
+        base = ["--place", "device:camera", "--output", "x", "--device", "d"]
+        base += ["--device-lease", "lease", "--device-thermal", "thermal", "--device-app", "A.app"]
+        self.assertEqual(runner.parse_arguments(base).device_language, "en")
+        named = runner.parse_arguments([*base, "--device-language", "zh-Hans"])
+        self.assertEqual(named.device_language, "zh-Hans")
+        with contextlib.redirect_stderr(io.StringIO()):
+            for bad in ("", "en US", "e", "en;x"):
+                with self.assertRaises(SystemExit):
+                    runner.parse_arguments([*base, "--device-language", bad])
+
+    def test_a_folder_started_in_another_language_is_not_resumed_in_english(self):
+        english = self.identity("ios-device")
+        english.pop("language")
+        chinese = {**english, "language": "zh-Hans"}
+        with tempfile.TemporaryDirectory() as directory:
+            folder = pathlib.Path(directory)
+            runner.Campaign(folder, chinese, self.modules, {})
+            runner.Campaign(folder, chinese, self.modules, {})
+            with self.assertRaises(runner.CampaignError) as caught:
+                runner.Campaign(folder, english, self.modules, {})
+            self.assertIn("language", str(caught.exception))
+        # A folder that names none is an English one: it resumes as it is, and
+        # the identity of a default run carries no language.
+        with tempfile.TemporaryDirectory() as directory:
+            folder = pathlib.Path(directory)
+            runner.Campaign(folder, english, self.modules, {})
+            runner.Campaign(folder, english, self.modules, {})
+            with self.assertRaises(runner.CampaignError):
+                runner.Campaign(folder, chinese, self.modules, {})
 
     def identity(self, platform):
         base = {key: "x" for key in runner.SAME_RUN}
