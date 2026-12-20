@@ -7,12 +7,14 @@
  * offset, offset in the unit; tests/support/aot/aot_native_sites.py). */
 #include "cpu/arm64/aot/aot_runtime.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <set>
 
 extern "C" const std::uint8_t uml_aot_blob[];
 extern "C" const std::uint8_t uml_aot_blob_end[];
@@ -143,6 +145,131 @@ bool other_offsets_are_not_found()
 	return true;
 }
 
+/* The offsets in the blob of the sites a list names. */
+std::set<std::size_t> listed_sites(const char *list)
+{
+	std::set<std::size_t> found;
+	std::ifstream sites{list};
+	std::uint32_t library;
+	std::uint64_t source, code;
+	while (sites >> std::dec >> library >> std::hex >> source >> code)
+		found.insert(word_at(record_of(library) + record_unit_offset) +
+			code);
+	return found;
+}
+
+bool no_other_word_is_a_site(const char *list)
+{
+	const auto listed = listed_sites(list);
+	const auto size = blob_size();
+	const auto count = word_at(header_library_count);
+	std::size_t forms = 0;
+	aot::NativeSite site{};
+	/* A word that has the bits of one of the six forms and is not the
+	 * rewriter's own (an immediate that the rewriter kept in the code, a
+	 * literal) is not taken for one. */
+	for (std::uint32_t library = 0; library < count; ++library) {
+		const auto unit =
+			word_at(record_of(library) + record_unit_offset);
+		const auto table =
+			word_at(record_of(library) + record_table_offset);
+		for (std::size_t at = unit; at + 4 <= table; at += 4) {
+			if (!aot::is_native_i8mm_word(word_at(at)))
+				continue;
+			++forms;
+			const bool accepted =
+				aot::native_site(uml_aot_blob, size, at, site);
+			require(accepted == (listed.count(at) != 0));
+		}
+	}
+	require(forms >= listed.size());
+	std::printf("%zu words of the blob with the bits of a native form: the "
+		    "%zu sites are accepted, no other word\n",
+		forms, listed.size());
+	return true;
+}
+
+/* The words a unit puts before an instruction's own (the charge of the
+ * budget, the count of retired instructions) are not it. */
+bool the_words_before_a_site_are_not_a_site(const char *list)
+{
+	const auto listed = listed_sites(list);
+	const auto size = blob_size();
+	constexpr std::uint32_t count_words[] = {
+		0xf9407ffcU, 0xf9008bfcU, 0x9100079cU, 0xf9007ffcU};
+	aot::NativeSite site{};
+	std::size_t refused = 0;
+	for (const auto at : listed) {
+		auto before = at;
+		/* Back over the count, then over the charge. */
+		bool counted = before >= 16;
+		for (unsigned index = 0; counted && index < 4; ++index)
+			counted = word_at(before - 16 + 4 * index) ==
+				count_words[index];
+		if (counted)
+			before -= 16;
+		std::size_t charged = 0;
+		if (before >= 8 &&
+			(word_at(before - 8) & 0xffc003ffU) == 0xd1000318U &&
+			(word_at(before - 4) & 0xfff8001fU) == 0xb7f80018U)
+			charged = 8;
+		else if (before >= 12 &&
+			(word_at(before - 12) & 0xffc003ffU) == 0xd1000318U &&
+			word_at(before - 8) == 0xb6f80058U)
+			charged = 12;
+		const auto first = before - charged;
+		for (auto prefix = first; prefix < at; prefix += 4) {
+			require(!aot::native_site(
+				uml_aot_blob, size, prefix, site));
+			++refused;
+		}
+	}
+	require(refused > 0);
+	std::printf("%zu words before a site's own refused\n", refused);
+	return true;
+}
+
+/* Around each site, a guest offset is the offset of one word and no more: the
+ * words that follow the first of an instruction's own, which the rewriter
+ * expands to several, are not taken for the start of a second. */
+bool a_guest_offset_has_one_word(const char *list)
+{
+	const auto listed = listed_sites(list);
+	const auto size = blob_size();
+	const auto count = word_at(header_library_count);
+	std::size_t windows = 0, accepted = 0;
+	aot::NativeSite site{};
+	for (const auto at : listed) {
+		std::size_t unit = 0, table = 0;
+		for (std::uint32_t library = 0; library < count; ++library) {
+			unit = word_at(record_of(library) + record_unit_offset);
+			table = word_at(
+				record_of(library) + record_table_offset);
+			if (at >= unit && at < table)
+				break;
+		}
+		require(at >= unit && at < table);
+		const auto first = at >= unit + 128 ? at - 128 : unit;
+		const auto last = std::min<std::size_t>(table, at + 256);
+		std::uint64_t previous = 0;
+		bool any = false;
+		for (auto position = first; position < last; position += 4) {
+			if (!aot::native_site(
+				    uml_aot_blob, size, position, site))
+				continue;
+			require(!any || site.guest_offset > previous);
+			previous = site.guest_offset;
+			any = true;
+			++accepted;
+		}
+		++windows;
+	}
+	std::printf("%zu words around %zu sites, each of a different guest "
+		    "offset\n",
+		accepted, windows);
+	return true;
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -152,8 +279,11 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	if (!the_six_forms_are_the_native_forms() ||
-	    !every_site_of_the_blob_is_found(argv[1]) ||
-	    !other_offsets_are_not_found())
+		!every_site_of_the_blob_is_found(argv[1]) ||
+		!no_other_word_is_a_site(argv[1]) ||
+		!the_words_before_a_site_are_not_a_site(argv[1]) ||
+		!a_guest_offset_has_one_word(argv[1]) ||
+		!other_offsets_are_not_found())
 		return 1;
 	std::puts("arm64 aot native sites tests passed");
 	return 0;

@@ -58,7 +58,9 @@ CAUGHT = re.compile(
     r"pc=libvpx\+0x(?P<pc>[0-9a-f]+) regs_ok=(?P<ok>[01])$",
     re.MULTILINE,
 )
-CHILD = re.compile(r"^child_status=4 sig=4$", re.MULTILINE)
+# The wait status of a child that ended of SIGILL: the signal, with the
+# core-dump flag (0x80) when the guest's limits allow a dump.
+CHILD = re.compile(r"^child_status=(?:4|132) sig=4$", re.MULTILINE)
 # The crash line bionic logs, as a pattern that its own text in a logged command does not match.
 FATAL = "Fatal signal 4 [(]SIGILL[)], code 1 [(]ILL_ILLOPC[)]"
 TOMBSTONE = "signal 4 [(]SIGILL[)], code 1 [(]ILL_ILLOPC[)]"

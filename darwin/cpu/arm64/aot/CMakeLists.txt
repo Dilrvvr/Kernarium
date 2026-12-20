@@ -557,6 +557,17 @@ if(UML_BUILD_UNIT_TESTS AND UML_TARGET_MACOS AND NOT UML_AOT_DIAGNOSTICS)
     )
     add_library(uml_arm64_aot_illegal_test_blob OBJECT ${_uml_aot_illegal_dir}/aot_blob_stand_in.S)
     uml_declare_architecture_target(uml_arm64_aot_illegal_test_blob cpu shared)
+    # The same fixture blob as it is, for the product's own runtime on the
+    # host the test runs on.
+    configure_file(aot_blob.S ${_uml_aot_illegal_dir}/aot_blob_host.S COPYONLY)
+    set_source_files_properties(
+        ${_uml_aot_illegal_dir}/aot_blob_host.S
+        PROPERTIES
+            COMPILE_DEFINITIONS "AOT_BLOB=\"${_uml_aot_illegal_plain}\""
+            OBJECT_DEPENDS ${_uml_aot_illegal_plain}
+    )
+    add_library(uml_arm64_aot_illegal_host_blob OBJECT ${_uml_aot_illegal_dir}/aot_blob_host.S)
+    uml_declare_architecture_target(uml_arm64_aot_illegal_host_blob cpu shared)
     _uml_aot_add_runtime(uml_arm64_aot_runtime_illegal_test 0 STAND_IN)
     target_compile_definitions(
         uml_arm64_aot_runtime_illegal_test

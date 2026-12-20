@@ -121,6 +121,26 @@ if(TARGET uml_arm64_aot_runtime_illegal_test)
     )
     target_link_libraries(uml_arm64_aot_illegal_tests PRIVATE UML::CpuContract)
     add_dependencies(uml_arm64_aot_illegal_tests uml_aot_illegal_test_inputs)
+
+    # The product's runtime against the same blob as it is: the host decides.
+    set(_aot_illegal_host_objects ${UML_ARM64_STATIC_TEST_OBJECTS})
+    list(APPEND _aot_illegal_host_objects $<TARGET_OBJECTS:uml_arm64_aot_illegal_host_blob>)
+    add_executable(uml_arm64_aot_illegal_host_tests arm64_aot_illegal_host_tests.cpp)
+    uml_configure_arm64_unit_target(
+        uml_arm64_aot_illegal_host_tests
+        TRUE
+        FALSE
+        ${_aot_illegal_host_objects}
+    )
+    target_link_libraries(uml_arm64_aot_illegal_host_tests PRIVATE UML::CpuContract)
+    add_dependencies(uml_arm64_aot_illegal_host_tests uml_aot_illegal_test_inputs)
+    uml_add_unit_test(
+        NAME arm64-aot-illegal-host
+        COMMAND
+            uml_arm64_aot_illegal_host_tests ${_uml_aot_illegal_dir}/libaotfixture.so
+            ${_uml_aot_illegal_dir}/i8mm_sites.txt
+        TIMEOUT 60
+    )
 endif()
 
 if(TARGET uml_arm64_aot_framework)
