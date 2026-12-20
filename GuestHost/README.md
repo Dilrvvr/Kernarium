@@ -123,7 +123,10 @@ team IDs.
 ## Rules
 
 - **Touch and accessibility.** The display follows its window's scene for
-  interactive resizing. It forwards up to ten simultaneous
+  interactive resizing, unless the application gives it a `fixedDisplaySize`:
+  the guest's resolution is then fixed, the display draws into a drawable of
+  that size, reports its first layout once, and a turn, a Split View or a
+  window resize starts no resize hold and reports no geometry. It forwards up to ten simultaneous
   contacts (`GuestInput.swift`). Cancelled contacts (`touchesCancelled`, mode
   change, view leaving window) call `cancel_touch` rather than lifting so no
   tap or click fires
