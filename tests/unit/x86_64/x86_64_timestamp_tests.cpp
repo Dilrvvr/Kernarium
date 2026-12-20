@@ -11,6 +11,7 @@
 #include <cinttypes>
 #include <cstdio>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -96,6 +97,43 @@ void count_counter_reads(const std::uint32_t *words, const std::vector<bool> &re
 			++reads.ordered;
 		}
 	}
+}
+
+/* A guest loop of reads that follow each other, as RDTSC or RDTSCP, whose
+ * code ends at a SYSCALL with R10D at zero when every read was above the one
+ * before it, in the pair and across the loop's back edge. The host counter
+ * ticks every 42 ns at 24 MHz, so reads that are a few nanoseconds apart find
+ * the same tick unless the translator makes each exceed the last. */
+std::vector<std::uint8_t> counter_loop(bool first_with_aux, bool second_with_aux,
+	std::uint32_t pairs)
+{
+	std::vector<std::uint8_t> code{0x45, 0x31, 0xc9, 0x41, 0xba, /* xor r9d, r9d; mov r10d, */
+		static_cast<std::uint8_t>(pairs), static_cast<std::uint8_t>(pairs >> 8),
+		static_cast<std::uint8_t>(pairs >> 16), static_cast<std::uint8_t>(pairs >> 24)};
+	const auto top = code.size();
+	std::vector<std::size_t> exits;
+	const auto read = [&code](bool with_aux) {
+		if (with_aux)
+			code.insert(code.end(), {0x0f, 0x01, 0xf9}); /* rdtscp */
+		else
+			code.insert(code.end(), {0x0f, 0x31}); /* rdtsc */
+		code.insert(code.end(), {0x48, 0xc1, 0xe2, 0x20, 0x48, 0x09, 0xd0}); /* shl rdx, 32; or rax, rdx */
+	};
+	const auto exit_unless_above = [&code, &exits](std::uint8_t modrm) {
+		code.insert(code.end(), {0x49, 0x39, modrm, 0x73, 0}); /* cmp earlier, rax; jae end */
+		exits.push_back(code.size() - 1);
+	};
+	read(first_with_aux);
+	exit_unless_above(0xc1); /* cmp r9, rax: the read before this iteration */
+	code.insert(code.end(), {0x49, 0x89, 0xc0}); /* mov r8, rax */
+	read(second_with_aux);
+	exit_unless_above(0xc0); /* cmp r8, rax: the read before it */
+	code.insert(code.end(), {0x49, 0x89, 0xc1, 0x41, 0xff, 0xca, 0x75, 0}); /* mov r9, rax; dec r10d; jnz top */
+	code.back() = static_cast<std::uint8_t>(top - code.size());
+	for (const auto exit : exits)
+		code[exit] = static_cast<std::uint8_t>(code.size() - (exit + 1));
+	code.insert(code.end(), {0x0f, 0x05}); /* syscall */
+	return code;
 }
 
 } // namespace
@@ -192,5 +230,38 @@ int main(int argc, char **argv)
 		emitted_pass ? "PASS" : "FAIL", rdtsc_reads.plain, rdtsc_reads.ordered,
 		rdtsc_reads.isb_before_plain, rdtscp_reads.plain, rdtscp_reads.ordered,
 		rdtscp_reads.isb_before_plain, emitted.summary().c_str());
-	return gadget_pass && jit_pass && handover_pass && emitted_pass ? 0 : 1;
+
+	/* The JIT's reads on one thread increase, wherever the counter ticks. */
+	constexpr std::uint32_t loop_pairs = 20000;
+	/* Each loop at its own address, so that none meets a translation of another. */
+	unsigned loop_address = 64;
+	bool increasing_pass = true;
+	for (const auto [first_with_aux, second_with_aux] :
+		{std::pair{false, false}, std::pair{true, true}, std::pair{false, true}}) {
+		const auto code = counter_loop(first_with_aux, second_with_aux, loop_pairs);
+		for (std::size_t index = 0; index < code.size(); ++index)
+			memory.load(loop_address + index, {code[index]});
+		x86::CpuState cpu{};
+		cpu.segment_selectors = {0, 0x33, 0x2b, 0, 0, 0};
+		(void)x86::enter_segments(cpu);
+		cpu.gpr(x86::Register::rsp) = 0x3ff0;
+		cpu.rip = loop_address;
+		/* A dispatch ends after at most 64 Ki instructions; the loop resumes. */
+		uml::cpu::ExecutionResult result{};
+		for (unsigned dispatch = 0; dispatch < 64; ++dispatch) {
+			result = engine.run(cpu, memory, {.generation = generation,
+				.instruction_budget = std::size_t{loop_pairs} * 16 + 16,
+				.orders_stores = false}).execution;
+			if (result.reason != uml::cpu::ExitReason::instruction_budget)
+				break;
+		}
+		const auto left = cpu.gpr(x86::Register::r10);
+		const bool pass = result.reason == uml::cpu::ExitReason::system_call && left == 0;
+		std::printf("%s JIT reads %s then %s increase: %" PRIu64 " of %u pairs\n",
+			pass ? "PASS" : "FAIL", first_with_aux ? "rdtscp" : "rdtsc",
+			second_with_aux ? "rdtscp" : "rdtsc", loop_pairs - left, loop_pairs);
+		increasing_pass = increasing_pass && pass;
+		loop_address += 128;
+	}
+	return gadget_pass && jit_pass && handover_pass && emitted_pass && increasing_pass ? 0 : 1;
 }
