@@ -51,12 +51,14 @@ namespace uml::cpu::arm64::aot {
 [[nodiscard]] bool is_native_i8mm_word(std::uint32_t word) noexcept;
 
 /* Where rewritten code is when the host takes an illegal instruction
- * `host_offset` bytes into `blob`: the word there is the last one the unit
- * holds for one guest instruction, and `guest_offset` is that instruction's
- * offset in its library (the PC less the load bias). `unit_offset` is where
- * the unit begins, and the exit it leaves an instruction to the engine by is
- * 16 bytes in. False for any other offset. The function reads only `blob`,
- * inside `size`, and calls nothing: it runs in a signal handler. */
+ * `host_offset` bytes into `blob`: the word there is the one a unit runs as
+ * a guest instruction's own, the first it holds for it after what pays for the
+ * instruction (the charge, and the count where the layout counts), and
+ * `guest_offset` is that instruction's offset in its library (the PC less the
+ * load bias). `unit_offset` is where the unit begins, and the exit it leaves
+ * an instruction to the engine by is 16 bytes in. False for any other offset.
+ * The function reads only `blob`, inside `size`, and calls nothing: it runs
+ * in a signal handler. */
 struct NativeSite final {
 	std::uint64_t guest_offset;
 	std::uint32_t unit_offset;
@@ -554,11 +556,12 @@ private:
  * and flags are committed in `cpu` on every return.
  *
  * A host without FEAT_I8MM takes an illegal instruction at an I8MM form the
- * unit carries as its own word. The runtime answers that one fault, on the
- * thread that took it and nowhere else: it returns Reason::illegal with the
- * PC at the guest instruction and everything else as it was before it. A
- * fault anywhere else goes on to the disposition SIGILL had before the first
- * entry of the session. */
+ * unit carries as its own word. The runtime answers that one fault, a
+ * synchronous trap on the thread that took it and nowhere else: it returns
+ * Reason::illegal with the PC at the guest instruction and everything else as
+ * it was before it. Any other SIGILL goes on to the disposition it had before
+ * the first entry of the session, and a host that has the extension neither
+ * installs the handler nor keeps any state of an entry. */
 [[nodiscard]] EnterResult enter(CpuState &cpu, ::uml::memory::Tlb &tlb,
 	const Hit &hit, std::uint64_t budget, const CrossTable &table) noexcept;
 
