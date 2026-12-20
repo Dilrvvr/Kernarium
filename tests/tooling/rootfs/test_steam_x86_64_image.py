@@ -2438,7 +2438,9 @@ class Overlay(unittest.TestCase):
             f"exec /usr/bin/flock -w 12 -F {progress / session_launcher.SUPERVISOR_LOCK} /bin/true'",
         )
 
-    def run_lock_wait(self, directory: Path, *, pid: bool, lock: bool, stop_rc: int, flock_rc: int) -> tuple[int, list[str]]:
+    def run_lock_wait(
+        self, directory: Path, *, pid: bool, lock: bool, stop_rc: int, flock_rc: int
+    ) -> tuple[int, list[str]]:
         """Run the unit's second pre-start step against stand-ins for timeout and flock."""
         progress = session_launcher.STEAM_PROGRESS
         words = shlex.split(self.gaming_unit_settings()["Service"]["ExecStartPre"][1][1:])
@@ -2452,18 +2454,31 @@ class Overlay(unittest.TestCase):
             stub = bin_dir / name
             stub.write_text(f'#!/bin/sh\necho "{name} $*" >> {log}\nexit {rc}\n')
             stub.chmod(0o755)
-        script = words[2].replace(str(progress), str(run)).replace("/usr/bin/flock", str(bin_dir / "flock"))
+        script = (
+            words[2]
+            .replace(str(progress), str(run))
+            .replace("/usr/bin/flock", str(bin_dir / "flock"))
+        )
         if pid:
             (run / "supervisor.pid").touch()
         if lock:
             (run / "supervisor.lock").touch()
         result = subprocess.run(
-            ["/bin/sh", "-c", script], env={"PATH": f"{bin_dir}:/usr/bin:/bin"}, capture_output=True, text=True
+            ["/bin/sh", "-c", script],
+            env={"PATH": f"{bin_dir}:/usr/bin:/bin"},
+            capture_output=True,
+            text=True,
         )
         calls = log.read_text().splitlines() if log.exists() else []
-        self.assertEqual(sorted(path.name for path in run.iterdir()), sorted(
-            name for name, present in (("supervisor.pid", pid), ("supervisor.lock", lock)) if present
-        ), "the step makes no file: a lock made by root would lock the session out")
+        self.assertEqual(
+            sorted(path.name for path in run.iterdir()),
+            sorted(
+                name
+                for name, present in (("supervisor.pid", pid), ("supervisor.lock", lock))
+                if present
+            ),
+            "the step makes no file: a lock made by root would lock the session out",
+        )
         return result.returncode, [call.replace(str(run), "<run>") for call in calls]
 
     def test_the_lock_wait_stops_a_stale_supervisor_then_requires_the_lock(self) -> None:
@@ -2471,17 +2486,47 @@ class Overlay(unittest.TestCase):
             # (pid file, lock file, stop rc, flock rc) -> (exit, calls)
             ((False, False, 0, 0), (0, [])),
             ((False, True, 0, 0), (0, ["flock -w 12 -F <run>/supervisor.lock /bin/true"])),
-            ((True, True, 0, 0), (0, ["timeout -k 1 10 python3 -B /usr/local/libexec/kernarium-steam.py --stop",
-                                      "flock -w 12 -F <run>/supervisor.lock /bin/true"])),
-            ((True, True, 124, 0), (0, ["timeout -k 1 10 python3 -B /usr/local/libexec/kernarium-steam.py --stop",
-                                        "flock -w 12 -F <run>/supervisor.lock /bin/true"])),
-            ((True, True, 0, 1), (1, ["timeout -k 1 10 python3 -B /usr/local/libexec/kernarium-steam.py --stop",
-                                      "flock -w 12 -F <run>/supervisor.lock /bin/true"])),
+            (
+                (True, True, 0, 0),
+                (
+                    0,
+                    [
+                        "timeout -k 1 10 python3 -B /usr/local/libexec/kernarium-steam.py --stop",
+                        "flock -w 12 -F <run>/supervisor.lock /bin/true",
+                    ],
+                ),
+            ),
+            (
+                (True, True, 124, 0),
+                (
+                    0,
+                    [
+                        "timeout -k 1 10 python3 -B /usr/local/libexec/kernarium-steam.py --stop",
+                        "flock -w 12 -F <run>/supervisor.lock /bin/true",
+                    ],
+                ),
+            ),
+            (
+                (True, True, 0, 1),
+                (
+                    1,
+                    [
+                        "timeout -k 1 10 python3 -B /usr/local/libexec/kernarium-steam.py --stop",
+                        "flock -w 12 -F <run>/supervisor.lock /bin/true",
+                    ],
+                ),
+            ),
         )
         for (pid, lock, stop_rc, flock_rc), expected in cases:
-            with self.subTest(pid=pid, lock=lock, stop_rc=stop_rc, flock_rc=flock_rc), tempfile.TemporaryDirectory() as folder:
+            with (
+                self.subTest(pid=pid, lock=lock, stop_rc=stop_rc, flock_rc=flock_rc),
+                tempfile.TemporaryDirectory() as folder,
+            ):
                 self.assertEqual(
-                    self.run_lock_wait(Path(folder), pid=pid, lock=lock, stop_rc=stop_rc, flock_rc=flock_rc), expected
+                    self.run_lock_wait(
+                        Path(folder), pid=pid, lock=lock, stop_rc=stop_rc, flock_rc=flock_rc
+                    ),
+                    expected,
                 )
 
     def test_progress_has_its_own_reporter_and_neither_client_nor_compositor_stdout(self) -> None:
