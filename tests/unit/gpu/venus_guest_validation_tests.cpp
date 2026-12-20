@@ -376,6 +376,20 @@ DeviceExtras libraryDevice()
     return extras;
 }
 
+// A pipeline layout may name a null set layout, and a command may bind a null set, where the graphics pipeline
+// library feature is on: the layout is then made with the flag for independent sets. The second version of the
+// bind is the one of maintenance 6.
+DeviceExtras nullSetsDevice(bool v2)
+{
+    DeviceExtras extras = libraryDevice();
+    if (v2) {
+        extras.extensions.push_back(VK_KHR_MAINTENANCE_6_EXTENSION_NAME);
+        extras.extensions.push_back(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
+        extras.features.push_back(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_6_FEATURES);
+    }
+    return extras;
+}
+
 DeviceExtras colorWriteDevice()
 {
     DeviceExtras extras;
@@ -3504,6 +3518,20 @@ std::vector<Check> pipelineLayoutMetadataChecks()
     return checks;
 }
 
+// ---------------------------------------------------------------- an object the next command finds
+
+// A command names an object the renderer made for an earlier command: the table holds it by then, whole.
+std::vector<Check> pipelineCacheChecks()
+{
+    std::vector<Check> checks;
+    checks.push_back(controls("get-pipeline-cache-data-of-a-cache-just-created-is-served", plainDevice(),
+        [](Session& session, const Limits&) {
+            send(session, [](Stream& s) { encodeCreatePipelineCache(s, deviceId, pipelineCacheId); });
+        },
+        [](Stream& s, const Limits&, bool reply) { encodeGetPipelineCacheDataSize(s, deviceId, pipelineCacheId, reply); }));
+    return checks;
+}
+
 // ---------------------------------------------------------------- allocation of the sets
 
 std::vector<Check> descriptorSetAllocationChecks()
@@ -3616,7 +3644,8 @@ Fixture twoLayoutsWithAGap()
         send(session, [](Stream& s) {
             encodeCreateDescriptorSetLayout(s, deviceId, bindingOf(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER), setLayoutId);
             encodeCreateDescriptorSetLayout(s, deviceId, dynamicLayoutOf(1, 1), dynamicSetLayoutId);
-            encodePipelineLayout(s, deviceId, {{0, dynamicSetLayoutId}, {}}, narrowLayoutId);
+            encodePipelineLayout(s, deviceId, {{0, dynamicSetLayoutId}, {}, VK_PIPELINE_LAYOUT_CREATE_INDEPENDENT_SETS_BIT_EXT},
+                narrowLayoutId);
             DescriptorPoolSpec pool;
             pool.maxSets = 2;
             pool.sizes = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1}, {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1},
@@ -3683,11 +3712,11 @@ std::vector<Check> descriptorSetMetadataBindChecks()
             command, layoutOfSetRule, device, wideSetOfDynamicBuffers(), bind(narrowLayoutId, 0, {validSetId}, 0),
             bind(narrowLayoutId, 0, {dynamicSetId}, 0)));
         // A null set binds nothing, and the sets after it are held to the layouts at their numbers.
-        checks.push_back(controls(keep(version + "-of-a-null-set-is-served"), device, twoLayoutsOfSets(),
+        checks.push_back(controls(keep(version + "-of-a-null-set-is-served"), nullSetsDevice(v2), twoLayoutsOfSets(),
             bind(narrowLayoutId, 0, {0, dynamicSetId}, 2)));
         // A null set layout of a pipeline layout is the one that no set was allocated from.
         checks.push_back(recordingCheck(keep(version + "-of-a-set-to-the-number-of-a-null-set-layout"), command,
-            layoutOfSetRule, device, twoLayoutsWithAGap(), bind(narrowLayoutId, 1, {dynamicSetId}, 2),
+            layoutOfSetRule, nullSetsDevice(v2), twoLayoutsWithAGap(), bind(narrowLayoutId, 1, {dynamicSetId}, 2),
             bind(narrowLayoutId, 0, {validSetId, dynamicSetId}, 2)));
         // What the layer accepts of a bind that the layout and the sets agree on.
         checks.push_back(controls(keep(version + "-of-the-first-set-alone-is-served"), device, twoLayoutsOfSets(),
@@ -4708,6 +4737,28 @@ std::vector<Check> queryResetChecks()
         "VUID-vkCmdCopyQueryPoolResultsToMemoryKHR-flags-13078", validToMemory, copyRange(0, 4, wideAddress));
     toMemoryRow("record-copy-query-pool-results-to-memory-with-a-64-bit-stride-off-the-word",
         "VUID-vkCmdCopyQueryPoolResultsToMemoryKHR-flags-13078", validToMemory, copyRange(0, 4, wideStride));
+    // The stride lies between queries: of one query, an address on the word is the whole of the rule, and a stride
+    // off the word (that the range's size still holds) is served, of 32-bit results and of 64-bit ones.
+    ToMemorySpec oneWide;
+    oneWide.size = 8;
+    oneWide.stride = 4;
+    ToMemorySpec oneNarrow = narrow;
+    oneNarrow.size = 4;
+    oneNarrow.stride = 2;
+    checks.push_back(controls("record-copy-query-pool-results-to-memory-of-one-query-with-a-stride-off-the-word-is-served",
+        addresses, recordingWithQueries(),
+        [=](Stream& s, const Limits& l, bool reply) {
+            copyRange(0, 1, oneWide)(s, l, reply);
+            copyRange(0, 1, oneNarrow)(s, l, reply);
+        }));
+    // Of two, the stride is held to the word all the same.
+    ToMemorySpec twoWideValid;
+    twoWideValid.size = 16;
+    twoWideValid.stride = 8;
+    ToMemorySpec twoWide = twoWideValid;
+    twoWide.stride = 4;
+    toMemoryRow("record-copy-query-pool-results-to-memory-of-two-queries-with-a-64-bit-stride-off-the-word",
+        "VUID-vkCmdCopyQueryPoolResultsToMemoryKHR-flags-13078", copyRange(0, 2, twoWideValid), copyRange(0, 2, twoWide));
     // The range holds the results of every query: the last begins at the stride times the queries before it.
     ToMemorySpec fits;
     fits.size = 32;
@@ -4717,6 +4768,7 @@ std::vector<Check> queryResetChecks()
         "VUID-vkCmdCopyQueryPoolResultsToMemoryKHR-pDstRange-13079", copyRange(0, 4, fits), copyRange(0, 4, short1));
     ToMemorySpec none;
     none.size = 0;
+    none.stride = 0;
     toMemoryRow("record-copy-query-pool-results-to-memory-of-an-empty-range",
         "VUID-vkCmdCopyQueryPoolResultsToMemoryKHR-pDstRange-13079", copyRange(0, 4, fits), copyRange(0, 1, none));
     checks.push_back(controls("record-copy-query-pool-results-to-memory-of-no-queries-into-an-empty-range-is-served", addresses,
@@ -4724,6 +4776,7 @@ std::vector<Check> queryResetChecks()
     // Three strides of this size add up to 8 in 64 bits: the last result is past the range all the same.
     ToMemorySpec huge;
     huge.stride = 0x5555555555555558ULL;
+    huge.size = huge.stride;
     toMemoryRow("record-copy-query-pool-results-to-memory-of-a-stride-whose-multiple-wraps-in-64-bits",
         "VUID-vkCmdCopyQueryPoolResultsToMemoryKHR-pDstRange-13079", copyRange(0, 1, huge), copyRange(0, 4, huge));
     // A copy to a range that agrees with all of it is served, of 32-bit results and of 64-bit ones.
@@ -5646,6 +5699,7 @@ const std::vector<Row>& rows()
         add(inlineBlockWriteChecks());
         add(descriptorSetShapeChecks());
         add(beginInfoChecks());
+        add(pipelineCacheChecks());
         // The device with ray tracing pipelines exists where the host is asked
         // for ray tracing; the test names each of these rows alone.
         if (rayTracingAsked()) {

@@ -181,6 +181,7 @@ struct PushRange {
 struct PipelineLayoutSpec {
     std::vector<std::uint64_t> setLayouts;
     std::vector<PushRange> ranges;
+    VkPipelineLayoutCreateFlags flags = 0;
 };
 
 inline void encodePipelineLayout(Stream& s, std::uint64_t deviceId, const PipelineLayoutSpec& spec,
@@ -190,7 +191,7 @@ inline void encodePipelineLayout(Stream& s, std::uint64_t deviceId, const Pipeli
     s.u64(deviceId);
     s.ptr(true);
     encodeHead(s, VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
-    s.u32(0);                                   // flags
+    s.u32(spec.flags);
     s.u32(static_cast<std::uint32_t>(spec.setLayouts.size()));
     if (encodeArraySize(s, "VkPipelineLayoutCreateInfo.pSetLayouts", spec.setLayouts.size()))
         for (const std::uint64_t layout : spec.setLayouts)
@@ -1544,6 +1545,32 @@ inline void encodeBeginPass(Stream& s, std::uint64_t commandBuffer, bool version
     } else {
         s.u32(VK_SUBPASS_CONTENTS_INLINE);
     }
+}
+
+// ---------------------------------------------------------------- a pipeline cache
+
+// A cache with no data of its own.
+inline void encodeCreatePipelineCache(Stream& s, std::uint64_t deviceId, std::uint64_t id, bool reply = false)
+{
+    s.command(createPipelineCache, reply);
+    s.u64(deviceId);
+    s.ptr(true);
+    encodeHead(s, VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO);
+    s.u32(0);                                   // flags
+    s.u64(0);                                   // initialDataSize
+    s.arraySize(0);                             // pInitialData
+    s.ptr(false);
+    s.ptr(true); s.u64(id);
+}
+
+// The size of the data of a cache: the call that gives no buffer.
+inline void encodeGetPipelineCacheDataSize(Stream& s, std::uint64_t deviceId, std::uint64_t cache, bool reply = true)
+{
+    s.command(getPipelineCacheData, reply);
+    s.u64(deviceId);
+    s.u64(cache);
+    s.ptr(true); s.u64(0);                      // pDataSize
+    s.arraySize(0);                             // pData
 }
 
 // ---------------------------------------------------------------- queries and the subpasses of a render pass

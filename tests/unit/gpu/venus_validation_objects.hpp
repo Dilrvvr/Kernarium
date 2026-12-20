@@ -31,6 +31,7 @@ enum Id : std::uint64_t {
     queryPoolId = 80, timestampPoolId = 81, otherQueryPoolId = 82,
     probePoolId = 99, validId = 100, invalidId = 101, validSetId = 110, invalidSetId = 111,
     dynamicSetId = 112, updateSetId = 120, copySetId = 121, inlineSetId = 122,
+    pipelineCacheId = 130,
 };
 constexpr std::uint32_t extent = 16;
 constexpr std::uint64_t memorySize = 64 * 1024;

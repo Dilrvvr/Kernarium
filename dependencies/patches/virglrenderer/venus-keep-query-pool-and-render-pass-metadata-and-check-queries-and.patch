@@ -95,9 +95,9 @@ not one a guest is offered.
  src/venus/vkr_query_pool.h      |   7 +
  src/venus/vkr_render_pass.c     |  89 ++++++-
  src/venus/vkr_render_pass.h     |  28 +++
- src/venus/vkr_validate.c        | 335 ++++++++++++++++++++++++-
+ src/venus/vkr_validate.c        | 339 ++++++++++++++++++++++++-
  src/venus/vkr_validate.h        | 199 ++++++++++++++-
- 13 files changed, 1160 insertions(+), 66 deletions(-)
+ 13 files changed, 1164 insertions(+), 66 deletions(-)
 
 diff --git a/src/venus/vkr_command_buffer.c b/src/venus/vkr_command_buffer.c
 index 29fe4b83db45d88642a397dda70a1ccfb906ee97..8392479d041a6e5512634f7f24e46ebf572c1c17 100644
@@ -1234,7 +1234,7 @@ index c0b635ea4ccc67a895280b2c7f5a2fb0507ffcfc..757c8ebbd37a8f3a3b30457f36255dc0
   * the view's handle, so a guest that destroys the view leaves the
   * framebuffer naming freed memory. */
 diff --git a/src/venus/vkr_validate.c b/src/venus/vkr_validate.c
-index 497429f00f82633e6d7ce2cc255d24bb17c6c4eb..55cc7c0f7158079df6bd881080d7cf3f457c61e2 100644
+index 497429f00f82633e6d7ce2cc255d24bb17c6c4eb..0ac7fe35383c76fcfd041d92765e1a85db5238e3 100644
 --- a/src/venus/vkr_validate.c
 +++ b/src/venus/vkr_validate.c
 @@ -10,11 +10,12 @@
@@ -1329,7 +1329,7 @@ index 497429f00f82633e6d7ce2cc255d24bb17c6c4eb..55cc7c0f7158079df6bd881080d7cf3f
     if (slots[SLOT_LOCATIONS].found &&
         !vkr_validate_rendering_attachment_locations(ctx, limits, command,
                                                      slots[SLOT_LOCATIONS].found))
-@@ -1557,3 +1585,292 @@ vkr_validate_update_descriptor_sets(struct vkr_context *ctx,
+@@ -1557,3 +1585,296 @@ vkr_validate_update_descriptor_sets(struct vkr_context *ctx,
  
     return true;
  }
@@ -1498,7 +1498,11 @@ index 497429f00f82633e6d7ce2cc255d24bb17c6c4eb..55cc7c0f7158079df6bd881080d7cf3f
 +                       command, "VUID-vkCmdCopyQueryPoolResultsToMemoryKHR-firstQuery-09437") &&
 +          VKR_VALIDATE(ctx, count <= 1 || range->stride != 0, command,
 +                       "VUID-vkCmdCopyQueryPoolResultsToMemoryKHR-queryCount-09438") &&
-+          VKR_VALIDATE(ctx, !((range->address | range->stride) & (word - 1)), command,
++          VKR_VALIDATE(ctx, !(range->address & (word - 1)), command,
++                       wide ? "VUID-vkCmdCopyQueryPoolResultsToMemoryKHR-flags-13078"
++                            : "VUID-vkCmdCopyQueryPoolResultsToMemoryKHR-flags-13077") &&
++          /* A stride is read between queries: a copy of one has none. */
++          VKR_VALIDATE(ctx, count <= 1 || !(range->stride & (word - 1)), command,
 +                       wide ? "VUID-vkCmdCopyQueryPoolResultsToMemoryKHR-flags-13078"
 +                            : "VUID-vkCmdCopyQueryPoolResultsToMemoryKHR-flags-13077") &&
 +          VKR_VALIDATE(ctx, vkr_validate_query_results_fit(pool, count, range->size,
