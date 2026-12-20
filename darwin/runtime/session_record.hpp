@@ -22,8 +22,10 @@ namespace uml::runtime {
  * end overwrites that with the end: the run's own return, a guest kernel
  * panic or other kernel crash (darwin_uml_abort), an exit the kernel drives
  * (darwin_uml_exit), a hibernated guest whose RAM cannot be restored, a resume
- * that finds a guest disk changed (failed), and any exit() of the process
- * while the guest runs. A record still "running" at the next launch therefore
+ * that finds a guest disk changed (failed), a fault of the host's own code
+ * (record_host_signal), a guest that kept restarting until the loop guard
+ * stopped it (end_session_restart_loop), and any exit() of the process while
+ * the guest runs. A record still "running" at the next launch therefore
  * says that something outside the process ended it, without letting it run
  * another instruction: a SIGKILL from the system, such as a memory-limit end,
  * or from the person.
@@ -333,6 +335,7 @@ enum class SessionEnd : std::uint8_t {
 	hibernation_restore_failed,
 	process_exit,
 	host_fault,
+	restart_loop,
 };
 
 /* The record's word for `end`. */
@@ -355,6 +358,25 @@ bool begin_session_record(std::string_view path,
  * status. The first end of a session wins; a later one changes nothing. */
 void end_session_record(SessionEnd end, int status,
 	std::string_view message = {}) noexcept;
+
+/* The run loop's guard stopped a guest that kept restarting early: the record
+ * of its last boot, which ended "restarted" because that boot asked for one,
+ * says "restart-loop" instead, with the loop's own `status` and `message`.
+ * Only the record of a session that ended restarted changes, once: a stop, a
+ * failure or any other end, and a record that is open, stay as they are. The
+ * kernel output and the boot's facts are those of the last boot. */
+void end_session_restart_loop(int status, std::string_view message = {})
+	noexcept;
+
+/* A fault of the host's own code ends the process: records host_fault with
+ * the signal as the status and "signal=N pc=0x... address=0x..." as the
+ * message, unless the session has ended or a crash is recorded already (the
+ * guest kernel's own report of a fault on a host thread says the same). It
+ * only formats into static storage and makes system calls, so a signal
+ * handler may call it; device/guest_end/host_fault.hpp's observer is the
+ * way a launcher hands it the fault. */
+void record_host_signal(int signal, std::uintptr_t program_counter,
+	std::uintptr_t address) noexcept;
 
 /* The guest kernel crashed and the process is about to abort: records a
  * guest_panic with the kernel's panic message when its output carries one,
@@ -395,6 +417,16 @@ enum class BootRamdisk : std::uint8_t {
  * into. A boot whose ramdisk was never set, and a guest that does not
  * report its boot, say none. Any thread. */
 void set_session_boot_ramdisk(BootRamdisk ramdisk) noexcept;
+
+/* The loader's reason for a kernel that did not run ("UML ELF: ..."), kept
+ * for the end of the run that refused it: the loader, which returns a bare
+ * status, says it here as it says it on stderr. An empty text forgets the
+ * reason; the loader forgets it as a load begins. Any thread but a signal
+ * handler. */
+void note_loader_failure(std::string_view message) noexcept;
+
+/* The reason `note_loader_failure` kept since the last load began, or empty. */
+[[nodiscard]] std::string_view loader_failure_message() noexcept;
 
 /* Whether a session is writing to a record file. */
 [[nodiscard]] bool session_record_open() noexcept;

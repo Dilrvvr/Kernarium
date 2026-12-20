@@ -202,6 +202,20 @@ public:
         record("began " + std::to_string(restarts));
     }
 
+    void restartLoopStopped(const std::string& message) noexcept override
+    {
+        record("loop-stopped");
+        std::lock_guard lock(mutex_);
+        loopStopped_ = message;
+    }
+
+    /* What the machine was told when the guard stopped the loop. */
+    [[nodiscard]] std::string loopStopped() const
+    {
+        std::lock_guard lock(mutex_);
+        return loopStopped_;
+    }
+
     bool consoleAnswers() noexcept override
     {
         // A guest answers only once its run is under way.
@@ -237,6 +251,7 @@ private:
     std::condition_variable booted_;
     std::vector<std::string> calls_;
     std::vector<std::string> said_;
+    std::string loopStopped_;
     Boot current_;
     Clock::time_point clock_;
     unsigned restarts_ {};
@@ -613,6 +628,16 @@ void fiveEarlyRestartsInARowEndTheLoopWithItsOwnResult()
                 "the guest restarted 5 times in a row within 15 s of "
                 "booting; not booting it again"),
             "the loop guard's end was not logged");
+    // The session record says the loop stopped the guest, with the reason
+    // the log gave, once, after the services of the last guest were gone.
+    require(machine.count("loop-stopped") == 1U,
+            "the guard's stop was not handed to the machine exactly once");
+    require(machine.loopStopped() ==
+                "the guest restarted 5 times in a row within 15 s of "
+                "booting; not booting it again",
+            "the machine was not told why the loop stopped");
+    require(machine.calls().back() == "loop-stopped",
+            "the machine was told of the stop before its services ended");
     require(KERNARIUM_RUNTIME_RESULT_RESTART_LOOP < -UML_EMULATOR_RUNTIME_ERROR,
             "the loop result collides with a uml_emulator error");
     /* The applications name the host's refusal of the guest's memory by its
@@ -755,6 +780,8 @@ void restartsAfterFinishedBootsAreNeverLimited()
             "restarts after finished boots ended the loop");
     require(machine.count("enter") == 13U, "the script did not run through");
     require(machine.count("began") == 12U, "a restart was not announced");
+    require(machine.count("loop-stopped") == 0U,
+            "a loop that never stopped the guest said it had");
 }
 
 void aFinishedBootResetsTheCountOfUnfinishedOnes()

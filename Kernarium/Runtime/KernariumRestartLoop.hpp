@@ -222,6 +222,12 @@ public:
     /* Says something once, on the log. */
     virtual void say(const std::string& message) noexcept = 0;
 
+    /* The guard stopped a guest that kept restarting early: the guest's last
+     * run ended as a restart, and `message` is why it is not booted again. The
+     * record of the session, which says the guest restarted, says this
+     * instead. */
+    virtual void restartLoopStopped(const std::string& /*message*/) noexcept {}
+
     /* The restart event KERNARIUM_RUNTIME_RESTART_BEGAN: the guest asked to
      * restart, and its services are stopped. */
     virtual void restarting(unsigned restarts) noexcept = 0;
@@ -403,9 +409,10 @@ private:
         machine.stopBoot();
         machine.resetLink();
         if (!guard.may_restart(machine.now(), end.completion)) {
-            machine.say(
-                "the guest " + guard.end_message() +
-                "; not booting it again");
+            const std::string stopped =
+                "the guest " + guard.end_message() + "; not booting it again";
+            machine.say(stopped);
+            machine.restartLoopStopped(stopped);
             return KERNARIUM_RUNTIME_RESULT_RESTART_LOOP;
         }
         ++restarts;
