@@ -59,6 +59,7 @@
 #include <deque>
 #include <functional>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -99,6 +100,8 @@ struct Limits {
     std::uint32_t widestDynamicTotal = 0;
     // 0 where the device has no push descriptors.
     std::uint32_t maxPushDescriptors = 0;
+    // The streams of transform feedback, read for a device that has the extension.
+    std::uint32_t maxTransformFeedbackStreams = 0;
 };
 
 // Where the reply to vkGetPhysicalDeviceProperties holds each limit, from its
@@ -237,6 +240,39 @@ Limits learnLimits(Session& session)
     requireLimit(limits.maxDescriptorSetStorageBuffersDynamic, 4, "maxDescriptorSetStorageBuffersDynamic");
     learnDescriptorLimits(session, limits);
     return limits;
+}
+
+// The streams of transform feedback the device has, from the reply to
+// vkGetPhysicalDeviceProperties2 for the structure that states them: the reply
+// names the chain's one structure and then its fields, the streams first.
+void learnTransformFeedbackLimit(Session& session, Limits& limits)
+{
+    Stream s;
+    s.command(getPhysicalDeviceProperties2, true);
+    s.u64(physDevId);
+    s.ptr(true);
+    s.u32(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2);
+    s.ptr(true);
+    s.u32(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT);
+    s.ptr(false);                               // the end of the chain
+    const Answer answer = session.ask(s);
+    require(answer.submitted && answer.command == static_cast<std::int32_t>(getPhysicalDeviceProperties2),
+        "the properties of the physical device were not answered with the transform feedback limits");
+    const std::uint8_t* reply = session.replyData();
+    const auto at = [reply](std::size_t offset) {
+        std::uint32_t value = 0;
+        std::memcpy(&value, reply + offset, sizeof(value));
+        return value;
+    };
+    std::size_t first = 0;
+    for (; first + 4 <= replyBytesKept / 2; first += 4) {
+        if (at(first) == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT)
+            break;
+    }
+    require(first + 16 <= replyBytesKept / 2,
+        "the reply to the properties with transform feedback limits is not laid out as its encoder lays it out");
+    limits.maxTransformFeedbackStreams = at(first + 12);
+    requireLimit(limits.maxTransformFeedbackStreams, 1, "maxTransformFeedbackStreams");
 }
 
 // ---------------------------------------------------------------- devices
@@ -778,7 +814,10 @@ Row checkRow(const Check& check)
     Row row {check.name, [check](Session& session) {
         if (!isPlain(check.device))
             skipUnlessDeviceIsUp(session);
-        const Limits limits = learnLimits(session);
+        Limits limits = learnLimits(session);
+        for (const char* extension : check.device.extensions)
+            if (std::strcmp(extension, VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME) == 0)
+                learnTransformFeedbackLimit(session, limits);
         if (check.fixture)
             check.fixture(session, limits);
 
@@ -4085,6 +4124,985 @@ std::vector<Row> descriptorLifetimeRows()
     return rows;
 }
 
+// ---------------------------------------------------------------- queries
+
+// A host that offers an extension lists it for the physical device; a context
+// of its own with a plain device reads the list, for the rows that need to know
+// whether a query type is one the device offers.
+constexpr std::uint64_t extensionReplyBytes = 1 << 18;
+
+const std::set<std::string>& hostExtensions()
+{
+    static const std::set<std::string> names = [] {
+        Session probe(3, setupOf(plainDevice()), replyResourceId + 2, extensionReplyBytes);
+        Stream count;
+        count.command(enumerateDeviceExtensionProperties, true);
+        count.u64(physDevId);
+        count.arraySize(0);                     // no layer
+        count.ptr(true); count.u32(0);          // pPropertyCount
+        count.arraySize(0);                     // no properties
+        const Answer counted = probe.ask(count);
+        require(counted.submitted && counted.result == VK_SUCCESS, "the count of the device's extensions was not answered");
+        std::uint32_t number = 0;
+        std::memcpy(&number, counted.raw.data() + 16, sizeof(number));
+
+        Stream list;
+        list.command(enumerateDeviceExtensionProperties, true);
+        list.u64(physDevId);
+        list.arraySize(0);
+        list.ptr(true); list.u32(number);
+        list.arraySize(number);
+        const Answer listed = probe.ask(list);
+        require(listed.submitted && listed.result == VK_SUCCESS, "the device's extensions were not answered");
+        // The reply holds the command, the result, the pointer to the count, the count, the array's size, and each
+        // property as its name array's size, the bytes of the name and its spec version.
+        constexpr std::size_t firstProperty = 28;
+        constexpr std::size_t propertySize = 8 + VK_MAX_EXTENSION_NAME_SIZE + 4;
+        require(firstProperty + number * propertySize <= extensionReplyBytes, "the list of extensions does not fit the reply");
+        std::set<std::string> found;
+        for (std::uint32_t i = 0; i < number; ++i) {
+            const char* name = reinterpret_cast<const char*>(probe.replyData() + firstProperty + i * propertySize + 8);
+            found.emplace(name, strnlen(name, VK_MAX_EXTENSION_NAME_SIZE));
+        }
+        return found;
+    }();
+    return names;
+}
+
+bool hostAdvertises(const char* extension) { return hostExtensions().count(extension) != 0; }
+
+// A fixture that runs after the host is known to lack the extension, for a row of a query type that only an
+// extension adds: the layer refuses the type where the device does not offer it.
+Fixture whereHostLacks(const char* extension, Fixture inner = nullptr)
+{
+    return [extension, inner = std::move(inner)](Session& session, const Limits& limits) {
+        if (hostAdvertises(extension))
+            skipRow("the host advertises the extension that adds the query type");
+        if (inner)
+            inner(session, limits);
+    };
+}
+
+DeviceExtras transformFeedbackDevice()
+{
+    DeviceExtras extras;
+    extras.extensions = {VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME};
+    return extras;
+}
+
+DeviceExtras primitivesGeneratedDevice()
+{
+    DeviceExtras extras;
+    extras.extensions = {VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME, VK_EXT_PRIMITIVES_GENERATED_QUERY_EXTENSION_NAME};
+    return extras;
+}
+
+DeviceExtras sizeQueryDevice()
+{
+    DeviceExtras extras = rayTracingDevice();
+    extras.extensions.push_back(VK_KHR_RAY_TRACING_MAINTENANCE_1_EXTENSION_NAME);
+    return extras;
+}
+
+DeviceExtras synchronization2Device()
+{
+    DeviceExtras extras;
+    extras.vulkan13Synchronization2 = true;
+    return extras;
+}
+
+// A device of views: its render passes name more than one view, and so may a rendering.
+DeviceExtras multiviewDevice()
+{
+    DeviceExtras extras;
+    extras.vulkan13DynamicRendering = true;
+    extras.vulkan13Synchronization2 = true;
+    extras.features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES};
+    return extras;
+}
+
+// What a query of a pool of views is sent only when asked: the host driver is handed a query inside a render
+// pass of several views, which a driver that does not expect one may not take.
+bool multiviewQueriesAsked()
+{
+    const char* asked = std::getenv("UML_TEST_VENUS_MULTIVIEW_QUERIES");
+    return asked != nullptr && std::strcmp(asked, "1") == 0;
+}
+
+constexpr VkQueryType queryTypeNoDeviceOffers = static_cast<VkQueryType>(1000023000);   // the status of a video operation
+constexpr VkQueryResultFlags queryResultWithStatus = VK_QUERY_RESULT_WITH_STATUS_BIT_KHR;
+
+Fixture queryPoolOf(QueryPoolSpec spec, std::uint64_t id = queryPoolId)
+{
+    return [spec, id](Session& session, const Limits&) {
+        send(session, [&](Stream& s) { encodeCreateQueryPool(s, deviceId, spec, id); });
+    };
+}
+
+// A command buffer that is recording and a pool of four occlusion queries.
+Fixture recordingWithQueries()
+{
+    return all({recording(), queryPoolOf({VK_QUERY_TYPE_OCCLUSION, 4})});
+}
+
+// ... and a pool of four timestamps beside it.
+Fixture recordingWithTimestamps()
+{
+    return all({recording(), queryPoolOf({VK_QUERY_TYPE_OCCLUSION, 4}),
+        queryPoolOf({VK_QUERY_TYPE_TIMESTAMP, 4}, timestampPoolId)});
+}
+
+Check createQueryPoolCheck(const char* name, const char* rule, const DeviceExtras& device, Fixture fixture,
+    QueryPoolSpec valid, QueryPoolSpec invalid, bool succeeds)
+{
+    return {name, "vkCreateQueryPool", rule, device, std::move(fixture),
+        [valid](Stream& s, const Limits&, bool reply) { encodeCreateQueryPool(s, deviceId, valid, validId, reply); },
+        [invalid](Stream& s, const Limits&, bool) { encodeCreateQueryPool(s, deviceId, invalid, invalidId); },
+        succeeds};
+}
+
+Check createsQueryPool(const char* name, const DeviceExtras& device, QueryPoolSpec spec, bool succeeds = false)
+{
+    return controls(name, device, nullptr,
+        [spec](Stream& s, const Limits&, bool reply) { encodeCreateQueryPool(s, deviceId, spec, validId, reply); },
+        succeeds);
+}
+
+std::vector<Check> queryPoolCreateChecks()
+{
+    std::vector<Check> checks;
+    const DeviceExtras plain = plainDevice();
+    constexpr std::uint32_t allStatistics = 0x1fff;
+    checks.push_back(createQueryPoolCheck("create-query-pool-of-no-queries", "VUID-VkQueryPoolCreateInfo-queryCount-02763",
+        plain, nullptr, {VK_QUERY_TYPE_OCCLUSION, 1}, {VK_QUERY_TYPE_OCCLUSION, 0}, true));
+    checks.push_back(createQueryPoolCheck("create-query-pool-of-a-type-no-device-offers",
+        "VUID-VkQueryPoolCreateInfo-queryType-parameter", plain, nullptr, {VK_QUERY_TYPE_TIMESTAMP, 1},
+        {queryTypeNoDeviceOffers, 1}, true));
+    checks.push_back(createQueryPoolCheck("create-pipeline-statistics-query-pool-of-no-statistics",
+        "VUID-VkQueryPoolCreateInfo-queryType-09534", plain, nullptr, {VK_QUERY_TYPE_PIPELINE_STATISTICS, 1, 1},
+        {VK_QUERY_TYPE_PIPELINE_STATISTICS, 1, 0}, false));
+    checks.push_back(createQueryPoolCheck("create-pipeline-statistics-query-pool-of-a-statistic-past-the-last",
+        "VUID-VkQueryPoolCreateInfo-queryType-00792", plain, nullptr, {VK_QUERY_TYPE_PIPELINE_STATISTICS, 1, allStatistics},
+        {VK_QUERY_TYPE_PIPELINE_STATISTICS, 1, allStatistics + 1}, false));
+    checks.push_back(createQueryPoolCheck("create-pipeline-statistics-query-pool-of-statistics-that-all-lie-past-the-last",
+        "VUID-VkQueryPoolCreateInfo-queryType-00792", plain, nullptr, {VK_QUERY_TYPE_PIPELINE_STATISTICS, 1, 1},
+        {VK_QUERY_TYPE_PIPELINE_STATISTICS, 1, 0x80000000U}, false));
+    // What every device offers.
+    checks.push_back(createsQueryPool("create-query-pool-of-the-types-every-device-offers-occlusion", plain,
+        {VK_QUERY_TYPE_OCCLUSION, 1}, true));
+    checks.push_back(createsQueryPool("create-query-pool-of-the-types-every-device-offers-timestamp", plain,
+        {VK_QUERY_TYPE_TIMESTAMP, 1}, true));
+    checks.push_back(createsQueryPool("create-query-pool-of-the-types-every-device-offers-pipeline-statistics", plain,
+        {VK_QUERY_TYPE_PIPELINE_STATISTICS, 1, allStatistics}));
+
+    // A type that an extension adds is offered where the host advertises the extension, and the layer refuses it
+    // where it does not; a row of each skips where the host is the other.
+    const auto gated = [&](const char* name, VkQueryType type, const DeviceExtras& device, const char* extension,
+                            const DeviceExtras& base) {
+        checks.push_back(createsQueryPool(keep(std::string("create-query-pool-of-a-type-the-device-offers-") + name),
+            device, {type, 1}));
+        checks.push_back(createQueryPoolCheck(keep(std::string("create-query-pool-of-the-type-of-an-extension-the-device-lacks-") + name),
+            "VUID-VkQueryPoolCreateInfo-queryType-parameter", base, whereHostLacks(extension),
+            {VK_QUERY_TYPE_TIMESTAMP, 1}, {type, 1}, false));
+    };
+    gated("transform-feedback", VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT, transformFeedbackDevice(),
+        VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME, plain);
+    gated("primitives-generated", VK_QUERY_TYPE_PRIMITIVES_GENERATED_EXT, primitivesGeneratedDevice(),
+        VK_EXT_PRIMITIVES_GENERATED_QUERY_EXTENSION_NAME, plain);
+    gated("mesh-primitives-generated", VK_QUERY_TYPE_MESH_PRIMITIVES_GENERATED_EXT, meshShaderDevice(),
+        VK_EXT_MESH_SHADER_EXTENSION_NAME, plain);
+    if (rayTracingAsked()) {
+        gated("acceleration-structure-compacted-size", VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR,
+            rayTracingDevice(), VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME, plain);
+        gated("acceleration-structure-serialization-size", VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SERIALIZATION_SIZE_KHR,
+            rayTracingDevice(), VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME, plain);
+        // The size and the bottom level pointers are those of the extension that follows the acceleration structure
+        // one: a device with the first and without the second does not offer them.
+        for (const auto& [name, type] : {std::pair{"acceleration-structure-size", VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SIZE_KHR},
+                 std::pair{"acceleration-structure-bottom-level-pointers",
+                     VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SERIALIZATION_BOTTOM_LEVEL_POINTERS_KHR}}) {
+            checks.push_back(createsQueryPool(keep(std::string("create-query-pool-of-a-type-the-device-offers-") + name),
+                sizeQueryDevice(), {type, 1}));
+            checks.push_back(createQueryPoolCheck(
+                keep(std::string("create-query-pool-of-the-type-of-an-extension-the-device-lacks-") + name),
+                "VUID-VkQueryPoolCreateInfo-queryType-parameter", rayTracingDevice(),
+                whereHostLacks(VK_KHR_RAY_TRACING_MAINTENANCE_1_EXTENSION_NAME),
+                {VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR, 1}, {type, 1}, false));
+        }
+    }
+    return checks;
+}
+
+// ---------------------------------------------------------------- the results of queries
+
+Call resultsOf(std::uint32_t first, std::uint32_t count, std::uint64_t dataSize, std::uint64_t stride,
+    VkQueryResultFlags flags, std::uint64_t pool = queryPoolId)
+{
+    return [=](Stream& s, const Limits&, bool reply) {
+        encodeGetQueryPoolResults(s, deviceId, pool, first, count, dataSize, stride, flags, reply);
+    };
+}
+
+std::vector<Check> queryResultChecks()
+{
+    std::vector<Check> checks;
+    constexpr const char* command = "vkGetQueryPoolResults";
+    const Fixture pool = queryPoolOf({VK_QUERY_TYPE_OCCLUSION, 4});
+    const auto row = [&](const char* name, const char* rule, Call valid, Call invalid, Fixture fixture = nullptr,
+                          const DeviceExtras& device = plainDevice()) {
+        checks.push_back(recordingCheck(name, command, rule, device, fixture ? fixture : pool, std::move(valid),
+            std::move(invalid)));
+    };
+    constexpr VkQueryResultFlags wide = VK_QUERY_RESULT_64_BIT;
+    constexpr VkQueryResultFlags available = VK_QUERY_RESULT_WITH_AVAILABILITY_BIT;
+    row("get-query-pool-results-with-the-availability-and-the-status-bits", "VUID-vkGetQueryPoolResults-flags-09443",
+        resultsOf(0, 1, 8, 8, available), resultsOf(0, 1, 8, 8, available | queryResultWithStatus));
+    row("get-query-pool-results-past-the-pool", "VUID-vkGetQueryPoolResults-firstQuery-09437",
+        resultsOf(3, 1, 4, 4, 0), resultsOf(4, 1, 4, 4, 0));
+    row("get-query-pool-results-of-more-queries-than-remain", "VUID-vkGetQueryPoolResults-firstQuery-09437",
+        resultsOf(1, 3, 12, 4, 0), resultsOf(1, 4, 16, 4, 0));
+    row("get-query-pool-results-of-a-range-that-wraps-in-32-bits", "VUID-vkGetQueryPoolResults-firstQuery-09437",
+        resultsOf(0, 4, 16, 4, 0), resultsOf(0xfffffffeU, 4, 16, 4, 0));
+    row("get-query-pool-results-with-a-stride-of-zero-for-two-queries", "VUID-vkGetQueryPoolResults-queryCount-09438",
+        resultsOf(0, 2, 8, 4, 0), resultsOf(0, 2, 8, 0, 0));
+    row("get-query-pool-results-with-a-32-bit-stride-off-the-word", "VUID-vkGetQueryPoolResults-queryCount-12251",
+        resultsOf(0, 2, 16, 8, 0), resultsOf(0, 2, 16, 6, 0));
+    row("get-query-pool-results-with-a-64-bit-stride-off-the-word", "VUID-vkGetQueryPoolResults-queryCount-12252",
+        resultsOf(0, 2, 32, 16, wide), resultsOf(0, 2, 32, 12, wide));
+    // The status word takes room in the data as the availability does; it is a word that a pool of video queries
+    // writes, so the row sends no call of it that the host would be asked to serve.
+    row("get-query-pool-results-of-one-query-with-the-status-into-data-too-small-for-it",
+        "VUID-vkGetQueryPoolResults-dataSize-00817", resultsOf(0, 1, 8, 4, available),
+        resultsOf(0, 1, 7, 4, queryResultWithStatus));
+    row("get-query-pool-results-with-a-stride-that-does-not-hold-the-availability", "VUID-vkGetQueryPoolResults-stride-08993",
+        resultsOf(0, 2, 16, 8, available), resultsOf(0, 2, 16, 4, available));
+    row("get-query-pool-results-with-a-64-bit-stride-that-does-not-hold-the-availability",
+        "VUID-vkGetQueryPoolResults-stride-08993", resultsOf(0, 2, 32, 16, wide | available),
+        resultsOf(0, 2, 32, 8, wide | available));
+    row("get-query-pool-results-into-data-that-ends-before-the-last-query", "VUID-vkGetQueryPoolResults-dataSize-00817",
+        resultsOf(0, 4, 16, 4, 0), resultsOf(0, 4, 15, 4, 0));
+    row("get-query-pool-results-into-data-that-ends-before-the-last-64-bit-query", "VUID-vkGetQueryPoolResults-dataSize-00817",
+        resultsOf(0, 4, 32, 8, wide), resultsOf(0, 4, 31, 8, wide));
+    row("get-query-pool-results-of-one-query-into-data-too-small-for-it", "VUID-vkGetQueryPoolResults-dataSize-00817",
+        resultsOf(0, 1, 4, 4, 0), resultsOf(0, 1, 3, 4, 0));
+    row("get-query-pool-results-of-one-query-with-the-availability-into-data-too-small-for-it",
+        "VUID-vkGetQueryPoolResults-dataSize-00817", resultsOf(0, 1, 8, 4, available), resultsOf(0, 1, 7, 4, available));
+    // A stride that times the queries wraps in 64 bits back to a small number.
+    row("get-query-pool-results-with-a-stride-times-the-queries-that-wraps-in-64-bits",
+        "VUID-vkGetQueryPoolResults-dataSize-00817", resultsOf(0, 4, 16, 4, 0),
+        resultsOf(0, 4, 16, 0x5555555555555558ULL, 0));
+    // A pool of pipeline statistics holds as many words as the statistics.
+    const Fixture statistics = queryPoolOf({VK_QUERY_TYPE_PIPELINE_STATISTICS, 4, 0x1f});
+    row("get-pipeline-statistics-results-with-a-stride-that-does-not-hold-the-statistics",
+        "VUID-vkGetQueryPoolResults-stride-08993", resultsOf(0, 2, 48, 24, available), resultsOf(0, 2, 48, 20, available),
+        statistics);
+    row("get-pipeline-statistics-results-into-data-that-does-not-hold-the-statistics",
+        "VUID-vkGetQueryPoolResults-dataSize-00817", resultsOf(0, 1, 20, 20, 0), resultsOf(0, 1, 16, 20, 0), statistics);
+    row("get-pipeline-statistics-results-into-data-that-does-not-hold-the-statistics-and-the-availability",
+        "VUID-vkGetQueryPoolResults-dataSize-00817", resultsOf(0, 1, 24, 24, available), resultsOf(0, 1, 20, 24, available),
+        statistics);
+    // A pool of transform feedback holds the primitives written and the primitives needed.
+    row("get-transform-feedback-results-into-data-that-does-not-hold-both-counts",
+        "VUID-vkGetQueryPoolResults-dataSize-00817", resultsOf(0, 1, 8, 8, 0), resultsOf(0, 1, 4, 8, 0),
+        queryPoolOf({VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT, 4}), transformFeedbackDevice());
+    // The calls that fit exactly, and a stride the data holds once.
+    checks.push_back(controls("get-query-pool-results-that-fit-the-pool-and-the-data-exactly", plainDevice(), pool,
+        [](Stream& s, const Limits& l, bool reply) {
+            resultsOf(0, 4, 16, 4, 0)(s, l, reply);
+            resultsOf(0, 4, 128, 32, wide | available)(s, l, reply);
+            resultsOf(3, 1, 8, 4, available)(s, l, reply);
+            resultsOf(0, 1, 4, 0, 0)(s, l, reply);
+            resultsOf(0, 2, 32, 24, wide)(s, l, reply);
+            // A stride is read only of two queries or more.
+            resultsOf(0, 1, 8, 4, wide)(s, l, reply);
+            resultsOf(0, 1, 4, 2, 0)(s, l, reply);
+        }));
+    return checks;
+}
+
+// ---------------------------------------------------------------- queries a command buffer records
+
+std::vector<Check> queryResetChecks()
+{
+    std::vector<Check> checks;
+    const auto resetByTheHost = [](std::uint32_t first, std::uint32_t count) -> Call {
+        return [=](Stream& s, const Limits&, bool) { encodeResetQueryPool(s, deviceId, queryPoolId, first, count); };
+    };
+    const auto resetInTheBuffer = [](std::uint32_t first, std::uint32_t count) -> Call {
+        return [=](Stream& s, const Limits&, bool) { encodeResetQueries(s, commandBufferId, queryPoolId, first, count); };
+    };
+    const Fixture pool = queryPoolOf({VK_QUERY_TYPE_OCCLUSION, 4});
+    checks.push_back(recordingCheck("reset-query-pool-past-the-pool", "vkResetQueryPool",
+        "VUID-vkResetQueryPool-firstQuery-09437", plainDevice(), pool, resetByTheHost(0, 4), resetByTheHost(4, 1)));
+    checks.push_back(recordingCheck("reset-query-pool-of-a-range-that-wraps-in-32-bits", "vkResetQueryPool",
+        "VUID-vkResetQueryPool-firstQuery-09437", plainDevice(), pool, resetByTheHost(0, 4), resetByTheHost(0xfffffffeU, 4)));
+    checks.push_back(recordingCheck("record-reset-query-pool-past-the-pool", "vkCmdResetQueryPool",
+        "VUID-vkCmdResetQueryPool-firstQuery-09437", plainDevice(), recordingWithQueries(), resetInTheBuffer(0, 4),
+        resetInTheBuffer(4, 1)));
+    checks.push_back(recordingCheck("record-reset-query-pool-of-a-range-that-wraps-in-32-bits", "vkCmdResetQueryPool",
+        "VUID-vkCmdResetQueryPool-firstQuery-09437", plainDevice(), recordingWithQueries(), resetInTheBuffer(0, 4),
+        resetInTheBuffer(0xfffffffeU, 4)));
+    // The copy to a range of device addresses has no valid sibling here: it needs an address of the device, which
+    // the index-bounds rows make.
+    const auto copyToMemory = [](std::uint32_t first, std::uint32_t count) -> Call {
+        return [=](Stream& s, const Limits&, bool) {
+            encodeCopyQueryPoolResultsToMemory(s, commandBufferId, queryPoolId, first, count);
+        };
+    };
+    checks.push_back(recordingCheck("record-copy-query-pool-results-to-memory-past-the-pool",
+        "vkCmdCopyQueryPoolResultsToMemoryKHR", "VUID-vkCmdCopyQueryPoolResultsToMemoryKHR-firstQuery-09437",
+        plainDevice(), recordingWithQueries(), Call {}, copyToMemory(4, 1)));
+    checks.push_back(recordingCheck("record-copy-query-pool-results-to-memory-of-a-range-that-wraps-in-32-bits",
+        "vkCmdCopyQueryPoolResultsToMemoryKHR", "VUID-vkCmdCopyQueryPoolResultsToMemoryKHR-firstQuery-09437",
+        plainDevice(), recordingWithQueries(), Call {}, copyToMemory(0xfffffffeU, 4)));
+    return checks;
+}
+
+// A command buffer that is recording, a pool of four occlusion queries, and a query of it begun.
+Fixture queryBegun(std::uint32_t query)
+{
+    return all({recordingWithQueries(), [query](Session& session, const Limits&) {
+        send(session, [query](Stream& s) { encodeBeginQuery(s, commandBufferId, queryPoolId, query); });
+    }});
+}
+
+std::vector<Check> queryRecordingChecks()
+{
+    std::vector<Check> checks;
+    const auto begin = [](std::uint64_t pool, std::uint32_t query) -> Call {
+        return [=](Stream& s, const Limits&, bool) { encodeBeginQuery(s, commandBufferId, pool, query); };
+    };
+    const auto end = [](std::uint32_t query) -> Call {
+        return [=](Stream& s, const Limits&, bool) { encodeEndQuery(s, commandBufferId, queryPoolId, query); };
+    };
+    const auto timestamp = [](bool version2, std::uint64_t pool, std::uint32_t query) -> Call {
+        return [=](Stream& s, const Limits&, bool) { encodeWriteTimestamp(s, commandBufferId, version2, pool, query); };
+    };
+    checks.push_back(recordingCheck("begin-query-past-the-pool", "vkCmdBeginQuery", "VUID-vkCmdBeginQuery-query-00802",
+        plainDevice(), recordingWithQueries(), begin(queryPoolId, 3), begin(queryPoolId, 4)));
+    checks.push_back(recordingCheck("begin-query-past-the-pool-by-a-wide-number", "vkCmdBeginQuery",
+        "VUID-vkCmdBeginQuery-query-00802", plainDevice(), recordingWithQueries(), begin(queryPoolId, 3),
+        begin(queryPoolId, 0xffffffffU)));
+    checks.push_back(recordingCheck("begin-query-on-a-timestamp-pool", "vkCmdBeginQuery",
+        "VUID-vkCmdBeginQuery-queryType-02804", plainDevice(), recordingWithTimestamps(), begin(queryPoolId, 0),
+        begin(timestampPoolId, 0)));
+    checks.push_back(recordingCheck("end-query-past-the-pool", "vkCmdEndQuery", "VUID-vkCmdEndQuery-query-00810",
+        plainDevice(), queryBegun(3), end(3), end(4)));
+    checks.push_back(recordingCheck("end-query-past-the-pool-by-a-wide-number", "vkCmdEndQuery",
+        "VUID-vkCmdEndQuery-query-00810", plainDevice(), queryBegun(3), end(3), end(0xffffffffU)));
+
+    checks.push_back(recordingCheck("write-timestamp-past-the-pool", "vkCmdWriteTimestamp",
+        "VUID-vkCmdWriteTimestamp-query-04904", plainDevice(), recordingWithTimestamps(),
+        timestamp(false, timestampPoolId, 3), timestamp(false, timestampPoolId, 4)));
+    checks.push_back(recordingCheck("write-timestamp-to-a-pool-of-another-type", "vkCmdWriteTimestamp",
+        "VUID-vkCmdWriteTimestamp-queryPool-01416", plainDevice(), recordingWithTimestamps(),
+        timestamp(false, timestampPoolId, 0), timestamp(false, queryPoolId, 0)));
+    checks.push_back(recordingCheck("write-timestamp-2-past-the-pool", "vkCmdWriteTimestamp2",
+        "VUID-vkCmdWriteTimestamp2-query-04903", synchronization2Device(), recordingWithTimestamps(),
+        timestamp(true, timestampPoolId, 3), timestamp(true, timestampPoolId, 4)));
+    checks.push_back(recordingCheck("write-timestamp-2-to-a-pool-of-another-type", "vkCmdWriteTimestamp2",
+        "VUID-vkCmdWriteTimestamp2-queryPool-03861", synchronization2Device(), recordingWithTimestamps(),
+        timestamp(true, timestampPoolId, 0), timestamp(true, queryPoolId, 0)));
+
+    // The results of a pool copied to a buffer, which the buffer holds from the offset.
+    const Fixture target = all({recordingWithQueries(), bufferOf(VK_BUFFER_USAGE_TRANSFER_DST_BIT)});
+    const auto copy = [](std::uint32_t first, std::uint32_t count, std::uint64_t offset, std::uint64_t stride,
+                          VkQueryResultFlags flags) -> Call {
+        return [=](Stream& s, const Limits&, bool) {
+            encodeCopyQueryPoolResults(s, commandBufferId, queryPoolId, first, count, bufferId, offset, stride, flags);
+        };
+    };
+    constexpr const char* copyCommand = "vkCmdCopyQueryPoolResults";
+    constexpr VkQueryResultFlags wide = VK_QUERY_RESULT_64_BIT;
+    checks.push_back(recordingCheck("copy-query-pool-results-past-the-pool", copyCommand,
+        "VUID-vkCmdCopyQueryPoolResults-firstQuery-09437", plainDevice(), target, copy(0, 4, 0, 4, 0), copy(4, 1, 0, 4, 0)));
+    checks.push_back(recordingCheck("copy-query-pool-results-of-a-range-that-wraps-in-32-bits", copyCommand,
+        "VUID-vkCmdCopyQueryPoolResults-firstQuery-09437", plainDevice(), target, copy(0, 4, 0, 4, 0),
+        copy(0xfffffffeU, 4, 0, 4, 0)));
+    checks.push_back(recordingCheck("copy-query-pool-results-with-a-stride-of-zero-for-two-queries", copyCommand,
+        "VUID-vkCmdCopyQueryPoolResults-queryCount-09438", plainDevice(), target, copy(0, 2, 0, 4, 0), copy(0, 2, 0, 0, 0)));
+    checks.push_back(recordingCheck("copy-query-pool-results-with-a-32-bit-stride-off-the-word", copyCommand,
+        "VUID-vkCmdCopyQueryPoolResults-queryCount-12254", plainDevice(), target, copy(0, 2, 0, 8, 0), copy(0, 2, 0, 6, 0)));
+    checks.push_back(recordingCheck("copy-query-pool-results-with-a-64-bit-stride-off-the-word", copyCommand,
+        "VUID-vkCmdCopyQueryPoolResults-queryCount-12255", plainDevice(), target, copy(0, 2, 0, 16, wide),
+        copy(0, 2, 0, 12, wide)));
+    // A stride is read only of two queries or more.
+    checks.push_back(controls("copy-query-pool-results-of-one-query-with-any-stride-is-served", plainDevice(), target,
+        [=](Stream& s, const Limits& l, bool reply) {
+            copy(0, 1, 0, 0, 0)(s, l, reply);
+            copy(0, 1, 0, 2, 0)(s, l, reply);
+            copy(0, 1, 0, 4, wide)(s, l, reply);
+        }));
+    checks.push_back(recordingCheck("copy-query-pool-results-to-an-offset-off-the-32-bit-word", copyCommand,
+        "VUID-vkCmdCopyQueryPoolResults-flags-00822", plainDevice(), target, copy(0, 1, 4, 4, 0), copy(0, 1, 2, 4, 0)));
+    checks.push_back(recordingCheck("copy-query-pool-results-to-an-offset-off-the-64-bit-word", copyCommand,
+        "VUID-vkCmdCopyQueryPoolResults-flags-00823", plainDevice(), target, copy(0, 1, 8, 8, wide),
+        copy(0, 1, 4, 8, wide)));
+    return checks;
+}
+
+// ---------------------------------------------------------------- the streams of an indexed query
+
+std::vector<Check> queryStreamChecks()
+{
+    std::vector<Check> checks;
+    const DeviceExtras device = transformFeedbackDevice();
+    // The pool of the stream type, beside the pools of an occlusion and of a timestamp query.
+    const Fixture pools = all({recording(), queryPoolOf({VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT, 4}),
+        queryPoolOf({VK_QUERY_TYPE_OCCLUSION, 4}, otherQueryPoolId), queryPoolOf({VK_QUERY_TYPE_TIMESTAMP, 4}, timestampPoolId)});
+    const auto begun = [pools](std::uint64_t pool, std::uint32_t query, std::function<std::uint32_t(const Limits&)> index) -> Fixture {
+        return [=](Session& session, const Limits& limits) {
+            pools(session, limits);
+            send(session, [&](Stream& s) { encodeBeginQueryIndexed(s, commandBufferId, pool, query, index(limits)); });
+        };
+    };
+    const auto begin = [](std::uint64_t pool, std::uint32_t query, std::function<std::uint32_t(const Limits&)> index) -> Call {
+        return [=](Stream& s, const Limits& l, bool) { encodeBeginQueryIndexed(s, commandBufferId, pool, query, index(l)); };
+    };
+    const auto end = [](std::uint64_t pool, std::uint32_t query, std::function<std::uint32_t(const Limits&)> index) -> Call {
+        return [=](Stream& s, const Limits& l, bool) { encodeEndQueryIndexed(s, commandBufferId, pool, query, index(l)); };
+    };
+    using Index = std::function<std::uint32_t(const Limits&)>;
+    const Index zero = [](const Limits&) { return 0U; };
+    const Index one = [](const Limits&) { return 1U; };
+    const Index last = [](const Limits& l) { return l.maxTransformFeedbackStreams - 1; };
+    const Index past = [](const Limits& l) { return l.maxTransformFeedbackStreams; };
+    const Index wide = [](const Limits&) { return 0xffffffffU; };
+
+    checks.push_back(recordingCheck("begin-indexed-query-of-a-stream-past-the-last", "vkCmdBeginQueryIndexedEXT",
+        "VUID-vkCmdBeginQueryIndexedEXT-queryType-02339", device, pools, begin(queryPoolId, 0, last),
+        begin(queryPoolId, 0, past)));
+    checks.push_back(recordingCheck("begin-indexed-query-of-a-stream-past-the-last-by-a-wide-number",
+        "vkCmdBeginQueryIndexedEXT", "VUID-vkCmdBeginQueryIndexedEXT-queryType-02339", device, pools,
+        begin(queryPoolId, 0, last), begin(queryPoolId, 0, wide)));
+    checks.push_back(recordingCheck("begin-indexed-query-of-a-stream-on-a-pool-of-no-streams", "vkCmdBeginQueryIndexedEXT",
+        "VUID-vkCmdBeginQueryIndexedEXT-queryType-06692", device, pools, begin(otherQueryPoolId, 0, zero),
+        begin(otherQueryPoolId, 0, one)));
+    checks.push_back(recordingCheck("begin-indexed-query-past-the-pool", "vkCmdBeginQueryIndexedEXT",
+        "VUID-vkCmdBeginQueryIndexedEXT-query-00802", device, pools, begin(queryPoolId, 3, zero), begin(queryPoolId, 4, zero)));
+    checks.push_back(recordingCheck("begin-indexed-query-on-a-timestamp-pool", "vkCmdBeginQueryIndexedEXT",
+        "VUID-vkCmdBeginQueryIndexedEXT-queryType-02804", device, pools, begin(queryPoolId, 0, zero),
+        begin(timestampPoolId, 0, zero)));
+
+    checks.push_back(recordingCheck("end-indexed-query-of-a-stream-past-the-last", "vkCmdEndQueryIndexedEXT",
+        "VUID-vkCmdEndQueryIndexedEXT-queryType-06694", device, begun(queryPoolId, 0, last), end(queryPoolId, 0, last),
+        end(queryPoolId, 0, past)));
+    checks.push_back(recordingCheck("end-indexed-query-of-a-stream-on-a-pool-of-no-streams", "vkCmdEndQueryIndexedEXT",
+        "VUID-vkCmdEndQueryIndexedEXT-queryType-06695", device, begun(otherQueryPoolId, 0, zero),
+        end(otherQueryPoolId, 0, zero), end(otherQueryPoolId, 0, one)));
+    checks.push_back(recordingCheck("end-indexed-query-past-the-pool", "vkCmdEndQueryIndexedEXT",
+        "VUID-vkCmdEndQueryIndexedEXT-query-02343", device, begun(queryPoolId, 3, zero), end(queryPoolId, 3, zero),
+        end(queryPoolId, 4, zero)));
+
+    // A pool of the primitives generated has streams too, where the device offers the type.
+    const DeviceExtras generated = primitivesGeneratedDevice();
+    const Fixture generatedPool = all({recording(), queryPoolOf({VK_QUERY_TYPE_PRIMITIVES_GENERATED_EXT, 4})});
+    const Fixture generatedBegun = [generatedPool](Session& session, const Limits& limits) {
+        generatedPool(session, limits);
+        send(session, [](Stream& s) { encodeBeginQueryIndexed(s, commandBufferId, queryPoolId, 0, 0); });
+    };
+    checks.push_back(recordingCheck("begin-indexed-query-of-primitives-generated-of-a-stream-past-the-last",
+        "vkCmdBeginQueryIndexedEXT", "VUID-vkCmdBeginQueryIndexedEXT-queryType-06690", generated, generatedPool,
+        begin(queryPoolId, 0, zero), begin(queryPoolId, 0, past)));
+    checks.push_back(recordingCheck("end-indexed-query-of-primitives-generated-of-a-stream-past-the-last",
+        "vkCmdEndQueryIndexedEXT", "VUID-vkCmdEndQueryIndexedEXT-queryType-06694", generated, generatedBegun,
+        end(queryPoolId, 0, zero), end(queryPoolId, 0, past)));
+    return checks;
+}
+
+// ---------------------------------------------------------------- acceleration structure properties
+
+std::vector<Check> accelerationStructurePropertyChecks()
+{
+    std::vector<Check> checks;
+    const DeviceExtras device = rayTracingDevice();
+    // A pool of compacted sizes and one of occlusion queries, and the command buffer that writes them. A call of
+    // no structures is the nearest valid one, and the checks read the type, the pool and the range.
+    const Fixture pools = all({recording(), queryPoolOf({VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR, 4}),
+        queryPoolOf({VK_QUERY_TYPE_OCCLUSION, 4}, otherQueryPoolId)});
+    const auto write = [](std::uint32_t count, VkQueryType type, std::uint64_t pool, std::uint32_t first) -> Call {
+        return [=](Stream& s, const Limits&, bool) {
+            encodeWriteAccelerationStructureProperties(s, commandBufferId, 0, count, type, pool, first);
+        };
+    };
+    constexpr const char* command = "vkCmdWriteAccelerationStructuresPropertiesKHR";
+    constexpr VkQueryType compacted = VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR;
+    checks.push_back(recordingCheck("write-acceleration-structure-properties-of-a-type-no-structure-has", command,
+        "VUID-vkCmdWriteAccelerationStructuresPropertiesKHR-queryType-06742", device, pools,
+        write(0, compacted, queryPoolId, 0), write(0, VK_QUERY_TYPE_OCCLUSION, queryPoolId, 0)));
+    checks.push_back(recordingCheck("write-acceleration-structure-properties-to-a-pool-of-another-type", command,
+        "VUID-vkCmdWriteAccelerationStructuresPropertiesKHR-queryPool-02493", device, pools,
+        write(0, compacted, queryPoolId, 0), write(0, compacted, otherQueryPoolId, 0)));
+    // The range is read before the structures are, and a structure of the call is a real one, which a row cannot
+    // make without a device that builds them: the rows name a first query past the pool, for no structures.
+    checks.push_back(recordingCheck("write-acceleration-structure-properties-from-a-query-past-the-pool", command,
+        "VUID-vkCmdWriteAccelerationStructuresPropertiesKHR-query-04880", device, pools,
+        write(0, compacted, queryPoolId, 4), write(0, compacted, queryPoolId, 5)));
+    checks.push_back(recordingCheck("write-acceleration-structure-properties-from-a-query-past-the-pool-by-a-wide-number",
+        command, "VUID-vkCmdWriteAccelerationStructuresPropertiesKHR-query-04880", device, pools,
+        write(0, compacted, queryPoolId, 4), write(0, compacted, queryPoolId, 0xfffffffeU)));
+    // The four types of the extensions, each a type that a call of no structures may write.
+    for (const auto& [name, type, typeDevice] :
+        {std::tuple{"the-compacted-size", compacted, device},
+            std::tuple{"the-serialization-size", VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SERIALIZATION_SIZE_KHR, device},
+            std::tuple{"the-size", VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SIZE_KHR, sizeQueryDevice()},
+            std::tuple{"the-bottom-level-pointers",
+                VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SERIALIZATION_BOTTOM_LEVEL_POINTERS_KHR, sizeQueryDevice()}}) {
+        checks.push_back(controls(keep(std::string("write-acceleration-structure-properties-of-") + name), typeDevice,
+            all({recording(), queryPoolOf({type, 4})}), write(0, type, queryPoolId, 0)));
+    }
+    return checks;
+}
+
+// ---------------------------------------------------------------- the subpasses of a render pass
+
+using Step = std::function<void(Stream&)>;
+
+// The image of as many layers, its view, a render pass of the subpasses (made as version 2 or version 1) and a
+// framebuffer of it, a pool with two primary command buffers that are recording, A (commandBufferId) and B
+// (otherCommandBufferId), and two secondary ones that have not begun.
+Fixture passAndBuffers(bool version2, std::vector<SubpassSpec> subpasses, std::uint32_t layers = 1)
+{
+    return [=](Session& session, const Limits& limits) {
+        ImageSpec image;
+        image.arrayLayers = layers;
+        imageWithView(image)(session, limits);
+        send(session, [&](Stream& s) {
+            RenderPassSpec spec;
+            spec.subpasses = subpasses;
+            const bool views = std::any_of(subpasses.begin(), subpasses.end(),
+                [](const SubpassSpec& subpass) { return subpass.viewMask != 0; });
+            if (!version2 && views)
+                spec.multiview = std::make_pair(static_cast<std::uint32_t>(subpasses.size()), 0U);
+            encodeCreateRenderPass(s, deviceId, spec, version2, renderPassId);
+            encodeFramebuffer(s);
+            encodePool(s);
+            encodeRecordingCommandBuffer(s);
+            encodeAllocateCommandBuffer(s, otherCommandBufferId, VK_COMMAND_BUFFER_LEVEL_PRIMARY);
+            encodeBeginCommandBuffer(s, otherCommandBufferId, BeginSpec {});
+            encodeAllocateCommandBuffer(s, secondaryCommandBufferId, VK_COMMAND_BUFFER_LEVEL_SECONDARY);
+            encodeAllocateCommandBuffer(s, otherSecondaryCommandBufferId, VK_COMMAND_BUFFER_LEVEL_SECONDARY);
+        });
+    };
+}
+
+// What the command buffers have recorded when the row starts.
+Fixture arranged(std::vector<Step> steps)
+{
+    return [steps = std::move(steps)](Session& session, const Limits&) {
+        send(session, [&steps](Stream& s) {
+            for (const Step& step : steps)
+                step(s);
+        });
+    };
+}
+
+Step beginsPass(std::uint64_t commandBuffer, bool version2)
+{
+    return [=](Stream& s) { encodeBeginPass(s, commandBuffer, version2, renderPassId, framebufferId); };
+}
+Step advances(std::uint64_t commandBuffer, bool version2)
+{
+    return [=](Stream& s) { encodeNextSubpass(s, commandBuffer, version2); };
+}
+Step beginsRendering(std::uint64_t commandBuffer, std::uint32_t viewMask = 0)
+{
+    return [=](Stream& s) {
+        RenderingSpec spec;
+        spec.view = viewId;
+        spec.viewMask = viewMask;
+        encodeBeginRendering(s, commandBuffer, spec);
+    };
+}
+// A secondary command buffer that continues the render pass at its first subpass.
+Step continuesPass(std::uint64_t commandBuffer)
+{
+    return [=](Stream& s) {
+        BeginSpec spec;
+        spec.flags = VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT;
+        spec.inheritance = true;
+        spec.renderPass = renderPassId;
+        encodeBeginCommandBuffer(s, commandBuffer, spec);
+    };
+}
+// A secondary command buffer that continues the render pass at the subpass named.
+Step continuesSubpass(std::uint64_t commandBuffer, std::uint32_t subpass)
+{
+    return [=](Stream& s) {
+        BeginSpec spec;
+        spec.flags = VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT;
+        spec.inheritance = true;
+        spec.renderPass = renderPassId;
+        spec.subpass = subpass;
+        encodeBeginCommandBuffer(s, commandBuffer, spec);
+    };
+}
+// A secondary command buffer that continues a rendering of the views.
+Step continuesRendering(std::uint64_t commandBuffer, std::uint32_t viewMask = 0)
+{
+    return [=](Stream& s) {
+        BeginSpec spec;
+        spec.flags = VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT;
+        spec.inheritance = true;
+        spec.colorCount = 1;
+        spec.viewMask = viewMask;
+        encodeBeginCommandBuffer(s, commandBuffer, spec);
+    };
+}
+// A primary command buffer that begins again, which leaves every render pass instance it was in.
+Step beginsAgain(std::uint64_t commandBuffer)
+{
+    return [=](Stream& s) { encodeBeginCommandBuffer(s, commandBuffer, BeginSpec {}); };
+}
+// A secondary command buffer that records outside of any render pass.
+Step recordsSecondary(std::uint64_t commandBuffer)
+{
+    return [=](Stream& s) {
+        BeginSpec spec;
+        spec.inheritance = true;
+        encodeBeginCommandBuffer(s, commandBuffer, spec);
+    };
+}
+
+std::vector<Check> subpassChecks()
+{
+    std::vector<Check> checks;
+    const DeviceExtras plain = plainDevice();
+    const DeviceExtras rendering = renderingDevice();
+    const std::vector<SubpassSpec> two = {SubpassSpec {}, SubpassSpec {}};
+    constexpr std::uint64_t A = commandBufferId, B = otherCommandBufferId, firstSecondary = secondaryCommandBufferId;
+
+    for (const bool v2 : {false, true}) {
+        const std::string suffix = v2 ? "-2" : "";
+        const std::string next = v2 ? "vkCmdNextSubpass2" : "vkCmdNextSubpass";
+        const std::string end = v2 ? "vkCmdEndRenderPass2" : "vkCmdEndRenderPass";
+        const std::string begin = v2 ? "vkCmdBeginRenderPass2" : "vkCmdBeginRenderPass";
+        const auto rule = [](const std::string& command, const char* name) {
+            return keep("VUID-" + command + "-" + name);
+        };
+        const auto nextOf = [v2](std::uint64_t commandBuffer) -> Call {
+            return [=](Stream& s, const Limits&, bool) { encodeNextSubpass(s, commandBuffer, v2); };
+        };
+        const auto endOf = [v2](std::uint64_t commandBuffer) -> Call {
+            return [=](Stream& s, const Limits&, bool) { encodeEndRenderPass(s, commandBuffer, v2); };
+        };
+        const auto beginOf = [v2](std::uint64_t commandBuffer) -> Call {
+            return [=](Stream& s, const Limits&, bool) {
+                encodeBeginPass(s, commandBuffer, v2, renderPassId, framebufferId);
+            };
+        };
+        const auto scene = [&](std::vector<Step> steps) { return all({passAndBuffers(v2, two), arranged(std::move(steps))}); };
+        const auto row = [&](const std::string& name, const std::string& command, const std::string& ruleName,
+                              const DeviceExtras& device, std::vector<Step> steps, Call valid, Call invalid) {
+            checks.push_back(recordingCheck(keep(name), keep(command), rule(command, ruleName.c_str()), device,
+                scene(std::move(steps)), std::move(valid), std::move(invalid)));
+        };
+
+        // vkCmdNextSubpass: past the last subpass, outside a render pass, in a secondary command buffer, and in a
+        // rendering.
+        row("next-subpass" + suffix + "-past-the-last-subpass", next, v2 ? "None-03102" : "None-00909", plain,
+            {beginsPass(A, v2)}, nextOf(A), nextOf(A));
+        row("next-subpass" + suffix + "-outside-a-render-pass", next, "renderpass", plain, {beginsPass(A, v2)},
+            nextOf(A), nextOf(B));
+        row("next-subpass" + suffix + "-in-a-secondary-command-buffer-that-records-outside-a-render-pass", next,
+            "renderpass", plain, {beginsPass(A, v2), recordsSecondary(firstSecondary)}, nextOf(A),
+            nextOf(firstSecondary));
+        row("next-subpass" + suffix + "-in-a-secondary-command-buffer-that-continues-a-render-pass", next,
+            "bufferlevel", plain, {beginsPass(A, v2), continuesPass(firstSecondary)}, nextOf(A), nextOf(firstSecondary));
+        row("next-subpass" + suffix + "-inside-a-rendering", next, v2 ? "None-03102" : "None-00909", rendering,
+            {beginsPass(A, v2), beginsRendering(B)}, nextOf(A), nextOf(B));
+
+        // vkCmdEndRenderPass: before the last subpass, outside a render pass, in a secondary command buffer, and in
+        // a rendering.
+        row("end-render-pass" + suffix + "-before-the-last-subpass", end, v2 ? "None-03103" : "None-00910", plain,
+            {beginsPass(A, v2), advances(A, v2), beginsPass(B, v2)}, endOf(A), endOf(B));
+        row("end-render-pass" + suffix + "-outside-a-render-pass", end, "renderpass", plain,
+            {beginsPass(A, v2), advances(A, v2)}, endOf(A), endOf(B));
+        row("end-render-pass" + suffix + "-in-a-secondary-command-buffer-that-records-outside-a-render-pass", end,
+            "renderpass", plain, {beginsPass(A, v2), advances(A, v2), recordsSecondary(firstSecondary)}, endOf(A),
+            endOf(firstSecondary));
+        row("end-render-pass" + suffix + "-in-a-secondary-command-buffer-that-continues-a-render-pass", end,
+            "bufferlevel", plain, {beginsPass(A, v2), advances(A, v2), continuesPass(firstSecondary)}, endOf(A),
+            endOf(firstSecondary));
+        row("end-render-pass" + suffix + "-inside-a-rendering", end, v2 ? "None-06171" : "None-06170", rendering,
+            {beginsPass(A, v2), advances(A, v2), beginsRendering(B)}, endOf(A), endOf(B));
+
+        // vkCmdBeginRenderPass: inside a render pass, inside a rendering, and in a secondary command buffer.
+        row("begin-render-pass" + suffix + "-inside-a-render-pass", begin, "renderpass", plain, {beginsPass(B, v2)},
+            beginOf(A), beginOf(B));
+        row("begin-render-pass" + suffix + "-inside-a-rendering", begin, "renderpass", rendering,
+            {beginsRendering(B)}, beginOf(A), beginOf(B));
+        row("begin-render-pass" + suffix + "-in-a-secondary-command-buffer", begin, "bufferlevel", plain,
+            {recordsSecondary(firstSecondary)}, beginOf(A), beginOf(firstSecondary));
+        row("begin-render-pass" + suffix + "-in-a-secondary-command-buffer-that-continues-a-render-pass", begin,
+            "bufferlevel", plain, {continuesPass(firstSecondary)}, beginOf(A), beginOf(firstSecondary));
+
+        // The continue bit of a primary command buffer names nothing: it records outside of every render pass.
+        checks.push_back(controls(keep("begin-render-pass" + suffix + "-in-a-primary-command-buffer-begun-with-continue"),
+            plain, scene({continuesPass(B)}), beginOf(B)));
+
+        // A command buffer that begins again is outside of the render pass instance it was in.
+        row("next-subpass" + suffix + "-after-the-command-buffer-began-again", next, "renderpass", plain,
+            {beginsPass(A, v2), beginsPass(B, v2), beginsAgain(B)}, nextOf(A), nextOf(B));
+        row("end-render-pass" + suffix + "-after-the-command-buffer-began-again", end, "renderpass", plain,
+            {beginsPass(A, v2), advances(A, v2), beginsPass(B, v2), advances(B, v2), beginsAgain(B)}, endOf(A),
+            endOf(B));
+    }
+
+    // vkCmdBeginRendering and vkCmdEndRendering against the scope of the command buffer.
+    const auto sceneOf = [&](std::vector<Step> steps) { return all({passAndBuffers(false, two), arranged(std::move(steps))}); };
+    const auto beginRendering = [](std::uint64_t commandBuffer) -> Call {
+        return [=](Stream& s, const Limits&, bool) {
+            RenderingSpec spec;
+            spec.view = viewId;
+            encodeBeginRendering(s, commandBuffer, spec);
+        };
+    };
+    const auto endRendering = [](std::uint64_t commandBuffer) -> Call {
+        return [=](Stream& s, const Limits&, bool) { encodeEndRendering(s, commandBuffer); };
+    };
+    const auto renderingRow = [&](const char* name, const char* command, const char* rule, std::vector<Step> steps,
+                                   Call valid, Call invalid) {
+        checks.push_back(recordingCheck(name, command, rule, rendering, sceneOf(std::move(steps)), std::move(valid),
+            std::move(invalid)));
+    };
+    renderingRow("begin-rendering-inside-a-render-pass", "vkCmdBeginRendering", "VUID-vkCmdBeginRendering-renderpass",
+        {beginsPass(B, false)}, beginRendering(A), beginRendering(B));
+    renderingRow("begin-rendering-inside-a-rendering", "vkCmdBeginRendering", "VUID-vkCmdBeginRendering-renderpass",
+        {beginsRendering(B)}, beginRendering(A), beginRendering(B));
+    renderingRow("begin-rendering-in-a-secondary-command-buffer-that-continues-a-render-pass", "vkCmdBeginRendering",
+        "VUID-vkCmdBeginRendering-renderpass", {continuesPass(firstSecondary)}, beginRendering(A),
+        beginRendering(firstSecondary));
+    renderingRow("begin-rendering-in-a-secondary-command-buffer-that-continues-a-rendering", "vkCmdBeginRendering",
+        "VUID-vkCmdBeginRendering-renderpass", {continuesRendering(firstSecondary)}, beginRendering(A),
+        beginRendering(firstSecondary));
+    renderingRow("end-rendering-outside-a-rendering", "vkCmdEndRendering", "VUID-vkCmdEndRendering-renderpass",
+        {beginsRendering(A)}, endRendering(A), endRendering(B));
+    renderingRow("end-rendering-inside-a-render-pass", "vkCmdEndRendering", "VUID-vkCmdEndRendering-None-06161",
+        {beginsRendering(A), beginsPass(B, false)}, endRendering(A), endRendering(B));
+    renderingRow("end-rendering-in-a-secondary-command-buffer-that-continues-a-render-pass", "vkCmdEndRendering",
+        "VUID-vkCmdEndRendering-commandBuffer-06162", {beginsRendering(A), continuesPass(firstSecondary)},
+        endRendering(A), endRendering(firstSecondary));
+    renderingRow("end-rendering-in-a-secondary-command-buffer-that-continues-a-rendering", "vkCmdEndRendering",
+        "VUID-vkCmdEndRendering-commandBuffer-06162", {beginsRendering(A), continuesRendering(firstSecondary)},
+        endRendering(A), endRendering(firstSecondary));
+    // Where the pass or the rendering has ended the buffer is outside of any, and begins another.
+    checks.push_back(recordingCheck("begin-rendering-after-the-end-of-a-render-pass", "vkCmdBeginRendering",
+        "VUID-vkCmdBeginRendering-renderpass", rendering, sceneOf({beginsPass(A, false), advances(A, false)}),
+        [](Stream& s, const Limits&, bool) {
+            encodeEndRenderPass(s, commandBufferId, false);
+            RenderingSpec spec;
+            spec.view = viewId;
+            encodeBeginRendering(s, commandBufferId, spec);
+            encodeEndRendering(s, commandBufferId);
+            encodeBeginPass(s, commandBufferId, false, renderPassId, framebufferId);
+        },
+        beginRendering(A)));
+    return checks;
+}
+
+// ---------------------------------------------------------------- the subpass a begin names
+
+std::vector<Check> inheritedSubpassChecks()
+{
+    std::vector<Check> checks;
+    const auto begin = [](std::uint64_t commandBuffer, std::uint32_t subpass) -> Call {
+        return [=](Stream& s, const Limits&, bool) {
+            BeginSpec spec;
+            spec.flags = VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT;
+            spec.inheritance = true;
+            spec.renderPass = renderPassId;
+            spec.subpass = subpass;
+            encodeBeginCommandBuffer(s, commandBuffer, spec);
+        };
+    };
+    const Fixture target = all({renderPassOnly(), unbegun()});
+    checks.push_back(recordingCheck("begin-secondary-command-buffer-in-a-subpass-past-the-last", "vkBeginCommandBuffer",
+        "VUID-VkCommandBufferBeginInfo-flags-06001", plainDevice(), target, begin(secondaryCommandBufferId, 0),
+        begin(otherSecondaryCommandBufferId, 1)));
+    checks.push_back(recordingCheck("begin-secondary-command-buffer-in-a-subpass-by-a-wide-number", "vkBeginCommandBuffer",
+        "VUID-VkCommandBufferBeginInfo-flags-06001", plainDevice(), target, begin(secondaryCommandBufferId, 0),
+        begin(otherSecondaryCommandBufferId, 0xffffffffU)));
+    // The subpass a pipeline is made for.
+    const auto pipeline = [](std::uint32_t subpass, bool reply) -> Call {
+        return [=](Stream& s, const Limits&, bool replyWanted) {
+            GraphicsSpec spec = basePipeline();
+            spec.renderPass = renderPassId;
+            spec.subpass = subpass;
+            encodeCreateGraphicsPipeline(s, deviceId, spec, reply ? validId : invalidId, reply && replyWanted);
+        };
+    };
+    const Fixture pipelineTarget = all({pipelineLayout(), renderPassOnly()});
+    checks.push_back({"graphics-pipeline-for-a-subpass-past-the-last", graphicsCommand,
+        "VUID-VkGraphicsPipelineCreateInfo-renderPass-06046", plainDevice(), pipelineTarget, pipeline(0, true),
+        pipeline(1, false), true});
+    checks.push_back({"graphics-pipeline-for-a-subpass-by-a-wide-number", graphicsCommand,
+        "VUID-VkGraphicsPipelineCreateInfo-renderPass-06046", plainDevice(), pipelineTarget, pipeline(0, true),
+        pipeline(0xffffffffU, false), true});
+    return checks;
+}
+
+// ---------------------------------------------------------------- queries of a pass of several views
+
+// The views of a query: a query that a pass of two views begins takes two queries of the pool, so the last query
+// of a pool of four that it can name is the third.
+Fixture whereViewsAreQueried(Fixture inner)
+{
+    return [inner = std::move(inner)](Session& session, const Limits& limits) {
+        if (!multiviewQueriesAsked())
+            skipRow("queries inside of a pass of several views are sent only when UML_TEST_VENUS_MULTIVIEW_QUERIES=1");
+        inner(session, limits);
+    };
+}
+
+std::vector<Check> viewQueryChecks()
+{
+    std::vector<Check> checks;
+    const DeviceExtras device = multiviewDevice();
+    constexpr std::uint64_t A = commandBufferId, B = otherCommandBufferId, firstSecondary = secondaryCommandBufferId,
+                            otherSecondary = otherSecondaryCommandBufferId;
+    constexpr std::uint32_t views = 0b11;
+    SubpassSpec viewed;
+    viewed.viewMask = views;
+    const Fixture pools = all({queryPoolOf({VK_QUERY_TYPE_OCCLUSION, 4}),
+        queryPoolOf({VK_QUERY_TYPE_TIMESTAMP, 4}, timestampPoolId)});
+    // The two queries a pass of two views begins and ends, and the one past what the pool leaves.
+    const auto begun = [](std::uint64_t commandBuffer, std::uint32_t query) -> Step {
+        return [=](Stream& s) { encodeBeginQuery(s, commandBuffer, queryPoolId, query); };
+    };
+    const auto beginAndEnd = [](std::uint64_t commandBuffer, std::uint32_t query) -> Call {
+        return [=](Stream& s, const Limits&, bool) {
+            encodeBeginQuery(s, commandBuffer, queryPoolId, query);
+            encodeEndQuery(s, commandBuffer, queryPoolId, query);
+        };
+    };
+    const auto begin = [](std::uint64_t commandBuffer, std::uint32_t query) -> Call {
+        return [=](Stream& s, const Limits&, bool) { encodeBeginQuery(s, commandBuffer, queryPoolId, query); };
+    };
+    const auto end = [](std::uint64_t commandBuffer, std::uint32_t query) -> Call {
+        return [=](Stream& s, const Limits&, bool) { encodeEndQuery(s, commandBuffer, queryPoolId, query); };
+    };
+    const auto timestamp = [](std::uint64_t commandBuffer, bool version2, std::uint32_t query) -> Call {
+        return [=](Stream& s, const Limits&, bool) {
+            encodeWriteTimestamp(s, commandBuffer, version2, timestampPoolId, query);
+        };
+    };
+    const auto scene = [&](bool v2, std::vector<SubpassSpec> subpasses, std::vector<Step> steps) {
+        return whereViewsAreQueried(all({passAndBuffers(v2, std::move(subpasses), 2), pools, arranged(std::move(steps))}));
+    };
+    const auto row = [&](const std::string& name, const char* command, const char* rule, Fixture fixture, Call valid,
+                          Call invalid) {
+        checks.push_back(recordingCheck(keep(name), command, rule, device, std::move(fixture), std::move(valid),
+            std::move(invalid)));
+    };
+
+    DeviceExtras indexedDevice = multiviewDevice();
+    indexedDevice.extensions = {VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME};
+    const auto indexedRow = [&](const std::string& name, const char* command, const char* rule, Fixture fixture,
+                                 Call valid, Call invalid) {
+        checks.push_back(recordingCheck(keep(name), command, rule, indexedDevice, std::move(fixture), std::move(valid),
+            std::move(invalid)));
+    };
+
+    for (const bool v2 : {false, true}) {
+        const std::string pass = v2 ? "a-render-pass-2-of-two-views" : "a-render-pass-of-two-views";
+        // A subpass that has no view mask renders one view: the query one past the pool is outside it.
+        row(std::string("begin-query-past-the-pool-inside-") + (v2 ? "a-render-pass-2-of-no-views" : "a-render-pass-of-no-views"),
+            "vkCmdBeginQuery", "VUID-vkCmdBeginQuery-query-00802",
+            all({passAndBuffers(v2, {SubpassSpec {}}, 2), pools, arranged({beginsPass(A, v2)})}), beginAndEnd(A, 3),
+            begin(A, 4));
+        row("begin-query-inside-" + pass, "vkCmdBeginQuery", "VUID-vkCmdBeginQuery-query-00808",
+            scene(v2, {viewed}, {beginsPass(A, v2)}), beginAndEnd(A, 2), begin(A, 3));
+        row("end-query-inside-" + pass, "vkCmdEndQuery", "VUID-vkCmdEndQuery-query-00812",
+            scene(v2, {viewed}, {beginsPass(A, v2), begun(A, 2)}), end(A, 2), end(A, 3));
+        row("write-timestamp-inside-" + pass, "vkCmdWriteTimestamp", "VUID-vkCmdWriteTimestamp-query-00831",
+            scene(v2, {viewed}, {beginsPass(A, v2)}), timestamp(A, false, 2), timestamp(A, false, 3));
+        row("write-timestamp-2-inside-" + pass, "vkCmdWriteTimestamp2", "VUID-vkCmdWriteTimestamp2-query-03865",
+            scene(v2, {viewed}, {beginsPass(A, v2)}), timestamp(A, true, 2), timestamp(A, true, 3));
+        // The commands of an indexed query take the same views, on a device that has the extension.
+        indexedRow("begin-query-indexed-inside-" + pass, "vkCmdBeginQueryIndexedEXT",
+            "VUID-vkCmdBeginQueryIndexedEXT-query-00808", scene(v2, {viewed}, {beginsPass(A, v2)}),
+            [](Stream& s, const Limits&, bool) {
+                encodeBeginQueryIndexed(s, A, queryPoolId, 2, 0);
+                encodeEndQueryIndexed(s, A, queryPoolId, 2, 0);
+            },
+            [](Stream& s, const Limits&, bool) { encodeBeginQueryIndexed(s, A, queryPoolId, 3, 0); });
+        indexedRow("end-query-indexed-inside-" + pass, "vkCmdEndQueryIndexedEXT",
+            "VUID-vkCmdEndQueryIndexedEXT-query-02345",
+            scene(v2, {viewed}, {beginsPass(A, v2), [](Stream& s) { encodeBeginQueryIndexed(s, A, queryPoolId, 2, 0); }}),
+            [](Stream& s, const Limits&, bool) { encodeEndQueryIndexed(s, A, queryPoolId, 2, 0); },
+            [](Stream& s, const Limits&, bool) { encodeEndQueryIndexed(s, A, queryPoolId, 3, 0); });
+        // The views of the subpass the buffer is in: one in the first, two in the second.
+        SubpassSpec single;
+        single.viewMask = 1;
+        row("begin-query-after-the-next-subpass-of-" + pass, "vkCmdBeginQuery", "VUID-vkCmdBeginQuery-query-00808",
+            scene(v2, {single, viewed}, {beginsPass(A, v2)}),
+            [=](Stream& s, const Limits&, bool) {
+                encodeBeginQuery(s, A, queryPoolId, 3);
+                encodeEndQuery(s, A, queryPoolId, 3);
+                encodeNextSubpass(s, A, v2);
+            },
+            begin(A, 3));
+        // The views of a pass that was left open are none for a buffer that begins again.
+        row("begin-query-after-the-command-buffer-began-again-in-" + pass, "vkCmdBeginQuery",
+            "VUID-vkCmdBeginQuery-query-00808",
+            scene(v2, {viewed}, {beginsPass(A, v2), beginsPass(B, v2), beginsAgain(B)}), beginAndEnd(B, 3), begin(A, 3));
+        // The views of a pass that has ended are none: a buffer outside of a pass counts one.
+        checks.push_back(controls(keep("begin-query-after-the-end-of-" + pass), device,
+            scene(v2, {viewed}, {beginsPass(A, v2)}),
+            [=](Stream& s, const Limits&, bool) {
+                encodeEndRenderPass(s, A, v2);
+                encodeBeginQuery(s, A, queryPoolId, 3);
+                encodeEndQuery(s, A, queryPoolId, 3);
+            }));
+        // A secondary command buffer that continues a subpass of two views.
+        row("begin-query-in-a-secondary-command-buffer-that-continues-" + pass, "vkCmdBeginQuery",
+            "VUID-vkCmdBeginQuery-query-00808", scene(v2, {viewed}, {continuesPass(firstSecondary)}),
+            beginAndEnd(firstSecondary, 2), begin(firstSecondary, 3));
+        // The views are those of the subpass it continues: one in the first, two in the second.
+        row("begin-query-in-a-secondary-command-buffer-that-continues-the-second-subpass-of-" + pass,
+            "vkCmdBeginQuery", "VUID-vkCmdBeginQuery-query-00808",
+            scene(v2, {single, viewed}, {continuesSubpass(firstSecondary, 0), continuesSubpass(otherSecondary, 1)}),
+            beginAndEnd(firstSecondary, 3), begin(otherSecondary, 3));
+    }
+
+    // A rendering of two views, and a secondary command buffer that continues one.
+    const auto plainRenderingScene = [&](std::vector<Step> steps) {
+        return all({passAndBuffers(true, {SubpassSpec {}}, 2), pools, arranged(std::move(steps))});
+    };
+    const auto renderingScene = [&](std::vector<Step> steps) { return whereViewsAreQueried(plainRenderingScene(std::move(steps))); };
+    // A rendering of no views counts one: the query one past the pool is outside it.
+    row("begin-query-past-the-pool-inside-a-rendering-of-no-views", "vkCmdBeginQuery", "VUID-vkCmdBeginQuery-query-00802",
+        plainRenderingScene({beginsRendering(A)}), beginAndEnd(A, 3), begin(A, 4));
+    row("begin-query-inside-a-rendering-of-two-views", "vkCmdBeginQuery", "VUID-vkCmdBeginQuery-query-00808",
+        renderingScene({beginsRendering(A, views)}), beginAndEnd(A, 2), begin(A, 3));
+    row("end-query-inside-a-rendering-of-two-views", "vkCmdEndQuery", "VUID-vkCmdEndQuery-query-00812",
+        renderingScene({beginsRendering(A, views), begun(A, 2)}), end(A, 2), end(A, 3));
+    indexedRow("begin-query-indexed-inside-a-rendering-of-two-views", "vkCmdBeginQueryIndexedEXT",
+        "VUID-vkCmdBeginQueryIndexedEXT-query-00808", renderingScene({beginsRendering(A, views)}),
+        [](Stream& s, const Limits&, bool) {
+            encodeBeginQueryIndexed(s, A, queryPoolId, 2, 0);
+            encodeEndQueryIndexed(s, A, queryPoolId, 2, 0);
+        },
+        [](Stream& s, const Limits&, bool) { encodeBeginQueryIndexed(s, A, queryPoolId, 3, 0); });
+    indexedRow("end-query-indexed-inside-a-rendering-of-two-views", "vkCmdEndQueryIndexedEXT",
+        "VUID-vkCmdEndQueryIndexedEXT-query-02345",
+        renderingScene({beginsRendering(A, views), [](Stream& s) { encodeBeginQueryIndexed(s, A, queryPoolId, 2, 0); }}),
+        [](Stream& s, const Limits&, bool) { encodeEndQueryIndexed(s, A, queryPoolId, 2, 0); },
+        [](Stream& s, const Limits&, bool) { encodeEndQueryIndexed(s, A, queryPoolId, 3, 0); });
+    row("begin-query-in-a-secondary-command-buffer-that-continues-a-rendering-of-two-views", "vkCmdBeginQuery",
+        "VUID-vkCmdBeginQuery-query-00808", renderingScene({continuesRendering(firstSecondary, views)}),
+        beginAndEnd(firstSecondary, 2), begin(firstSecondary, 3));
+    checks.push_back(controls("begin-query-after-the-end-of-a-rendering-of-two-views", device,
+        renderingScene({beginsRendering(A, views)}),
+        [](Stream& s, const Limits&, bool) {
+            encodeEndRendering(s, A);
+            encodeBeginQuery(s, A, queryPoolId, 3);
+            encodeEndQuery(s, A, queryPoolId, 3);
+        }));
+    return checks;
+}
+
 // ---------------------------------------------------------------- rows
 
 const std::vector<Row>& rows()
@@ -4095,6 +5113,16 @@ const std::vector<Row>& rows()
             for (Check& check : more)
                 checks.push_back(std::move(check));
         };
+        // The checks of the queries and the subpasses come first: a run that stops at the first
+        // failing row reaches them soonest.
+        add(queryPoolCreateChecks());
+        add(queryResultChecks());
+        add(queryResetChecks());
+        add(queryRecordingChecks());
+        add(queryStreamChecks());
+        add(subpassChecks());
+        add(inheritedSubpassChecks());
+        add(viewQueryChecks());
         add(pipelineLayoutChecks());
         add(descriptorChecks());
         add(graphicsChecks());
@@ -4122,8 +5150,10 @@ const std::vector<Row>& rows()
         add(beginInfoChecks());
         // The device with ray tracing pipelines exists where the host is asked
         // for ray tracing; the test names each of these rows alone.
-        if (rayTracingAsked())
+        if (rayTracingAsked()) {
             add(rayTracingChecks());
+            add(accelerationStructurePropertyChecks());
+        }
 
         // A row whose device only some hosts offer skips on a host without it.
         std::vector<Row> table;

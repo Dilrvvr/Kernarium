@@ -113,6 +113,8 @@ enum Cmd : std::uint32_t {
     cmdSetViewportWithCount = 218, cmdSetScissorWithCount = 219,
     cmdPushDescriptorSet = 249, cmdSetVertexInputEXT = 255,
     cmdBeginConditionalRenderingEXT = 240, cmdBeginConditionalRendering2EXT = 363,
+    destroyQueryPool = 48, cmdWriteTimestamp = 130, cmdNextSubpass2 = 169, cmdEndRenderPass2 = 170,
+    cmdWriteAccelerationStructuresPropertiesKHR = 317,
     cmdBeginQuery = 127, cmdEndQuery = 128, cmdResetQueryPool = 129,
     cmdCopyQueryPoolResults = 131, cmdNextSubpass = 134, cmdWriteTimestamp2 = 205,
     cmdDrawIndirect = 108, cmdDrawIndexedIndirect = 109, cmdDispatchIndirect = 111,
@@ -247,6 +249,10 @@ inline void encodeChainedFields(Stream& s, std::uint32_t type, const DeviceExtra
     } else if (type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INLINE_UNIFORM_BLOCK_FEATURES) {
         // inlineUniformBlock on, and its update after bind off.
         for (const VkBool32 feature : {1, 0})
+            s.u32(feature);
+    } else if (type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES) {
+        // multiview on, and in geometry and tessellation shaders off.
+        for (const VkBool32 feature : {1, 0, 0})
             s.u32(feature);
     } else if (type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES) {
         // globalPriorityQuery to pushDescriptor, in the order the structure has

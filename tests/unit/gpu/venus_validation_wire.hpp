@@ -436,6 +436,9 @@ struct GraphicsSpec {
     bool repeatRendering = false;
     bool repeatDivisors = false;
     bool repeatColorWrite = false;
+    // The render pass the pipeline is made for, and its subpass.
+    std::uint64_t renderPass = 0;
+    std::uint32_t subpass = 0;
 };
 
 inline void encodeSpecialization(Stream& s, const SpecializationSpec& spec)
@@ -631,8 +634,8 @@ inline void encodeCreateGraphicsPipeline(Stream& s, std::uint64_t deviceId, cons
             s.u32(state);
     }
     s.u64(spec.layout);
-    s.u64(0);                                   // renderPass
-    s.u32(0);                                   // subpass
+    s.u64(spec.renderPass);
+    s.u32(spec.subpass);
     s.u64(0); s.u32(0);                         // base pipeline
     s.ptr(false);                               // pAllocator
     s.arraySize(1); s.u64(id);
@@ -717,6 +720,8 @@ struct SubpassSpec {
     bool shadingRateNone = false;
     // The depth and stencil resolve, twice.
     bool repeatDepthResolve = false;
+    // The views of the subpass (the multiview structure of a version 1 pass names them by subpass).
+    std::uint32_t viewMask = 0;
 };
 
 struct DependencySpec {
@@ -798,7 +803,7 @@ inline void encodeSubpass(Stream& s, const SubpassSpec& subpass, bool version2)
     s.u32(0);                                   // flags
     s.u32(VK_PIPELINE_BIND_POINT_GRAPHICS);
     if (version2)
-        s.u32(0);                               // viewMask
+        s.u32(subpass.viewMask);
     s.u32(static_cast<std::uint32_t>(subpass.inputs.size()));
     encodeAttachmentReferences(s, subpass.inputs, version2,
         version2 ? "VkSubpassDescription2.pInputAttachments" : "VkSubpassDescription.pInputAttachments");
@@ -826,12 +831,15 @@ inline void encodeCreateRenderPass(Stream& s, std::uint64_t deviceId, const Rend
         const std::uint32_t subpasses = spec.multiview->first;
         const std::uint32_t dependencies = spec.multiview->second;
         const std::uint32_t correlations = spec.correlationMasks;
+        std::vector<std::uint32_t> masks;
+        for (const SubpassSpec& subpass : spec.subpasses)
+            masks.push_back(subpass.viewMask);
         Chain multiview = {{VK_STRUCTURE_TYPE_RENDER_PASS_MULTIVIEW_CREATE_INFO,
-            [subpasses, dependencies, correlations](Stream& f) {
+            [subpasses, dependencies, correlations, masks](Stream& f) {
                 f.u32(subpasses);
                 if (encodeArraySize(f, "VkRenderPassMultiviewCreateInfo.pViewMasks", subpasses))
                     for (std::uint32_t i = 0; i < subpasses; ++i)
-                        f.u32(0);
+                        f.u32(i < masks.size() ? masks[i] : 0);
                 f.u32(dependencies);
                 if (encodeArraySize(f, "VkRenderPassMultiviewCreateInfo.pViewOffsets", dependencies))
                     for (std::uint32_t i = 0; i < dependencies; ++i)
@@ -1297,6 +1305,7 @@ struct RenderingSpec {
     std::uint32_t layerCount = 1;
     std::uint64_t view = 0;
     std::uint64_t depthView = 0;                // a depth attachment of this view, when not 0
+    std::uint32_t viewMask = 0;
 };
 
 inline void encodeBeginRendering(Stream& s, std::uint64_t commandBuffer, const RenderingSpec& spec)
@@ -1308,7 +1317,7 @@ inline void encodeBeginRendering(Stream& s, std::uint64_t commandBuffer, const R
     s.u32(0);                                   // flags
     encodeRect(s, 16, 16);
     s.u32(spec.layerCount);
-    s.u32(0);                                   // viewMask
+    s.u32(spec.viewMask);
     s.u32(spec.colorCount);
     s.arraySize(spec.colorCount);
     const auto attachment = [&s](std::uint64_t view) {
@@ -1380,6 +1389,9 @@ struct BeginSpec {
     std::optional<std::vector<std::uint32_t>> inputIndices;
     // The last structure of the chain, twice.
     bool repeatLast = false;
+    // The subpass the inheritance names, and the views of the inherited rendering.
+    std::uint32_t subpass = 0;
+    std::uint32_t viewMask = 0;
 };
 
 inline void encodeBeginCommandBuffer(Stream& s, std::uint64_t commandBuffer, const BeginSpec& spec,
@@ -1388,10 +1400,11 @@ inline void encodeBeginCommandBuffer(Stream& s, std::uint64_t commandBuffer, con
     Chain chain;
     if (spec.colorCount) {
         const std::uint32_t count = *spec.colorCount;
+        const std::uint32_t viewMask = spec.viewMask;
         chain.push_back({VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_RENDERING_INFO,
-            [count](Stream& f) {
+            [count, viewMask](Stream& f) {
                 f.u32(0);                       // flags
-                f.u32(0);                       // viewMask
+                f.u32(viewMask);
                 f.u32(count);
                 f.arraySize(count);
                 for (std::uint32_t i = 0; i < count; ++i)
@@ -1415,7 +1428,7 @@ inline void encodeBeginCommandBuffer(Stream& s, std::uint64_t commandBuffer, con
         encodeHead(s, VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO,
             repeatedLast(chain, spec.repeatLast));
         s.u64(spec.renderPass);
-        s.u32(0);                               // subpass
+        s.u32(spec.subpass);
         s.u64(0);                               // framebuffer
         s.u32(VK_FALSE); s.u32(0); s.u32(0);    // occlusion queries and statistics
     }
@@ -1493,6 +1506,201 @@ inline void encodeBeginRenderPass(Stream& s, std::uint64_t commandBuffer, bool v
     } else {
         s.u32(VK_SUBPASS_CONTENTS_INLINE);
     }
+}
+
+// vkCmdBeginRenderPass (version 1) or vkCmdBeginRenderPass2 of the pass and framebuffer, and of nothing else.
+inline void encodeBeginPass(Stream& s, std::uint64_t commandBuffer, bool version2, std::uint64_t renderPass,
+    std::uint64_t framebuffer)
+{
+    s.command(version2 ? cmdBeginRenderPass2 : cmdBeginRenderPass);
+    s.u64(commandBuffer);
+    s.ptr(true);
+    encodeHead(s, VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO);
+    s.u64(renderPass); s.u64(framebuffer);
+    encodeRect(s, 16, 16);
+    s.u32(1); s.arraySize(1);
+    encodeClearValue(s);
+    if (version2) {
+        s.ptr(true);
+        encodeHead(s, VK_STRUCTURE_TYPE_SUBPASS_BEGIN_INFO);
+        s.u32(VK_SUBPASS_CONTENTS_INLINE);
+    } else {
+        s.u32(VK_SUBPASS_CONTENTS_INLINE);
+    }
+}
+
+// ---------------------------------------------------------------- queries and the subpasses of a render pass
+
+struct QueryPoolSpec {
+    VkQueryType type = VK_QUERY_TYPE_OCCLUSION;
+    std::uint32_t count = 4;
+    std::uint32_t statistics = 0;               // pipeline statistics, of a pool of that type
+};
+
+inline void encodeCreateQueryPool(Stream& s, std::uint64_t deviceId, const QueryPoolSpec& spec,
+    std::uint64_t id, bool reply = false)
+{
+    s.command(createQueryPool, reply);
+    s.u64(deviceId);
+    s.ptr(true);
+    encodeHead(s, VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO);
+    s.u32(0);                                   // flags
+    s.u32(static_cast<std::uint32_t>(spec.type));
+    s.u32(spec.count);
+    s.u32(spec.statistics);
+    s.ptr(false);
+    s.ptr(true); s.u64(id);
+}
+
+// vkGetQueryPoolResults of `count` queries from `first`, into the `dataSize` bytes of the reply that the
+// command is given.
+inline void encodeGetQueryPoolResults(Stream& s, std::uint64_t deviceId, std::uint64_t pool, std::uint32_t first,
+    std::uint32_t count, std::uint64_t dataSize, std::uint64_t stride, VkQueryResultFlags flags, bool reply = true)
+{
+    s.command(getQueryPoolResults, reply);
+    s.u64(deviceId);
+    s.u64(pool);
+    s.u32(first); s.u32(count);
+    s.u64(dataSize);
+    s.arraySize(dataSize);
+    s.u64(stride);
+    s.u32(flags);
+}
+
+inline void encodeResetQueryPool(Stream& s, std::uint64_t deviceId, std::uint64_t pool, std::uint32_t first,
+    std::uint32_t count)
+{
+    s.command(resetQueryPool);
+    s.u64(deviceId);
+    s.u64(pool);
+    s.u32(first); s.u32(count);
+}
+
+inline void encodeBeginQuery(Stream& s, std::uint64_t commandBuffer, std::uint64_t pool, std::uint32_t query)
+{
+    s.command(cmdBeginQuery);
+    s.u64(commandBuffer); s.u64(pool);
+    s.u32(query); s.u32(0);
+}
+
+inline void encodeEndQuery(Stream& s, std::uint64_t commandBuffer, std::uint64_t pool, std::uint32_t query)
+{
+    s.command(cmdEndQuery);
+    s.u64(commandBuffer); s.u64(pool);
+    s.u32(query);
+}
+
+inline void encodeBeginQueryIndexed(Stream& s, std::uint64_t commandBuffer, std::uint64_t pool, std::uint32_t query,
+    std::uint32_t index)
+{
+    s.command(cmdBeginQueryIndexedEXT);
+    s.u64(commandBuffer); s.u64(pool);
+    s.u32(query); s.u32(0); s.u32(index);
+}
+
+inline void encodeEndQueryIndexed(Stream& s, std::uint64_t commandBuffer, std::uint64_t pool, std::uint32_t query,
+    std::uint32_t index)
+{
+    s.command(cmdEndQueryIndexedEXT);
+    s.u64(commandBuffer); s.u64(pool);
+    s.u32(query); s.u32(index);
+}
+
+inline void encodeResetQueries(Stream& s, std::uint64_t commandBuffer, std::uint64_t pool, std::uint32_t first,
+    std::uint32_t count)
+{
+    s.command(cmdResetQueryPool);
+    s.u64(commandBuffer); s.u64(pool);
+    s.u32(first); s.u32(count);
+}
+
+// vkCmdWriteTimestamp (version 1) or vkCmdWriteTimestamp2 at the top of the pipe.
+inline void encodeWriteTimestamp(Stream& s, std::uint64_t commandBuffer, bool version2, std::uint64_t pool,
+    std::uint32_t query)
+{
+    if (version2) {
+        s.command(cmdWriteTimestamp2);
+        s.u64(commandBuffer);
+        s.u64(VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT);
+    } else {
+        s.command(cmdWriteTimestamp);
+        s.u64(commandBuffer);
+        s.u32(VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT);
+    }
+    s.u64(pool);
+    s.u32(query);
+}
+
+inline void encodeCopyQueryPoolResults(Stream& s, std::uint64_t commandBuffer, std::uint64_t pool,
+    std::uint32_t first, std::uint32_t count, std::uint64_t buffer, std::uint64_t offset, std::uint64_t stride,
+    VkQueryResultFlags flags)
+{
+    s.command(cmdCopyQueryPoolResults);
+    s.u64(commandBuffer); s.u64(pool);
+    s.u32(first); s.u32(count);
+    s.u64(buffer); s.u64(offset); s.u64(stride);
+    s.u32(flags);
+}
+
+// vkCmdCopyQueryPoolResultsToMemoryKHR of `count` queries from `first`, to a range of device addresses.
+inline void encodeCopyQueryPoolResultsToMemory(Stream& s, std::uint64_t commandBuffer, std::uint64_t pool,
+    std::uint32_t first, std::uint32_t count)
+{
+    s.command(cmdCopyQueryPoolResultsToMemoryKHR);
+    s.u64(commandBuffer); s.u64(pool);
+    s.u32(first); s.u32(count);
+    s.ptr(true);
+    s.u64(0x1000); s.u64(0x10000); s.u64(8);    // address, size, stride
+    s.u32(0);                                   // the address flags
+    s.u32(VK_QUERY_RESULT_64_BIT);
+}
+
+// vkCmdWriteAccelerationStructuresPropertiesKHR of `count` structures, each the one handle given.
+inline void encodeWriteAccelerationStructureProperties(Stream& s, std::uint64_t commandBuffer, std::uint64_t structure,
+    std::uint32_t count, std::uint32_t queryType, std::uint64_t pool, std::uint32_t first)
+{
+    s.command(cmdWriteAccelerationStructuresPropertiesKHR);
+    s.u64(commandBuffer);
+    s.u32(count);
+    s.arraySize(count);
+    for (std::uint32_t i = 0; i < count; ++i)
+        s.u64(structure);
+    s.u32(queryType);
+    s.u64(pool);
+    s.u32(first);
+}
+
+// vkCmdNextSubpass (version 1) or vkCmdNextSubpass2.
+inline void encodeNextSubpass(Stream& s, std::uint64_t commandBuffer, bool version2)
+{
+    s.command(version2 ? cmdNextSubpass2 : cmdNextSubpass);
+    s.u64(commandBuffer);
+    if (version2) {
+        s.ptr(true);
+        encodeHead(s, VK_STRUCTURE_TYPE_SUBPASS_BEGIN_INFO);
+        s.u32(VK_SUBPASS_CONTENTS_INLINE);
+        s.ptr(true);
+        encodeHead(s, VK_STRUCTURE_TYPE_SUBPASS_END_INFO);
+    } else {
+        s.u32(VK_SUBPASS_CONTENTS_INLINE);
+    }
+}
+
+// vkCmdEndRenderPass (version 1) or vkCmdEndRenderPass2.
+inline void encodeEndRenderPass(Stream& s, std::uint64_t commandBuffer, bool version2)
+{
+    s.command(version2 ? cmdEndRenderPass2 : cmdEndRenderPass);
+    s.u64(commandBuffer);
+    if (version2) {
+        s.ptr(true);
+        encodeHead(s, VK_STRUCTURE_TYPE_SUBPASS_END_INFO);
+    }
+}
+
+inline void encodeEndRendering(Stream& s, std::uint64_t commandBuffer)
+{
+    s.command(cmdEndRendering);
+    s.u64(commandBuffer);
 }
 
 } // namespace uml::gpu::testing::venus

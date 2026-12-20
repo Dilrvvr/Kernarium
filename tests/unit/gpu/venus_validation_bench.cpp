@@ -3,10 +3,11 @@
 // What the renderer's input checks cost a recording command. A guest records
 // tight batches of the commands that carry a check on their valid path (the
 // viewport, the scissor, the vertex buffer bind, the push constants, the
-// descriptor set bind with its dynamic offsets and the push of four writes)
-// into one command buffer that is never submitted, and of the descriptor
-// update that needs no command buffer, and the program prints the median time
-// the renderer takes per command. The same program is linked against the
+// descriptor set bind with its dynamic offsets and the push of four writes,
+// the commands of a query, and a render pass of two subpasses) into one command
+// buffer that is never submitted, and of the descriptor update that needs no
+// command buffer, and the program prints the median time the renderer takes
+// per command. The same program is linked against the
 // renderer of two builds, with and without the checks, and the two are run in
 // alternating blocks (A B B A), as tests/perf/README.md describes for a paired
 // measurement; the difference of the two medians is what a valid call pays.
@@ -96,6 +97,13 @@ constexpr std::uint64_t firstDynamicSet = 310;   // four sets of the dynamic lay
 constexpr std::uint64_t plainSet = 320;
 constexpr std::uint32_t dynamicOffsetsOfFourSets = 8;
 
+// The objects of the query and render pass scenarios: a pool of four occlusion queries, one of four timestamps, and a
+// render pass of two subpasses and no attachments with its framebuffer.
+constexpr std::uint64_t occlusionPool = 330;
+constexpr std::uint64_t timestampPool = 331;
+constexpr std::uint64_t benchRenderPass = 340;
+constexpr std::uint64_t benchFramebuffer = 341;
+
 // Four writes of buffers to bindings 0 to 3.
 std::vector<WriteSpec> fourWrites(std::uint64_t set)
 {
@@ -133,6 +141,20 @@ std::vector<Scenario> scenarios()
             encodePushDescriptorWrites(s, commandBufferId, false, pushLayout, 0, fourWrites(0));
         }},
         {"update-descriptor-sets", 1, [](Stream& s) { encodeUpdateDescriptorSets(s, deviceId, fourWrites(plainSet)); }},
+        {"begin-end-query", 2, [](Stream& s) {
+            encodeBeginQuery(s, commandBufferId, occlusionPool, 2);
+            encodeEndQuery(s, commandBufferId, occlusionPool, 2);
+        }},
+        {"write-timestamp", 1, [](Stream& s) { encodeWriteTimestamp(s, commandBufferId, false, timestampPool, 3); }},
+        {"reset-query-pool", 1, [](Stream& s) { encodeResetQueries(s, commandBufferId, occlusionPool, 0, 4); }},
+        {"copy-query-pool-results", 1, [](Stream& s) {
+            encodeCopyQueryPoolResults(s, commandBufferId, occlusionPool, 0, 4, bufferId, 0, 4, 0);
+        }},
+        {"render-pass-of-two-subpasses", 3, [](Stream& s) {
+            encodeBeginPass(s, commandBufferId, false, benchRenderPass, benchFramebuffer);
+            encodeNextSubpass(s, commandBufferId, false);
+            encodeEndRenderPass(s, commandBufferId, false);
+        }},
         {"mixed", 4, [=](Stream& s) { viewport(s); scissor(s); vertexBuffer(s); pushConstants(s); }},
     };
 }
@@ -174,7 +196,25 @@ void bringUp(Session& session)
         encodeRecordingCommandBuffer(s);
         encodeCreateDescriptorSetLayout(s, deviceId, {}, setLayoutId);
         encodePipelineLayout(s, deviceId, {{setLayoutId}, {{VK_SHADER_STAGE_VERTEX_BIT, 0, 128}}}, layoutId);
-        encodeBuffer(s, bufferId, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+        encodeBuffer(s, bufferId,
+            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        encodeCreateQueryPool(s, deviceId, {VK_QUERY_TYPE_OCCLUSION, 4, 0}, occlusionPool);
+        encodeCreateQueryPool(s, deviceId, {VK_QUERY_TYPE_TIMESTAMP, 4, 0}, timestampPool);
+        RenderPassSpec twoSubpasses;
+        twoSubpasses.attachments = 0;
+        SubpassSpec none;
+        none.colors = {};
+        twoSubpasses.subpasses = {none, none};
+        encodeCreateRenderPass(s, deviceId, twoSubpasses, false, benchRenderPass);
+        s.command(createFramebuffer);
+        s.u64(deviceId);
+        s.ptr(true);
+        s.u32(VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO); s.u64(0);
+        s.u32(0); s.u64(benchRenderPass);
+        s.u32(0); s.arraySize(0);
+        s.u32(16); s.u32(16); s.u32(1);
+        s.ptr(false);
+        s.ptr(true); s.u64(benchFramebuffer);
         // Four sets that take one dynamic uniform and one dynamic storage buffer each, the layout that
         // binds them, a push descriptor layout of four uniform buffers, and a set of four uniform buffers
         // to update.

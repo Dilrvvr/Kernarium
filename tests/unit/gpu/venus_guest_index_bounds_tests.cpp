@@ -2886,7 +2886,10 @@ const std::vector<Plan>& plans() {
             .budgetSeconds = 40});
 
         // The queries of a pool: begun and ended, reset, written a timestamp, and
-        // copied to a buffer. The reset and the copy of a command buffer only
+        // copied to a buffer. A query past the pool, a range that ends past it, a
+        // stride or an offset that breaks the alignment of the results and a
+        // stride of zero for more than one query are refused by the renderer
+        // (refusals() below) before the host driver sees them. The reset and the copy of a command buffer only
         // record a dispatch over the queries: the fault of an unfixed driver
         // is the access of that dispatch, which a recording does not run and
         // no row sends, so these two rows reach the clip of the range and
@@ -2971,12 +2974,16 @@ const std::vector<Plan>& plans() {
         p.push_back({"query-copy-results-in-the-pool", {}, poolAndBuffer, encodeCopyQueryResults,
             rangeCalls(4)});
         const std::vector<CopyOfResults> insideTheBuffer = {{0, 8, 4}, {boundBufferSize - 32, 8, 4},
-            {boundBufferSize - 8, 8, 1}, {0, 1000, 4}, {0, 0, 4}};
+            {boundBufferSize - 8, 8, 1}, {0, 1000, 4}};
         p.push_back({"query-copy-results-in-the-buffer", {}, poolAndBuffer,
             [insideTheBuffer](Stream& s, const Call& call) {
                 encodeCopyQueryResultsTo(s, insideTheBuffer[call.first]);
             },
-            {{0, 0}, {1, 0}, {2, 0}, {3, 0}, {4, 0}}});
+            {{0, 0}, {1, 0}, {2, 0}, {3, 0}}});
+        // Three of the rows below are refused before the size of the buffer is
+        // asked, for an offset or a stride that breaks the alignment of the
+        // results; the one that wraps to the start has a pool that holds its
+        // five queries, so that it reaches the size of the buffer.
         // From the end, seven bytes short of one result, a stride that puts the
         // second result a page and far on, and sums that wrap to a small one.
         // Each is a row of its own, for a command buffer that has one copy
@@ -2993,11 +3000,15 @@ const std::vector<Plan>& plans() {
             {"offset-at-the-top-less-seven", {~0ull - 7, 8, 1}},
             {"offset-at-the-top", {~0ull, 8, 1}},
             {"stride-that-wraps-to-the-start", {0, 0x4000000000000000ull, 5}}};
+        const auto poolOfFiveAndBuffer = [](Stream& s) {
+            encodeQueryPoolOf(s, VK_QUERY_TYPE_OCCLUSION, 5);
+            encodeBoundBuffer(s);
+        };
         for (const auto& [tag, copy] : pastTheBuffer) {
             p.push_back({.name = strings()
                              .emplace_back(std::string("query-copy-results-past-the-buffer-") + tag)
                              .c_str(),
-                .objects = poolAndBuffer,
+                .objects = copy.count > 4 ? poolOfFiveAndBuffer : poolAndBuffer,
                 .command = [copy = copy](
                                Stream& s, const Call&) { encodeCopyQueryResultsTo(s, copy); },
                 .calls = {{0, 0}},
@@ -3149,6 +3160,33 @@ const std::vector<Refusal>& refusals() {
             "vkCmdBeginRenderPass2 refused: "
             "VUID-VkAttachmentSampleLocationsEXT-attachmentIndex-01531"},
         {"push-constants", "vkCmdPushConstants refused: VUID-vkCmdPushConstants-size-00371"},
+        {"query-begin-end", "vkCmdBeginQuery refused: VUID-vkCmdBeginQuery-query-00802"},
+        {"query-reset-records",
+            "vkCmdResetQueryPool refused: VUID-vkCmdResetQueryPool-firstQuery-09437"},
+        {"query-write-timestamp",
+            "vkCmdWriteTimestamp2 refused: VUID-vkCmdWriteTimestamp2-query-04903"},
+        {"query-reset-by-the-host",
+            "vkResetQueryPool refused: VUID-vkResetQueryPool-firstQuery-09437"},
+        {"query-reset-by-the-host-timestamps",
+            "vkResetQueryPool refused: VUID-vkResetQueryPool-firstQuery-09437"},
+        {"query-results-past-the-pool",
+            "vkGetQueryPoolResults refused: VUID-vkGetQueryPoolResults-firstQuery-09437"},
+        {"query-results-stride-past-the-data",
+            "vkGetQueryPoolResults refused: VUID-vkGetQueryPoolResults-dataSize-00817"},
+        {"query-copy-results-in-the-pool",
+            "vkCmdCopyQueryPoolResults refused: VUID-vkCmdCopyQueryPoolResults-firstQuery-09437"},
+        {"query-copy-results-past-the-buffer-one-result-seven-bytes-short",
+            "vkCmdCopyQueryPoolResults refused: VUID-vkCmdCopyQueryPoolResults-flags-00823"},
+        {"query-copy-results-past-the-buffer-stride-at-the-top",
+            "vkCmdCopyQueryPoolResults refused: VUID-vkCmdCopyQueryPoolResults-queryCount-12255"},
+        {"query-copy-results-past-the-buffer-offset-at-the-top",
+            "vkCmdCopyQueryPoolResults refused: VUID-vkCmdCopyQueryPoolResults-flags-00823"},
+        {"transform-feedback-query-stream",
+            "vkCmdBeginQueryIndexedEXT refused: VUID-vkCmdBeginQueryIndexedEXT-queryType-02339"},
+        {"render-pass-next-subpass",
+            "vkCmdNextSubpass refused: VUID-vkCmdNextSubpass-None-00909"},
+        {"render-pass-subpasses-outside-a-render-pass",
+            "vkCmdNextSubpass refused: VUID-vkCmdNextSubpass-renderpass"},
     };
     return all;
 }
@@ -3205,8 +3243,14 @@ Row rowOf(const Plan& plan) {
                     ": the context was lost on a call of first " + std::to_string(call.first) +
                     " and count " + std::to_string(call.count);
                 if (plan.answers) {
-                    requireAnswered(session.ask(stream), plan.answers->command,
-                        plan.answers->result,
+                    const Answer answer = session.ask(stream);
+                    if (!answer.submitted) {
+                        const char* const line = refusalOf(plan.name);
+                        require(line != nullptr, where);
+                        requireRefused(plan.name, line, device);
+                        return;
+                    }
+                    requireAnswered(answer, plan.answers->command, plan.answers->result,
                         (where + ", or the command did not answer as the row expects").c_str());
                 } else if (!session.send(stream)) {
                     const char* const line = refusalOf(plan.name);
