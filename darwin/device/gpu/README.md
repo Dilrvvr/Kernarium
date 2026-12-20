@@ -63,6 +63,57 @@ on its timeline is still pending is held the same way, so an answer never
 passes an older one; an answer held this way never asks the renderer. A Venus
 fence keeps the queue gate either way.
 
+## Busy Virgl contexts
+
+With `InProcessGpuOptions::parkBusyContexts` (an Android guest, whose work is
+ordered by explicit fences), a Virgl context that holds `busyContextFenceLimit`
+unfinished fences has its later control requests kept in the server until
+fewer remain; every other context, the fence poll and the scanout poll are
+served meanwhile, so one app's shader compile stops no other window. Only a
+Virgl context starts a wait, never a Venus one or the cursor queue, and a
+guest that relies on the host serving contexts in the order it queued them
+leaves the option off.
+
+What is kept stays in order by keys. A request declares the keys it touches:
+its context (when not 0), every resource it names, the scanout for what
+changes or presents one, and the host-visible aperture for what maps or
+unmaps a blob. The release of a resource also takes the scanout when the
+resource is the one shown, or a kept request will show it, and the aperture
+when it is a mapped blob, or a kept request will map it. What the device shows
+or maps is read from it when the request is met (`releaseEffects`); a kept
+request that will show or map the resource is one that names it and has the
+scanout's or the aperture's key kept, and the release then takes that key.
+`VirtioGpuDevice::orderingKeys` states the rest for every command, and a unit
+test walks every command. Requests that share a key run in arrival order, so a
+request of the control queue with a key in common with a kept one is kept
+behind it, whatever its context. A request of the device's own context that
+names a resource also waits for the kept requests of the contexts that hold
+the resource, by the host's ledger and by the kept requests that name it, whose
+attachment the ledger does not know yet. A change of the scanout does not: a
+guest that parks orders what a context drew by fences, and the compositor's
+frame is not held for what another context has still to draw. A key lives as
+long as a kept request carries it.
+
+The keys cover what a request names. What a submission uses inside its stream
+is reached through the context key, the ledger and the kept requests above,
+not named.
+
+A context cannot hold the others back for long:
+
+- it keeps at most the requests and bytes of `BusyContextParking`, and what is
+  over the bound runs as before the feature until its fences fall below the
+  limit;
+- what has waited as long as a fence is kept waits no longer
+  (`DeferredFences::maximumFenceWait`), and runs;
+- when the server's own bounds are reached, every kept context is released the
+  same way;
+- a request that carries a device-timeline fence is not kept: it releases its
+  own context, if it is busy, and the contexts that have requests kept under
+  its keys or that those wait behind, and is answered once nothing older of
+  its keys waits, within a pass of the server. The same releases follow a
+  context over its share. Only a context the guest has made is remembered as
+  released, until its fences fall below the limit or none are left.
+
 ## Scanout of a busy texture
 
 A flush of a Virgl scanout asks the renderer for the resource's Metal texture.
@@ -357,7 +408,8 @@ call. The runtime offers it to an application as
 
 ## Build and test
 
-`ctest -R gpu-device-held` in the `macos-unit-gpu` tree holds the contract above.
+`ctest -R gpu-device-held` in the `macos-unit-gpu` tree holds the contract above,
+and `ctest -R '^gpu-device-park-busy-context$'` the one for busy Virgl contexts.
 `ctest -R '^gpu-(edid-colour|scanout-description)$'` holds the colour contract.
 `ctest -R '^gpu-(capture-writer|metal-capture|metal-capture-failure|metal-capture-file|metal-capture-shutdown|service-capture-hold)$'`
 holds the capture contract, and `ctest -R '^gpu-(ten-bit|native-ten-bit-presentation)$'`

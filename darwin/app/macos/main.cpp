@@ -1496,6 +1496,8 @@ public:
 							 * tracing to its guest. */
 							.allowRayTracing =
 								DARWIN_UML_X86_64_USERSPACE_ONLY != 0,
+							.parkBusyContexts =
+								configuration_.explicit_graphics_sync,
 							.colour = prepared_.gpu.colour,
 						});
 			} catch (const std::exception &error) {
