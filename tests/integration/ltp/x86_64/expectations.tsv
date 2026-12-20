@@ -13,3 +13,6 @@ mm	mmapstress08	pass	The x86-only mapping stress passes
 cve	cve-2017-15537	pass	The x86-only XSTATE regset reserved-bit check passes
 power_management_tests	runpwtests04	pass	The x86 guest is a supported architecture, and the sched_mc checks pass
 power_management_tests	runpwtests06	pass	The x86 guest is a supported architecture, and the timer-migration checks pass
+syscalls	epoll_create03	pass	The x86-64 ABI has the legacy epoll_create syscall, and both checks pass
+syscalls	mmap23	pass	The x86-64 guest runs the architecture-specific check and it passes
+syscalls	mmap24	pass	The x86-64 guest runs the architecture-specific check and it passes

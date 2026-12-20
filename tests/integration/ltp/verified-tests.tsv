@@ -115,7 +115,7 @@ syscalls	creat03	creat03	pass	90	The creat ownership behavior check passes
 syscalls	creat04	creat04	pass	90	Both creat permission checks pass
 syscalls	creat05	creat05	pass	90	The creat file-size-limit check passes
 syscalls	creat06	creat06	pass	90	All eight creat error-path checks pass
-syscalls	creat07	creat07	userspace-exempt	90	LTP marks its obsolete executable-write exclusion test inapplicable on Linux 6.11 and newer
+syscalls	creat07	creat07	pass	90	The executable-write exclusion check passes
 syscalls	creat08	creat08	pass	90	All nine creat special-mode behavior checks pass
 syscalls	creat09	creat09	pass	90	All 16 creat filesystem and permission checks pass
 syscalls	delete_module01	delete_module01	static-kernel-exempt	120	Loadable code is intentionally excluded from this static kernel; the packaged test module is also absent
@@ -171,7 +171,7 @@ syscalls	eventfd2_03	eventfd2_03	pass	120	Both eventfd2 error-path checks pass
 syscalls	execve01	execve01	pass	120	The basic execve check passes
 syscalls	execve02	execve02	pass	120	The execve argument propagation check passes
 syscalls	execve03	execve03	pass	120	All six execve error-path checks pass
-syscalls	execve04	execve04	userspace-exempt	120	LTP marks executable-write exclusion inapplicable on Linux 6.11 and newer
+syscalls	execve04	execve04	pass	120	The executable-write exclusion check passes
 syscalls	execve05	execve05	pass	120	All eight execve permission and format checks pass
 syscalls	execve06	execve06	pass	120	The execve process-state check passes
 syscalls	execveat01	execveat01	pass	120	All four basic execveat checks pass
@@ -182,7 +182,7 @@ syscalls	exit02	exit02	pass	120	The exit cleanup check passes
 syscalls	exit_group01	exit_group01	pass	120	The exit_group thread-group check passes
 syscalls	faccessat01	faccessat01	pass	120	All three basic faccessat checks pass
 syscalls	faccessat02	faccessat02	pass	120	Both faccessat error-path checks pass
-syscalls	fallocate01	fallocate01	pass	180	All four basic fallocate checks pass
+syscalls	fallocate01	fallocate01	pass-with-skip	180	The fallocate checks pass; the ext2 and ext3 cases skip because those filesystems lack fallocate (EOPNOTSUPP)	skipped=4
 syscalls	fallocate02	fallocate02	pass	180	All eight fallocate error-path checks pass
 syscalls	fallocate03	fallocate03	pass	180	All eight fallocate mode checks pass
 syscalls	fallocate04	fallocate04	userspace-exempt	180	All five ext4 and two supported tmpfs operations pass; ext2 and ext3 lack fallocate while tmpfs lacks zero-range support
@@ -208,7 +208,7 @@ syscalls	fanotify17	fanotify17	pass	180	All four fanotify checks pass
 syscalls	fanotify18	fanotify18	pass	180	All nine fanotify checks pass
 syscalls	fanotify19	fanotify19	pass	180	All 16 fanotify checks pass
 syscalls	fanotify20	fanotify20	pass	180	All four fanotify checks pass
-syscalls	fanotify21	fanotify21	pass	180	All 22 fanotify checks pass
+syscalls	fanotify21	fanotify21	pass-with-skip	180	The fanotify checks pass; the FAN_REPORT_PIDFD | FAN_REPORT_TID cases skip because Linux 6.18 does not accept the combination	skipped=32
 syscalls	fanotify22	fanotify22	pass	180	All four ext4 filesystem error-event cases pass with debugfs from e2fsprogs
 syscalls	fanotify23	fanotify23	pass	180	All six fanotify checks pass
 syscalls	fanotify24	fanotify24	userspace-exempt	180	All 174 supported ext3 and ext4 pre-access event checks pass; ext2 and tmpfs lack FAN_PRE_ACCESS
@@ -412,7 +412,6 @@ syscalls	getpgid01	getpgid01	pass	120	All eight getpgid checks pass
 syscalls	getpgid02	getpgid02	pass	120	Both getpgid error-path checks pass
 syscalls	getpgrp01	getpgrp01	pass	120	Both getpgrp checks pass
 syscalls	getpid01	getpid01	pass	180	All 100 getpid identity checks pass
-syscalls	getpid02	getpid02	pass	120	Both getpid checks pass
 syscalls	getppid01	getppid01	pass	120	The getppid check passes
 syscalls	getppid02	getppid02	pass	120	The getppid reparenting check passes
 syscalls	getpriority01	getpriority01	pass	120	All three getpriority checks pass
@@ -564,7 +563,7 @@ syscalls	landlock04	landlock04	pass	240	All 396 layered Landlock filesystem acce
 syscalls	landlock05	landlock05	pass	240	All six Landlock hierarchy and layered rule checks pass
 syscalls	landlock06	landlock06	pass	240	All ten Landlock topology and cross-mount checks pass
 syscalls	landlock07	landlock07	pass	240	Both Landlock truncation restriction checks pass
-syscalls	landlock08	landlock08	pass	240	All 12 Landlock network-port and TCP restriction checks pass
+syscalls	landlock08	landlock08	pass-with-skip	240	The Landlock TCP checks pass; the UDP rule cases skip because they need Landlock ABI v10 and the guest has v7	skipped=2
 syscalls	landlock09	landlock09	pass	240	All three Landlock signal-scoping checks pass
 syscalls	landlock10	landlock10	pass	240	All three Landlock UNIX-socket scoping checks pass
 syscalls	lchown01	lchown01	pass	240	All 12 symlink ownership checks pass
@@ -707,7 +706,7 @@ syscalls	mprotect05	mprotect05	pass	240	Mprotect VMA split and merge check passe
 syscalls	pkey01	pkey01	hardware-exempt	240	Native arm64 has no protection-key syscall ABI and LTP reports pkey_alloc unsupported
 syscalls	mq_notify01	mq_notify01	pass	240	All seven POSIX message-queue notification checks pass
 syscalls	mq_notify02	mq_notify02	pass	240	Both SIGEV_THREAD message-queue notification checks pass
-syscalls	mq_notify03	mq_notify03	pass	240	All seven POSIX message-queue notification transition checks pass
+syscalls	mq_notify03	mq_notify03	pass	240	The POSIX message-queue notification transition checks pass
 syscalls	mq_open01	mq_open01	pass	240	All 10 POSIX message-queue open checks pass
 syscalls	mq_timedreceive01	mq_timedreceive01	pass	240	All 30 timed message-queue receive checks pass
 syscalls	mq_timedsend01	mq_timedsend01	pass	240	All 34 timed message-queue send checks pass
@@ -716,7 +715,7 @@ syscalls	mremap01	mremap01	pass	240	The basic memory-remapping behavior check pa
 syscalls	mremap02	mremap02	pass	240	The memory-remapping expansion check passes
 syscalls	mremap03	mremap03	pass	240	The memory-remapping shrink check passes
 syscalls	mremap04	mremap04	pass	240	The fixed-address memory-remapping check passes
-syscalls	mremap05	mremap05	pass	240	All seven memory-remapping error-path checks pass
+syscalls	mremap05	mremap05	pass	240	The memory-remapping error-path checks pass
 syscalls	mremap06	mremap06	pass	240	All three remap-dontunmap checks pass
 syscalls	mseal01	mseal01	hardware-exempt	240	All 11 applicable memory-sealing checks pass; only the absent arm64 pkey ABI is skipped
 syscalls	mseal02	mseal02	pass	240	All six memory-sealing argument validation checks pass
@@ -1072,10 +1071,10 @@ syscalls	sendmmsg02	sendmmsg02	pass	240	All sendmmsg socket error checks pass
 syscalls	sendto01	sendto01	pass	240	All sendto data and error checks pass with Smack enabled
 syscalls	sendto02	sendto02	pass	240	SCTP sendto behavior passes with the protocol built in
 syscalls	sendto03	sendto03	pass	240	Both SCTP destination-address error checks pass
-syscalls	set_mempolicy01	set_mempolicy01	libc-exempt	240	Installed LTP lacks libnuma API version 2 and exits before exercising set_mempolicy
-syscalls	set_mempolicy02	set_mempolicy02	libc-exempt	240	Installed LTP lacks libnuma API version 2 and exits before exercising set_mempolicy
-syscalls	set_mempolicy03	set_mempolicy03	libc-exempt	240	Installed LTP lacks libnuma API version 2 and exits before exercising set_mempolicy
-syscalls	set_mempolicy04	set_mempolicy04	libc-exempt	240	Installed LTP lacks libnuma API version 2 and exits before exercising set_mempolicy
+syscalls	set_mempolicy01	set_mempolicy01	skip	240	CONFIG_NUMA is unset in the maintained kernels, so the case skips before it exercises set_mempolicy	skipped=1
+syscalls	set_mempolicy02	set_mempolicy02	skip	240	CONFIG_NUMA is unset in the maintained kernels, so the case skips before it exercises set_mempolicy	skipped=1
+syscalls	set_mempolicy03	set_mempolicy03	skip	240	CONFIG_NUMA is unset in the maintained kernels, so the case skips before it exercises set_mempolicy	skipped=1
+syscalls	set_mempolicy04	set_mempolicy04	skip	240	CONFIG_NUMA is unset in the maintained kernels, so the case skips before it exercises set_mempolicy	skipped=1
 syscalls	set_robust_list01	set_robust_list01	pass	240	Both robust-futex-list argument checks pass
 syscalls	set_thread_area01	set_thread_area01	hardware-exempt	240	Installed LTP rejects native aarch64 before exercising the architecture-specific syscall
 syscalls	set_thread_area02	set_thread_area02	hardware-exempt	240	Installed LTP rejects native aarch64 before exercising the architecture-specific syscall
@@ -1289,7 +1288,7 @@ syscalls	string01	string01	pass	240	String-library behavior passes
 syscalls	swapoff01	swapoff01	userspace-exempt	240	Ext2 swapoff passes; upstream also tests tmpfs although Linux does not implement swapfiles on tmpfs	2G
 syscalls	swapoff02	swapoff02	userspace-exempt	240	All three ext2 swapoff errors pass; upstream also enumerates unsupported tmpfs swapfiles
 syscalls	swapon01	swapon01	userspace-exempt	240	Ext2 swapon passes; upstream also enumerates unsupported tmpfs swapfiles
-syscalls	swapon02	swapon02	userspace-exempt	240	All four ext2 swapon errors pass; upstream also enumerates unsupported tmpfs swapfiles
+syscalls	swapon02	swapon02	pass-with-skip	240	The ext2 swapon error checks pass; the tmpfs swapfile check skips because tmpfs swapfiles are not implemented	skipped=1
 syscalls	swapon03	swapon03	userspace-exempt	240	Ext2 swap-slot exhaustion passes; upstream also enumerates unsupported tmpfs swapfiles
 syscalls	symlink02	symlink02	pass	240	Symbolic-link creation behavior passes
 syscalls	symlink03	symlink03	pass	240	All symbolic-link error checks pass
@@ -1457,14 +1456,13 @@ syscalls	statx06	statx06	pass	240	All four ext4 birth modification access and ch
 syscalls	statx07	statx07	userspace-exempt	240	The installed rootfs lacks exportfs so the export-handle statx case cannot start
 syscalls	statx08	statx08	userspace-exempt	240	All 18 applicable attribute checks pass; tmpfs lacks only compression flags
 syscalls	statx09	statx09	pass	240	All four ext4 FS_VERITY statx flag set and unset assertions pass
-syscalls	statx10	statx10	userspace-exempt	240	Both ext4 direct-I/O alignment assertions pass; ext2 ext3 and tmpfs are inapplicable while the xfs formatter remains absent
+syscalls	statx10	statx10	pass	240	Both direct-I/O alignment assertions pass on ext4
 syscalls	statx11	statx11	pass	240	Loop-device DMA alignment and logical block size match statx expectations
 syscalls	statx12	statx12	pass	240	Mount-root statx attributes are correct by path and fd on ext2 and tmpfs
 syscalls	membarrier01	membarrier01	pass	240	All supported and unsupported membarrier command semantics pass
 syscalls	io_uring01	io_uring01	pass	240	io_uring setup registration submission completion and buffer data all pass
 syscalls	io_uring02	io_uring02	pass	240	Asynchronous io_uring work respects chroot isolation
 syscalls	perf_event_open03	perf_event_open03	hardware-exempt	360	Intel Processor Trace hardware is unavailable on native arm64
-syscalls	epoll01	epoll-ltp	pass	240	All epoll_create and 13824 epoll_ctl combinations pass
 syscalls	execl01	execl01	pass	240	execl successfully replaces the process image
 syscalls	execle01	execle01	pass	240	execle successfully replaces the process image with an explicit environment
 syscalls	execlp01	execlp01	pass	240	execlp resolves and executes the child through PATH
@@ -1490,6 +1488,48 @@ syscalls	posix_fadvise04_64	posix_fadvise04_64	pass	240	Every large-file advice 
 syscalls	finit_module01	finit_module01	static-kernel-exempt	240	The required loadable module fixture is intentionally absent because modules are disabled
 syscalls	finit_module02	finit_module02	static-kernel-exempt	240	The required loadable module fixture is intentionally absent because modules are disabled
 syscalls	switch01	endian_switch01	hardware-exempt	240	Native arm64 has no architecture-specific endian-switch syscall
+syscalls	connect03	connect03	pass	60	The connect error-path checks pass
+syscalls	epoll_create03	epoll_create03	pass-with-skip	60	The epoll_create checks pass; arm64 has no legacy epoll_create syscall, so that check skips	skipped=1
+syscalls	epoll_ctl06	epoll_ctl06	pass	60	The epoll checks pass
+syscalls	epoll_ctl07	epoll_ctl07	pass	60	The epoll checks pass
+syscalls	epoll_wait08	epoll_wait08	pass	60	The epoll checks pass
+syscalls	epoll_wait09	epoll_wait09	pass	60	The epoll checks pass
+syscalls	epoll_wait10	epoll_wait10	pass	60	The epoll checks pass
+syscalls	epoll_wait11	epoll_wait11	pass	60	The epoll checks pass
+syscalls	epoll_wait12	epoll_wait12	pass	60	The epoll checks pass
+syscalls	epoll_wait13	epoll_wait13	pass	60	The epoll checks pass
+syscalls	epoll_wait14	epoll_wait14	pass	60	The epoll checks pass
+syscalls	epoll_wait15	epoll_wait15	pass	60	The epoll checks pass
+syscalls	epoll_wait16	epoll_wait16	pass	60	The epoll checks pass
+syscalls	futex_cmp_requeue03	futex_cmp_requeue03	pass	60	The futex checks pass
+syscalls	futex_wait06	futex_wait06	pass	60	The futex checks pass
+syscalls	futex_wait07	futex_wait07	pass	60	The futex checks pass
+syscalls	futex_wake05	futex_wake05	pass	60	The futex checks pass
+syscalls	keyctl10	keyctl10	pass	60	The keyctl checks pass
+syscalls	keyctl11	keyctl11	pass	60	The keyctl checks pass
+syscalls	keyctl12	keyctl12	pass	60	The keyctl checks pass
+syscalls	keyctl13	keyctl13	pass	60	The keyctl checks pass
+syscalls	keyctl14	keyctl14	pass	60	The keyctl checks pass
+syscalls	keyctl15	keyctl15	pass	60	The keyctl checks pass
+syscalls	keyctl16	keyctl16	pass	60	The keyctl checks pass
+syscalls	keyctl17	keyctl17	pass	60	The keyctl checks pass
+syscalls	keyctl18	keyctl18	pass	60	The keyctl checks pass
+syscalls	keyctl19	keyctl19	pass	60	The keyctl checks pass
+syscalls	keyctl20	keyctl20	pass	60	The keyctl checks pass
+syscalls	keyctl21	keyctl21	pass	60	The keyctl checks pass
+syscalls	keyctl22	keyctl22	pass	60	The keyctl checks pass
+syscalls	keyctl23	keyctl23	kernel-config-failure-exempt	60	CONFIG_SYSTEM_TRUSTED_KEYRING is unset in the maintained kernels, so the builtin_trusted keyring checks fail with EPERM
+syscalls	keyctl24	keyctl24	pass	60	The keyctl checks pass
+syscalls	keyctl29	keyctl29	pass	60	The keyctl checks pass
+syscalls	mmap23	mmap23	skip	60	LTP does not support aarch64 for this test, so the case skips	skipped=1
+syscalls	mmap24	mmap24	skip	60	LTP does not support aarch64 for this test, so the case skips	skipped=1
+syscalls	mremap08	mremap08	pass	60	The mremap checks pass
+syscalls	mremap09	mremap09	pass	60	The mremap check passes
+syscalls	sched_setattr02	sched_setattr02	pass	60	The sched_setattr checks pass
+syscalls	setsockopt11	setsockopt11	pass	120	The socket-option regression check passes
+syscalls	swapon04	swapon04	pass-with-skip	120	The swapon checks pass; ext2 skips because it does not support FALLOC_FL_PUNCH_HOLE	skipped=1
+syscalls	syscall02	syscall02	pass	60	The raw syscall check passes
+syscalls	userfaultfd07	userfaultfd07	pass	60	The userfaultfd check passes
 fs	gf01	growfiles -W gf01 -b -e 1 -u -i 0 -L 20 -w -C 1 -l -I r -T 10 -f glseek20 -S 2 -d $TMPDIR	pass	240	Twenty-second grow seek and truncate workload passes
 fs	gf02	growfiles -W gf02 -b -e 1 -L 10 -i 100 -I p -S 2 -u -f gf03_ -d $TMPDIR	pass	240	Patterned-write growfiles workload passes
 fs	gf03	growfiles -W gf03 -b -e 1 -g 1 -i 1 -S 150 -u -f gf05_ -d $TMPDIR	pass	240	Sequential one-byte growth across 150 files passes
@@ -1529,8 +1569,7 @@ fs	iogen01	export LTPROOT; rwtest -N iogen01 -i 120s -s read,write -Da -Dv -n 2 
 fs	fs_inod01	fs_inod $TMPDIR 10 10 10	userspace-exempt	240	Legacy script completes all concurrent inode loops and exits zero without a TPASS tag	host-pressure
 fs	linker01	linktest.sh	pass	360	One thousand symbolic links and one thousand hard links complete with zero errors
 fs	openfile01	openfile -f10 -t10	pass	120	Ten threads each open ten copies of one file and complete both condition-variable barriers after the generic Darwin TLB lock-order fix	host-pressure
-fs	inode01	inode01	pass	120	Both inode test blocks and the final aggregate result pass
-fs	inode02	inode02	pass	120	Complete inode scenario passes
+fs	inode01	inode01	pass	120	Both inode test blocks and the final aggregate result pass with 2 GiB of guest RAM	2G
 fs	stream01	stream01	pass	120	Complete stdio stream scenario passes
 fs	stream02	stream02	pass	120	Both stdio stream test blocks pass
 fs	stream03	stream03	pass	120	Both stdio stream test blocks pass
@@ -1558,6 +1597,12 @@ fs	fs_fill	fs_fill	pass	300	Both concurrent fill patterns pass on ext2 and tmpfs
 fs	binfmt_misc01	binfmt_misc01.sh	pass	180	All nine invalid binary-format registrations are rejected without a crash
 fs	binfmt_misc02	binfmt_misc02.sh	pass	180	All six binary-format recognition and rejection checks pass
 fs	squashfs01	squashfs01	userspace-exempt	300	Complete built-in Squashfs reader is enabled but the installed rootfs lacks the required mksquashfs image creator
+fs	acl_file_ops01	acl_file_ops01	pass-with-skip	60	The ACL checks pass; the filesystem without ACL support skips (EOPNOTSUPP)	skipped=1
+fs	acl_inherit01	acl_inherit01	pass-with-skip	60	The ACL checks pass; the filesystem without ACL support skips (EOPNOTSUPP)	skipped=1
+fs	acl_link01	acl_link01	pass-with-skip	60	The ACL checks pass; the filesystem without ACL support skips (EOPNOTSUPP)	skipped=1
+fs	acl_mask01	acl_mask01	pass-with-skip	60	The ACL checks pass; the filesystem without ACL support skips (EOPNOTSUPP)	skipped=1
+fs	acl_other01	acl_other01	pass-with-skip	60	The ACL checks pass; the filesystem without ACL support skips (EOPNOTSUPP)	skipped=1
+fs	acl_user_obj01	acl_user_obj01	pass-with-skip	60	The ACL checks pass; the filesystem without ACL support skips (EOPNOTSUPP)	skipped=1
 fs_perms_simple	fs_perms01	fs_perms 005 99 99 12 100 x 0	pass	120	Execute access follows other permission bits
 fs_perms_simple	fs_perms02	fs_perms 050 99 99 200 99 x 0	pass	120	Execute access follows matching group permission bits
 fs_perms_simple	fs_perms03	fs_perms 500 99 99 99 500 x 0	pass	120	Execute access follows owner permission bits
@@ -1634,7 +1679,7 @@ mm	mmapstress02	mmapstress02	pass	300	Legacy mapped-file stress test completes s
 mm	mmapstress03	mmapstress03	pass	300	Legacy 64-bit mapping stress test recognizes aarch64 and completes successfully	tmpfs
 mm	mmapstress04	mmapstress04	pass	300	Mapped blocks retain their expected data after the stress workload	tmpfs
 mm	mmapstress05	mmapstress05	pass	300	Legacy mapped-file stress test completes successfully	tmpfs
-mm	mmapstress06	mmapstress06 20	pass	300	Mapped-file stress test completes across the installed 20-second interval	tmpfs
+mm	mmapstress06	mmapstress06	pass	300	Mapped-file stress test completes with a 1 GiB swap file	tmpfs	swap=1G
 mm	mmapstress07	TMPFILE=`mktemp $TMPDIR/example.XXXXXXXXXXXX`; mmapstress07 $TMPFILE	pass	300	Temporary-file mapping stress test completes successfully	tmpfs
 mm	mmapstress08	mmapstress08	hardware-exempt	300	The installed test explicitly supports only IA-32 and x86-64 and is not applicable to the native arm64 guest	tmpfs
 mm	mmapstress09	mmapstress09 -p 20 -t 0.2	pass	300	All 20 concurrent mapping workers retain correct mapped data throughout the configured interval	tmpfs	host-pressure
@@ -2002,8 +2047,8 @@ controllers	pids_8_2	pids.sh 8 2 0	pass	300	Pids events accounting reports the e
 controllers	pids_8_10	pids.sh 8 10 0	pass	300	Pids events accounting reports the expected limit hit with ten resident tasks
 controllers	pids_9_2	pids.sh 9 2 0	pass	300	Pids events-local accounting distinguishes local and descendant limit hits with two tasks
 controllers	pids_9_10	pids.sh 9 10 0	pass	300	Pids events-local accounting distinguishes local and descendant limit hits with ten tasks
-power_management_tests	runpwtests01	runpwtests01.sh	userspace-missing-exempt	300	LTP 20260529 no longer ships the runpwtests01.sh script its runtest file names
-power_management_tests	runpwtests02	runpwtests02.sh	userspace-missing-exempt	300	LTP 20260529 no longer ships the runpwtests02.sh script its runtest file names
+power_management_tests	runpwtests01	runpwtests01.sh	userspace-missing-exempt	300	The suite no longer ships the runpwtests01.sh script its runtest file names
+power_management_tests	runpwtests02	runpwtests02.sh	userspace-missing-exempt	300	The suite no longer ships the runpwtests02.sh script its runtest file names
 power_management_tests	runpwtests03	runpwtests03.sh	hardware-exempt	300	The packaged test supports only physical x86 power-management hardware and reports the arm64 architecture unsupported
 power_management_tests	runpwtests04	runpwtests04.sh	hardware-exempt	300	The packaged test supports only physical x86 power-management hardware and reports the arm64 architecture unsupported
 power_management_tests	runpwtests06	runpwtests06.sh	hardware-exempt	300	The packaged test supports only physical x86 power-management hardware and reports the arm64 architecture unsupported
@@ -2136,7 +2181,7 @@ cve	cve-2021-4204	bpf_prog06	pass	180	The verifier rejects an out-of-bounds ring
 cve	cve-2021-22555	setsockopt08 -i 100	pass	300	All one hundred socket-option race iterations pass
 cve	cve-2021-26708	vsock01	pass	180	The built-in virtual-socket loopback lifetime check passes
 cve	cve-2021-22600	setsockopt09	pass	180	The packet socket ring-size validation check passes
-cve	cve-2021-38604	mq_notify03	pass	180	All seven message-queue notification lifetime checks pass
+cve	cve-2021-38604	mq_notify03	pass	180	The message-queue notification lifetime checks pass
 cve	cve-2022-0847	dirtypipe	pass	180	The pipe-buffer merge validation check passes
 cve	cve-2022-2590	dirtyc0w_shmem	pass	300	The shared-memory write-race sampling loop completes without corruption
 cve	cve-2022-23222	bpf_prog07	pass	180	The verifier rejects invalid arithmetic on a nullable ring-buffer reservation
@@ -2148,6 +2193,9 @@ cve	cve-2022-0185	fsconfig03	pass	180	The filesystem context length validation p
 cve	cve-2022-4378	fsconfig03	pass	180	The filesystem context length validation passes on ext2 and tmpfs
 cve	cve-2025-38236	fsconfig03	pass	180	The filesystem context length validation passes on ext2 and tmpfs
 cve	cve-2025-21756	fsconfig03	pass	180	The filesystem context length validation passes on ext2 and tmpfs
+cve	cve-2026-43499	ghostlock	pass	300	The priority-inheritance futex deadlock stress leaves the kernel running
+cve	cve-2026-53362	setsockopt11	pass	120	The socket-option regression check passes
+cve	cve-2026-64564	sctphantom	pass	60	The SCTP regression check passes
 crypto	af_alg01	af_alg01	userspace-exempt	180	Ten checks pass; four packaged driver-name probes predate the Linux 6.18 driver-name matrix
 crypto	af_alg02	af_alg02	userspace-exempt	180	The packaged test requests the retired salsa20 implementation absent from Linux 6.18
 crypto	af_alg03	af_alg03	pass	180	The malformed authenticated-template digest-size check passes
@@ -2157,10 +2205,9 @@ crypto	af_alg06	af_alg06	pass	180	A malformed authenticated-operation key is rej
 crypto	af_alg07	af_alg07	pass	180	The guarded algorithm-socket pathname lifetime check passes	host-pressure
 crypto	pcrypt_aead01	pcrypt_aead01	userspace-exempt	180	The packaged algorithm string hard-codes a driver name retired before Linux 6.18
 crypto	crypto_user01	crypto_user01	pass	180	The control-plane attribute validation test finds no information disclosure
-crypto	crypto_user02	crypto_user02	pass	180	Deleting a pending control-plane object completes without a crash
+crypto	crypto_user02	crypto_user02	skip	180	The suite's non-generic hmac candidates add instances that cannot be deleted under that name and leave the -generic names occupied, so setup finds no viable algorithm and the case skips	skipped=1
 kernel_misc	cn_pec_sh	cn_pec.sh	pass	180	All process-event notification checks pass with the connector built in
 kernel_misc	kmsg01	kmsg01	pass	180	All kernel-log interface access and permission checks pass
-kernel_misc	fw_load	fw_load	static-kernel-exempt	180	The packaged case requires a runtime-loaded test module while this emulator deliberately uses a static kernel
 kernel_misc	rtc01	rtc01 -d /dev/rtc0	pass	180	RTC read alarm and update-interrupt checks pass through the virtual device
 kernel_misc	rtc02	ln -s rtc0 /dev/rtc && rtc02	pass	180	RTC_SET_TIME updates the per-emulator virtual clock without changing the host clock
 kernel_misc	block_dev	block_dev	static-kernel-exempt	180	The packaged case requires a runtime-loaded block-device test module
@@ -2176,6 +2223,8 @@ kernel_misc	zram02	zram02.sh	userspace-exempt	420	All applicable swap-device pat
 kernel_misc	zram03	zram03	pass	300	The full compressed-memory write read and reset cycle passes
 kernel_misc	umip_basic_test	umip_basic_test	hardware-exempt	180	The packaged case is specific to an unavailable x86 instruction-control facility
 kernel_misc	aslr01	aslr01	userspace-exempt	180	The kernel feature is enabled but the packaged case cannot start because the minimal guest image lacks its required dependency-inspection utility
+kernel_misc	coredump01	coredump01	pass	60	The core-dump pipe handler checks pass
+kernel_misc	coredump02	coredump02	pass	60	The core-dump checks pass
 uevent	uevent01	uevent01	pass	180	Loop-device attach and detach both emit the expected block-device notifications
 uevent	uevent02	uevent02	pass	180	Virtual network interface and queue add/remove notifications all match
 uevent	uevent03	uevent03	pass	180	Virtual input device and handler add/remove notifications all match
@@ -2425,3 +2474,68 @@ controllers	pids_8_100	pids.sh 8 100 0	pass	300	A child limit below its parent r
 controllers	pids_9_50	pids.sh 9 50 0	pass	300	All five task and subtree migration assertions pass with 50 tasks	host-pressure
 controllers	pids_9_100	pids.sh 9 100 0	pass	300	All five task and subtree migration assertions pass with 100 tasks	host-pressure
 controllers	controllers	test_controllers.sh	userspace-legacy-matrix-exempt	7200	Legacy aggregate completes kernel controller stress but retains architecture arithmetic and packaged-tool matrix failures	4G	host-pressure
+sysfs	sys_bdi01	sys_bdi01	pass	60	The sysfs attribute checks pass
+sysfs	sys_block_loop01	sys_block_loop01	pass	60	The sysfs attribute checks pass
+sysfs	sys_block_queue01	sys_block_queue01	pass-with-skip	60	The block queue attribute checks pass; attributes that RAM, loop and nbd devices do not have skip	skipped=34
+sysfs	sys_block_size01	sys_block_size01	pass-with-skip	60	The block device size checks pass; devices not listed in /proc/partitions skip	skipped=33
+sysfs	sys_clockevents01	sys_clockevents01	pass	60	The sysfs attribute checks pass
+sysfs	sys_clocksource01	sys_clocksource01	pass	60	The sysfs attribute checks pass
+sysfs	sys_cpu_smt01	sys_cpu_smt01	pass	60	The sysfs attribute checks pass
+sysfs	sys_cpu_topology01	sys_cpu_topology01	pass	60	The sysfs attribute checks pass
+sysfs	sys_cpu_topology02	sys_cpu_topology02	pass	60	The sysfs attribute checks pass
+sysfs	sys_kernel01	sys_kernel01	pass	60	The sysfs attribute checks pass
+sysfs	sys_mm_swap01	sys_mm_swap01	pass	60	The sysfs attribute checks pass
+sysfs	sys_net01	sys_net01	pass	60	The sysfs attribute checks pass
+sysfs	sys_net02	sys_net02	pass	60	The sysfs attribute checks pass
+sysfs	sys_net03	sys_net03	pass	60	The sysfs attribute checks pass
+sysfs	sys_net04	sys_net04	pass	60	The sysfs attribute checks pass
+sysfs	sys_power01	sys_power01	pass-with-skip	60	The /sys/power checks pass; attributes the guest lacks (no suspend or hibernation) skip	skipped=3
+sysfs	sys_rtc01	sys_rtc01	pass	60	The sysfs attribute checks pass
+sysfs	sys_wakeup01	sys_wakeup01	pass	60	The sysfs attribute checks pass
+# Cases that skip on every maintained kernel: each row's reason names the unset option or the missing device.
+# The runner takes a skip-only row as expected only while it skips exactly as often as the row says, so a
+# kernel that gains the feature fails the row until the case is moved to a passing expectation.
+# Skipped for: DH keys
+syscalls	keyctl25	keyctl25	skip	60	CONFIG_KEY_DH_OPERATIONS and CONFIG_CRYPTO_DH are unset	skipped=1
+syscalls	keyctl26	keyctl26	skip	60	CONFIG_KEY_DH_OPERATIONS and CONFIG_CRYPTO_DH are unset	skipped=1
+syscalls	keyctl27	keyctl27	skip	60	CONFIG_KEY_DH_OPERATIONS and CONFIG_CRYPTO_DH are unset	skipped=1
+syscalls	keyctl28	keyctl28	skip	60	CONFIG_KEY_DH_OPERATIONS and CONFIG_CRYPTO_DH are unset	skipped=1
+# Skipped for: Intel power and thermal
+power_management_tests	cpufreq_intel	cpufreq_intel	skip	60	The case needs Intel P-state hardware, which neither guest has	skipped=1
+power_management_tests	high_freq_hwp_cap_cppc	high_freq_hwp_cap_cppc	skip	60	The case needs Intel hardware-managed P-states and ACPI CPPC, which neither guest has	skipped=1
+power_management_tests	rfim01	rfim01	skip	60	The case needs the Intel INT340X thermal interface, which neither guest has	skipped=1
+thermal	thermal_interrupt_events	thermal_interrupt_events	skip	60	The case needs the Intel package thermal interrupt, which neither guest has	skipped=1
+# Skipped for: KSM
+sysfs	sys_ksm01	sys_ksm01	skip	60	CONFIG_KSM is unset	skipped=1
+# Skipped for: PKCS8
+syscalls	keyctl30	keyctl30	skip	60	CONFIG_PKCS8_PRIVATE_KEY_PARSER is unset	skipped=1
+# Skipped for: CONFIG_RDS
+cve	cve-2026-43494	io_uring04	skip	60	CONFIG_RDS and CONFIG_RDS_TCP are unset	skipped=1
+syscalls	io_uring04	io_uring04	skip	60	CONFIG_RDS and CONFIG_RDS_TCP are unset	skipped=1
+# Skipped for: THP
+sysfs	sys_thp01	sys_thp01	skip	60	CONFIG_TRANSPARENT_HUGEPAGE is unset	skipped=1
+# Skipped for: hugetlbfs
+hugetlb	hugemmap35	hugemmap35	skip	60	Hugetlbfs is unavailable (CONFIG_HUGETLBFS is unset); the x86-64 guest reports the architecture as unsupported	skipped=1
+hugetlb	hugemmap36	hugemmap36	skip	60	Hugetlbfs is unavailable (CONFIG_HUGETLBFS is unset)	skipped=1
+hugetlb	hugemmap37	hugemmap37	skip	60	Hugetlbfs is unavailable (CONFIG_HUGETLBFS is unset)	skipped=1
+hugetlb	hugemmap38	hugemmap38	skip	60	Hugetlbfs is unavailable (CONFIG_HUGETLBFS is unset)	skipped=1
+hugetlb	hugemmap41	hugemmap41	skip	60	Hugetlbfs is unavailable (CONFIG_HUGETLBFS is unset)	skipped=1
+sysfs	sys_hugepages01	sys_hugepages01	skip	60	CONFIG_HUGETLBFS is unset	skipped=1
+sysfs	sys_hugepages02	sys_hugepages02	skip	60	CONFIG_HUGETLBFS is unset	skipped=1
+# Skipped for: kprobe events
+cve	cve-2023-52879	fanotify25	skip	60	Kprobe events are not supported by the maintained kernels	skipped=1
+# Skipped for: loadable modules
+kernel_misc	fw_load01	fw_load01	skip	60	The case needs a loadable test module and a writable /lib/firmware, and the kernels are static (CONFIG_MODULES=n)	skipped=1
+kernel_misc	fw_load02	fw_load02	skip	60	The case needs a loadable test module and a writable /lib/firmware, and the kernels are static (CONFIG_MODULES=n)	skipped=1
+# Skipped for: sysfs devices
+sysfs	sys_ata01	sys_ata01	skip	60	The guest has no /sys/class/ata_device	skipped=1
+sysfs	sys_cpu_cache01	sys_cpu_cache01	skip	60	The guest exposes no CPU cache information in sysfs	skipped=1
+sysfs	sys_cpu_vulnerabilities01	sys_cpu_vulnerabilities01	skip	60	The guest has no /sys/devices/system/cpu/vulnerabilities	skipped=1
+sysfs	sys_hwmon01	sys_hwmon01	skip	60	The guest has no hwmon device	skipped=1
+sysfs	sys_leds01	sys_leds01	skip	60	The guest has no LED device	skipped=1
+sysfs	sys_node01	sys_node01	skip	60	CONFIG_NUMA is unset, so /sys/devices/system/node is absent	skipped=1
+sysfs	sys_thermal01	sys_thermal01	skip	60	The guest has no /sys/class/thermal	skipped=1
+# Skipped for: traffic control
+cve	cve-2026-46331	cve-2026-46331	skip	60	CONFIG_NET_SCH_INGRESS, CONFIG_NET_CLS_MATCHALL and CONFIG_NET_ACT_PEDIT are unset	skipped=1
+# Skipped for: xfs
+cve	cve-2026-64600	refluxfs	skip	60	Mkfs.xfs is absent from the image, so the xfs filesystem is unsupported	skipped=1
