@@ -176,6 +176,10 @@ def main(argv: list[str] | None = None) -> int:
         "runtime_result": runtime,
         "seconds": round(elapsed, 1),
     }
+    # Through the device route the wall clock includes the hop to the other Mac.
+    route = ios_device.route_record(("seconds",))
+    if route is not None:
+        summary["device_route"] = route
     (artifact / "summary.json").write_text(
         json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )

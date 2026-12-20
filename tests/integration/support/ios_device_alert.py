@@ -36,7 +36,7 @@ import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from ios_device import DeviceError
+from ios_device import DeviceError, device_route
 
 REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 # The command that reaches the host: its words are followed by the options of
@@ -209,6 +209,13 @@ def end_client(client: subprocess.Popen[bytes]) -> None:
         client.stdout.close()
 
 
+def host_command() -> Sequence[str]:
+    """The words that reach the host: this Mac's own client, or the device route's
+    `host` for a device cabled to another Mac (the route runs the client there)."""
+    route = device_route()
+    return (route, "host") if route is not None else HOST_COMMAND
+
+
 def read_alert(
     device: str,
     *,
@@ -218,7 +225,7 @@ def read_alert(
 ) -> Reading:
     """Ask the host (``host`` words, default ``HOST_COMMAND``) for the
     front-most system alert of ``device``; ``before`` is `ask_host`'s."""
-    tree, unread = ask_host(device, host or HOST_COMMAND, seconds, before)
+    tree, unread = ask_host(device, host or host_command(), seconds, before)
     if unread:
         return Reading(unread=unread)
     try:
