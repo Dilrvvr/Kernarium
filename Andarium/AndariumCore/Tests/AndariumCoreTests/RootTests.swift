@@ -516,6 +516,21 @@ struct RootFallbackRecordTests {
         #expect(RootFallbackRule.endedBeforeBoot(try record(end: "kernel-exit", status: 1)))
     }
 
+    /// A kernel that returned with no word of how it ended is "failed" in the record, as the runtime
+    /// says it, whatever status it returned (C21): the boot never finished with the Magisk ramdisk, which
+    /// is a failed start with root as a panic or an exit with an error status is.
+    @Test func aKernelThatReturnedWithNoEndBeforeAndroidBootedIsAFailedStartToo() throws {
+        #expect(RootFallbackRule.endedBeforeBoot(try record(end: "failed")))
+        #expect(RootFallbackRule.endedBeforeBoot(try record(end: "failed", status: 126)))
+        #expect(RootFallbackRule.endedBeforeBoot(try record(end: "failed", boot: "unobserved")))
+        // The same end after Android booted, or on a boot that did not use the Magisk ramdisk, is not.
+        #expect(!RootFallbackRule.endedBeforeBoot(try record(end: "failed", boot: "completed")))
+        #expect(!RootFallbackRule.endedBeforeBoot(try record(end: "failed", ramdisk: "stock")))
+        #expect(!RootFallbackRule.endedBeforeBoot(try record(end: "failed", ramdisk: "recovery")))
+        #expect(!RootFallbackRule.endedBeforeBoot(try record(end: "failed", ramdisk: nil)))
+        #expect(!RootFallbackRule.endedBeforeBoot(try record(end: "failed", running: true)))
+    }
+
     @Test func aRootedStartThatPanickedBeforeInitSaidAnythingIsAFailedStartToo() throws {
         // A ramdisk with no /init, or a magiskinit that dies before AOSP's
         // first stage: the runtime saw no output of init, so the boot is "unobserved".
@@ -545,7 +560,7 @@ struct RootFallbackRecordTests {
         #expect(!RootFallbackRule.endedBeforeBoot(try record(end: "guest-panic", boot: nil)))
         // A kernel's clean exit, a stop, a power-off.
         #expect(!RootFallbackRule.endedBeforeBoot(try record(end: "kernel-exit", status: 0)))
-        for end in ["powered-off", "restarted", "stopped", "host-fault", "hibernation-restore-failed", "process-exit", "failed"] {
+        for end in ["powered-off", "restarted", "stopped", "host-fault", "hibernation-restore-failed", "process-exit"] {
             let ended = try record(end: end, status: 1)
             #expect(!RootFallbackRule.endedBeforeBoot(ended), "\(end)")
             #expect(!RootFallbackRule.endedBeforeBoot(try record(end: end, status: 1, boot: "unobserved")), "\(end) unobserved")

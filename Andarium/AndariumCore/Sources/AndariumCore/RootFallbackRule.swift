@@ -23,7 +23,8 @@ public enum RootFallbackRule {
     /// Whether a session record, read at the next launch or at the end of a
     /// run, is the end of a start with root that never finished booting: the
     /// record says the boot used the Magisk ramdisk, the guest's kernel
-    /// panicked, crashed or ended the process with an error status, and the
+    /// panicked, crashed, ended the process with an error status or returned
+    /// with no word of how it ended ("failed"), and the
     /// console had not said that Android booted, whether or not init had
     /// printed anything ("boot unobserved" is a failed start, as the first
     /// line of init is the first thing a ramdisk with no /init never prints).
@@ -40,7 +41,7 @@ public enum RootFallbackRule {
         case .completed?, nil: return false
         }
         switch record.end {
-        case "guest-panic", "kernel-abort": return true
+        case "guest-panic", "kernel-abort", "failed": return true
         case "kernel-exit": return record.status != 0
         default: return false
         }
