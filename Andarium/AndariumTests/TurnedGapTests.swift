@@ -348,7 +348,9 @@ struct TurnedGapTests {
         let capsule = try #require(shown.frame(of: spoken), "no capsule among \(shown.frames().map(\.label))")
         let near = Self.depth(of: CGPoint(x: capsule.minX, y: 0), turn: turn)
         let far = Self.depth(of: CGPoint(x: capsule.maxX, y: 0), turn: turn)
-        let edge = min(near, far) - shown.topInset
+        // The capsule's frame is the whole capsule to VoiceOver on iOS 27 and only the figures inside it, centred in
+        // the capsule, on iOS 26: the middle of the frame is the capsule's on both.
+        let edge = (near + far) / 2 - shown.topInset - HudPlacement.capsuleHeight / 2
         #expect(abs(edge - TurnedHudPlacement.sidewaysFirstPiece) <= 1.5, "the capsule is \(edge) points from the edge")
         let below = edge + HudPlacement.capsuleHeight + HudPlacement.noticeGap + shown.topInset
         let notice = try #require(
