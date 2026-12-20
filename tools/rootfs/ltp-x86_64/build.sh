@@ -10,8 +10,11 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 DEBIAN_SUITE=trixie
 # A fixed snapshot.debian.org timestamp: the packages are the archive as it
 # stood at that moment, not whatever the mirror serves on the day of the build.
+# The digest is that of the snapshot's signed dists/trixie/InRelease, the index
+# every downloaded package is checked against.
 DEBIAN_SNAPSHOT=20261219T203502Z
 DEBIAN_MIRROR=https://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT
+DEBIAN_INRELEASE_SHA256=bfacad4ca61899ce20d4a0d439f29339f66541561b67506364efb88e27dee870
 # LTP_TAG, LTP_COMMIT and LTP_REPOSITORY, shared with the arm64 producer.
 # shellcheck source=/dev/null
 . "$SCRIPT_DIR/../ltp-release.env"
@@ -26,15 +29,17 @@ usage() {
 Usage: tools/rootfs/ltp-x86_64/build.sh --work PATH --output PATH.erofs
 
 Run as an ordinary user with passwordless sudo on native x86-64 Debian Linux.
-Both paths must be absolute, distinct, and absent. The completed EROFS image,
-package inventory, ELF inventory, and checksum are published after validation.
+Both paths must be absolute, distinct, and absent. The build host fetches the
+Debian packages and the LTP source first; everything after that runs without a
+network. The completed EROFS image, package inventory, ELF inventory, and
+checksum are published after validation.
 EOF
 }
 
 . "$SCRIPT_DIR/../producer.sh"
 producer_parse_erofs_options "$@"
 producer_require_host x86_64 chroot debootstrap git mkfs.erofs mountpoint \
-	python3 sha256sum sort sudo
+	python3 sha256sum sort sudo tar unshare
 unmount_root() {
 	for mount_point in dev sys proc; do
 		if mountpoint -q "$root/$mount_point"; then
@@ -60,9 +65,33 @@ build_packages='autoconf automake build-essential git libacl1-dev libaio-dev
 libattr1-dev libcap-dev libnuma-dev libselinux1-dev linux-libc-dev make
 pkgconf'
 
-printf '%s\n' "==> Bootstrapping Debian 13 amd64 from snapshot $DEBIAN_SNAPSHOT"
-sudo debootstrap --arch=amd64 --variant=minbase \
-	--include="$(printf '%s\n' $runtime_packages $build_packages | paste -sd, -)" \
+include_list=$(printf '%s %s\n' "$runtime_packages" "$build_packages" | tr -s ' \n' ',,' | sed 's/,$//')
+# shellcheck disable=SC2154 # producer_parse_erofs_options sets work_dir
+packages_tarball=$work_dir/debootstrap.tar
+
+# The one step that uses the network: the Debian packages from the snapshot
+# and the LTP source. The index they were chosen from must be the pinned one
+# before anything is unpacked.
+printf '%s\n' "==> Fetching Debian 13 amd64 from snapshot $DEBIAN_SNAPSHOT"
+sudo debootstrap --arch=amd64 --variant=minbase --include="$include_list" \
+	--make-tarball="$packages_tarball" "$DEBIAN_SUITE" "$work_dir/download" \
+	"$DEBIAN_MIRROR"
+index_member=$(sudo tar -tf "$packages_tarball" |
+	grep "_dists_${DEBIAN_SUITE}_InRelease\$" || true)
+[ -n "$index_member" ] && [ "$(printf '%s\n' "$index_member" | wc -l)" -eq 1 ] ||
+	fail "the downloaded packages carry no single $DEBIAN_SUITE InRelease"
+index_digest=$(sudo tar -xOf "$packages_tarball" "$index_member" |
+	sha256sum | awk '{print $1}')
+[ "$index_digest" = "$DEBIAN_INRELEASE_SHA256" ] ||
+	fail "the snapshot's InRelease has digest $index_digest, not $DEBIAN_INRELEASE_SHA256"
+git clone --quiet --depth 1 --branch "$LTP_TAG" "$LTP_REPOSITORY" \
+	"$work_dir/ltp"
+[ "$(git -C "$work_dir/ltp" rev-parse HEAD)" = "$LTP_COMMIT" ] ||
+	fail "LTP tag $LTP_TAG is not commit $LTP_COMMIT"
+
+printf '%s\n' "==> Unpacking Debian 13 amd64"
+sudo unshare --net debootstrap --arch=amd64 --variant=minbase \
+	--include="$include_list" --unpack-tarball="$packages_tarball" \
 	"$DEBIAN_SUITE" "$root" "$DEBIAN_MIRROR"
 
 # The kernel's mount table under its traditional name. Tools such as e4crypt
@@ -70,16 +99,12 @@ sudo debootstrap --arch=amd64 --variant=minbase \
 sudo ln -sf ../proc/self/mounts "$root/etc/mtab"
 
 printf '%s\n' "==> Building LTP $LTP_TAG"
-git clone --quiet --depth 1 --branch "$LTP_TAG" "$LTP_REPOSITORY" \
-	"$work_dir/ltp"
-[ "$(git -C "$work_dir/ltp" rev-parse HEAD)" = "$LTP_COMMIT" ] ||
-	fail "LTP tag $LTP_TAG is not commit $LTP_COMMIT"
 sudo install -d -m 0755 "$root/usr/src"
 sudo cp -a "$work_dir/ltp" "$root/usr/src/ltp"
 for mount_point in proc sys dev; do
 	sudo mount --rbind "/$mount_point" "$root/$mount_point"
 done
-sudo chroot "$root" /bin/bash -euc '
+sudo unshare --net chroot "$root" /bin/bash -euc '
 	cd /usr/src/ltp
 	make autotools
 	./configure --prefix=/opt/ltp
