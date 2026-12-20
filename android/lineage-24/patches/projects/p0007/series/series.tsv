@@ -40,3 +40,4 @@ patch	fingerprint-check-each-user-s-templates-against-the-credential.patch
 patch	BiometricService-no-Identity-Check-for-the-guest-s-own-fingerprint-s.patch
 patch	BiometricService-authenticator-ids-of-the-credential-owner.patch
 patch	SystemUI-no-Connect-Device-button-without-Bluetooth.patch
+patch	WebView-run-the-renderer-of-a-32-bit-application-as-32-bits.patch
