@@ -223,15 +223,25 @@ public:
      * request that joins an order (a key) waits behind every earlier request
      * of that key, so that what one owner does stays in the order it sent
      * and does not hold the thread, or the requests of the other owners,
-     * while it is busy. `parked` has how many requests wait for each key. */
-    using ParkedKeys = std::unordered_map<std::uint64_t, std::uint32_t>;
+     * while it is busy. `ParkedKeys` has, for each key, how many requests
+     * wait, how many bytes they cost the server, and since when the key has
+     * had a request waiting without a break. */
+    struct ParkedKey final {
+        std::uint32_t requests {};
+        std::size_t bytes {};
+        std::chrono::steady_clock::time_point since;
+    };
+    using ParkedKeys = std::unordered_map<std::uint64_t, ParkedKey>;
     struct ParkVerdict final {
         enum class Kind : std::uint8_t {
             /* Offer it to processQueue() now. */
             run,
             /* Take it out of its ring and keep it in each of `keys`. */
             park,
-            /* Leave it at its ring head: nothing behind it is read. */
+            /* Leave it at its ring head: nothing behind it is read. The
+             * device asks for this only when it has done what lets the
+             * request through, and the server offers it again at its next
+             * pass, or on an event of the device's. */
             retry,
         };
         Kind kind {Kind::run};
@@ -244,7 +254,7 @@ public:
      * each of its keys and no earlier request of any of them waits. The
      * server bounds what it keeps with the bytes the held gate's parking is
      * bounded by, and a request that would pass them is left in its ring, as
-     * for `retry`. */
+     * for `retry`, after parkRefused(). */
     [[nodiscard]] virtual ParkVerdict parkVerdict(
         std::uint32_t /* queueIndex */,
         std::span<const std::uint8_t> /* request */,
@@ -253,9 +263,20 @@ public:
         return {};
     }
     /* Whether a parked request of this key may run now. */
-    [[nodiscard]] virtual bool parkedMayRun(std::uint64_t /* key */)
+    [[nodiscard]] virtual bool parkedMayRun(
+        std::uint64_t /* key */, const ParkedKey& /* use */)
     {
         return true;
+    }
+    /* The server could not keep a request the device parked, since what it
+     * keeps is at its bounds. The request stays at its ring head, and nothing
+     * behind it is read until the device lets what waits run: the device
+     * answers with the keys that may run now (parkedMayRun()), so that the
+     * list drains and the request is offered again. */
+    virtual void parkRefused(
+        std::span<const std::uint64_t> /* keys */,
+        const ParkedKeys& /* parked */)
+    {
     }
     /* Whether the server parks what the device does not answer while the gate
      * is held, so that later requests can be answered. The requests wait in

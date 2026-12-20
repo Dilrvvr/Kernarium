@@ -119,7 +119,9 @@ public:
         std::vector<std::uint8_t> response;
     };
 
-    DeferredFences();
+    /* `window` is each of the two windows a fence has; the product's is
+     * maximumFenceWait, and only a test gives another. */
+    explicit DeferredFences(Clock::duration window = maximumFenceWait);
 
     /* Keeps `figures` up to date with the oldest held fence and with what
      * happens to each (platform/graphics_wait_figures.hpp). */
@@ -282,7 +284,7 @@ public:
             }
             if (onDeviceTimeline && deviceTimelineBusy) {
                 if (!entry.orderingReleased)
-                    entry.deadline = std::max(entry.deadline, now + maximumFenceWait);
+                    entry.deadline = std::max(entry.deadline, now + window_);
                 relaxed = relaxed || entry.relaxing;
                 ++index;
                 continue;
@@ -377,6 +379,7 @@ private:
     std::vector<Pending> pending_;
     std::vector<Completion> completions_;
     std::vector<RingEscapes> ringEscapes_;
+    Clock::duration window_ {maximumFenceWait};
     /* Some held fence has released queue ordering (Pending::relaxing). */
     bool orderingRelaxed_ {};
     /* The held fences that are not queueIndependent(), and those on the

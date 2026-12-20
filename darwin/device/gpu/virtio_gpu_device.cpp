@@ -319,6 +319,15 @@ const Structure* readStructure(std::span<const std::uint8_t> bytes)
     return reinterpret_cast<const Structure*>(bytes.data());
 }
 
+/* The resource a command's structure names: 0 when the request is too short
+ * to carry one, and the command fails on its own then. */
+template<typename Structure>
+[[nodiscard]] std::uint32_t resourceNamedBy(std::span<const std::uint8_t> request)
+{
+    const auto* body = readStructure<Structure>(request);
+    return body != nullptr ? body->resourceId : std::uint32_t {0};
+}
+
 /* The size of a control command's successful reply. GET_CAPSET's reply also
  * carries the capability set after its header. */
 [[nodiscard]] constexpr std::size_t replySize(
@@ -2079,39 +2088,62 @@ void VirtioGpuDevice::describeParked(
     }
 }
 
-std::uint32_t VirtioGpuDevice::namedResource(
-    std::span<const std::uint8_t> request) const
+std::optional<VirtioGpuDevice::OrderingKeys> VirtioGpuDevice::orderingKeys(
+    std::span<const std::uint8_t> request) noexcept
 {
     const auto* header = readStructure<protocol::GpuControlHeader>(request);
     if (header == nullptr)
-        return 0;
-    HeldAnswer named;
-    describeParked(request, *header, named);
+        return std::nullopt;
+    /* Every command is listed, and none has a default: see the declaration. */
     switch (static_cast<protocol::GpuCommand>(header->type)) {
-    case protocol::GpuCommand::resourceFlush:
-        if (const auto* flush = readStructure<protocol::GpuResourceFlush>(request))
-            return flush->resourceId;
-        break;
-    case protocol::GpuCommand::setScanout:
-        if (const auto* scanout = readStructure<protocol::GpuSetScanout>(request))
-            return scanout->resourceId;
-        break;
-    case protocol::GpuCommand::setScanoutBlob:
-        if (const auto* scanout = readStructure<protocol::GpuSetScanoutBlob>(request))
-            return scanout->resourceId;
-        break;
+    case protocol::GpuCommand::getDisplayInfo:
+    case protocol::GpuCommand::getCapsetInfo:
+    case protocol::GpuCommand::getCapset:
+    case protocol::GpuCommand::getEdid:
+    case protocol::GpuCommand::contextCreate:
+    case protocol::GpuCommand::contextDestroy:
+    case protocol::GpuCommand::submit3d:
+    case protocol::GpuCommand::updateCursor:
+    case protocol::GpuCommand::moveCursor:
+    case protocol::GpuCommand::umlGetMemory:
+        return OrderingKeys {};
+    case protocol::GpuCommand::resourceCreate2d:
+        return OrderingKeys {.resource = resourceNamedBy<protocol::GpuResourceCreate2d>(request)};
+    case protocol::GpuCommand::resourceUnref:
+    case protocol::GpuCommand::resourceDetachBacking:
+        return OrderingKeys {.resource = resourceNamedBy<protocol::GpuResourceReference>(request)};
+    case protocol::GpuCommand::transferToHost2d:
+        return OrderingKeys {.resource = resourceNamedBy<protocol::GpuTransferToHost2d>(request)};
+    case protocol::GpuCommand::resourceAttachBacking:
+        return OrderingKeys {.resource = resourceNamedBy<protocol::GpuAttachBacking>(request)};
+    case protocol::GpuCommand::resourceCreateBlob:
+        return OrderingKeys {.resource = resourceNamedBy<protocol::GpuResourceCreateBlob>(request)};
+    case protocol::GpuCommand::contextAttachResource:
+    case protocol::GpuCommand::contextDetachResource:
+        return OrderingKeys {.resource = resourceNamedBy<protocol::GpuContextResource>(request)};
+    case protocol::GpuCommand::resourceCreate3d:
+        return OrderingKeys {.resource = resourceNamedBy<protocol::GpuResourceCreate3d>(request)};
+    case protocol::GpuCommand::transferToHost3d:
+    case protocol::GpuCommand::transferFromHost3d:
+        return OrderingKeys {.resource = resourceNamedBy<protocol::GpuTransferHost3d>(request)};
     case protocol::GpuCommand::resourceMapBlob:
-        if (const auto* mapping = readStructure<protocol::GpuResourceMapBlob>(request))
-            return mapping->resourceId;
-        break;
+        return OrderingKeys {.resource = resourceNamedBy<protocol::GpuResourceMapBlob>(request)};
     case protocol::GpuCommand::resourceUnmapBlob:
-        if (const auto* mapping = readStructure<protocol::GpuResourceUnmapBlob>(request))
-            return mapping->resourceId;
-        break;
-    default:
-        break;
+        return OrderingKeys {.resource = resourceNamedBy<protocol::GpuResourceUnmapBlob>(request)};
+    /* What changes or presents the scanout, with a resource or with none. */
+    case protocol::GpuCommand::setScanout:
+        return OrderingKeys {
+            .resource = resourceNamedBy<protocol::GpuSetScanout>(request), .scanout = true};
+    case protocol::GpuCommand::setScanoutBlob:
+        return OrderingKeys {
+            .resource = resourceNamedBy<protocol::GpuSetScanoutBlob>(request), .scanout = true};
+    case protocol::GpuCommand::resourceFlush:
+        return OrderingKeys {
+            .resource = resourceNamedBy<protocol::GpuResourceFlush>(request), .scanout = true};
+    case protocol::GpuCommand::umlSetScanoutDescription:
+        return OrderingKeys {.scanout = true};
     }
-    return named.resource;
+    return std::nullopt;
 }
 
 std::vector<std::uint32_t> VirtioGpuDevice::contextsHolding(

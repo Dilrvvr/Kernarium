@@ -2,6 +2,7 @@
 
 #include "gpu_vhost_user_server.hpp"
 
+#include "busy_context_parking.hpp"
 #include "deferred_fences.hpp"
 #include "platform/descriptor.hpp"
 #include "platform/graphics_wait_figures.hpp"
@@ -24,6 +25,7 @@
 #include <string>
 #include <sys/event.h>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -139,7 +141,8 @@ public:
         std::shared_ptr<Display> display,
         std::string vncBindAddress,
         std::uint32_t dotsPerInch,
-        std::size_t parkAfterFences
+        BusyContextParking parking,
+        DeferredFences::Clock::duration fenceWindow
 #if UML_GPU_DEVICE_TESTING
         ,
         testing::VirtioGpuDeviceDependencies& dependencies
@@ -164,8 +167,9 @@ public:
               },
               dotsPerInch)
         , hasEdid_(dotsPerInch != 0)
-        , parkAfterFences_(parkAfterFences)
+        , parking_(parking)
         , eventQueue_(::kqueue())
+        , fences_(fenceWindow)
 #if UML_GPU_DEVICE_TESTING
         , dependencies_(dependencies)
 #endif
@@ -377,6 +381,7 @@ public:
         if (isMemoryQuery(cursorQueue, request))
             armMemoryDeadline();
         if (result.destroyedContextId) {
+            released_.erase(*result.destroyedContextId);
             /* The context's held commands complete on the next tick. */
             const bool held = !fences_.empty();
             fences_.forgetContext(*result.destroyedContextId);
@@ -436,83 +441,124 @@ public:
     }
 
     /* A Virgl context whose commands the host has not finished is kept from
-     * handing it more once it has `parkAfterFences_` of them in flight, and
-     * what it sends meanwhile waits in the server, in order, until its fences
-     * retire. Its driver thread queues a command's work in a ring of 24
-     * batches and a command that finds the ring full sleeps in the call that
-     * is run, on this thread, which then reads nothing else while a shader
-     * compiles: no other context's request, no fence, no scanout. Every
-     * guest submission carries a fence, so the fences held are the commands
-     * in flight; the ring takes about two batches for each, so a few fences
-     * leave a wide margin for one more. What no count of fences can see is a
-     * single command that fills the ring by itself.
+     * handing it more once it has `fenceLimit` of them in flight, and what it
+     * sends meanwhile waits in the server, in order, until its fences retire.
+     * Its driver thread queues a command's work in a ring of 24 batches and a
+     * command that finds the ring full sleeps in the call that is run, on
+     * this thread, which then reads nothing else while a shader compiles: no
+     * other context's request, no fence, no scanout. Every guest submission
+     * carries a fence, so the fences held are the commands in flight; the
+     * ring takes about two batches for each, so a few fences leave a wide
+     * margin for one more. What no count of fences can see is a single
+     * command that fills the ring by itself.
      *
-     * A command of the device's own context that names a resource a waiting
-     * context holds waits behind that context's commands, and so does every
-     * command that must stay in a context's order. A fence on the device's
-     * timeline answers in order across contexts, so a command that carries
-     * one and would wait stays at the head of its ring instead, with nothing
-     * behind it read until the context's fences retire. */
+     * A request orders itself by what it touches (parking_key): its context,
+     * each resource it names and, when it changes or presents the scanout,
+     * the scanout. It waits behind every earlier waiting request that shares
+     * a key, whether or not its own context is busy, so that nothing it does
+     * goes ahead of what came before it on the same context, resource or
+     * scanout. Only a busy Virgl context starts a wait; a request of the
+     * device's own context that names a resource a waiting context holds also
+     * waits behind that context, except one that changes the scanout: a
+     * guest that parks orders what a context drew by fences, and a
+     * compositor's frame is not held for what another context has still to
+     * draw.
+     *
+     * What cannot wait is let through, never left at the head of the ring
+     * for long: a request that carries a fence on the device's timeline
+     * answers in order across contexts and cannot be moved behind others, and
+     * a context that has as many requests waiting as it may, or that the
+     * server's bounds ask to drain, has the contexts it waits for released.
+     * A released context runs as it did before any limit, until its fences
+     * fall below the limit; the head of the ring waits for what it ran ahead
+     * of to run, one pass of the server. */
     [[nodiscard]] ParkVerdict parkVerdict(
         std::uint32_t index,
         std::span<const std::uint8_t> request,
         const ParkedKeys& parked) override
     {
-        if (parkAfterFences_ == 0 || index == protocol::gpuCursorQueue ||
+        if (parking_.fenceLimit == 0 || index == protocol::gpuCursorQueue ||
             request.size() < sizeof(protocol::GpuControlHeader)) {
             return {};
         }
         const auto header =
             loadUnaligned<protocol::GpuControlHeader>(request.data());
+        const auto context = header.contextId;
+        /* With nothing waiting, only a busy context starts a wait. */
+        if (parked.empty() && !startsWaiting(context))
+            return {};
         std::vector<std::uint64_t> keys;
-        if (header.contextId != 0) {
-            if (gpu_.isVenusContext(header.contextId))
-                return {};
-            if (parked.contains(header.contextId) ||
-                fences_.busyCount(header.contextId) >= parkAfterFences_) {
-                keys.push_back(header.contextId);
-            }
-        } else if (!parked.empty()) {
-            const auto resource = gpu_.namedResource(request);
-            if (resource != 0) {
-                auto holders = gpu_.contextsHolding(resource);
-                if (const auto kept = parkedHolders_.find(resource);
-                    kept != parkedHolders_.end()) {
-                    auto& waiting = kept->second;
-                    std::erase_if(waiting, [&parked](std::uint32_t context) {
-                        return !parked.contains(context);
-                    });
-                    holders.insert(holders.end(), waiting.begin(), waiting.end());
-                    if (waiting.empty())
-                        parkedHolders_.erase(kept);
-                }
-                for (const auto holder : holders) {
-                    if (parked.contains(holder) &&
-                        std::find(keys.begin(), keys.end(), holder) == keys.end()) {
-                        keys.push_back(holder);
-                    }
+        keys.reserve(4);
+        bool waits = false;
+        const auto join = [&](std::uint64_t key) {
+            if (std::find(keys.begin(), keys.end(), key) != keys.end())
+                return;
+            keys.push_back(key);
+            waits = waits || parked.contains(key);
+        };
+        if (context != 0)
+            join(parking_key::context(context));
+        if (const auto names = VirtioGpuDevice::orderingKeys(request)) {
+            if (names->resource != 0)
+                join(parking_key::resource(names->resource));
+            if (names->scanout)
+                join(parking_key::scanout);
+            if (context == 0 && names->resource != 0 && !names->scanout) {
+                for (const auto holder : gpu_.contextsHolding(names->resource)) {
+                    if (parked.contains(parking_key::context(holder)))
+                        join(parking_key::context(holder));
                 }
             }
         }
-        if (keys.empty())
+        if (!waits && !startsWaiting(context))
             return {};
-        if (fencesDeviceTimeline(false, request))
-            return {.kind = ParkVerdict::Kind::retry};
-        if (static_cast<protocol::GpuCommand>(header.type) ==
-            protocol::GpuCommand::contextAttachResource) {
-            if (request.size() >= sizeof(protocol::GpuContextResource)) {
-                const auto attach =
-                    loadUnaligned<protocol::GpuContextResource>(request.data());
-                parkedHolders_[attach.resourceId].push_back(header.contextId);
+        if (fencesDeviceTimeline(false, request)) {
+            release(keys);
+            return waits ? ParkVerdict {.kind = ParkVerdict::Kind::retry} : ParkVerdict {};
+        }
+        if (context != 0) {
+            const auto held = parked.find(parking_key::context(context));
+            if (held != parked.end() &&
+                (held->second.requests >= parking_.contextRequests ||
+                    held->second.bytes + request.size() > parking_.contextBytes)) {
+                released_.insert(context);
+                return {.kind = ParkVerdict::Kind::retry};
             }
         }
         return {.kind = ParkVerdict::Kind::park, .keys = std::move(keys)};
     }
 
-    [[nodiscard]] bool parkedMayRun(std::uint64_t key) override
+    [[nodiscard]] bool parkedMayRun(
+        std::uint64_t key, const ParkedKey& use) override
     {
-        return parkAfterFences_ == 0 ||
-            fences_.busyCount(static_cast<std::uint32_t>(key)) < parkAfterFences_;
+        if (parking_.fenceLimit == 0 || !parking_key::isContext(key))
+            return true;
+        const auto context = static_cast<std::uint32_t>(key);
+        if (fences_.busyCount(context) < parking_.fenceLimit) {
+            if (!released_.empty())
+                released_.erase(context);
+            return true;
+        }
+        if (released_.contains(context))
+            return true;
+        /* What has waited as long as a fence is kept waits no longer. */
+        if (std::chrono::steady_clock::now() - use.since < parking_.wait)
+            return false;
+        released_.insert(context);
+        return true;
+    }
+
+    /* What the server keeps is at its bounds: every context that has requests
+     * waiting is released, so that the list drains and the request at the head
+     * of the ring is offered again. */
+    void parkRefused(
+        std::span<const std::uint64_t> /* keys */,
+        const ParkedKeys& parked) override
+    {
+        for (const auto& [key, use] : parked) {
+            if (parking_key::isContext(key))
+                released_.insert(static_cast<std::uint32_t>(key));
+        }
     }
 
     [[nodiscard]] bool keepsRequestsOnDisabledRing() const noexcept override
@@ -902,7 +948,7 @@ public:
         pollDeadline_.disarmed();
         fences_.clear();
         gpu_.reset();
-        parkedHolders_.clear();
+        released_.clear();
         heldFirstParked_.clear();
         configChangePending_ = false;
         memoryChangePending_ = false;
@@ -1367,6 +1413,30 @@ private:
         return true;
     }
 
+    /* A command of this context starts a wait: the context is a Virgl one
+     * that has as many fences in flight as it may, and has not been released.
+     * A context below the limit is released no longer. */
+    [[nodiscard]] bool startsWaiting(std::uint32_t context)
+    {
+        if (context == 0 || fences_.empty() || gpu_.isVenusContext(context))
+            return false;
+        if (fences_.busyCount(context) < parking_.fenceLimit) {
+            if (!released_.empty())
+                released_.erase(context);
+            return false;
+        }
+        return !released_.contains(context);
+    }
+
+    /* The contexts among `keys` run without waiting from here on. */
+    void release(const std::vector<std::uint64_t>& keys)
+    {
+        for (const auto key : keys) {
+            if (parking_key::isContext(key))
+                released_.insert(static_cast<std::uint32_t>(key));
+        }
+    }
+
     /* The request carries a fence on the device's timeline. */
     [[nodiscard]] static bool fencesDeviceTimeline(
         bool cursorQueue,
@@ -1439,12 +1509,14 @@ private:
     /* The first request a held gate left in its ring, until the gate's
      * opening reports it. */
     std::string heldFirstParked_;
-    /* How many fences a context holds before its next command waits
-     * (parkVerdict()); zero keeps nothing waiting. */
-    std::size_t parkAfterFences_ {};
-    /* The contexts with a parked attach of each resource, which the ledger
-     * does not hold until it runs. */
-    std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> parkedHolders_;
+    /* When a context's commands wait (parkVerdict()), and how many. */
+    BusyContextParking parking_;
+    /* The contexts whose commands the server keeps waiting no more until
+     * their fences fall below the limit: a context that cannot be kept
+     * waiting, or that the server's bounds ask to let run, runs as it did
+     * before any limit rather than hold the head of the ring or the server's
+     * memory. */
+    std::unordered_set<std::uint32_t> released_;
     std::atomic_bool memoryTickArmed_ {};
     bool idleTrimTimerArmed_ {};
     UniqueDescriptor eventQueue_;
@@ -1465,13 +1537,14 @@ std::unique_ptr<VhostUserServer> makeGpuVhostUserServerOnDependencies(
     std::shared_ptr<Display> display,
     VirtioGpuDeviceDependencies& dependencies,
     std::uint32_t dotsPerInch,
-    std::size_t parkAfterFences)
+    BusyContextParking parking,
+    std::chrono::steady_clock::duration fenceWindow)
 {
     if (!display)
         throw std::invalid_argument("Virtio-GPU server requires a display");
     return std::make_unique<VhostUserServer>(
         std::make_unique<GpuVhostUserDevice>(
-            std::move(display), "127.0.0.1", dotsPerInch, parkAfterFences,
+            std::move(display), "127.0.0.1", dotsPerInch, parking, fenceWindow,
             dependencies));
 }
 
@@ -1479,9 +1552,12 @@ std::unique_ptr<VhostUserServer> makeGpuVhostUserServerOnDependencies(
 #else
 namespace {
 
-/* How many fences a Virgl context may hold, when the guest lets the host park
- * the commands of a busy one, before its next command waits (parkVerdict). */
-constexpr std::size_t busyContextFenceLimit = 3;
+/* How many unfinished fences a Virgl context may hold, when the guest lets the
+ * host park the commands of a busy one, before its next command waits
+ * (parkVerdict). An app with three frames in flight and a submit a frame stays
+ * under it; the limit times the batches of a submit, with the one to run, stays
+ * within the 24 that the guest's threaded context has before it waits. */
+constexpr std::size_t busyContextFenceLimit = 4;
 
 } // namespace
 
@@ -1495,11 +1571,13 @@ std::unique_ptr<VhostUserServer> makeGpuVhostUserServer(
     if (!display)
         throw std::invalid_argument("Virtio-GPU server requires a display");
     auto& presented = *display;
-    const std::size_t parkAfterFences =
-        parkBusyContexts ? busyContextFenceLimit : 0;
+    const BusyContextParking parking {
+        .fenceLimit = parkBusyContexts ? busyContextFenceLimit : 0,
+        .wait = DeferredFences::maximumFenceWait};
     auto server = std::make_unique<VhostUserServer>(
         std::make_unique<GpuVhostUserDevice>(
-            std::move(display), std::move(vncBindAddress), dotsPerInch, parkAfterFences));
+            std::move(display), std::move(vncBindAddress), dotsPerInch, parking,
+            DeferredFences::maximumFenceWait));
     if (selfTestPattern)
         presented.fillSelfTestPattern();
     return server;

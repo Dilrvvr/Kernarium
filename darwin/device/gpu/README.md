@@ -66,14 +66,36 @@ fence keeps the queue gate either way.
 ## Busy Virgl contexts
 
 With `InProcessGpuOptions::parkBusyContexts` (an Android guest, whose work is
-ordered by explicit fences), a Virgl context that holds three unfinished fences
-has its later control requests kept in the server, in order, until its fences
-retire, and a request of the device's own context that names a resource it
-holds waits behind them; every other context, the fence poll and the scanout
-poll are served meanwhile, so one app's shader compile stops no other window.
-Venus contexts, the cursor queue and a request that carries a device-timeline
-fence are never kept, and a guest that relies on the host serving contexts in
-the order it queued them leaves the option off.
+ordered by explicit fences), a Virgl context that holds `busyContextFenceLimit`
+unfinished fences has its later control requests kept in the server until
+fewer remain; every other context, the fence poll and the scanout poll are
+served meanwhile, so one app's shader compile stops no other window. Only a
+Virgl context starts a wait, never a Venus one or the cursor queue, and a
+guest that relies on the host serving contexts in the order it queued them
+leaves the option off.
+
+What is kept stays in order by keys. A request declares the keys it touches:
+its context (when not 0), every resource it names, and the scanout for what
+changes or presents one. `VirtioGpuDevice::orderingKeys` states them for every
+command, and a unit test walks every command. Requests that share a key run in
+arrival order, so a request of the control queue with a key in common with a
+kept one is kept behind it, whatever its context. A request of
+the device's own context that names a resource also waits for the kept
+requests of a context that holds the resource. A key lives as long as a kept
+request carries it.
+
+A context cannot hold the others back for long:
+
+- it keeps at most the requests and bytes of `BusyContextParking`, and what is
+  over the bound runs as before the feature until its fences fall below the
+  limit;
+- what has waited as long as a fence is kept waits no longer
+  (`DeferredFences::maximumFenceWait`), and runs;
+- when the server's own bounds are reached, every kept context is released the
+  same way;
+- a request that carries a device-timeline fence is not kept: it releases the
+  contexts it would wait for, and is answered once nothing older of its keys
+  waits, within a pass of the server.
 
 ## Scanout of a busy texture
 

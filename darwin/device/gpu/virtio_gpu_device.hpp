@@ -314,12 +314,19 @@ public:
     {
         return venusContexts_.contains(contextId);
     }
-    /* The resource a request names that a context's own commands may use or
-     * that the guest may free, or 0: what a command of the device's own
-     * context (ID 0) must stay behind the commands of the contexts that hold
-     * it. */
-    [[nodiscard]] std::uint32_t namedResource(
-        std::span<const std::uint8_t> request) const;
+    /* What a request orders itself by while the server keeps requests of
+     * busy contexts waiting (parkVerdict): the resource it names, or 0, and
+     * whether it changes or presents the scanout. One statement for every
+     * command: a command added to GpuCommand has no key set, and so does not
+     * compile, until it states one. Empty for a type that is no command. */
+    struct OrderingKeys final {
+        std::uint32_t resource {};
+        bool scanout {};
+        [[nodiscard]] friend bool operator==(
+            const OrderingKeys&, const OrderingKeys&) noexcept = default;
+    };
+    [[nodiscard]] static std::optional<OrderingKeys> orderingKeys(
+        std::span<const std::uint8_t> request) noexcept;
     /* The contexts that hold the resource, as the ledger has it. */
     [[nodiscard]] std::vector<std::uint32_t> contextsHolding(
         std::uint32_t resourceId) const;

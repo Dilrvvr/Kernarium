@@ -24,6 +24,7 @@
 #include <span>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <fcntl.h>
@@ -150,6 +151,19 @@ public:
     {
         const std::lock_guard lock {logMutex_};
         retiredContexts_.push_back(contextId);
+    }
+
+    /* The fences of one ring of a context do not retire, whatever retires
+     * for its context, until releaseRing(). */
+    void holdRing(std::uint32_t contextId, std::uint32_t ringIndex)
+    {
+        const std::lock_guard lock {logMutex_};
+        heldRings_.emplace_back(contextId, ringIndex);
+    }
+    void releaseRing(std::uint32_t contextId, std::uint32_t ringIndex)
+    {
+        const std::lock_guard lock {logMutex_};
+        std::erase(heldRings_, std::pair {contextId, ringIndex});
     }
 
     /* `hook(arms)` runs on the device's thread each time it arms its poll
@@ -639,11 +653,14 @@ public:
         unsigned reads = 0;
         {
             const std::lock_guard lock {logMutex_};
-            const bool retired = retired_.load(std::memory_order_acquire) ||
+            const bool held = std::find(
+                heldRings_.begin(), heldRings_.end(),
+                std::pair {contextId, ringIndex}) != heldRings_.end();
+            const bool retired = !held && (retired_.load(std::memory_order_acquire) ||
                 std::find(
                     retiredContexts_.begin(),
                     retiredContexts_.end(),
-                    contextId) != retiredContexts_.end();
+                    contextId) != retiredContexts_.end());
             if (retired) {
                 retirementsRead_.fetch_add(1, std::memory_order_acq_rel);
                 if (idle_)
@@ -795,6 +812,7 @@ private:
     std::vector<Clock::time_point> submitTimes_;
     std::vector<Clock::time_point> submitEnds_;
     std::vector<std::uint32_t> retiredContexts_;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> heldRings_;
     std::map<std::uint32_t, unsigned> busyReads_;
     std::function<void(std::size_t)> armHook_;
     std::function<void(std::uint32_t, unsigned)> busyHook_;

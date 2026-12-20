@@ -42,7 +42,8 @@ namespace {
 
 } // namespace
 
-DeferredFences::DeferredFences()
+DeferredFences::DeferredFences(Clock::duration window)
+    : window_(window)
 {
     pending_.reserve(protocol::maximumVirtqueueSize);
     completions_.reserve(protocol::maximumVirtqueueSize);
@@ -120,7 +121,7 @@ void DeferredFences::defer(
         .requestId = requestId,
         .response = std::move(response),
         .fence = fence,
-        .deadline = deadRing ? now : now + maximumFenceWait,
+        .deadline = deadRing ? now : now + window_,
         .commandType = requestHeader.type,
         .orderingReleased = deadRing,
         .sinceNs = figures_ != nullptr ? figures_->now() : 0,
@@ -256,7 +257,7 @@ bool DeferredFences::settle(
                     uml::platform::GraphicsRetirement::relaxed);
             }
             reportOverdueFence(pending, "releasing queue ordering");
-            pending.deadline = now + maximumFenceWait;
+            pending.deadline = now + window_;
             return false;
         }
         if (figures_ != nullptr)

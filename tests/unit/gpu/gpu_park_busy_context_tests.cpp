@@ -6,12 +6,14 @@
 // transport, on a renderer whose fences the test retires one context at a
 // time, with the limit the test names.
 #include "held_gate_support.hpp"
+#include "virtio_gpu_device.hpp"
 
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <exception>
 #include <functional>
 #include <memory>
@@ -28,10 +30,12 @@ namespace {
 /* How many fences a context holds before its next command waits. */
 constexpr std::size_t holdsBeforeParking = 1;
 
-/* Runs `body` on a connection to the device whose context limit is
- * `limit`, once the guest has created the Virgl contexts `contexts`. */
-void withParking(
-    std::size_t limit,
+/* Runs `body` on a connection to the device with the parking `parking` and
+ * the fence window `window`, once the guest has created the Virgl contexts
+ * `contexts`. */
+void withParkingOptions(
+    BusyContextParking parking,
+    DeferredFences::Clock::duration window,
     std::span<const std::uint32_t> contexts,
     const std::function<void(FenceHoldingRenderer&, GpuGuest&, std::uint16_t)>& body,
     const std::function<void(GpuGuest&, std::uint16_t&)>& setup = {})
@@ -39,7 +43,7 @@ void withParking(
     FenceHoldingRenderer renderer;
     renderer.setCreationsSucceed(true);
     auto server = makeGpuVhostUserServerOnDependencies(
-        std::make_shared<PlainDisplay>(), renderer, 0, limit);
+        std::make_shared<PlainDisplay>(), renderer, 0, parking, window);
     std::optional<GpuGuest> guest;
     withServerConnection(*server, [&](int socket) {
         guest.emplace(socket, true);
@@ -54,6 +58,21 @@ void withParking(
         awaitCondition([&] { return guest->controlUsed() == created; });
         body(renderer, *guest, created);
     });
+}
+
+/* The same with the context limit `limit` and the production window and caps. */
+void withParking(
+    std::size_t limit,
+    std::span<const std::uint32_t> contexts,
+    const std::function<void(FenceHoldingRenderer&, GpuGuest&, std::uint16_t)>& body,
+    const std::function<void(GpuGuest&, std::uint16_t&)>& setup = {})
+{
+    withParkingOptions(
+        BusyContextParking {.fenceLimit = limit},
+        DeferredFences::maximumFenceWait,
+        contexts,
+        body,
+        setup);
 }
 
 /* The device has looked at what it holds a number of times without any
@@ -354,31 +373,601 @@ void aResetDropsTheCommandsThatWait()
     });
 }
 
-/* A command on the device's timeline of a context that would wait stays in
- * its ring instead, where the commands behind it are not read either, and
- * runs at once when the fences retire: the device's timeline answers in order
- * across the contexts, so such a command cannot be moved behind others.
- * Mutant: the command is kept in the server, and the one behind it runs ahead
- * of it. */
-void aDeviceTimelineCommandOfABusyContextStaysInItsRing()
+/* A command on the device's timeline answers in order across the contexts,
+ * so it cannot be moved behind others, and it is not left at the head of the
+ * ring either, where nothing behind it is read: the context runs as it did
+ * before any limit, and the command with it.
+ * Mutant: the command stays at the head of the ring until the fences retire. */
+void aDeviceTimelineCommandOfABusyContextRunsInsteadOfStallingTheRing()
 {
     const std::array<std::uint32_t, 2> contexts {3, 4};
-    withParking(holdsBeforeParking, contexts, [](auto& renderer, auto& guest, auto created) {
+    withParking(holdsBeforeParking, contexts, [](auto& renderer, auto& guest, auto) {
         (void)guest.post(ownTimelineSubmit(3, 1));
         (void)guest.post(fencedSubmit(3, 2));
         (void)guest.post(unfencedSubmit(4));
         guest.kickControl();
-        awaitCondition([&] { return renderer.submissions() == 1; });
-        letTheDeviceLookAtTheFences(renderer);
-        require(renderer.submissions() == 1 && guest.controlUsed() == created,
-                "a command of the busy context ran, or the one behind it was read");
-
-        renderer.retireContext(3);
-        awaitCondition([&] { return guest.controlUsed() == created + 3; });
+        awaitCondition([&] { return renderer.submissions() == 3; });
         require(eventsStarting(renderer, "submit") ==
                     std::vector<std::string>({"submit 3", "submit 3", "submit 4"}),
-                "the commands did not run in the order they were sent");
+                "the commands did not run in the order they were sent, or waited for the fences");
     });
+}
+
+/* With commands of the context waiting, a command on the device's timeline
+ * is let through behind them: they run first, in their order, and it runs
+ * after them, within the passes of the server and not when the fences retire.
+ * Mutant: the command waits for the fences. */
+void aDeviceTimelineCommandRunsAfterTheOnesThatWaitWithoutTheFences()
+{
+    const std::array<std::uint32_t, 1> contexts {3};
+    withParking(holdsBeforeParking, contexts, [](auto& renderer, auto& guest, auto) {
+        (void)guest.post(ownTimelineSubmit(3, 1));
+        (void)guest.post(ownTimelineSubmit(3, 2));
+        (void)guest.post(fencedSubmit(3, 3));
+        guest.kickControl();
+        awaitCondition([&] { return renderer.submissions() == 3; });
+        require(renderer.fencesCreated() == 3, "a command did not run once");
+    });
+}
+
+/* The wire form of a request: a header with the context of the request. */
+[[nodiscard]] std::vector<std::uint8_t> withContext(
+    std::vector<std::uint8_t> request, std::uint32_t context)
+{
+    protocol::GpuControlHeader header {};
+    std::memcpy(&header, request.data(), sizeof(header));
+    header.contextId = context;
+    std::memcpy(request.data(), &header, sizeof(header));
+    return request;
+}
+
+[[nodiscard]] std::vector<std::uint8_t> headerOnly(std::uint32_t type)
+{
+    protocol::GpuControlHeader header {};
+    header.type = type;
+    const auto bytes = bytesOf(header);
+    return {bytes.begin(), bytes.end()};
+}
+
+[[nodiscard]] std::vector<std::uint8_t> resourceCreate2d(std::uint32_t resource)
+{
+    protocol::GpuResourceCreate2d create {};
+    create.header.type = static_cast<std::uint32_t>(GpuCommand::resourceCreate2d);
+    create.resourceId = resource;
+    create.format = 1;
+    create.width = 16;
+    create.height = 16;
+    const auto bytes = bytesOf(create);
+    return {bytes.begin(), bytes.end()};
+}
+
+[[nodiscard]] std::vector<std::uint8_t> transferToHost2d(std::uint32_t resource)
+{
+    protocol::GpuTransferToHost2d transfer {};
+    transfer.header.type = static_cast<std::uint32_t>(GpuCommand::transferToHost2d);
+    transfer.rectangle = {.x = 0, .y = 0, .width = 4, .height = 4};
+    transfer.resourceId = resource;
+    const auto bytes = bytesOf(transfer);
+    return {bytes.begin(), bytes.end()};
+}
+
+[[nodiscard]] std::vector<std::uint8_t> setScanout(std::uint32_t resource)
+{
+    protocol::GpuSetScanout scanout {};
+    scanout.header.type = static_cast<std::uint32_t>(GpuCommand::setScanout);
+    scanout.rectangle = {.x = 0, .y = 0, .width = 16, .height = 16};
+    scanout.resourceId = resource;
+    const auto bytes = bytesOf(scanout);
+    return {bytes.begin(), bytes.end()};
+}
+
+[[nodiscard]] std::vector<std::uint8_t> setScanoutBlob(std::uint32_t resource)
+{
+    protocol::GpuSetScanoutBlob scanout {};
+    scanout.header.type = static_cast<std::uint32_t>(GpuCommand::setScanoutBlob);
+    scanout.rectangle = {.x = 0, .y = 0, .width = 16, .height = 16};
+    scanout.resourceId = resource;
+    scanout.width = 16;
+    scanout.height = 16;
+    const auto bytes = bytesOf(scanout);
+    return {bytes.begin(), bytes.end()};
+}
+
+[[nodiscard]] std::vector<std::uint8_t> resourceFlush(std::uint32_t resource)
+{
+    protocol::GpuResourceFlush flush {};
+    flush.header.type = static_cast<std::uint32_t>(GpuCommand::resourceFlush);
+    flush.rectangle = {.x = 0, .y = 0, .width = 16, .height = 16};
+    flush.resourceId = resource;
+    const auto bytes = bytesOf(flush);
+    return {bytes.begin(), bytes.end()};
+}
+
+[[nodiscard]] std::vector<std::uint8_t> scanoutDescription()
+{
+    protocol::GpuScanoutDescription description {};
+    description.header.type =
+        static_cast<std::uint32_t>(GpuCommand::umlSetScanoutDescription);
+    description.version = 1;
+    const auto bytes = bytesOf(description);
+    return {bytes.begin(), bytes.end()};
+}
+
+/* What each command orders itself by: whether it names a resource, and
+ * whether it changes or presents the scanout. The one place a command's keys
+ * are stated again, so that a command added to the protocol is not left with
+ * none: the device does not compile without a statement for it, and this
+ * test does not pass without the same one. */
+struct KeyStatement {
+    GpuCommand command;
+    bool resource;
+    bool scanout;
+};
+
+constexpr std::array<KeyStatement, 27> keyStatements {{
+    {GpuCommand::getDisplayInfo, false, false},
+    {GpuCommand::resourceCreate2d, true, false},
+    {GpuCommand::resourceUnref, true, false},
+    {GpuCommand::setScanout, true, true},
+    {GpuCommand::resourceFlush, true, true},
+    {GpuCommand::transferToHost2d, true, false},
+    {GpuCommand::resourceAttachBacking, true, false},
+    {GpuCommand::resourceDetachBacking, true, false},
+    {GpuCommand::getCapsetInfo, false, false},
+    {GpuCommand::getCapset, false, false},
+    {GpuCommand::getEdid, false, false},
+    {GpuCommand::resourceCreateBlob, true, false},
+    {GpuCommand::setScanoutBlob, true, true},
+    {GpuCommand::contextCreate, false, false},
+    {GpuCommand::contextDestroy, false, false},
+    {GpuCommand::contextAttachResource, true, false},
+    {GpuCommand::contextDetachResource, true, false},
+    {GpuCommand::resourceCreate3d, true, false},
+    {GpuCommand::transferToHost3d, true, false},
+    {GpuCommand::transferFromHost3d, true, false},
+    {GpuCommand::submit3d, false, false},
+    {GpuCommand::resourceMapBlob, true, false},
+    {GpuCommand::resourceUnmapBlob, true, false},
+    {GpuCommand::updateCursor, false, false},
+    {GpuCommand::moveCursor, false, false},
+    {GpuCommand::umlGetMemory, false, false},
+    {GpuCommand::umlSetScanoutDescription, false, true},
+}};
+
+/* Every command value that is one has a key statement, and says what the
+ * statement says; no other value is a command. The walk covers the whole
+ * 16-bit space of the command field, so a command added without a statement
+ * here fails, and so does a statement the device does not make.
+ * Mutant: a command's resource or scanout key is dropped. */
+void everyCommandStatesItsKeys()
+{
+    constexpr std::uint32_t named = 0x5a5a5a5a;
+    std::size_t commands = 0;
+    for (std::uint32_t value = 0; value <= 0xffffU; ++value) {
+        std::vector<std::uint8_t> request(512, 0x5a);
+        protocol::GpuControlHeader header {};
+        std::memcpy(&header, request.data(), sizeof(header));
+        header.type = value;
+        std::memcpy(request.data(), &header, sizeof(header));
+        const auto keys = VirtioGpuDevice::orderingKeys(request);
+        const auto stated = std::find_if(keyStatements.begin(), keyStatements.end(),
+            [&](const auto& statement) {
+                return static_cast<std::uint32_t>(statement.command) == value;
+            });
+        require(keys.has_value() == (stated != keyStatements.end()),
+                "a command has no key statement here, or a statement is for no command");
+        if (!keys)
+            continue;
+        ++commands;
+        require(*keys == VirtioGpuDevice::OrderingKeys {
+                    .resource = stated->resource ? named : 0U, .scanout = stated->scanout},
+                "a command orders itself by other keys than it states");
+        /* A request too short to carry the resource names none, and is
+         * answered with an error by the command itself. */
+        const auto bare = VirtioGpuDevice::orderingKeys(headerOnly(value));
+        require(bare.has_value() && bare->resource == 0 && bare->scanout == stated->scanout,
+                "a request of a header's length does not order itself by its scanout alone");
+    }
+    require(commands == keyStatements.size(), "a statement is for no command");
+    require(!VirtioGpuDevice::orderingKeys(std::span<const std::uint8_t> {}).has_value(),
+            "an empty request orders itself");
+}
+
+struct NamingKind {
+    const char* name;
+    std::function<std::vector<std::uint8_t>(std::uint32_t context, std::uint32_t resource)> make;
+};
+
+/* A command of each kind that names a resource, from the context given. */
+[[nodiscard]] const std::vector<NamingKind>& namingKinds()
+{
+    static const std::vector<NamingKind> kinds {
+        {"create 2d", [](auto context, auto resource) {
+             return withContext(resourceCreate2d(resource), context);
+         }},
+        {"create 3d", [](auto context, auto resource) {
+             return resourceCreate3d(context, resource);
+         }},
+        {"create blob", [](auto context, auto resource) {
+             return resourceCreateBlob(context, resource);
+         }},
+        {"attach backing", [](auto context, auto resource) {
+             return withContext(resourceAttachBacking(resource), context);
+         }},
+        {"detach backing", [](auto context, auto resource) {
+             return withContext(resourceDetachBacking(resource), context);
+         }},
+        {"transfer to host 2d", [](auto context, auto resource) {
+             return withContext(transferToHost2d(resource), context);
+         }},
+        {"transfer to host 3d", [](auto context, auto resource) {
+             return transferHost3d(GpuCommand::transferToHost3d, context, resource);
+         }},
+        {"transfer from host 3d", [](auto context, auto resource) {
+             return transferHost3d(GpuCommand::transferFromHost3d, context, resource);
+         }},
+        {"map blob", [](auto context, auto resource) {
+             return withContext(resourceMapBlob(resource), context);
+         }},
+        {"unmap blob", [](auto context, auto resource) {
+             return withContext(
+                 resourceCommand(GpuCommand::resourceUnmapBlob, resource), context);
+         }},
+        {"unref", [](auto context, auto resource) {
+             return withContext(resourceUnref(resource), context);
+         }},
+        {"context attach", [](auto context, auto resource) {
+             return contextAttachResource(context, resource);
+         }},
+        {"context detach", [](auto context, auto resource) {
+             return contextDetachResource(context, resource);
+         }},
+        {"set scanout", [](auto context, auto resource) {
+             return withContext(setScanout(resource), context);
+         }},
+        {"set scanout blob", [](auto context, auto resource) {
+             return withContext(setScanoutBlob(resource), context);
+         }},
+        {"flush", [](auto context, auto resource) {
+             return withContext(resourceFlush(resource), context);
+         }},
+    };
+    return kinds;
+}
+
+/* Runs `check` once context 3 has the creation of resource 40 waiting behind
+ * its fence, and the requests `later` have been sent behind it, in this
+ * order: the numbers of the requests are those of its sends, the creation
+ * third. */
+void whileTheCreationOfAResourceWaits(
+    const std::vector<std::vector<std::uint8_t>>& later,
+    const std::function<void(FenceHoldingRenderer&, GpuGuest&, std::uint16_t,
+                             const std::vector<std::size_t>&)>& check)
+{
+    const std::array<std::uint32_t, 2> contexts {3, 4};
+    withParking(holdsBeforeParking, contexts, [&](auto& renderer, auto& guest, auto created) {
+        std::vector<std::size_t> numbers {
+            guest.place(ownTimelineSubmit(3, 1)),
+            guest.place(ownTimelineSubmit(3, 2)),
+            guest.place(resourceCreate3d(3, 40)),
+        };
+        for (const auto& request : later)
+            numbers.push_back(guest.place(request));
+        guest.publishControl();
+        guest.kickControl();
+        awaitCondition([&] { return renderer.submissions() == 1; });
+        letTheDeviceLookAtTheFences(renderer);
+        check(renderer, guest, created, numbers);
+    });
+}
+
+/* A request that names a resource waits behind the one before it that
+ * names it, whichever command it is and whichever context sends it: here the
+ * creation of the resource waits for its context's fence, and what names the
+ * resource after it does not run, or reach the host, before it. The same for
+ * a request of the device's own context and of an idle one, whose commands
+ * the context ordering alone does not hold back.
+ * Mutant: a command, or the requests of a context, do not wait behind a
+ * waiting request that names their resource. */
+void everyCommandThatNamesAResourceWaitsBehindTheOneBeforeIt()
+{
+    for (const std::uint32_t context : {0U, 4U}) {
+        for (const auto& kind : namingKinds()) {
+            const std::string what =
+                std::string {kind.name} + " of context " + std::to_string(context);
+            whileTheCreationOfAResourceWaits(
+                {kind.make(context, 40)},
+                [&](auto& renderer, auto& guest, auto created, const auto& numbers) {
+                    require(guest.controlUsed() == created,
+                            (what + " was answered while the creation of its resource waited")
+                                .c_str());
+                    renderer.retireContext(3);
+                    awaitCondition([&] { return guest.controlUsed() == created + 4; });
+                    require(guest.controlUsedHead(created + 3U) == 2U * numbers[3],
+                            (what + " was answered before the creation of its resource")
+                                .c_str());
+                });
+        }
+    }
+}
+
+/* What changes or presents the scanout waits behind the earlier request of
+ * the scanout, whichever resource it names, or none: the picture and its
+ * description change in the order they were sent.
+ * Mutant: the scanout is not a key of the requests that change it. */
+void whatChangesTheScanoutWaitsBehindTheEarlierChange()
+{
+    const std::vector<std::pair<const char*, std::vector<std::uint8_t>>> changes {
+        {"set scanout of no resource", setScanout(0)},
+        {"set scanout of another resource", setScanout(41)},
+        {"set scanout blob of another resource", setScanoutBlob(41)},
+        {"flush of another resource", resourceFlush(41)},
+        {"scanout description", scanoutDescription()},
+    };
+    for (const auto& [name, change] : changes) {
+        const std::string what = name;
+        whileTheCreationOfAResourceWaits(
+            {setScanout(40), change},
+            [&](auto& renderer, auto& guest, auto created, const auto& numbers) {
+                require(guest.controlUsed() == created,
+                        (what + " was answered while the scanout change before it waited")
+                            .c_str());
+                renderer.retireContext(3);
+                awaitCondition([&] { return guest.controlUsed() == created + 5; });
+                require(guest.controlUsedHead(created + 4U) == 2U * numbers[4] &&
+                            guest.controlUsedHead(created + 3U) == 2U * numbers[3],
+                        (what + " was answered before the scanout change before it").c_str());
+            });
+    }
+}
+
+/* What does not touch the scanout or the resource runs past requests that
+ * wait for them: a release of another resource is answered at once.
+ * Mutant: the release of a resource joins the scanout's order, or waits for
+ * every resource that waits. */
+void whatDoesNotTouchWhatWaitsRunsAtOnce()
+{
+    whileTheCreationOfAResourceWaits(
+        {setScanout(40), resourceUnref(42), resourceDetachBacking(43)},
+        [](auto& renderer, auto& guest, auto created, const auto& numbers) {
+            awaitCondition([&] { return guest.controlUsed() == created + 2; });
+            require(guest.controlUsedHead(created) == 2U * numbers[4] &&
+                        guest.controlUsedHead(created + 1U) == 2U * numbers[5],
+                    "a request that touches nothing that waits was kept behind it");
+            renderer.retireContext(3);
+            awaitCondition([&] { return guest.controlUsed() == created + 6; });
+        });
+}
+
+/* A change of the scanout does not wait for the context that holds its
+ * resource: a guest that parks orders what a context drew by fences, and the
+ * picture is not held for what another context has still to draw. What
+ * releases the resource does wait.
+ * Mutant: a change of the scanout waits for the contexts that hold its
+ * resource. */
+void aScanoutChangeDoesNotWaitForTheContextThatHoldsItsResource()
+{
+    const std::array<std::uint32_t, 1> contexts {3};
+    withParking(
+        holdsBeforeParking,
+        contexts,
+        [](auto& renderer, auto& guest, auto created) {
+            (void)guest.post(ownTimelineSubmit(3, 1));
+            (void)guest.post(ownTimelineSubmit(3, 2));
+            const auto scanout = guest.post(setScanout(11));
+            const auto flush = guest.post(resourceFlush(11));
+            const auto unref = guest.post(resourceUnref(11));
+            guest.kickControl();
+            awaitCondition([&] { return guest.controlUsed() == created + 2; });
+            letTheDeviceLookAtTheFences(renderer);
+            require(guest.controlUsed() == created + 2 &&
+                        guest.controlUsedHead(created) == 2U * scanout &&
+                        guest.controlUsedHead(created + 1U) == 2U * flush,
+                    "the picture waited for the context that holds its resource, or the "
+                    "release of the resource did not");
+            renderer.retireContext(3);
+            awaitCondition([&] { return guest.controlUsed() == created + 5; });
+            require(guest.controlUsedHead(created + 4U) == 2U * unref);
+        },
+        [](GpuGuest& guest, std::uint16_t& created) { withTheResource(guest, created, 3, 11); });
+}
+
+/* A Venus context's fences retire per context, and it is never kept waiting:
+ * its second command with a fence held runs at once.
+ * Mutant: a Venus context is kept waiting like a Virgl one. */
+void aVenusContextIsNeverKeptWaiting()
+{
+    withParking(
+        holdsBeforeParking,
+        {},
+        [](auto& renderer, auto& guest, auto) {
+            (void)guest.post(ownTimelineSubmit(5, 1, 1));
+            guest.kickControl();
+            awaitCondition([&] { return renderer.submissions() == 1; });
+            letTheDeviceLookAtTheFences(renderer);
+            (void)guest.post(ownTimelineSubmit(5, 2, 1));
+            guest.kickControl();
+            awaitCondition([&] { return renderer.submissions() == 2; });
+        },
+        [](GpuGuest& guest, std::uint16_t& created) {
+            (void)guest.post(contextCreate(5, protocol::venusCapsetId));
+            ++created;
+        });
+}
+
+/* The cursor queue is never kept waiting, whatever context its command names.
+ * Mutant: a cursor command of a busy context waits behind its commands. */
+void aCursorCommandOfABusyContextIsNeverKeptWaiting()
+{
+    const std::array<std::uint32_t, 1> contexts {3};
+    withParking(holdsBeforeParking, contexts, [](auto& renderer, auto& guest, auto) {
+        (void)guest.post(ownTimelineSubmit(3, 1));
+        (void)guest.post(ownTimelineSubmit(3, 2));
+        guest.kickControl();
+        awaitCondition([&] { return renderer.submissions() == 1; });
+        letTheDeviceLookAtTheFences(renderer);
+        guest.postCursor(withContext(cursorCommand(), 3));
+        guest.kickCursor();
+        awaitCondition([&] { return guest.cursorUsed() == 1; });
+    });
+}
+
+/* A Virgl context 3 is destroyed and its number is given to a Venus one,
+ * whose first commands wait behind the destruction and whose later ones,
+ * read while one of them still waits, wait behind it too.
+ * Mutant: a Venus context's requests do not wait behind requests of its
+ * number that wait. */
+void aReusedContextNumberThatIsVenusNowStaysInOrder()
+{
+    const std::array<std::uint32_t, 1> contexts {3};
+    withParking(holdsBeforeParking, contexts, [](auto& renderer, auto& guest, auto) {
+        renderer.holdRing(3, 1);
+        (void)guest.post(ownTimelineSubmit(3, 1));
+        (void)guest.post(ownTimelineSubmit(3, 2));
+        (void)guest.post(contextDestroy(3));
+        (void)guest.post(contextCreate(3, protocol::venusCapsetId));
+        (void)guest.post(ownTimelineSubmit(3, 3, 1));
+        (void)guest.post(resourceCreateBlob(3, 50));
+        guest.kickControl();
+        awaitCondition([&] { return renderer.submissions() == 1; });
+        letTheDeviceLookAtTheFences(renderer);
+
+        renderer.retireContext(3);
+        awaitCondition([&] { return renderer.submissions() == 3; });
+        require(eventsStarting(renderer, "createBlob").empty(),
+                "the blob was created while a fence of the Venus context was held");
+        /* Read while the creation of the blob still waits. */
+        (void)guest.post(unfencedSubmit(3));
+        guest.kickControl();
+        letTheDeviceLookAtTheFences(renderer);
+        require(renderer.submissions() == 3,
+                "a command of the Venus context ran ahead of the one that waited for its fence");
+
+        renderer.releaseRing(3, 1);
+        awaitCondition([&] { return renderer.submissions() == 4; });
+        const auto events = renderer.events();
+        require(position(events, "createBlob 50") < position(events, "submit 3", 3),
+                "the command ran before the blob that was sent ahead of it was created");
+    });
+}
+
+/* How long `body` takes, in milliseconds. */
+template<typename Body>
+[[nodiscard]] std::int64_t millisecondsOf(Body&& body)
+{
+    const auto begin = std::chrono::steady_clock::now();
+    body();
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now() - begin)
+        .count();
+}
+
+/* A context over its share of what the server keeps runs as it did before
+ * any limit: its requests run in the order they were sent, and the requests
+ * of the others behind them are read after a pass of the server, with nothing
+ * left to hold the resource a request of it named.
+ * Mutant: the request over the share stays at the head of the ring until the
+ * fences retire, or the resource it named stays held. */
+void aContextOverItsRequestsRunsInsteadOfWaiting()
+{
+    const std::array<std::uint32_t, 1> contexts {3};
+    const BusyContextParking parking {.fenceLimit = holdsBeforeParking, .contextRequests = 2};
+    withParkingOptions(
+        parking, DeferredFences::maximumFenceWait, contexts, [](auto& renderer, auto& guest, auto) {
+            (void)guest.post(ownTimelineSubmit(3, 1));
+            (void)guest.post(ownTimelineSubmit(3, 2));
+            (void)guest.post(ownTimelineSubmit(3, 3));
+            (void)guest.post(resourceCreate3d(3, 50));
+            (void)guest.post(resourceUnref(50));
+            guest.kickControl();
+            const auto stall = millisecondsOf([&] {
+                awaitCondition([&] { return !eventsStarting(renderer, "unref").empty(); });
+            });
+            require(stall < 1500, "a context over its share kept the others waiting");
+            const auto events = renderer.events();
+            require(renderer.submissions() == 3,
+                    "the requests did not run once each, without the fences");
+            require(position(events, "createResource3d 50") < position(events, "unref 50") &&
+                        position(events, "unref 50") < events.size(),
+                    "the release of the resource ran ahead of the request that created it");
+        });
+}
+
+/* A request of the context that would take it over its bytes is let run as
+ * well, however few the requests: what a context keeps in the server is
+ * bounded by size too.
+ * Mutant: the bytes of a context are not bounded. */
+void aContextOverItsBytesRunsInsteadOfWaiting()
+{
+    const std::array<std::uint32_t, 2> contexts {3, 4};
+    const BusyContextParking parking {
+        .fenceLimit = holdsBeforeParking, .contextRequests = 100, .contextBytes = 550};
+    withParkingOptions(
+        parking, DeferredFences::maximumFenceWait, contexts, [](auto& renderer, auto& guest, auto) {
+            (void)guest.post(ownTimelineSubmit(3, 1));
+            (void)guest.post(ownTimelineSubmit(3, 2));
+            (void)guest.post(ownTimelineSubmit(3, 3));
+            (void)guest.post(unfencedSubmit(4));
+            guest.kickControl();
+            const auto stall = millisecondsOf([&] {
+                awaitCondition([&] { return renderer.submissions() == 4; });
+            });
+            require(stall < 1500, "a context over its bytes kept the others waiting");
+            require(eventsStarting(renderer, "submit") ==
+                        std::vector<std::string>({"submit 3", "submit 3", "submit 3", "submit 4"}),
+                    "the requests did not run in the order they were sent");
+        });
+}
+
+/* A context whose fences never retire cannot hold the compositor's requests
+ * for longer than the wait: its requests that name the compositor's
+ * resource, and wait for its fence, are let run when the wait is over, and
+ * what the compositor sent behind them runs after them. A fresh context sent
+ * in turn does not extend it: each waits from its own first request.
+ * Mutant: a context's requests wait for its fences, whatever the time. */
+void aContextThatNeverSignalsHoldsTheCompositorForTheWaitOnly()
+{
+    constexpr auto wait = std::chrono::milliseconds {150};
+    const std::array<std::uint32_t, 1> contexts {3};
+    const BusyContextParking parking {.fenceLimit = holdsBeforeParking, .wait = wait};
+    withParkingOptions(
+        parking, DeferredFences::maximumFenceWait, contexts, [&](auto& renderer, auto& guest, auto created) {
+            using Clock = std::chrono::steady_clock;
+            (void)guest.post(ownTimelineSubmit(3, 1));
+            (void)guest.post(contextAttachResource(3, 60));
+            const auto flushed = guest.post(resourceFlush(60));
+            const auto sent = Clock::now();
+            guest.kickControl();
+            letTheDeviceLookAtTheFences(renderer);
+            require(guest.controlUsed() == created,
+                    "the compositor's flush ran ahead of the request of the context that waited");
+
+            /* A fresh context takes the next turn behind it. */
+            (void)guest.post(contextCreate(4));
+            (void)guest.post(ownTimelineSubmit(4, 2));
+            (void)guest.post(contextAttachResource(4, 60));
+            const auto second = guest.post(resourceFlush(60));
+            guest.kickControl();
+            const auto answered = [&](std::size_t number) {
+                for (std::size_t entry = created; entry < guest.controlUsed(); ++entry) {
+                    if (guest.controlUsedHead(entry) == 2U * number)
+                        return true;
+                }
+                return false;
+            };
+            awaitCondition([&] { return answered(flushed); });
+            const auto firstStall = Clock::now() - sent;
+            require(firstStall >= wait - std::chrono::milliseconds {20},
+                    "the compositor's flush was not kept behind the request of the context");
+            require(firstStall < wait + std::chrono::milliseconds {1500},
+                    "the compositor's flush waited for longer than the wait");
+            const auto secondSent = Clock::now();
+            awaitCondition([&] { return answered(second); });
+            require(Clock::now() - secondSent < wait + std::chrono::milliseconds {1500},
+                    "a fresh context kept the compositor waiting for longer than the wait");
+            require(renderer.fencesCreated() == 2,
+                    "the fences of the contexts that never signal were retired");
+        });
 }
 
 } // namespace
@@ -401,7 +990,19 @@ int main(int argc, char** argv)
         {"waits-behind-after-retire", aCommandWaitsBehindTheOnesBeforeItWhenTheFencesHaveRetired},
         {"destroy-waits-after-retire", aContextIsDestroyedBehindTheCommandsThatWaitWhenTheFencesHaveRetired},
         {"reset-drops", aResetDropsTheCommandsThatWait},
-        {"device-timeline-stays-in-ring", aDeviceTimelineCommandOfABusyContextStaysInItsRing},
+        {"device-timeline-runs", aDeviceTimelineCommandOfABusyContextRunsInsteadOfStallingTheRing},
+        {"device-timeline-after-waiting", aDeviceTimelineCommandRunsAfterTheOnesThatWaitWithoutTheFences},
+        {"key-statements", everyCommandStatesItsKeys},
+        {"resource-key-every-command", everyCommandThatNamesAResourceWaitsBehindTheOneBeforeIt},
+        {"scanout-key", whatChangesTheScanoutWaitsBehindTheEarlierChange},
+        {"unrelated-runs", whatDoesNotTouchWhatWaitsRunsAtOnce},
+        {"scanout-not-held-by-holders", aScanoutChangeDoesNotWaitForTheContextThatHoldsItsResource},
+        {"venus-never-waits", aVenusContextIsNeverKeptWaiting},
+        {"cursor-never-waits", aCursorCommandOfABusyContextIsNeverKeptWaiting},
+        {"reused-id-venus", aReusedContextNumberThatIsVenusNowStaysInOrder},
+        {"over-requests-runs", aContextOverItsRequestsRunsInsteadOfWaiting},
+        {"over-bytes-runs", aContextOverItsBytesRunsInsteadOfWaiting},
+        {"never-signals-wait", aContextThatNeverSignalsHoldsTheCompositorForTheWaitOnly},
     };
     try {
         for (const auto& test : cases) {

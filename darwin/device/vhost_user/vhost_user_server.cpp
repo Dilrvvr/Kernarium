@@ -1614,8 +1614,17 @@ void VhostUserServer::logParkedBatch(std::uint32_t index, const std::vector<std:
 void VhostUserServer::logWaitingRequests() {
     heldLogged_.assign(queues_.size(), 0);
     for (std::uint32_t index = 0; index < queues_.size(); ++index) {
-        /* What the gate took out of the ring comes first, as it runs first. */
+        /* What the device kept for a key comes first, then what the gate took
+         * out of the ring, as they run in that order. */
         std::vector<std::string> parkedTexts;
+        for (const auto& keyed : keyed_) {
+            if (keyed.queueIndex != index)
+                continue;
+            auto text = device_->describeRequest(index, keyed.request);
+            if (text.empty())
+                text = keyed.request.empty() ? "buffer" : "request";
+            parkedTexts.push_back(std::move(text));
+        }
         for (const auto& parked : parked_) {
             if (parked.queueIndex != index)
                 continue;
@@ -1774,7 +1783,10 @@ void VhostUserServer::forgetKeyedEntry(std::deque<KeyedRequest>::iterator entry)
         --keyedCounts_[entry->queueIndex];
     for (const auto key : entry->keys) {
         const auto waiting = keyedKeys_.find(key);
-        if (waiting != keyedKeys_.end() && --waiting->second == 0)
+        if (waiting == keyedKeys_.end())
+            continue;
+        waiting->second.bytes -= std::min(waiting->second.bytes, entry->cost);
+        if (--waiting->second.requests == 0)
             keyedKeys_.erase(waiting);
     }
     keyed_.erase(entry);
@@ -1824,9 +1836,20 @@ void VhostUserServer::runKeyedRequests() {
             erase(position);
         }
     } else if (!holdsWork()) {
+        /* What the renderer has finished is retired before any waiting
+         * request is asked whether it may run: a pass that follows a kick
+         * would otherwise find the fences a tick behind. */
+        {
+            RequestGate::Entry looking;
+            if (requestGate_)
+                looking = requestGate_->enter();
+            if (looking && device_->retireDueWork() && !notifiesInBand())
+                drainQueueCompletions();
+        }
         /* The keys of the requests that stay: whatever of theirs is younger
          * waits too. */
-        std::vector<std::uint64_t> waiting;
+        auto& waiting = keyedWaiting_;
+        waiting.clear();
         for (std::size_t position = 0; position < keyed_.size();) {
             const auto& entry = keyed_[position];
             const auto found = pendingRequests_.find(entry.requestId);
@@ -1836,19 +1859,19 @@ void VhostUserServer::runKeyedRequests() {
                 continue;
             }
             const auto stays = [&] {
-                waiting.insert(waiting.end(), entry.keys.begin(), entry.keys.end());
+                waiting.insert(entry.keys.begin(), entry.keys.end());
                 ++position;
             };
             const bool behind = std::any_of(entry.keys.begin(), entry.keys.end(),
-                [&waiting](std::uint64_t key) {
-                    return std::find(waiting.begin(), waiting.end(), key) != waiting.end();
-                });
+                [&waiting](std::uint64_t key) { return waiting.contains(key); });
             /* A ring the guest has suspended takes nothing: the request runs
              * once the ring is enabled again, in its place. */
             if (behind || entry.queueIndex >= queues_.size() ||
                 !queues_[entry.queueIndex].enabled ||
                 !std::all_of(entry.keys.begin(), entry.keys.end(),
-                    [this](std::uint64_t key) { return device_->parkedMayRun(key); })) {
+                    [this](std::uint64_t key) {
+                        return device_->parkedMayRun(key, keyedKeys_[key]);
+                    })) {
                 stays();
                 continue;
             }
@@ -2146,8 +2169,7 @@ void VhostUserServer::processQueue(std::uint32_t index) {
             }
             const auto cost =
                 request.size() + segments.size() * sizeof(DescriptorSegment) + parkedEntryCost;
-            if (parks && parkedCounts_[index] < queue.size &&
-                parkedBytes_ + cost <= maximumParkedRequestBytes) {
+            if (parks && mayKeep(index, cost)) {
                 /* Its chain is pending, as a deferred request's is: the ring
                  * state messages that refuse to change under such a request
                  * refuse under this one. */
@@ -2199,6 +2221,9 @@ void VhostUserServer::processQueue(std::uint32_t index) {
             break;
         }
         if (gateState == RequestGate::State::discarding) {
+            /* A gate that turned to discarding after this pass looked at what
+             * waits for a key: those requests are older, and complete first. */
+            runKeyedRequests();
             const auto request = readRequest(segments, requestSize);
             auto response = device_->discardedResponse(index, request);
             if (response.size() > responseCapacity)
@@ -2244,7 +2269,7 @@ void VhostUserServer::processQueue(std::uint32_t index) {
             continue;
         }
 
-        const auto request = readRequest(segments, requestSize);
+        auto request = readRequest(segments, requestSize);
 
         /* The device call and the shared-memory map or unmap it can raise are
          * the work a closed gate waits out. */
@@ -2272,10 +2297,17 @@ void VhostUserServer::processQueue(std::uint32_t index) {
          * and the thread goes on with the requests of the others. */
         if (auto verdict = device_->parkVerdict(index, request, keyedKeys_);
             verdict.kind != uml::virtio::VhostUserDevice::ParkVerdict::Kind::run) {
-            const auto cost =
-                request.size() + segments.size() * sizeof(DescriptorSegment) + parkedEntryCost;
-            if (verdict.kind == uml::virtio::VhostUserDevice::ParkVerdict::Kind::retry ||
-                verdict.keys.empty() || !mayKeep(index, cost)) {
+            const auto cost = request.size() + segments.size() * sizeof(DescriptorSegment) +
+                verdict.keys.size() * sizeof(std::uint64_t) + parkedEntryCost;
+            const bool retry =
+                verdict.kind == uml::virtio::VhostUserDevice::ParkVerdict::Kind::retry ||
+                verdict.keys.empty();
+            const bool keep = !retry && mayKeep(index, cost);
+            if (!retry && !keep) {
+                /* What is kept is at its bounds: the device lets it drain. */
+                device_->parkRefused(verdict.keys, keyedKeys_);
+            }
+            if (!keep) {
                 /* It stays at the head of its ring, and nothing behind it is
                  * read until the device lets it through or an event offers
                  * it again. */
@@ -2295,14 +2327,18 @@ void VhostUserServer::processQueue(std::uint32_t index) {
             (void)kept;
             if (!inserted)
                 throw std::runtime_error("duplicate vhost-user request identifier");
-            for (const auto key : verdict.keys)
-                ++keyedKeys_[key];
+            for (const auto key : verdict.keys) {
+                auto& use = keyedKeys_[key];
+                if (use.requests++ == 0)
+                    use.since = std::chrono::steady_clock::now();
+                use.bytes += cost;
+            }
             keyedBytes_ += cost;
             ++keyedCounts_[index];
             keyed_.push_back(KeyedRequest{
                 .requestId = requestId,
                 .queueIndex = index,
-                .request = request,
+                .request = std::move(request),
                 .keys = std::move(verdict.keys),
                 .cost = cost,
             });
@@ -3002,7 +3038,7 @@ void VhostUserServer::serveConnection(int connection, const std::atomic_bool& st
                 requestGate_->acknowledgeWake();
                 noticeHold();
                 const auto gateState = requestGate_->state();
-                std::size_t waiting = parked_.size();
+                std::size_t waiting = parked_.size() + keyed_.size();
                 for (std::uint32_t index = 0; index < queues_.size(); ++index)
                     waiting += waitingBuffers(index);
                 if (gateState != RequestGate::State::held) {

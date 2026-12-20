@@ -20,6 +20,7 @@
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace uml::gpu {
@@ -376,6 +377,9 @@ private:
      * for each key and from each ring, and their bytes. */
     std::deque<KeyedRequest> keyed_;
     uml::virtio::VhostUserDevice::ParkedKeys keyedKeys_;
+    /* The keys of the requests that stayed in the pass of runKeyedRequests()
+     * under way; kept so that a pass allocates nothing once it has grown. */
+    std::unordered_set<std::uint64_t> keyedWaiting_;
     std::array<std::size_t, protocol::vhostVringIndexMask + 1U> keyedCounts_ {};
     std::size_t keyedBytes_ {};
     std::size_t parkedBlocking_ {};
