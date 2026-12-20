@@ -256,6 +256,140 @@ unsigned x86::timestamp_shift() noexcept
 	return timestamp_shift_for(simulated_frequency);
 }
 
+/* The gadget engine keeps the last value in the vCPU's state: a read returns
+ * the larger of the scaled counter and that value plus one. Its reads differ
+ * and increase within a block, from one dispatch to the next on one state, and
+ * from chosen last values, whatever the counter does. */
+bool check_gadget_reads(uml::test::x86_64_flat_memory::FlatMemory &memory, unsigned shift)
+{
+	using Register = x86::Register;
+	/* RDTSC; SHL RDX, 32; OR RAX, RDX; MOV R8, RAX; RDTSC; SHL RDX, 32;
+	 * OR RAX, RDX; SUB RAX, R8; SYSCALL: RAX is the second read less the first. */
+	constexpr unsigned pair_address = 2048;
+	const std::vector<std::uint8_t> pair{
+		0x0f, 0x31, 0x48, 0xc1, 0xe2, 0x20, 0x48, 0x09, 0xd0, 0x49, 0x89, 0xc0,
+		0x0f, 0x31, 0x48, 0xc1, 0xe2, 0x20, 0x48, 0x09, 0xd0, 0x4c, 0x29, 0xc0,
+		0x0f, 0x05};
+	/* One read, then SYSCALL: RAX is the read. */
+	constexpr unsigned read_address = 2112;
+	const std::vector<std::uint8_t> read{
+		0x0f, 0x31, 0x48, 0xc1, 0xe2, 0x20, 0x48, 0x09, 0xd0, 0x0f, 0x05};
+	/* RDTSCP; RDTSC; RDTSCP, each read left in R8, R9 and R10, and RCX in RBX
+	 * (SYSCALL overwrites RCX). */
+	constexpr unsigned three_address = 2176;
+	const std::vector<std::uint8_t> three{
+		0x0f, 0x01, 0xf9, 0x48, 0xc1, 0xe2, 0x20, 0x48, 0x09, 0xd0, 0x49, 0x89, 0xc0,
+		0x0f, 0x31, 0x48, 0xc1, 0xe2, 0x20, 0x48, 0x09, 0xd0, 0x49, 0x89, 0xc1,
+		0x0f, 0x01, 0xf9, 0x48, 0xc1, 0xe2, 0x20, 0x48, 0x09, 0xd0, 0x49, 0x89, 0xc2,
+		0x48, 0x89, 0xcb, 0x0f, 0x05};
+	const auto place = [&memory](unsigned address, const std::vector<std::uint8_t> &code) {
+		for (std::size_t index = 0; index < code.size(); ++index)
+			memory.load(address + index, {code[index]});
+		return gadgets::build(memory, address, 64);
+	};
+	const auto pair_built = place(pair_address, pair);
+	const auto read_built = place(read_address, read);
+	const auto three_built = place(three_address, three);
+	if (pair_built.status != gadgets::BuildStatus::built ||
+		read_built.status != gadgets::BuildStatus::built ||
+		three_built.status != gadgets::BuildStatus::built) {
+		std::puts("FAIL gadgets could not build the timestamp programs");
+		return false;
+	}
+	const auto fresh = [] {
+		x86::CpuState cpu{};
+		cpu.segment_selectors = {0, 0x33, 0x2b, 0, 0, 0};
+		(void)x86::enter_segments(cpu);
+		cpu.gpr(Register::rsp) = 0x3ff0;
+		return cpu;
+	};
+	const auto run = [&memory](const gadgets::Program &program, x86::CpuState &cpu,
+				unsigned address, std::size_t count) {
+		cpu.rip = address;
+		const auto result = gadgets::execute(program, cpu, memory, count + 8);
+		return result.event == uml::cpu::EngineEvent::system_call &&
+			result.retired_instructions == count;
+	};
+	bool pass = true;
+
+	/* Two reads in one block, on a state that has not read and on one that has. */
+	constexpr unsigned rounds = 100000;
+	unsigned pairs_above = 0;
+	auto continuing = fresh();
+	for (unsigned round = 0; round < rounds; ++round) {
+		auto cpu = fresh();
+		auto &state = round % 2 == 0 ? cpu : continuing;
+		const bool ran = run(pair_built.program, state, pair_address, 9);
+		const auto difference = state.gpr(Register::rax);
+		pairs_above += ran && difference >= 1 && difference < (std::uint64_t{1} << 40);
+	}
+	pass = pass && pairs_above == rounds;
+	std::printf("%s gadgets two reads in one block differ and increase: %u of %u pairs\n",
+		pairs_above == rounds ? "PASS" : "FAIL", pairs_above, rounds);
+
+	/* One read to a dispatch, on one state: the reads are strictly increasing
+	 * from one dispatch to the next. */
+	unsigned dispatches_above = 0;
+	auto vcpu = fresh();
+	std::uint64_t previous{};
+	for (unsigned round = 0; round < rounds; ++round) {
+		const bool ran = run(read_built.program, vcpu, read_address, 4);
+		const auto value = vcpu.gpr(Register::rax);
+		dispatches_above += ran && value > previous;
+		previous = value;
+	}
+	pass = pass && dispatches_above == rounds;
+	std::printf("%s gadgets one read to a dispatch increases: %u of %u reads\n",
+		dispatches_above == rounds ? "PASS" : "FAIL", dispatches_above, rounds);
+
+	/* From chosen last values: far above any counter, a read returns the last
+	 * value plus one, RDTSCP and RDTSC alike, and stores it. Near zero a read
+	 * returns the counter. */
+	bool chosen_pass = true;
+	for (const std::uint64_t last : {std::uint64_t{1} << 62, std::uint64_t{1} << 63,
+				~std::uint64_t{} - 3U}) {
+		auto cpu = fresh();
+		cpu.timestamp_last = last;
+		cpu.gpr(Register::rbx) = 5;
+		const bool ran = run(three_built.program, cpu, three_address, 14);
+		const bool ok = ran && cpu.gpr(Register::r8) == last + 1U &&
+			cpu.gpr(Register::r9) == last + 2U && cpu.gpr(Register::r10) == last + 3U &&
+			cpu.timestamp_last == last + 3U && cpu.gpr(Register::rbx) == 0;
+		chosen_pass = chosen_pass && ok;
+		std::printf("%s gadgets reads from last value %" PRIx64 " return %" PRIx64
+			", %" PRIx64 " and %" PRIx64 ", RCX zero\n", ok ? "PASS" : "FAIL", last,
+			cpu.gpr(Register::r8), cpu.gpr(Register::r9), cpu.gpr(Register::r10));
+	}
+	for (const std::uint64_t last : {std::uint64_t{0}, std::uint64_t{1}, std::uint64_t{1000}}) {
+		auto cpu = fresh();
+		cpu.timestamp_last = last;
+		const auto before = counter();
+		const bool ran = run(three_built.program, cpu, three_address, 14);
+		const auto after = counter();
+		const auto r8 = cpu.gpr(Register::r8);
+		const auto r9 = cpu.gpr(Register::r9);
+		const auto r10 = cpu.gpr(Register::r10);
+		const bool ok = ran && r8 - (before << shift) <= ((after - before) << shift) &&
+			r9 > r8 && r10 > r9 && cpu.timestamp_last == r10;
+		chosen_pass = chosen_pass && ok;
+		std::printf("%s gadgets reads from last value %" PRIu64 " follow the counter and increase\n",
+			ok ? "PASS" : "FAIL", last);
+	}
+	pass = pass && chosen_pass;
+
+	/* A read that raises #GP under PR_SET_TSC leaves the last value alone. */
+	auto disabled = fresh();
+	disabled.timestamp_faults = true;
+	disabled.timestamp_last = 77;
+	disabled.rip = read_address;
+	const auto faulted = gadgets::execute(read_built.program, disabled, memory, 4);
+	const bool fault_pass = faulted.event == uml::cpu::EngineEvent::general_protection &&
+		disabled.timestamp_last == 77;
+	std::printf("%s gadgets a faulting read leaves the last value alone\n",
+		fault_pass ? "PASS" : "FAIL");
+	return pass && fault_pass;
+}
+
 int main(int argc, char **argv)
 {
 	if (argc != 2)
@@ -297,6 +431,7 @@ int main(int argc, char **argv)
 		return run_gadgets(gadget_tscp.program, cpu);
 	});
 	const auto gadget_pass = check("gadgets", gadget_first, gadget_second, expected_shift);
+	const auto gadget_reads_pass = check_gadget_reads(memory, expected_shift);
 
 	const auto &host = uml::platform::apple::probed_host_capabilities();
 	x86::jit::FexEngine engine{host};
@@ -416,6 +551,6 @@ int main(int argc, char **argv)
 	std::printf("%s JIT back-to-back reads of fresh frames: least difference %" PRIu64
 		" of %u, none equal\n", fresh_pass ? "PASS" : "FAIL", least_difference,
 		fresh_frames);
-	return gadget_pass && jit_pass && handover_pass && emitted_pass && lowering_pass &&
+	return gadget_pass && gadget_reads_pass && jit_pass && handover_pass && emitted_pass && lowering_pass &&
 		increasing_pass && fresh_pass ? 0 : 1;
 }

@@ -754,8 +754,11 @@ shifted operand of the AND, to shorten the dependent steps from four to three,
 did not move the chain: the shifted operand seems to cost the cycle of the
 instruction it replaces. Only fewer dependent cycles would help, and the one
 instruction that gives the larger of two values exists only on newer hosts,
-so the code would differ by host. The gadget engine reads the same counter and
-repeats values as often; it has no per-thread state to hold the last one.
+so the code would differ by host. The gadget engine read the same counter and
+repeated values as often, and a program that compared back-to-back reads, such
+as the LTP `prctl10` test, failed about half its runs. It keeps the last value
+in the vCPU's state, a compare and a select where the JIT needs none because
+its flags are the guest's.
 
 ## AArch32 gadget engine
 
