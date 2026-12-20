@@ -37,6 +37,7 @@ _start:
 	vmulpd wide_doubles_second(%rip), %ymm10, %ymm9
 	hlt
 
+uml_corpus_text_end:
 	.balign 16
 singles_first:
 	.long 0x7fc11111, 0x7fc22222, 0x3f800000, 0xffc33333

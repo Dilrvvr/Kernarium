@@ -1774,6 +1774,55 @@ void blobCommandsAllocateBeforeCommitAndRetry()
     completeAction(device);
 }
 
+/* What the release of a resource would end beyond the resource, for the
+ * order of requests that wait (parkVerdict): the mapping of a blob in the
+ * host-visible aperture from the request that maps it until the one that
+ * unmaps it is done; nothing of a resource that is not mapped, or not made.
+ * Mutant: the effects stay empty, or follow the mapping state only once it
+ * is mapped. */
+void releaseEffectsNameWhatAReleaseWouldEnd()
+{
+    FakeGpuDependencies dependencies;
+    VirtioGpuDevice device {dependencies, noGuestReads, noGuestMappings};
+    const auto context = createContext(0x921, protocol::venusCapsetId);
+    requireOk(device, requestBytes(context));
+
+    auto create = newRequest<protocol::GpuResourceCreateBlob>(
+        GpuCommand::resourceCreateBlob);
+    create.header.contextId = context.header.contextId;
+    create.resourceId = 0x922;
+    create.memory = protocol::blobMemoryHost3d;
+    create.flags = protocol::blobFlagMappable;
+    create.size = protocol::hostVisibleSharedMemoryAlignment;
+    requireOk(device, requestBytes(create));
+    const auto aperture = [&] {
+        return device.releaseEffects(create.resourceId).aperture;
+    };
+    const auto scanout = [&] {
+        return device.releaseEffects(create.resourceId).scanout;
+    };
+    require(!aperture() && !scanout(), "a blob not mapped has effects to release");
+    require(!device.releaseEffects(0x923).aperture &&
+                !device.releaseEffects(0).scanout,
+            "a resource that is not made has effects to release");
+
+    auto map = newRequest<protocol::GpuResourceMapBlob>(
+        GpuCommand::resourceMapBlob);
+    map.resourceId = create.resourceId;
+    requireResponse(device, requestBytes(map), protocol::GpuResponse::okMapInfo);
+    require(aperture(), "a blob that is being mapped has no mapping to end");
+    completeAction(device);
+    require(aperture(), "a blob that is mapped has no mapping to end");
+
+    auto unmap = newRequest<protocol::GpuResourceUnmapBlob>(
+        GpuCommand::resourceUnmapBlob);
+    unmap.resourceId = create.resourceId;
+    requireOk(device, requestBytes(unmap));
+    require(aperture(), "a blob that is being unmapped has no mapping to end");
+    completeAction(device);
+    require(!aperture(), "a blob that was unmapped still has a mapping to end");
+}
+
 /* A blob the host had no memory to create is answered as out of memory, not
  * as a blob described wrongly, and counted for the application's notice;
  * nothing of it stays behind, and the same blob can be created once there is
@@ -5427,6 +5476,7 @@ int main()
     contextCreateIsRetryableAfterEachAllocationFailure();
     theDeviceSaysWhenRingThreadsMayHaveChanged();
     blobCommandsAllocateBeforeCommitAndRetry();
+    releaseEffectsNameWhatAReleaseWouldEnd();
     refusedBlobIsAnsweredAsOutOfMemory();
     refusedBlobsAreLoggedWithTheirReason();
     blobMapRefusesAFileShorterThanItsCharge();

@@ -49,6 +49,7 @@ import threading
 import time
 
 import jdk_requirement  # noqa: E402
+import mutation_shards  # noqa: E402
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[2]
@@ -2154,23 +2155,43 @@ def _interrupted(number: int, frame) -> None:
     raise KeyboardInterrupt(f"signal {number}")
 
 
-def main() -> int:
+def text_cases() -> list[tuple[str, str]]:
+    """The cases that run no Java mutant: the checks of the harness and of the tracked files, and the mutants of
+    the Android glue's text rules."""
+    return [
+        ("check", "the sources' text, wiring and policy"),
+        *(("platform-mutation", mutation[0]) for mutation in PLATFORM_MUTATIONS),
+        ("check", "a mutant is not credited with a row that could not check its processes"),
+        ("check", "the check on leftover processes tells a leftover from none"),
+    ]
+
+
+def main(arguments: list[str]) -> int:
     """Runs the test; an interrupt (SIGINT, SIGTERM, SIGHUP) ends every process group it owns before it leaves."""
+    plan = mutation_shards.parse(arguments)
     for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(number, _interrupted)
     try:
-        return run()
+        return run(plan)
     except BaseException:
         end_all_owned()
         raise
 
 
-def run() -> int:
-    if check_sources() != 0:
+def run(plan: mutation_shards.Plan) -> int:
+    # The mutants are in one list, shared out to the shards in turn; each runs the Java test on its own copy of the
+    # sources. The rest (text and harness checks) is the first shard's.
+    mutants = mutation_shards.share(MUTATIONS, plan, "the app shortcuts command")
+    if plan.listing:
+        mutation_shards.list_cases(
+            [*(text_cases() if plan.first else []), *((m[1], m[0]) for m in mutants)]
+        )
+        return 0
+    if plan.first and check_sources() != 0:
         return 1
     tools = jdk_requirement.require_jdk("app shortcuts command")
     javac, java = tools["javac"], tools["java"]
-    if check_judging() != 0 or check_leftover_detection() != 0:
+    if plan.first and (check_judging() != 0 or check_leftover_detection() != 0):
         return 1
     package_dir = SOURCES / PACKAGE_DIR
     sources = sorted(path for path in package_dir.glob("*.java") if path.name not in ANDROID_GLUE)
@@ -2260,7 +2281,7 @@ def run() -> int:
         workers = max(1, min(3, (os.cpu_count() or 1) - 1))
         pool = concurrent.futures.ThreadPoolExecutor(max_workers=workers)
         try:
-            results = list(pool.map(mutate, MUTATIONS))
+            results = list(pool.map(mutate, mutants))
         except BaseException:
             pool.shutdown(wait=False, cancel_futures=True)  # no mutant starts after an interrupt
             end_all_owned()
@@ -2278,4 +2299,4 @@ def run() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

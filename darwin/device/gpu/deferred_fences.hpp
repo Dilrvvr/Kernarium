@@ -119,7 +119,9 @@ public:
         std::vector<std::uint8_t> response;
     };
 
-    DeferredFences();
+    /* `window` is each of the two windows a fence has; the product's is
+     * maximumFenceWait, and only a test gives another. */
+    explicit DeferredFences(Clock::duration window = maximumFenceWait);
 
     /* Keeps `figures` up to date with the oldest held fence and with what
      * happens to each (platform/graphics_wait_figures.hpp). */
@@ -165,6 +167,12 @@ public:
      * that ID, so an answer for a fence on that timeline may not reach the
      * guest before the held one. */
     [[nodiscard]] bool holdsFenceOn(const DeferredFence& timeline) const noexcept;
+
+    /* How many fences of the Virgl context are held and wait for the
+     * renderer: the commands it has handed to its driver thread that are not
+     * done. A Venus context's retire per ring on threads of their own, and
+     * an answered command waits for no renderer. */
+    [[nodiscard]] std::size_t busyCount(std::uint32_t contextId) const noexcept;
 
     /* Makes room for one more defer(), so that it allocates nothing. The
      * transport holds a command only after the device has run it, and a
@@ -276,7 +284,7 @@ public:
             }
             if (onDeviceTimeline && deviceTimelineBusy) {
                 if (!entry.orderingReleased)
-                    entry.deadline = std::max(entry.deadline, now + maximumFenceWait);
+                    entry.deadline = std::max(entry.deadline, now + window_);
                 relaxed = relaxed || entry.relaxing;
                 ++index;
                 continue;
@@ -371,6 +379,7 @@ private:
     std::vector<Pending> pending_;
     std::vector<Completion> completions_;
     std::vector<RingEscapes> ringEscapes_;
+    Clock::duration window_ {maximumFenceWait};
     /* Some held fence has released queue ordering (Pending::relaxing). */
     bool orderingRelaxed_ {};
     /* The held fences that are not queueIndependent(), and those on the

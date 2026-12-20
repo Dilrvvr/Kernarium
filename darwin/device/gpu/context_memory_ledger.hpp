@@ -185,6 +185,10 @@ public:
      * carries no process. Any thread; allocates nothing. */
     [[nodiscard]] std::optional<ProcessIdentity> processIdentityOf(
         std::uint32_t contextId) const noexcept;
+    /* Appends the contexts that hold the resource to `holders`. Allocates;
+     * any thread. */
+    void holdersOf(
+        std::uint32_t resourceId, std::vector<std::uint32_t>& holders) const;
     /* Whether a guest process has any context. */
     [[nodiscard]] bool hasProcess(std::uint32_t pid) const noexcept;
 

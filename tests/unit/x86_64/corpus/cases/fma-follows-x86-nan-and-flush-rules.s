@@ -45,6 +45,7 @@ _start:
 	vfmadd213ps %xmm14, %xmm13, %xmm12
 	hlt
 
+uml_corpus_text_end:
 	.balign 16
 denormals_are_zero:
 	.long 0x1fc0

@@ -28,6 +28,7 @@ import tempfile
 import xml.etree.ElementTree as ElementTree
 
 import jdk_requirement  # noqa: E402
+import mutation_shards  # noqa: E402
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[2]
@@ -1197,6 +1198,61 @@ def manifest_problems(text: str) -> list[str]:
     return problems
 
 
+# One rule of the image's wiring removed per entry: (name, the text that is replaced, its replacement, the
+# message that must be reported, which of the makefile, build script and verifier it is in).
+WIRING_MUTATIONS = (
+    (
+        "product-line-removed",
+        "PRODUCT_PACKAGES += KernariumIcons\n",
+        "",
+        "does not install KernariumIcons",
+        0,
+    ),
+    (
+        "product-line-doubled",
+        "PRODUCT_PACKAGES += KernariumIcons\n",
+        "PRODUCT_PACKAGES += KernariumIcons\nPRODUCT_PACKAGES += KernariumIcons\n",
+        "more than once",
+        0,
+    ),
+    (
+        "product-line-renamed",
+        "PRODUCT_PACKAGES += KernariumIcons\n",
+        "PRODUCT_PACKAGES += KernariumIcon\n",
+        "does not install KernariumIcons",
+        0,
+    ),
+    (
+        "build-requirement-removed",
+        '[[ "$PRODUCT_PACKAGES" == *" KernariumIcons "* ]]',
+        "true",
+        "does not require KernariumIcons",
+        1,
+    ),
+    (
+        "verifier-call-removed",
+        "    check_icons_app(",
+        "    skip_icons_app(",
+        "has no check of the icon renderer",
+        2,
+    ),
+    (
+        "verifier-definition-removed",
+        "def check_icons_app(",
+        "def skip_icons_app(",
+        "does not define check_icons_app",
+        2,
+    ),
+    (
+        "verifier-entry-removed",
+        '"SYSTEM_EXT/app/KernariumIcons/KernariumIcons.apk"',
+        '"SYSTEM_EXT/app/KernariumIcons/Other.apk"',
+        "does not require the app's package",
+        2,
+    ),
+)
+
+
 def wiring_problems(makefile: str, build: str, verifier: str) -> list[str]:
     """Whether the image, its build and its verifier all carry the app."""
     problems: list[str] = []
@@ -1225,59 +1281,8 @@ def check_wiring() -> list[str]:
         path.read_text(encoding="utf-8") for path in (PRODUCT_MAKEFILE, BUILD_SCRIPT, VERIFIER)
     )
     problems = wiring_problems(makefile, build, verifier)
-    mutations = (
-        (
-            "product-line-removed",
-            "PRODUCT_PACKAGES += KernariumIcons\n",
-            "",
-            "does not install KernariumIcons",
-            0,
-        ),
-        (
-            "product-line-doubled",
-            "PRODUCT_PACKAGES += KernariumIcons\n",
-            "PRODUCT_PACKAGES += KernariumIcons\nPRODUCT_PACKAGES += KernariumIcons\n",
-            "more than once",
-            0,
-        ),
-        (
-            "product-line-renamed",
-            "PRODUCT_PACKAGES += KernariumIcons\n",
-            "PRODUCT_PACKAGES += KernariumIcon\n",
-            "does not install KernariumIcons",
-            0,
-        ),
-        (
-            "build-requirement-removed",
-            '[[ "$PRODUCT_PACKAGES" == *" KernariumIcons "* ]]',
-            "true",
-            "does not require KernariumIcons",
-            1,
-        ),
-        (
-            "verifier-call-removed",
-            "    check_icons_app(",
-            "    skip_icons_app(",
-            "has no check of the icon renderer",
-            2,
-        ),
-        (
-            "verifier-definition-removed",
-            "def check_icons_app(",
-            "def skip_icons_app(",
-            "does not define check_icons_app",
-            2,
-        ),
-        (
-            "verifier-entry-removed",
-            '"SYSTEM_EXT/app/KernariumIcons/KernariumIcons.apk"',
-            '"SYSTEM_EXT/app/KernariumIcons/Other.apk"',
-            "does not require the app's package",
-            2,
-        ),
-    )
     texts = [makefile, build, verifier]
-    for name, old, new, expected, which in mutations:
+    for name, old, new, expected, which in WIRING_MUTATIONS:
         if texts[which].count(old) < 1:
             problems.append(f"wiring mutation {name}: the text to replace is absent")
             continue
@@ -1432,8 +1437,32 @@ def failed_rows(output: str) -> set[str]:
     return {m.group(1) for m in re.finditer(r"^FAIL ([a-z0-9-]+)", output, re.MULTILINE)}
 
 
-def main() -> int:
-    if check_app() != 0:
+def java_mutants() -> list[tuple]:
+    """The mutants that compile and run the Java test, in the order they are shared out to the shards."""
+    return [("IconProtocol.java", *m) for m in PROTOCOL_MUTATIONS] + [
+        ("IconWorkerCore.java", *m) for m in WORKER_MUTATIONS
+    ]
+
+
+def text_cases() -> list[tuple[str, str]]:
+    """The cases that read the tracked files and run nothing: the checks and the mutants of the text rules."""
+    return [
+        ("check", "the app's files, text rules, manifest, build file and wiring"),
+        *(("glue-mutation", mutation[0]) for mutation in MUTATIONS),
+        *(("manifest-mutation", mutation[0]) for mutation in MANIFEST_MUTATIONS),
+        *(("wiring-mutation", mutation[0]) for mutation in WIRING_MUTATIONS),
+    ]
+
+
+def main(arguments: list[str]) -> int:
+    plan = mutation_shards.parse(arguments)
+    mutants = mutation_shards.share(java_mutants(), plan, "the icon renderer")
+    if plan.listing:
+        mutation_shards.list_cases(
+            [*(text_cases() if plan.first else []), *((m[0], m[1]) for m in mutants)]
+        )
+        return 0
+    if plan.first and check_app() != 0:
         return 1
     tools = jdk_requirement.require_jdk("icon renderer")
     javac, java = tools["javac"], tools["java"]
@@ -1485,13 +1514,7 @@ def main() -> int:
 
         workers = max(1, min(3, (os.cpu_count() or 1) - 1))
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-            results = list(
-                pool.map(
-                    mutate,
-                    [("IconProtocol.java", *m) for m in PROTOCOL_MUTATIONS]
-                    + [("IconWorkerCore.java", *m) for m in WORKER_MUTATIONS],
-                )
-            )
+            results = list(pool.map(mutate, mutants))
         failures = 0
         for caught, line in results:
             print(line, file=sys.stdout if caught else sys.stderr)
@@ -1503,4 +1526,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

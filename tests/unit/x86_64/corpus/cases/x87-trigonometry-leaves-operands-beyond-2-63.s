@@ -87,6 +87,7 @@ _start:
 	movl 0x148(%r9), %r11d
 	xorl %r9d, %r9d
 	hlt
+uml_corpus_text_end:
 	.p2align 4
 two_63:
 	.quad 0x8000000000000000
