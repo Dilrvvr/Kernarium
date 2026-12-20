@@ -13,8 +13,6 @@ exactly one shard, and the checks that are not mutants are in the first.
 
 from __future__ import annotations
 
-__import__("sys").dont_write_bytecode = True
-
 import argparse
 import collections
 import json
@@ -23,7 +21,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-import mutation_shards
+sys.dont_write_bytecode = True
+
+import mutation_shards  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 #: What a case that is no mutant of a Java test is called in a case list (the rest are Java mutants).

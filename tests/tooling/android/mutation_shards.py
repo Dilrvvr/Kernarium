@@ -19,8 +19,6 @@ first: a mutant that fails a row says something only against a test that passes.
 
 from __future__ import annotations
 
-__import__("sys").dont_write_bytecode = True
-
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
