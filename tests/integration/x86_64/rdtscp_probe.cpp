@@ -67,8 +67,10 @@ template <Read Which> inline u64 read_counter(u32* aux) {
     } else if constexpr (Which == Read::lfence) {
         __asm__ volatile("lfence\n\trdtsc" : "=a"(low), "=d"(high) : : "memory");
     } else if constexpr (Which == Read::cpuid) {
-        u32 leaf = 0;
-        __asm__ volatile("cpuid\n\trdtsc" : "=a"(low), "=d"(high), "+b"(leaf) : : "ecx", "memory");
+        /* CPUID leaf 0 subleaf 0: it reads EAX and ECX and writes EBX. */
+        u32 subleaf = 0;
+        low = 0;
+        __asm__ volatile("cpuid\n\trdtsc" : "+a"(low), "=d"(high), "+c"(subleaf) : : "ebx", "memory");
     } else {
         __asm__ volatile("rdtsc" : "=a"(low), "=d"(high) : : "memory");
     }
@@ -242,8 +244,11 @@ int probe_main(long* stack) {
     const char* mode = argc > 1 ? argv[1] : "check";
     if (equal(mode, "check"))
         return check(argc > 2 ? argv[2] : nullptr);
-    if (equal(mode, "bench") && argc == 5)
-        return bench(argv[2], parse_number(argv[3]), parse_number(argv[4]));
-    put("usage: rdtscp-probe check [rdtscp|lfence] | bench ORDER ROUNDS REPS\n");
+    u64 rounds = 0;
+    u64 reps = 0;
+    if (equal(mode, "bench") && argc == 5 && parse_count(argv[3], rounds) &&
+        parse_count(argv[4], reps))
+        return bench(argv[2], rounds, reps);
+    put("usage: rdtscp-probe check [rdtscp|lfence] | bench ORDER ROUNDS REPS (positive counts)\n");
     return 2;
 }

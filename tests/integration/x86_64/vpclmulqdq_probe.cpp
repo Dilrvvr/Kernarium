@@ -566,8 +566,11 @@ int probe_main(long* stack) {
     const char* mode = argc > 1 ? argv[1] : "check";
     if (equal(mode, "check"))
         return check(argc > 2 ? argv[2] : nullptr);
-    if (equal(mode, "bench") && argc == 5)
-        return bench(argv[2], parse_number(argv[3]), parse_number(argv[4]));
-    put("usage: vpclmulqdq-probe check [vpclmulqdq|pclmul] | bench ORDER ROUNDS REPS\n");
+    u64 rounds = 0;
+    u64 reps = 0;
+    if (equal(mode, "bench") && argc == 5 && parse_count(argv[3], rounds) &&
+        parse_count(argv[4], reps))
+        return bench(argv[2], rounds, reps);
+    put("usage: vpclmulqdq-probe check [vpclmulqdq|pclmul] | bench ORDER ROUNDS REPS (positive counts)\n");
     return 2;
 }

@@ -79,11 +79,22 @@ inline bool equal(const char* left, const char* right) {
     return *left == *right;
 }
 
-inline u64 parse_number(const char* text) {
-    u64 value = 0;
-    for (; *text >= '0' && *text <= '9'; ++text)
-        value = value * 10 + static_cast<u64>(*text - '0');
-    return value;
+/* A count is a positive decimal number that fills the whole text, small
+ * enough for 64 bits; it divides the time of a batch. */
+inline bool parse_count(const char* text, u64& value) {
+    if (*text == '\0')
+        return false;
+    u64 result = 0;
+    for (; *text != '\0'; ++text) {
+        if (*text < '0' || *text > '9')
+            return false;
+        const u64 digit = static_cast<u64>(*text - '0');
+        if (result > (~u64{0} - digit) / 10)
+            return false;
+        result = result * 10 + digit;
+    }
+    value = result;
+    return result != 0;
 }
 
 inline u64 now_ns() {
