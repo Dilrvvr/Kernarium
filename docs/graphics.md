@@ -241,8 +241,15 @@ must lie in the image (the slices of a 3D image at the base level count as its
 layers, and "all the rest" of a count is taken from a base inside the image;
 a clear names only the aspects it clears). The creation of a view whose range
 does not lie in its image fails and makes nothing, and a clear with such a
-range makes no view and fails the command buffer. Binding a buffer or an image
-to memory it does
+range makes no view and fails the command buffer; so does one whose levels or
+layers its type cannot take (more than one layer for a view that is not an
+array, more than one level for a view of the blocks of a compressed image as
+texels or of a 3D image as 2D, and more than one slice for a 3D view). A blit
+or a resolve names subresources, offsets and extents that lie in its images
+(aspects of colour, depth and stencil, a level below 32, offsets and extents
+inside the level, and for a 3D image its depth); a region that does not is left
+out and fails the command buffer, and the others run. Binding a buffer or an
+image to memory it does
 not fit is refused. A fill of a bound buffer stops at its end. An indirect draw
 that reads its count on the GPU draws the lesser of its maximum and that count,
 so the draws that do not fit the buffer are left out and a maximum larger than
@@ -259,7 +266,11 @@ memory and an image is held to the range claimed as well. A range of no bytes
 is valid at any address. A command buffer remembers the last eight memory
 objects it found an address in, so that check is a compare, and takes the
 device's lock and walks its allocations only for an object it has not used
-since the last free of memory. The vertex buffer of the runtime's own draws (a
+since the last free of memory. The commands that name a buffer or an image by
+handle (copies, fills, updates, blits, resolves, the attachments of a
+rendering, and the acceleration structures a build or a copy names) note the
+memory it is bound to the same way, once per command or per pass and never per
+draw. The vertex buffer of the runtime's own draws (a
 clear of an attachment, a blit, a resolve) comes out of the command buffer's
 pool and is bound by its address; the command buffer holds that one bind only
 while the driver runs the command that mapped it, and no address a command of
@@ -267,17 +278,28 @@ the application names reaches the pool. It also keeps every memory object a comm
 names, up to 4096, and fails with `VK_ERROR_TOO_MANY_OBJECTS` when a full list
 holds only memory that is still there. A submit of a command buffer that failed
 recording, or that names memory freed since it was recorded, loses the queue
-instead of running it; memory freed after the submit, while the GPU still runs
-the work, is not held back.
+instead of running it. Memory freed after the submit, while the GPU still runs
+the work, leaves the address space at once, so no command recorded or submitted
+later reaches it, and its Metal storage is let go only after the work that
+could use it has reported: the free takes no lock of the queue, an idle queue
+lets go at once, and a pool that refuses an allocation waits up to two seconds
+for what is listed. The device lets go of the rest when it is destroyed.
 A build of acceleration structures is held to memory objects too: the vertices,
 indices, transform and boxes of each geometry, the instances of a top-level
 build and the scratch (aligned to 256 bytes, of the size the size query
 reported) each lie in one memory object, or the command buffer fails and nothing
-is built. A bottom-level build does not let Metal read the application's indices:
-it copies them to its scratch with none above the geometry's `maxVertex`, so
-what Metal reads of the vertices lies in the range found to be memory, and the
-size query's scratch carries those copies. A size whose copies no buffer of the
-device could hold is reported as zero. Instances given as an array of pointers
+is built. A bottom-level build does not let Metal read the application's indices or
+boxes: it copies them, with no index above the geometry's `maxVertex`, to
+storage that only the driver allocates, a private buffer of the pool made for
+the build and kept until its command buffer is reset or freed, and what Metal
+reads of the vertices lies in the range found to be memory. The size query's
+scratch is what Metal asks for and no more. A build whose copies no buffer of
+the device could hold fails the command buffer, and the size query reports it
+as zero; so does one whose copies the pool cannot hold. A command that builds several
+structures stops at the first that is refused. An update names a source of the
+same level as its destination and the two do not overlap; a copy of a structure
+is a clone, into a structure at least as large, or a compaction, and the two do
+not overlap. Instances given as an array of pointers
 (`arrayOfPointers`) are refused, fail the command buffer, and are logged once
 per device.
 A write of a descriptor of a buffer, image or texel buffer type that has no array
@@ -286,8 +308,10 @@ of the pool and writes the results that fit in the data it is given.
 The iOS Simulator's software driver records commands for later and does not
 pass through these paths. Object creation (the create-info of pipelines,
 pipeline layouts, descriptor set layouts, render passes, query pools and
-descriptor update templates, and what an image view names beyond its aspects,
-levels and layers) and the other `vkGet*` commands are not covered.
+descriptor update templates) and the other `vkGet*` commands are not covered.
+Handle-named objects freed between the recording and the submit of a command
+buffer (events, query pools, descriptor sets) are not noted, and neither is
+memory that a descriptor set names and that is freed before the submit.
 The renderer's input validation (`vkr_validate`) ends the context of a command
 that breaks a Vulkan valid-usage rule which the device's own limits or the
 command's own arrays decide: viewport, scissor, vertex-binding, descriptor-set
@@ -371,12 +395,14 @@ shrinks advertised heaps and budgets to its headroom.
   with the gate closed or a GPU without ray tracing, hold none of it, create
   every descriptor set layout as without the extension, and refuse a structure
   made through `vkCreateAccelerationStructure2KHR` and a shader that declares
-  the ray query capability. Build scratch is the guest's memory, and a top-level structure's scratch
-  also holds its converted instances (72 bytes each), as a bottom-level
-  structure's holds its boxes (24 bytes each) and the clamped copy of its
-  indices, in updates as well as builds.
+  the ray query capability. Build scratch is the guest's memory and holds only
+  what Metal asks for. The converted instances of a top-level build (72 bytes
+  each), and the boxes (24 bytes each) and the clamped copy of the indices of a
+  bottom-level one, are written to a private pooled buffer made for the build,
+  in updates as well as builds, and held by the command buffer until it is
+  reset or freed.
 - **Boxes:** Metal tests a ray against a box as one with open faces, where a
-  Vulkan box is closed, so a build copies each box to its scratch a little
+  Vulkan box is closed, so a build copies each box a little
   larger (on each axis, by a few parts in a million of that axis's largest
   coordinate, up to 1e38, since Metal finds nothing in a box with a bound near
   2^127) and Metal builds from the copy. A box stride of 0, 8 or 16 bytes is

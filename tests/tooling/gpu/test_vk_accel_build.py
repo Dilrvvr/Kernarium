@@ -198,10 +198,16 @@ class Sources:
             "kk_as_metal_scratch_B",
             "kk_GetAccelerationStructureBuildSizesKHR",
             "kk_as_copy_to_scratch",
+            "kk_as_stage",
+            "kk_as_rebase_copies",
             "kk_as_scratch_in_memory",
             "kk_as_top_level_reads",
             "kk_as_build_bottom_level",
             "kk_as_build_top_level",
+            "kk_as_barrier",
+            "kk_as_cmd_place",
+            "kk_CmdBuildAccelerationStructuresKHR",
+            "kk_CmdCopyAccelerationStructureKHR",
         ]
         pieces = [
             shared.c_text(accel, r"#define KK_AS_FAKE_ADDRESS [^\n]*\n"),
@@ -325,6 +331,10 @@ typedef void *VkAccelerationStructureKHR;
 #define VK_ACCELERATION_STRUCTURE_TYPE_GENERIC_KHR 2
 #define VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR 0
 #define VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR 1
+#define VK_COPY_ACCELERATION_STRUCTURE_MODE_CLONE_KHR 0
+#define VK_COPY_ACCELERATION_STRUCTURE_MODE_COMPACT_KHR 1
+#define VK_COPY_ACCELERATION_STRUCTURE_MODE_SERIALIZE_KHR 2
+typedef int VkCopyAccelerationStructureModeKHR;
 
 typedef union {
    uint64_t deviceAddress;
@@ -383,6 +393,11 @@ typedef struct {
    VkDeviceSize updateScratchSize;
    VkDeviceSize buildScratchSize;
 } VkAccelerationStructureBuildSizesInfoKHR;
+typedef struct {
+   VkCopyAccelerationStructureModeKHR mode;
+   VkAccelerationStructureKHR src;
+   VkAccelerationStructureKHR dst;
+} VkCopyAccelerationStructureInfoKHR;
 #define VK_FROM_HANDLE(type, name, handle) struct type *name = (struct type *)(handle)
 
 /* ---- What the driver and Metal give the functions ---- */
@@ -405,8 +420,24 @@ struct model_descriptor {
 };
 typedef struct model_descriptor mtl_as_descriptor;
 
+struct vk_object_base {
+   int pad;
+};
 struct vk_command_buffer {
    VkResult error;
+   struct vk_object_base base;
+};
+struct util_dynarray {
+   int n;
+   void *items[8];
+};
+struct kk_bo {
+   uint64_t gpu;
+   uint64_t size;
+};
+enum kk_bo_storage { KK_BO_STORAGE_SHARED, KK_BO_STORAGE_PRIVATE };
+struct kk_as_backing {
+   int pad;
 };
 struct kk_rt_state {
    uint32_t pointer_array_said;
@@ -418,12 +449,19 @@ struct kk_device {
 struct kk_cmd_buffer {
    struct vk_command_buffer vk;
    struct kk_device *dev;
+   struct util_dynarray large_bos;
 };
 struct kk_acceleration_structure {
    mtl_acceleration_structure *mtl;
+   uint64_t mtl_va;
    uint64_t mtl_size_B;
    bool top_level;
+   struct kk_as_backing *backing;
+   struct {
+      uint64_t size;
+   } vk;
 };
+enum mtl_stages { MTL_STAGE_DISPATCH = 1, MTL_STAGE_BLIT = 2, MTL_STAGE_ACCELERATION_STRUCTURE = 4 };
 struct kk_rt_programs {
    mtl_compute_pipeline_state *convert_instances;
    mtl_compute_pipeline_state *inflate_boxes;
@@ -448,8 +486,10 @@ static int g_logs;
 static void fail(const char *what) __attribute__((noreturn));
 static struct kk_device *kk_cmd_buffer_device(struct kk_cmd_buffer *cmd) { return cmd->dev; }
 static struct kk_physical_device *kk_as_physical(struct kk_device *dev) { (void)dev; return &g_pdev; }
+static unsigned long g_error_sets;
 static void vk_command_buffer_set_error(struct vk_command_buffer *cb, VkResult error)
 {
+   g_error_sets++;
    if (cb->error == 0)
       cb->error = error;
 }
@@ -551,6 +591,92 @@ static void mtl_device_heap_as_size_and_align(mtl_device *device, uint64_t size_
       *align_B = 16;
 }
 static void kk_as_barrier_dispatch_to_build(mtl_compute_encoder *encoder) { (void)encoder; }
+
+/* The driver's own storage for the copies and the converted instances: a buffer of private storage at addresses
+ * no memory object of the application holds, which the command buffer holds on to. */
+static uint64_t g_stage_next = (uint64_t)1 << 60;
+static struct kk_bo g_stage;
+static int g_stage_count;
+static bool g_stage_oom;
+#define util_dynarray_append(array, value)                                                                 \
+   do {                                                                                                    \
+      if ((array)->n >= 8)                                                                                 \
+         fail("too many buffers held by a command buffer");                                                \
+      (array)->items[(array)->n++] = (value);                                                              \
+   } while (0)
+static VkResult kk_alloc_bo_pooled_storage(struct kk_device *dev, struct vk_object_base *log_obj, uint64_t size_B,
+                                           uint64_t align_B, enum kk_bo_storage storage, struct kk_bo **bo_out)
+{
+   (void)dev;
+   (void)log_obj;
+   if (g_stage_oom)
+      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+   if (storage != KK_BO_STORAGE_PRIVATE)
+      fail("the staging of a build is not private storage");
+   if (align_B != 256)
+      fail("the staging of a build is not aligned as a scratch is");
+   if (size_B == 0)
+      fail("a staging buffer of no bytes");
+   struct kk_bo *bo = calloc(1, sizeof(*bo));
+   g_stage_next = align64(g_stage_next, 256);
+   bo->gpu = g_stage_next;
+   bo->size = size_B;
+   g_stage_next += align64(size_B, (uint64_t)1 << 20);
+   g_stage = *bo;
+   g_stage_count++;
+   *bo_out = bo;
+   return VK_SUCCESS;
+}
+
+/* The commands that place a structure, and what they hand to Metal. */
+static unsigned long g_barriers, g_copy_encodes, g_compact_encodes, g_retained, g_retained_storage;
+static bool g_loose;
+static mtl_compute_encoder *cs_get_compute(struct kk_cmd_buffer *cmd)
+{
+   (void)cmd;
+   return (mtl_compute_encoder *)&g_prog[0];
+}
+static VkResult kk_as_ensure_placed(struct kk_device *dev, struct kk_acceleration_structure *as)
+{
+   (void)dev;
+   (void)as;
+   return VK_SUCCESS;
+}
+static void kk_cmd_retain_acceleration_structure(struct kk_cmd_buffer *cmd, mtl_acceleration_structure *as)
+{
+   (void)cmd;
+   (void)as;
+   g_retained++;
+}
+static void kk_cmd_retain_as_storage(struct kk_cmd_buffer *cmd, struct kk_as_backing *backing)
+{
+   (void)cmd;
+   (void)backing;
+   g_retained_storage++;
+}
+static void mtl_barrier_after_encoder_stages(mtl_compute_encoder *encoder, enum mtl_stages after, enum mtl_stages before)
+{
+   (void)encoder;
+   (void)after;
+   (void)before;
+   g_barriers++;
+}
+static void mtl_encode_as_copy(mtl_compute_encoder *encoder, mtl_acceleration_structure *src,
+                               mtl_acceleration_structure *dst)
+{
+   (void)encoder;
+   (void)src;
+   (void)dst;
+   g_copy_encodes++;
+}
+static void mtl_encode_as_copy_and_compact(mtl_compute_encoder *encoder, mtl_acceleration_structure *src,
+                                           mtl_acceleration_structure *dst)
+{
+   (void)encoder;
+   (void)src;
+   (void)dst;
+   g_compact_encodes++;
+}
 static void kk_as_dispatch(struct kk_cmd_buffer *cmd, mtl_compute_encoder *encoder,
                            mtl_compute_pipeline_state *program, const void *args, uint32_t args_size_B,
                            uint32_t threads);
@@ -596,6 +722,9 @@ struct build {
    uint32_t instances, inst_poff;
    uint64_t inst_addr;
    uint64_t as_size, dst_size, build_scratch, refit_scratch;
+   /* The most one buffer of the device holds (0: no limit), and a pool that has no room for the staging. */
+   uint64_t max_buffer;
+   bool oom;
 };
 
 #define IMPOSSIBLE ((u128)1 << 100)
@@ -607,10 +736,11 @@ struct plan {
    struct need need[16];
    u128 count[3];
    u128 va[3], ia[3], ba[3], ta[3];
+   /* The copies of a geometry are at offsets of the staging: where its region starts. */
    u128 region[3], dest[3];
    bool clamp[3], inflate[3];
    int passes;
-   u128 copies_B, copy_scratch_B, metal_B, scratch_B, convert_B;
+   u128 copies_B, stage_B, metal_B, convert_B;
    u128 source;
 };
 
@@ -636,6 +766,14 @@ static u128 model_metal_B(const struct build *b)
    return round_up(metal < 256 ? 256 : metal, 256);
 }
 
+/* The staging of a build is one buffer of the device, which a pool may have no room for. */
+static void stage_limits(const struct build *b, struct plan *p)
+{
+   const u128 most = b->max_buffer != 0 ? b->max_buffer : (u128)1 << 50;
+   if (p->stage_B > 0 && (b->oom || p->stage_B > most))
+      refuse(p, "the staging cannot be held");
+}
+
 /* What the build needs, from the numbers it is given and the Vulkan specification, in exact arithmetic. */
 static void oracle(const struct build *b, struct plan *p)
 {
@@ -647,7 +785,7 @@ static void oracle(const struct build *b, struct plan *p)
 
    if (b->top) {
       p->convert_B = round_up((u128)b->instances * 72, 256);
-      p->scratch_B = p->convert_B + p->metal_B;
+      p->stage_B = b->instances > 0 ? p->convert_B : 0;
       if (b->instances > KK_AS_MAX_INSTANCE_COUNT)
          refuse(p, "too many instances");
       if (b->instances > 0) {
@@ -664,7 +802,8 @@ static void oracle(const struct build *b, struct plan *p)
             }
          }
       }
-      add_need(p, b->scratch, p->scratch_B, "the scratch");
+      add_need(p, b->scratch, p->metal_B, "the scratch");
+      stage_limits(b, p);
       return;
    }
 
@@ -723,14 +862,14 @@ static void oracle(const struct build *b, struct plan *p)
       total += count;
       if (total > ((u128)1 << 29))
          refuse(p, "too many primitives in all");
-      p->dest[i] = (u128)b->scratch + p->copies_B;
+      p->dest[i] = p->copies_B;
       p->copies_B += p->region[i];
       if (p->clamp[i] || p->inflate[i])
          p->passes++;
    }
-   p->copy_scratch_B = round_up(p->copies_B, 256);
-   p->scratch_B = p->copy_scratch_B + p->metal_B;
-   add_need(p, b->scratch, p->scratch_B, "the scratch");
+   p->stage_B = round_up(p->copies_B, 256);
+   add_need(p, b->scratch, p->metal_B, "the scratch");
+   stage_limits(b, p);
 }
 
 static bool needs_met(const struct plan *p)
@@ -806,15 +945,15 @@ static void gpu(const char *what, u128 address, u128 size, bool write)
    }
 }
 
-/* A write of the build lies in the room the size query reported, and not in Metal's part. */
-static void scratch_write(const char *what, u128 address, u128 size)
+/* What a pass writes and what Metal reads of the copies lie in the staging the build made for them, which is
+ * storage of the driver's own: none of it is the application's memory, and no memory of the application is
+ * written by a pass. */
+static void stage_check(const char *what, u128 address, u128 size)
 {
-   const u128 start = g_build->scratch;
-   const u128 room = g_build->top ? g_plan->convert_B : g_plan->copy_scratch_B;
    if (size == 0)
       return;
-   if (address < start || address + size > start + room) {
-      fprintf(stderr, "FAIL %s: %s writes outside the room for copies of the scratch\n", g_what, what);
+   if (g_stage_count == 0 || address < g_stage.gpu || address + size > (u128)g_stage.gpu + g_stage.size) {
+      fprintf(stderr, "FAIL %s: %s is not in the staging of the build\n", g_what, what);
       exit(1);
    }
 }
@@ -836,8 +975,7 @@ static void kk_as_dispatch(struct kk_cmd_buffer *cmd, mtl_compute_encoder *encod
          fail("the threads are not the boxes");
       if (a.count > 0) {
          gpu("boxes", a.source, (u128)(a.count - 1) * a.stride + 24, false);
-         gpu("the copy of the boxes", a.destination, (u128)a.count * 24, true);
-         scratch_write("the box copy", a.destination, (u128)a.count * 24);
+         stage_check("the copy of the boxes", a.destination, (u128)a.count * 24);
       }
       dispatches[ndispatch++] = (typeof(dispatches[0])){1, a.source, a.destination, a.count, a.stride, 0, 0};
    } else if (program == &g_prog[2]) {
@@ -849,8 +987,7 @@ static void kk_as_dispatch(struct kk_cmd_buffer *cmd, mtl_compute_encoder *encod
          fail("the threads are not the indices");
       const uint32_t wide = a.wide != 0 ? 4 : 2;
       gpu("indices", a.source, (u128)a.count * wide, false);
-      gpu("the copy of the indices", a.destination, (u128)a.count * wide, true);
-      scratch_write("the index copy", a.destination, (u128)a.count * wide);
+      stage_check("the copy of the indices", a.destination, (u128)a.count * wide);
       dispatches[ndispatch++] =
          (typeof(dispatches[0])){2, a.source, a.destination, a.count, wide, a.max_vertex, a.wide};
    } else if (program == &g_prog[0]) {
@@ -863,8 +1000,7 @@ static void kk_as_dispatch(struct kk_cmd_buffer *cmd, mtl_compute_encoder *encod
       /* The kernel reads nothing through an address of zero. */
       if (a.source != 0)
          gpu("instances", a.source, (u128)a.count * 64, false);
-      gpu("the converted instances", a.destination, (u128)a.count * 72, true);
-      scratch_write("the instances", a.destination, (u128)a.count * 72);
+      stage_check("the converted instances", a.destination, (u128)a.count * 72);
       dispatches[ndispatch++] = (typeof(dispatches[0])){0, a.source, a.destination, a.count, 0, 0, 0};
    } else {
       fail("a program that is none of the three");
@@ -883,12 +1019,25 @@ static void metal_geometry(uint32_t i, const struct mtl_as_geometry *g)
    } else if (g->type != MTL_AS_GEOMETRY_BOUNDING_BOXES) {
       fail("the type of the geometry");
    }
-   if (count == 0)
+   if (count == 0) {
+      /* Metal reads nothing of a geometry of none, and is given addresses nothing has to check. */
+      if (s->type == BOXES) {
+         if (g->box_addr != g_build->scratch)
+            fail("a geometry of no box names another address than the scratch");
+      } else {
+         if (g->vertex_addr != KK_AS_FAKE_ADDRESS)
+            fail("a geometry of no triangle names vertices that were not looked up");
+         if (g->index_addr != 0)
+            fail("a geometry of no triangle names indices that were not looked up");
+         if (g->transform_addr != 0)
+            fail("a geometry of no triangle names a transform that was not looked up");
+      }
       return;
+   }
    if (s->type == BOXES) {
-      if (g->box_addr != g_plan->dest[i])
+      if (g->box_addr != g_stage.gpu + g_plan->dest[i])
          fail("Metal reads the boxes from somewhere else than the copy");
-      gpu("the boxes", g->box_addr, (u128)(count - 1) * g->box_stride + 24, false);
+      stage_check("the boxes", g->box_addr, (u128)(count - 1) * g->box_stride + 24);
       bool copied = false;
       for (int d = 0; d < ndispatch; d++) {
          if (dispatches[d].kind == 1 && dispatches[d].destination == g->box_addr) {
@@ -919,9 +1068,9 @@ static void metal_geometry(uint32_t i, const struct mtl_as_geometry *g)
       const int index_B = g->index_type == MTL_INDEX_TYPE_UINT16 ? 2 : 4;
       if (index_B != s->index_B)
          fail("the width of the indices");
-      if (g->index_addr != g_plan->dest[i])
+      if (g->index_addr != g_stage.gpu + g_plan->dest[i])
          fail("Metal reads the indices from somewhere else than the copy");
-      gpu("the indices", g->index_addr, count * 3 * index_B, false);
+      stage_check("the indices", g->index_addr, count * 3 * index_B);
       uint32_t worst = s->index_max;
       bool copied = false;
       for (int d = 0; d < ndispatch; d++) {
@@ -936,10 +1085,13 @@ static void metal_geometry(uint32_t i, const struct mtl_as_geometry *g)
       if (!copied)
          fail("the indices are not the clamped copy of the application's");
       last = (u128)worst * s->vstride + f->vertex_B;
-      if (g->vertex_len != (u128)(s->max_vertex + (u128)1) * s->vstride)
+      /* Metal is told of the bytes found to be memory, and of no more. */
+      if (g->vertex_len != (u128)s->max_vertex * s->vstride + f->vertex_B)
          fail("Metal is told of another length of the vertices");
    } else {
       last = (3 * count - 1) * s->vstride + f->vertex_B;
+      if (g->vertex_len != last)
+         fail("Metal is told of another length of the vertices");
    }
    gpu("the vertices", g->vertex_addr, last, false);
    if (g->vertex_len != UINT64_MAX && last > g->vertex_len)
@@ -949,17 +1101,21 @@ static void metal_geometry(uint32_t i, const struct mtl_as_geometry *g)
 static void metal_build(mtl_as_descriptor *d, uint64_t scratch, uint64_t scratch_B)
 {
    nencode++;
-   const u128 follows = g_build->top ? g_plan->convert_B : g_plan->copy_scratch_B;
-   if (scratch != (u128)g_build->scratch + follows)
-      fail("Metal's scratch does not follow the copies");
+   if (g_loose)
+      return;
+   if (scratch != g_build->scratch)
+      fail("Metal's scratch is not the application's");
    if (scratch_B != g_plan->metal_B)
       fail("Metal's scratch is of another size");
    gpu("Metal's scratch", scratch, scratch_B, true);
    if (g_build->top) {
       if (!d->instances || d->count != g_build->instances)
          fail("the instances Metal is told of");
-      if (d->instances_addr != g_build->scratch)
+      /* Where the conversion put them, or where Metal reads nothing of, when there are none. */
+      const uint64_t from = g_plan->stage_B > 0 ? g_stage.gpu : g_build->scratch;
+      if (d->instances_addr != from)
          fail("Metal reads the instances from somewhere else than the conversion");
+      stage_check("the converted instances", d->instances_addr, (u128)g_build->instances * 72);
       return;
    }
    if (d->instances)
@@ -986,7 +1142,7 @@ static void mtl_encode_as_refit(mtl_compute_encoder *encoder, mtl_acceleration_s
 }
 
 /* ---- One build, and what it must do ---- */
-static unsigned long accepted, refused, victims_met, victims_missed, queries;
+static unsigned long accepted, refused, victims_met, victims_missed, queries, commands;
 
 static void geometry_of(const struct geom *s, VkAccelerationStructureGeometryKHR *out,
                         VkAccelerationStructureBuildRangeInfoKHR *range)
@@ -1024,24 +1180,19 @@ static void check_sizes(const struct build *b, const struct plan *p, VkAccelerat
    if (g_lookups != 0)
       fail("a size query looked a range up");
    queries++;
-   u128 build = p->convert_B + p->copy_scratch_B + model_metal_B(&(struct build){.build_scratch = b->build_scratch});
-   u128 update = p->convert_B + p->copy_scratch_B + model_metal_B(&(struct build){.update = true, .refit_scratch = b->refit_scratch});
+   /* The scratch is Metal's alone: the copies and the converted instances are the driver's own storage. */
+   u128 build = model_metal_B(&(struct build){.build_scratch = b->build_scratch});
+   u128 update = model_metal_B(&(struct build){.update = true, .refit_scratch = b->refit_scratch});
    if (size.buildScratchSize != build)
       fail("the build scratch the size query reports is not what a build writes");
    if (size.updateScratchSize != update)
       fail("the update scratch the size query reports is not what an update writes");
 }
 
-static void run(const struct build *b, const char *what, int victim, int how)
+static void make_info(const struct build *b, VkAccelerationStructureGeometryKHR *geoms,
+                      VkAccelerationStructureBuildRangeInfoKHR *ranges, uint32_t *counts,
+                      VkAccelerationStructureBuildGeometryInfoKHR *out)
 {
-   g_what = what;
-   struct plan p;
-   oracle(b, &p);
-   place(&p, victim, how);
-
-   VkAccelerationStructureGeometryKHR geoms[3];
-   VkAccelerationStructureBuildRangeInfoKHR ranges[3];
-   uint32_t counts[3];
    VkAccelerationStructureBuildGeometryInfoKHR info = {0};
    info.mode = b->update ? VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR : VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
    info.scratchData.deviceAddress = b->scratch;
@@ -1064,15 +1215,36 @@ static void run(const struct build *b, const char *what, int victim, int how)
       }
       info.pGeometries = b->n ? geoms : NULL;
    }
+   *out = info;
+}
 
-   struct kk_acceleration_structure dst = {NULL, b->dst_size, false};
-   struct kk_cmd_buffer cmd = {{0}, &g_dev};
+static void run(const struct build *b, const char *what, int victim, int how)
+{
+   g_what = what;
+   struct plan p;
+   oracle(b, &p);
+   place(&p, victim, how);
+
+   VkAccelerationStructureGeometryKHR geoms[3];
+   VkAccelerationStructureBuildRangeInfoKHR ranges[3];
+   uint32_t counts[3];
+   VkAccelerationStructureBuildGeometryInfoKHR info;
+   make_info(b, geoms, ranges, counts, &info);
+
+   /* A structure that was of the other level, which a build that is refused leaves as it was. */
+   struct kk_acceleration_structure dst = {.mtl_size_B = b->dst_size, .top_level = !b->top};
+   struct kk_cmd_buffer cmd = {.dev = &g_dev};
    g_sizes = (struct mtl_as_sizes){b->as_size, b->build_scratch, b->refit_scratch};
    g_build = b;
    g_plan = &p;
    ndispatch = nencode = 0;
    g_logs = 0;
    g_rt.pointer_array_said = 0;
+   g_stage_count = 0;
+   g_stage_next = (uint64_t)1 << 60;
+   g_stage_oom = b->oom;
+   g_pdev.info.max_buffer_size = b->max_buffer != 0 ? b->max_buffer : (uint64_t)1 << 50;
+   g_loose = false;
    if (b->top)
       kk_as_build_top_level(&cmd, NULL, &info, ranges, &dst, &dst);
    else
@@ -1081,8 +1253,7 @@ static void run(const struct build *b, const char *what, int victim, int how)
    const bool expected = !p.refuse && needs_met(&p) && b->as_size <= b->dst_size;
    const bool built = cmd.vk.error == 0;
    /* A build of an array of pointers that is refused for that, and for no earlier reason, says so once. */
-   const bool said = b->top && b->pointers && b->instances > 0 && b->instances <= KK_AS_MAX_INSTANCE_COUNT &&
-                     (u128)b->scratch + p.convert_B < ((u128)1 << 64);
+   const bool said = b->top && b->pointers && b->instances > 0 && b->instances <= KK_AS_MAX_INSTANCE_COUNT;
    if (g_logs != (said ? 1 : 0)) {
       fprintf(stderr, "FAIL %s: the device said %d times that it refuses an array of pointers\n", what, g_logs);
       exit(1);
@@ -1095,16 +1266,31 @@ static void run(const struct build *b, const char *what, int victim, int how)
    if (!built) {
       if (ndispatch != 0 || nencode != 0)
          fail("a build that is refused encoded work");
+      if (g_stage_count != 0 || cmd.large_bos.n != 0)
+         fail("a build that is refused made storage for itself");
+      if (dst.top_level != !b->top)
+         fail("a build that is refused changed the level of the structure");
       refused++;
       return;
    }
    accepted++;
    if (nencode != 1)
       fail("a build that is accepted was not encoded once");
+   if (dst.top_level != b->top)
+      fail("a build that is accepted left the structure at the other level");
+   /* The staging is one buffer, of the size of the copies, which the command buffer holds on to. */
+   if (g_stage_count != (p.stage_B > 0 ? 1 : 0) || cmd.large_bos.n != g_stage_count)
+      fail("the staging of a build is not made once, and held by the command buffer");
+   if (p.stage_B > 0 && g_stage.size != p.stage_B)
+      fail("the staging of a build is not of the size of its copies");
+   if (p.stage_B > 0 && cmd.large_bos.items[0] == NULL)
+      fail("the staging of a build is not held");
+   for (int i = 0; i < cmd.large_bos.n; i++)
+      free(cmd.large_bos.items[i]);
    if (b->top ? ndispatch != (b->instances > 0) : ndispatch != p.passes)
       fail("the copies of a build are not the ones its geometries need");
    if (b->top && b->instances > 0) {
-      if (dispatches[0].kind != 0 || dispatches[0].source != p.source || dispatches[0].destination != b->scratch ||
+      if (dispatches[0].kind != 0 || dispatches[0].source != p.source || dispatches[0].destination != g_stage.gpu ||
           dispatches[0].count != b->instances)
          fail("the conversion of the instances");
    } else if (!b->top) {
@@ -1112,8 +1298,8 @@ static void run(const struct build *b, const char *what, int victim, int how)
       for (uint32_t i = 0; i < b->n; i++) {
          if (!p.clamp[i] && !p.inflate[i])
             continue;
-         if (dispatches[at].kind != (p.clamp[i] ? 2 : 1) || dispatches[at].destination != p.dest[i])
-            fail("a copy is not where the size query put it");
+         if (dispatches[at].kind != (p.clamp[i] ? 2 : 1) || dispatches[at].destination != g_stage.gpu + p.dest[i])
+            fail("a copy is not where the staging has its room");
          at++;
       }
    }
@@ -1361,6 +1547,38 @@ static void edge_rows(void)
    b.refit_scratch = (uint64_t)1 << 40;
    run(&b, "Metal asks for a scratch of a terabyte", -1, EXACT);
 
+   /* The copies are held in storage of the driver's own, which a pool or a buffer of the device may not have room for. */
+   b = blas();
+   b.oom = true;
+   run(&b, "indices with no room for the staging", -1, EXACT);
+   b.g[0] = boxes();
+   run(&b, "boxes with no room for the staging", -1, EXACT);
+   b.g[0].index_B = 0;
+   b.g[0] = triangles();
+   b.g[0].index_B = 0;
+   run(&b, "triangles with no index need no staging", -1, EXACT);
+   b.n = 0;
+   run(&b, "no geometry needs no staging", -1, EXACT);
+   b = blas();
+   b.max_buffer = 255;
+   run(&b, "a staging that no buffer of the device holds", -1, EXACT);
+   b.max_buffer = 256;
+   run(&b, "a staging that fills a buffer of the device", -1, EXACT);
+   b = blas();
+   b.g[0].count = 100;
+   b.max_buffer = 1279;
+   run(&b, "the staging of a hundred triangles is of 1280 bytes, which no buffer of 1279 holds", -1, EXACT);
+   b.max_buffer = 1280;
+   run(&b, "the staging of a hundred triangles is of 1280 bytes, which a buffer of 1280 holds", -1, EXACT);
+   b = tlas();
+   b.oom = true;
+   run(&b, "instances with no room for the staging", -1, EXACT);
+   b.instances = 0;
+   run(&b, "no instance needs no staging", -1, EXACT);
+   b = tlas();
+   b.max_buffer = 255;
+   run(&b, "instances converted into no buffer of the device", -1, EXACT);
+
    b = tlas();
    b.instances = KK_AS_MAX_INSTANCE_COUNT + 1;
    run(&b, "more instances than a build takes", -1, EXACT);
@@ -1455,6 +1673,9 @@ static void random_builds(unsigned long n)
       if (rnd() % 48 == 0)
          b.scratch = UINT64_MAX - 255 + 16 * (rnd() % 16);
       b.update = rnd() % 4 == 0;
+      b.oom = rnd() % 40 == 0;
+      if (rnd() % 24 == 0)
+         b.max_buffer = edge((uint64_t[]){255, 256, 257, 512, 4096, (uint64_t)1 << 20, (uint64_t)1 << 33}, 7);
       b.as_size = 4096;
       b.dst_size = (rnd() % 24 == 0) ? 4000 : 8192;
       static const uint64_t scratches[] = {0, 1, 255, 256, 257, 1000, 4096, 1u << 20, (uint64_t)1 << 33, (uint64_t)1 << 40};
@@ -1523,13 +1744,14 @@ static void size_rows(void)
    const uint64_t base = size_of(big, 0, 4, &none);
    if (none || base != metal)
       fail("a geometry with no triangle has more than Metal's scratch");
-   /* The most a build grows the scratch: the copy of the indices of the most triangles. */
-   if (size_of(big, 1u << 29, 4, &none) - base != (uint64_t)6 * 1024 * 1024 * 1024)
-      fail("the scratch of the most triangles of 32-bit indices is not 6 GiB more");
-   if (size_of(big, 1u << 29, 2, &none) - base != (uint64_t)3 * 1024 * 1024 * 1024)
-      fail("the scratch of the most triangles of 16-bit indices is not 3 GiB more");
+   /* The copy of the indices of the most triangles takes nothing of the scratch: it is the driver's own storage,
+    * which the size query leaves out, so that the scratch an application gives is Metal's alone. */
+   if (size_of(big, 1u << 29, 4, &none) != base)
+      fail("the scratch of the most triangles of 32-bit indices is more than Metal's");
+   if (size_of(big, 1u << 29, 2, &none) != base)
+      fail("the scratch of the most triangles of 16-bit indices is more than Metal's");
    if (size_of(big, 1u << 29, 0, &none) != base)
-      fail("triangles without an index have a copy");
+      fail("triangles without an index have a scratch other than Metal's");
    /* A copy that no buffer of the device holds is a build the device does not make. */
    const uint64_t copies = (uint64_t)6 * 1024 * 1024 * 1024;
    size_of(copies, 1u << 29, 4, &none);
@@ -1541,6 +1763,265 @@ static void size_rows(void)
    size_of(big, (1u << 29) + 1, 4, &none);
    if (!none)
       fail("more primitives than a build takes have a size");
+}
+
+/* ---- The commands that build and copy ---- */
+static void add_object(uint64_t base, uint64_t size)
+{
+   if (nmem >= MAX_OBJECTS)
+      fail("too many memory objects");
+   mem[nmem++] = (struct object){base, size};
+}
+
+#define AS_A 0x1000000000ull
+#define AS_C (AS_A + 0x1000ull)
+#define AS_B 0x1100000000ull
+#define AS_D 0x1200000000ull
+#define AS_E 0x1500000000ull
+
+static struct kk_acceleration_structure make_as(uint64_t va, uint64_t size, bool top)
+{
+   struct kk_acceleration_structure as = {.mtl = &g_prog[0], .mtl_va = va, .mtl_size_B = size, .top_level = top};
+   as.vk.size = size;
+   return as;
+}
+
+/* A command buffer, and the memory of a build with no copy to make, and of three structures: A and the C
+ * that overlaps it, B, and D, which is smaller than they are. E is in no memory. */
+static void command_begin(const char *what, const struct build *plan_for, struct kk_cmd_buffer *cmd)
+{
+   g_what = what;
+   struct plan p;
+   oracle(plan_for, &p);
+   if (p.refuse)
+      fail("the build of a row of commands is not whole");
+   place(&p, -1, LONGER);
+   add_object(AS_A, 0x10000);
+   add_object(AS_B, 0x10000);
+   add_object(AS_D, 0x10000);
+   *cmd = (struct kk_cmd_buffer){.dev = &g_dev};
+   g_loose = true;
+   g_sizes = (struct mtl_as_sizes){plan_for->as_size, plan_for->build_scratch, plan_for->refit_scratch};
+   g_error_sets = 0;
+   nencode = ndispatch = 0;
+   g_barriers = g_copy_encodes = g_compact_encodes = g_retained = g_retained_storage = 0;
+   g_stage_count = 0;
+   g_stage_oom = false;
+   g_pdev.info.max_buffer_size = (uint64_t)1 << 50;
+}
+
+static struct build flat(void)
+{
+   struct build b = blas();
+   b.g[0].index_B = 0;
+   return b;
+}
+
+static void command_check(const struct kk_cmd_buffer *cmd, int errors)
+{
+   if ((int)g_error_sets != errors)
+      fail(errors ? "a command that is refused fails the command buffer once" : "a command that is whole failed");
+   if ((cmd->vk.error != 0) != (errors > 0))
+      fail("the command buffer has an error that does not go with the command");
+}
+
+static void build_command(const char *what, const struct build *plan_for, const struct build *builds, int n,
+                          struct kk_acceleration_structure **dsts, struct kk_acceleration_structure **srcs,
+                          int encodes, int errors, int barriers, int retained)
+{
+   struct kk_cmd_buffer cmd;
+   command_begin(what, plan_for, &cmd);
+   VkAccelerationStructureGeometryKHR geoms[4][3];
+   VkAccelerationStructureBuildRangeInfoKHR ranges[4][3];
+   const VkAccelerationStructureBuildRangeInfoKHR *range_ptrs[4];
+   uint32_t counts[4][3];
+   VkAccelerationStructureBuildGeometryInfoKHR infos[4];
+   for (int i = 0; i < n; i++) {
+      make_info(&builds[i], geoms[i], ranges[i], counts[i], &infos[i]);
+      infos[i].dstAccelerationStructure = dsts[i];
+      infos[i].srcAccelerationStructure = srcs[i];
+      range_ptrs[i] = ranges[i];
+   }
+   kk_CmdBuildAccelerationStructuresKHR(&cmd, n, infos, range_ptrs);
+   command_check(&cmd, errors);
+   if (nencode != encodes)
+      fail("the builds of a command are not the ones that are whole, up to the first that is not");
+   if (barriers >= 0 && (int)g_barriers != barriers)
+      fail("the builds of a command are not ordered one after the other");
+   if (retained >= 0 && (int)g_retained != retained)
+      fail("the command does not keep the structures it uses");
+   if (g_stage_count != 0)
+      fail("a build with nothing to copy made storage for itself");
+   commands++;
+}
+
+static void copy_command(const char *what, int mode, struct kk_acceleration_structure *src,
+                         struct kk_acceleration_structure *dst, int errors, int copies, int compacts)
+{
+   struct kk_cmd_buffer cmd;
+   struct build ok = flat();
+   command_begin(what, &ok, &cmd);
+   const bool src_top = src != NULL ? src->top_level : false;
+   const bool dst_top = dst != NULL ? dst->top_level : false;
+   VkCopyAccelerationStructureInfoKHR info = {mode, src, dst};
+   kk_CmdCopyAccelerationStructureKHR(&cmd, &info);
+   command_check(&cmd, errors);
+   if ((int)g_copy_encodes != copies || (int)g_compact_encodes != compacts)
+      fail("a copy of structures is not encoded as it should be");
+   if (dst != NULL && dst->top_level != (errors ? dst_top : src_top))
+      fail("the level of a structure is not the one of what it was copied from, or changed by a copy that is refused");
+   if (errors == 0 && g_barriers != 2)
+      fail("a copy is not ordered against the commands around it");
+   commands++;
+}
+
+static void command_rows(void)
+{
+#define FRESH()                                                                                              \
+   struct kk_acceleration_structure A = make_as(AS_A, 8192, false), B = make_as(AS_B, 8192, false),       \
+                                    C = make_as(AS_C, 8192, false), D = make_as(AS_D, 4096, false),       \
+                                    E = make_as(AS_E, 8192, false)
+   struct build ok = flat();
+   struct build bad = ok;
+   bad.scratch += 16;
+   struct build up = ok;
+   up.update = true;
+
+   {
+      FRESH();
+      struct build bs[2] = {ok, ok};
+      struct kk_acceleration_structure *d[2] = {&A, &B}, *s2[2] = {&A, &A};
+      build_command("two builds that are whole", &ok, bs, 2, d, s2, 2, 0, 3, 2);
+   }
+   {
+      FRESH();
+      struct build bs[2] = {bad, ok};
+      struct kk_acceleration_structure *d[2] = {&A, &B}, *s2[2] = {&A, &A};
+      build_command("the first of two builds is refused", &ok, bs, 2, d, s2, 0, 1, -1, -1);
+   }
+   {
+      FRESH();
+      struct build bs[2] = {ok, bad};
+      struct kk_acceleration_structure *d[2] = {&A, &B}, *s2[2] = {&A, &A};
+      build_command("the second of two builds is refused", &ok, bs, 2, d, s2, 1, 1, -1, -1);
+   }
+   {
+      FRESH();
+      struct build bs[3] = {ok, ok, ok};
+      struct kk_acceleration_structure *d[3] = {&A, &B, &D}, *s2[3] = {&A, &A, &A};
+      build_command("three builds that are whole", &ok, bs, 3, d, s2, 3, 0, 4, 3);
+   }
+   {
+      FRESH();
+      struct build bs[1] = {up};
+      struct kk_acceleration_structure *d[1] = {&A}, *s2[1] = {&A};
+      build_command("an update in place", &up, bs, 1, d, s2, 1, 0, 2, 2);
+   }
+   {
+      FRESH();
+      struct build bs[1] = {up};
+      struct kk_acceleration_structure *d[1] = {&B}, *s2[1] = {&A};
+      build_command("an update into another structure", &up, bs, 1, d, s2, 1, 0, 2, 2);
+   }
+   {
+      FRESH();
+      A.top_level = true;
+      struct build bs[1] = {up};
+      struct kk_acceleration_structure *d[1] = {&B}, *s2[1] = {&A};
+      build_command("an update from a structure of the other level", &up, bs, 1, d, s2, 0, 1, -1, -1);
+   }
+   {
+      FRESH();
+      struct build bs[1] = {up};
+      struct kk_acceleration_structure *d[1] = {&C}, *s2[1] = {&A};
+      build_command("an update into a structure that overlaps its source", &up, bs, 1, d, s2, 0, 1, -1, -1);
+   }
+   {
+      FRESH();
+      struct build bs[1] = {up};
+      struct kk_acceleration_structure *d[1] = {&B}, *s2[1] = {NULL};
+      build_command("an update from no structure", &up, bs, 1, d, s2, 0, 1, -1, -1);
+   }
+   {
+      FRESH();
+      struct build bs[1] = {ok};
+      struct kk_acceleration_structure *d[1] = {NULL}, *s2[1] = {&A};
+      build_command("a build into no structure", &ok, bs, 1, d, s2, 0, 1, -1, -1);
+   }
+   {
+      FRESH();
+      struct build bs[1] = {ok};
+      struct kk_acceleration_structure *d[1] = {&E}, *s2[1] = {&A};
+      build_command("a build into a structure no memory holds", &ok, bs, 1, d, s2, 0, 1, -1, -1);
+   }
+   {
+      FRESH();
+      struct kk_as_backing heap = {0};
+      E.backing = &heap;
+      struct build bs[1] = {ok};
+      struct kk_acceleration_structure *d[1] = {&E}, *s2[1] = {&A};
+      build_command("a build into a structure of the device's own heap", &ok, bs, 1, d, s2, 1, 0, 2, 1);
+      if (g_retained_storage != 1)
+         fail("the heap of a structure is not kept by the command");
+   }
+
+   {
+      FRESH();
+      copy_command("a clone into a structure that is too small", VK_COPY_ACCELERATION_STRUCTURE_MODE_CLONE_KHR, &A, &D,
+                   1, 0, 0);
+   }
+   {
+      FRESH();
+      A.top_level = true;
+      copy_command("a clone", VK_COPY_ACCELERATION_STRUCTURE_MODE_CLONE_KHR, &A, &B, 0, 1, 0);
+   }
+   {
+      FRESH();
+      copy_command("a clone into a larger structure", VK_COPY_ACCELERATION_STRUCTURE_MODE_CLONE_KHR, &D, &A, 0, 1, 0);
+   }
+   {
+      FRESH();
+      A.top_level = true;
+      copy_command("a clone into a structure that overlaps its source", VK_COPY_ACCELERATION_STRUCTURE_MODE_CLONE_KHR,
+                   &A, &C, 1, 0, 0);
+   }
+   {
+      FRESH();
+      copy_command("a clone into the structure itself", VK_COPY_ACCELERATION_STRUCTURE_MODE_CLONE_KHR, &A, &A, 1, 0, 0);
+   }
+   {
+      FRESH();
+      A.top_level = true;
+      copy_command("a compaction into a smaller structure", VK_COPY_ACCELERATION_STRUCTURE_MODE_COMPACT_KHR, &A, &D, 0, 0,
+                   1);
+   }
+   {
+      FRESH();
+      copy_command("a compaction into a structure that overlaps its source",
+                   VK_COPY_ACCELERATION_STRUCTURE_MODE_COMPACT_KHR, &A, &C, 1, 0, 0);
+   }
+   {
+      FRESH();
+      copy_command("a copy that serializes", VK_COPY_ACCELERATION_STRUCTURE_MODE_SERIALIZE_KHR, &A, &B, 1, 0, 0);
+   }
+   {
+      FRESH();
+      copy_command("a copy from a structure no memory holds", VK_COPY_ACCELERATION_STRUCTURE_MODE_CLONE_KHR, &E, &B, 1, 0,
+                   0);
+   }
+   {
+      FRESH();
+      copy_command("a copy into no structure", VK_COPY_ACCELERATION_STRUCTURE_MODE_CLONE_KHR, &A, NULL, 1, 0, 0);
+   }
+   {
+      struct kk_cmd_buffer cmd;
+      struct build ok2 = flat();
+      command_begin("a copy of no structures", &ok2, &cmd);
+      kk_CmdCopyAccelerationStructureKHR(&cmd, NULL);
+      command_check(&cmd, 1);
+      commands++;
+   }
+#undef FRESH
 }
 
 /* ---- The log of a refused array of pointers ---- */
@@ -1573,12 +2054,14 @@ int main(void)
    edge_rows();
    random_builds(RANDOM_BUILDS);
    size_rows();
+   command_rows();
    log_rows();
-   if (accepted < 3000 || refused < 3000 || queries < 1000) {
-      fprintf(stderr, "the builds are too few: %lu accepted, %lu refused, %lu size queries\n", accepted, refused, queries);
+   if (accepted < 3000 || refused < 3000 || queries < 1000 || commands < 20) {
+      fprintf(stderr, "the builds are too few: %lu accepted, %lu refused, %lu size queries, %lu commands\n", accepted,
+              refused, queries, commands);
       return 1;
    }
-   printf("OK %lu builds encoded, %lu refused, %lu size queries\n", accepted, refused, queries);
+   printf("OK %lu builds encoded, %lu refused, %lu size queries, %lu commands\n", accepted, refused, queries, commands);
    return 0;
 }
 """
@@ -1900,15 +2383,6 @@ MUTANTS: dict[str, tuple[str, str, str]] = {
     "Metal reads the indices where they were": mutant(
         "   g->index_addr = destination;\n", "   g->index_addr = index_source;\n"
     ),
-    "Metal is told of the whole of the vertices": mutant(
-        "g->vertex_len = kk_as_vertex_room_B(t->maxVertex, t->vertexStride);",
-        "g->vertex_len = UINT64_MAX;",
-    ),
-    "Metal is told of one vertex fewer": mutant(
-        "return ((uint64_t)max_vertex + 1u) * stride;",
-        "return (uint64_t)max_vertex * stride;",
-        "kk_as_ranges.h",
-    ),
     "the copy of the indices is of too few bytes": mutant(
         "kk_as_copy_region_B(indices_B),\n                           copies_B)",
         "kk_as_copy_region_B(indices_B) / 2,\n                           copies_B)",
@@ -1926,27 +2400,12 @@ MUTANTS: dict[str, tuple[str, str, str]] = {
         "      if (count > 0) {\n         uint64_t source, boxes_B;",
         "      if (true) {\n         uint64_t source, boxes_B;",
     ),
-    "no index is clamped of an empty geometry": mutant(
-        "   g->index_addr = index_source;\n   if (*count == 0)\n      return true;\n",
-        "   g->index_addr = index_source;\n",
-    ),
     # the scratch
     "the scratch alignment is not looked at": mutant(
         "   if (!kk_as_scratch_aligned(scratch)) {", "   if (false) {"
     ),
     "the scratch is not looked up": mutant(
         "   return kk_cmd_range_is_memory(cmd, scratch, size_B);", "   return true;"
-    ),
-    "the scratch is looked up for its copies only": mutant(
-        "kk_as_scratch_B(copies_B,", "kk_as_scratch_B(0,"
-    ),
-    "the scratch of instances is looked up for Metal's only": mutant(
-        "kk_as_scratch_B(convert_B,", "kk_as_scratch_B(0,"
-    ),
-    "the scratch of copies is not rounded up": mutant(
-        "return kk_checked_add_u64(kk_as_copy_scratch_B(copies_B), metal_B, out);",
-        "return kk_checked_add_u64(copies_B, metal_B, out);",
-        "kk_as_ranges.h",
     ),
     "the copies are rounded up to a sixteenth": mutant(
         "return (copies_B + KK_AS_SCRATCH_ALIGNMENT - 1u) &\n          ~(uint64_t)(KK_AS_SCRATCH_ALIGNMENT - 1u);",
@@ -1957,10 +2416,6 @@ MUTANTS: dict[str, tuple[str, str, str]] = {
         "return (address & (KK_AS_SCRATCH_ALIGNMENT - 1u)) == 0u;",
         "return (address & 127u) == 0u;",
         "kk_as_ranges.h",
-    ),
-    "the structure is not looked at": mutant(
-        "   if (sizes.as_size_B > dst->mtl_size_B) {\n      mtl_release(descriptor);\n      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_UNKNOWN);\n      goto out;",
-        "   if (false) {\n      mtl_release(descriptor);\n      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_UNKNOWN);\n      goto out;",
     ),
     # the counts
     "the count of primitives is not limited": mutant(
@@ -1998,23 +2453,13 @@ MUTANTS: dict[str, tuple[str, str, str]] = {
         "kk_as_data_address(data->data.deviceAddress, range->primitiveOffset, 0, 0,\n                           source)",
         "kk_as_data_address(data->data.deviceAddress, range->primitiveOffset + 1, 0, 0,\n                           source)",
     ),
-    "the conversion is made before the instances are looked up": mutant(
-        "   if (instances > 0 && !kk_as_top_level_reads(cmd, data, &ranges[0], &source))\n      return;\n",
-        "   if (instances > 0)\n      kk_as_top_level_reads(cmd, data, &ranges[0], &source);\n",
-    ),
     # the sizes
-    "the size query leaves out the copies": mutant(
-        "convert_B = kk_as_copy_scratch_B(copies_B);", "convert_B = 0;"
-    ),
     "the size query counts 16-bit indices": mutant(
         "kk_as_index_copy_growth_B(*count, index_B),", "kk_as_index_copy_growth_B(*count, 2u),"
     ),
     "the size query leaves out the copy of the indices": mutant(
         "      if (indexed && *count > 0 &&\n          !kk_checked_add_u64(",
         "      if (false && *count > 0 &&\n          !kk_checked_add_u64(",
-    ),
-    "a copy that no buffer holds has a size": mutant(
-        "if (kk_as_copies_fit(copies_B, pdev->info.max_buffer_size))", "if (true)"
     ),
     "a copy that fills a buffer has no size": mutant(
         "return kk_as_copy_scratch_B(copies_B) <= max_buffer_B;",
@@ -2024,6 +2469,247 @@ MUTANTS: dict[str, tuple[str, str, str]] = {
     "the size query looks at memory": mutant(
         "   *pass_made = false;\n   g->type = MTL_AS_GEOMETRY_TRIANGLES;",
         "   *pass_made = false;\n   kk_cmd_range_is_memory(cmd, 0x1000, 1);\n   g->type = MTL_AS_GEOMETRY_TRIANGLES;",
+    ),
+    # what Metal is told of the vertices
+    "Metal is told of the whole of the vertices": mutant(
+        "   g->vertex_len = vertices_B;\n   *pass = (struct kk_copy_pass){",
+        "   g->vertex_len = UINT64_MAX;\n   *pass = (struct kk_copy_pass){",
+    ),
+    "Metal is told of the whole of the vertices of triangles with no index": mutant(
+        "   if (!indexed) {\n      g->vertex_len = vertices_B;",
+        "   if (!indexed) {\n      g->vertex_len = UINT64_MAX;",
+    ),
+    "Metal is told of the stride past the last vertex": mutant(
+        "   g->vertex_len = vertices_B;\n   *pass = (struct kk_copy_pass){",
+        "   g->vertex_len = vertices_B + t->vertexStride;\n   *pass = (struct kk_copy_pass){",
+    ),
+    # a geometry of no triangle
+    "a geometry of no triangle keeps the addresses of the application": mutant(
+        "   if (*count == 0) {\n      g->vertex_addr = KK_AS_FAKE_ADDRESS;\n      g->index_addr = 0;\n      g->transform_addr = 0;\n      return true;\n   }\n",
+        "   if (*count == 0)\n      return true;\n",
+    ),
+    "a geometry of no triangle keeps its vertices": mutant(
+        "      g->vertex_addr = KK_AS_FAKE_ADDRESS;\n      g->index_addr = 0;\n      g->transform_addr = 0;\n      return true;",
+        "      g->index_addr = 0;\n      g->transform_addr = 0;\n      return true;",
+    ),
+    "a geometry of no triangle keeps its indices": mutant(
+        "      g->vertex_addr = KK_AS_FAKE_ADDRESS;\n      g->index_addr = 0;\n      g->transform_addr = 0;\n      return true;",
+        "      g->vertex_addr = KK_AS_FAKE_ADDRESS;\n      g->index_addr = index_source;\n      g->transform_addr = 0;\n      return true;",
+    ),
+    "a geometry of no triangle keeps its transform": mutant(
+        "      g->vertex_addr = KK_AS_FAKE_ADDRESS;\n      g->index_addr = 0;\n      g->transform_addr = 0;\n      return true;",
+        "      g->vertex_addr = KK_AS_FAKE_ADDRESS;\n      g->index_addr = 0;\n      return true;",
+    ),
+    # the level of a structure is the one of what was built into it
+    "a build that is refused changes the level of its bottom-level structure": mutant(
+        "   struct kk_device *dev = kk_cmd_buffer_device(cmd);\n\n   const uint32_t count = MAX2(info->geometryCount, 1u);",
+        "   struct kk_device *dev = kk_cmd_buffer_device(cmd);\n   dst->top_level = false;\n\n   const uint32_t count = MAX2(info->geometryCount, 1u);",
+    ),
+    "a build that is refused changes the level of its top-level structure": mutant(
+        "   const uint32_t instances = info->geometryCount > 0 ? ranges[0].primitiveCount : 0;\n   if (!kk_as_top_counts_valid(",
+        "   dst->top_level = true;\n   const uint32_t instances = info->geometryCount > 0 ? ranges[0].primitiveCount : 0;\n   if (!kk_as_top_counts_valid(",
+    ),
+    "a bottom-level build leaves the structure as it was": mutant(
+        "   dst->top_level = false;\n   built = true;", "   built = true;"
+    ),
+    "a top-level build leaves the structure as it was": mutant(
+        "   dst->top_level = true;\n   return true;\n}", "   return true;\n}"
+    ),
+    # the scratch
+    "the scratch of a bottom-level build is looked up for no byte": mutant(
+        "   if (!kk_as_scratch_in_memory(cmd, scratch, metal_B))\n      goto out;",
+        "   if (!kk_as_scratch_in_memory(cmd, scratch, 0))\n      goto out;",
+    ),
+    "the scratch of a top-level build is looked up for no byte": mutant(
+        "   if (!kk_as_scratch_in_memory(cmd, scratch, metal_B))\n      return false;",
+        "   if (!kk_as_scratch_in_memory(cmd, scratch, 0))\n      return false;",
+    ),
+    "the scratch holds the copies as well": mutant(
+        "   if (!kk_as_scratch_in_memory(cmd, scratch, metal_B))\n      goto out;",
+        "   if (!kk_as_scratch_in_memory(cmd, scratch, metal_B + kk_as_copy_scratch_B(copies_B)))\n      goto out;",
+    ),
+    "the scratch holds the converted instances as well": mutant(
+        "   if (!kk_as_scratch_in_memory(cmd, scratch, metal_B))\n      return false;",
+        "   if (!kk_as_scratch_in_memory(cmd, scratch, metal_B + convert_B))\n      return false;",
+    ),
+    "the scratch of Metal is not at least one alignment": mutant(
+        "   return align64(MAX2(metal_B, KK_AS_SCRATCH_ALIGNMENT),\n                  KK_AS_SCRATCH_ALIGNMENT);",
+        "   return align64(metal_B, KK_AS_SCRATCH_ALIGNMENT);",
+    ),
+    "the scratch of Metal is not rounded up": mutant(
+        "   return align64(MAX2(metal_B, KK_AS_SCRATCH_ALIGNMENT),\n                  KK_AS_SCRATCH_ALIGNMENT);",
+        "   return MAX2(metal_B, KK_AS_SCRATCH_ALIGNMENT);",
+    ),
+    "the structure is not looked at for its size": mutant(
+        "   if (sizes.as_size_B > dst->mtl_size_B) {\n      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_UNKNOWN);\n      goto out;",
+        "   if (false) {\n      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_UNKNOWN);\n      goto out;",
+    ),
+    "the structure of instances is not looked at for its size": mutant(
+        "   if (sizes.as_size_B > dst->mtl_size_B) {\n      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_UNKNOWN);\n      return false;",
+        "   if (false) {\n      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_UNKNOWN);\n      return false;",
+    ),
+    # the staging of what a build copies or converts
+    "the copies are made in the scratch of the application": mutant(
+        "   if (!kk_as_stage(cmd, kk_as_copy_scratch_B(copies_B), &staged))\n      goto out;\n",
+        "   staged = scratch;\n",
+    ),
+    "the instances are converted in the scratch of the application": mutant(
+        "   if (!kk_as_stage(cmd, instances > 0 ? convert_B : 0, &staged))\n      return false;\n",
+        "   staged = scratch;\n",
+    ),
+    "the instances are converted to nowhere": mutant(
+        "   if (!kk_as_stage(cmd, instances > 0 ? convert_B : 0, &staged))\n      return false;\n",
+        "   staged = 0;\n",
+    ),
+    "a build with no instance names no address": mutant(
+        "      staged != 0 ? staged : scratch,", "      staged,"
+    ),
+    "the conversion writes to the scratch": mutant(
+        "         .destination = staged,\n         .control",
+        "         .destination = scratch,\n         .control",
+    ),
+    "the staging of the copies is of half the bytes": mutant(
+        "kk_as_stage(cmd, kk_as_copy_scratch_B(copies_B), &staged)",
+        "kk_as_stage(cmd, kk_as_copy_scratch_B(copies_B) / 2, &staged)",
+    ),
+    "the staging is not private": mutant(
+        "      KK_BO_STORAGE_PRIVATE, &bo);", "      KK_BO_STORAGE_SHARED, &bo);"
+    ),
+    "the staging is not aligned as a scratch is": mutant(
+        "      dev, &cmd->vk.base, size_B, KK_AS_SCRATCH_ALIGNMENT,",
+        "      dev, &cmd->vk.base, size_B, 16,",
+    ),
+    "the command buffer does not hold the staging": mutant(
+        "   util_dynarray_append(&cmd->large_bos, bo);\n", ""
+    ),
+    "a staging that cannot be made is gone on with": mutant(
+        "   if (result != VK_SUCCESS) {\n      vk_command_buffer_set_error(&cmd->vk, result);\n      return false;\n   }\n   util_dynarray_append",
+        "   if (result != VK_SUCCESS && false) {\n      vk_command_buffer_set_error(&cmd->vk, result);\n      return false;\n   }\n   util_dynarray_append",
+    ),
+    "a staging no buffer holds is asked of the pool": mutant(
+        "   if (!kk_as_copies_fit(size_B, kk_as_physical(dev)->info.max_buffer_size)) {",
+        "   if (false) {",
+    ),
+    "the staging of a hundred triangles is held to 300 bytes less": mutant(
+        "   if (!kk_as_copies_fit(size_B, kk_as_physical(dev)->info.max_buffer_size)) {",
+        "   if (!kk_as_copies_fit(size_B - 300, kk_as_physical(dev)->info.max_buffer_size)) {",
+    ),
+    "the offsets of the copies are not moved to the staging": mutant(
+        "      else if (g->index_len != UINT64_MAX)\n         g->index_addr += base;",
+        "      else if (g->index_len != UINT64_MAX)\n         g->index_addr += 0;",
+    ),
+    "the boxes are not moved to the staging": mutant(
+        "g->box_addr = g->box_len == UINT64_MAX ? fallback : base + g->box_addr;",
+        "g->box_addr = g->box_len == UINT64_MAX ? fallback : g->box_addr;",
+    ),
+    "the geometry of no box is moved to the staging": mutant(
+        "g->box_addr = g->box_len == UINT64_MAX ? fallback : base + g->box_addr;",
+        "g->box_addr = base + g->box_addr;",
+    ),
+    "the passes are not moved to the staging": mutant(
+        "      passes[i].destination += base;\n", "      passes[i].destination += 0;\n"
+    ),
+    "the copies are of the scratch alignment": mutant(
+        "return (copies_B + KK_AS_SCRATCH_ALIGNMENT - 1u) &\n          ~(uint64_t)(KK_AS_SCRATCH_ALIGNMENT - 1u);",
+        "return copies_B;",
+        "kk_as_ranges.h",
+    ),
+    "the staging of instances is not rounded up": mutant(
+        "   return align64(instances * KK_MTL_INSTANCE_SIZE_B, KK_AS_SCRATCH_ALIGNMENT);",
+        "   return instances * KK_MTL_INSTANCE_SIZE_B;",
+    ),
+    # the instances
+    "the conversion is made before the instances are looked up": mutant(
+        "   if (instances > 0 && !kk_as_top_level_reads(cmd, data, &ranges[0], &source))\n      return false;\n",
+        "   if (instances > 0)\n      kk_as_top_level_reads(cmd, data, &ranges[0], &source);\n",
+    ),
+    # the sizes
+    "the size query counts the copies in the scratch": mutant(
+        "   pSizeInfo->buildScratchSize = kk_as_metal_scratch_B(sizes.build_scratch_B);",
+        "   pSizeInfo->buildScratchSize = kk_as_metal_scratch_B(sizes.build_scratch_B) + 256u;",
+    ),
+    "the size query counts the copies in the update scratch": mutant(
+        "   pSizeInfo->updateScratchSize = kk_as_metal_scratch_B(sizes.refit_scratch_B);",
+        "   pSizeInfo->updateScratchSize = kk_as_metal_scratch_B(sizes.refit_scratch_B) + 256u;",
+    ),
+    "a copy that no buffer holds has a size": mutant(
+        "if (!kk_as_copies_fit(copies_B, pdev->info.max_buffer_size))\n               error = VK_ERROR_UNKNOWN;",
+        "if (false)\n               error = VK_ERROR_UNKNOWN;",
+    ),
+    # the commands
+    "a command does not stop at the first build that is refused": mutant(
+        "      if (!built)\n         return;\n", ""
+    ),
+    "the builds of a command are not ordered": mutant(
+        "      kk_as_barrier(encoder);\n\n      const bool built =", "      const bool built ="
+    ),
+    "the structures of a build are not placed": mutant(
+        "      if (!kk_as_cmd_place(cmd, dst) ||\n          (info->mode == VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR &&\n           !kk_as_cmd_place(cmd, src)))\n         return;",
+        "      if (false)\n         return;",
+    ),
+    "the source of an update is not placed": mutant(
+        "          (info->mode == VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR &&\n           !kk_as_cmd_place(cmd, src)))",
+        "          (false && !kk_as_cmd_place(cmd, src)))",
+    ),
+    "an update takes a structure of the other level": mutant(
+        "          (src->top_level != kk_as_is_top_level(info) ||", "          (false ||"
+    ),
+    "an update takes a structure that overlaps its source": mutant(
+        "           kk_as_ranges_overlap(src->mtl_va, src->mtl_size_B, dst->mtl_va,\n                                dst->mtl_size_B))) {",
+        "           false)) {",
+    ),
+    "an update in place is refused": mutant("          src != dst &&\n", "          true &&\n"),
+    "the updates between structures are not looked at": mutant(
+        "          src != dst &&\n", "          false &&\n"
+    ),
+    "a copy takes a mode that is none of the two": mutant(
+        "   if (!compact && pInfo->mode != VK_COPY_ACCELERATION_STRUCTURE_MODE_CLONE_KHR) {",
+        "   if (false) {",
+    ),
+    "a clone is made into a structure that is too small": mutant(
+        "   if ((!compact && dst->mtl_size_B < src->mtl_size_B) ||",
+        "   if ((false && dst->mtl_size_B < src->mtl_size_B) ||",
+    ),
+    "a compaction is held to the size of the source": mutant(
+        "   if ((!compact && dst->mtl_size_B < src->mtl_size_B) ||",
+        "   if ((dst->mtl_size_B < src->mtl_size_B) ||",
+    ),
+    "a copy is made between structures that overlap": mutant(
+        "dst->mtl_size_B < src->mtl_size_B) ||\n       kk_as_ranges_overlap(src->mtl_va, src->mtl_size_B, dst->mtl_va,\n                            dst->mtl_size_B)) {",
+        "dst->mtl_size_B < src->mtl_size_B) ||\n       false) {",
+    ),
+    "a copy gives the structure the level of its source before it is refused": mutant(
+        "   if ((!compact && dst->mtl_size_B < src->mtl_size_B) ||",
+        "   dst->top_level = src->top_level;\n   if ((!compact && dst->mtl_size_B < src->mtl_size_B) ||",
+    ),
+    "a copy leaves the level of the structure": mutant(
+        "   dst->top_level = src->top_level;\n\n   kk_as_barrier", "   kk_as_barrier"
+    ),
+    "a copy is not ordered": mutant(
+        "   dst->top_level = src->top_level;\n\n   kk_as_barrier(encoder);\n   if (compact)",
+        "   dst->top_level = src->top_level;\n\n   if (compact)",
+    ),
+    "a compaction is a clone": mutant(
+        "      mtl_encode_as_copy_and_compact(encoder, src->mtl, dst->mtl);",
+        "      mtl_encode_as_copy(encoder, src->mtl, dst->mtl);",
+    ),
+    "a structure in the memory of the application is not looked up": mutant(
+        "   if (as->backing == NULL && !kk_cmd_range_is_memory(cmd, as->mtl_va, as->mtl_size_B))",
+        "   if (false)",
+    ),
+    "a structure in a heap of the device is looked up in the memory of the application": mutant(
+        "   if (as->backing == NULL && !kk_cmd_range_is_memory(cmd, as->mtl_va, as->mtl_size_B))",
+        "   if (!kk_cmd_range_is_memory(cmd, as->mtl_va, as->mtl_size_B))",
+    ),
+    "a structure of the command is not kept": mutant(
+        "   kk_cmd_retain_acceleration_structure(cmd, as->mtl);\n", ""
+    ),
+    "the heap of a structure is not kept": mutant(
+        "   if (as->backing != NULL)\n      kk_cmd_retain_as_storage(cmd, as->backing);\n", ""
+    ),
+    "a command of no structure is placed": mutant(
+        "   if (as == NULL) {\n      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_UNKNOWN);\n      return false;\n   }\n",
+        "",
     ),
     # the log
     "the device says every time": mutant(
@@ -2073,19 +2759,35 @@ PURE_MUTANTS: dict[str, tuple[str, str, str]] = {
         "return kk_as_copy_region_B(kk_as_index_read_B(count, 2u));",
         "kk_as_ranges.h",
     ),
-    "the scratch sum wraps": mutant(
-        "return kk_checked_add_u64(kk_as_copy_scratch_B(copies_B), metal_B, out);",
-        "return (*out = kk_as_copy_scratch_B(copies_B) + metal_B, true);",
-        "kk_as_ranges.h",
-    ),
-    "the highest vertex of 32 bits wraps": mutant(
-        "return ((uint64_t)max_vertex + 1u) * stride;",
-        "return (uint64_t)(max_vertex + 1u) * stride;",
-        "kk_as_ranges.h",
-    ),
     "a count of 32 bits wraps in the indices": mutant(
         "return (uint64_t)count * 3u * index_B;",
         "return (uint64_t)(count * 3u) * index_B;",
+        "kk_as_ranges.h",
+    ),
+    "an overlap that runs past the address space is none": mutant(
+        "       !kk_checked_add_u64(b, b_size_B, &b_end))\n      return true;",
+        "       !kk_checked_add_u64(b, b_size_B, &b_end))\n      return false;",
+        "kk_as_ranges.h",
+    ),
+    "structures that touch overlap": mutant(
+        "return a < b_end && b < a_end;", "return a <= b_end && b <= a_end;", "kk_as_ranges.h"
+    ),
+    "structures one inside the other do not overlap": mutant(
+        "return a < b_end && b < a_end;", "return a < b_end && b_end < a_end;", "kk_as_ranges.h"
+    ),
+    "copies that fill a buffer do not fit": mutant(
+        "return kk_as_copy_scratch_B(copies_B) <= max_buffer_B;",
+        "return kk_as_copy_scratch_B(copies_B) < max_buffer_B;",
+        "kk_as_ranges.h",
+    ),
+    "the fit of copies is looked at before they are rounded": mutant(
+        "return kk_as_copy_scratch_B(copies_B) <= max_buffer_B;",
+        "return copies_B <= max_buffer_B;",
+        "kk_as_ranges.h",
+    ),
+    "the copies are rounded up to a sixteenth in the header": mutant(
+        "return (copies_B + KK_AS_SCRATCH_ALIGNMENT - 1u) &\n          ~(uint64_t)(KK_AS_SCRATCH_ALIGNMENT - 1u);",
+        "return (copies_B + 15u) & ~(uint64_t)15u;",
         "kk_as_ranges.h",
     ),
     "a stride of zero is a scratch": mutant(

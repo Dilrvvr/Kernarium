@@ -159,63 +159,100 @@ they name:
   reads (the vertices up to maxVertex, three indices a primitive, a
   box, an instance), formed in 64 bits, with the scratch aligned and of
   the size the size query reported, or the build is left out and fails
-  the command buffer. Metal does not read the application's indices: a
-  pass copies them to the scratch, none above maxVertex, and the size
-  query reports the room for the copies, or zero when no buffer could
-  hold them. Instances given as an array of pointers are refused, and
-  the driver says so once per device in its log. The pass is one more
-  Metal program, compiled with the others.
+  the command buffer. Metal does not read the application's indices:
+  a pass copies them, none above maxVertex, and the boxes and the
+  converted instances too, to storage the driver owns (a pooled buffer
+  of the build, held by the command buffer until it is reset), so the
+  guest's scratch never holds what the GPU trusts and the size query
+  reports the scratch Metal asks for alone. The vertex length Metal
+  gets is the one the build was checked for. A geometry with no
+  primitives names no address. Instances given as an array of pointers
+  are refused, and the driver says so once per device in its log. The
+  pass is one more Metal program, compiled with the others.
+- A copy of an acceleration structure takes a clone or a compaction,
+  into a structure at least as large (a clone) that does not overlap
+  the source; an update of another structure takes one of the same
+  level that does not overlap either. A structure that lives in memory
+  with no CPU address is held to memory too, and the table the
+  instances of a top level structure name forgets the addresses of
+  memory that is freed.
+- A command that names a buffer, an image or an attachment by handle
+  notes the memory behind it as one that names an address does (a copy,
+  a blit, a resolve, a clear, an update, a fill, a rendering), so the
+  command buffer that names memory freed since is not submitted.
+- A blit or a resolve names a mip level, layers, offsets and extents
+  that lie in the images (a blit's two corners may mirror, never be
+  empty or past a level; a resolve takes no 3D source and an extent in
+  both), with the same aspects on both sides and only colour, depth or
+  stencil; a region that fails is left out and fails the command buffer,
+  and the others still run.
+- An image view has no more levels or layers than its type takes: a
+  view of a type that is no array has one layer, a view that reads a
+  compressed image as another format takes one level, the 2D view of a
+  3D image one level, and a 3D view of a 3D image its one layer. Metal's
+  texture view of a type that is no array takes one slice, not only the
+  cube.
+- A copy between a buffer and an image takes an offset that is a whole
+  texel (a whole block for a compressed format) and a row of no more
+  than the largest width a texture of the type has, which Metal asks
+  of a copy and the runtime did not check. A copy into a compressed
+  level that the blocks cross the edge of is made as far as the edge,
+  and the copies of a layer by address and to host memory take their
+  layers from one count, not a macro that sums them in 32 bits. A copy
+  of an image through a buffer starts the pool and each region of it at
+  a multiple of 16 bytes, the most a texel takes, as Metal asks of a
+  copy that reads whole texels.
 - The header of the deferred rendering state includes what it uses.
 
 A call whose range lies inside the arrays does what it did before.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- .../vulkan/kk_acceleration_structure.c        | 615 ++++++++----
- src/kosmickrisp/vulkan/kk_as_ranges.h         | 157 +++
- src/kosmickrisp/vulkan/kk_buffer.c            |  37 +-
- src/kosmickrisp/vulkan/kk_cmd_buffer.c        | 288 +++++-
- src/kosmickrisp/vulkan/kk_cmd_buffer.h        |  40 +
- src/kosmickrisp/vulkan/kk_cmd_clear.c         |  36 +-
- src/kosmickrisp/vulkan/kk_cmd_copy.c          | 947 ++++++++++++------
- src/kosmickrisp/vulkan/kk_cmd_dispatch.c      |   5 +
- src/kosmickrisp/vulkan/kk_cmd_draw.c          | 208 +++-
- src/kosmickrisp/vulkan/kk_cmd_meta.c          |  14 +
- src/kosmickrisp/vulkan/kk_descriptor_set.c    | 197 +++-
- src/kosmickrisp/vulkan/kk_device.h            |   4 +
- src/kosmickrisp/vulkan/kk_device_address.h    |  84 +-
- src/kosmickrisp/vulkan/kk_device_memory.c     |  82 +-
- src/kosmickrisp/vulkan/kk_device_memory.h     |  23 +-
- src/kosmickrisp/vulkan/kk_image.c             | 102 ++
- src/kosmickrisp/vulkan/kk_image.h             |   7 +
- src/kosmickrisp/vulkan/kk_image_range.h       |  56 ++
- src/kosmickrisp/vulkan/kk_image_view.c        |  10 +
- src/kosmickrisp/vulkan/kk_physical_device.c   |   2 +-
- src/kosmickrisp/vulkan/kk_private.h           |   3 +
- src/kosmickrisp/vulkan/kk_query_pool.c        | 115 ++-
- src/kosmickrisp/vulkan/kk_queue.c             |  20 +
- src/kosmickrisp/vulkan/kk_rendering_defer.h   |   6 +-
- src/kosmickrisp/vulkan/kk_rt_state.c          |  74 +-
- src/kosmickrisp/vulkan/kk_rt_state.h          |   7 +
- src/kosmickrisp/vulkan/meson.build            |  20 +
- src/kosmickrisp/vulkan/tests/test_as_ranges.c | 194 ++++
- .../vulkan/tests/test_device_address.c        | 265 +++++
- .../vulkan/tests/test_image_range.c           |  91 ++
- src/vulkan/runtime/vk_buffer.h                |  18 +-
- src/vulkan/runtime/vk_command_buffer.c        | 213 +++-
- src/vulkan/runtime/vk_graphics_state.c        |  93 +-
- src/vulkan/runtime/vk_limits.h                | 142 +++
- src/vulkan/runtime/vk_meta_clear.c            | 122 ++-
- src/vulkan/runtime/vk_render_pass.c           |  16 +-
- src/vulkan/util/vk_cmd_queue_gen.py           |  10 +
- 37 files changed, 3587 insertions(+), 736 deletions(-)
+ .../vulkan/kk_acceleration_structure.c        |  810 +++++++++----
+ src/kosmickrisp/vulkan/kk_as_ranges.h         |  157 +++
+ src/kosmickrisp/vulkan/kk_buffer.c            |   37 +-
+ src/kosmickrisp/vulkan/kk_cmd_buffer.c        |  319 ++++-
+ src/kosmickrisp/vulkan/kk_cmd_buffer.h        |   56 +
+ src/kosmickrisp/vulkan/kk_cmd_clear.c         |   45 +-
+ src/kosmickrisp/vulkan/kk_cmd_copy.c          | 1025 +++++++++++------
+ src/kosmickrisp/vulkan/kk_cmd_dispatch.c      |    5 +
+ src/kosmickrisp/vulkan/kk_cmd_draw.c          |  229 +++-
+ src/kosmickrisp/vulkan/kk_cmd_meta.c          |  155 ++-
+ src/kosmickrisp/vulkan/kk_descriptor_set.c    |  197 +++-
+ src/kosmickrisp/vulkan/kk_device.h            |    4 +
+ src/kosmickrisp/vulkan/kk_device_address.h    |   84 +-
+ src/kosmickrisp/vulkan/kk_device_memory.c     |   90 +-
+ src/kosmickrisp/vulkan/kk_device_memory.h     |   23 +-
+ src/kosmickrisp/vulkan/kk_image.c             |  123 +-
+ src/kosmickrisp/vulkan/kk_image.h             |   14 +-
+ src/kosmickrisp/vulkan/kk_image_range.h       |  246 ++++
+ src/kosmickrisp/vulkan/kk_image_view.c        |   56 +
+ src/kosmickrisp/vulkan/kk_physical_device.c   |    2 +-
+ src/kosmickrisp/vulkan/kk_private.h           |    3 +
+ src/kosmickrisp/vulkan/kk_query_pool.c        |  115 +-
+ src/kosmickrisp/vulkan/kk_queue.c             |   20 +
+ src/kosmickrisp/vulkan/kk_rendering_defer.h   |    6 +-
+ src/kosmickrisp/vulkan/kk_rt_state.c          |  106 +-
+ src/kosmickrisp/vulkan/kk_rt_state.h          |   13 +
+ src/kosmickrisp/vulkan/meson.build            |   20 +
+ src/kosmickrisp/vulkan/tests/test_as_ranges.c |  192 +++
+ .../vulkan/tests/test_device_address.c        |  265 +++++
+ .../vulkan/tests/test_image_range.c           |  356 ++++++
+ src/vulkan/runtime/vk_buffer.h                |   18 +-
+ src/vulkan/runtime/vk_command_buffer.c        |  213 +++-
+ src/vulkan/runtime/vk_graphics_state.c        |   93 +-
+ src/vulkan/runtime/vk_limits.h                |  142 +++
+ src/vulkan/runtime/vk_meta_clear.c            |  122 +-
+ src/vulkan/runtime/vk_render_pass.c           |   16 +-
+ src/vulkan/util/vk_cmd_queue_gen.py           |   10 +
+ 37 files changed, 4586 insertions(+), 801 deletions(-)
  create mode 100644 src/kosmickrisp/vulkan/kk_as_ranges.h
  create mode 100644 src/kosmickrisp/vulkan/kk_image_range.h
  create mode 100644 src/kosmickrisp/vulkan/tests/test_as_ranges.c
  create mode 100644 src/kosmickrisp/vulkan/tests/test_image_range.c
 
 diff --git a/src/kosmickrisp/vulkan/kk_acceleration_structure.c b/src/kosmickrisp/vulkan/kk_acceleration_structure.c
-index d9e74dee44a540befd71178792afbe7f5bd94599..e6774e68ecf611e32e8fdd4dbbbab58d015cbe6d 100644
+index d9e74dee44a540befd71178792afbe7f5bd94599..de827b5e09d98f50a62ace5245ed81ced4590224 100644
 --- a/src/kosmickrisp/vulkan/kk_acceleration_structure.c
 +++ b/src/kosmickrisp/vulkan/kk_acceleration_structure.c
 @@ -7,6 +7,7 @@
@@ -226,7 +263,20 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..e6774e68ecf611e32e8fdd4dbbbab58d
  #include "kk_buffer.h"
  #include "kk_checked_math.h"
  #include "kk_cmd_buffer.h"
-@@ -660,14 +661,28 @@ kk_as_check_info(const VkAccelerationStructureBuildGeometryInfoKHR *info)
+@@ -356,6 +357,12 @@ kk_as_cmd_place(struct kk_cmd_buffer *cmd, struct kk_acceleration_structure *as)
+       vk_command_buffer_set_error(&cmd->vk, result);
+       return false;
+    }
++   /* A structure placed in the application's memory lives in that memory:
++    * the recording notes it as it does every range it names, so that a
++    * submission after the memory was freed is refused (kk_queue_submit). */
++   if (as->backing == NULL && !kk_cmd_range_is_memory(cmd, as->mtl_va, as->mtl_size_B))
++      return false;
++
+    kk_cmd_retain_acceleration_structure(cmd, as->mtl);
+    /* A structure kept in a heap of the device's own is read and written
+     * through that heap, which stays alive and resident for as long as the
+@@ -660,14 +667,28 @@ kk_as_check_info(const VkAccelerationStructureBuildGeometryInfoKHR *info)
  /* A fake address a size query gives a buffer Metal only needs to be present. */
  #define KK_AS_FAKE_ADDRESS 0x1000ull
  
@@ -234,13 +284,13 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..e6774e68ecf611e32e8fdd4dbbbab58d
 - * way to Metal (kk_rt_inflate_boxes): from where the application keeps them,
 - * at its stride, to the build's scratch, where they follow one another. */
 -struct kk_box_pass {
-+/* The copies a bottom-level build makes to its scratch, where Metal reads
-+ * what it is given from: the boxes of a geometry of boxes, made a little larger
-+ * on their way (kk_rt_inflate_boxes), and the indices of a geometry of
-+ * triangles, none of them above the highest vertex the build names
-+ * (kk_rt_clamp_indices), which holds what Metal reads of the vertices to the
-+ * range that was found to be memory. They follow one another in the scratch,
-+ * from its start. */
++/* The copies a bottom-level build makes to storage of the driver's own
++ * (kk_as_stage), where Metal reads what it is given from: the boxes of a
++ * geometry of boxes, made a little larger on their way (kk_rt_inflate_boxes),
++ * and the indices of a geometry of triangles, none of them above the highest
++ * vertex the build names (kk_rt_clamp_indices), which holds what Metal reads
++ * of the vertices to the range that was found to be memory. They follow one
++ * another, from the start of that storage. */
 +enum kk_copy_kind {
 +   KK_COPY_BOXES,
 +   KK_COPY_INDICES,
@@ -259,7 +309,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..e6774e68ecf611e32e8fdd4dbbbab58d
  };
  
  /* base + offset + index * stride, which an application's numbers can carry
-@@ -682,32 +697,239 @@ kk_as_data_address(uint64_t base, uint64_t offset, uint64_t index,
+@@ -682,32 +703,248 @@ kk_as_data_address(uint64_t base, uint64_t offset, uint64_t index,
            kk_checked_add_u64(*out, span, out);
  }
  
@@ -285,7 +335,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..e6774e68ecf611e32e8fdd4dbbbab58d
 + * for the room their copies take. For a build, the vertices, indices and
 + * transform the geometry names are ranges of memory the build reads, found
 + * to be in memory objects before any of it is made; the indices are copied
-+ * to the scratch, from `copies_B` into it, with none above the highest vertex
++ * to the storage, from `copies_B` into it, with none above the highest vertex
 + * the geometry says, so that no vertex Metal reads is past the range found,
 + * and `pass` says how. The count of triangles is the one the build says, and
 + * none where the stride makes none. */
@@ -294,7 +344,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..e6774e68ecf611e32e8fdd4dbbbab58d
 +   struct kk_cmd_buffer *cmd,
 +   const VkAccelerationStructureGeometryTrianglesDataKHR *t,
 +   const VkAccelerationStructureBuildRangeInfoKHR *range, uint32_t *count,
-+   uint64_t scratch, uint64_t *copies_B, struct mtl_as_geometry *g,
++   uint64_t copy_base, uint64_t *copies_B, struct mtl_as_geometry *g,
 +   struct kk_copy_pass *pass, bool *pass_made, VkResult *error)
 +{
 +   *pass_made = false;
@@ -386,9 +436,19 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..e6774e68ecf611e32e8fdd4dbbbab58d
 +                            error)))
 +      return false;
 +
++   /* Metal is told of the bytes of vertices found to be memory, and of no
++    * more: the last vertex is the size of one, not of a stride. */
++   /* No triangle: Metal reads nothing, and is given the stand-in it takes
++    * for a build's sizes rather than addresses nothing has checked. */
++   if (*count == 0) {
++      g->vertex_addr = KK_AS_FAKE_ADDRESS;
++      g->index_addr = 0;
++      g->transform_addr = 0;
++      return true;
++   }
++
 +   if (!indexed) {
-+      if (*count > 0)
-+         g->vertex_len = (uint64_t)*count * 3u * t->vertexStride;
++      g->vertex_len = vertices_B;
 +      return true;
 +   }
 +
@@ -396,12 +456,10 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..e6774e68ecf611e32e8fdd4dbbbab58d
 +   if (!kk_as_reads_memory(cmd, index_source, indices_B, error))
 +      return false;
 +   g->index_addr = index_source;
-+   if (*count == 0)
-+      return true;
 +
 +   /* Metal reads the copy, which no index in it takes past the vertices. */
 +   uint64_t destination;
-+   if (!kk_checked_add_u64(scratch, *copies_B, &destination) ||
++   if (!kk_checked_add_u64(copy_base, *copies_B, &destination) ||
 +       !kk_checked_add_u64(*copies_B, kk_as_copy_region_B(indices_B),
 +                           copies_B)) {
 +      *error = VK_ERROR_UNKNOWN;
@@ -409,7 +467,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..e6774e68ecf611e32e8fdd4dbbbab58d
 +   }
 +   g->index_addr = destination;
 +   g->index_len = indices_B;
-+   g->vertex_len = kk_as_vertex_room_B(t->maxVertex, t->vertexStride);
++   g->vertex_len = vertices_B;
 +   *pass = (struct kk_copy_pass){
 +      .kind = KK_COPY_INDICES,
 +      .source = index_source,
@@ -424,12 +482,12 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..e6774e68ecf611e32e8fdd4dbbbab58d
 +
 +/* One geometry of boxes, for a build or for its sizes, as above: the boxes
 + * are a range of memory the build reads, and Metal reads the copy of them
-+ * that the build makes in its scratch. */
++ * that the build makes in its storage. */
 +static bool
 +kk_as_translate_boxes(struct kk_cmd_buffer *cmd,
 +                      const VkAccelerationStructureGeometryAabbsDataKHR *a,
 +                      const VkAccelerationStructureBuildRangeInfoKHR *range,
-+                      uint32_t count, uint64_t scratch, uint64_t *copies_B,
++                      uint32_t count, uint64_t copy_base, uint64_t *copies_B,
 +                      struct mtl_as_geometry *g, struct kk_copy_pass *pass,
 +                      bool *pass_made, VkResult *error)
 +{
@@ -446,9 +504,10 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..e6774e68ecf611e32e8fdd4dbbbab58d
 +   if (range == NULL) {
 +      g->box_addr = KK_AS_FAKE_ADDRESS;
 +   } else {
-+      /* The scratch is the application's address, and what its boxes come
-+       * after must not carry it past the end of the address space. */
-+      if (!kk_checked_add_u64(scratch, *copies_B, &g->box_addr)) {
++      /* The copies are placed from `copy_base`, which the application's
++       * numbers cannot move, and what comes before them must not carry
++       * them past the end of the address space. */
++      if (!kk_checked_add_u64(copy_base, *copies_B, &g->box_addr)) {
 +         *error = VK_ERROR_UNKNOWN;
 +         return false;
 +      }
@@ -491,16 +550,17 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..e6774e68ecf611e32e8fdd4dbbbab58d
 + * Returns false, with `error` set, for what Metal cannot build, the limits do
 + * not allow, or the memory the build reads does not hold; none of it reaches
 + * Metal. Metal reads the boxes and indices from the copies the build makes
-+ * in its scratch, from `scratch` on, which `passes` (a pass for a geometry at
++ * in the storage, from `copy_base` on, which `passes` (a pass for a geometry at
 + * most) say how to make; `copies_B` is what those copies take. */
  static bool
  kk_as_translate_geometries(
 +   struct kk_cmd_buffer *cmd,
     const VkAccelerationStructureBuildGeometryInfoKHR *info,
     const uint32_t *max_counts,
-    const VkAccelerationStructureBuildRangeInfoKHR *ranges, uint64_t scratch,
+-   const VkAccelerationStructureBuildRangeInfoKHR *ranges, uint64_t scratch,
 -   struct mtl_as_geometry *out, struct kk_box_pass *passes,
 -   uint32_t *pass_count, uint64_t *box_scratch_B, uint64_t *total_primitives,
++   const VkAccelerationStructureBuildRangeInfoKHR *ranges, uint64_t copy_base,
 +   struct mtl_as_geometry *out, struct kk_copy_pass *passes,
 +   uint32_t *pass_count, uint64_t *copies_B, uint64_t *total_primitives,
     VkResult *error)
@@ -512,7 +572,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..e6774e68ecf611e32e8fdd4dbbbab58d
     uint32_t passes_made = 0;
  
     if (sizes_only && max_counts == NULL && info->geometryCount > 0) {
-@@ -724,6 +946,10 @@ kk_as_translate_geometries(
+@@ -724,6 +961,10 @@ kk_as_translate_geometries(
        }
        struct mtl_as_geometry *g = &out[i];
        uint32_t count = sizes_only ? max_counts[i] : ranges[i].primitiveCount;
@@ -523,7 +583,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..e6774e68ecf611e32e8fdd4dbbbab58d
  
        *g = (struct mtl_as_geometry){
           .opaque = (geometry->flags & VK_GEOMETRY_OPAQUE_BIT_KHR) != 0,
-@@ -732,134 +958,27 @@ kk_as_translate_geometries(
+@@ -732,134 +973,27 @@ kk_as_translate_geometries(
               VK_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT_KHR) == 0,
        };
  
@@ -618,7 +678,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..e6774e68ecf611e32e8fdd4dbbbab58d
 -            }
 -         }
 +         translated = kk_as_translate_triangles(
-+            cmd, &geometry->geometry.triangles, range, &count, scratch,
++            cmd, &geometry->geometry.triangles, range, &count, copy_base,
 +            &copied_B, g, &pass, &pass_made, error);
        } else if (geometry->geometryType == VK_GEOMETRY_TYPE_AABBS_KHR) {
 -         const VkAccelerationStructureGeometryAabbsDataKHR *a =
@@ -660,7 +720,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..e6774e68ecf611e32e8fdd4dbbbab58d
 -         }
 -         box_B += kk_as_box_region_B(count);
 +         translated = kk_as_translate_boxes(cmd, &geometry->geometry.aabbs, range,
-+                                            count, scratch, &copied_B, g, &pass,
++                                            count, copy_base, &copied_B, g, &pass,
 +                                            &pass_made, error);
        } else {
           *error = VK_ERROR_FEATURE_NOT_PRESENT;
@@ -673,7 +733,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..e6774e68ecf611e32e8fdd4dbbbab58d
  
        g->primitive_count = count;
        total += count;
-@@ -870,7 +989,7 @@ kk_as_translate_geometries(
+@@ -870,7 +1004,7 @@ kk_as_translate_geometries(
     }
  
     *total_primitives = total;
@@ -682,7 +742,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..e6774e68ecf611e32e8fdd4dbbbab58d
     if (pass_count != NULL)
        *pass_count = passes_made;
     return true;
-@@ -899,14 +1018,6 @@ kk_as_convert_size_B(uint64_t instances)
+@@ -899,14 +1033,6 @@ kk_as_convert_size_B(uint64_t instances)
     return align64(instances * KK_MTL_INSTANCE_SIZE_B, KK_AS_SCRATCH_ALIGNMENT);
  }
  
@@ -697,7 +757,23 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..e6774e68ecf611e32e8fdd4dbbbab58d
  static inline uint64_t
  kk_as_metal_scratch_B(uint64_t metal_B)
  {
-@@ -966,11 +1077,17 @@ kk_GetAccelerationStructureBuildSizesKHR(
+@@ -926,7 +1052,6 @@ kk_GetAccelerationStructureBuildSizesKHR(
+    VK_FROM_HANDLE(kk_device, dev, device);
+    struct kk_physical_device *pdev = kk_as_physical(dev);
+ 
+-   uint64_t convert_B = 0;
+    mtl_as_descriptor *descriptor = NULL;
+ 
+    /* A build this device cannot make has no size: all zero, which no buffer
+@@ -951,7 +1076,6 @@ kk_GetAccelerationStructureBuildSizesKHR(
+ 
+    if (top_level) {
+       const uint32_t instances = top_instances;
+-      convert_B = kk_as_convert_size_B(instances);
+       descriptor = mtl_new_instance_as_descriptor(
+          KK_AS_FAKE_ADDRESS, (uint64_t)instances * KK_MTL_INSTANCE_SIZE_B,
+          instances, kk_as_usage(pBuildInfo->flags, 0));
+@@ -966,11 +1090,16 @@ kk_GetAccelerationStructureBuildSizesKHR(
        } else if (pBuildInfo->geometryCount == 0) {
           kk_as_empty_geometry(&geometries[0]);
        } else {
@@ -711,16 +787,28 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..e6774e68ecf611e32e8fdd4dbbbab58d
 +                                        NULL, 0, geometries, NULL, NULL,
 +                                        &copies_B, &total, &error)) {
 +            /* A build whose copies could not be held by one buffer cannot be
-+             * made, and has no size. */
-+            if (kk_as_copies_fit(copies_B, pdev->info.max_buffer_size))
-+               convert_B = kk_as_copy_scratch_B(copies_B);
-+            else
++             * made, and has no size. The copies are the driver's own storage
++             * (kk_as_stage), so they take nothing of the scratch. */
++            if (!kk_as_copies_fit(copies_B, pdev->info.max_buffer_size))
 +               error = VK_ERROR_UNKNOWN;
 +         }
        }
  
        if (error == VK_SUCCESS)
-@@ -1119,7 +1236,7 @@ struct kk_convert_args {
+@@ -998,10 +1127,8 @@ kk_GetAccelerationStructureBuildSizesKHR(
+ 
+    pSizeInfo->accelerationStructureSize = kk_as_reported_size_B(
+       heap_size_B, sizes.as_size_B, pdev->info.as_heap_alignment);
+-   pSizeInfo->buildScratchSize =
+-      convert_B + kk_as_metal_scratch_B(sizes.build_scratch_B);
+-   pSizeInfo->updateScratchSize =
+-      convert_B + kk_as_metal_scratch_B(sizes.refit_scratch_B);
++   pSizeInfo->buildScratchSize = kk_as_metal_scratch_B(sizes.build_scratch_B);
++   pSizeInfo->updateScratchSize = kk_as_metal_scratch_B(sizes.refit_scratch_B);
+ }
+ 
+ /* ---- Compatibility and the header of a serialized structure ---- */
+@@ -1119,7 +1246,7 @@ struct kk_convert_args {
     uint64_t destination;
     uint64_t control;
     uint32_t count;
@@ -729,7 +817,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..e6774e68ecf611e32e8fdd4dbbbab58d
  };
  
  struct kk_inflate_args {
-@@ -1129,10 +1246,19 @@ struct kk_inflate_args {
+@@ -1129,10 +1256,19 @@ struct kk_inflate_args {
     uint32_t count;
  };
  
@@ -752,7 +840,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..e6774e68ecf611e32e8fdd4dbbbab58d
  {
     struct kk_device *dev = kk_cmd_buffer_device(cmd);
     struct kk_rt_state *rt = kk_rt_state_get(dev);
-@@ -1144,19 +1270,78 @@ kk_as_inflate_boxes(struct kk_cmd_buffer *cmd, mtl_compute_encoder *encoder,
+@@ -1144,20 +1280,135 @@ kk_as_inflate_boxes(struct kk_cmd_buffer *cmd, mtl_compute_encoder *encoder,
     }
  
     for (uint32_t i = 0; i < pass_count; i++) {
@@ -790,10 +878,63 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..e6774e68ecf611e32e8fdd4dbbbab58d
     return true;
  }
  
-+/* Whether the scratch of a build, the `size_B` bytes from `scratch` that the
-+ * copies and Metal's own use, is an address the interface allows and lies in
-+ * a memory object, since the GPU writes all of it. The command buffer
-+ * fails when it does not. */
++/* Storage of the driver's own for what a build copies or converts before
++ * Metal reads it: the clamped indices, the inflated boxes and the converted
++ * instances. It is not the application's scratch, which a guest can write
++ * through any mapping or any queue while the build runs, so what Metal reads
++ * is what the passes made. The command buffer holds it until it is reset, and
++ * the device lets it go once the work that could use it has finished
++ * (kk_bo.h). A build with nothing to copy has none, and the address is 0. A
++ * device that cannot hold it fails the command buffer. */
++static bool
++kk_as_stage(struct kk_cmd_buffer *cmd, uint64_t size_B, uint64_t *address)
++{
++   *address = 0;
++   if (size_B == 0)
++      return true;
++
++   struct kk_device *dev = kk_cmd_buffer_device(cmd);
++   if (!kk_as_copies_fit(size_B, kk_as_physical(dev)->info.max_buffer_size)) {
++      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++      return false;
++   }
++
++   struct kk_bo *bo = NULL;
++   const VkResult result = kk_alloc_bo_pooled_storage(
++      dev, &cmd->vk.base, size_B, KK_AS_SCRATCH_ALIGNMENT,
++      KK_BO_STORAGE_PRIVATE, &bo);
++   if (result != VK_SUCCESS) {
++      vk_command_buffer_set_error(&cmd->vk, result);
++      return false;
++   }
++   util_dynarray_append(&cmd->large_bos, bo);
++   *address = bo->gpu;
++   return true;
++}
++
++/* The geometries of a build, translated to copies at offsets of the storage
++ * that is not yet made, are pointed at it. The geometries Metal reads no copy
++ * of, boxes there are none of, point at `fallback`, which Metal reads
++ * nothing of. */
+ static void
++kk_as_rebase_copies(struct mtl_as_geometry *geometries, uint32_t count,
++                    struct kk_copy_pass *passes, uint32_t pass_count,
++                    uint64_t base, uint64_t fallback)
++{
++   for (uint32_t i = 0; i < count; i++) {
++      struct mtl_as_geometry *g = &geometries[i];
++      if (g->type == MTL_AS_GEOMETRY_BOUNDING_BOXES)
++         g->box_addr = g->box_len == UINT64_MAX ? fallback : base + g->box_addr;
++      else if (g->index_len != UINT64_MAX)
++         g->index_addr += base;
++   }
++   for (uint32_t i = 0; i < pass_count; i++)
++      passes[i].destination += base;
++}
++
++/* Whether the scratch of a build, the `size_B` bytes from `scratch` that
++ * Metal uses, is an address the interface allows and lies in a memory object,
++ * since the GPU writes all of it. The command buffer fails when it does not. */
 +static bool
 +kk_as_scratch_in_memory(struct kk_cmd_buffer *cmd, uint64_t scratch,
 +                        uint64_t size_B)
@@ -836,10 +977,14 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..e6774e68ecf611e32e8fdd4dbbbab58d
 +             cmd, *source, kk_as_instance_read_B(range->primitiveCount, false));
 +}
 +
- static void
++/* Builds into `dst` the bottom-level structure `info` describes. Returns
++ * false when nothing was encoded: the command buffer has failed and the
++ * commands after it are not recorded. */
++static bool
  kk_as_build_bottom_level(
     struct kk_cmd_buffer *cmd, mtl_compute_encoder *encoder,
-@@ -1168,9 +1353,9 @@ kk_as_build_bottom_level(
+    const VkAccelerationStructureBuildGeometryInfoKHR *info,
+@@ -1168,11 +1419,12 @@ kk_as_build_bottom_level(
  
     const uint32_t count = MAX2(info->geometryCount, 1u);
     STACK_ARRAY(struct mtl_as_geometry, geometries, count);
@@ -850,47 +995,73 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..e6774e68ecf611e32e8fdd4dbbbab58d
 +   uint64_t copies_B = 0;
     uint32_t pass_count = 0;
     VkResult error = VK_SUCCESS;
++   bool built = false;
     const uint64_t scratch = info->scratchData.deviceAddress;
-@@ -1182,17 +1367,17 @@ kk_as_build_bottom_level(
  
+    if (geometries == NULL || passes == NULL) {
+@@ -1180,24 +1432,18 @@ kk_as_build_bottom_level(
+       goto out;
+    }
+ 
++   /* The copies are made at offsets of storage the build gets once it is
++    * known to be whole (kk_as_stage), so the geometries are translated
++    * relative to its start. */
     if (info->geometryCount == 0)
        kk_as_empty_geometry(&geometries[0]);
 -   else if (!kk_as_translate_geometries(info, NULL, ranges, scratch, geometries,
 -                                        passes, &pass_count, &box_B, &total,
--                                        &error)) {
-+   else if (!kk_as_translate_geometries(cmd, info, NULL, ranges, scratch,
-+                                        geometries, passes, &pass_count,
-+                                        &copies_B, &total, &error)) {
++   else if (!kk_as_translate_geometries(cmd, info, NULL, ranges, 0, geometries,
++                                        passes, &pass_count, &copies_B, &total,
+                                         &error)) {
        vk_command_buffer_set_error(&cmd->vk, error);
        goto out;
     }
  
 -   /* Metal's own scratch follows the copy of the boxes, and nothing runs
 -    * before the end of both is known to fit in the address space. */
-+   /* Metal's own scratch follows the copies, and nothing runs before the end
-+    * of both is known to fit in the address space. */
-    uint64_t metal_scratch;
+-   uint64_t metal_scratch;
 -   if (!kk_checked_add_u64(scratch, kk_as_box_scratch_size_B(box_B),
-+   if (!kk_checked_add_u64(scratch, kk_as_copy_scratch_B(copies_B),
-                            &metal_scratch)) {
+-                           &metal_scratch)) {
+-      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_UNKNOWN);
+-      goto out;
+-   }
+-
+    mtl_as_descriptor *descriptor = mtl_new_primitive_as_descriptor(
+       geometries, count, kk_as_usage(info->flags, total));
+    if (descriptor == NULL) {
+@@ -1206,36 +1452,59 @@ kk_as_build_bottom_level(
+    }
+ 
+    const struct mtl_as_sizes sizes = mtl_device_as_sizes(dev->mtl_handle, descriptor);
++   mtl_release(descriptor);
+ 
+    /* Metal takes a build into a structure too small for it as a failure of
+     * the whole submission. */
+    if (sizes.as_size_B > dst->mtl_size_B) {
+-      mtl_release(descriptor);
        vk_command_buffer_set_error(&cmd->vk, VK_ERROR_UNKNOWN);
-       goto out;
-@@ -1215,7 +1400,22 @@ kk_as_build_bottom_level(
        goto out;
     }
  
 -   if (pass_count > 0 && !kk_as_inflate_boxes(cmd, encoder, passes, pass_count)) {
-+   /* The scratch is written by the GPU, all of it: the copies and then
-+    * Metal's own, which is the size it was asked for. */
++   /* The scratch is written by the GPU, all of it: Metal's own, which is the
++    * size it was asked for. */
 +   const bool refit = info->mode == VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR;
-+   uint64_t scratch_B;
-+   if (!kk_as_scratch_B(copies_B,
-+                        kk_as_metal_scratch_B(refit ? sizes.refit_scratch_B
-+                                                    : sizes.build_scratch_B),
-+                        &scratch_B) ||
-+       !kk_as_scratch_in_memory(cmd, scratch, scratch_B)) {
-+      mtl_release(descriptor);
-+      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_VALIDATION_FAILED_EXT);
++   const uint64_t metal_B = kk_as_metal_scratch_B(
++      refit ? sizes.refit_scratch_B : sizes.build_scratch_B);
++   if (!kk_as_scratch_in_memory(cmd, scratch, metal_B))
++      goto out;
++
++   uint64_t staged = 0;
++   if (!kk_as_stage(cmd, kk_as_copy_scratch_B(copies_B), &staged))
++      goto out;
++   kk_as_rebase_copies(geometries, info->geometryCount, passes, pass_count,
++                       staged, scratch);
++
++   descriptor = mtl_new_primitive_as_descriptor(
++      geometries, count, kk_as_usage(info->flags, total));
++   if (descriptor == NULL) {
++      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_HOST_MEMORY);
 +      goto out;
 +   }
 +
@@ -899,9 +1070,57 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..e6774e68ecf611e32e8fdd4dbbbab58d
        mtl_release(descriptor);
        goto out;
     }
-@@ -1267,26 +1467,12 @@ kk_as_build_top_level(struct kk_cmd_buffer *cmd, mtl_compute_encoder *encoder,
-       return;
+ 
+-   if (info->mode == VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR) {
++   if (refit) {
+       mtl_encode_as_refit(encoder, src->mtl, descriptor,
+-                          src == dst ? NULL : dst->mtl, metal_scratch,
+-                          kk_as_metal_scratch_B(sizes.refit_scratch_B));
++                          src == dst ? NULL : dst->mtl, scratch, metal_B);
+    } else {
+-      mtl_encode_as_build(encoder, dst->mtl, descriptor, metal_scratch,
+-                          kk_as_metal_scratch_B(sizes.build_scratch_B));
++      mtl_encode_as_build(encoder, dst->mtl, descriptor, scratch, metal_B);
     }
+    mtl_release(descriptor);
++   dst->top_level = false;
++   built = true;
+ 
+ out:
+    STACK_ARRAY_FINISH(passes);
+    STACK_ARRAY_FINISH(geometries);
++   return built;
+ }
+ 
+-static void
++static bool
+ kk_as_build_top_level(struct kk_cmd_buffer *cmd, mtl_compute_encoder *encoder,
+                       const VkAccelerationStructureBuildGeometryInfoKHR *info,
+                       const VkAccelerationStructureBuildRangeInfoKHR *ranges,
+@@ -1248,72 +1517,87 @@ kk_as_build_top_level(struct kk_cmd_buffer *cmd, mtl_compute_encoder *encoder,
+       rt != NULL ? kk_rt_get_programs(dev, rt) : NULL;
+    if (programs == NULL) {
+       vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+-      return;
++      return false;
+    }
+    kk_rt_settle(dev, rt);
+ 
+    const uint32_t instances = info->geometryCount > 0 ? ranges[0].primitiveCount : 0;
+    if (!kk_as_top_counts_valid(info->geometryCount, instances)) {
+       vk_command_buffer_set_error(&cmd->vk, VK_ERROR_UNKNOWN);
+-      return;
++      return false;
+    }
+-   dst->top_level = true;
+    const uint64_t scratch = info->scratchData.deviceAddress;
+    const uint64_t convert_B = kk_as_convert_size_B(instances);
+-   /* Metal's own scratch follows the converted instances. */
+-   uint64_t metal_scratch;
+-   if (!kk_checked_add_u64(scratch, convert_B, &metal_scratch)) {
+-      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_UNKNOWN);
+-      return;
+-   }
  
 -   if (instances > 0) {
 -      const VkAccelerationStructureGeometryInstancesDataKHR *data =
@@ -928,31 +1147,57 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..e6774e68ecf611e32e8fdd4dbbbab58d
 +      instances > 0 ? &kk_as_geometry(info, 0)->geometry.instances : NULL;
 +   uint64_t source = 0;
 +   if (instances > 0 && !kk_as_top_level_reads(cmd, data, &ranges[0], &source))
-+      return;
++      return false;
  
++   /* Metal reads the instances from where the conversion put them, which is
++    * not known yet: only their sizes are asked for first. */
     mtl_as_descriptor *descriptor = mtl_new_instance_as_descriptor(
-       scratch, MAX2((uint64_t)instances, 1u) * KK_MTL_INSTANCE_SIZE_B, instances,
-@@ -1305,7 +1491,32 @@ kk_as_build_top_level(struct kk_cmd_buffer *cmd, mtl_compute_encoder *encoder,
-       return;
+-      scratch, MAX2((uint64_t)instances, 1u) * KK_MTL_INSTANCE_SIZE_B, instances,
++      KK_AS_FAKE_ADDRESS,
++      MAX2((uint64_t)instances, 1u) * KK_MTL_INSTANCE_SIZE_B, instances,
+       kk_as_usage(info->flags, 0));
+    if (descriptor == NULL) {
+       vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_HOST_MEMORY);
+-      return;
++      return false;
+    }
+ 
+    const struct mtl_as_sizes sizes =
+       mtl_device_as_sizes(dev->mtl_handle, descriptor);
++   mtl_release(descriptor);
+ 
+    if (sizes.as_size_B > dst->mtl_size_B) {
+-      mtl_release(descriptor);
+       vk_command_buffer_set_error(&cmd->vk, VK_ERROR_UNKNOWN);
+-      return;
++      return false;
     }
  
 -   if (info->mode == VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR) {
 +   const bool refit = info->mode == VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR;
-+   uint64_t scratch_B;
-+   if (!kk_as_scratch_B(convert_B,
-+                        kk_as_metal_scratch_B(refit ? sizes.refit_scratch_B
-+                                                    : sizes.build_scratch_B),
-+                        &scratch_B) ||
-+       !kk_as_scratch_in_memory(cmd, scratch, scratch_B)) {
-+      mtl_release(descriptor);
-+      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_VALIDATION_FAILED_EXT);
-+      return;
++   const uint64_t metal_B = kk_as_metal_scratch_B(
++      refit ? sizes.refit_scratch_B : sizes.build_scratch_B);
++   if (!kk_as_scratch_in_memory(cmd, scratch, metal_B))
++      return false;
++
++   uint64_t staged = 0;
++   if (!kk_as_stage(cmd, instances > 0 ? convert_B : 0, &staged))
++      return false;
++
++   /* A build of no instances is given an address Metal reads nothing of. */
++   descriptor = mtl_new_instance_as_descriptor(
++      staged != 0 ? staged : scratch,
++      MAX2((uint64_t)instances, 1u) * KK_MTL_INSTANCE_SIZE_B, instances,
++      kk_as_usage(info->flags, 0));
++   if (descriptor == NULL) {
++      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_HOST_MEMORY);
++      return false;
 +   }
 +
 +   if (instances > 0) {
 +      const struct kk_convert_args args = {
 +         .source = source,
-+         .destination = scratch,
++         .destination = staged,
 +         .control = kk_rt_control_address(rt),
 +         .count = instances,
 +         .padding = 0,
@@ -964,9 +1209,94 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..e6774e68ecf611e32e8fdd4dbbbab58d
 +
 +   if (refit) {
        mtl_encode_as_refit(encoder, src->mtl, descriptor,
-                           src == dst ? NULL : dst->mtl, metal_scratch,
-                           kk_as_metal_scratch_B(sizes.refit_scratch_B));
-@@ -1519,17 +1730,15 @@ kk_CmdCopyMemoryToAccelerationStructureKHR(
+-                          src == dst ? NULL : dst->mtl, metal_scratch,
+-                          kk_as_metal_scratch_B(sizes.refit_scratch_B));
++                          src == dst ? NULL : dst->mtl, scratch, metal_B);
+    } else {
+-      mtl_encode_as_build(encoder, dst->mtl, descriptor, metal_scratch,
+-                          kk_as_metal_scratch_B(sizes.build_scratch_B));
++      mtl_encode_as_build(encoder, dst->mtl, descriptor, scratch, metal_B);
+    }
+    mtl_release(descriptor);
++   dst->top_level = true;
++   return true;
+ }
+ 
+ VKAPI_ATTR void VKAPI_CALL
+@@ -1354,16 +1638,32 @@ kk_CmdBuildAccelerationStructuresKHR(
+            !kk_as_cmd_place(cmd, src)))
+          return;
+ 
++      /* An update into another structure than the one it reads takes a
++       * structure of its own level and none that overlaps it (in place, it
++       * is the same structure). */
++      if (info->mode == VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR &&
++          src != dst &&
++          (src->top_level != kk_as_is_top_level(info) ||
++           kk_as_ranges_overlap(src->mtl_va, src->mtl_size_B, dst->mtl_va,
++                                dst->mtl_size_B))) {
++         vk_command_buffer_set_error(&cmd->vk, VK_ERROR_VALIDATION_FAILED_EXT);
++         return;
++      }
++
+       /* The builds of one command may run in any order, so each waits for
+        * the one before it. */
+       kk_as_barrier(encoder);
+ 
+-      if (kk_as_is_top_level(info))
+-         kk_as_build_top_level(cmd, encoder, info, ppBuildRangeInfos[i], dst,
+-                               src);
+-      else
+-         kk_as_build_bottom_level(cmd, encoder, info, ppBuildRangeInfos[i], dst,
+-                                  src);
++      const bool built =
++         kk_as_is_top_level(info)
++            ? kk_as_build_top_level(cmd, encoder, info, ppBuildRangeInfos[i],
++                                    dst, src)
++            : kk_as_build_bottom_level(cmd, encoder, info,
++                                       ppBuildRangeInfos[i], dst, src);
++      /* The command buffer has failed, and the builds after it are not
++       * recorded. */
++      if (!built)
++         return;
+    }
+    kk_as_barrier(encoder);
+ }
+@@ -1386,12 +1686,32 @@ kk_CmdCopyAccelerationStructureKHR(
+    if (encoder == NULL)
+       return;
+ 
++   /* The two modes of this command are the ones that make a structure from
++    * another; the rest are the commands that serialize and deserialize. */
++   const bool compact =
++      pInfo->mode == VK_COPY_ACCELERATION_STRUCTURE_MODE_COMPACT_KHR;
++   if (!compact && pInfo->mode != VK_COPY_ACCELERATION_STRUCTURE_MODE_CLONE_KHR) {
++      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_VALIDATION_FAILED_EXT);
++      return;
++   }
++
+    if (!kk_as_cmd_place(cmd, src) || !kk_as_cmd_place(cmd, dst))
+       return;
++
++   /* Metal takes a copy into a structure too small for it, or between
++    * structures that overlap, as a failure of the whole submission. A
++    * compaction is made into a structure that holds the compacted size,
++    * which only the GPU knows. */
++   if ((!compact && dst->mtl_size_B < src->mtl_size_B) ||
++       kk_as_ranges_overlap(src->mtl_va, src->mtl_size_B, dst->mtl_va,
++                            dst->mtl_size_B)) {
++      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_VALIDATION_FAILED_EXT);
++      return;
++   }
+    dst->top_level = src->top_level;
+ 
+    kk_as_barrier(encoder);
+-   if (pInfo->mode == VK_COPY_ACCELERATION_STRUCTURE_MODE_COMPACT_KHR)
++   if (compact)
+       mtl_encode_as_copy_and_compact(encoder, src->mtl, dst->mtl);
+    else
+       mtl_encode_as_copy(encoder, src->mtl, dst->mtl);
+@@ -1519,17 +1839,15 @@ kk_CmdCopyMemoryToAccelerationStructureKHR(
        dst->mtl_va;
     /* The blob is the application's memory, and its header says how much
      * there is of it, so what is read is held to the allocation it starts in. */
@@ -992,7 +1322,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..e6774e68ecf611e32e8fdd4dbbbab58d
        .blob = pInfo->src.deviceAddress,
 diff --git a/src/kosmickrisp/vulkan/kk_as_ranges.h b/src/kosmickrisp/vulkan/kk_as_ranges.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..81bc1e15e00b99881aa115a501fbe0d7827b3ef0
+index 0000000000000000000000000000000000000000..4ea7cac8e5aa91da72c6f0c80819ce7b30a6544f
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/kk_as_ranges.h
 @@ -0,0 +1,157 @@
@@ -1028,7 +1358,7 @@ index 0000000000000000000000000000000000000000..81bc1e15e00b99881aa115a501fbe0d7
 +#define KK_AS_INSTANCE_SIZE_B         64u
 +#define KK_AS_INSTANCE_POINTER_SIZE_B 8u
 +
-+/* Each copy a build makes to its scratch starts at this alignment. */
++/* Each copy a build makes to its storage starts at this alignment. */
 +#define KK_AS_COPY_ALIGNMENT 16u
 +
 +/* The bytes of `records` records `stride` apart, the last of which takes
@@ -1064,15 +1394,6 @@ index 0000000000000000000000000000000000000000..81bc1e15e00b99881aa115a501fbe0d7
 +   return kk_as_strided_bytes(vertices, stride, vertex_B, out);
 +}
 +
-+/* The length of the vertices Metal is told of for indexed triangles: the
-+ * highest vertex an index may name, and a whole stride after it. A stride is
-+ * 32 bits, as kk_as_vertex_stride_valid has it, so this fits 64 bits. */
-+static inline uint64_t
-+kk_as_vertex_room_B(uint32_t max_vertex, uint32_t stride)
-+{
-+   return ((uint64_t)max_vertex + 1u) * stride;
-+}
-+
 +/* What a build of `count` triangles reads of its indices. */
 +static inline uint64_t
 +kk_as_index_read_B(uint32_t count, uint32_t index_B)
@@ -1096,7 +1417,7 @@ index 0000000000000000000000000000000000000000..81bc1e15e00b99881aa115a501fbe0d7
 +                                      : KK_AS_INSTANCE_SIZE_B);
 +}
 +
-+/* The room one copy takes in the scratch of a bottom-level build, of the
++/* The room one copy takes in the storage of a bottom-level build, of the
 + * boxes or of the indices of a geometry: no more than a few times 2^32 bytes. */
 +static inline uint64_t
 +kk_as_copy_region_B(uint64_t bytes)
@@ -1104,8 +1425,8 @@ index 0000000000000000000000000000000000000000..81bc1e15e00b99881aa115a501fbe0d7
 +   return (bytes + KK_AS_COPY_ALIGNMENT - 1u) & ~(uint64_t)(KK_AS_COPY_ALIGNMENT - 1u);
 +}
 +
-+/* The room the copies of the geometries of a bottom-level build take, which
-+ * Metal's own scratch follows. */
++/* The room the copies of the geometries of a bottom-level build take in the
++ * driver's own storage for them. */
 +static inline uint64_t
 +kk_as_copy_scratch_B(uint64_t copies_B)
 +{
@@ -1113,7 +1434,7 @@ index 0000000000000000000000000000000000000000..81bc1e15e00b99881aa115a501fbe0d7
 +          ~(uint64_t)(KK_AS_SCRATCH_ALIGNMENT - 1u);
 +}
 +
-+/* The most the copies of the indices of one geometry add to the scratch a
++/* The most the copies of the indices of one geometry add to the storage a
 + * build asks for. */
 +static inline uint64_t
 +kk_as_index_copy_growth_B(uint32_t count, uint32_t index_B)
@@ -1128,20 +1449,29 @@ index 0000000000000000000000000000000000000000..81bc1e15e00b99881aa115a501fbe0d7
 +   return (address & (KK_AS_SCRATCH_ALIGNMENT - 1u)) == 0u;
 +}
 +
-+/* The bytes of scratch a build writes: its copies, then Metal's own. */
-+static inline bool
-+kk_as_scratch_B(uint64_t copies_B, uint64_t metal_B, uint64_t *out)
-+{
-+   return kk_checked_add_u64(kk_as_copy_scratch_B(copies_B), metal_B, out);
-+}
-+
-+/* Whether the scratch a size query reports can be made of one buffer of the
-+ * device: a build whose copies alone could not be held is one the device does
++/* Whether the storage for the copies of a build can be made of one buffer of
++ * the device: a build whose copies could not be held is one the device does
 + * not build, and is reported as no size, as every build it cannot make. */
 +static inline bool
 +kk_as_copies_fit(uint64_t copies_B, uint64_t max_buffer_B)
 +{
 +   return kk_as_copy_scratch_B(copies_B) <= max_buffer_B;
++}
++
++/* Whether two structures overlap in memory, the byte ranges from their
++ * addresses. A range that runs past the end of the address space overlaps
++ * what it cannot be told from. Metal takes a copy or an update between
++ * structures that overlap as a failure of the whole submission, so such a
++ * command is not recorded. */
++static inline bool
++kk_as_ranges_overlap(uint64_t a, uint64_t a_size_B, uint64_t b,
++                     uint64_t b_size_B)
++{
++   uint64_t a_end, b_end;
++   if (!kk_checked_add_u64(a, a_size_B, &a_end) ||
++       !kk_checked_add_u64(b, b_size_B, &b_end))
++      return true;
++   return a < b_end && b < a_end;
 +}
 +
 +/* The index the clamp pass leaves in the scratch for one the application
@@ -1217,7 +1547,7 @@ index 81375e10ad2ce64c3a40c2d45320478f8b079b58..32acd140f48eb765656e7f772fcd8bc5
  
     if (buffer->vk.base.object_name)
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-index 723da62a701d5773d8853f5eb64c6797a9ab2545..99ab13fdaa40b3d536b407dcff7d803d5ffe611a 100644
+index 723da62a701d5773d8853f5eb64c6797a9ab2545..3fe4fd7b9ff0877dec8e859296aa1878f4016ed2 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 @@ -88,6 +88,10 @@ kk_cmd_release_resources(struct kk_device *dev, struct kk_cmd_buffer *cmd)
@@ -1247,7 +1577,7 @@ index 723da62a701d5773d8853f5eb64c6797a9ab2545..99ab13fdaa40b3d536b407dcff7d803d
     cmd->pinned_heaps = UTIL_DYNARRAY_INIT;
     cmd->retained_as = UTIL_DYNARRAY_INIT;
     cmd->retained_storage = UTIL_DYNARRAY_INIT;
-@@ -1046,18 +1052,219 @@ kk_barrier_requires_encoder_split(struct kk_cmd_buffer *cmd,
+@@ -1046,18 +1052,250 @@ kk_barrier_requires_encoder_split(struct kk_cmd_buffer *cmd,
            (dst & VK_ACCESS_2_INPUT_ATTACHMENT_READ_BIT);
  }
  
@@ -1387,6 +1717,37 @@ index 723da62a701d5773d8853f5eb64c6797a9ab2545..99ab13fdaa40b3d536b407dcff7d803d
 +   return false;
 +}
 +
++bool
++kk_cmd_note_buffer_memory(struct kk_cmd_buffer *cmd,
++                          const struct kk_buffer *buffer)
++{
++   return kk_cmd_range_is_memory(cmd, buffer->vk.device_address,
++                                 buffer->vk.size);
++}
++
++bool
++kk_cmd_note_image_memory(struct kk_cmd_buffer *cmd,
++                         const struct kk_image *image)
++{
++   bool held = true;
++   for (uint8_t i = 0; i < image->plane_count; i++) {
++      const struct kk_image_plane *plane = &image->planes[i];
++      /* A plane with no address was never bound; the commands that read its
++       * Metal texture refuse it by that. */
++      if (plane->addr != 0)
++         held &= kk_cmd_range_is_memory(cmd, plane->addr, plane->layout.size_B);
++   }
++   return held;
++}
++
++bool
++kk_cmd_note_image_view_memory(struct kk_cmd_buffer *cmd,
++                              const struct kk_image_view *view)
++{
++   return kk_cmd_note_image_memory(
++      cmd, container_of(view->vk.image, struct kk_image, vk));
++}
++
 +/* How many draws of an indirect draw command the device runs, of the `count`
 + * the command names: at most what the device advertises
 + * (maxDrawIndirectCount), and one when the draws are no stride apart, which
@@ -1468,7 +1829,7 @@ index 723da62a701d5773d8853f5eb64c6797a9ab2545..99ab13fdaa40b3d536b407dcff7d803d
  /* Whether the dependency lets an index or indirect read see earlier writes,
   * which compute that runs ahead of current would not run after. */
  static bool
-@@ -1133,6 +1340,13 @@ kk_bind_descriptor_sets(struct kk_descriptor_state *desc,
+@@ -1133,6 +1371,13 @@ kk_bind_descriptor_sets(struct kk_descriptor_state *desc,
  {
     VK_FROM_HANDLE(vk_pipeline_layout, pipeline_layout, info->layout);
  
@@ -1482,7 +1843,7 @@ index 723da62a701d5773d8853f5eb64c6797a9ab2545..99ab13fdaa40b3d536b407dcff7d803d
     /* From the Vulkan 1.3.275 spec:
      *
      *    "When binding a descriptor set (see Descriptor Set Binding) to
-@@ -1146,12 +1360,19 @@ kk_bind_descriptor_sets(struct kk_descriptor_state *desc,
+@@ -1146,12 +1391,19 @@ kk_bind_descriptor_sets(struct kk_descriptor_state *desc,
      * This means that, if some earlier set gets bound in such a way that
      * it changes set_dynamic_buffer_start[s], this binding is implicitly
      * invalidated.
@@ -1505,7 +1866,7 @@ index 723da62a701d5773d8853f5eb64c6797a9ab2545..99ab13fdaa40b3d536b407dcff7d803d
        unsigned s = i + info->firstSet;
        VK_FROM_HANDLE(kk_descriptor_set, set, info->pDescriptorSets[i]);
  
-@@ -1174,13 +1395,30 @@ kk_bind_descriptor_sets(struct kk_descriptor_state *desc,
+@@ -1174,13 +1426,30 @@ kk_bind_descriptor_sets(struct kk_descriptor_state *desc,
              vk_to_kk_descriptor_set_layout(pipeline_layout->set_layouts[s]);
  
           if (set != NULL && set_layout->vk.dynamic_descriptor_count > 0) {
@@ -1539,7 +1900,7 @@ index 723da62a701d5773d8853f5eb64c6797a9ab2545..99ab13fdaa40b3d536b407dcff7d803d
           }
  
           dyn_buffer_start += set_layout->vk.dynamic_descriptor_count;
-@@ -1188,8 +1426,6 @@ kk_bind_descriptor_sets(struct kk_descriptor_state *desc,
+@@ -1188,8 +1457,6 @@ kk_bind_descriptor_sets(struct kk_descriptor_state *desc,
           assert(set == NULL);
        }
     }
@@ -1548,7 +1909,7 @@ index 723da62a701d5773d8853f5eb64c6797a9ab2545..99ab13fdaa40b3d536b407dcff7d803d
  
     desc->root_dirty = true;
  }
-@@ -1244,6 +1480,11 @@ kk_push_descriptor_set(struct kk_cmd_buffer *cmd,
+@@ -1244,6 +1511,11 @@ kk_push_descriptor_set(struct kk_cmd_buffer *cmd,
  {
     VK_FROM_HANDLE(vk_pipeline_layout, pipeline_layout, info->layout);
  
@@ -1560,7 +1921,7 @@ index 723da62a701d5773d8853f5eb64c6797a9ab2545..99ab13fdaa40b3d536b407dcff7d803d
     struct kk_descriptor_set_layout *set_layout =
        vk_to_kk_descriptor_set_layout(pipeline_layout->set_layouts[info->set]);
  
-@@ -1279,7 +1520,16 @@ kk_push_constants(UNUSED struct kk_cmd_buffer *cmd,
+@@ -1279,7 +1551,16 @@ kk_push_constants(UNUSED struct kk_cmd_buffer *cmd,
                    struct kk_descriptor_state *desc,
                    const VkPushConstantsInfoKHR *info)
  {
@@ -1578,7 +1939,7 @@ index 723da62a701d5773d8853f5eb64c6797a9ab2545..99ab13fdaa40b3d536b407dcff7d803d
     desc->root_dirty = true;
  }
  
-@@ -1531,6 +1781,12 @@ kk_CmdPushDescriptorSetWithTemplate2KHR(
+@@ -1531,6 +1812,12 @@ kk_CmdPushDescriptorSetWithTemplate2KHR(
     VK_FROM_HANDLE(vk_pipeline_layout, pipeline_layout,
                    pPushDescriptorSetWithTemplateInfo->layout);
  
@@ -1591,7 +1952,7 @@ index 723da62a701d5773d8853f5eb64c6797a9ab2545..99ab13fdaa40b3d536b407dcff7d803d
     struct kk_descriptor_state *desc =
        kk_get_descriptors_state(cmd, template->bind_point);
     struct kk_descriptor_set_layout *set_layout = vk_to_kk_descriptor_set_layout(
-@@ -1552,6 +1808,13 @@ kk_CmdBeginConditionalRendering2EXT(
+@@ -1552,6 +1839,13 @@ kk_CmdBeginConditionalRendering2EXT(
  {
     VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
  
@@ -1605,7 +1966,7 @@ index 723da62a701d5773d8853f5eb64c6797a9ab2545..99ab13fdaa40b3d536b407dcff7d803d
     cmd->state.cond_render.address =
        pConditionalRenderingBegin->addressRange.address;
     cmd->state.cond_render.inverted = pConditionalRenderingBegin->flags &
-@@ -1729,6 +1992,11 @@ kk_CmdWriteMarkerToMemoryAMD(VkCommandBuffer commandBuffer,
+@@ -1729,6 +2023,11 @@ kk_CmdWriteMarkerToMemoryAMD(VkCommandBuffer commandBuffer,
     VK_FROM_HANDLE(kk_cmd_buffer, cmd_buffer, commandBuffer);
     struct libkk_imm_write write;
  
@@ -1618,7 +1979,7 @@ index 723da62a701d5773d8853f5eb64c6797a9ab2545..99ab13fdaa40b3d536b407dcff7d803d
      * we need the barrier. If we are mid render, we will queue it for when it is
      * closed. */
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-index 9bd5dbe4391280db9707550c94be5f4f9057212c..9eaa3864c1b12130afcc040c5759fed71217fceb 100644
+index 9bd5dbe4391280db9707550c94be5f4f9057212c..9016e64da9debdd7dcc618608f7e602e0bc49f83 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 @@ -412,9 +412,35 @@ struct kk_pre_render_dispatch {
@@ -1657,7 +2018,7 @@ index 9bd5dbe4391280db9707550c94be5f4f9057212c..9eaa3864c1b12130afcc040c5759fed7
     /* The recording's Metal objects. Nothing is taken until the first encoder
      * opens (kk_cmd_buffer_open), and a commit takes all of it over: after one,
      * allocator, cmd_buf and extras are empty and begun is false, and the next
-@@ -695,6 +721,20 @@ bool kk_cmd_resolve_address(struct kk_cmd_buffer *cmd,
+@@ -695,6 +721,36 @@ bool kk_cmd_resolve_address(struct kk_cmd_buffer *cmd,
                              VkDeviceAddressRangeKHR range,
                              struct kk_device_address *resolved);
  
@@ -1666,6 +2027,22 @@ index 9bd5dbe4391280db9707550c94be5f4f9057212c..9eaa3864c1b12130afcc040c5759fed7
 +
 +bool kk_cmd_find_memory(struct kk_cmd_buffer *cmd, uint64_t address,
 +                        uint64_t size, struct kk_memory_extent *found);
++
++/* Notes the memory object a buffer, an image or an image view that a command
++ * names is bound to, as the commands that name an address do, so that a
++ * recording submitted after the memory was freed is refused
++ * (kk_cmd_memory_is_held). They run once per command, never per draw. The
++ * command buffer fails, and false is returned, when no memory object holds
++ * the object. */
++struct kk_buffer;
++struct kk_image;
++struct kk_image_view;
++bool kk_cmd_note_buffer_memory(struct kk_cmd_buffer *cmd,
++                               const struct kk_buffer *buffer);
++bool kk_cmd_note_image_memory(struct kk_cmd_buffer *cmd,
++                              const struct kk_image *image);
++bool kk_cmd_note_image_view_memory(struct kk_cmd_buffer *cmd,
++                                   const struct kk_image_view *view);
 +
 +uint32_t kk_cmd_fitting_draws(struct kk_cmd_buffer *cmd, uint64_t address,
 +                              uint64_t stride, uint32_t element,
@@ -1679,7 +2056,7 @@ index 9bd5dbe4391280db9707550c94be5f4f9057212c..9eaa3864c1b12130afcc040c5759fed7
                                     VkPipelineBindPoint bind_point);
  
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_clear.c b/src/kosmickrisp/vulkan/kk_cmd_clear.c
-index f64e82142a569eeb3fb75fe6402d0e6a53eff622..6e0a99a5c2a7e3fef2dc89909e6bb752d001612e 100644
+index f64e82142a569eeb3fb75fe6402d0e6a53eff622..3c92db19d5864ee6819a33a4fc5e38ffc15b27f5 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_clear.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_clear.c
 @@ -34,15 +34,42 @@ render_view_type(VkImageType image_type, unsigned layer_count)
@@ -1727,7 +2104,37 @@ index f64e82142a569eeb3fb75fe6402d0e6a53eff622..6e0a99a5c2a7e3fef2dc89909e6bb752
     for (uint32_t r = 0; r < range_count; r++) {
        const uint32_t level_count =
           vk_image_subresource_level_count(&image->vk, &ranges[r]);
-@@ -156,8 +183,8 @@ kk_CmdClearColorImage(VkCommandBuffer commandBuffer, VkImage _image,
+@@ -53,14 +80,19 @@ clear_image(struct kk_cmd_buffer *cmd, struct kk_image *image,
+          const VkExtent3D level_extent =
+             vk_image_mip_level_extent(&image->vk, level);
+ 
+-         uint32_t base_array_layer, layer_count;
++         /* The slices of a 3D image are rendered one by one through a 3D
++          * view, which is one layer from the first whatever the depth of the
++          * level; the render names the slices. */
++         uint32_t base_array_layer, layer_count, view_layer_count;
+          if (image->vk.image_type == VK_IMAGE_TYPE_3D) {
+             base_array_layer = 0;
+             layer_count = level_extent.depth;
++            view_layer_count = 1;
+          } else {
+             base_array_layer = ranges[r].baseArrayLayer;
+             layer_count =
+                vk_image_subresource_layer_count(&image->vk, &ranges[r]);
++            view_layer_count = layer_count;
+          }
+ 
+          const VkImageViewUsageCreateInfo view_usage_info = {
+@@ -82,7 +114,7 @@ clear_image(struct kk_cmd_buffer *cmd, struct kk_image *image,
+                   .baseMipLevel = level,
+                   .levelCount = 1,
+                   .baseArrayLayer = base_array_layer,
+-                  .layerCount = layer_count,
++                  .layerCount = view_layer_count,
+                },
+          };
+ 
+@@ -156,8 +188,8 @@ kk_CmdClearColorImage(VkCommandBuffer commandBuffer, VkImage _image,
     enum pipe_format p_format = vk_format_to_pipe_format(vk_format);
     assert(p_format != PIPE_FORMAT_NONE);
  
@@ -1738,7 +2145,7 @@ index f64e82142a569eeb3fb75fe6402d0e6a53eff622..6e0a99a5c2a7e3fef2dc89909e6bb752
  }
  
  VKAPI_ATTR void VKAPI_CALL
-@@ -175,5 +202,6 @@ kk_CmdClearDepthStencilImage(VkCommandBuffer commandBuffer, VkImage _image,
+@@ -175,5 +207,6 @@ kk_CmdClearDepthStencilImage(VkCommandBuffer commandBuffer, VkImage _image,
     };
  
     clear_image(cmd, image, imageLayout, image->vk.format, &clear_value,
@@ -1746,26 +2153,47 @@ index f64e82142a569eeb3fb75fe6402d0e6a53eff622..6e0a99a5c2a7e3fef2dc89909e6bb752
                 rangeCount, pRanges);
  }
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_copy.c b/src/kosmickrisp/vulkan/kk_cmd_copy.c
-index a15a6360723b527b0bcc2e7315155b9bf56736a2..1067e280d74c3980c9234fbfc740031b9d7ab90b 100644
+index a15a6360723b527b0bcc2e7315155b9bf56736a2..37c1b3d8b0027b8ec0eabba2d6f56b4484b5521f 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_copy.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_copy.c
-@@ -24,12 +24,13 @@
+@@ -12,6 +12,7 @@
+ #include "kk_device.h"
+ #include "kk_device_memory.h"
+ #include "kk_entrypoints.h"
++#include "kk_image_range.h"
+ #include "kk_physical_device.h"
+ 
+ #include "kosmickrisp/bridge/mtl_bridge.h"
+@@ -24,13 +25,16 @@
   * none, and Apple's GPU drivers dereference a nil argument and end the
   * process. The command then records an error on its command buffer and hands
   * Metal nothing for that object; the regions of a copy before the first one
 - * that names it are already recorded. */
 + * that names it are already recorded. A buffer handle the application leaves
-+ * out, which no command allows, is such a buffer. */
++ * out, which no command allows, is such a buffer. Both also note the memory
++ * the object is bound to, as a command that names an address does, so a
++ * recording submitted after that memory was freed is refused. */
  static bool
  kk_cmd_buffer_has_metal_buffer(struct kk_cmd_buffer *cmd,
                                 const struct kk_buffer *buffer)
  {
 -   if (likely(buffer->metal.handle != NULL))
+-      return true;
 +   if (likely(buffer != NULL && buffer->metal.handle != NULL))
-       return true;
++      return kk_cmd_note_buffer_memory(cmd, buffer);
  
     vk_command_buffer_set_error(&cmd->vk, VK_ERROR_VALIDATION_FAILED_EXT);
-@@ -64,6 +65,15 @@ kk_CmdCopyBuffer2(VkCommandBuffer commandBuffer,
+    return false;
+@@ -41,7 +45,7 @@ kk_cmd_buffer_has_metal_texture(struct kk_cmd_buffer *cmd,
+                                 const struct kk_image_plane *plane)
+ {
+    if (likely(plane->mtl_handle != NULL))
+-      return true;
++      return kk_cmd_range_is_memory(cmd, plane->addr, plane->layout.size_B);
+ 
+    vk_command_buffer_set_error(&cmd->vk, VK_ERROR_VALIDATION_FAILED_EXT);
+    return false;
+@@ -64,6 +68,15 @@ kk_CmdCopyBuffer2(VkCommandBuffer commandBuffer,
        return;
     for (uint32_t i = 0; i < pCopyBufferInfo->regionCount; i++) {
        const VkBufferCopy2 *region = &pCopyBufferInfo->pRegions[i];
@@ -1781,7 +2209,7 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..1067e280d74c3980c9234fbfc740031b
        mtl_copy_from_buffer_to_buffer(
           encoder, src->metal.handle,
           kk_buffer_mtl_offset(src, region->srcOffset), dst->metal.handle,
-@@ -90,8 +100,14 @@ kk_CmdCopyMemoryKHR(VkCommandBuffer commandBuffer,
+@@ -90,8 +103,14 @@ kk_CmdCopyMemoryKHR(VkCommandBuffer commandBuffer,
  
        struct kk_device_address src, dst;
  
@@ -1797,13 +2225,16 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..1067e280d74c3980c9234fbfc740031b
           return;
  
        mtl_copy_from_buffer_to_buffer(encoder, src.buffer, src.offset,
-@@ -103,87 +119,279 @@ kk_CmdCopyMemoryKHR(VkCommandBuffer commandBuffer,
+@@ -103,87 +122,307 @@ kk_CmdCopyMemoryKHR(VkCommandBuffer commandBuffer,
  struct kk_buffer_image_copy_info {
     struct mtl_buffer_image_copy mtl_data;
     size_t buffer_slice_size_B;
 +   /* The bytes from the first one of the region that the copy reaches in the
 +    * buffer, laid out as the specification does. */
 +   uint64_t buffer_bytes_B;
++   /* The bytes of a texel of the aspect, or of a block of a compressed one:
++    * what the offset in the buffer is a multiple of. */
++   uint32_t texel_B;
  };
  
 -static struct kk_buffer_image_copy_info
@@ -1890,36 +2321,13 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..1067e280d74c3980c9234fbfc740031b
 +static int
 +kk_image_copy_plane(const struct kk_image *image, VkImageAspectFlags aspects,
 +                    bool depth_and_stencil)
- {
--   struct kk_buffer_image_copy_info copy;
--   enum pipe_format p_format = plane->layout.format.pipe;
--   if (region->imageSubresource.aspectMask == VK_IMAGE_ASPECT_DEPTH_BIT) {
--      copy.mtl_data.options = MTL_BLIT_OPTION_DEPTH_FROM_DEPTH_STENCIL;
--      p_format = util_format_get_depth_only(p_format);
--   } else if (region->imageSubresource.aspectMask ==
--              VK_IMAGE_ASPECT_STENCIL_BIT) {
--      copy.mtl_data.options = MTL_BLIT_OPTION_STENCIL_FROM_DEPTH_STENCIL;
--      p_format = PIPE_FORMAT_S8_UINT;
--   } else
--      copy.mtl_data.options = MTL_BLIT_OPTION_NONE;
--
--   const uint32_t buffer_width = region->bufferRowLength
--                                    ? region->bufferRowLength
--                                    : region->imageExtent.width;
--   const uint32_t buffer_height = region->bufferImageHeight
--                                     ? region->bufferImageHeight
--                                     : region->imageExtent.height;
--
--   const uint32_t buffer_stride_B =
--      util_format_get_stride(p_format, buffer_width);
--   const uint32_t buffer_size_2d_B =
--      util_format_get_2d_size(p_format, buffer_stride_B, buffer_height);
++{
 +   if (aspects == (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT))
 +      return depth_and_stencil && (aspects & ~image->vk.aspects) == 0 ? 0 : -1;
 +
 +   if (util_bitcount(aspects) != 1 || (aspects & ~image->vk.aspects) != 0)
 +      return -1;
- 
++
 +   const int index = aspects == VK_IMAGE_ASPECT_PLANE_1_BIT   ? 1
 +                     : aspects == VK_IMAGE_ASPECT_PLANE_2_BIT ? 2
 +                                                              : 0;
@@ -1956,8 +2364,32 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..1067e280d74c3980c9234fbfc740031b
 +kk_buffer_image_copy_layout(const struct kk_image *image,
 +                            const struct kk_image_plane *plane,
 +                            const VkBufferImageCopy2 *region,
++                            uint32_t max_row_texels,
 +                            struct kk_buffer_image_copy_info *out)
-+{
+ {
+-   struct kk_buffer_image_copy_info copy;
+-   enum pipe_format p_format = plane->layout.format.pipe;
+-   if (region->imageSubresource.aspectMask == VK_IMAGE_ASPECT_DEPTH_BIT) {
+-      copy.mtl_data.options = MTL_BLIT_OPTION_DEPTH_FROM_DEPTH_STENCIL;
+-      p_format = util_format_get_depth_only(p_format);
+-   } else if (region->imageSubresource.aspectMask ==
+-              VK_IMAGE_ASPECT_STENCIL_BIT) {
+-      copy.mtl_data.options = MTL_BLIT_OPTION_STENCIL_FROM_DEPTH_STENCIL;
+-      p_format = PIPE_FORMAT_S8_UINT;
+-   } else
+-      copy.mtl_data.options = MTL_BLIT_OPTION_NONE;
+-
+-   const uint32_t buffer_width = region->bufferRowLength
+-                                    ? region->bufferRowLength
+-                                    : region->imageExtent.width;
+-   const uint32_t buffer_height = region->bufferImageHeight
+-                                     ? region->bufferImageHeight
+-                                     : region->imageExtent.height;
+-
+-   const uint32_t buffer_stride_B =
+-      util_format_get_stride(p_format, buffer_width);
+-   const uint32_t buffer_size_2d_B =
+-      util_format_get_2d_size(p_format, buffer_stride_B, buffer_height);
 +   const VkImageSubresourceLayers *subresource = &region->imageSubresource;
 +   const VkExtent3D *extent = &region->imageExtent;
 +
@@ -1990,11 +2422,17 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..1067e280d74c3980c9234fbfc740031b
 +          vk_image_subresource_layer_count(&image->vk, subresource), &layout))
 +      return false;
 +
++   /* Metal takes a row of whole texels and no more than the largest width a
++    * texture of the type has (a row of the buffer is not a row of the extent:
++    * the length of a row is the application's). */
++   const uint32_t texel_B = util_format_get_blocksize(format);
 +   const bool is_3d = plane->layout.depth_px != 1u;
 +   if (layout.row_stride_B > UINT32_MAX ||
-+       (is_3d && layout.slice_stride_B > UINT32_MAX))
++       (is_3d && layout.slice_stride_B > UINT32_MAX) ||
++       !kk_buffer_image_stride_valid(layout.row_stride_B, texel_B,
++                                     max_row_texels))
 +      return false;
-+
+ 
 +   struct kk_buffer_image_copy_info copy = {0};
 +   copy.mtl_data.options = options;
 +   copy.mtl_data.buffer_stride_B = (uint32_t)layout.row_stride_B;
@@ -2016,6 +2454,7 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..1067e280d74c3980c9234fbfc740031b
 +   copy.mtl_data.image_level = subresource->mipLevel;
 +   copy.buffer_slice_size_B = layout.slice_stride_B;
 +   copy.buffer_bytes_B = layout.bytes;
++   copy.texel_B = texel_B;
 +
 +   *out = copy;
 +   return true;
@@ -2044,6 +2483,18 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..1067e280d74c3980c9234fbfc740031b
 +   return false;
 +}
 +
++/* The largest width Metal takes of a texture of the type of the image: the
++ * bound of a row of a copy to or from a buffer. A 1D image is a 2D texture
++ * (kk_image_max_dimension). */
++static uint32_t
++kk_image_max_row_texels(struct kk_cmd_buffer *cmd, const struct kk_image *image)
++{
++   return kk_image_max_dimension(kk_device_physical(kk_cmd_buffer_device(cmd)),
++                                 image->vk.image_type == VK_IMAGE_TYPE_3D
++                                    ? VK_IMAGE_TYPE_3D
++                                    : VK_IMAGE_TYPE_2D);
++}
++
 +/* A copy of regions between a buffer and an image, in the direction `to_image`
 + * names. A region that the image or the buffer does not have is left out and
 + * fails the command buffer. */
@@ -2064,6 +2515,7 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..1067e280d74c3980c9234fbfc740031b
 -         image, region->imageSubresource.aspectMask);
 -      struct kk_image_plane *plane = &image->planes[plane_index];
 +
++   const uint32_t max_row_texels = kk_image_max_row_texels(cmd, image);
 +   for (uint32_t i = 0; i < region_count; i++) {
 +      const VkBufferImageCopy2 *region = &regions[i];
 +      const VkImageSubresourceLayers *subresource = &region->imageSubresource;
@@ -2091,7 +2543,11 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..1067e280d74c3980c9234fbfc740031b
 -         mtl_copy_from_buffer_to_texture(encoder, &info.mtl_data);
 -         buffer_offset += info.buffer_slice_size_B;
 +      struct kk_buffer_image_copy_info copy;
-+      if (!kk_buffer_image_copy_layout(image, plane, region, &copy)) {
++      if (!kk_buffer_image_copy_layout(image, plane, region, max_row_texels,
++                                       &copy) ||
++          !kk_buffer_image_offset_valid(
++             kk_buffer_mtl_offset(buffer, region->bufferOffset),
++             copy.texel_B)) {
 +         vk_command_buffer_set_error(&cmd->vk,
 +                                     VK_ERROR_VALIDATION_FAILED_EXT);
 +         continue;
@@ -2134,7 +2590,7 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..1067e280d74c3980c9234fbfc740031b
  VKAPI_ATTR void VKAPI_CALL
  kk_CmdCopyImageToBuffer2(VkCommandBuffer commandBuffer,
                           const VkCopyImageToBufferInfo2 *pCopyImageToBufferInfo)
-@@ -192,33 +400,9 @@ kk_CmdCopyImageToBuffer2(VkCommandBuffer commandBuffer,
+@@ -192,33 +431,9 @@ kk_CmdCopyImageToBuffer2(VkCommandBuffer commandBuffer,
     VK_FROM_HANDLE(kk_image, image, pCopyImageToBufferInfo->srcImage);
     VK_FROM_HANDLE(kk_buffer, buffer, pCopyImageToBufferInfo->dstBuffer);
  
@@ -2171,7 +2627,11 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..1067e280d74c3980c9234fbfc740031b
  }
  
  static VkBufferImageCopy2
-@@ -254,19 +438,41 @@ kk_cmd_copy_memory_image(VkCommandBuffer commandBuffer,
+@@ -251,29 +466,61 @@ kk_cmd_copy_memory_image(VkCommandBuffer commandBuffer,
+    if (!encoder)
+       return;
+ 
++   const uint32_t max_row_texels = kk_image_max_row_texels(cmd, image);
     for (uint32_t r = 0; r < pCopyMemoryInfo->regionCount; r++) {
        const VkDeviceMemoryImageCopyKHR *region =
           &pCopyMemoryInfo->pRegions[r];
@@ -2196,7 +2656,8 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..1067e280d74c3980c9234fbfc740031b
 -      struct kk_buffer_image_copy_info info =
 -         vk_buffer_image_copy_to_mtl_buffer_image_copy(&buffer_region, plane);
 +      struct kk_buffer_image_copy_info info;
-+      if (!kk_buffer_image_copy_layout(image, plane, &buffer_region, &info)) {
++      if (!kk_buffer_image_copy_layout(image, plane, &buffer_region,
++                                       max_row_texels, &info)) {
 +         vk_command_buffer_set_error(&cmd->vk,
 +                                     VK_ERROR_VALIDATION_FAILED_EXT);
 +         continue;
@@ -2218,10 +2679,28 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..1067e280d74c3980c9234fbfc740031b
 +                                       info.buffer_bytes_B},
 +             &address))
 +         return;
++      if (!kk_buffer_image_offset_valid(address.offset, info.texel_B)) {
++         vk_command_buffer_set_error(&cmd->vk,
++                                     VK_ERROR_VALIDATION_FAILED_EXT);
++         continue;
++      }
        info.mtl_data.buffer = address.buffer;
        info.mtl_data.image = plane->mtl_handle;
        size_t buffer_offset = address.offset;
-@@ -352,13 +558,17 @@ kk_cmd_fill_buffer(struct kk_cmd_buffer *cmd, struct kk_device_address dst,
+ 
+-      kk_foreach_slice(slice, image, imageSubresource)
+-      {
+-         info.mtl_data.image_slice = slice;
++      /* A copy for each layer, one after another in the memory. */
++      const uint32_t layers = vk_image_subresource_layer_count(
++         &image->vk, &region->imageSubresource);
++      for (uint32_t layer = 0; layer < layers; layer++) {
++         info.mtl_data.image_slice =
++            region->imageSubresource.baseArrayLayer + layer;
+          info.mtl_data.buffer_offset_B = buffer_offset;
+          if (to_image)
+             mtl_copy_from_buffer_to_texture(encoder, &info.mtl_data);
+@@ -352,16 +599,22 @@ kk_cmd_fill_buffer(struct kk_cmd_buffer *cmd, struct kk_device_address dst,
  
  /* Use the Metal buffer view for buffer commands. It can have a different GPU
   * address from the allocation's backing buffer, especially under validation.
@@ -2240,7 +2719,12 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..1067e280d74c3980c9234fbfc740031b
        vk_command_buffer_set_error(&cmd->vk, VK_ERROR_VALIDATION_FAILED_EXT);
        return false;
     }
-@@ -377,7 +587,8 @@ kk_CmdUpdateBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
++   if (!kk_cmd_note_buffer_memory(cmd, buffer))
++      return false;
+    *address = (struct kk_device_address){
+       .buffer = buffer->metal.handle,
+       .offset = kk_buffer_mtl_offset(buffer, offset),
+@@ -377,7 +630,8 @@ kk_CmdUpdateBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
     VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
     VK_FROM_HANDLE(kk_buffer, dst, dstBuffer);
     struct kk_device_address address;
@@ -2250,7 +2734,7 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..1067e280d74c3980c9234fbfc740031b
        kk_cmd_update_buffer(cmd, address, dataSize, pData);
  }
  
-@@ -387,9 +598,14 @@ kk_CmdFillBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
+@@ -387,9 +641,14 @@ kk_CmdFillBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
  {
     VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
     VK_FROM_HANDLE(kk_buffer, dst, dstBuffer);
@@ -2266,7 +2750,7 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..1067e280d74c3980c9234fbfc740031b
        kk_cmd_fill_buffer(cmd, address, bytes, data);
  }
  
-@@ -403,8 +619,11 @@ kk_CmdUpdateMemoryKHR(VkCommandBuffer commandBuffer,
+@@ -403,8 +662,11 @@ kk_CmdUpdateMemoryKHR(VkCommandBuffer commandBuffer,
        return;
  
     VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
@@ -2279,7 +2763,7 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..1067e280d74c3980c9234fbfc740031b
        return;
  
     kk_cmd_update_buffer(cmd, dst, dataSize, pData);
-@@ -426,273 +645,369 @@ kk_CmdFillMemoryKHR(VkCommandBuffer commandBuffer,
+@@ -426,273 +688,394 @@ kk_CmdFillMemoryKHR(VkCommandBuffer commandBuffer,
     kk_cmd_fill_buffer(cmd, dst, pDstRange->size, data);
  }
  
@@ -2322,6 +2806,12 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..1067e280d74c3980c9234fbfc740031b
 +          src_plane->layout.sample_count_sa == dst_plane->layout.sample_count_sa;
 +}
 +
++/* The largest texel (or block) of a format Metal copies, in bytes: Metal takes
++ * the offset of a copy between a buffer and a texture at a whole texel, so the
++ * pooled buffer of a copy through a buffer, and each region in it, starts at a
++ * multiple of it. */
++#define KK_COPY_TEXEL_MAX_B 16u
++
 +/* What Metal is told about one region of a copy between two images, decided
 + * once from what the application gave, so that the copy only does what was
 + * checked. A region is `copies` copies of one size: one for each layer, or,
@@ -2329,7 +2819,8 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..1067e280d74c3980c9234fbfc740031b
 + * image (`src_walks_z`, `dst_walks_z`), and one for a 3D image on both sides.
 + * Between formats Metal does not copy (`through_buffer`) the texels are laid
 + * out in a buffer, `buffer_stride_B` bytes to a row and `buffer_slab_B` to a
-+ * copy, which takes `buffer_B` bytes with the copies of the region. */
++ * copy, which takes `buffer_B` bytes with the copies of the region, up to the
++ * next texel of the largest size. */
 +struct kk_image_copy_plan {
 +   uint8_t src_index, dst_index;
 +   bool through_buffer;
@@ -2430,9 +2921,6 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..1067e280d74c3980c9234fbfc740031b
 +         dst_extent.depth *= util_format_get_blockdepth(dst_format);
 +         whole_blocks = true;
 +      }
-+      /* Metal's copy of a 1D texture takes a height of 1. */
-+      if (dst->vk.image_type == VK_IMAGE_TYPE_1D)
-+         dst_extent.height = 1;
     }
  
 -   bool is_src_compressed = util_format_is_compressed(src_format);
@@ -2477,6 +2965,28 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..1067e280d74c3980c9234fbfc740031b
 +   plan.dst_size = vk_extent_3d_to_mtl_size(&dst_extent);
 +   plan.src_origin = vk_offset_3d_to_mtl_origin(&src_offset);
 +   plan.dst_origin = vk_offset_3d_to_mtl_origin(&dst_offset);
++   /* The blocks of a compressed destination that cross the edge of its level
++    * are taken clamped to the edge, which is how Metal takes them (and a 1D
++    * image, a texture of a height of 1, takes the height of 1 that Metal's
++    * copy of it requires). */
++   if (whole_blocks) {
++      const uint32_t level = region->dstSubresource.mipLevel;
++      plan.dst_size.x = kk_image_clamp_extent(
++         plan.dst_origin.x, plan.dst_size.x,
++         u_minify(dst_plane->layout.width_px, level));
++      plan.dst_size.y = kk_image_clamp_extent(
++         plan.dst_origin.y, plan.dst_size.y,
++         u_minify(dst_plane->layout.height_px, level));
++      plan.dst_size.z = kk_image_clamp_extent(
++         plan.dst_origin.z, plan.dst_size.z,
++         u_minify(dst_plane->layout.depth_px, level));
++      if (plan.dst_size.x == 0 || plan.dst_size.y == 0 || plan.dst_size.z == 0)
++         return false;
+    }
+-   if (is_dst_compressed) {
+-      dst_size.x *= util_format_get_blockwidth(dst_format);
+-      dst_size.y *= util_format_get_blockheight(dst_format);
+-      dst_size.z *= util_format_get_blockdepth(dst_format);
 +   if (mixed) {
 +      if ((src_3d ? dst_layers : src_layers) != depth)
 +         return false;
@@ -2490,11 +3000,12 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..1067e280d74c3980c9234fbfc740031b
 +         return false;
 +      plan.copies = src_layers;
     }
--   if (is_dst_compressed) {
--      dst_size.x *= util_format_get_blockwidth(dst_format);
--      dst_size.y *= util_format_get_blockheight(dst_format);
--      dst_size.z *= util_format_get_blockdepth(dst_format);
-+
+ 
+-   /* After adjusting for compression, sanitize destination extents for 1D/2D */
+-   if (dst_plane->layout.height_px == 1)
+-      dst_size.y = 1;
+-   if (dst_plane->layout.depth_px == 1)
+-      dst_size.z = 1;
 +   if (plan.through_buffer && plan.copies != 0) {
 +      /* The layout of the buffer is the one of the source, and the texels of
 +       * the destination that Metal takes from it are the same blocks. */
@@ -2524,23 +3035,16 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..1067e280d74c3980c9234fbfc740031b
 +             &plan.buffer_slab_B) ||
 +          __builtin_mul_overflow(plan.buffer_slab_B, z, &slabs) ||
 +          __builtin_mul_overflow(slabs, plan.copies, &plan.buffer_B) ||
-+          plan.buffer_B > UINT32_MAX)
++          plan.buffer_B > UINT32_MAX - (KK_COPY_TEXEL_MAX_B - 1u))
 +         return false;
-    }
- 
--   /* After adjusting for compression, sanitize destination extents for 1D/2D */
--   if (dst_plane->layout.height_px == 1)
--      dst_size.y = 1;
--   if (dst_plane->layout.depth_px == 1)
--      dst_size.z = 1;
++      /* The next region starts at a whole texel of every format. */
++      plan.buffer_B = align64(plan.buffer_B, KK_COPY_TEXEL_MAX_B);
++   }
++
 +   *out = plan;
 +   return true;
 +}
- 
--   struct mtl_origin src_origin =
--      vk_offset_3d_to_mtl_origin(&region->srcOffset);
--   struct mtl_origin dst_origin =
--      vk_offset_3d_to_mtl_origin(&region->dstOffset);
++
 +/* Copies a region of images by doing a texture->buffer->texture transfer, as
 + * its plan says, a copy after another from `at` on in the buffer. Returns the
 + * offset where the next region's copies start. */
@@ -2556,7 +3060,11 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..1067e280d74c3980c9234fbfc740031b
 +   mtl_compute_encoder *encoder = cs_get_compute(cmd);
 +   if (!encoder)
 +      return at;
-+
+ 
+-   struct mtl_origin src_origin =
+-      vk_offset_3d_to_mtl_origin(&region->srcOffset);
+-   struct mtl_origin dst_origin =
+-      vk_offset_3d_to_mtl_origin(&region->dstOffset);
 +   struct mtl_buffer_image_copy out = {
 +      .buffer = buffer,
 +      .buffer_stride_B = plan->buffer_stride_B,
@@ -2582,6 +3090,7 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..1067e280d74c3980c9234fbfc740031b
 +   struct mtl_origin to_origin = plan->dst_origin;
 +   size_t from_slice = region->srcSubresource.baseArrayLayer;
 +   size_t to_slice = region->dstSubresource.baseArrayLayer;
++   const size_t start = at;
  
 -   /* Texture->Buffer->Texture */
     /* TODO_KOSMICKRISP:
@@ -2641,9 +3150,8 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..1067e280d74c3980c9234fbfc740031b
     }
  
 -   return buffer_offset;
-+   return at;
- }
- 
+-}
+-
 -static bool
 -can_do_image_to_image_copy(struct kk_image *src, uint32_t src_index,
 -                           struct kk_image *dst, uint32_t dst_index)
@@ -2672,8 +3180,9 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..1067e280d74c3980c9234fbfc740031b
 -
 -   return src_format == dst_format && src_plane->layout.sample_count_sa ==
 -                                         dst_plane->layout.sample_count_sa;
--}
--
++   return start + plan->buffer_B;
+ }
+ 
 -/* Copies images through Metal's texture->texture copy mechanism */
 +/* Copies a region of images through Metal's texture->texture copy, as its plan
 + * says: a copy for each layer, or, where a 3D image meets the layers of a 2D
@@ -2829,7 +3338,7 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..1067e280d74c3980c9234fbfc740031b
      * regions that image to image was not possible. */
     if (buffer_size) {
 -      struct kk_ptr buf = kk_pool_alloc(cmd, buffer_size, 8);
-+      struct kk_ptr buf = kk_pool_alloc(cmd, (uint32_t)buffer_size, 8);
++      struct kk_ptr buf = kk_pool_alloc(cmd, (uint32_t)buffer_size, KK_COPY_TEXEL_MAX_B);
        if (unlikely(!buf.gpu))
           return;
  
@@ -2883,10 +3392,29 @@ index 61cf547f2ddbbf2831c1b68d89870a04038d931a..f7e922538c6c49eff3823593f7d31e14
     desc->root_dirty |= desc->root.cs.base_group[0] != 0;
     desc->root_dirty |= desc->root.cs.base_group[1] != 0;
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index fb1fa94744c617dcc264eb0bc5e1abd63405150d..f40c8162f74c45979ec9cadf2aabd41ad204ce0c 100644
+index fb1fa94744c617dcc264eb0bc5e1abd63405150d..4c333b508d392f6d2ec369fda93c08c4e4d3d96c 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-@@ -426,7 +426,11 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
+@@ -92,6 +92,18 @@ kk_attachment_init(struct kk_attachment *att,
+    att->clear_value = info->clearValue;
+ }
+ 
++/* Notes the memory of the image views of an attachment and of what it
++ * resolves to. */
++static void
++kk_cmd_note_attachment_memory(struct kk_cmd_buffer *cmd,
++                              const struct kk_attachment *att)
++{
++   if (att->iview != NULL)
++      kk_cmd_note_image_view_memory(cmd, att->iview);
++   if (att->resolve_iview != NULL)
++      kk_cmd_note_image_view_memory(cmd, att->resolve_iview);
++}
++
+ VKAPI_ATTR void VKAPI_CALL
+ kk_GetRenderingAreaGranularityKHR(
+    VkDevice device, const VkRenderingAreaInfoKHR *pRenderingAreaInfo,
+@@ -426,7 +438,11 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
     render->view_mask = pRenderingInfo->viewMask;
     render->layer_count = pRenderingInfo->layerCount;
     render->samples = 0;
@@ -2899,7 +3427,27 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..f40c8162f74c45979ec9cadf2aabd41a
  
     const uint32_t layer_count = render->view_mask
                                     ? util_last_bit(render->view_mask)
-@@ -470,7 +474,7 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
+@@ -453,6 +469,14 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
+ 
+    kk_attachment_init(&render->depth_att, pRenderingInfo->pDepthAttachment);
+    kk_attachment_init(&render->stencil_att, pRenderingInfo->pStencilAttachment);
++
++   /* The memory of every attachment is noted once for the pass, so a
++    * recording submitted after one of them was freed is refused; the draws
++    * of the pass take no check for it. */
++   for (uint32_t i = 0; i < render->color_att_count; i++)
++      kk_cmd_note_attachment_memory(cmd, &render->color_att[i]);
++   kk_cmd_note_attachment_memory(cmd, &render->depth_att);
++   kk_cmd_note_attachment_memory(cmd, &render->stencil_att);
+    kk_merge_render_iview(&framebuffer_extent,
+                          render->depth_att.iview ?: render->stencil_att.iview);
+ 
+@@ -466,11 +490,12 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
+          .iview = iview,
+          .store_op = VK_ATTACHMENT_STORE_OP_NONE,
+       };
++      kk_cmd_note_attachment_memory(cmd, &render->fsr_att);
+    }
  
     const VkRenderingAttachmentLocationInfoKHR ral_info = {
        .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_LOCATION_INFO_KHR,
@@ -2908,7 +3456,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..f40c8162f74c45979ec9cadf2aabd41a
     };
     vk_cmd_set_rendering_attachment_locations(&cmd->vk, &ral_info);
  
-@@ -590,7 +594,7 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
+@@ -590,7 +615,7 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
  
     uint32_t clear_count = 0;
     VkClearAttachment clear_att[KK_MAX_RTS + 1];
@@ -2917,7 +3465,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..f40c8162f74c45979ec9cadf2aabd41a
        const VkRenderingAttachmentInfo *att_info =
           &pRenderingInfo->pColorAttachments[i];
        if (att_info->imageView == VK_NULL_HANDLE ||
-@@ -831,6 +835,12 @@ kk_CmdBindIndexBuffer3KHR(VkCommandBuffer commandBuffer,
+@@ -831,6 +856,12 @@ kk_CmdBindIndexBuffer3KHR(VkCommandBuffer commandBuffer,
  {
     VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
  
@@ -2930,7 +3478,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..f40c8162f74c45979ec9cadf2aabd41a
     cmd->state.gfx.index.gpu.addr = pInfo->addressRange.address;
     cmd->state.gfx.index.gpu.range = pInfo->addressRange.size;
     cmd->state.gfx.index.bytes_per_index =
-@@ -848,6 +858,18 @@ kk_CmdBindVertexBuffers3KHR(VkCommandBuffer commandBuffer,
+@@ -848,6 +879,18 @@ kk_CmdBindVertexBuffers3KHR(VkCommandBuffer commandBuffer,
     vk_cmd_set_vertex_binding_strides2(&cmd->vk, firstBinding, bindingCount,
                                        pBindingInfos);
  
@@ -2949,7 +3497,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..f40c8162f74c45979ec9cadf2aabd41a
     for (uint32_t i = 0; i < bindingCount; i++) {
        const VkStridedDeviceAddressRangeKHR range =
           pBindingInfos[i].addressRange;
-@@ -1013,9 +1035,22 @@ kk_flush_sample_locations(struct kk_cmd_buffer *cmd)
+@@ -1013,9 +1056,22 @@ kk_flush_sample_locations(struct kk_cmd_buffer *cmd)
           struct vk_sample_locations_state *sample_locations =
              dyn->ms.sample_locations;
  
@@ -2975,7 +3523,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..f40c8162f74c45979ec9cadf2aabd41a
           needs_update |= render->sample_locations_count != count;
           needs_update |= memcmp(render->sample_locations,
                                  dyn->ms.sample_locations->locations,
-@@ -1064,8 +1099,11 @@ kk_flush_sample_locations(struct kk_cmd_buffer *cmd)
+@@ -1064,8 +1120,11 @@ kk_flush_sample_locations(struct kk_cmd_buffer *cmd)
           static const struct mtl_sample_position center = {0.5f, 0.5f};
           static const struct mtl_sample_position center_all[KK_MAX_SAMPLES] = {
              center, center, center, center, center, center, center, center};
@@ -2988,7 +3536,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..f40c8162f74c45979ec9cadf2aabd41a
        } else {
           /* If custom sample locations are not needed, reset them */
           mtl_render_pass_descriptor_set_sample_positions(
-@@ -2550,6 +2588,25 @@ kk_flush_gfx_state(struct kk_cmd_buffer *cmd)
+@@ -2550,6 +2609,25 @@ kk_flush_gfx_state(struct kk_cmd_buffer *cmd)
  #undef IS_SHADER_DIRTY
  #undef IS_DIRTY
  
@@ -3014,7 +3562,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..f40c8162f74c45979ec9cadf2aabd41a
  /* Returns true if the draw was successfully converted. */
  static bool
  kk_convert_to_indirect_draw(struct kk_cmd_buffer *cmd,
-@@ -2560,8 +2617,12 @@ kk_convert_to_indirect_draw(struct kk_cmd_buffer *cmd,
+@@ -2560,8 +2638,12 @@ kk_convert_to_indirect_draw(struct kk_cmd_buffer *cmd,
  
     uint32_t draw_stride = data->indexed ? sizeof(VkDrawIndexedIndirectCommand)
                                          : sizeof(VkDrawIndirectCommand);
@@ -3028,7 +3576,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..f40c8162f74c45979ec9cadf2aabd41a
  
     if (unlikely(!indirect_draw.gpu))
        return false;
-@@ -2587,8 +2648,11 @@ kk_predicate_draws(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+@@ -2587,8 +2669,11 @@ kk_predicate_draws(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
  
     uint32_t out_stride = data->indexed ? sizeof(VkDrawIndexedIndirectCommand)
                                         : sizeof(VkDrawIndirectCommand);
@@ -3042,7 +3590,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..f40c8162f74c45979ec9cadf2aabd41a
     if (unlikely(!patched.gpu))
        return false;
  
-@@ -2693,9 +2757,12 @@ kk_update_ia_statistics(struct kk_cmd_buffer *cmd,
+@@ -2693,9 +2778,12 @@ kk_update_ia_statistics(struct kk_cmd_buffer *cmd,
     } else {
        draw_stride = data->indexed ? sizeof(VkDrawIndexedIndirectCommand)
                                    : sizeof(VkDrawIndirectCommand);
@@ -3057,7 +3605,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..f40c8162f74c45979ec9cadf2aabd41a
        if (unlikely(!draw_commands.gpu))
           return false;
  
-@@ -2712,7 +2779,7 @@ kk_update_ia_statistics(struct kk_cmd_buffer *cmd,
+@@ -2712,7 +2800,7 @@ kk_update_ia_statistics(struct kk_cmd_buffer *cmd,
           : 0;
  
     for (uint32_t i = 0; i < data->draw_count; ++i) {
@@ -3066,7 +3614,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..f40c8162f74c45979ec9cadf2aabd41a
  
        if (data->indexed && data->restart) {
           libkk_increment_ia_restart(
-@@ -2751,8 +2818,14 @@ kk_unroll_geometry(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
+@@ -2751,8 +2839,14 @@ kk_unroll_geometry(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
     const uint32_t out_draw_stride =
        data->line_raster_runs ? sizeof(struct kk_unrolled_draw)
                               : sizeof(VkDrawIndexedIndirectCommand);
@@ -3083,7 +3631,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..f40c8162f74c45979ec9cadf2aabd41a
     if (unlikely(!out_draws.gpu))
        return false;
  
-@@ -2778,8 +2851,7 @@ kk_unroll_geometry(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
+@@ -2778,8 +2872,7 @@ kk_unroll_geometry(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
        .mode = data->prim,
     };
  
@@ -3093,7 +3641,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..f40c8162f74c45979ec9cadf2aabd41a
  
     data->prim = discard_adjacency ? u_reduced_prim(data->prim)
                                    : u_decomposed_prim(data->prim);
-@@ -3163,7 +3235,8 @@ requires_unroll_robustness(struct kk_cmd_buffer *cmd,
+@@ -3163,7 +3256,8 @@ requires_unroll_robustness(struct kk_cmd_buffer *cmd,
     /* For direct draws, we can check now if any over-read the index buffer */
     for (uint32_t i = 0; i < data->draw_count; i++) {
        const VkDrawIndexedIndirectCommand *draw = &data->indexed_draws[i];
@@ -3103,7 +3651,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..f40c8162f74c45979ec9cadf2aabd41a
            data->index_buffer.range)
           return true;
     }
-@@ -4186,8 +4259,8 @@ build_draw_data(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
+@@ -4186,8 +4280,8 @@ build_draw_data(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
     };
  
     if (data->indirect) {
@@ -3114,7 +3662,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..f40c8162f74c45979ec9cadf2aabd41a
        draw.grid = kk_grid_indirect(addr);
        if (data->line_raster_runs) {
           draw.line_raster_run_starts_addr =
-@@ -4817,6 +4890,18 @@ kk_CmdDrawIndirect2KHR(VkCommandBuffer commandBuffer,
+@@ -4817,6 +4911,18 @@ kk_CmdDrawIndirect2KHR(VkCommandBuffer commandBuffer,
  
     VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
  
@@ -3133,7 +3681,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..f40c8162f74c45979ec9cadf2aabd41a
     const struct vk_dynamic_graphics_state *dyn =
        &cmd->vk.dynamic_graphics_state;
  
-@@ -4827,7 +4912,7 @@ kk_CmdDrawIndirect2KHR(VkCommandBuffer commandBuffer,
+@@ -4827,7 +4933,7 @@ kk_CmdDrawIndirect2KHR(VkCommandBuffer commandBuffer,
        .predicate_op[0] = cmd->state.cond_render.inverted
                              ? KK_PREDICATE_EQ_ZERO
                              : KK_PREDICATE_NEQ_ZERO,
@@ -3142,7 +3690,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..f40c8162f74c45979ec9cadf2aabd41a
        .predicate_addr[0] = cmd->state.cond_render.address,
        .indirect_command.addr = pInfo->addressRange.address,
        .indirect_command.stride = pInfo->addressRange.stride,
-@@ -4845,6 +4930,16 @@ kk_CmdDrawIndexedIndirect2KHR(VkCommandBuffer commandBuffer,
+@@ -4845,6 +4951,16 @@ kk_CmdDrawIndexedIndirect2KHR(VkCommandBuffer commandBuffer,
  
     VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
  
@@ -3159,7 +3707,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..f40c8162f74c45979ec9cadf2aabd41a
     const struct vk_dynamic_graphics_state *dyn =
        &cmd->vk.dynamic_graphics_state;
  
-@@ -4858,7 +4953,7 @@ kk_CmdDrawIndexedIndirect2KHR(VkCommandBuffer commandBuffer,
+@@ -4858,7 +4974,7 @@ kk_CmdDrawIndexedIndirect2KHR(VkCommandBuffer commandBuffer,
        .predicate_op[0] = cmd->state.cond_render.inverted
                              ? KK_PREDICATE_EQ_ZERO
                              : KK_PREDICATE_NEQ_ZERO,
@@ -3168,7 +3716,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..f40c8162f74c45979ec9cadf2aabd41a
        .predicate_addr[0] = cmd->state.cond_render.address,
        .indirect_command.addr = pInfo->addressRange.address,
        .indirect_command.stride = pInfo->addressRange.stride,
-@@ -4876,6 +4971,19 @@ kk_CmdDrawIndirectCount2KHR(VkCommandBuffer commandBuffer,
+@@ -4876,6 +4992,19 @@ kk_CmdDrawIndirectCount2KHR(VkCommandBuffer commandBuffer,
  
     VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
  
@@ -3188,7 +3736,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..f40c8162f74c45979ec9cadf2aabd41a
     const struct vk_dynamic_graphics_state *dyn =
        &cmd->vk.dynamic_graphics_state;
  
-@@ -4887,7 +4995,7 @@ kk_CmdDrawIndirectCount2KHR(VkCommandBuffer commandBuffer,
+@@ -4887,7 +5016,7 @@ kk_CmdDrawIndirectCount2KHR(VkCommandBuffer commandBuffer,
        .predicate_op[1] = cmd->state.cond_render.inverted
                              ? KK_PREDICATE_EQ_ZERO
                              : KK_PREDICATE_NEQ_ZERO,
@@ -3197,7 +3745,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..f40c8162f74c45979ec9cadf2aabd41a
        .predicate_addr[0] = pInfo->countAddressRange.address,
        .predicate_addr[1] = cmd->state.cond_render.address,
        .indirect_command.addr = pInfo->addressRange.address,
-@@ -4906,6 +5014,19 @@ kk_CmdDrawIndexedIndirectCount2KHR(VkCommandBuffer commandBuffer,
+@@ -4906,6 +5035,19 @@ kk_CmdDrawIndexedIndirectCount2KHR(VkCommandBuffer commandBuffer,
  
     VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
  
@@ -3217,7 +3765,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..f40c8162f74c45979ec9cadf2aabd41a
     const struct vk_dynamic_graphics_state *dyn =
        &cmd->vk.dynamic_graphics_state;
  
-@@ -4920,7 +5041,7 @@ kk_CmdDrawIndexedIndirectCount2KHR(VkCommandBuffer commandBuffer,
+@@ -4920,7 +5062,7 @@ kk_CmdDrawIndexedIndirectCount2KHR(VkCommandBuffer commandBuffer,
        .predicate_op[1] = cmd->state.cond_render.inverted
                              ? KK_PREDICATE_EQ_ZERO
                              : KK_PREDICATE_NEQ_ZERO,
@@ -3226,7 +3774,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..f40c8162f74c45979ec9cadf2aabd41a
        .predicate_addr[0] = pInfo->countAddressRange.address,
        .predicate_addr[1] = cmd->state.cond_render.address,
        .indirect_command.addr = pInfo->addressRange.address,
-@@ -4939,10 +5060,22 @@ kk_CmdBindTransformFeedbackBuffers2EXT(
+@@ -4939,10 +5081,22 @@ kk_CmdBindTransformFeedbackBuffers2EXT(
     VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
     struct kk_graphics_state *gfx = &cmd->state.gfx;
  
@@ -3250,7 +3798,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..f40c8162f74c45979ec9cadf2aabd41a
           .range = range.size,
        };
     }
-@@ -4959,6 +5092,19 @@ kk_begin_end_transform_feedback(
+@@ -4959,6 +5113,19 @@ kk_begin_end_transform_feedback(
     if (!offsets)
        return;
  
@@ -3270,7 +3818,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..f40c8162f74c45979ec9cadf2aabd41a
     struct libkk_xfb_counter_copy copy = {0};
     uint32_t copies = 0;
  
-@@ -5025,6 +5171,18 @@ kk_CmdDrawIndirectByteCount2EXT(
+@@ -5025,6 +5192,18 @@ kk_CmdDrawIndirectByteCount2EXT(
        return;
  
     VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
@@ -3290,10 +3838,19 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..f40c8162f74c45979ec9cadf2aabd41a
        kk_pool_alloc(cmd, sizeof(VkDrawIndirectCommand), 4);
     if (!indirect.gpu)
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_meta.c b/src/kosmickrisp/vulkan/kk_cmd_meta.c
-index fe32f8b6f8d5f67e9a9c587f0b7066c6f06288b3..4b9858c02d959dc77e25b2d42bc051c73534cd1d 100644
+index fe32f8b6f8d5f67e9a9c587f0b7066c6f06288b3..8d2f232fce67932e3b9a8e8c2acc7c5fa33415de 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_meta.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_meta.c
-@@ -34,6 +34,12 @@ kk_cmd_bind_map_buffer(struct vk_command_buffer *vk_cmd,
+@@ -11,6 +11,8 @@
+ 
+ #include "kk_buffer.h"
+ #include "kk_cmd_buffer.h"
++#include "kk_image.h"
++#include "kk_image_range.h"
+ #include "kk_physical_device.h"
+ 
+ #include "kosmickrisp/bridge/mtl_bridge.h"
+@@ -34,6 +36,12 @@ kk_cmd_bind_map_buffer(struct vk_command_buffer *vk_cmd,
     mtl_retain(buf.buffer);
     buffer->metal.handle = buf.buffer;
     buffer->vk.device_address = buf.gpu;
@@ -3306,7 +3863,7 @@ index fe32f8b6f8d5f67e9a9c587f0b7066c6f06288b3..4b9858c02d959dc77e25b2d42bc051c7
     *map_out = buf.cpu;
  
     return VK_SUCCESS;
-@@ -87,6 +93,7 @@ struct kk_meta_save {
+@@ -87,6 +95,7 @@ struct kk_meta_save {
     struct kk_descriptor_set *desc0;
     struct kk_push_descriptor_set *push_desc0;
     struct kk_addr_range vb0;
@@ -3314,7 +3871,7 @@ index fe32f8b6f8d5f67e9a9c587f0b7066c6f06288b3..4b9858c02d959dc77e25b2d42bc051c7
     struct kk_buffer_address desc0_set_addr;
     bool has_push_desc0;
     VkQueryPipelineStatisticFlags pipeline_stats_flags;
-@@ -140,6 +147,11 @@ kk_meta_begin(struct kk_cmd_buffer *cmd, struct kk_meta_save *save,
+@@ -140,6 +149,11 @@ kk_meta_begin(struct kk_cmd_buffer *cmd, struct kk_meta_save *save,
  
     save->vb0 = cmd->state.gfx.vb.addr_range[0];
  
@@ -3326,15 +3883,178 @@ index fe32f8b6f8d5f67e9a9c587f0b7066c6f06288b3..4b9858c02d959dc77e25b2d42bc051c7
     save->desc0 = desc->sets[0];
     save->has_push_desc0 = desc->push[0];
     if (save->has_push_desc0)
-@@ -222,6 +234,8 @@ kk_meta_end(struct kk_cmd_buffer *cmd, struct kk_meta_save *save,
+@@ -222,19 +236,125 @@ kk_meta_end(struct kk_cmd_buffer *cmd, struct kk_meta_save *save,
     cmd->state.cond_render = save->cond_render;
  
     memcpy(desc->root.push, save->push, sizeof(save->push));
 +
 +   cmd->meta_range = save->meta_range;
++}
++
++/* What a blit or a resolve takes of an image, in the numbers of the
++ * header the checks share (kk_image_range.h). */
++static struct kk_image_dims
++kk_image_dims_of(const struct kk_image *image)
++{
++   return (struct kk_image_dims){
++      .aspects = image->vk.aspects,
++      .mip_levels = image->vk.mip_levels,
++      .array_layers = image->vk.array_layers,
++      .width = image->vk.extent.width,
++      .height = image->vk.extent.height,
++      .depth = image->vk.extent.depth,
++      .is_3d = image->vk.image_type == VK_IMAGE_TYPE_3D,
++   };
++}
++
++static bool
++kk_blit_region_valid(const struct kk_image_dims *src,
++                     const struct kk_image_dims *dst, const VkImageBlit2 *r)
++{
++   const struct kk_image_blit_side from = {
++      .aspects = r->srcSubresource.aspectMask,
++      .mip = r->srcSubresource.mipLevel,
++      .base_layer = r->srcSubresource.baseArrayLayer,
++      .layer_count = r->srcSubresource.layerCount,
++      .x0 = r->srcOffsets[0].x, .y0 = r->srcOffsets[0].y,
++      .z0 = r->srcOffsets[0].z, .x1 = r->srcOffsets[1].x,
++      .y1 = r->srcOffsets[1].y, .z1 = r->srcOffsets[1].z,
++   };
++   const struct kk_image_blit_side to = {
++      .aspects = r->dstSubresource.aspectMask,
++      .mip = r->dstSubresource.mipLevel,
++      .base_layer = r->dstSubresource.baseArrayLayer,
++      .layer_count = r->dstSubresource.layerCount,
++      .x0 = r->dstOffsets[0].x, .y0 = r->dstOffsets[0].y,
++      .z0 = r->dstOffsets[0].z, .x1 = r->dstOffsets[1].x,
++      .y1 = r->dstOffsets[1].y, .z1 = r->dstOffsets[1].z,
++   };
++   return kk_image_blit_valid(src, &from, dst, &to);
++}
++
++static bool
++kk_resolve_region_valid(const struct kk_image_dims *src,
++                        const struct kk_image_dims *dst,
++                        const VkImageResolve2 *r)
++{
++   const struct kk_image_resolve_region region = {
++      .src_aspects = r->srcSubresource.aspectMask,
++      .src_mip = r->srcSubresource.mipLevel,
++      .src_base_layer = r->srcSubresource.baseArrayLayer,
++      .src_layer_count = r->srcSubresource.layerCount,
++      .dst_aspects = r->dstSubresource.aspectMask,
++      .dst_mip = r->dstSubresource.mipLevel,
++      .dst_base_layer = r->dstSubresource.baseArrayLayer,
++      .dst_layer_count = r->dstSubresource.layerCount,
++      .src_x = r->srcOffset.x,
++      .src_y = r->srcOffset.y,
++      .dst_x = r->dstOffset.x,
++      .dst_y = r->dstOffset.y,
++      .dst_z = r->dstOffset.z,
++      .width = r->extent.width,
++      .height = r->extent.height,
++      .depth = r->extent.depth,
++   };
++   return kk_image_resolve_valid(src, dst, &region);
  }
  
++/* A region the runtime would take as it is given asserts in a debug build
++ * and reads past the levels, the layers and the extent of an image in a
++ * release one: a shift by a level of 32 or more, an offset below zero, a box
++ * with no texel, a plane of a planar image as an aspect. A region the image
++ * does not have is left out and fails the command buffer. The regions that
++ * are held go to the runtime in runs, as the application gave them. */
  VKAPI_ATTR void VKAPI_CALL
+ kk_CmdBlitImage2(VkCommandBuffer commandBuffer,
+                  const VkBlitImageInfo2 *pBlitImageInfo)
+ {
+    VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
++   VK_FROM_HANDLE(kk_image, src, pBlitImageInfo->srcImage);
++   VK_FROM_HANDLE(kk_image, dst, pBlitImageInfo->dstImage);
+    struct kk_device *dev = kk_cmd_buffer_device(cmd);
+ 
++   if (src == NULL || dst == NULL) {
++      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_VALIDATION_FAILED_EXT);
++      return;
++   }
++   if (!kk_cmd_note_image_memory(cmd, src) ||
++       !kk_cmd_note_image_memory(cmd, dst))
++      return;
++
++   const struct kk_image_dims src_dims = kk_image_dims_of(src);
++   const struct kk_image_dims dst_dims = kk_image_dims_of(dst);
++
+    struct kk_meta_save save;
+    kk_meta_begin(cmd, &save, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                  "meta:vkCmdBlitImage2");
+-   vk_meta_blit_image2(&cmd->vk, &dev->meta, pBlitImageInfo);
++   VkBlitImageInfo2 run = *pBlitImageInfo;
++   for (uint32_t i = 0; i < pBlitImageInfo->regionCount;) {
++      if (!kk_blit_region_valid(&src_dims, &dst_dims,
++                                &pBlitImageInfo->pRegions[i])) {
++         vk_command_buffer_set_error(&cmd->vk,
++                                     VK_ERROR_VALIDATION_FAILED_EXT);
++         i++;
++         continue;
++      }
++      uint32_t n = 1;
++      while (i + n < pBlitImageInfo->regionCount &&
++             kk_blit_region_valid(&src_dims, &dst_dims,
++                                  &pBlitImageInfo->pRegions[i + n]))
++         n++;
++      run.regionCount = n;
++      run.pRegions = &pBlitImageInfo->pRegions[i];
++      vk_meta_blit_image2(&cmd->vk, &dev->meta, &run);
++      i += n;
++   }
+    kk_meta_end(cmd, &save, VK_PIPELINE_BIND_POINT_GRAPHICS);
+ }
+ 
+@@ -243,12 +363,43 @@ kk_CmdResolveImage2(VkCommandBuffer commandBuffer,
+                     const VkResolveImageInfo2 *pResolveImageInfo)
+ {
+    VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
++   VK_FROM_HANDLE(kk_image, src, pResolveImageInfo->srcImage);
++   VK_FROM_HANDLE(kk_image, dst, pResolveImageInfo->dstImage);
+    struct kk_device *dev = kk_cmd_buffer_device(cmd);
+ 
++   if (src == NULL || dst == NULL) {
++      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_VALIDATION_FAILED_EXT);
++      return;
++   }
++   if (!kk_cmd_note_image_memory(cmd, src) ||
++       !kk_cmd_note_image_memory(cmd, dst))
++      return;
++
++   const struct kk_image_dims src_dims = kk_image_dims_of(src);
++   const struct kk_image_dims dst_dims = kk_image_dims_of(dst);
++
+    struct kk_meta_save save;
+    kk_meta_begin(cmd, &save, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                  "meta:vkCmdResolveImage2");
+-   vk_meta_resolve_image2(&cmd->vk, &dev->meta, pResolveImageInfo);
++   VkResolveImageInfo2 run = *pResolveImageInfo;
++   for (uint32_t i = 0; i < pResolveImageInfo->regionCount;) {
++      if (!kk_resolve_region_valid(&src_dims, &dst_dims,
++                                   &pResolveImageInfo->pRegions[i])) {
++         vk_command_buffer_set_error(&cmd->vk,
++                                     VK_ERROR_VALIDATION_FAILED_EXT);
++         i++;
++         continue;
++      }
++      uint32_t n = 1;
++      while (i + n < pResolveImageInfo->regionCount &&
++             kk_resolve_region_valid(&src_dims, &dst_dims,
++                                     &pResolveImageInfo->pRegions[i + n]))
++         n++;
++      run.regionCount = n;
++      run.pRegions = &pResolveImageInfo->pRegions[i];
++      vk_meta_resolve_image2(&cmd->vk, &dev->meta, &run);
++      i += n;
++   }
+    kk_meta_end(cmd, &save, VK_PIPELINE_BIND_POINT_GRAPHICS);
+ }
+ 
 diff --git a/src/kosmickrisp/vulkan/kk_descriptor_set.c b/src/kosmickrisp/vulkan/kk_descriptor_set.c
 index 3769fba5bb4bc04404b9aab4c98ccfb6d73eda1a..5a05d7a2633b52a6e87de9d60806c1b8f4635546 100644
 --- a/src/kosmickrisp/vulkan/kk_descriptor_set.c
@@ -3865,18 +4585,35 @@ index e5c4fc12b96525c2d58f8d6daeda9e8efe68ad86..6ab731997fda0e9847037709b79e5752
  
  #endif /* KK_DEVICE_ADDRESS_H */
 diff --git a/src/kosmickrisp/vulkan/kk_device_memory.c b/src/kosmickrisp/vulkan/kk_device_memory.c
-index 0b6a7aeb971ce03ed95c25c6ec0a56cbf58fc4a9..a4503ae17f049eb1ddd4d0f4e18ecf5e51dba1d8 100644
+index 0b6a7aeb971ce03ed95c25c6ec0a56cbf58fc4a9..c0a076eb7a8826d7d7e027738f5cca09edeef8f2 100644
 --- a/src/kosmickrisp/vulkan/kk_device_memory.c
 +++ b/src/kosmickrisp/vulkan/kk_device_memory.c
-@@ -207,6 +207,7 @@ kk_FreeMemory(VkDevice device, VkDeviceMemory _mem,
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include "kk_device_memory.h"
++#include "kk_rt_state.h"
+ 
+ #include "kk_checked_math.h"
+ #include "kk_device.h"
+@@ -207,8 +208,16 @@ kk_FreeMemory(VkDevice device, VkDeviceMemory _mem,
  
     simple_mtx_lock(&dev->address_space.mutex);
     list_del(&mem->address_space_link);
 +   p_atomic_inc(&dev->address_space.frees);
     simple_mtx_unlock(&dev->address_space.mutex);
  
++   /* A structure placed in this memory is gone with it, whatever the
++    * application does with its objects: no instance that names it reaches
++    * what is let go below. Only memory with no CPU address holds them. */
++   struct kk_rt_state *rt = __atomic_load_n(&dev->rt, __ATOMIC_ACQUIRE);
++   if (rt != NULL && mem->bo->is_private)
++      kk_rt_table_remove_range(dev, rt, mem->bo->gpu, mem->vk.size);
++
     /* According to spec, memory is implicitly unmapped upon free */
-@@ -224,31 +225,90 @@ kk_FreeMemory(VkDevice device, VkDeviceMemory _mem,
+    if (mem->map)
+       kk_bo_unmap(dev, mem->bo, mem->map, false);
+@@ -224,31 +233,90 @@ kk_FreeMemory(VkDevice device, VkDeviceMemory _mem,
     vk_device_memory_destroy(&dev->vk, pAllocator, &mem->vk);
  }
  
@@ -4015,7 +4752,7 @@ index fe2a317b63e9eef05d2826cb646347663213aa7c..2089eaf0471e7631dcd0050079c3206f
  VK_DEFINE_NONDISP_HANDLE_CASTS(kk_device_memory, vk.base, VkDeviceMemory,
                                 VK_OBJECT_TYPE_DEVICE_MEMORY)
 diff --git a/src/kosmickrisp/vulkan/kk_image.c b/src/kosmickrisp/vulkan/kk_image.c
-index d15b03f321b8cee734a214ace36d1215ee4c4774..ddfc1857d24cd7646ae382334ebfb671633b32ff 100644
+index d15b03f321b8cee734a214ace36d1215ee4c4774..ac6d7cc915944f54781de32ccd156cafec1302b4 100644
 --- a/src/kosmickrisp/vulkan/kk_image.c
 +++ b/src/kosmickrisp/vulkan/kk_image.c
 @@ -10,10 +10,12 @@
@@ -4031,7 +4768,7 @@ index d15b03f321b8cee734a214ace36d1215ee4c4774..ddfc1857d24cd7646ae382334ebfb671
  #include "kk_image_view.h"
  #include "kk_physical_device.h"
  #include "kk_sync.h"
-@@ -52,6 +54,46 @@ kk_format_has_32bit_float_channel(enum pipe_format p_format)
+@@ -52,6 +54,51 @@ kk_format_has_32bit_float_channel(enum pipe_format p_format)
     return false;
  }
  
@@ -4039,7 +4776,8 @@ index d15b03f321b8cee734a214ace36d1215ee4c4774..ddfc1857d24cd7646ae382334ebfb671
 + * hands them to Metal as they are: a range outside the image has no texture
 + * to view, and a base past the end with "all the rest" counted from it wraps
 + * to a loop of four billion levels. The slices of a 3D image are its layers
-+ * at the base level; a 2D view of one counts "all the rest" in slices. */
++ * at the base level; a 2D view of one counts "all the rest" in slices, and a
++ * 3D view of one names its one layer. */
 +bool
 +kk_image_subresource_valid(const struct kk_image *image,
 +                           VkImageViewType view_type,
@@ -4068,6 +4806,10 @@ index d15b03f321b8cee734a214ace36d1215ee4c4774..ddfc1857d24cd7646ae382334ebfb671
 +      if (view_type == VK_IMAGE_VIEW_TYPE_2D ||
 +          view_type == VK_IMAGE_VIEW_TYPE_2D_ARRAY)
 +         layers_remaining = layers;
++      /* A 3D view of a 3D image is the whole of its level: one layer, from
++       * the first, however many slices the level has. */
++      else if (view_type == VK_IMAGE_VIEW_TYPE_3D)
++         layers = layers_remaining = 1;
 +   }
 +
 +   return kk_image_range_resolve(layers, layers_remaining,
@@ -4078,7 +4820,7 @@ index d15b03f321b8cee734a214ace36d1215ee4c4774..ddfc1857d24cd7646ae382334ebfb671
  static VkFormatFeatureFlags2
  kk_get_image_plane_format_features(struct kk_physical_device *pdev,
                                     VkFormat vk_format, VkImageTiling tiling,
-@@ -1234,6 +1276,35 @@ kk_image_report_address_binding(struct kk_device *dev,
+@@ -1234,6 +1281,35 @@ kk_image_report_address_binding(struct kk_device *dev,
                                              type);
  }
  
@@ -4114,7 +4856,7 @@ index d15b03f321b8cee734a214ace36d1215ee4c4774..ddfc1857d24cd7646ae382334ebfb671
  static VkResult
  kk_bind_image_memory(struct kk_device *dev, const VkBindImageMemoryInfo *info)
  {
-@@ -1277,14 +1348,45 @@ kk_bind_image_memory(struct kk_device *dev, const VkBindImageMemoryInfo *info)
+@@ -1277,14 +1353,45 @@ kk_bind_image_memory(struct kk_device *dev, const VkBindImageMemoryInfo *info)
     if (image->disjoint) {
        const VkBindImagePlaneMemoryInfo *plane_info =
           vk_find_struct_const(info->pNext, BIND_IMAGE_PLANE_MEMORY_INFO);
@@ -4160,11 +4902,55 @@ index d15b03f321b8cee734a214ace36d1215ee4c4774..ddfc1857d24cd7646ae382334ebfb671
        for (unsigned plane = 0; plane < image->plane_count; plane++) {
           result = kk_image_plane_bind(dev, image, &image->planes[plane], mem,
                                        info->memoryOffset +
+@@ -1513,9 +1620,11 @@ kk_CopyImageToMemory(VkDevice _device,
+          vk_image_to_memory_copy_to_mtl_texture_memory_copy(region, plane);
+ 
+       uint8_t *host_ptr = region->pHostPointer;
+-      kk_foreach_slice(slice, image, imageSubresource)
+-      {
+-         info.mtl_data.image_slice = slice;
++      const uint32_t layers = vk_image_subresource_layer_count(
++         &image->vk, &region->imageSubresource);
++      for (uint32_t layer = 0; layer < layers; layer++) {
++         info.mtl_data.image_slice =
++            region->imageSubresource.baseArrayLayer + layer;
+          mtl_texture_get_bytes(plane->mtl_handle, host_ptr, &info.mtl_data);
+          host_ptr += info.buffer_slice_size_B;
+       }
+@@ -1560,9 +1669,11 @@ kk_CopyMemoryToImage(VkDevice _device,
+          vk_memory_to_image_copy_to_mtl_texture_memory_copy(region, plane);
+ 
+       const uint8_t *host_ptr = region->pHostPointer;
+-      kk_foreach_slice(slice, image, imageSubresource)
+-      {
+-         info.mtl_data.image_slice = slice;
++      const uint32_t layers = vk_image_subresource_layer_count(
++         &image->vk, &region->imageSubresource);
++      for (uint32_t layer = 0; layer < layers; layer++) {
++         info.mtl_data.image_slice =
++            region->imageSubresource.baseArrayLayer + layer;
+          mtl_texture_replace_region(plane->mtl_handle, host_ptr,
+                                     &info.mtl_data);
+          host_ptr += info.buffer_slice_size_B;
 diff --git a/src/kosmickrisp/vulkan/kk_image.h b/src/kosmickrisp/vulkan/kk_image.h
-index a214a21e318f5264cc88cf48385d5abd556c39fc..16ac82a65dfc6daf6cc5c08a9aa5d8fd88d34a95 100644
+index a214a21e318f5264cc88cf48385d5abd556c39fc..40f16d59c67809686e51e8713357a14cc7ac4a3e 100644
 --- a/src/kosmickrisp/vulkan/kk_image.h
 +++ b/src/kosmickrisp/vulkan/kk_image.h
-@@ -182,4 +182,11 @@ mtl_texture *kk_image_plane_create_texture(struct kk_image_plane *plane,
+@@ -89,13 +89,6 @@ kk_image_report_compression(VkImageCompressionPropertiesEXT *props)
+       VK_IMAGE_COMPRESSION_FIXED_RATE_NONE_EXT;
+ }
+ 
+-#define kk_foreach_slice(ndx, image, subresource_member)                       \
+-   for (uint32_t ndx = region->subresource_member.baseArrayLayer;              \
+-        ndx < (region->subresource_member.baseArrayLayer +                     \
+-               vk_image_subresource_layer_count(&image->vk,                    \
+-                                                &region->subresource_member)); \
+-        ++ndx)
+-
+ static inline mtl_resource *
+ kk_image_to_mtl_resource(const struct kk_image *image, int plane)
+ {
+@@ -182,4 +175,11 @@ mtl_texture *kk_image_plane_create_texture(struct kk_image_plane *plane,
  
  void kk_image_set_label(struct kk_image *image, const char *label);
  
@@ -4178,10 +4964,10 @@ index a214a21e318f5264cc88cf48385d5abd556c39fc..16ac82a65dfc6daf6cc5c08a9aa5d8fd
  #endif
 diff --git a/src/kosmickrisp/vulkan/kk_image_range.h b/src/kosmickrisp/vulkan/kk_image_range.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..db52965b5947b382fd0d9de455b1ade6d46effb5
+index 0000000000000000000000000000000000000000..3abe25c4458deaa81e7a2c41294a19e727afc708
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/kk_image_range.h
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,246 @@
 +/*
 + * Copyright 2026 Google LLC
 + * SPDX-License-Identifier: MIT
@@ -4237,12 +5023,251 @@ index 0000000000000000000000000000000000000000..db52965b5947b382fd0d9de455b1ade6
 +   return aspects != 0 && (aspects & ~image_aspects) == 0;
 +}
 +
++/* What an image view takes from the counts it names, beyond a range inside
++ * the image. Metal makes a view of a type that is no array of exactly one
++ * slice and no more, and a texture over a block-texel reinterpretation or a
++ * 2D alias of a 3D image has only the levels of that texture, so a view that
++ * names more of either is not made. */
++enum kk_view_kind {
++   KK_VIEW_PLAIN,  /* 1D and 2D */
++   KK_VIEW_ARRAY,  /* 1D array and 2D array */
++   KK_VIEW_CUBE,   /* cube and cube array */
++   KK_VIEW_3D,
++};
++
++/* Whether `level_count` levels and `layer_count` layers (as resolved from
++ * the range) make a view of the kind. `image_3d` is an image of 3D type, and
++ * `block_texel` a view that reinterprets the blocks of a compressed image as
++ * texels. A 3D view of a 3D image is one slice at the base level: its depth is
++ * the depth of the level, not a count of layers. A 2D or 2D array view of a 3D
++ * image, and a block-texel view, take one level. */
++static inline bool
++kk_image_view_counts_valid(enum kk_view_kind kind, bool image_3d,
++                           bool block_texel, uint32_t level_count,
++                           uint32_t layer_count)
++{
++   if (level_count == 0 || layer_count == 0)
++      return false;
++   if (kind == KK_VIEW_PLAIN && layer_count != 1)
++      return false;
++   if (kind == KK_VIEW_3D && image_3d && layer_count != 1)
++      return false;
++   if (block_texel && level_count != 1)
++      return false;
++   if (image_3d && kind != KK_VIEW_3D && level_count != 1)
++      return false;
++   return true;
++}
++
++/* The subresource and the texels that a blit or a resolve names on one image.
++ * The levels of an image are at most 32 (no shift of a size by a level reads
++ * past a word), and the colour, depth and stencil aspects are the ones a
++ * blit takes. The image is described by its first level. */
++#define KK_TRANSFER_ASPECTS 0x7u /* colour, depth and stencil */
++
++struct kk_image_dims {
++   uint32_t aspects;
++   uint32_t mip_levels;
++   uint32_t array_layers;
++   uint32_t width, height, depth; /* of the first level */
++   bool is_3d;
++};
++
++static inline uint32_t
++kk_image_level_size(uint32_t size, uint32_t level)
++{
++   if (level >= 32u)
++      return 1u;
++   const uint32_t n = size >> level;
++   return n != 0u ? n : 1u;
++}
++
++/* The aspects, level and layers of one side of a blit or a resolve. */
++static inline bool
++kk_image_transfer_layers_valid(const struct kk_image_dims *image,
++                               uint32_t aspects, uint32_t mip,
++                               uint32_t base_layer, uint32_t layer_count)
++{
++   if ((aspects & ~KK_TRANSFER_ASPECTS) != 0 ||
++       !kk_image_aspects_valid(image->aspects, aspects))
++      return false;
++   if (mip >= 32u || mip >= image->mip_levels)
++      return false;
++   return kk_image_range_resolve(image->array_layers, image->array_layers,
++                                 base_layer, layer_count, NULL);
++}
++
++/* Both ends of a span lie in [0, size] and differ: the box of a blit may be
++ * given mirrored, and has no texel when it is flat. */
++static inline bool
++kk_image_span_valid(int32_t a, int32_t b, uint32_t size)
++{
++   return a >= 0 && b >= 0 && (uint32_t)a <= size && (uint32_t)b <= size &&
++          a != b;
++}
++
++/* A start and a count of texels lie in [0, size], with at least one. */
++static inline bool
++kk_image_box_valid(int32_t offset, uint32_t extent, uint32_t size)
++{
++   return offset >= 0 && extent != 0 && (uint64_t)offset + extent <= size;
++}
++
++struct kk_image_blit_side {
++   uint32_t aspects, mip, base_layer, layer_count;
++   int32_t x0, y0, z0, x1, y1, z1;
++};
++
++static inline bool
++kk_image_blit_side_valid(const struct kk_image_dims *image,
++                         const struct kk_image_blit_side *side)
++{
++   if (!kk_image_transfer_layers_valid(image, side->aspects, side->mip,
++                                       side->base_layer, side->layer_count))
++      return false;
++   const uint32_t width = kk_image_level_size(image->width, side->mip);
++   const uint32_t height = kk_image_level_size(image->height, side->mip);
++   const uint32_t depth = kk_image_level_size(image->depth, side->mip);
++   /* The slices of a 3D image are the z of its offsets, and the layers of the
++    * others are named by the subresource: the z of those is not read. */
++   return kk_image_span_valid(side->x0, side->x1, width) &&
++          kk_image_span_valid(side->y0, side->y1, height) &&
++          (!image->is_3d || kk_image_span_valid(side->z0, side->z1, depth));
++}
++
++static inline bool
++kk_image_blit_valid(const struct kk_image_dims *src,
++                    const struct kk_image_blit_side *from,
++                    const struct kk_image_dims *dst,
++                    const struct kk_image_blit_side *to)
++{
++   /* A blit takes the aspects of the one side from the other. */
++   return from->aspects == to->aspects &&
++          kk_image_blit_side_valid(src, from) &&
++          kk_image_blit_side_valid(dst, to);
++}
++
++struct kk_image_resolve_region {
++   uint32_t src_aspects, src_mip, src_base_layer, src_layer_count;
++   uint32_t dst_aspects, dst_mip, dst_base_layer, dst_layer_count;
++   int32_t src_x, src_y, dst_x, dst_y, dst_z;
++   uint32_t width, height, depth;
++};
++
++/* A resolve reads a 2D or 2D array image, and writes the box it names. */
++static inline bool
++kk_image_resolve_valid(const struct kk_image_dims *src,
++                       const struct kk_image_dims *dst,
++                       const struct kk_image_resolve_region *r)
++{
++   if (src->is_3d || r->src_aspects != r->dst_aspects ||
++       !kk_image_transfer_layers_valid(src, r->src_aspects, r->src_mip,
++                                       r->src_base_layer, r->src_layer_count) ||
++       !kk_image_transfer_layers_valid(dst, r->dst_aspects, r->dst_mip,
++                                       r->dst_base_layer, r->dst_layer_count))
++      return false;
++
++   if (!kk_image_box_valid(r->src_x, r->width,
++                           kk_image_level_size(src->width, r->src_mip)) ||
++       !kk_image_box_valid(r->src_y, r->height,
++                           kk_image_level_size(src->height, r->src_mip)) ||
++       !kk_image_box_valid(r->dst_x, r->width,
++                           kk_image_level_size(dst->width, r->dst_mip)) ||
++       !kk_image_box_valid(r->dst_y, r->height,
++                           kk_image_level_size(dst->height, r->dst_mip)))
++      return false;
++
++   return !dst->is_3d ||
++          kk_image_box_valid(r->dst_z, r->depth,
++                             kk_image_level_size(dst->depth, r->dst_mip));
++}
++
++/* What Metal asks of the buffer side of a copy between a buffer and a
++ * texture (copyFromBuffer:...toTexture: and its reverse): the offset and the
++ * bytes of a row are whole texels (the blocks of a compressed format), and a
++ * row takes no more than the texel size times the largest width the texture
++ * type has. */
++static inline bool
++kk_buffer_image_offset_valid(uint64_t offset_B, uint32_t texel_B)
++{
++   return texel_B != 0 && offset_B % texel_B == 0;
++}
++
++static inline bool
++kk_buffer_image_stride_valid(uint64_t row_stride_B, uint32_t texel_B,
++                             uint32_t max_width)
++{
++   return texel_B != 0 && row_stride_B % texel_B == 0 &&
++          row_stride_B <= (uint64_t)texel_B * max_width;
++}
++
++/* The extent of a copy into a compressed level, made in whole blocks, as far
++ * as the level goes from the origin: Metal takes the block that crosses the
++ * edge of the texture clamped to the edge. The origin lies inside the level. */
++static inline uint32_t
++kk_image_clamp_extent(uint32_t origin, uint32_t extent, uint32_t level_size)
++{
++   if (origin >= level_size)
++      return 0u;
++   const uint32_t room = level_size - origin;
++   return extent < room ? extent : room;
++}
++
 +#endif
 diff --git a/src/kosmickrisp/vulkan/kk_image_view.c b/src/kosmickrisp/vulkan/kk_image_view.c
-index 1a54e9bee57159788d11e35c7dfed591c74eb8b2..94d417bd6d0cf07471b539d22bf1c096b828f106 100644
+index 1a54e9bee57159788d11e35c7dfed591c74eb8b2..b6515002ffa9d11ea416503b372a0d0262aca939 100644
 --- a/src/kosmickrisp/vulkan/kk_image_view.c
 +++ b/src/kosmickrisp/vulkan/kk_image_view.c
-@@ -114,6 +114,16 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include "kk_image_view.h"
++#include "kk_image_range.h"
+ 
+ #include "kk_device.h"
+ #include "kk_entrypoints.h"
+@@ -106,6 +107,40 @@ kk_image_view_register_for_validation(struct kk_device *dev,
+    }
+ }
+ 
++/* Whether the levels and layers of the view are the ones its type takes
++ * (kk_image_view_counts_valid). A format of a block compressed image seen as
++ * texels is a view the image is block-texel compatible with, whose format is
++ * not compressed. */
++static bool
++kk_image_view_counts_ok(const struct kk_image *image,
++                        const struct kk_image_view *view)
++{
++   enum kk_view_kind kind;
++   switch (view->vk.view_type) {
++   case VK_IMAGE_VIEW_TYPE_1D:
++   case VK_IMAGE_VIEW_TYPE_2D:
++      kind = KK_VIEW_PLAIN;
++      break;
++   case VK_IMAGE_VIEW_TYPE_3D:
++      kind = KK_VIEW_3D;
++      break;
++   case VK_IMAGE_VIEW_TYPE_CUBE:
++   case VK_IMAGE_VIEW_TYPE_CUBE_ARRAY:
++      kind = KK_VIEW_CUBE;
++      break;
++   default:
++      kind = KK_VIEW_ARRAY;
++      break;
++   }
++
++   const bool block_texel =
++      vk_format_is_compressed(image->vk.format) &&
++      !vk_format_is_compressed(view->vk.format);
++   return kk_image_view_counts_valid(
++      kind, image->vk.image_type == VK_IMAGE_TYPE_3D, block_texel,
++      view->vk.level_count, view->vk.layer_count);
++}
++
+ VkResult
+ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
+                    const VkImageViewCreateInfo *pCreateInfo)
+@@ -114,8 +149,29 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
  
     memset(view, 0, sizeof(*view));
  
@@ -4258,7 +5283,20 @@ index 1a54e9bee57159788d11e35c7dfed591c74eb8b2..94d417bd6d0cf07471b539d22bf1c096
 +
     vk_image_view_init(&dev->vk, &view->vk, pCreateInfo);
  
++   /* The counts that the runtime resolved from the range: a view of a type
++    * that is no array of more than one layer, a 2D view of a 3D image or a
++    * block-texel view of more than one level, and a 3D view of more than one
++    * layer, have no texture Metal makes, and a Venus guest passes them on as
++    * the guest sent them. */
++   if (!kk_image_view_counts_ok(image, view)) {
++      return vk_errorf(dev, VK_ERROR_VALIDATION_FAILED_EXT,
++                       "an image view names more levels or layers than its "
++                       "type takes");
++   }
++
     if (image->wsi_opaque_alpha &&
+        (pCreateInfo->flags & VK_IMAGE_VIEW_CREATE_DRIVER_INTERNAL_BIT_MESA))
+       view->vk.swizzle.a = VK_COMPONENT_SWIZZLE_ONE;
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
 index 916ea1df4c963ddced8ba6da0ec46e85864d2f1e..bcd3435d7536a9e2300f3a15fbedc0112050031e 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c
@@ -4567,7 +5605,7 @@ index 6d02281e480b4d152c6feddb7fd0791c6cac2327..4bd7bb3a4473fcf36c8204f83bf0a56e
           return false;
     }
 diff --git a/src/kosmickrisp/vulkan/kk_rt_state.c b/src/kosmickrisp/vulkan/kk_rt_state.c
-index 894742b2a544c01f337e8f255be3128cd4d0f5ce..cedf2ebda8aca5b4fcc0ce93c30e00022f813515 100644
+index 894742b2a544c01f337e8f255be3128cd4d0f5ce..1fbf52d5602f0248ef865bb87bb63c1f5f634a0c 100644
 --- a/src/kosmickrisp/vulkan/kk_rt_state.c
 +++ b/src/kosmickrisp/vulkan/kk_rt_state.c
 @@ -118,6 +118,9 @@ struct kk_rt_state {
@@ -4580,7 +5618,53 @@ index 894742b2a544c01f337e8f255be3128cd4d0f5ce..cedf2ebda8aca5b4fcc0ce93c30e0002
  };
  
  static uint32_t
-@@ -598,7 +601,7 @@ static const char kk_rt_msl[] =
+@@ -449,6 +452,24 @@ rt_forget(struct kk_rt_table *table, uint64_t address, uint64_t resource_id)
+    }
+ }
+ 
++/* Forgets the addresses of `size_B` bytes from `address`, in every slot. */
++static void
++rt_forget_range(struct kk_rt_table *table, uint64_t address, uint64_t size_B)
++{
++   const uint32_t slots = 1u << table->log2;
++   for (uint32_t i = 0; i < slots; i++) {
++      const uint64_t slot_address = table->slots[i].address;
++      if (slot_address == 0 || slot_address == KK_RT_TOMBSTONE)
++         continue;
++      /* At or after `address`, and before its end, in 64 bits. */
++      if (slot_address - address < size_B) {
++         __atomic_store_n(&table->slots[i].address, KK_RT_TOMBSTONE,
++                          __ATOMIC_RELEASE);
++         table->live--;
++      }
++   }
++}
++
+ VkResult
+ kk_rt_table_insert(struct kk_device *dev, struct kk_rt_state *rt,
+                    uint64_t address, uint64_t resource_id)
+@@ -552,6 +573,20 @@ kk_rt_table_remove(struct kk_device *dev, struct kk_rt_state *rt,
+    simple_mtx_unlock(&dev->rt_lock);
+ }
+ 
++void
++kk_rt_table_remove_range(struct kk_device *dev, struct kk_rt_state *rt,
++                         uint64_t address, uint64_t size_B)
++{
++   simple_mtx_lock(&dev->rt_lock);
++   rt_settle_locked(dev, rt);
++
++   rt_forget_range(&rt->current, address, size_B);
++   if (rt->next.slots != NULL)
++      rt_forget_range(&rt->next, address, size_B);
++
++   simple_mtx_unlock(&dev->rt_lock);
++}
++
+ uint64_t
+ kk_rt_control_address(const struct kk_rt_state *rt)
+ {
+@@ -598,7 +633,7 @@ static const char kk_rt_msl[] =
     "   ulong destination;\n"
     "   ulong control;\n"
     "   uint count;\n"
@@ -4589,7 +5673,7 @@ index 894742b2a544c01f337e8f255be3128cd4d0f5ce..cedf2ebda8aca5b4fcc0ce93c30e0002
     "};\n"
     "\n"
     /* A Vulkan instance is 64 bytes: the 3x4 transform, the custom index and
-@@ -616,15 +619,13 @@ static const char kk_rt_msl[] =
+@@ -616,15 +651,13 @@ static const char kk_rt_msl[] =
     "   device uint *d = (device uint *)(args->destination + (ulong)gid * "
     "72ul);\n"
     /* Instances at no address are ones that are not there; nothing is read
@@ -4611,7 +5695,7 @@ index 894742b2a544c01f337e8f255be3128cd4d0f5ce..cedf2ebda8aca5b4fcc0ce93c30e0002
     "   if (source == 0ul) {\n"
     "      for (uint i = 0; i < 18u; i++)\n"
     "         d[i] = 0u;\n"
-@@ -763,6 +764,43 @@ static const char kk_rt_msl[] =
+@@ -763,6 +796,43 @@ static const char kk_rt_msl[] =
     "      d[i] = v[i];\n"
     "}\n"
     "\n"
@@ -4655,7 +5739,7 @@ index 894742b2a544c01f337e8f255be3128cd4d0f5ce..cedf2ebda8aca5b4fcc0ce93c30e0002
     "struct CopyArgs {\n"
     "   ulong blob;\n"
     "   ulong destination;\n"
-@@ -814,6 +852,18 @@ build_program(struct kk_device *dev, mtl_library *library,
+@@ -814,6 +884,18 @@ build_program(struct kk_device *dev, mtl_library *library,
     return pipeline;
  }
  
@@ -4674,7 +5758,7 @@ index 894742b2a544c01f337e8f255be3128cd4d0f5ce..cedf2ebda8aca5b4fcc0ce93c30e0002
  const struct kk_rt_programs *
  kk_rt_get_programs(struct kk_device *dev, struct kk_rt_state *rt)
  {
-@@ -835,13 +885,16 @@ kk_rt_get_programs(struct kk_device *dev, struct kk_rt_state *rt)
+@@ -835,13 +917,16 @@ kk_rt_get_programs(struct kk_device *dev, struct kk_rt_state *rt)
              build_program(dev, library, "kk_rt_copy_bytes");
           rt->programs.inflate_boxes =
              build_program(dev, library, "kk_rt_inflate_boxes");
@@ -4692,7 +5776,7 @@ index 894742b2a544c01f337e8f255be3128cd4d0f5ce..cedf2ebda8aca5b4fcc0ce93c30e0002
        if (!rt->programs_valid)
           mesa_loge("kosmickrisp: Metal would not build the ray tracing "
                     "programs");
-@@ -863,6 +916,7 @@ kk_rt_state_finish(struct kk_device *dev)
+@@ -863,6 +948,7 @@ kk_rt_state_finish(struct kk_device *dev)
     mtl_release(rt->programs.fixup_query);
     mtl_release(rt->programs.copy_bytes);
     mtl_release(rt->programs.inflate_boxes);
@@ -4701,7 +5785,7 @@ index 894742b2a544c01f337e8f255be3128cd4d0f5ce..cedf2ebda8aca5b4fcc0ce93c30e0002
     mtl_release(rt->null_as);
     if (rt->null_bo)
 diff --git a/src/kosmickrisp/vulkan/kk_rt_state.h b/src/kosmickrisp/vulkan/kk_rt_state.h
-index ba4c185556f9b75bb7c9612a3e6ddce0903a209f..bf29b7f60f64a3c86827b8f2815b27d044ff0d38 100644
+index ba4c185556f9b75bb7c9612a3e6ddce0903a209f..bbbe5647014f1d758f6bd188f024ba276ae6e470 100644
 --- a/src/kosmickrisp/vulkan/kk_rt_state.h
 +++ b/src/kosmickrisp/vulkan/kk_rt_state.h
 @@ -33,6 +33,8 @@ struct kk_rt_programs {
@@ -4713,10 +5797,16 @@ index ba4c185556f9b75bb7c9612a3e6ddce0903a209f..bf29b7f60f64a3c86827b8f2815b27d0
  };
  
  /* What a device keeps once an application makes its first acceleration
-@@ -49,6 +51,11 @@ VkResult kk_rt_table_insert(struct kk_device *dev, struct kk_rt_state *rt,
+@@ -49,6 +51,17 @@ VkResult kk_rt_table_insert(struct kk_device *dev, struct kk_rt_state *rt,
  void kk_rt_table_remove(struct kk_device *dev, struct kk_rt_state *rt,
                          uint64_t address, uint64_t resource_id);
  
++/* Forgets every address of the `size_B` bytes from `address`: the structures
++ * placed in memory that is being freed answer to none of them from then on,
++ * whatever the application does with the objects that name them. */
++void kk_rt_table_remove_range(struct kk_device *dev, struct kk_rt_state *rt,
++                              uint64_t address, uint64_t size_B);
++
 +/* Says that a build of instances given as an array of pointers was refused.
 + * The device says so once, in its log, so that an application that needs
 + * them is found from a report. */
@@ -4758,10 +5848,10 @@ index 0fb71ac32859b027e981f620403649c5a03aab74..0c38ede7d4ba7073584d41da721e50c7
      executable(
 diff --git a/src/kosmickrisp/vulkan/tests/test_as_ranges.c b/src/kosmickrisp/vulkan/tests/test_as_ranges.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..808ba211079d85e0e8c93d242f9b89efa172505e
+index 0000000000000000000000000000000000000000..7139948ea13f42fb8d6f66ba75f2085e101f0fa1
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/tests/test_as_ranges.c
-@@ -0,0 +1,194 @@
+@@ -0,0 +1,192 @@
 +/*
 + * Copyright 2026 Google LLC
 + * SPDX-License-Identifier: MIT
@@ -4840,12 +5930,6 @@ index 0000000000000000000000000000000000000000..808ba211079d85e0e8c93d242f9b89ef
 +   CHECK(kk_as_vertex_read_B(true, 1, UINT32_MAX, UINT32_MAX, 12, &out) &&
 +         out == (uint64_t)UINT32_MAX * UINT32_MAX + 12);
 +   CHECK(!kk_as_vertex_read_B(true, 1, UINT32_MAX, UINT64_MAX, 12, &out));
-+
-+   CHECK(kk_as_vertex_room_B(0, 12) == 12);
-+   CHECK(kk_as_vertex_room_B(UINT32_MAX, 1) == 1ull << 32);
-+   CHECK(kk_as_vertex_room_B(UINT32_MAX, UINT32_MAX) ==
-+         (1ull << 32) * UINT32_MAX);
-+   CHECK(kk_as_vertex_room_B(0, 0) == 0);
 +}
 +
 +static void
@@ -4878,8 +5962,6 @@ index 0000000000000000000000000000000000000000..808ba211079d85e0e8c93d242f9b89ef
 +static void
 +test_scratch(void)
 +{
-+   uint64_t out = 1;
-+
 +   CHECK(kk_as_scratch_aligned(0));
 +   CHECK(kk_as_scratch_aligned(256));
 +   CHECK(kk_as_scratch_aligned(1ull << 40));
@@ -4898,15 +5980,18 @@ index 0000000000000000000000000000000000000000..808ba211079d85e0e8c93d242f9b89ef
 +   CHECK(kk_as_copy_scratch_B(256) == 256);
 +   CHECK(kk_as_copy_scratch_B(257) == 512);
 +
-+   /* The scratch is the copies, rounded up, and Metal's. */
-+   CHECK(kk_as_scratch_B(0, 256, &out) && out == 256);
-+   CHECK(kk_as_scratch_B(1, 256, &out) && out == 512);
-+   CHECK(kk_as_scratch_B(256, 1024, &out) && out == 1280);
-+   CHECK(!kk_as_scratch_B(0, UINT64_MAX, &out) || out == UINT64_MAX);
-+   CHECK(!kk_as_scratch_B(1, UINT64_MAX - 100, &out));
-+   CHECK(!kk_as_scratch_B(1ull << 40, UINT64_MAX - 100, &out));
++   /* Structures that overlap in memory: any byte in common, and a range that
++    * runs past the end of the address space. */
++   CHECK(!kk_as_ranges_overlap(0x1000, 0x100, 0x1100, 0x100));
++   CHECK(!kk_as_ranges_overlap(0x1100, 0x100, 0x1000, 0x100));
++   CHECK(kk_as_ranges_overlap(0x1000, 0x101, 0x1100, 0x100));
++   CHECK(kk_as_ranges_overlap(0x1100, 0x100, 0x1000, 0x101));
++   CHECK(kk_as_ranges_overlap(0x1000, 0x100, 0x1000, 0x100));
++   CHECK(kk_as_ranges_overlap(0x1000, 0x1000, 0x1800, 0x10));
++   CHECK(kk_as_ranges_overlap(UINT64_MAX - 10, 100, 0x1000, 0x100));
++   CHECK(kk_as_ranges_overlap(0x1000, 0x100, UINT64_MAX, 2));
 +
-+   /* What a geometry of the most primitives adds to the scratch: the copy of
++   /* What a geometry of the most primitives adds to the storage of the copies: the copy of
 +    * its indices, 6 GiB for 32-bit indices and 3 GiB for 16-bit ones. */
 +   CHECK(kk_as_index_copy_growth_B(KK_AS_MAX_PRIMITIVE_COUNT, 4) ==
 +         6ull * 1024 * 1024 * 1024);
@@ -4918,6 +6003,9 @@ index 0000000000000000000000000000000000000000..808ba211079d85e0e8c93d242f9b89ef
 +   CHECK(kk_as_copies_fit(0, 0));
 +   CHECK(kk_as_copies_fit(256, 256));
 +   CHECK(!kk_as_copies_fit(257, 256));
++   /* The copies are rounded up to a scratch alignment before they are held to a buffer. */
++   CHECK(kk_as_copies_fit(1, 256));
++   CHECK(!kk_as_copies_fit(1, 255));
 +   CHECK(kk_as_copies_fit(6ull << 30, 6ull << 30));
 +   CHECK(!kk_as_copies_fit(6ull << 30, (6ull << 30) - 256));
 +}
@@ -5241,10 +6329,10 @@ index e263e4acc75cc79c1041d2163e93f7d7b9e5e085..4eb694144dd082f3594234988d6e8237
  
 diff --git a/src/kosmickrisp/vulkan/tests/test_image_range.c b/src/kosmickrisp/vulkan/tests/test_image_range.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..9741f45dd643a9359621b635d38e25e4082f2dd9
+index 0000000000000000000000000000000000000000..1e2a9d7743e9020ff58b3853464e97708e3848a2
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/tests/test_image_range.c
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,356 @@
 +/*
 + * Copyright 2026 Google LLC
 + * SPDX-License-Identifier: MIT
@@ -5323,11 +6411,276 @@ index 0000000000000000000000000000000000000000..9741f45dd643a9359621b635d38e25e4
 +   CHECK(!kk_image_aspects_valid(0x1, 0x80000000u));
 +}
 +
++static void
++test_view_counts(void)
++{
++   /* A view of a type that is no array has one layer. */
++   CHECK(kk_image_view_counts_valid(KK_VIEW_PLAIN, false, false, 1, 1));
++   CHECK(kk_image_view_counts_valid(KK_VIEW_PLAIN, false, false, 4, 1));
++   CHECK(!kk_image_view_counts_valid(KK_VIEW_PLAIN, false, false, 1, 2));
++   CHECK(!kk_image_view_counts_valid(KK_VIEW_PLAIN, false, false, 1, 4));
++   CHECK(kk_image_view_counts_valid(KK_VIEW_ARRAY, false, false, 4, 4));
++   CHECK(kk_image_view_counts_valid(KK_VIEW_CUBE, false, false, 1, 6));
++   /* No levels or no layers is no view. */
++   CHECK(!kk_image_view_counts_valid(KK_VIEW_ARRAY, false, false, 0, 1));
++   CHECK(!kk_image_view_counts_valid(KK_VIEW_ARRAY, false, false, 1, 0));
++   /* A block-texel view takes one level. */
++   CHECK(kk_image_view_counts_valid(KK_VIEW_PLAIN, false, true, 1, 1));
++   CHECK(!kk_image_view_counts_valid(KK_VIEW_PLAIN, false, true, 2, 1));
++   CHECK(!kk_image_view_counts_valid(KK_VIEW_ARRAY, false, true, 4, 1));
++   CHECK(kk_image_view_counts_valid(KK_VIEW_ARRAY, false, true, 1, 3));
++   /* A 3D view of a 3D image is its one layer, and a 2D view of it one
++    * level of it. */
++   CHECK(kk_image_view_counts_valid(KK_VIEW_3D, true, false, 4, 1));
++   CHECK(!kk_image_view_counts_valid(KK_VIEW_3D, true, false, 4, 2));
++   CHECK(!kk_image_view_counts_valid(KK_VIEW_3D, true, false, 4, 8));
++   CHECK(kk_image_view_counts_valid(KK_VIEW_ARRAY, true, false, 1, 8));
++   CHECK(!kk_image_view_counts_valid(KK_VIEW_ARRAY, true, false, 2, 8));
++   CHECK(!kk_image_view_counts_valid(KK_VIEW_PLAIN, true, false, 2, 1));
++   /* The layers of a 3D view of an image that is no 3D image are layers. */
++   CHECK(kk_image_view_counts_valid(KK_VIEW_3D, false, false, 1, 4));
++}
++
++static struct kk_image_dims
++dims_2d(uint32_t levels, uint32_t layers)
++{
++   return (struct kk_image_dims){.aspects = 0x1, .mip_levels = levels,
++                                 .array_layers = layers, .width = 16,
++                                 .height = 16, .depth = 1, .is_3d = false};
++}
++
++static struct kk_image_dims
++dims_3d(uint32_t levels)
++{
++   return (struct kk_image_dims){.aspects = 0x1, .mip_levels = levels,
++                                 .array_layers = 1, .width = 16,
++                                 .height = 16, .depth = 8, .is_3d = true};
++}
++
++static struct kk_image_blit_side
++side(uint32_t mip, int32_t x1, int32_t y1)
++{
++   return (struct kk_image_blit_side){.aspects = 0x1, .mip = mip,
++                                      .base_layer = 0, .layer_count = 1,
++                                      .x0 = 0, .y0 = 0, .z0 = 0,
++                                      .x1 = x1, .y1 = y1, .z1 = 1};
++}
++
++static void
++test_blit(void)
++{
++   const struct kk_image_dims src = dims_2d(5, 2);
++   const struct kk_image_dims dst = dims_2d(5, 2);
++   struct kk_image_blit_side from = side(0, 16, 16);
++   struct kk_image_blit_side to = side(0, 16, 16);
++   CHECK(kk_image_blit_valid(&src, &from, &dst, &to));
++
++   /* A mip level past the image's, and one that shifts a size by a word. */
++   to = side(5, 1, 1);
++   CHECK(!kk_image_blit_valid(&src, &from, &dst, &to));
++   to = side(32, 1, 1);
++   CHECK(!kk_image_blit_valid(&src, &from, &dst, &to));
++   to = side(0xffffffffu, 1, 1);
++   CHECK(!kk_image_blit_valid(&src, &from, &dst, &to));
++   /* The extent of a level is what the level has. */
++   to = side(1, 8, 8);
++   CHECK(kk_image_blit_valid(&src, &from, &dst, &to));
++   to = side(1, 9, 8);
++   CHECK(!kk_image_blit_valid(&src, &from, &dst, &to));
++   /* Negative offsets, flat boxes, mirrored boxes. */
++   to = side(0, 16, 16);
++   to.x0 = -1;
++   CHECK(!kk_image_blit_valid(&src, &from, &dst, &to));
++   to = side(0, 16, 16);
++   to.y0 = 16;
++   CHECK(!kk_image_blit_valid(&src, &from, &dst, &to));
++   to = side(0, 16, 16);
++   to.x0 = 16;
++   to.x1 = 0;
++   CHECK(kk_image_blit_valid(&src, &from, &dst, &to));
++   from = side(0, 16, 16);
++   from.x0 = from.x1 = 4;
++   to = side(0, 16, 16);
++   CHECK(!kk_image_blit_valid(&src, &from, &dst, &to));
++   /* Past the end in either direction. */
++   from = side(0, 16, 16);
++   from.y1 = 17;
++   CHECK(!kk_image_blit_valid(&src, &from, &dst, &to));
++   from = side(0, 16, 16);
++   from.x1 = INT32_MIN;
++   CHECK(!kk_image_blit_valid(&src, &from, &dst, &to));
++   from = side(0, 16, 16);
++   /* The aspects: only colour, depth and stencil, the same of both sides,
++    * and the ones the image has. */
++   to = side(0, 16, 16);
++   to.aspects = 0x10; /* plane 0 */
++   CHECK(!kk_image_blit_valid(&src, &from, &dst, &to));
++   from.aspects = to.aspects = 0x10;
++   CHECK(!kk_image_blit_valid(&src, &from, &dst, &to));
++   from.aspects = to.aspects = 0x2;
++   CHECK(!kk_image_blit_valid(&src, &from, &dst, &to));
++   from.aspects = 0x1;
++   to.aspects = 0x1;
++   to.layer_count = 3; /* the image has two */
++   CHECK(!kk_image_blit_valid(&src, &from, &dst, &to));
++   to.layer_count = KK_RANGE_REMAINING;
++   CHECK(kk_image_blit_valid(&src, &from, &dst, &to));
++   to.base_layer = 2;
++   CHECK(!kk_image_blit_valid(&src, &from, &dst, &to));
++
++   /* The z of a 3D image: its slices, in the level, never flat. */
++   const struct kk_image_dims vol = dims_3d(4);
++   to = side(0, 16, 16);
++   to.z0 = 0;
++   to.z1 = 8;
++   from = side(0, 16, 16);
++   CHECK(kk_image_blit_valid(&src, &from, &vol, &to));
++   to.z1 = 9;
++   CHECK(!kk_image_blit_valid(&src, &from, &vol, &to));
++   to.z1 = 0;
++   CHECK(!kk_image_blit_valid(&src, &from, &vol, &to));
++   to.z0 = -1;
++   to.z1 = 2;
++   CHECK(!kk_image_blit_valid(&src, &from, &vol, &to));
++   /* The depth of a deeper level is smaller. */
++   to = side(2, 4, 4);
++   to.z1 = 2;
++   CHECK(kk_image_blit_valid(&src, &from, &vol, &to));
++   to.z1 = 3;
++   CHECK(!kk_image_blit_valid(&src, &from, &vol, &to));
++   /* The z of a 2D image is not read. */
++   to = side(0, 16, 16);
++   to.z0 = -5;
++   to.z1 = 70;
++   CHECK(kk_image_blit_valid(&src, &from, &dst, &to));
++   /* A 3D image has the one layer. */
++   to = side(0, 16, 16);
++   to.z1 = 8;
++   to.base_layer = 1;
++   CHECK(!kk_image_blit_valid(&src, &from, &vol, &to));
++}
++
++static void
++test_resolve_region(void)
++{
++   const struct kk_image_dims src = dims_2d(1, 1);
++   const struct kk_image_dims dst = dims_2d(3, 2);
++   struct kk_image_resolve_region r = {
++      .src_aspects = 0x1, .src_layer_count = 1, .dst_aspects = 0x1,
++      .dst_layer_count = 1, .width = 16, .height = 16, .depth = 1};
++   CHECK(kk_image_resolve_valid(&src, &dst, &r));
++
++   /* A source of 3D type is not resolved. */
++   const struct kk_image_dims vol = dims_3d(1);
++   CHECK(!kk_image_resolve_valid(&vol, &dst, &r));
++   /* A box that is empty or reaches past either image. */
++   r.width = 0;
++   CHECK(!kk_image_resolve_valid(&src, &dst, &r));
++   r.width = 17;
++   CHECK(!kk_image_resolve_valid(&src, &dst, &r));
++   r.width = r.height = 8;
++   r.dst_mip = 1;
++   CHECK(kk_image_resolve_valid(&src, &dst, &r));
++   r.width = 9;
++   CHECK(!kk_image_resolve_valid(&src, &dst, &r));
++   r.width = 8;
++   r.dst_x = -1;
++   CHECK(!kk_image_resolve_valid(&src, &dst, &r));
++   r.dst_x = 1;
++   CHECK(!kk_image_resolve_valid(&src, &dst, &r));
++   r.dst_x = 0;
++   r.src_y = -1;
++   CHECK(!kk_image_resolve_valid(&src, &dst, &r));
++   r.src_y = 0;
++   /* Levels. */
++   r.dst_mip = 3;
++   CHECK(!kk_image_resolve_valid(&src, &dst, &r));
++   r.dst_mip = 32;
++   CHECK(!kk_image_resolve_valid(&src, &dst, &r));
++   r.dst_mip = 0;
++   r.src_mip = 1;
++   CHECK(!kk_image_resolve_valid(&src, &dst, &r));
++   r.src_mip = 0;
++   /* Aspects: the same on both sides, and no plane. */
++   r.dst_aspects = 0x2;
++   CHECK(!kk_image_resolve_valid(&src, &dst, &r));
++   r.src_aspects = r.dst_aspects = 0x20;
++   CHECK(!kk_image_resolve_valid(&src, &dst, &r));
++   r.src_aspects = r.dst_aspects = 0x1;
++   /* A 3D destination takes the slices in its depth. */
++   r.width = r.height = 8;
++   r.dst_z = 0;
++   r.depth = 8;
++   CHECK(kk_image_resolve_valid(&src, &vol, &r));
++   r.depth = 9;
++   CHECK(!kk_image_resolve_valid(&src, &vol, &r));
++   r.depth = 2;
++   r.dst_z = 7;
++   CHECK(!kk_image_resolve_valid(&src, &vol, &r));
++   r.dst_z = -1;
++   CHECK(!kk_image_resolve_valid(&src, &vol, &r));
++   r.dst_z = 0;
++   r.depth = 0;
++   CHECK(!kk_image_resolve_valid(&src, &vol, &r));
++   /* The depth of a 2D destination is not read. */
++   r.depth = 77;
++   r.dst_z = 99;
++   CHECK(kk_image_resolve_valid(&src, &dst, &r));
++}
++
++static void
++test_buffer_copy(void)
++{
++   CHECK(kk_buffer_image_offset_valid(0, 4));
++   CHECK(kk_buffer_image_offset_valid(64, 16));
++   CHECK(!kk_buffer_image_offset_valid(2, 4));
++   CHECK(!kk_buffer_image_offset_valid(1, 8));
++   CHECK(!kk_buffer_image_offset_valid(0, 0));
++   CHECK(kk_buffer_image_stride_valid(4096, 4, 16384));
++   CHECK(kk_buffer_image_stride_valid(4 * 16384, 4, 16384));
++   CHECK(!kk_buffer_image_stride_valid(4 * 16384 + 4, 4, 16384));
++   CHECK(!kk_buffer_image_stride_valid(0xfffffffcu, 4, 16384));
++   CHECK(!kk_buffer_image_stride_valid(6, 4, 16384));
++   CHECK(!kk_buffer_image_stride_valid(4, 0, 16384));
++   CHECK(kk_buffer_image_stride_valid(8 * 4096, 8, 16384));
++}
++
++static void
++test_clamp(void)
++{
++   /* A 4x4 block into a level of 2: the edge. */
++   CHECK(kk_image_clamp_extent(0, 4, 2) == 2);
++   CHECK(kk_image_clamp_extent(0, 4, 4) == 4);
++   CHECK(kk_image_clamp_extent(4, 4, 6) == 2);
++   CHECK(kk_image_clamp_extent(4, 4, 8) == 4);
++   CHECK(kk_image_clamp_extent(0, 1, 1) == 1);
++   CHECK(kk_image_clamp_extent(2, 4, 2) == 0);
++   CHECK(kk_image_clamp_extent(9, 4, 2) == 0);
++}
++
++static void
++test_level_size(void)
++{
++   CHECK(kk_image_level_size(16, 0) == 16);
++   CHECK(kk_image_level_size(16, 4) == 1);
++   CHECK(kk_image_level_size(16, 5) == 1);
++   CHECK(kk_image_level_size(0x80000000u, 31) == 1);
++   CHECK(kk_image_level_size(0xffffffffu, 32) == 1);
++   CHECK(kk_image_level_size(0xffffffffu, 0xffffffffu) == 1);
++   CHECK(kk_image_level_size(5, 1) == 2);
++}
++
 +int
 +main(void)
 +{
 +   test_resolve();
 +   test_aspects();
++   test_view_counts();
++   test_blit();
++   test_resolve_region();
++   test_buffer_copy();
++   test_clamp();
++   test_level_size();
 +
 +   if (failures) {
 +      fprintf(stderr, "%u failures\n", failures);

@@ -1,0 +1,1072 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 18:19:36 +0900
+Subject: [PATCH] kosmickrisp: free memory only after the GPU work that used it
+ reports
+
+vkFreeMemory destroyed the buffer behind the memory at once: it left the
+residency set and went back to Metal while a command buffer submitted
+earlier could still read or write it, so a guest that frees memory under
+work in flight let that work touch memory the next allocation owns. The
+same held for every other owner that gave a buffer back: the heaps and
+scratch of a ray tracing build, the staging of an upload, a command
+pool's storage.
+
+kk_destroy_bo now lets go of a buffer only when no work that could use
+it is left. The queue counts the submissions it has begun and ended and
+the commits it has reserved and had reported. A buffer is stamped with
+the submissions begun when it was given up; once they have all ended,
+the commits reserved by then are the ones that could use it, and it is
+due when Metal has reported that many (kk_deferred_release.h states the
+rule as pure code). A submission that begins later finds the memory gone
+from the address space when it checks, and fails. A device without a
+queue, and an idle queue, release at once. A buffer that is not due
+joins a list on the device, swept from a free, an allocation, the start
+of a submission, the release of idle cached memory and the destruction
+of the device, which lets go of what is left. A free takes no lock a
+submission holds. When the pool refuses an allocation, it sweeps and
+waits for the queue to report, in steps of a millisecond and for two
+seconds at most, before it fails: a guest that frees and allocates in a
+loop has memory the GPU is about to give back.
+
+The bytes of imported host memory move from the memory object to the
+buffer, so Metal's count of them drops when the buffer goes. The final
+release of a ray tracing resource the queue has already reported takes
+the immediate path.
+
+Add a test with no device that models the queue: random histories of
+submissions, commits, reports and frees, in which no free is ever due
+while work that could use it is left, and an idle queue holds nothing
+back, plus the order in which the counts are read.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/kosmickrisp/vulkan/kk_bo.c                | 217 +++++++++++-
+ src/kosmickrisp/vulkan/kk_bo.h                |  29 ++
+ src/kosmickrisp/vulkan/kk_deferred_release.h  |  80 +++++
+ src/kosmickrisp/vulkan/kk_device.c            |  49 +++
+ src/kosmickrisp/vulkan/kk_device.h            |  28 ++
+ src/kosmickrisp/vulkan/kk_device_memory.c     |  11 +-
+ src/kosmickrisp/vulkan/kk_device_memory.h     |   4 -
+ src/kosmickrisp/vulkan/kk_queue.c             |  11 +
+ src/kosmickrisp/vulkan/kk_queue.h             |   7 +
+ src/kosmickrisp/vulkan/kk_rt_state.c          |   2 +-
+ src/kosmickrisp/vulkan/meson.build            |  10 +
+ .../vulkan/tests/test_deferred_release.c      | 328 ++++++++++++++++++
+ 12 files changed, 763 insertions(+), 13 deletions(-)
+ create mode 100644 src/kosmickrisp/vulkan/kk_deferred_release.h
+ create mode 100644 src/kosmickrisp/vulkan/tests/test_deferred_release.c
+
+diff --git a/src/kosmickrisp/vulkan/kk_bo.c b/src/kosmickrisp/vulkan/kk_bo.c
+index 0352f85906847afb361facf5b8e4624266559611..810b8b7661750366f79e46af66f305d14cfa4be6 100644
+--- a/src/kosmickrisp/vulkan/kk_bo.c
++++ b/src/kosmickrisp/vulkan/kk_bo.c
+@@ -6,11 +6,13 @@
+ 
+ #include "kk_bo.h"
+ 
++#include "kk_deferred_release.h"
+ #include "kk_device.h"
+ #include "kk_physical_device.h"
+ 
+ #include "kosmickrisp/bridge/mtl_bridge.h"
+ 
++#include "util/os_time.h"
+ #include "util/u_memory.h"
+ 
+ #if DETECT_OS_APPLE
+@@ -59,11 +61,16 @@ kk_alloc_bo_internal(struct kk_device *dev, struct vk_object_base *log_obj,
+ 
+    size_B = align64(size_B, minimum_alignment);
+ 
++   /* Storage given up while work was in flight may be let go by now. */
++   kk_bo_sweep(dev);
++
+    /* The reservation covers the heap from here until Metal counts it, or
+     * refuses it, so allocations that each fit the pool never together pass
+-    * its limit. */
++    * its limit. The pool counts storage that is given up and not yet let
++    * go, so a refusal first gets that back. */
+    const bool reserved = charge && kk_device_pooled(dev);
+-   if (reserved && !kk_device_pool_reserve(dev, size_B)) {
++   if (reserved && !kk_device_pool_reserve(dev, size_B) &&
++       !(kk_bo_reclaim(dev, size_B) && kk_device_pool_reserve(dev, size_B))) {
+       return vk_errorf(log_obj, VK_ERROR_OUT_OF_DEVICE_MEMORY,
+                        "the device memory pool cannot hold %" PRIu64 " bytes",
+                        size_B);
+@@ -175,7 +182,7 @@ kk_alloc_bo_pooled_storage(struct kk_device *dev,
+ }
+ 
+ void
+-kk_destroy_bo(struct kk_device *dev, struct kk_bo *bo)
++kk_destroy_bo_now(struct kk_device *dev, struct kk_bo *bo)
+ {
+    /* We may only have a mapped buffer, for example if the memory was imported
+     * from a host pointer */
+@@ -184,6 +191,10 @@ kk_destroy_bo(struct kk_device *dev, struct kk_bo *bo)
+    else
+       kk_device_remove_buffer_from_residency_set(dev, bo->map);
+ 
++   /* Before the buffer goes, so Metal never counts an import this does not. */
++   if (bo->imported_host_B)
++      kk_imported_host_memory_sub(bo->imported_host_B);
++
+    mtl_release(bo->map);
+ 
+    /* Out of the count before Metal drops the heap, so that a reader never
+@@ -201,6 +212,206 @@ kk_destroy_bo(struct kk_device *dev, struct kk_bo *bo)
+    FREE(bo);
+ }
+ 
++
++/* Storage given up while work that could use it was in flight. */
++struct kk_deferred_bo {
++   struct kk_bo *bo;
++   struct kk_release_stamp stamp;
++};
++
++/* The most a sweep lets go of with the list's lock dropped before it takes the
++ * lock again. */
++#define KK_DEFERRED_SWEEP_BATCH 16
++
++/* The longest the pool's refusal waits for the queue to report storage that
++ * is given up, and the length of each of its sleeps. */
++#define KK_RECLAIM_WAIT_NS (2ull * 1000000000ull)
++#define KK_RECLAIM_SLICE_US 1000
++
++/* The queue's counts, read in the order kk_release_clock asks for. */
++static struct kk_release_clock
++kk_bo_release_clock(struct kk_device *dev)
++{
++   struct kk_release_clock clock = {0};
++   struct kk_queue *queue = &dev->queue;
++
++   clock.begun = p_atomic_read(&queue->submits_begun);
++   clock.ended = p_atomic_read(&queue->submits_ended);
++   const struct kk_queue_progress progress = kk_queue_get_progress(queue);
++   clock.reported = progress.reported;
++   clock.submitted = progress.reported + progress.unreported;
++   return clock;
++}
++
++void
++kk_bo_init_list(struct kk_device *dev)
++{
++   struct kk_deferred_bos *deferred = &dev->deferred_bos;
++
++   simple_mtx_init(&deferred->mutex, mtx_plain);
++   util_dynarray_init(&deferred->list, NULL);
++   deferred->dev = dev;
++   kk_deferred_bos_register(deferred);
++}
++
++void
++kk_bo_finish_list(struct kk_device *dev)
++{
++   struct kk_deferred_bos *deferred = &dev->deferred_bos;
++
++   /* Out of the host's list first, so that no walk of it reaches the device
++    * from here on. */
++   kk_deferred_bos_unregister(deferred);
++
++   /* The queue is finished: nothing it was given can name the storage. */
++   util_dynarray_foreach(&deferred->list, struct kk_deferred_bo, entry)
++      kk_destroy_bo_now(dev, entry->bo);
++   util_dynarray_fini(&deferred->list);
++   simple_mtx_destroy(&deferred->mutex);
++}
++
++uint64_t
++kk_bo_listed_B(struct kk_device *dev)
++{
++   struct kk_deferred_bos *deferred = &dev->deferred_bos;
++
++   simple_mtx_lock(&deferred->mutex);
++   const uint64_t listed_B = deferred->listed_B;
++   simple_mtx_unlock(&deferred->mutex);
++   return listed_B;
++}
++
++uint64_t
++kk_bo_sweep(struct kk_device *dev)
++{
++   struct kk_deferred_bos *deferred = &dev->deferred_bos;
++   uint64_t freed_B = 0;
++
++   if (p_atomic_read(&deferred->count) == 0)
++      return 0;
++
++   /* A queue that is gone has nothing to report: what is listed is let go by
++    * kk_bo_finish_list. */
++   if (!dev->has_queue)
++      return 0;
++
++   const struct kk_release_clock clock = kk_bo_release_clock(dev);
++   struct kk_bo *due[KK_DEFERRED_SWEEP_BATCH];
++   uint32_t due_count;
++
++   do {
++      due_count = 0;
++
++      simple_mtx_lock(&deferred->mutex);
++      /* Whether a submission has ended or a commit has reported tells whether
++       * any entry has come due since the list was last walked. */
++      if (deferred->walked && deferred->walked_ended == clock.ended &&
++          deferred->walked_reported == clock.reported) {
++         simple_mtx_unlock(&deferred->mutex);
++         break;
++      }
++
++      struct kk_deferred_bo *entries = util_dynarray_begin(&deferred->list);
++      const uint32_t count =
++         util_dynarray_num_elements(&deferred->list, struct kk_deferred_bo);
++      uint32_t kept = 0;
++      for (uint32_t i = 0; i < count; i++) {
++         kk_release_stamp_settle(&entries[i].stamp, &clock);
++         if (due_count < KK_DEFERRED_SWEEP_BATCH &&
++             kk_release_stamp_due(&entries[i].stamp, &clock)) {
++            due[due_count++] = entries[i].bo;
++            deferred->listed_B -= entries[i].bo->size_B;
++         } else {
++            entries[kept++] = entries[i];
++         }
++      }
++      deferred->list.size = kept * sizeof(struct kk_deferred_bo);
++      p_atomic_set(&deferred->count, kept);
++      /* A batch that filled leaves entries unwalked. */
++      deferred->walked = due_count < KK_DEFERRED_SWEEP_BATCH;
++      deferred->walked_ended = clock.ended;
++      deferred->walked_reported = clock.reported;
++      simple_mtx_unlock(&deferred->mutex);
++
++      /* The residency set's lock and Metal's releases are taken with the
++       * list's lock dropped. */
++      for (uint32_t i = 0; i < due_count; i++) {
++         freed_B += due[i]->size_B;
++         kk_destroy_bo_now(dev, due[i]);
++      }
++   } while (due_count == KK_DEFERRED_SWEEP_BATCH);
++
++   return freed_B;
++}
++
++bool
++kk_bo_reclaim(struct kk_device *dev, uint64_t size_B)
++{
++   uint64_t freed_B = kk_bo_sweep(dev);
++   const uint64_t deadline = os_time_get_nano() + KK_RECLAIM_WAIT_NS;
++
++   /* The queue reports the work that uses the storage that is still listed,
++    * which is all this waits for. A lost device reports nothing more. */
++   while (freed_B < size_B && p_atomic_read(&dev->deferred_bos.count) != 0 &&
++          !vk_device_is_lost(&dev->vk) && os_time_get_nano() < deadline) {
++      os_time_sleep(KK_RECLAIM_SLICE_US);
++      freed_B += kk_bo_sweep(dev);
++   }
++
++   return freed_B >= size_B;
++}
++
++void
++kk_destroy_bo(struct kk_device *dev, struct kk_bo *bo)
++{
++   /* Without a queue, or once it is finished, no work uses the storage. */
++   if (!dev->has_queue) {
++      kk_destroy_bo_now(dev, bo);
++      return;
++   }
++
++   /* The storage left the address space, if it was in it, before this: the
++    * fence pairs with the one a submission makes after it is counted, so a
++    * submission that is not among those counted below checks its memory after
++    * the storage left, and fails. */
++   __atomic_thread_fence(__ATOMIC_SEQ_CST);
++
++   struct kk_release_clock clock = kk_bo_release_clock(dev);
++   struct kk_release_stamp stamp = kk_release_stamp_new(&clock);
++   if (kk_release_stamp_due(&stamp, &clock)) {
++      kk_destroy_bo_now(dev, bo);
++      kk_bo_sweep(dev);
++      return;
++   }
++
++   /* The clock is read again with the list held, so that the entry is no
++    * older than the last walk of the list, which then has no reason to look
++    * for it before the queue moves on. */
++   struct kk_deferred_bos *deferred = &dev->deferred_bos;
++   simple_mtx_lock(&deferred->mutex);
++   clock = kk_bo_release_clock(dev);
++   stamp = kk_release_stamp_new(&clock);
++   const bool due = kk_release_stamp_due(&stamp, &clock);
++   struct kk_deferred_bo *entry =
++      due ? NULL : util_dynarray_grow(&deferred->list, struct kk_deferred_bo, 1);
++   if (entry != NULL) {
++      *entry = (struct kk_deferred_bo){.bo = bo, .stamp = stamp};
++      deferred->listed_B += bo->size_B;
++      p_atomic_inc(&deferred->count);
++   }
++   simple_mtx_unlock(&deferred->mutex);
++
++   if (due) {
++      kk_destroy_bo_now(dev, bo);
++   } else if (entry == NULL) {
++      /* Never let go of what work may use: it stays until the device goes, as
++       * the list of retired acceleration structure storage does. */
++      mesa_loge("kosmickrisp: storage could not be listed for release");
++   }
++
++   kk_bo_sweep(dev);
++}
++
+ VkResult
+ kk_bo_map_placed(struct kk_device *dev, struct kk_bo *bo, void **addr)
+ {
+diff --git a/src/kosmickrisp/vulkan/kk_bo.h b/src/kosmickrisp/vulkan/kk_bo.h
+index f192625effc7c9294c714384ee476e077c6ed268..91335065e590a86ae97738b6da020ee990b08a3c 100644
+--- a/src/kosmickrisp/vulkan/kk_bo.h
++++ b/src/kosmickrisp/vulkan/kk_bo.h
+@@ -38,6 +38,9 @@ struct kk_bo {
+    bool imported;
+    /* The heap's storage is private: cpu is NULL and nothing may map it. */
+    bool is_private;
++   /* The bytes of host memory the buffer was imported over, which the device
++    * counts as imported until the buffer is released, or 0. */
++   uint64_t imported_host_B;
+ };
+ 
+ struct kk_ptr {
+@@ -75,8 +78,34 @@ VkResult kk_alloc_bo_pooled_storage(struct kk_device *dev,
+                                     enum kk_bo_storage storage,
+                                     struct kk_bo **bo_out);
+ 
++/* Gives the storage up. Work already given to the GPU may still read or write
++ * it (a submission that began before the memory was freed, or a commit Metal
++ * has not reported on), so the storage is let go once the work that could use
++ * it has reported: at once on an idle queue, and otherwise from the next
++ * kk_bo_sweep. See kk_deferred_release.h. */
+ void kk_destroy_bo(struct kk_device *dev, struct kk_bo *bo);
+ 
++/* Lets the storage go now: for storage the caller knows no work uses. */
++void kk_destroy_bo_now(struct kk_device *dev, struct kk_bo *bo);
++
++/* The bytes of storage on the list of storage given up while work was in
++ * flight, and the sweep that lets go what is no longer used, returning the
++ * bytes it freed. A sweep with nothing listed is one atomic read; one with no
++ * report since the last does not walk the list. */
++uint64_t kk_bo_listed_B(struct kk_device *dev);
++uint64_t kk_bo_sweep(struct kk_device *dev);
++
++/* The device's pool refused `size_B`: sweeps and, while storage given up
++ * stays listed, waits for the queue to report it (a bounded wait, since the
++ * pool counts the listed bytes) until `size_B` bytes have been freed. Returns
++ * whether it did. */
++bool kk_bo_reclaim(struct kk_device *dev, uint64_t size_B);
++
++/* The device's list: created with the device, released once the queue is
++ * finished (kk_bo_finish_list lets go of everything on it). */
++void kk_bo_init_list(struct kk_device *dev);
++void kk_bo_finish_list(struct kk_device *dev);
++
+ VkResult kk_bo_map_placed(struct kk_device *dev, struct kk_bo *bo, void **addr);
+ VkResult kk_bo_unmap(struct kk_device *dev, struct kk_bo *bo, void *addr,
+                      bool reserved);
+diff --git a/src/kosmickrisp/vulkan/kk_deferred_release.h b/src/kosmickrisp/vulkan/kk_deferred_release.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..29564bee12924361d328afe6d13491cb464161da
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/kk_deferred_release.h
+@@ -0,0 +1,80 @@
++/*
++ * Copyright 2026 Google LLC
++ * SPDX-License-Identifier: MIT
++ */
++
++#ifndef KK_DEFERRED_RELEASE_H
++#define KK_DEFERRED_RELEASE_H 1
++
++/* When memory that work given to the GPU may still use can be let go.
++ *
++ * The queue counts its submissions (a submission is one vkQueueSubmit the
++ * driver runs, begun before it checks the memory its command buffers name and
++ * ended after its last Metal commit reserved a serial) and its Metal commits
++ * (a serial is reserved before each is made and reported once, when Metal is
++ * done with it). Memory given up at a moment is used by the commits of the
++ * submissions that had begun by then, and by no other: a submission that begins
++ * later finds the memory gone when it checks. Those submissions have all
++ * ended once the count of ended ones reaches the count of begun ones the memory
++ * was given up at (its ticket), and the commits they made are then all among
++ * those reserved: the memory is let go once that many commits have been
++ * reported. Only the C library headers, so that tests can include it. */
++
++#include <stdbool.h>
++#include <stdint.h>
++
++/* What the queue says at one moment. The counts of submissions are read
++ * before the counts of commits, so that every commit of a submission that
++ * `ended` counts is among those `submitted` counts. */
++struct kk_release_clock {
++   /* Submissions begun, and ended. Both only grow, `ended` never passes
++    * `begun`, and only one submission runs at a time. */
++   uint64_t begun;
++   uint64_t ended;
++   /* Commits Metal has reported on, and commits reserved. A queue reports in
++    * the order it was given work. */
++   uint64_t reported;
++   uint64_t submitted;
++};
++
++/* Where memory that was given up stands. */
++struct kk_release_stamp {
++   /* The submissions that had begun when the memory was given up. */
++   uint64_t ticket;
++   /* Once they have all ended, the commits reserved by then: the memory is
++    * let go once this many have been reported. */
++   bool stamped;
++   uint64_t serial;
++};
++
++/* Brings a stamp up to the clock: when the submissions it waits for have all
++ * ended, the commits reserved by now include every one of theirs. */
++static inline void
++kk_release_stamp_settle(struct kk_release_stamp *stamp,
++                        const struct kk_release_clock *clock)
++{
++   if (!stamp->stamped && clock->ended >= stamp->ticket) {
++      stamp->stamped = true;
++      stamp->serial = clock->submitted;
++   }
++}
++
++/* The stamp of memory given up now. */
++static inline struct kk_release_stamp
++kk_release_stamp_new(const struct kk_release_clock *clock)
++{
++   struct kk_release_stamp stamp = {.ticket = clock->begun};
++   kk_release_stamp_settle(&stamp, clock);
++   return stamp;
++}
++
++/* Whether no work that could use the memory is left: the submissions that
++ * could name it have ended and what they committed has been reported. */
++static inline bool
++kk_release_stamp_due(const struct kk_release_stamp *stamp,
++                     const struct kk_release_clock *clock)
++{
++   return stamp->stamped && clock->reported >= stamp->serial;
++}
++
++#endif
+diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
+index 3c860bc196ede72cd51ae69c042a6de0bd3382c8..ae340946e91adf4ba1c436837300ec7ca8dafb74 100644
+--- a/src/kosmickrisp/vulkan/kk_device.c
++++ b/src/kosmickrisp/vulkan/kk_device.c
+@@ -411,6 +411,34 @@ kk_command_allocator_cache_trim(struct kk_command_allocator_cache *cache,
+    return bytes;
+ }
+ 
++/* Every device that may have storage given up and not yet let go (kk_bo.h).
++ * The lock stays held across a walk, which keeps the devices alive: a device
++ * leaves the list, under the same lock, before its queue's storage is let go
++ * of at teardown. */
++static simple_mtx_t kk_deferred_bos_mutex = SIMPLE_MTX_INITIALIZER;
++static struct list_head kk_deferred_bos_devices = {&kk_deferred_bos_devices,
++                                                   &kk_deferred_bos_devices};
++
++void
++kk_deferred_bos_register(struct kk_deferred_bos *deferred)
++{
++   simple_mtx_lock(&kk_deferred_bos_mutex);
++   list_addtail(&deferred->link, &kk_deferred_bos_devices);
++   deferred->registered = true;
++   simple_mtx_unlock(&kk_deferred_bos_mutex);
++}
++
++void
++kk_deferred_bos_unregister(struct kk_deferred_bos *deferred)
++{
++   simple_mtx_lock(&kk_deferred_bos_mutex);
++   if (deferred->registered) {
++      list_del(&deferred->link);
++      deferred->registered = false;
++   }
++   simple_mtx_unlock(&kk_deferred_bos_mutex);
++}
++
+ PUBLIC uint64_t
+ kk_release_cached_memory(void)
+ {
+@@ -431,6 +459,16 @@ kk_release_idle_cached_memory(uint64_t min_idle_ns)
+       bytes += kk_command_allocator_cache_trim(cache, min_idle_ns);
+    }
+    simple_mtx_unlock(&kk_allocator_caches_mutex);
++
++   /* Storage a device gave up while work was in flight and that work has
++    * since reported is let go too, so an idle device keeps none of it. It is
++    * not counted in the bytes returned, which are command storage. */
++   simple_mtx_lock(&kk_deferred_bos_mutex);
++   list_for_each_entry(struct kk_deferred_bos, deferred,
++                       &kk_deferred_bos_devices, link) {
++      kk_bo_sweep(deferred->dev);
++   }
++   simple_mtx_unlock(&kk_deferred_bos_mutex);
+    return bytes;
+ }
+ 
+@@ -517,6 +555,7 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
+ 
+    simple_mtx_init(&dev->address_space.mutex, mtx_plain);
+    list_inithead(&dev->address_space.allocations);
++   kk_bo_init_list(dev);
+    simple_mtx_init(&dev->heap_lock, mtx_plain);
+    simple_mtx_init(&dev->rt_lock, mtx_plain);
+    simple_mtx_init(&dev->as_pending_lock, mtx_plain);
+@@ -563,11 +602,13 @@ fail_query_table:
+ fail_meta:
+    kk_device_finish_meta(dev);
+ fail_mem_cache:
++   kk_deferred_bos_unregister(&dev->deferred_bos);
+    if (dev->has_queue) {
+       kk_queue_finish(dev, &dev->queue);
+       dev->has_queue = false;
+    }
+ fail_vab_memory:
++   kk_bo_finish_list(dev);
+    simple_mtx_destroy(&dev->rt_lock);
+    simple_mtx_destroy(&dev->as_pending_lock);
+    simple_mtx_destroy(&dev->heap_lock);
+@@ -602,6 +643,10 @@ kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
+       mtl_stop_gpu_capture();
+    }
+ 
++   /* Out of the host's list of devices to let storage go of, before the queue
++    * that list reads is finished. */
++   kk_deferred_bos_unregister(&dev->deferred_bos);
++
+    /* The queue goes first: until it is finished, the completion of a replayed
+     * submission can still reset its command buffer, which reaches the
+     * resources destroyed below. */
+@@ -610,6 +655,10 @@ kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
+       dev->has_queue = false;
+    }
+ 
++   /* Nothing the queue was given can name what was given up while it ran: the
++    * rest is let go now, and what is given up from here on is let go at once. */
++   kk_bo_finish_list(dev);
++
+    /* Meta first since it may destroy Vulkan objects */
+    kk_device_finish_meta(dev);
+    kk_device_finish_lib(dev);
+diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
+index 794905b179d3cf83d6c33d449ddb3537a8f8eb33..693a0c72bc863c8133d9de0d264036c843bd4c4c 100644
+--- a/src/kosmickrisp/vulkan/kk_device.h
++++ b/src/kosmickrisp/vulkan/kk_device.h
+@@ -172,6 +172,28 @@ uint64_t
+ kk_command_allocator_cache_trim(struct kk_command_allocator_cache *cache,
+                                 uint64_t min_idle_ns);
+ 
++/* The storage the device gave up while work that could use it was in flight,
++ * in the order it was given up, until that work has reported (see kk_bo.h and
++ * kk_deferred_release.h). */
++struct kk_deferred_bos {
++   simple_mtx_t mutex;
++   struct util_dynarray list;
++   /* The length of the list and its bytes; the length may be read without the
++    * mutex, which is how a sweep with nothing listed costs one read. */
++   int count;
++   uint64_t listed_B;
++   /* What the queue had ended and reported when the list was last walked: a
++    * walk finds nothing new while neither has moved. */
++   bool walked;
++   uint64_t walked_ended;
++   uint64_t walked_reported;
++   /* In the list of devices kk_release_cached_memory() walks, from the
++    * device's creation until its queue is finished. */
++   struct list_head link;
++   bool registered;
++   struct kk_device *dev;
++};
++
+ struct kk_device {
+    struct vk_device vk;
+ 
+@@ -210,6 +232,7 @@ struct kk_device {
+ 
+    bool has_queue;
+    struct kk_queue queue;
++   struct kk_deferred_bos deferred_bos;
+ 
+    struct vk_meta_device meta;
+ 
+@@ -295,6 +318,11 @@ VkResult kk_device_init_lib(struct kk_device *dev);
+ void kk_device_finish_lib(struct kk_device *dev);
+ VkResult kk_linked_graphics_pipeline_cache_init(struct kk_device *dev);
+ void kk_linked_graphics_pipeline_cache_finish(struct kk_device *dev);
++/* The devices whose given-up storage kk_release_cached_memory() lets go of
++ * when it can. A device is on the list from kk_bo_init_list until its queue is
++ * finished (kk_bo_finish_list). */
++void kk_deferred_bos_register(struct kk_deferred_bos *deferred);
++void kk_deferred_bos_unregister(struct kk_deferred_bos *deferred);
+ void kk_device_add_heap_to_residency_set(struct kk_device *dev, mtl_heap *heap);
+ /* Drops a reference to a geometry heap, freeing it with the last one. */
+ void kk_geometry_heap_unref(struct kk_device *dev,
+diff --git a/src/kosmickrisp/vulkan/kk_device_memory.c b/src/kosmickrisp/vulkan/kk_device_memory.c
+index c0a076eb7a8826d7d7e027738f5cca09edeef8f2..0269fa948f229087e2cf49b050df1b0785a5fb8f 100644
+--- a/src/kosmickrisp/vulkan/kk_device_memory.c
++++ b/src/kosmickrisp/vulkan/kk_device_memory.c
+@@ -157,8 +157,8 @@ kk_AllocateMemory(VkDevice device, const VkMemoryAllocateInfo *pAllocateInfo,
+          /* Metal counts the buffer in the device's allocation at its full
+           * size; the import is the host's memory, not one the pool charges. */
+          if (mem->bo->map) {
+-            mem->imported_host_B = mem->bo->size_B;
+-            kk_imported_host_memory_add(mem->imported_host_B);
++            mem->bo->imported_host_B = mem->bo->size_B;
++            kk_imported_host_memory_add(mem->bo->imported_host_B);
+          }
+       }
+ 
+@@ -225,9 +225,10 @@ kk_FreeMemory(VkDevice device, VkDeviceMemory _mem,
+                              mem->bo->gpu, mem->bo->size_B,
+                              VK_DEVICE_ADDRESS_BINDING_TYPE_UNBIND_EXT);
+ 
+-   /* Before the buffer goes, so Metal never counts an import this does not. */
+-   if (mem->imported_host_B)
+-      kk_imported_host_memory_sub(mem->imported_host_B);
++   /* The storage is let go once the work that could use it has reported: at
++    * once on an idle queue, and otherwise from a later sweep (kk_bo.h). The
++    * address space no longer names it, so no command buffer recorded after
++    * this, and none submitted after it, reaches it. */
+    kk_destroy_bo(dev, mem->bo);
+ 
+    vk_device_memory_destroy(&dev->vk, pAllocator, &mem->vk);
+diff --git a/src/kosmickrisp/vulkan/kk_device_memory.h b/src/kosmickrisp/vulkan/kk_device_memory.h
+index 2089eaf0471e7631dcd0050079c3206f8cd3c6d5..81e0224801ee0d62114d38d34a8ff6cb161f927e 100644
+--- a/src/kosmickrisp/vulkan/kk_device_memory.h
++++ b/src/kosmickrisp/vulkan/kk_device_memory.h
+@@ -22,10 +22,6 @@ struct kk_device_memory {
+    struct kk_bo *bo;
+    void *map;
+    struct list_head address_space_link;
+-   /* The bytes of host memory this allocation imports by pointer and the
+-    * process-wide count includes (kk_imported_host_memory_bytes()), else
+-    * zero. */
+-   uint64_t imported_host_B;
+ };
+ 
+ struct kk_device_address {
+diff --git a/src/kosmickrisp/vulkan/kk_queue.c b/src/kosmickrisp/vulkan/kk_queue.c
+index 63dffc621857a76b299bbe9d75950458d0e9c5c9..d24433737519c7c2d6b4ba7c5a607de5ff304b27 100644
+--- a/src/kosmickrisp/vulkan/kk_queue.c
++++ b/src/kosmickrisp/vulkan/kk_queue.c
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include "kk_queue.h"
++#include "kk_bo.h"
+ #include "kk_buffer.h"
+ #include "kk_cmd_buffer.h"
+ #include "kk_debug.h"
+@@ -1309,8 +1310,18 @@ kk_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
+    if (!kk_exit_submit_begin())
+       return VK_ERROR_DEVICE_LOST;
+ 
++   /* Storage that was given up while earlier work ran may be let go by now. */
++   kk_bo_sweep(kk_queue_device(queue));
++
+    mtx_lock(&queue->submit_mutex);
++   /* The submission is counted before the first command buffer's memory is
++    * checked (kk_cmd_memory_is_held), and the fence pairs with the one in
++    * kk_destroy_bo: storage given up before that check is either found gone
++    * by it, or this submission is among those the storage waits for. */
++   p_atomic_inc(&queue->submits_begun);
++   __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    VkResult result = kk_queue_submit_locked(queue, submit);
++   p_atomic_inc(&queue->submits_ended);
+    mtx_unlock(&queue->submit_mutex);
+    kk_exit_submit_end();
+    return result;
+diff --git a/src/kosmickrisp/vulkan/kk_queue.h b/src/kosmickrisp/vulkan/kk_queue.h
+index 1cc89d55f6ab9e29c3d74aea8479f31bac67fb0a..d5fecbe22bc828f8bfe35940d847cb6fe9ec25d4 100644
+--- a/src/kosmickrisp/vulkan/kk_queue.h
++++ b/src/kosmickrisp/vulkan/kk_queue.h
+@@ -104,6 +104,13 @@ struct kk_queue {
+     * the queue (kk_queue_probe) neither interleaves with a submission nor
+     * races the queue's replacement. */
+    mtx_t submit_mutex;
++   /* The submissions the driver has begun and ended: counted inside
++    * submit_mutex, so they are one at a time, and read by whoever gives up
++    * storage a submission may name (kk_bo.h). A submission is begun before it
++    * checks the memory its command buffers name and ended once its last
++    * commit reserved a serial. */
++   uint64_t submits_begun;
++   uint64_t submits_ended;
+    struct mtl_command_queue *mtl_handle;
+    /* Held to read the handle from any thread but the submit thread, and by
+     * the submit thread to replace it. */
+diff --git a/src/kosmickrisp/vulkan/kk_rt_state.c b/src/kosmickrisp/vulkan/kk_rt_state.c
+index 1fbf52d5602f0248ef865bb87bb63c1f5f634a0c..3a58c7570f31fdd6aff6a68e7575d177e6e2ee76 100644
+--- a/src/kosmickrisp/vulkan/kk_rt_state.c
++++ b/src/kosmickrisp/vulkan/kk_rt_state.c
+@@ -339,7 +339,7 @@ rt_settle_locked(struct kk_device *dev, struct kk_rt_state *rt)
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < count; i++) {
+       if (list[i].serial <= reported)
+-         kk_destroy_bo(dev, list[i].bo);
++         kk_destroy_bo_now(dev, list[i].bo);
+       else
+          list[kept++] = list[i];
+    }
+diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
+index d1be683e58538c598d7c8a7ec33e42d4cbd1ebc9..ed61d014764f693cc97c3072c5fb6160291fc127 100644
+--- a/src/kosmickrisp/vulkan/meson.build
++++ b/src/kosmickrisp/vulkan/meson.build
+@@ -2026,6 +2026,16 @@ if with_tests
+     suite : ['kosmickrisp'],
+   )
+ 
++  test(
++    'kosmickrisp_deferred_release',
++    executable(
++      'test_kosmickrisp_deferred_release',
++      files('tests/test_deferred_release.c'),
++      include_directories : [inc_include, inc_src],
++    ),
++    suite : ['kosmickrisp'],
++  )
++
+   test(
+     'kosmickrisp_image_range',
+     executable(
+diff --git a/src/kosmickrisp/vulkan/tests/test_deferred_release.c b/src/kosmickrisp/vulkan/tests/test_deferred_release.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..f6309f7d8d2469e6ff39c1ef50c6f54139f48d7d
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/tests/test_deferred_release.c
+@@ -0,0 +1,328 @@
++/*
++ * Copyright 2026 Google LLC
++ * SPDX-License-Identifier: MIT
++ */
++
++/* When memory a guest freed can be let go (kk_deferred_release.h), against a
++ * model of the queue that knows what each commit could use.
++ *
++ * The model runs one submission at a time, as the queue does. A submission
++ * begins (counted), then checks the memory its command buffers name, then
++ * reserves and commits one serial per command buffer, then ends; commits are
++ * reported in order, at any time after they are reserved. Memory is freed at
++ * any moment between those steps: it leaves the address space, and is
++ * stamped. A commit can use the memory when its submission checked before the
++ * memory left.
++ *
++ * - Safety: a stamp is never due while a commit that checked before the
++ *   memory left is not yet reported, whatever the interleaving, including a
++ *   clock whose two halves were read at different moments (the submission
++ *   counts first).
++ * - Liveness: once the queue is idle and everything is reported, every stamp
++ *   is due, and an idle queue stamps new memory due at once.
++ * - The two halves read in the wrong order are caught by the same model, so
++ *   the safety check is not vacuous. */
++
++#include "kosmickrisp/vulkan/kk_deferred_release.h"
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#define CHECK(x)                                                               \
++   do {                                                                        \
++      if (!(x)) {                                                              \
++         fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x);               \
++         exit(1);                                                              \
++      }                                                                        \
++   } while (0)
++
++#define MAX_SUBMISSIONS 12
++#define MAX_COMMITS 4
++#define MAX_FREES 6
++
++enum phase {
++   IDLE,
++   BEGUN,   /* counted, has not checked yet */
++   CHECKED, /* checked memory */
++   ENDED,
++};
++
++struct queue {
++   uint64_t begun, ended, submitted, reported;
++   enum phase phase;
++   int submissions;
++   /* The submission that runs: its commits to make, and the serial of the
++    * first of those it made. */
++   int to_commit;
++   /* Per serial (1-based): the frees it could use. */
++   uint32_t uses[MAX_SUBMISSIONS * MAX_COMMITS + 1];
++   /* Frees that have taken place, in order, and each one's stamp. */
++   int frees;
++   struct kk_release_stamp stamp[MAX_FREES];
++   /* The frees the running submission checked before. */
++   uint32_t checked_before;
++};
++
++static uint64_t rng = 88172645463325252ull;
++
++static unsigned
++rnd(unsigned n)
++{
++   rng ^= rng << 13;
++   rng ^= rng >> 7;
++   rng ^= rng << 17;
++   return (unsigned)(rng % n);
++}
++
++static struct kk_release_clock
++clock_of(const struct queue *q)
++{
++   return (struct kk_release_clock){
++      .begun = q->begun,
++      .ended = q->ended,
++      .reported = q->reported,
++      .submitted = q->submitted,
++   };
++}
++
++static bool
++do_begin(struct queue *q)
++{
++   if ((q->phase != IDLE && q->phase != ENDED) ||
++       q->submissions >= MAX_SUBMISSIONS)
++      return false;
++   q->phase = BEGUN;
++   q->submissions++;
++   q->begun++;
++   q->to_commit = 1 + (int)rnd(MAX_COMMITS);
++   return true;
++}
++
++static bool
++do_check(struct queue *q)
++{
++   if (q->phase != BEGUN)
++      return false;
++   q->phase = CHECKED;
++   /* What it checked is what has not left yet: a free that comes later
++    * takes away memory this check found. */
++   q->checked_before = 0;
++   for (int i = q->frees; i < MAX_FREES; i++)
++      q->checked_before |= 1u << i;
++   return true;
++}
++
++static bool
++do_commit(struct queue *q)
++{
++   if (q->phase != CHECKED || q->to_commit == 0)
++      return false;
++   q->submitted++;
++   q->uses[q->submitted] = q->checked_before;
++   q->to_commit--;
++   return true;
++}
++
++static bool
++do_end(struct queue *q)
++{
++   if (q->phase != CHECKED || q->to_commit != 0)
++      return false;
++   q->phase = ENDED;
++   q->ended++;
++   return true;
++}
++
++static bool
++do_report(struct queue *q)
++{
++   if (q->reported >= q->submitted)
++      return false;
++   q->reported++;
++   return true;
++}
++
++/* A step the queue takes, chosen at random. Returns false when it could not
++ * take the one it chose. */
++static bool
++step(struct queue *q)
++{
++   switch (rnd(5)) {
++   case 0:
++      return do_begin(q);
++   case 1:
++      return do_check(q);
++   case 2:
++      return do_commit(q);
++   case 3:
++      return do_end(q);
++   default:
++      return do_report(q);
++   }
++}
++
++/* The frees the commits not yet reported could use. */
++static uint32_t
++in_flight_uses(const struct queue *q)
++{
++   uint32_t uses = 0;
++   for (uint64_t s = q->reported + 1; s <= q->submitted; s++)
++      uses |= q->uses[s];
++   /* A submission that has checked and has commits to make could use them
++    * too: nothing is due until it ended, which `ended` says. */
++   if (q->phase == CHECKED)
++      uses |= q->checked_before;
++   return uses;
++}
++
++/* The clock read as the driver reads it: the submission counts, then the
++ * commit counts, with the queue running on between. `wrong` reads the
++ * commits first. */
++static struct kk_release_clock
++skewed_clock(struct queue *q, bool wrong)
++{
++   struct kk_release_clock clock;
++   if (!wrong) {
++      clock.begun = q->begun;
++      clock.ended = q->ended;
++      const unsigned n = rnd(4);
++      for (unsigned i = 0; i < n; i++)
++         step(q);
++      clock.reported = q->reported;
++      clock.submitted = q->submitted;
++   } else {
++      clock.reported = q->reported;
++      clock.submitted = q->submitted;
++      const unsigned n = rnd(4);
++      for (unsigned i = 0; i < n; i++)
++         step(q);
++      clock.begun = q->begun;
++      clock.ended = q->ended;
++   }
++   return clock;
++}
++
++/* Runs one random history. Returns whether a stamp was ever due while it
++ * could still be used. */
++static bool
++run(bool wrong_order)
++{
++   struct queue q;
++   memset(&q, 0, sizeof(q));
++   bool unsafe = false;
++
++   for (int iter = 0; iter < 300; iter++) {
++      /* Sweep the stamps already made. */
++      struct kk_release_clock sweep = skewed_clock(&q, wrong_order);
++      for (int i = 0; i < q.frees; i++) {
++         kk_release_stamp_settle(&q.stamp[i], &sweep);
++         if (kk_release_stamp_due(&q.stamp[i], &sweep) &&
++             (in_flight_uses(&q) & (1u << i)))
++            unsafe = true;
++      }
++
++      if (q.frees < MAX_FREES && rnd(5) == 0) {
++         /* The memory leaves the address space, and is stamped. */
++         const int free_index = q.frees++;
++         struct kk_release_clock clock = skewed_clock(&q, wrong_order);
++         q.stamp[free_index] = kk_release_stamp_new(&clock);
++         if (kk_release_stamp_due(&q.stamp[free_index], &clock) &&
++             (in_flight_uses(&q) & (1u << free_index)))
++            unsafe = true;
++      }
++
++      step(&q);
++   }
++
++   /* The queue finishes what it has begun and reports it. */
++   do_check(&q);
++   while (do_commit(&q))
++      ;
++   do_end(&q);
++   while (do_report(&q))
++      ;
++   struct kk_release_clock idle = clock_of(&q);
++   for (int i = 0; i < q.frees; i++) {
++      kk_release_stamp_settle(&q.stamp[i], &idle);
++      /* Liveness: an idle, reported queue holds nothing back. */
++      CHECK(kk_release_stamp_due(&q.stamp[i], &idle));
++   }
++   return unsafe;
++}
++
++static void
++test_idle_queue_is_due_at_once(void)
++{
++   /* Nothing begun, or everything begun has ended and reported. */
++   struct kk_release_clock clock = {0};
++   struct kk_release_stamp stamp = kk_release_stamp_new(&clock);
++   CHECK(kk_release_stamp_due(&stamp, &clock));
++
++   clock = (struct kk_release_clock){.begun = 7, .ended = 7, .reported = 12,
++                                     .submitted = 12};
++   stamp = kk_release_stamp_new(&clock);
++   CHECK(kk_release_stamp_due(&stamp, &clock));
++}
++
++static void
++test_running_submission_holds_the_memory(void)
++{
++   /* A submission that began (and checked) before the memory left is still
++    * running: nothing is stamped, however much was reported. */
++   struct kk_release_clock clock = {.begun = 3, .ended = 2, .reported = 9,
++                                    .submitted = 9};
++   struct kk_release_stamp stamp = kk_release_stamp_new(&clock);
++   CHECK(!stamp.stamped);
++   CHECK(!kk_release_stamp_due(&stamp, &clock));
++
++   /* It ends having made commits 10 and 11: those are waited for. */
++   clock = (struct kk_release_clock){.begun = 3, .ended = 3, .reported = 9,
++                                     .submitted = 11};
++   kk_release_stamp_settle(&stamp, &clock);
++   CHECK(stamp.stamped);
++   CHECK(stamp.serial == 11);
++   CHECK(!kk_release_stamp_due(&stamp, &clock));
++   clock.reported = 10;
++   CHECK(!kk_release_stamp_due(&stamp, &clock));
++   clock.reported = 11;
++   CHECK(kk_release_stamp_due(&stamp, &clock));
++
++   /* Commits another submission made afterwards do not matter. */
++   clock = (struct kk_release_clock){.begun = 4, .ended = 3, .reported = 11,
++                                     .submitted = 15};
++   CHECK(kk_release_stamp_due(&stamp, &clock));
++}
++
++static void
++test_stamp_is_final_once_taken(void)
++{
++   struct kk_release_clock clock = {.begun = 1, .ended = 1, .reported = 0,
++                                    .submitted = 2};
++   struct kk_release_stamp stamp = kk_release_stamp_new(&clock);
++   CHECK(stamp.stamped && stamp.serial == 2);
++   clock.submitted = 40;
++   kk_release_stamp_settle(&stamp, &clock);
++   CHECK(stamp.serial == 2);
++}
++
++int
++main(void)
++{
++   test_idle_queue_is_due_at_once();
++   test_running_submission_holds_the_memory();
++   test_stamp_is_final_once_taken();
++
++   for (int i = 0; i < 20000; i++)
++      CHECK(!run(false));
++
++   /* The commit counts read before the submission counts is not safe: the
++    * model must find a case, or it cannot tell the orders apart. */
++   bool found = false;
++   for (int i = 0; i < 20000 && !found; i++)
++      found = run(true);
++   CHECK(found);
++
++   printf("kosmickrisp deferred release: ok\n");
++   return 0;
++}

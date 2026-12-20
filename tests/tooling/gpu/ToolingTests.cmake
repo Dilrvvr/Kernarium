@@ -158,6 +158,14 @@ uml_add_tooling_test(
 )
 
 uml_add_tooling_test(
+    NAME vulkan-deferred-release
+    COMMAND ${Python3_EXECUTABLE}
+        ${PROJECT_SOURCE_DIR}/tests/tooling/gpu/test_vk_deferred_release.py
+    LABELS gpu;vulkan
+    TIMEOUT 120
+)
+
+uml_add_tooling_test(
     NAME vulkan-image-range
     COMMAND ${Python3_EXECUTABLE}
         ${PROJECT_SOURCE_DIR}/tests/tooling/gpu/test_vk_image_range.py

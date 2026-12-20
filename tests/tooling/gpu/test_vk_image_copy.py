@@ -98,7 +98,8 @@ enum pipe_format {
    PIPE_FORMAT_NONE, PIPE_FORMAT_R8_UNORM, PIPE_FORMAT_R8G8B8A8_UNORM, PIPE_FORMAT_R32_UINT,
    PIPE_FORMAT_R32G32_UINT, PIPE_FORMAT_R32G32B32A32_FLOAT, PIPE_FORMAT_DXT1_RGBA,
    PIPE_FORMAT_R8G8_UNORM, PIPE_FORMAT_Z32_FLOAT, PIPE_FORMAT_S8_UINT,
-   PIPE_FORMAT_Z32_FLOAT_S8X24_UINT, PIPE_FORMAT_Z16_UNORM,
+   PIPE_FORMAT_Z32_FLOAT_S8X24_UINT, PIPE_FORMAT_Z16_UNORM, PIPE_FORMAT_R32G32B32A32_UINT,
+   PIPE_FORMAT_R8_UINT, PIPE_FORMAT_R8G8_UINT,
 };
 static uint32_t util_format_get_blockwidth(enum pipe_format f) { return f == PIPE_FORMAT_DXT1_RGBA ? 4 : 1; }
 static uint32_t util_format_get_blockheight(enum pipe_format f) { return f == PIPE_FORMAT_DXT1_RGBA ? 4 : 1; }
@@ -106,11 +107,11 @@ static uint32_t util_format_get_blockdepth(enum pipe_format f) { (void)f; return
 static uint32_t util_format_get_blocksize(enum pipe_format f)
 {
    switch (f) {
-   case PIPE_FORMAT_R8_UNORM: case PIPE_FORMAT_S8_UINT: return 1;
-   case PIPE_FORMAT_R8G8_UNORM: case PIPE_FORMAT_Z16_UNORM: return 2;
+   case PIPE_FORMAT_R8_UNORM: case PIPE_FORMAT_S8_UINT: case PIPE_FORMAT_R8_UINT: return 1;
+   case PIPE_FORMAT_R8G8_UNORM: case PIPE_FORMAT_Z16_UNORM: case PIPE_FORMAT_R8G8_UINT: return 2;
    case PIPE_FORMAT_R8G8B8A8_UNORM: case PIPE_FORMAT_R32_UINT: case PIPE_FORMAT_Z32_FLOAT: return 4;
    case PIPE_FORMAT_R32G32_UINT: case PIPE_FORMAT_DXT1_RGBA: case PIPE_FORMAT_Z32_FLOAT_S8X24_UINT: return 8;
-   case PIPE_FORMAT_R32G32B32A32_FLOAT: return 16;
+   case PIPE_FORMAT_R32G32B32A32_FLOAT: case PIPE_FORMAT_R32G32B32A32_UINT: return 16;
    default: return 0;
    }
 }
@@ -206,6 +207,19 @@ static void vk_command_buffer_set_error(void *vk, int error)
 #define VK_COMMAND_BUFFER_ERROR_ARG(cmd) (cmd)
 static mtl_compute_encoder *cs_get_compute(struct kk_cmd_buffer *cmd) { static mtl_compute_encoder e; (void)cmd; return &e; }
 static uint64_t kk_buffer_mtl_offset(const struct kk_buffer *buffer, uint64_t offset) { (void)buffer; return offset; }
+struct kk_device { int unused; };
+struct kk_physical_device { int unused; };
+static struct kk_device *kk_cmd_buffer_device(struct kk_cmd_buffer *cmd) { static struct kk_device d; (void)cmd; return &d; }
+static const struct kk_physical_device *kk_device_physical(struct kk_device *dev) { static struct kk_physical_device p; (void)dev; return &p; }
+/* The largest width of a texture of a type (a 1D image is a 2D texture, which the driver asks for). */
+#define MODEL_MAX_2D 16384u
+#define MODEL_MAX_3D 2048u
+static uint32_t kk_image_max_dimension(const struct kk_physical_device *pdev, int type)
+{
+   (void)pdev;
+   if (type == VK_IMAGE_TYPE_1D) { printf("the largest 1D size is asked for, which Metal does not have\n"); exit(1); }
+   return type == VK_IMAGE_TYPE_3D ? MODEL_MAX_3D : MODEL_MAX_2D;
+}
 static void mtl_barrier_after_encoder_stages(mtl_compute_encoder *e, int a, int b) { (void)e; (void)a; (void)b; }
 
 static VkExtent3D vk_image_sanitize_extent(const struct vk_image *image, const VkExtent3D e)
@@ -227,11 +241,6 @@ static VkOffset3D vk_image_sanitize_offset(const struct vk_image *image, const V
 #define vk_image_subresource_layer_count(_image, _range) \
    ((_range)->layerCount == VK_REMAINING_ARRAY_LAYERS ? (_image)->array_layers - (_range)->baseArrayLayer \
                                                       : (_range)->layerCount)
-#define kk_foreach_slice(ndx, image, subresource_member) \
-   for (uint32_t ndx = region->subresource_member.baseArrayLayer; \
-        ndx < (region->subresource_member.baseArrayLayer + \
-               vk_image_subresource_layer_count(&image->vk, &region->subresource_member)); \
-        ++ndx)
 static struct mtl_origin vk_offset_3d_to_mtl_origin(const VkOffset3D *o) { return (struct mtl_origin){o->x, o->y, o->z}; }
 static struct mtl_size vk_extent_3d_to_mtl_size(const VkExtent3D *e) { return (struct mtl_size){e->width, e->height, e->depth}; }
 
@@ -254,9 +263,8 @@ static void check_texels(const mtl_texture *t, size_t level, size_t slice, struc
    if (t->is_1d && s.y != 1) VIOLATION("%s: a height of %zu of a 1D texture", what, s.y);
    const uint64_t w = MAX2(1u, t->width >> level), h = MAX2(1u, t->height >> level);
    const uint64_t d = MAX2(1u, t->depth >> level);
-   /* Metal clamps a block that sticks out of the texture, and the storage holds whole blocks. */
-   const uint64_t rw = t->block_w > 1 ? align64(w, t->block_w) : w;
-   const uint64_t rh = t->block_h > 1 ? align64(h, t->block_h) : h;
+   /* A block that sticks out of the level is not given to Metal: the box ends at the level, as the driver clamps it. */
+   const uint64_t rw = w, rh = h;
    if (s.x == 0 || s.y == 0 || s.z == 0) VIOLATION("%s: a size of no texel", what);
    if ((uint64_t)o.x + s.x > rw || (uint64_t)o.y + s.y > rh || (uint64_t)o.x > rw || (uint64_t)o.y > rh)
       VIOLATION("%s: texels %zu+%zu x %zu+%zu of %llu x %llu at level %zu", what, o.x, s.x, o.y, s.y,
@@ -291,6 +299,15 @@ static void check_buffer_copy(const struct mtl_buffer_image_copy *c, const char 
    if (texel_B == 0) { VIOLATION("%s: option %d on a texture that has no such aspect", what, c->options); return; }
    if (t->depth_B != 0 && c->options == MTL_BLIT_OPTION_NONE)
       VIOLATION("%s: a depth stencil texture copied without an aspect", what);
+   if (c->buffer_offset_B % texel_B != 0)
+      VIOLATION("%s: an offset of %zu bytes in the buffer, of texels of %u", what, c->buffer_offset_B, texel_B);
+   if (c->buffer_stride_B % texel_B != 0)
+      VIOLATION("%s: a row of %zu bytes, of texels of %u", what, c->buffer_stride_B, texel_B);
+   /* The images that no device makes (wider than the type) are there for the arithmetic of the sizes only. */
+   if (t->width <= (t->is_3d ? MODEL_MAX_3D : MODEL_MAX_2D) &&
+       c->buffer_stride_B > (uint64_t)texel_B * (t->is_3d ? MODEL_MAX_3D : MODEL_MAX_2D))
+      VIOLATION("%s: a row of %zu bytes, longer than the texture type takes of texels of %u", what, c->buffer_stride_B,
+                texel_B);
    const uint64_t bw = MAX2(1u, t->block_w), bh = MAX2(1u, t->block_h);
    const uint64_t blocks_x = (c->image_size.x + bw - 1) / bw, rows = (c->image_size.y + bh - 1) / bh;
    if (c->buffer_stride_B < blocks_x * texel_B) { VIOLATION("%s: a row of %zu bytes takes %llu", what, c->buffer_stride_B,
@@ -341,13 +358,15 @@ static void mtl_copy_from_texture_to_texture(mtl_compute_encoder *e, mtl_texture
 static uint64_t pool_alignment_offset = 8;
 static struct kk_ptr kk_pool_alloc(struct kk_cmd_buffer *cmd, uint32_t size, uint32_t alignment)
 {
-   (void)cmd; (void)alignment;
+   (void)cmd;
    static unsigned slot;
    static struct mtl_model_buffer buffers[64];
    struct mtl_model_buffer *b = &buffers[slot++ % 64];
-   b->size = pool_alignment_offset + size; /* an allocation holds what it was asked for, after its offset */
+   /* The pool gives an offset that is a multiple of the alignment asked for, and no more than that. */
+   const uint64_t offset = align64(pool_alignment_offset, alignment);
+   b->size = offset + size; /* an allocation holds what it was asked for, after its offset */
    calls_through++;
-   return (struct kk_ptr){1, NULL, b, (uint32_t)pool_alignment_offset};
+   return (struct kk_ptr){1, NULL, b, (uint32_t)offset};
 }
 
 static bool kk_cmd_buffer_has_metal_buffer(struct kk_cmd_buffer *cmd, const struct kk_buffer *buffer)
@@ -451,6 +470,12 @@ static void make_images(void)
    add_image("vast layered r32", VK_IMAGE_TYPE_2D, C, PIPE_FORMAT_R32_UINT, 0x80000000u, 1, 1, 1, 1, 0x80000000u);
    add_image("vast 3d rgba8", VK_IMAGE_TYPE_3D, C, PIPE_FORMAT_R8G8B8A8_UNORM, 0x80000000u, 1, 0x80000000u, 1, 1, 1);
    add_image("vast 3d r32", VK_IMAGE_TYPE_3D, C, PIPE_FORMAT_R32_UINT, 0x80000000u, 1, 0x80000000u, 1, 1, 1);
+   add_image("rgba32 uint", VK_IMAGE_TYPE_2D, C, PIPE_FORMAT_R32G32B32A32_UINT, 64, 48, 1, 1, 2, 3);
+   struct kk_image *two_uint = add_image("two planes uint", VK_IMAGE_TYPE_2D,
+                                         VK_IMAGE_ASPECT_PLANE_0_BIT | VK_IMAGE_ASPECT_PLANE_1_BIT,
+                                         PIPE_FORMAT_R8_UINT, 64, 48, 1, 1, 3, 1);
+   add_plane(two_uint, 1, PIPE_FORMAT_R8G8_UINT, 32, 24, 1, 1, 3, 1, false);
+   two_uint->plane_count = 2;
 }
 
 /* ---- the regions */
@@ -826,8 +851,14 @@ def whole_function(text: str, name: str) -> str:
 def functions(patch: str) -> str:
     copy = _marked(patch, BASE + "kk_cmd_copy.c")
     limits = _marked(patch, "src/vulkan/runtime/vk_limits.h")
+    ranges = _marked(patch, BASE + "kk_image_range.h")
     return "\n".join(
         [
+            whole_function(ranges, "kk_buffer_image_offset_valid"),
+            whole_function(ranges, "kk_buffer_image_stride_valid"),
+            whole_function(ranges, "kk_image_clamp_extent"),
+            shared.c_text(copy, r"#define KK_COPY_TEXEL_MAX_B [^\n]*\n"),
+            whole_function(copy, "kk_image_max_row_texels"),
             whole_function(limits, "vk_range_fits"),
             shared.c_text(limits, r"struct vk_buffer_image_footprint \{.*?\n\};\n"),
             whole_function(limits, "vk_buffer_image_footprint"),
@@ -853,7 +884,7 @@ def functions(patch: str) -> str:
 RGBA8, R32, RGBA32F, RGBA8_3D, R32_3D, BC1, RG32, BC1_ODD, RGBA8_1D, BC1_1D, RG32_1D = range(11)
 D32S8, RGBA8_X4, D32, S8, TWO_PLANES, UNBOUND = range(11, 17)
 R32_X4, THREE_ASPECTS, HUGE, HUGE_R32, VAST, VAST_R32 = range(17, 23)
-VAST_LAYERED, VAST_LAYERED_R32, VAST_3D, VAST_3D_R32 = range(23, 27)
+VAST_LAYERED, VAST_LAYERED_R32, VAST_3D, VAST_3D_R32, RGBA32_UINT, TWO_PLANES_UINT = range(23, 29)
 
 
 def sub(aspect: int, level: int, base: int, count: int) -> str:
@@ -974,6 +1005,17 @@ GOOD_IMAGES = [
         sub(1, 1, 0, 1),
         "0, 0, 0",
         sub(1, 0, 0, 1),
+        "0, 0, 0",
+        "8, 8, 1",
+        2,
+    ),
+    (
+        "texels of 128 bits through a buffer",
+        RGBA32F,
+        RGBA32_UINT,
+        sub(1, 0, 1, 1),
+        "0, 0, 0",
+        sub(1, 0, 2, 1),
         "0, 0, 0",
         "8, 8, 1",
         2,
@@ -1668,6 +1710,17 @@ SLICES = (sub(1, 0, 0, 1), "0, 0, 0", sub(1, 0, 0, 1), "0, 0, 0", "8, 8, 8")
 # Regions of one command: (name, source, destination, regions, calls of Metal, whether the command buffer fails).
 POOL_ROWS = [
     (
+        "the texels of a region start where a texel of its size does",
+        TWO_PLANES,
+        TWO_PLANES_UINT,
+        [
+            (sub(0x10, 0, 0, 1), "0, 0, 0", sub(0x10, 0, 0, 1), "0, 0, 0", "7, 1, 1"),
+            (sub(0x20, 0, 0, 1), "0, 0, 0", sub(0x20, 0, 0, 1), "0, 0, 0", "4, 1, 1"),
+        ],
+        4,
+        False,
+    ),
+    (
         "the copies of two regions are one after another",
         HUGE,
         HUGE_R32,
@@ -1715,6 +1768,41 @@ POOL_ROWS = [
 ]
 
 GOOD_BUFFERS = [
+    (
+        "a row as long as the texture type takes",
+        RGBA8,
+        1 << 20,
+        f"{{0, 16384, 0, {sub(1, 0, 0, 1)}, {{0, 0, 0}}, {{8, 1, 1}}}}",
+        1,
+    ),
+    (
+        "a row of a 3D image as long as the texture type takes",
+        RGBA8_3D,
+        1 << 20,
+        f"{{0, 2048, 0, {sub(1, 0, 0, 1)}, {{0, 0, 0}}, {{8, 8, 2}}}}",
+        1,
+    ),
+    (
+        "compressed blocks at the offset of a block",
+        BC1,
+        16 * 12 * 8 + 8,
+        f"{{8, 0, 0, {sub(1, 0, 0, 1)}, {{4, 4, 0}}, {{16, 12, 1}}}}",
+        1,
+    ),
+    (
+        "the depth at the offset of a texel of it",
+        D32S8,
+        64 * 48 * 4 + 4,
+        f"{{4, 0, 0, {sub(2, 0, 0, 1)}, {{0, 0, 0}}, {{64, 48, 1}}}}",
+        1,
+    ),
+    (
+        "the stencil at an offset of one byte",
+        D32S8,
+        64 * 48 + 1,
+        f"{{1, 0, 0, {sub(4, 0, 0, 1)}, {{0, 0, 0}}, {{64, 48, 1}}}}",
+        1,
+    ),
     (
         "a level of a layer",
         RGBA8,
@@ -1788,6 +1876,42 @@ GOOD_BUFFERS = [
 ]
 
 BAD_BUFFERS = [
+    (
+        "an offset in the middle of a texel",
+        RGBA8,
+        1 << 20,
+        f"{{2, 0, 0, {sub(1, 0, 0, 1)}, {{0, 0, 0}}, {{8, 8, 1}}}}",
+    ),
+    (
+        "an offset in the middle of a block",
+        BC1,
+        1 << 20,
+        f"{{4, 0, 0, {sub(1, 0, 0, 1)}, {{0, 0, 0}}, {{16, 12, 1}}}}",
+    ),
+    (
+        "an offset in the middle of a texel of the depth",
+        D32S8,
+        1 << 20,
+        f"{{2, 0, 0, {sub(2, 0, 0, 1)}, {{0, 0, 0}}, {{64, 48, 1}}}}",
+    ),
+    (
+        "a row longer than the texture type takes",
+        RGBA8,
+        1 << 20,
+        f"{{0, 16385, 0, {sub(1, 0, 0, 1)}, {{0, 0, 0}}, {{8, 1, 1}}}}",
+    ),
+    (
+        "a row of a 3D image longer than the texture type takes",
+        RGBA8_3D,
+        1 << 20,
+        f"{{0, 2049, 0, {sub(1, 0, 0, 1)}, {{0, 0, 0}}, {{8, 8, 2}}}}",
+    ),
+    (
+        "a slice of more than 32 bits in a buffer of 64 bits",
+        RGBA8_3D,
+        0xFFFFFFFFFFFFFFFF,
+        f"{{0, 0, 0x40000000, {sub(1, 0, 0, 1)}, {{0, 0, 0}}, {{4, 4, 2}}}}",
+    ),
     (
         "a level past the image",
         RGBA8,
@@ -2123,9 +2247,49 @@ MUTANTS = {
         "} else if (aspects == VK_IMAGE_ASPECT_STENCIL_BIT) {",
         "} else if (false) {",
     ),
-    "a row of more than 32 bits in a buffer": (
-        "if (layout.row_stride_B > UINT32_MAX ||\n       (is_3d && layout.slice_stride_B > UINT32_MAX))",
-        "if (false)",
+    "a slice of more than 32 bits in a buffer": (
+        "(is_3d && layout.slice_stride_B > UINT32_MAX) ||\n       ",
+        "",
+    ),
+    "a row longer than the texture type takes": (
+        "||\n       !kk_buffer_image_stride_valid(layout.row_stride_B, texel_B,\n                                     max_row_texels))",
+        ")",
+    ),
+    "an offset in the middle of a texel": (
+        "||\n          !kk_buffer_image_offset_valid(\n             kk_buffer_mtl_offset(buffer, region->bufferOffset),\n             copy.texel_B)) {",
+        ") {",
+    ),
+    "the bound of a row is the one of 2D for a 3D image": (
+        "image->vk.image_type == VK_IMAGE_TYPE_3D\n                                    ? VK_IMAGE_TYPE_3D\n                                    : VK_IMAGE_TYPE_2D",
+        "VK_IMAGE_TYPE_2D",
+    ),
+    "the bound of a row is the one of 3D for every image": (
+        "image->vk.image_type == VK_IMAGE_TYPE_3D\n                                    ? VK_IMAGE_TYPE_3D\n                                    : VK_IMAGE_TYPE_2D",
+        "VK_IMAGE_TYPE_3D",
+    ),
+    "the bound of a row is the one of the image type": (
+        "image->vk.image_type == VK_IMAGE_TYPE_3D\n                                    ? VK_IMAGE_TYPE_3D\n                                    : VK_IMAGE_TYPE_2D",
+        "image->vk.image_type",
+    ),
+    "the blocks that cross the edge of the width are not clamped": (
+        "plan.dst_size.x = kk_image_clamp_extent(\n         plan.dst_origin.x, plan.dst_size.x,\n         u_minify(dst_plane->layout.width_px, level));",
+        "",
+    ),
+    "the blocks that cross the edge of the height are not clamped": (
+        "plan.dst_size.y = kk_image_clamp_extent(\n         plan.dst_origin.y, plan.dst_size.y,\n         u_minify(dst_plane->layout.height_px, level));",
+        "",
+    ),
+    "the pool starts at 8 bytes": (
+        "#define KK_COPY_TEXEL_MAX_B 16u",
+        "#define KK_COPY_TEXEL_MAX_B 8u",
+    ),
+    "a region is not given a whole texel of bytes": (
+        "plan.buffer_B = align64(plan.buffer_B, KK_COPY_TEXEL_MAX_B);",
+        "",
+    ),
+    "the next region starts where the last copy ended": (
+        "return start + plan->buffer_B;",
+        "return at;",
     ),
     # kk_image_copy_plan
     "samples that differ are copied": (
@@ -2172,7 +2336,10 @@ MUTANTS = {
         "(src_options == MTL_BLIT_OPTION_NONE &&\n           util_format_is_depth_or_stencil(src_format)) ||\n          ",
         "",
     ),
-    "a pool of more than 32 bits": ("||\n          plan.buffer_B > UINT32_MAX)", ")"),
+    "a pool of more than 32 bits": (
+        "||\n          plan.buffer_B > UINT32_MAX - (KK_COPY_TEXEL_MAX_B - 1u))",
+        ")",
+    ),
     "the compressed source is not converted": (
         "if (util_format_is_compressed(src_format)) {",
         "if (false) {",
@@ -2214,10 +2381,6 @@ MUTANTS = {
         "__builtin_mul_overflow(slabs, plan.copies, &plan.buffer_B)",
         "(plan.buffer_B = slabs, false)",
     ),
-    "a 1D destination keeps its height": (
-        "if (dst->vk.image_type == VK_IMAGE_TYPE_1D)\n         dst_extent.height = 1;",
-        "",
-    ),
     "the extent is the guest's": (
         "vk_image_sanitize_extent(&src->vk, region->extent)",
         "region->extent",
@@ -2233,8 +2396,8 @@ MUTANTS = {
     ),
     "the pool is not looked at": ("buffer_size > UINT32_MAX) {", "false) {"),
     "the pool is cut to 32 bits": (
-        "kk_pool_alloc(cmd, (uint32_t)buffer_size, 8)",
-        "kk_pool_alloc(cmd, (uint32_t)(buffer_size & 0xffff), 8)",
+        "kk_pool_alloc(cmd, (uint32_t)buffer_size, KK_COPY_TEXEL_MAX_B)",
+        "kk_pool_alloc(cmd, (uint32_t)(buffer_size & 0xffff), KK_COPY_TEXEL_MAX_B)",
     ),
     "a region that is refused is copied": (
         "      if (!kk_image_copy_plan(src, dst, region, &plan)) {\n         vk_command_buffer_set_error(&cmd->vk,\n                                     VK_ERROR_VALIDATION_FAILED_EXT);\n         continue;\n      }",
