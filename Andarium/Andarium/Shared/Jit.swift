@@ -108,6 +108,17 @@ nonisolated enum JitHosting: Equatable, Sendable {
     /// itself, nil where it gives none (`HostedRun.hostDisplayName`). The name
     /// is drawn in the status and goes nowhere else.
     case hosted(name: String?)
+
+    /// Where the process runs whose executable the system says is at
+    /// `executablePath` and whose main bundle is at `mainBundlePath`
+    /// (`HostedRun.isHosted`); the name is the host's own, read from its
+    /// Info.plist.
+    static func of(executablePath: String?, mainBundlePath: String?) -> JitHosting {
+        guard let executablePath,
+            HostedRun.isHosted(executablePath: executablePath, mainBundlePath: mainBundlePath)
+        else { return .installed }
+        return .hosted(name: HostedRun.hostDisplayName(executablePath: executablePath))
+    }
 }
 
 extension JitStatus.State {

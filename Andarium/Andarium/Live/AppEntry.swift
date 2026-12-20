@@ -316,8 +316,10 @@ struct AppEntry {
         // A build whose gate counts no attached debugger as serving (Debug
         // without `ANDARIUM_JIT_DEBUGGER=1`) is offered no call to make.
         if model.jitAvailable { model.stikDebug = JitDebugger().offering(.live) }
+        #endif
+        #if !NO_JIT
         // A process that another application hosts words Home's steps for it.
-        model.jitHosting = HostedRun.current ? .hosted(name: HostedRun.currentHostName) : .installed
+        model.jitHosting = .of(executablePath: ProcessExecutable.path(), mainBundlePath: Bundle.main.bundlePath)
         #endif
         // The rulers offer no size the carried system's data disk would refuse.
         model.releaseMaximumGiB = storage.release.maximumGiB

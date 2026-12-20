@@ -218,11 +218,70 @@ struct JitHostedLookTests {
         #expect(model.jitLook == .unsupported)
     }
 
-    /// The process the tests run in is an ordinary install, so the live
-    /// reader finds no host and no name.
-    @Test func thisProcessHasNoHostAndNoHostName() {
-        #expect(!HostedRun.current)
-        #expect(HostedRun.currentHostName == nil)
+    /// A host application's bundle on disk, as a container application keeps
+    /// its own, with the executable the process was started from and the
+    /// bundle the hosted application reports as its main bundle.
+    private struct Host {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("andarium-host-\(UUID().uuidString)", isDirectory: true)
+        let executable: String
+        let hostedBundle: String
+
+        init(infoPlist: [String: Any]?) {
+            let bundle = directory.appendingPathComponent("Host.app", isDirectory: true)
+            try? FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+            if let infoPlist,
+                let data = try? PropertyListSerialization.data(fromPropertyList: infoPlist, format: .binary, options: 0)
+            {
+                try? data.write(to: bundle.appendingPathComponent("Info.plist"))
+            }
+            executable = bundle.appendingPathComponent("Host").path
+            hostedBundle = directory.appendingPathComponent("Data/Documents/Applications/Andarium.app").path
+        }
+
+        func remove() {
+            try? FileManager.default.removeItem(at: directory)
+        }
+    }
+
+    /// What the application reads from the system at launch is turned into the
+    /// state by one function: a process in another application's bundle is
+    /// hosted, named by that application's own Info.plist, and one in its own
+    /// bundle is an ordinary install.
+    @Test func theLaunchReadsWhereTheProcessRunsFromItsPathsAndTheHostsInfoPlist() {
+        let installed = (
+            executable: "/var/containers/Bundle/Application/9F1C2D3E-0001/Andarium.app/Andarium",
+            bundle: "/var/containers/Bundle/Application/9F1C2D3E-0001/Andarium.app"
+        )
+        #expect(JitHosting.of(executablePath: installed.executable, mainBundlePath: installed.bundle) == .installed)
+        // No executable path is read: nothing says the process is hosted.
+        #expect(JitHosting.of(executablePath: nil, mainBundlePath: installed.bundle) == .installed)
+
+        for (plist, name) in [
+            (["CFBundleIdentifier": "com.example.host", "CFBundleDisplayName": "LiveContainer"], "LiveContainer"),
+            (["CFBundleIdentifier": "com.example.host", "CFBundleName": "Container"], "Container"),
+        ] as [([String: Any], String)] {
+            let host = Host(infoPlist: plist)
+            defer { host.remove() }
+            #expect(
+                JitHosting.of(executablePath: host.executable, mainBundlePath: host.hostedBundle)
+                    == .hosted(name: name))
+        }
+        // A host whose Info.plist names nothing, is not a property list, or is not there is hosted all the same.
+        for plist in [["CFBundleIdentifier": "com.example.host"], nil] as [[String: Any]?] {
+            let host = Host(infoPlist: plist)
+            defer { host.remove() }
+            #expect(
+                JitHosting.of(executablePath: host.executable, mainBundlePath: host.hostedBundle)
+                    == .hosted(name: nil))
+        }
+    }
+
+    /// The process the tests run in is an ordinary install of itself.
+    @Test func thisProcessIsAnOrdinaryInstall() {
+        #expect(
+            JitHosting.of(executablePath: ProcessExecutable.path(), mainBundlePath: Bundle.main.bundlePath)
+                == .installed)
     }
 }
 

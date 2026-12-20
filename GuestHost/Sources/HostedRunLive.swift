@@ -8,14 +8,6 @@ extension HostedRun {
     /// Whether this process runs inside another application.
     nonisolated static let current = isHosted(
         executablePath: ProcessExecutable.path(), mainBundlePath: Bundle.main.bundlePath)
-
-    /// The name the application that hosts this process shows for itself
-    /// (`hostDisplayName`): nil where the process is no hosted run, and where
-    /// the host gives none.
-    nonisolated static let currentHostName: String? = {
-        guard current, let executable = ProcessExecutable.path() else { return nil }
-        return hostDisplayName(executablePath: executable)
-    }()
 }
 
 /// Where the system says this process's executable is.
