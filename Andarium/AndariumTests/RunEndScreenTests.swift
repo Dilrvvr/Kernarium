@@ -50,6 +50,32 @@ struct RunEndScreenTests {
         #expect(failed.advice == stopped.advice)
     }
 
+    /// A start that ended before the runtime ran the guest names no stop of a guest: whatever stopped it, the
+    /// screen says the machine could not start, and the cause is in the report.
+    @Test func aStartThatNeverReachedTheRuntimeSaysItCouldNotStartWhateverTheCause() {
+        for reason in [
+            "the disk could not be prepared: the file is damaged", "the display is not ready",
+            "the runtime could not be loaded",
+        ] {
+            let end = RunEnd(result: -1, startFailure: reason, beforeRuntime: true)
+            let words = EndWords(end, leastOfferedMiB: 1536)
+            #expect(words.headline == "The virtual machine could not start", "\(reason)")
+            #expect(words.advice == "To start it again, close Andarium in the App Switcher and open it again.")
+            #expect(words.fix == nil)
+            #expect(end.phase == .failed)
+        }
+    }
+
+    /// The same words belong to no run that began: a crash, a kill and a loop keep theirs.
+    @Test func aRunThatBeganKeepsTheWordsOfAStoppedGuest() {
+        for end in [
+            RunEnd(result: -11), RunEnd(result: 1), RunEnd(result: 126),
+            RunEnd(result: Int32(KERNARIUM_RUNTIME_RESULT_RESTART_LOOP), restartedInALoop: true),
+        ] {
+            #expect(EndWords(end, leastOfferedMiB: 1536).headline == "The virtual machine stopped unexpectedly", "\(end)")
+        }
+    }
+
     private static let neitherCapability = MemoryEntitlements(
         increasedMemoryLimit: .missing, extendedVirtualAddressing: .missing)
     private static let noExtendedVirtualAddressing = MemoryEntitlements(
