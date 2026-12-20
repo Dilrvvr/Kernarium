@@ -151,6 +151,40 @@ class Parsers(unittest.TestCase):
             parsers.normalize_log_line(proxy_one), parsers.normalize_log_line(proxy_two)
         )
 
+    def test_an_absent_service_is_the_same_report_at_any_level(self) -> None:
+        # r39 logs the report of a service that is not published as a warning; r40 as an error, with the exception's
+        # own line and the frames of the caller that asked first. None of that is the sensor's.
+        warning = "12-16 07:20:01.123  1234  1250 W SystemServiceRegistry: No service published for: fingerprint"
+        error = "12-17 09:10:11.500  98  99 E SystemServiceRegistry: No service published for: fingerprint"
+        exception = (
+            "12-17 09:10:11.501  98  99 E SystemServiceRegistry: "
+            "android.os.ServiceManager$ServiceNotFoundException: No service published for: fingerprint"
+        )
+        frame = (
+            "12-17 09:10:11.502  98  99 E SystemServiceRegistry: \tat "
+            "com.android.server.biometrics.BiometricService.<init>(BiometricService.java:412)"
+        )
+        pattern = re.compile(r"fingerprint|biometric", re.I)
+        baseline = parsers.baseline_log_lines(warning, pattern)
+        after = "\n".join((error, exception, frame, warning))
+        self.assertEqual(parsers.new_log_lines(baseline, after, pattern), [])
+        # A baseline recorded before the comparison folded the level reads the same way.
+        raw = {parsers.normalize_log_line(warning)}
+        self.assertEqual(parsers.new_log_lines(raw, after, pattern), [])
+        # The report of another service, or the same words from another tag, is still new.
+        other = "12-17 09:10:11.600  98  99 E SystemServiceRegistry: No service published for: biometric_foo"
+        self.assertEqual(
+            parsers.new_log_lines(baseline, f"{after}\n{other}", pattern),
+            ["SystemServiceRegistry: No service published for: biometric_foo"],
+        )
+        elsewhere = (
+            "12-17 09:10:11.700  98  99 E AuthService: No service published for: fingerprint"
+        )
+        self.assertEqual(
+            parsers.new_log_lines(baseline, f"{after}\n{elsewhere}", pattern),
+            [parsers.normalize_log_line(elsewhere)],
+        )
+
     def test_the_probe_applications_lines_are_no_baseline_lines(self) -> None:
         probe = "12-16 07:20:01.123  1  2 D LauncherApps: onPackageAdded 10,org.example.andarium.biometricprobe"
         own = "12-16 07:20:02.000  1  2 D SystemServerTiming: FingerprintCredentialsAvailable"

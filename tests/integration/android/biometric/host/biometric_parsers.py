@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import re
 import xml.etree.ElementTree as xml_tree
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 SETTINGS_PACKAGE = "com.android.settings"
@@ -85,19 +86,47 @@ def log_lines_matching(text: str, pattern: re.Pattern[str]) -> list[str]:
 PROBE_APP_LINE = re.compile(r"biometricprobe|BiometricActivity|CallerProbe")
 
 
+#: The platform's report that a service is not published (`SystemServiceRegistry`, for a system service that a manager
+#: wrapper asks for): the one report is logged as a warning by one release and as an error by the next, and then again as
+#: the exception's own line (class name first) and the frames of its stack, with the frames of whichever caller asked
+#: first in that boot.
+ABSENT_SERVICE_LINE = re.compile(
+    r"^[VDIWEF] SystemServiceRegistry: (?:android\.os\.ServiceManager\$ServiceNotFoundException: )?"
+    r"(No service published for: .*)$"
+)
+ABSENT_SERVICE_FRAME = re.compile(r"^[VDIWEF] SystemServiceRegistry:\s+at ")
+
+
+def canonical_log_line(normalized: str) -> str | None:
+    """A normalized line as two releases of the platform compare it: the report of an absent service without the level
+    or the exception's class name it was logged with, and no line at all for a frame of that exception's stack (the
+    report's own line names the service, and the frames name whichever caller asked first)."""
+    if ABSENT_SERVICE_FRAME.match(normalized):
+        return None
+    absent = ABSENT_SERVICE_LINE.match(normalized)
+    if absent:
+        return f"SystemServiceRegistry: {absent.group(1)}"
+    return normalized
+
+
+def canonical_log_lines(lines: Iterable[str]) -> set[str]:
+    return {line for line in map(canonical_log_line, lines) if line is not None}
+
+
 def baseline_log_lines(text: str, pattern: re.Pattern[str]) -> set[str]:
     """The normalized lines of `text` that match `pattern`, apart from those of the probe application: what two boots of
     two images are compared by."""
-    return {
+    return canonical_log_lines(
         normalize_log_line(line)
         for line in log_lines_matching(text, pattern)
         if not PROBE_APP_LINE.search(line)
-    }
+    )
 
 
 def new_log_lines(before: set[str], after_text: str, pattern: re.Pattern[str]) -> list[str]:
-    """The normalized lines of `after_text` that match `pattern` and are not in `before`."""
-    return sorted(baseline_log_lines(after_text, pattern) - before)
+    """The normalized lines of `after_text` that match `pattern` and are not in `before` (a baseline recorded before
+    the platform's reports were compared by `canonical_log_line` is read the same way)."""
+    return sorted(baseline_log_lines(after_text, pattern) - canonical_log_lines(before))
 
 
 #: The names the platform gives its native programs that hold a dot: the HAL services and the other daemons of the
