@@ -69,7 +69,14 @@ enum Cmd : std::uint32_t {
     cmdEndRenderPass = 135, bindBufferMemory2 = 138, bindImageMemory2 = 139,
     getImageMemoryRequirements2 = 144, getBufferMemoryRequirements2 = 145,
     enumerateInstanceVersion = 137, getPhysicalDeviceFeatures2 = 147, getDeviceQueue2 = 155,
-    cmdBeginRenderPass2 = 168, queueSubmit2 = 206, cmdSetDepthClampEnableEXT = 257,
+    createSamplerYcbcrConversion = 156,
+    getDescriptorSetLayoutSupport = 164, createRenderPass2 = 167,
+    cmdBeginRenderPass2 = 168, queueSubmit2 = 206,
+    cmdBindVertexBuffers2 = 220,
+    cmdSetColorWriteEnableEXT = 254,
+    cmdSetDepthClampEnableEXT = 257,
+    cmdBindDescriptorSets2 = 289, cmdPushConstants2 = 290, cmdPushDescriptorSet2 = 291,
+    createRayTracingPipelinesKHR = 321,
     getRenderingAreaGranularity = 280,
     getPhysicalDeviceCalibrateableTimeDomainsKHR = 235, getCalibratedTimestampsKHR = 236,
     getPhysicalDeviceFragmentShadingRatesKHR = 277, getPhysicalDeviceMultisamplePropertiesEXT = 284,
@@ -176,27 +183,57 @@ struct DeviceExtras {
     // A VkDeviceGroupDeviceCreateInfo of one physical device, which is the null
     // handle.
     bool groupOfTheNullPhysicalDevice = false;
-    // A VkPhysicalDeviceVulkan13Features with synchronization2 on and every
-    // other feature off.
+    // A VkPhysicalDeviceVulkan13Features with synchronization2, dynamicRendering
+    // or both on and every other feature off.
     bool vulkan13Synchronization2 = false;
+    bool vulkan13DynamicRendering = false;
     // A VkPhysicalDeviceVulkan14Features with maintenance5 on and every other
     // feature off.
     bool vulkan14Maintenance5 = false;
+    // A VkPhysicalDeviceFeatures2 with multiViewport on and every other
+    // feature off.
+    bool multiViewport = false;
 };
 
 // What the fields of one chained structure of a device's create info encode.
-inline void encodeChainedFields(Stream& s, std::uint32_t type)
+inline void encodeChainedFields(Stream& s, std::uint32_t type, const DeviceExtras& extras = {})
 {
     if (type == VK_STRUCTURE_TYPE_DEVICE_GROUP_DEVICE_CREATE_INFO) {
         s.u32(1); s.arraySize(1); s.u64(0);
     } else if (type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES) {
-        // robustImageAccess to maintenance4, in the order the structure has them.
-        for (const VkBool32 feature : {0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0})
-            s.u32(feature);
+        // robustImageAccess to maintenance4, in the order the structure has them;
+        // synchronization2 is the tenth and dynamicRendering the thirteenth.
+        for (std::uint32_t feature = 0; feature < 15; ++feature)
+            s.u32((feature == 9 && extras.vulkan13Synchronization2) ||
+                    (feature == 12 && extras.vulkan13DynamicRendering)
+                    ? VK_TRUE : VK_FALSE);
+    } else if (type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2) {
+        // The 55 features of VkPhysicalDeviceFeatures, in the order it has
+        // them; multiViewport is the nineteenth.
+        for (std::uint32_t feature = 0; feature < 55; ++feature)
+            s.u32(feature == 18 ? VK_TRUE : VK_FALSE);
     } else if (type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR) {
         // accelerationStructure on, and capture and replay, indirect build, host
         // commands and update after bind off.
         for (const VkBool32 feature : {1, 0, 0, 0, 0})
+            s.u32(feature);
+    } else if (type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR) {
+        // attachmentFragmentShadingRate on, and the pipeline and primitive rates off.
+        for (const VkBool32 feature : {0, 0, 1})
+            s.u32(feature);
+    } else if (type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT) {
+        // meshShader on, and the task shader, multiview, primitive rate and
+        // queries off.
+        for (const VkBool32 feature : {0, 1, 0, 0, 0})
+            s.u32(feature);
+    } else if (type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR) {
+        // rayTracingPipeline on, and capture and replay, mixed use, indirect
+        // trace and primitive culling off.
+        for (const VkBool32 feature : {1, 0, 0, 0, 0})
+            s.u32(feature);
+    } else if (type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_2D_VIEW_OF_3D_FEATURES_EXT) {
+        // image2DViewOf3D and sampler2DViewOf3D, both on.
+        for (const VkBool32 feature : {1, 1})
             s.u32(feature);
     } else if (type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES) {
         // globalPriorityQuery to pushDescriptor, in the order the structure has
@@ -222,10 +259,12 @@ inline void encodeCreateDevice(Stream& s, std::uint64_t physDevId, std::uint64_t
     std::vector<std::uint32_t> chain = extras.features;
     if (extras.pipelineBinaries)
         chain.push_back(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_BINARY_FEATURES_KHR);
-    if (extras.vulkan13Synchronization2)
+    if (extras.vulkan13Synchronization2 || extras.vulkan13DynamicRendering)
         chain.push_back(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES);
     if (extras.vulkan14Maintenance5)
         chain.push_back(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES);
+    if (extras.multiViewport)
+        chain.push_back(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2);
     if (extras.groupOfTheNullPhysicalDevice)
         chain.push_back(VK_STRUCTURE_TYPE_DEVICE_GROUP_DEVICE_CREATE_INFO);
     for (const std::uint32_t type : chain) {
@@ -234,7 +273,7 @@ inline void encodeCreateDevice(Stream& s, std::uint64_t physDevId, std::uint64_t
     }
     s.ptr(false);
     for (std::size_t i = chain.size(); i-- > 0;)
-        encodeChainedFields(s, chain[i]);
+        encodeChainedFields(s, chain[i], extras);
     s.u32(0);                       // flags
     s.u32(1); s.arraySize(1);       // one queue family
     s.u32(VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO); s.u64(0);

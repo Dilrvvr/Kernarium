@@ -848,6 +848,11 @@ def run_settings(options: argparse.Namespace, host_port: int) -> dict[str, str]:
     return settings
 
 
+# The summary's wall-clock fields taken on this Mac around a call to the device (the console's
+# launch and its text): through the device route they include the hop to the other Mac.
+ROUTED_WALL_CLOCK = ("seconds", "boot_seconds", "waited_for_active_seconds")
+
+
 @dataclass
 class Run:
     """One run's inputs, tools and record."""
@@ -1103,6 +1108,9 @@ class Run:
         redact = self.redact or ios_device.device_pattern(self.options.device)
         self.summary["problems"] = self.problems
         self.summary["status"] = "failed" if self.problems else "ok"
+        route = ios_device.route_record(ROUTED_WALL_CLOCK)
+        if route is not None:
+            self.summary["device_route"] = route
         if not self.created:
             return
         record = redact_summary(self.summary, redact)

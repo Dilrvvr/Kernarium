@@ -45,7 +45,8 @@ enum class Reason : std::uint8_t {
 
 /* The system register or operation a permitted coprocessor access (MCR, MRC,
  * MRRC) names. The CP15 barriers execute only when the guest's CP15BEN is
- * set; the engine tests that when it runs them. */
+ * set; the engine tests that when it runs them. read_zero is a register the
+ * profile reads as zero (the Jazelle ID and PMUSERENR). */
 enum class SysReg : std::uint8_t {
 	none,
 	tpidruro,
@@ -56,6 +57,7 @@ enum class SysReg : std::uint8_t {
 	cp15_dsb,
 	cp15_dmb,
 	cp15_isb,
+	read_zero,
 };
 
 struct Instruction final {

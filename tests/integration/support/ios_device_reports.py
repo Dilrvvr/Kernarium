@@ -908,6 +908,48 @@ def report_processes(
     return list(dict.fromkeys(names))
 
 
+ROUTE_SECONDS = 200
+
+
+def routed_preflight(
+    options: argparse.Namespace, route: str, emit: Callable[[str], None]
+) -> ReportSlots:
+    """The count for a device cabled to another Mac: the device route's own
+    ``report-slots`` makes it there, as the standalone count does, and only counts.
+    The mover is a libimobiledevice client of this Mac's cable, so asking for it
+    refuses before anything is counted."""
+    if getattr(options, "move_device_reports", False):
+        raise DeviceError(
+            f"--move-device-reports needs {MOVE_TOOL} on this Mac's USB cable, and the "
+            "device is reached through the device route: count with the default or "
+            "--leave-device-reports"
+        )
+    completed = run_tool(
+        [route, "report-slots", "--device", options.device],
+        ROUTE_SECONDS,
+        "the device route's report count",
+    )
+    for line in completed.stdout.decode("utf-8", errors="replace").splitlines():
+        if line.strip():
+            emit(line)
+    if completed.returncode == 0:
+        return ReportSlots(before={}, after={}, counted=True)
+    if completed.returncode != EXIT_REPORTS_SHORT:
+        raise DeviceError(
+            f"the device route's report count ended with status {completed.returncode}"
+        )
+    slots = ReportSlots(before={}, after={}, short=["(see the count above)"])
+    if options.leave_device_reports:
+        slots.left = True
+        return slots
+    slots.refused = True
+    raise ReportsShort(
+        "a kind of the device's reports has fewer than "
+        f"{FREE_SLOTS} free slots and nothing was moved",
+        slots,
+    )
+
+
 def preflight(
     options: argparse.Namespace,
     applications: Iterable[ios_device.Application],
@@ -921,7 +963,13 @@ def preflight(
 
     ``options`` carries ``device`` and the ``add_arguments`` options; a
     namespace built without ``move_device_reports`` counts only.
-    ``before_command`` is the store's."""
+    ``before_command`` is the store's. A device reached through the device route
+    (``ios_device.device_route``) is counted there."""
+    route = ios_device.device_route()
+    if route is not None:
+        if before_command is not None:
+            before_command()
+        return routed_preflight(options, route, emit)
     store = DeviceStore(options.device)
     store.before_command = before_command
     return ensure_report_slots(
