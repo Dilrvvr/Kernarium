@@ -455,7 +455,7 @@ class DebuggerError(RuntimeError):
 
 
 def device_command(*arguments: str) -> list[str]:
-    return ["xcrun", "devicectl", *arguments]
+    return ios_device.device_command(*arguments)
 
 
 def attach_command(
@@ -828,6 +828,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     ios_device_reports.add_arguments(parser)
     options = parser.parse_args(argv)
+    if ios_device.device_route() is not None:
+        # lldb attaches only to a device this Mac sees: it runs on the Mac the device is cabled to
+        print(
+            "ios_jit_debugger.py: the device is reached through the device route, and lldb "
+            "attaches only to a device this Mac sees",
+            file=sys.stderr,
+        )
+        return 2
     try:
         settings = launch_settings(
             options.bundle_id,

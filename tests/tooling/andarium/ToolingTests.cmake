@@ -52,6 +52,18 @@ uml_add_tooling_test(
     TIMEOUT 60
 )
 
+# A device cabled to another Mac is reached through the device route
+# (UML_IOS_DEVICE_ROUTE): the seam of every devicectl call, the report count,
+# the system-alert question and the summaries' wall-clock note, with nothing
+# changed when it is unset.
+uml_add_tooling_test(
+    NAME ios-device-route
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_ios_device_route.py
+    LABELS andarium;kernarium
+    TIMEOUT 60
+)
+
 uml_add_tooling_test(
     NAME andarium-android-runner
     COMMAND ${Python3_EXECUTABLE} -B

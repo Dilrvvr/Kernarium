@@ -85,6 +85,19 @@ CAMERA_SWITCH = {"on": True, "blocked": False}
 CAMERA_MODE = {"on": "live", "blocked": "blocked"}
 # What the first start of a guest with no data does before Android is up.
 INSTANCE_PREFIX = "ctscts"
+# The language a test guest starts in. Andarium starts a guest that has not
+# finished its first boot in the first language of the device that Android
+# supports, and the suite's UI selectors are English text.
+DEFAULT_LANGUAGE = "en"
+LANGUAGE_TAG = re.compile(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*")
+
+
+def language_arguments(tag: str) -> tuple[str, ...]:
+    """The launch arguments that put the application's first language at `tag`,
+    which is an Android language tag such as en or zh-Hans."""
+    if LANGUAGE_TAG.fullmatch(tag) is None:
+        raise ValueError(f"not a language tag: {tag!r}")
+    return ("-AppleLanguages", f"({tag})")
 
 
 class DeviceUnavailable(cts_guest.GuestError):
@@ -116,9 +129,14 @@ class DeviceSpec:
     lease: tuple[str, ...] = ()
     lease_wait_seconds: float = 2 * 3600
     thermal: tuple[str, ...] = ()
+    # The network relay program of a device that is not on this Mac's USB; it
+    # replaces iproxy (Tunnel).
+    relay: str = ""
     # The command that reaches the UI automation host, which the check for a
     # system alert asks (ios_device_alert); empty is the repository's own.
     automation: tuple[str, ...] = ()
+    # The language every test guest starts in (`language_arguments`).
+    language: str = DEFAULT_LANGUAGE
     lock_wait_seconds: float = 15 * 60
     # How long a device above nominal is waited for before a guest; after a
     # guest ended, the nominal hold comes on top.
@@ -311,12 +329,29 @@ class Lease:
 
 class Tunnel:
     """The loopback tunnel from a port of this Mac to the guest's forward on the
-    device, which iproxy keeps while the block runs."""
+    device, which a program keeps while the block runs: iproxy over USB, or the
+    network relay of a device that is not on this Mac's USB (`network`)."""
 
     LISTEN_SECONDS = 15
 
-    def __init__(self, program: str, device: str, port: int, log: Path, redact: Any) -> None:
-        self.command = [program, "-u", device, f"{port}:{port}"]
+    def __init__(
+        self,
+        program: str,
+        device: str,
+        port: int,
+        log: Path,
+        redact: Any,
+        *,
+        network: bool = False,
+    ) -> None:
+        # The USB form is iproxy's own. The network form is `PROGRAM DEVICE PORT`:
+        # the program listens on this Mac's PORT itself (owns() reads its pid
+        # off the listener) and carries what arrives to the guest's adbd over
+        # the network, by whatever route it has to the device.
+        self.command = (
+            [program, device, str(port)] if network else [program, "-u", device, f"{port}:{port}"]
+        )
+        self.kind = "network relay" if network else "iproxy"
         self.port, self.log, self.redact = port, log, redact
         self.process: subprocess.Popen[bytes] | None = None
 
@@ -349,10 +384,10 @@ class Tunnel:
             while not (self.open(self.port) and self.owns()):
                 if self.process.poll() is not None:
                     raise cts_guest.GuestError(
-                        f"iproxy ended with status {self.process.returncode}"
+                        f"{self.kind} ended with status {self.process.returncode}"
                     )
                 if time.monotonic() >= deadline:
-                    raise cts_guest.GuestError(f"iproxy did not listen on port {self.port}")
+                    raise cts_guest.GuestError(f"{self.kind} did not listen on port {self.port}")
                 time.sleep(0.1)
         except BaseException:
             self.__exit__()
@@ -450,7 +485,11 @@ class DeviceControl:
             raise DeviceUnavailable("the device lease was lost", fatal=True) from None
 
     def require_cable(self) -> None:
-        """iproxy reaches a device only over this Mac's USB cable."""
+        """iproxy reaches a device only over this Mac's USB cable. The network
+        relay (`spec.relay`) reaches a device by its own route, so it is asked
+        for no cable."""
+        if self.spec.relay:
+            return
         try:
             ios_device.require_usb_cable(self.spec.device, "iproxy")
         except ios_device.DeviceError as error:
@@ -590,10 +629,17 @@ class DeviceControl:
 
     def run_device_console(self, settings: dict[str, str], log: Path) -> Any:
         return ios_device.Console(
-            self.spec.device, andarium.APPLICATION, settings, log, redact=self.redact
+            self.spec.device,
+            andarium.APPLICATION,
+            settings,
+            log,
+            redact=self.redact,
+            arguments=language_arguments(self.spec.language),
         )
 
     def tunnel(self, port: int, log: Path) -> Tunnel:
+        if self.spec.relay:
+            return Tunnel(self.spec.relay, self.spec.device, port, log, self.redact, network=True)
         # The program is not started for a device it cannot reach.
         self.require_cable()
         return Tunnel(self.spec.iproxy, self.spec.device, port, log, self.redact)
