@@ -284,10 +284,10 @@ void test_events()
 
 /* What the library does with a conditional undefined word under a failing
  * and a passing condition, for each decode reason: it reports the undefined
- * event at the word on all of them, the JIT does the same, and the gadget
- * engine skips the words the table marks under a failing condition (the one
- * table: aarch32_conditional_undefined_words.hpp). The profile is the bare one,
- * so the feature words are undefined. */
+ * event at the word on all of them, with the IT block not advanced, as the JIT
+ * and the gadget engine do (the one table:
+ * aarch32_conditional_undefined_words.hpp). The profile is the bare one, so
+ * the feature words are undefined. */
 void test_undefined_words_ignore_their_condition()
 {
 	Fixture f;
@@ -295,15 +295,19 @@ void test_undefined_words_ignore_their_condition()
 		for (const bool pass : {false, true}) {
 			f.cpu.nzcv = pass ? 0x4000'0000 : 0;
 			StepResult result;
-			if (entry.thumb) {
+			if (entry.isa == conditional::Isa::t16) {
 				f.cpu.a32_itstate = 0x08; /* IT EQ, one slot */
+				result = f.step_t32({static_cast<std::uint16_t>(entry.word)});
+			} else if (conditional::thumb(entry)) {
+				f.cpu.a32_itstate = 0x08;
 				result = f.step_t32({static_cast<std::uint16_t>(entry.word >> 16),
 					static_cast<std::uint16_t>(entry.word)});
 			} else {
 				f.cpu.a32_itstate = 0;
 				result = f.step_a32_word(entry.word);
 			}
-			if (result.event != StepEvent::undefined || f.pc() != code_base) {
+			if (result.event != StepEvent::undefined || f.pc() != code_base ||
+			    f.cpu.a32_itstate != (conditional::thumb(entry) ? 0x08 : 0)) {
 				std::fprintf(stderr, "%s (condition %s): event %d\n", entry.name,
 					pass ? "passes" : "fails", static_cast<int>(result.event));
 				require(false, "an undefined word is undefined whatever its condition");
@@ -603,24 +607,21 @@ void test_branches_and_stack()
 void test_it_udf()
 {
 	Fixture f;
-	/* A UDF in an IT block whose condition fails is a retired NOP; one
-	 * that passes is undefined at its own ITSTATE. */
-	f.machine.put(code_base, std::uint16_t{0xbf08}); /* it eq */
-	f.machine.put(code_base + 2, std::uint16_t{0xde01}); /* udf #1 */
-	f.cpu.nzcv = 0;
-	f.set_pc(code_base, true);
-	auto result = step_a32(f.cpu, f.machine, f.profile);
-	require(result.event == StepEvent::retired, "IT");
-	result = step_a32(f.cpu, f.machine, f.profile);
-	require(result.event == StepEvent::retired && f.cpu.a32_itstate == 0 && f.pc() == code_base + 4,
-		"a failed UDF retires and ends the block");
-	f.cpu.nzcv = 0x4000'0000;
-	f.set_pc(code_base, true);
-	f.cpu.a32_itstate = 0;
-	(void)step_a32(f.cpu, f.machine, f.profile);
-	result = step_a32(f.cpu, f.machine, f.profile);
-	require(result.event == StepEvent::undefined && f.cpu.a32_itstate == 0x08 && f.pc() == code_base + 2,
-		"a UDF that passes is undefined at its own ITSTATE");
+	/* A UDF in an IT block is undefined at its own ITSTATE whether the
+	 * block's condition passes or fails, as on a Cortex-A72. */
+	for (const std::uint32_t nzcv : {0U, 0x4000'0000U}) {
+		f.machine.put(code_base, std::uint16_t{0xbf08}); /* it eq */
+		f.machine.put(code_base + 2, std::uint16_t{0xde01}); /* udf #1 */
+		f.cpu.nzcv = nzcv;
+		f.cpu.a32_itstate = 0;
+		f.set_pc(code_base, true);
+		auto result = step_a32(f.cpu, f.machine, f.profile);
+		require(result.event == StepEvent::retired, "IT");
+		result = step_a32(f.cpu, f.machine, f.profile);
+		require(result.event == StepEvent::undefined && f.cpu.a32_itstate == 0x08 &&
+				f.pc() == code_base + 2,
+			"a UDF is undefined at its own ITSTATE whatever the condition");
+	}
 }
 
 void test_vector_memory()

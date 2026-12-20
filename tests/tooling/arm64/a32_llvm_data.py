@@ -247,7 +247,11 @@ def build_samples(
                     expected = reference.decode(isa, word, 0, features)
                     sample = Sample(isa, word, row.kind, form.name, clean, False, "-", False)
                     sample.expected = expected
-                    (ok if expected.status != "undefined" else rejected).append(sample)
+                    # An UNPREDICTABLE word that a measured core runs is picked as the
+                    # architecture's rejected word it was, so the accepted samples that
+                    # the corpus plans draw from stay as they were.
+                    accepted = expected.status != "undefined" and not reference.measured
+                    (ok if accepted else rejected).append(sample)
             limit = OK_PER_ROW if row.kind == "instruction" else 2
             chosen = ok[:limit] + _distinct_reasons(rejected, REJECTED_PER_ROW)
             samples.extend(chosen)

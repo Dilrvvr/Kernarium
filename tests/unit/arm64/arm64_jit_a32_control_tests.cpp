@@ -844,10 +844,8 @@ void extensions_decode_only_where_the_host_has_them() {
 // ---------------------------------------------------------------------------
 // What the JIT does with a conditional undefined word under a failing and a
 // passing condition, for each decode reason: it takes the undefined-instruction
-// exit on all of them, as the semantic library does. The gadget engine skips
-// the words the table marks under a failing condition, so the engines differ
-// there; that is an expected difference, recorded in the three control tests
-// that run the one table (aarch32_conditional_undefined_words.hpp).
+// exit at the word on all of them, as the gadget engine and the semantic
+// library do (the one table: aarch32_conditional_undefined_words.hpp).
 namespace conditional = ::uml::emulator::tests::a32_conditional;
 
 Extension lacking_extension(conditional::Lacks lacks) {
@@ -872,19 +870,26 @@ void an_undefined_word_faults_whatever_its_condition() {
               : std::optional{lacking_extension(entry.lacks)});
       const ::uml::cpu::HostCapabilitiesScope scope{host};
       Fixture fixture{generation++};
-      if (entry.thumb)
+      const bool thumb = conditional::thumb(entry);
+      if (entry.isa == conditional::Isa::t16)
+        fixture.code16(0, {0x2800, 0xbf08, static_cast<std::uint16_t>(entry.word),
+                           0xdf00});
+      else if (thumb)
         fixture.code16(0, {0x2800, 0xbf08,
                            static_cast<std::uint16_t>(entry.word >> 16),
                            static_cast<std::uint16_t>(entry.word), 0xdf00});
       else
         fixture.code32(0, {0xe350'0000U, entry.word, 0xef00'0000U});
-      auto cpu = Fixture::task(entry.thumb);
+      auto cpu = Fixture::task(thumb);
       cpu.registers[0] = pass ? 0 : 1;
       const auto result = fixture.run(cpu);
-      // The gadget engine's other outcome, the word skipped, would end at
-      // the system call with the whole program retired.
+      // The word skipped would end at the system call with the whole
+      // program retired; the exit leaves the PC at the word and the IT block
+      // not advanced.
+      const auto at = thumb ? key::t32_key(code_base + 4) : key::a32_key(code_base + 4);
       if (result.reason != ExitReason::illegal_instruction ||
-          result.retired_instructions != (entry.thumb ? 2U : 1U)) {
+          result.retired_instructions != (thumb ? 2U : 1U) || cpu.pc != at ||
+          cpu.a32_itstate != (thumb ? 0x08 : 0)) {
         std::fprintf(stderr, "%s (condition %s): exit %d after %zu\n",
                      entry.name, pass ? "passes" : "fails",
                      static_cast<int>(result.reason),

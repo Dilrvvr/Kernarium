@@ -2326,12 +2326,19 @@ def shutdown_request() -> str:
 
 
 def run_steam_shutdown(
-    case: unittest.TestCase, progress: Path, *, helper: bool, polls: int, top_down_status: int = 0
+    case: unittest.TestCase,
+    progress: Path,
+    *,
+    helper: bool,
+    polls: int,
+    top_down_status: int = 0,
+    compositor_polls: int = 0,
 ) -> list[str]:
     """Run steam-shutdown against stand-ins for its commands and the given progress directory.
 
     The stand-in `pgrep` finds the web helper while `helper` is set, then finds the client
-    `polls` more times. The result is the commands the script ran.
+    `polls` more times, and finds the compositor `compositor_polls` times. The result is the
+    commands the script ran.
     """
     script = (OVERLAY / "usr/local/libexec/steam-shutdown").read_text()
     marker_directory = str(kernarium_markers.STEAM_PROGRESS)
@@ -2340,6 +2347,7 @@ def run_steam_shutdown(
     if helper:
         (directory / "helper").touch()
     (directory / "polls").write_text(f"{polls}\n")
+    (directory / "compositor-polls").write_text(f"{compositor_polls}\n")
     stubs = directory / "bin"
     stubs.mkdir()
     bodies = {
@@ -2347,10 +2355,13 @@ def run_steam_shutdown(
         "pgrep": "\n".join(
             [
                 f'case "$*" in *steamwebhelper*) [ -e "{directory}/helper" ]; exit;; esac',
-                f'n=$(cat "{directory}/polls"); [ "$n" -gt 0 ] || exit 1',
-                f'echo $((n - 1)) > "{directory}/polls"',
+                f'counter="{directory}/polls"',
+                f'case "$*" in *gamescope-wl*) counter="{directory}/compositor-polls";; esac',
+                'n=$(cat "$counter"); [ "$n" -gt 0 ] || exit 1',
+                'echo $((n - 1)) > "$counter"',
             ]
         ),
+        "pkill": 'echo "pkill $*" >> "$LOG"',
         "timeout": (
             'echo "timeout $*" >> "$LOG"\n'
             'if [ "$1" = "-k" ]; then\n'
@@ -2517,13 +2528,37 @@ class Overlay(unittest.TestCase):
         self.assertIn("RemainAfterExit=yes", unit)
         self.assertIn("ExecStop=/usr/local/libexec/steam-shutdown", unit)
         script = (OVERLAY / "usr/local/libexec/steam-shutdown").read_text()
-        # 25 seconds for the request, up to 15 more (30 polls of half a second) for the process to leave.
+        # 25 seconds for the request, up to 15 more (30 polls of half a second) for the process to leave,
+        # up to 10 for the supervisor stop and 4 (8 polls) for the compositor to follow.
         self.assertIn("timeout 25", script)
         self.assertIn("-lt 30", script)
         self.assertIn("timeout -k 1 9", script)
+        self.assertIn('"$waited" -ge 8', script)
         self.assertTrue(script.rstrip().endswith("exit 0"))
         timeout = int(unit.split("TimeoutStopSec=")[1].split()[0])
-        self.assertGreater(timeout, 25 + 30 * 0.5 + 10)
+        self.assertGreater(timeout, 25 + 30 * 0.5 + 10 + 8 * 0.5)
+
+    def test_the_shutdown_runs_in_order_ask_wait_supervisor_compositor_then_the_scope_signals(
+        self,
+    ) -> None:
+        # Systemd stops in the reverse of its start order: the scope that holds the session is
+        # ordered before the shutdown unit, which follows the session unit, so it is stopped last.
+        dropin = (
+            OVERLAY / "etc/systemd/system/session-.scope.d/10-steam-shutdown.conf"
+        ).read_text()
+        self.assertIn("\n[Unit]\nBefore=steam-shutdown.service\n", dropin)
+        unit = (OVERLAY / "etc/systemd/system/steam-shutdown.service").read_text()
+        self.assertIn("\nAfter=steam-gaming.service\n", unit)
+        script = (OVERLAY / "usr/local/libexec/steam-shutdown").read_text()
+        steps = (
+            "/usr/local/bin/steam -shutdown",
+            "-lt 30",
+            "kernarium-steam.py --stop",
+            "-x gamescope-wl",
+            "pkill -KILL -u",
+        )
+        positions = [script.index(step) for step in steps]
+        self.assertEqual(positions, sorted(positions), steps)
 
     @unittest.skipUnless(
         (ROOT / "Deckarium/DeckariumTests/RunSteamSmokeTests.swift").exists(),
@@ -2588,6 +2623,35 @@ class Overlay(unittest.TestCase):
             [f"timeout 25 {request}", request, "sleep 0.5", "sleep 0.5", *top_down],
         )
         self.assertEqual(run_steam_shutdown(self, directory, helper=False, polls=0), top_down)
+
+    def test_shutdown_gives_the_compositor_four_seconds_after_the_client_and_then_ends_it(
+        self,
+    ) -> None:
+        # The compositor's seat release can wait out a 25 second D-Bus timeout after logind has
+        # answered; with the client gone, it is ended 4 seconds after the supervisor stop.
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (directory / "supervisor.pid").touch()
+        (directory / kernarium_markers.CLIENT_SHOWN).touch()
+        request = shutdown_request()
+        stop = "runuser -u deck -- /usr/bin/python3 -B /usr/local/libexec/kernarium-steam.py --stop"
+        asked = [f"timeout 25 {request}", request, "sleep 0.5", f"timeout -k 1 9 {stop}", stop]
+        kill = "pkill -KILL -u deck -x gamescope-wl"
+        for left in (0, 3, 8):
+            with self.subTest(compositor_polls=left):
+                ran = run_steam_shutdown(
+                    self, directory, helper=True, polls=1, compositor_polls=left
+                )
+                self.assertEqual(ran, [*asked, *["sleep 0.5"] * left])
+        ran = run_steam_shutdown(self, directory, helper=True, polls=1, compositor_polls=1000)
+        self.assertEqual(ran, [*asked, *["sleep 0.5"] * 8, kill])
+        # A client that did not leave keeps its compositor for the scope stop to signal.
+        ran = run_steam_shutdown(self, directory, helper=True, polls=1000, compositor_polls=1000)
+        self.assertEqual(ran.count("sleep 0.5"), 30)
+        self.assertNotIn(kill, ran)
+        # With no client to ask the compositor is still waited for, after the supervisor stop.
+        (directory / kernarium_markers.CLIENT_SHOWN).unlink()
+        ran = run_steam_shutdown(self, directory, helper=False, polls=0, compositor_polls=1000)
+        self.assertEqual(ran, [*asked[3:], *["sleep 0.5"] * 8, kill])
 
     def test_shutdown_returns_success_for_the_scope_stop_when_the_helper_times_out(self) -> None:
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
