@@ -119,7 +119,7 @@ struct AppEntry {
     /// ("-jitWaitEnds 2"), on the screen that waits (`home-jit-waiting`).
     var jitWaitEnds: Int?
     /// Plays Andarium as another application's guest ("-jitHost LiveContainer"
-    /// names the host, "-jitHost -" a host whose name cannot be read), so Home's
+    /// names the host, "-jitHost unnamed" is a host whose name cannot be read), so Home's
     /// JIT status words its steps as a hosted run does (`JitHosting`); absent,
     /// an ordinary install.
     var jitHost: String?
@@ -757,7 +757,7 @@ struct AppEntry {
         if let jitStart { model.playJitStart(jitStart) }
         if let jitWaitEnds { model.playJitWaitEnds(after: jitWaitEnds) }
         #if !NO_JIT
-        if let jitHost { model.jitHosting = .hosted(name: jitHost == "-" ? nil : jitHost) }
+        if let jitHost { model.jitHosting = .hosted(name: jitHost == "unnamed" ? nil : jitHost) }
         #endif
         HeatLimitPreview.apply(screen: screen, to: model)
         WideColourPreview.apply(screen: screen, to: model)

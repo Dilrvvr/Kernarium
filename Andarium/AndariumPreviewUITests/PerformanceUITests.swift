@@ -119,7 +119,7 @@ final class PerformanceUITests: XCTestCase {
     }
 
     /// The three steps that send the person to StikDebug read as the host of a hosted run is named
-    /// (`-jitHost LiveContainer`), as its name cannot be read (`-jitHost -`), and as an ordinary install
+    /// (`-jitHost LiveContainer`), as its name cannot be read (`-jitHost unnamed`), and as an ordinary install
     /// has them (no host): the card's words, in the row VoiceOver reads, and the "Turn on JIT" button
     /// under the first, which is offered where the status is off.
     @MainActor
@@ -133,9 +133,9 @@ final class PerformanceUITests: XCTestCase {
             ("home-jit-turn-on", ["-jitHost", "LiveContainer"], off, true),
             ("home-jit-reopen", ["-jitHost", "LiveContainer"], "\(changed) \(reopen)", false),
             ("home-jit-failed", ["-jitHost", "LiveContainer"], reopen, false),
-            ("home-jit-turn-on", ["-jitHost", "-"], off, true),
-            ("home-jit-reopen", ["-jitHost", "-"], "\(changed) \(reopenUnnamed)", false),
-            ("home-jit-failed", ["-jitHost", "-"], reopenUnnamed, false),
+            ("home-jit-turn-on", ["-jitHost", "unnamed"], off, true),
+            ("home-jit-reopen", ["-jitHost", "unnamed"], "\(changed) \(reopenUnnamed)", false),
+            ("home-jit-failed", ["-jitHost", "unnamed"], reopenUnnamed, false),
             // An ordinary install: today's words, byte for byte.
             ("home-jit-turn-on", [], "To use JIT, open Andarium from StikDebug.", true),
             ("home-jit-reopen", [], "\(changed) Close Andarium, then open it from StikDebug.", false),
