@@ -273,8 +273,12 @@ public struct SessionRecord: Equatable, Sendable {
 
     /// What Home says at the next launch, or nil for an orderly end. A record
     /// still running whose process ended out of the foreground is iOS
-    /// closing a paused guest, which the pause marker reports instead.
-    public func notice(endedOutOfForeground: Bool) -> SessionEndNotice? {
+    /// closing a paused guest, which the pause marker reports instead. A
+    /// record still running that the start's record (`start`, the one of this
+    /// session) says an uncaught exception ended is Andarium's own crash, not
+    /// iOS ending the process: it says so, wherever the process was.
+    public func notice(endedOutOfForeground: Bool, start: StartRecord? = nil) -> SessionEndNotice? {
+        if running, let start, start.belongs(to: self), start.exception != nil { return Self.crashNotice }
         if orderly || (running && endedOutOfForeground) { return nil }
         switch end {
         case "guest-panic":
@@ -315,13 +319,7 @@ public struct SessionRecord: Equatable, Sendable {
                     localized: "Android’s memory could not be restored, so it starts again from boot.", bundle: .module,
                     comment: "Home's card after a start that could not bring back the memory Android saved when it was paused."))
         case "host-fault", "process-exit":
-            return SessionEndNotice(
-                title: String(
-                    localized: "Andarium crashed", bundle: .module,
-                    comment: "Title of Home's card after Andarium itself crashed while Android was running."),
-                text: String(
-                    localized: "Andarium stopped on an error of its own while Android was running.", bundle: .module,
-                    comment: "Home's card after Andarium itself crashed while Android was running."))
+            return Self.crashNotice
         case "running" where nearMemoryLimit:
             return SessionEndNotice(
                 title: String(
@@ -348,6 +346,19 @@ public struct SessionRecord: Equatable, Sendable {
                     localized: "Android stopped unexpectedly.", bundle: .module,
                     comment: "Home's card after a stop with no known cause."))
         }
+    }
+}
+
+extension SessionRecord {
+    /// Home's card after Andarium itself crashed while Android was running.
+    fileprivate static var crashNotice: SessionEndNotice {
+        SessionEndNotice(
+            title: String(
+                localized: "Andarium crashed", bundle: .module,
+                comment: "Title of Home's card after Andarium itself crashed while Android was running."),
+            text: String(
+                localized: "Andarium stopped on an error of its own while Android was running.", bundle: .module,
+                comment: "Home's card after Andarium itself crashed while Android was running."))
     }
 }
 
@@ -401,7 +412,9 @@ public enum PreviousSession {
     {
         let current = diagnostics.appendingPathComponent(BugReportAttachments.sessionRecord)
         guard let record = SessionRecord.read(at: current) else { return nil }
-        return (record, record.notice(endedOutOfForeground: endedOutOfForeground).map { .sessionEnded($0) })
+        let start = StartRecord.read(at: diagnostics.appendingPathComponent(BugReportAttachments.startRecord))
+        let notice = record.notice(endedOutOfForeground: endedOutOfForeground, start: start)
+        return (record, notice.map { .sessionEnded($0) })
     }
 
     /// Keeps the record `read` returned as `previous-session.txt` for the bug
