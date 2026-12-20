@@ -265,7 +265,15 @@ final class AppModel {
             if oldValue == nil, sheet != nil, refusesSheets { sheet = nil }
         }
     }
+    /// This copy of the application carries no usable system, so no runtime was
+    /// made (`driver` stays nil) and nothing can run a guest: a start would
+    /// only act out a boot, as the preview app does, and end on a blank
+    /// session. Start and Set Up are off; the launch's alert says why.
+    var carriesNoSystem = false
     var startBlocked = false
+    /// The free space the refused start asked for, which the alert names: the
+    /// verdict's own figure, so the alert never says another one than refused it.
+    var startBlockedNeededBytes: UInt64 = Limits.startReserveBytes
     /// Erase guest is asking to be confirmed.
     var confirmingErase = false
     /// Set Up was refused over files that are already there (UI owed: the key
@@ -1941,9 +1949,15 @@ final class AppModel {
     func refreshExistingStorage() {
         existingStorage = driver?.setUpRefusal()
     }
-    /// Less free space than Android's first start wants: Home says so before
-    /// a start would fail.
-    var lowSpace: Bool { !host.hasRoom(for: Limits.firstStartReserveBytes) }
+    /// The free space the next start needs, the figure the start verdict asks
+    /// for (`StartPlan.startReserveBytes`): Android's first start wants more
+    /// than a start of the data it has written. With no guest yet, the one Set
+    /// Up makes would start for the first time.
+    var nextStartReserveBytes: UInt64 { guest == nil ? Limits.firstStartReserveBytes : plan.startReserveBytes }
+
+    /// Less free space than the next start needs: Home says so before a start
+    /// would fail, with the figure the start would ask.
+    var lowSpace: Bool { !host.hasRoom(for: nextStartReserveBytes) }
 
     /// What a start of the guest would be, for the words on Start.
     func bootKind(_ mode: StartMode) -> BootKind {
@@ -2026,6 +2040,7 @@ final class AppModel {
     }
 
     func create(_ guest: Guest) {
+        guard !carriesNoSystem else { return }
         guard let driver else {
             #if ANDARIUM_PREVIEW
             if let refusal = previewSetUpRefusal {
@@ -3172,6 +3187,7 @@ final class AppModel {
         // Home's call to StikDebug is waiting for a debugger: no start goes
         // while it does, and nothing is written for one (`startWaitsForStikDebug`).
         guard !jitCoordinator.startWaitsForStikDebug else { return }
+        guard !carriesNoSystem else { return }
         guard !snapshotActivity.holdsGuestFiles else { return }
         guard settleUnfinishedErase() else { return }
         // A pause of root decided from the previous session's record and not
@@ -3256,7 +3272,9 @@ final class AppModel {
                 edgesRunBegan(told: told)
                 driver.begin(guest: begun, mode: mode, kind: kind)
             }
-        case .lowSpace: startBlocked = true
+        case let .lowSpace(neededBytes, _):
+            startBlockedNeededBytes = neededBytes
+            startBlocked = true
         // The screens offer no start the plan refuses (`StartPlan.allowsStart`),
         // so one that arrives anyway, from a keyboard or a launch, is ignored
         // without a message: Home already says what the guest waits for.
