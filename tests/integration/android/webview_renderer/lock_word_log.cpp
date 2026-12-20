@@ -230,13 +230,14 @@ void poll() {
     }
 }
 
-long now_milliseconds() {
+int64_t now_milliseconds() {
     struct Timespec {
         long seconds;
         long nanoseconds;
     } now = {};
     probe_clock(kMonotonicClock, &now);
-    return now.seconds * 1000 + now.nanoseconds / 1000000;
+    // `long` is 32 bits in the 32-bit build: the product must not be formed in it.
+    return static_cast<int64_t>(now.seconds) * 1000 + now.nanoseconds / 1000000;
 }
 
 void* watch(void*) {
@@ -245,7 +246,7 @@ void* watch(void*) {
         // A purge zeroes a word and the browser unmaps the region right after, so the state in between lasts a
         // fraction of a millisecond: between two scans the thread reads the words of the regions it found without a
         // pause.
-        const long until = now_milliseconds() + kScanMilliseconds;
+        const int64_t until = now_milliseconds() + kScanMilliseconds;
         while (now_milliseconds() < until) {
             for (int i = 0; i < kPollsPerClockRead; ++i) {
                 poll();

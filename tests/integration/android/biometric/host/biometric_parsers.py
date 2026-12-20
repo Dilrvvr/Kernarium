@@ -99,9 +99,14 @@ def log_lines_matching(text: str, pattern: re.Pattern[str]) -> list[str]:
 
 
 #: A line that names the probe application: its installation, its windows and its launch are the runner's own doing,
-#: whatever the image, and the pattern for the sensor's words matches its package name and its label (the launcher
-#: logs the label of every application it lists once the home screen runs).
-PROBE_APP_LINE = re.compile(r"biometricprobe|Biometric Probe|BiometricActivity|CallerProbe")
+#: whatever the image, and the pattern for the sensor's words matches its package name and its label. The launcher logs
+#: the label of every application it lists once the home screen runs; the label counts as the probe's only in the
+#: launcher's own tags, so a platform or HAL service that quotes it is still a line to compare.
+PROBE_APP_LINE = re.compile(
+    r"biometricprobe|BiometricActivity|CallerProbe"
+    r"|^\d\d-\d\d \d\d:\d\d:\d\d\.\d+\s+\d+\s+\d+\s+[VDIWEF] "
+    r"(?:AlphabeticIndexCompat|AlphabeticalAppsList)\s*:.*Biometric Probe"
+)
 
 
 #: The platform's report that a service is not published (`SystemServiceRegistry`, for a system service that a manager
@@ -113,14 +118,37 @@ ABSENT_SERVICE_LINE = re.compile(
     r"(No service published for: .*)$"
 )
 ABSENT_SERVICE_FRAME = re.compile(r"^[VDIWEF] SystemServiceRegistry:\s+at ")
+#: A logcat line (the threadtime format) with the process and thread it came from.
+THREADED_LOG_LINE = re.compile(r"^\d\d-\d\d \d\d:\d\d:\d\d\.\d+\s+(\d+)\s+(\d+)\s+[VDIWEF]\s")
 
 
-def canonical_log_line(normalized: str) -> str | None:
+def without_absent_service_frames(text: str) -> list[str]:
+    """The lines of a log, apart from the frames of the stack of an absent-service report: the report's own line names
+    the service, and the frames name whichever caller asked first in that boot. A frame is the report's only when
+    it comes from the thread that logged the report, right after it; the frames of any other exception of the same tag
+    (one that could be a real regression) stay."""
+    reporting: set[tuple[str, str]] = set()
+    kept = []
+    for line in text.splitlines():
+        threaded = THREADED_LOG_LINE.match(line.strip())
+        if not threaded:
+            kept.append(line)
+            continue
+        thread = (threaded.group(1), threaded.group(2))
+        normalized = normalize_log_line(line)
+        if ABSENT_SERVICE_LINE.match(normalized):
+            reporting.add(thread)
+        elif thread in reporting and ABSENT_SERVICE_FRAME.match(normalized):
+            continue
+        else:
+            reporting.discard(thread)
+        kept.append(line)
+    return kept
+
+
+def canonical_log_line(normalized: str) -> str:
     """A normalized line as two releases of the platform compare it: the report of an absent service without the level
-    or the exception's class name it was logged with, and no line at all for a frame of that exception's stack (the
-    report's own line names the service, and the frames name whichever caller asked first)."""
-    if ABSENT_SERVICE_FRAME.match(normalized):
-        return None
+    or the exception's class name it was logged with."""
     absent = ABSENT_SERVICE_LINE.match(normalized)
     if absent:
         return f"SystemServiceRegistry: {absent.group(1)}"
@@ -128,7 +156,7 @@ def canonical_log_line(normalized: str) -> str | None:
 
 
 def canonical_log_lines(lines: Iterable[str]) -> set[str]:
-    return {line for line in map(canonical_log_line, lines) if line is not None}
+    return set(map(canonical_log_line, lines))
 
 
 def baseline_log_lines(text: str, pattern: re.Pattern[str]) -> set[str]:
@@ -136,7 +164,7 @@ def baseline_log_lines(text: str, pattern: re.Pattern[str]) -> set[str]:
     two images are compared by."""
     return canonical_log_lines(
         normalize_log_line(line)
-        for line in log_lines_matching(text, pattern)
+        for line in log_lines_matching("\n".join(without_absent_service_frames(text)), pattern)
         if not PROBE_APP_LINE.search(line)
     )
 

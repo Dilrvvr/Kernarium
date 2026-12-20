@@ -228,6 +228,76 @@ class Parsers(unittest.TestCase):
             [parsers.normalize_log_line(elsewhere)],
         )
 
+    def test_only_the_frames_of_an_absent_service_report_are_dropped(self) -> None:
+        pattern = re.compile(r"fingerprint|biometric", re.I)
+        header = (
+            "12-17 09:10:11.501  98  99 E SystemServiceRegistry: "
+            "android.os.ServiceManager$ServiceNotFoundException: No service published for: fingerprint"
+        )
+        frame = (
+            "12-17 09:10:11.502  98  99 E SystemServiceRegistry: \tat "
+            "com.android.server.biometrics.BiometricService.<init>(BiometricService.java:412)"
+        )
+        # A frame of an exception whose own line does not name the sensor (so it never reaches the comparison)
+        # is a frame the comparison must see: here the report's frames and another exception's follow each other.
+        crash = "12-17 09:10:12.000  98  99 E SystemServiceRegistry: java.lang.NullPointerException: boom"
+        crash_frame = (
+            "12-17 09:10:12.001  98  99 E SystemServiceRegistry: \tat "
+            "android.hardware.fingerprint.FingerprintManager.<init>(FingerprintManager.java:77)"
+        )
+        text = "\n".join((header, frame, crash, crash_frame))
+        self.assertEqual(
+            sorted(parsers.baseline_log_lines(text, pattern)),
+            sorted(
+                {
+                    "SystemServiceRegistry: No service published for: fingerprint",
+                    parsers.normalize_log_line(crash_frame),
+                }
+            ),
+        )
+        # The frames of an exception that no absent-service report opened stay, whatever tag they carry.
+        self.assertEqual(
+            parsers.baseline_log_lines(crash_frame, pattern),
+            {parsers.normalize_log_line(crash_frame)},
+        )
+        # A report from one thread does not hide the frames of another thread's exception.
+        elsewhere = crash_frame.replace("  98  99 ", "  98  77 ")
+        self.assertEqual(
+            parsers.baseline_log_lines(f"{header}\n{elsewhere}\n{frame}", pattern),
+            {
+                "SystemServiceRegistry: No service published for: fingerprint",
+                parsers.normalize_log_line(elsewhere),
+            },
+        )
+        # Any other line of the reporting thread ends the report's stack.
+        between = "12-17 09:10:11.503  98  99 D AuthService: biometric ready"
+        self.assertEqual(
+            parsers.baseline_log_lines(f"{header}\n{between}\n{crash_frame}", pattern),
+            {
+                "SystemServiceRegistry: No service published for: fingerprint",
+                parsers.normalize_log_line(between),
+                parsers.normalize_log_line(crash_frame),
+            },
+        )
+        # The frames are still new against a baseline that holds only the report.
+        baseline = parsers.baseline_log_lines(header, pattern)
+        self.assertEqual(
+            parsers.new_log_lines(baseline, f"{header}\n{frame}\n{crash}\n{crash_frame}", pattern),
+            [parsers.normalize_log_line(crash_frame)],
+        )
+
+    def test_the_probes_label_is_the_probes_only_in_the_launchers_tags(self) -> None:
+        pattern = re.compile(r"fingerprint|biometric", re.I)
+        index = "12-20 18:47:29.336  1041  1060 D AlphabeticIndexCompat: computeSectionName: cs: Biometric Probe sectionName: B"
+        service = "12-20 18:47:30.000  900  910 W BiometricService: authenticator list shows Biometric Probe"
+        self.assertEqual(
+            parsers.baseline_log_lines(f"{index}\n{service}", pattern),
+            {parsers.normalize_log_line(service)},
+        )
+        # The package name is the probe's wherever it is written.
+        package = "12-20 18:47:30.100  900  910 W BiometricService: caller org.example.andarium.biometricprobe"
+        self.assertEqual(parsers.baseline_log_lines(package, pattern), set())
+
     def test_the_probe_applications_lines_are_no_baseline_lines(self) -> None:
         probe = "12-16 07:20:01.123  1  2 D LauncherApps: onPackageAdded 10,org.example.andarium.biometricprobe"
         own = "12-16 07:20:02.000  1  2 D SystemServerTiming: FingerprintCredentialsAvailable"

@@ -21,7 +21,9 @@ builds, and for each case streams the application's log (the page reports throug
 exist, which the application logs) until the page ends, the renderer dies, or the limit passes. A death is reported
 with its tombstone: the process, the ABI line, the signal, the fault address and the frames' addresses. The report
 also names the process chain of a renderer (renderer, WebView zygote, zygote) and what the application saw of the
-lock word of the segments it purged. Those are notes and the only judgement is the survival.
+lock word of the segments it purged. A case fails when no out-of-process renderer shows up, or when the renderer
+descends from the zygote of another bitness than its application's (a 32-bit application's from `zygote`, a 64-bit
+one's from `zygote64`), as well as when the renderer dies; the rest of the report is notes.
 
 The fix is not in the accepted release (r39), so the test fails on it by design: it is registered when
 UML_ANDROID_WEBVIEW_RENDERER_RELEASE names a release, which no workflow sets.
@@ -202,27 +204,85 @@ def lock_word_residue(text: str) -> collections.Counter:
     return counts
 
 
-def renderer_chain(ps_text: str) -> str:
-    """'renderer 5008 <- webview_zygote 895 <- zygote64 415' for the first WebView renderer of `ps -A -o PID,PPID,NAME`
-    text, or why there is none."""
+#: The name `ps` shows for the zygote that forks the WebView zygote of each build: the 32-bit zygote's process is
+#: called `zygote`, the 64-bit one's `zygote64`.
+ZYGOTE_OF_BUILD = {"arm": "zygote", "arm64": "zygote64"}
+BITS_OF_BUILD = {"arm": "32-bit", "arm64": "64-bit"}
+WEBVIEW_ZYGOTE = "webview_zygote"
+
+
+def process_rows(ps_text: str) -> dict[int, tuple[int, str]]:
+    """pid -> (ppid, name) of `ps -A -o PID,PPID,NAME` text."""
     rows = {}
     for line in ps_text.splitlines():
         fields = line.split()
         if len(fields) >= 3 and fields[0].isdecimal() and fields[1].isdecimal():
-            rows[fields[0]] = (fields[1], fields[2])
-    for pid, (parent, name) in sorted(rows.items()):
-        if "sandboxed_process" not in name:
-            continue
-        chain = [f"renderer {pid}"]
-        step = parent
-        for _ in range(2):
-            if step not in rows:
-                break
-            grandparent, parent_name = rows[step]
-            chain.append(f"{parent_name} {step}")
-            step = grandparent
-        return " <- ".join(chain)
-    return "no WebView renderer in the process list"
+            rows[int(fields[0])] = (int(fields[1]), fields[2])
+    return rows
+
+
+def renderer_pids(ps_text: str) -> frozenset[int]:
+    """The pids of the WebView renderers in `ps` text."""
+    return frozenset(
+        pid for pid, (_, name) in process_rows(ps_text).items() if "sandboxed_process" in name
+    )
+
+
+@dataclasses.dataclass(frozen=True)
+class Chain:
+    """A renderer and the two processes above it: the WebView zygote and the zygote that forked it."""
+
+    renderer: int
+    parent: tuple[str, int] | None = None
+    zygote: tuple[str, int] | None = None
+
+    def describe(self) -> str:
+        names = [f"renderer {self.renderer}"]
+        names += [f"{item[0]} {item[1]}" for item in (self.parent, self.zygote) if item]
+        return " <- ".join(names)
+
+
+def find_chain(ps_text: str, known: frozenset[int] = frozenset()) -> Chain | None:
+    """The chain of the WebView renderer in `ps` text that is not in `known` (the renderers that ran before the case
+    began), the lowest pid first, or None when there is none."""
+    rows = process_rows(ps_text)
+    for pid in sorted(renderer_pids(ps_text) - known):
+        parent_pid = rows[pid][0]
+        if parent_pid not in rows:
+            return Chain(pid)
+        zygote_pid, parent_name = rows[parent_pid]
+        parent = (parent_name, parent_pid)
+        if zygote_pid not in rows:
+            return Chain(pid, parent)
+        return Chain(pid, parent, (rows[zygote_pid][1], zygote_pid))
+    return None
+
+
+def renderer_chain(ps_text: str, known: frozenset[int] = frozenset()) -> str:
+    """'renderer 5008 <- webview_zygote 895 <- zygote64 415' for the first new WebView renderer of `ps` text, or why
+    there is none."""
+    chain = find_chain(ps_text, known)
+    return chain.describe() if chain else "no WebView renderer in the process list"
+
+
+def chain_problem(chain: Chain | None, build: str) -> str:
+    """Why the renderer's chain is not the one that the application's bitness needs, or '' when it is."""
+    bits = BITS_OF_BUILD[build]
+    if chain is None:
+        return (
+            f"no out-of-process WebView renderer was seen for the {bits} application "
+            "(the page ran without one, or the renderer was never in the process list)"
+        )
+    if chain.parent is None or chain.parent[0] != WEBVIEW_ZYGOTE:
+        return f"the {bits} application's renderer does not come from the WebView zygote ({chain.describe()})"
+    wanted = ZYGOTE_OF_BUILD[build]
+    found = chain.zygote[0] if chain.zygote else "no zygote"
+    if found != wanted:
+        return (
+            f"the {bits} application's renderer descends from {found}, not {wanted}, so it runs as the other "
+            f"bitness ({chain.describe()})"
+        )
+    return ""
 
 
 def evaluate(text: str) -> tuple[bool, str]:
@@ -286,12 +346,14 @@ def run_case(guest: Guest, build: str, private: pathlib.Path, label: str) -> str
     guest.adb_run("shell", "am force-stop com.android.webview", timeout=30)
     time.sleep(1)
     guest.adb_run("logcat", "-b", "all", "-c", timeout=30)
+    # Renderers that already live (another case's) are not this case's.
+    known = renderer_pids(guest.shell("ps -A -o PID,PPID,NAME", timeout=30))
     log = private / f"{label}.log"
     process, stream = start_logging(guest, log)
     start = time.monotonic()
     deadline = start + CASE_SECONDS
     trimmed = False
-    chain = ""
+    chain: Chain | None = None
     try:
         started = guest.adb_run(
             "shell",
@@ -305,8 +367,8 @@ def run_case(guest: Guest, build: str, private: pathlib.Path, label: str) -> str
             time.sleep(POLL_SECONDS)
             text = log.read_text(errors="replace")
             reports = page_reports(text)
-            if not chain and any(report.startswith("batch=3") for report in reports):
-                chain = renderer_chain(guest.shell("ps -A -o PID,PPID,NAME", timeout=30))
+            if chain is None and any(report.startswith("batch=3") for report in reports):
+                chain = find_chain(guest.shell("ps -A -o PID,PPID,NAME", timeout=30), known)
             if not trimmed and any(report.startswith("idle round=1") for report in reports):
                 trimmed = True
                 time.sleep(TRIM_DELAY_SECONDS)
@@ -321,11 +383,18 @@ def run_case(guest: Guest, build: str, private: pathlib.Path, label: str) -> str
             ):
                 time.sleep(2)  # the rest of a tombstone follows its first line
                 break
+        if chain is None:
+            # The renderer may not have been listed yet at the third batch, and a death takes it away: one more look.
+            chain = find_chain(guest.shell("ps -A -o PID,PPID,NAME", timeout=30), known)
     finally:
         stop_logging(process, stream)
     text = log.read_text(errors="replace")
     seconds = time.monotonic() - start
     ok, problems = evaluate(text)
+    wrong_chain = chain_problem(chain, build)
+    if wrong_chain:
+        problems = f"{wrong_chain}" + (f"; {problems}" if problems else "")
+        ok = False
     if not trimmed:
         problems = "the page never went quiet, so no memory was trimmed" + (
             f"; {problems}" if problems else ""
@@ -333,7 +402,7 @@ def run_case(guest: Guest, build: str, private: pathlib.Path, label: str) -> str
         ok = False
     residue = lock_word_residue(text)
     notes = (
-        f"{chain or 'no renderer chain read'}; lock word of purged segments: "
+        f"{chain.describe() if chain else 'no renderer chain read'}; lock word of purged segments: "
         f"{dict(sorted(residue.items())) or 'none seen'}; {seconds:.0f} s"
     )
     if not ok:

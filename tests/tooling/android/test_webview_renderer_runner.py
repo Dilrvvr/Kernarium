@@ -257,6 +257,45 @@ PS = """\
  4980  2106 org.example.andarium.webviewrenderer
  5008   895 com.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0
 """
+#: The faulty image's process list: the renderer of a 32-bit application (4980) hangs below the 64-bit zygote.
+PS_FAULT = PS
+#: A fixed image's: the 32-bit application's renderer hangs below the 32-bit zygote, through its own WebView zygote.
+PS_32 = """\
+  PID  PPID NAME
+    1     0 init
+  415     1 zygote64
+  895   415 webview_zygote
+ 2106     1 zygote
+ 2200  2106 webview_zygote
+ 4980  2106 org.example.andarium.webviewrenderer
+ 5008  2200 com.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0
+"""
+#: A 64-bit application's renderer: below the 64-bit zygote.
+PS_64 = """\
+  PID  PPID NAME
+    1     0 init
+  415     1 zygote64
+  895   415 webview_zygote
+ 4981   415 org.example.andarium.webviewrenderer64
+ 5008   895 com.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0
+"""
+#: Out-of-process renderer numbers below and above the application's: the lowest new pid is read, as a number.
+PS_SORT = """\
+  PID  PPID NAME
+    1     0 init
+  415     1 zygote64
+  895   415 webview_zygote
+  900   415 com.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0
+ 5008   895 com.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:1
+12000   895 com.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:2
+"""
+NO_RENDERER = """\
+  PID  PPID NAME
+    1     0 init
+  415     1 zygote64
+  895   415 webview_zygote
+ 4980  2106 org.example.andarium.webviewrenderer
+"""
 
 
 def lock_line(kind: str, pointer: int, start: int, size: int, data: str) -> str:
@@ -308,9 +347,37 @@ class ReadingTests(unittest.TestCase):
             runner.renderer_chain(PS), "renderer 5008 <- webview_zygote 895 <- zygote64 415"
         )
         self.assertEqual(
+            runner.renderer_chain(PS_32), "renderer 5008 <- webview_zygote 2200 <- zygote 2106"
+        )
+        self.assertEqual(
             runner.renderer_chain("  PID  PPID NAME\n    1     0 init\n"),
             "no WebView renderer in the process list",
         )
+
+    def test_renderers_are_sorted_as_numbers_and_the_ones_of_earlier_cases_are_skipped(
+        self,
+    ) -> None:
+        # 12000 sorts before 5008 as a string, and 900 is a number of its own.
+        chain = runner.find_chain(PS_SORT)
+        self.assertEqual(chain.renderer, 900)
+        chain = runner.find_chain(PS_SORT, known=frozenset({900}))
+        self.assertEqual(chain.renderer, 5008)
+        chain = runner.find_chain(PS_SORT, known=frozenset({900, 5008, 12000}))
+        self.assertIsNone(chain)
+        self.assertEqual(runner.renderer_pids(PS_SORT), frozenset({900, 5008, 12000}))
+
+    def test_a_chain_is_judged_by_the_zygote_of_the_applications_bitness(self) -> None:
+        self.assertEqual(runner.chain_problem(runner.find_chain(PS_32), "arm"), "")
+        self.assertEqual(runner.chain_problem(runner.find_chain(PS_64), "arm64"), "")
+        fault = runner.chain_problem(runner.find_chain(PS_FAULT), "arm")
+        self.assertIn("32-bit application's renderer descends from zygote64, not zygote", fault)
+        wrong = runner.chain_problem(runner.find_chain(PS_32), "arm64")
+        self.assertIn("64-bit application's renderer descends from zygote, not zygote64", wrong)
+        self.assertIn("no out-of-process WebView renderer", runner.chain_problem(None, "arm"))
+        other = runner.find_chain(
+            "  PID  PPID NAME\n  1 0 init\n 7 1 app\n 9 7 x:sandboxed_process0:y\n"
+        )
+        self.assertIn("does not come from the WebView zygote", runner.chain_problem(other, "arm"))
 
     def test_the_lock_word_after_a_purge_is_read_by_what_the_32_bit_side_left(self) -> None:
         size = 0x404000
@@ -359,9 +426,12 @@ class ScriptedGuest:
     adb = "adb"
     serial = "127.0.0.1:1"
 
-    def __init__(self, log: str, trim_reply: str = "") -> None:
+    def __init__(self, log: str, trim_reply: str = "", ps: str = PS_32, before: str = "") -> None:
         self.log = log
         self.trim_reply = trim_reply
+        self.ps = ps
+        # What `ps` shows before the application starts (the first read of a case): renderers of earlier cases.
+        self.before = before
         self.commands: list[str] = []
 
     def adb_run(self, *arguments: str, timeout: float = 30) -> subprocess.CompletedProcess:
@@ -371,7 +441,9 @@ class ScriptedGuest:
     def shell(self, command: str, timeout: float = 30) -> str:
         self.commands.append(f"shell {command}")
         if command.startswith("ps "):
-            return PS
+            if not any("am start" in earlier for earlier in self.commands):
+                return self.before
+            return self.ps
         if command.startswith("am send-trim-memory"):
             return self.trim_reply
         return ""
@@ -405,7 +477,7 @@ class CaseTests(unittest.TestCase):
         guest = ScriptedGuest(START + BATCH.format(second=3, number=3) + QUIET + DONE)
         note = self.run_case(guest)
         self.assertIn("the renderer lived on after the trim", note)
-        self.assertIn("renderer 5008 <- webview_zygote 895 <- zygote64 415", note)
+        self.assertIn("renderer 5008 <- webview_zygote 2200 <- zygote 2106", note)
         self.assertEqual(
             self.trims(guest),
             ["shell am send-trim-memory org.example.andarium.webviewrenderer RUNNING_CRITICAL"],
@@ -420,12 +492,47 @@ class CaseTests(unittest.TestCase):
         self.assertIn("shell am force-stop org.example.andarium.webviewrenderer", guest.commands)
 
     def test_the_64_bit_build_runs_its_own_package(self) -> None:
-        guest = ScriptedGuest(START + QUIET + DONE)
-        self.run_case(guest, "arm64")
+        guest = ScriptedGuest(START + QUIET + DONE, ps=PS_64)
+        note = self.run_case(guest, "arm64")
+        self.assertIn("renderer 5008 <- webview_zygote 895 <- zygote64 415", note)
         self.assertEqual(
             self.trims(guest),
             ["shell am send-trim-memory org.example.andarium.webviewrenderer64 RUNNING_CRITICAL"],
         )
+
+    def test_a_32_bit_application_with_a_64_bit_renderer_fails_even_if_the_renderer_lives_on(
+        self,
+    ) -> None:
+        # The fault the fix removes, with the race that kills the renderer missed: the page ends, nobody dies.
+        guest = ScriptedGuest(START + BATCH.format(second=3, number=3) + QUIET + DONE, ps=PS_FAULT)
+        with self.assertRaises(runner.Failure) as raised:
+            self.run_case(guest)
+        message = str(raised.exception)
+        self.assertIn("32-bit application's renderer descends from zygote64, not zygote", message)
+        self.assertIn("renderer 5008 <- webview_zygote 895 <- zygote64 415", message)
+        self.assertNotIn("onRenderProcessGone", message)
+
+    def test_a_64_bit_application_whose_renderer_hangs_below_the_32_bit_zygote_fails(self) -> None:
+        guest = ScriptedGuest(START + QUIET + DONE, ps=PS_32)
+        with self.assertRaisesRegex(
+            runner.Failure, "64-bit application's renderer descends from zygote, not"
+        ):
+            self.run_case(guest, "arm64")
+
+    def test_a_page_with_no_out_of_process_renderer_fails(self) -> None:
+        guest = ScriptedGuest(
+            START + BATCH.format(second=3, number=3) + QUIET + DONE, ps=NO_RENDERER
+        )
+        with self.assertRaisesRegex(runner.Failure, "no out-of-process WebView renderer was seen"):
+            self.run_case(guest)
+
+    def test_a_renderer_of_an_earlier_case_is_not_this_cases(self) -> None:
+        # The renderer 5008 lived before the application started and is the only one afterwards: none is new.
+        guest = ScriptedGuest(
+            START + BATCH.format(second=3, number=3) + QUIET + DONE, before=PS_FAULT, ps=PS_FAULT
+        )
+        with self.assertRaisesRegex(runner.Failure, "no out-of-process WebView renderer was seen"):
+            self.run_case(guest)
 
     def test_a_death_after_the_trim_fails_with_the_tombstone(self) -> None:
         guest = ScriptedGuest(START + QUIET + TOMBSTONE + GONE)
