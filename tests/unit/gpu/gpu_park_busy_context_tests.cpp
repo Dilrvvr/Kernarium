@@ -506,9 +506,10 @@ void aDeviceTimelineCommandOfACompilingContextIsHeldUnderTheBound()
 
 /* A command held for a compile runs when the bound is over, however long the
  * compile goes on, and is counted once as let run by the bound; the request
- * behind it follows. Not before: the first look finds it held.
+ * behind it follows. Not before: the first look finds it held. The context
+ * that was let run is held again for its next command in the compile.
  * Mutants: the bound is not applied; the hold ends at once; the command is
- * held again after it ran. */
+ * held again after it ran; a context let run is not held in a later compile. */
 void aHeldDeviceTimelineCommandRunsWhenTheBoundIsOver()
 {
     const std::array<std::uint32_t, 2> contexts {3, 4};
@@ -537,14 +538,22 @@ void aHeldDeviceTimelineCommandRunsWhenTheBoundIsOver()
             require(done.parked == before.parked + 1 &&
                         done.releasedByBound == before.releasedByBound + 1,
                     "the bound did not count the command once as let run");
-            /* The context is let run, as for its share: its next command is
-             * not held again. */
+            /* The context was let run, and is held in the compile that goes
+             * on all the same: its next command is held for the bound again,
+             * and let run by it, and was not counted before. */
+            const auto again = std::chrono::steady_clock::now();
             (void)guest.post(fencedSubmit(3, 3));
             guest.kickControl();
+            letTheDeviceLookAtTheFences(renderer);
+            require(renderer.submissions() == 3,
+                    "a command of a context let run earlier was not held in the compile");
             awaitCondition([&] { return renderer.submissions() == 4; });
+            require(std::chrono::steady_clock::now() - again >= std::chrono::milliseconds {400},
+                    "a command of a context let run earlier ran before its hold of the bound");
             const auto after = parkingCounters();
-            require(after.parked == done.parked && after.releasedByBound == done.releasedByBound,
-                    "a command of the context let run was held again");
+            require(after.parked == done.parked + 1 &&
+                        after.releasedByBound == done.releasedByBound + 1,
+                    "the second command was not counted once as held and once as let run");
         });
 }
 

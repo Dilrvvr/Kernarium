@@ -119,12 +119,13 @@ A context cannot hold the others back for long:
   `BusyContextParking::compileLook`), for `busyCompileHold` (2 s) at the most:
   run at once, its call would wait on the compiling thread and the service
   would read no other request. Past the bound, or when the compile ends, the
-  request runs, and is not held again. The look names no context, so a busy
-  context that is not compiling is held while another context compiles, for
-  the same bound; with no look available (the watch not running), nothing is
-  held. The session record's graphics section counts the requests kept from
-  running (kept in the list or held at the head) and how many of the held ones
-  the bound let run.
+  request runs, and is not held again; the next request of the context, even
+  one let run before, is held in the compile that goes on, for the same bound.
+  The look names no context, so a busy context that is not compiling is held
+  while another context compiles, for the same bound; with no look available
+  (the watch not running), nothing is held. The session record's graphics
+  section counts the requests kept from running (kept in the list or held at
+  the head) and how many of the held ones the bound let run.
 
 ## Scanout of a busy texture
 

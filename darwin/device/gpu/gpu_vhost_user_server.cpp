@@ -488,6 +488,18 @@ public:
         const auto header =
             loadUnaligned<protocol::GpuControlHeader>(request.data());
         const auto context = header.contextId;
+        /* A command on the device's timeline of a context that has as many
+         * fences in flight as it may, released or not, is held at the head of
+         * the ring while a driver thread is inside a compile, for the bound at
+         * the most: run now, its call would wait on the compiling thread, and
+         * the service would read no other request, fence or scanout. A
+         * context let run earlier is held in a later compile as well; a
+         * command that was let run is not held again. Outside a compile, or
+         * past the bound, it runs by the rules below. */
+        if (fencesDeviceTimeline(false, request) && inFlightLimitReached(context) &&
+            holdsForCompile(index, header)) {
+            return {.kind = ParkVerdict::Kind::retry};
+        }
         /* With nothing waiting, only a busy context starts a wait. */
         if (parked.empty() && !startsWaiting(context))
             return {};
@@ -549,13 +561,7 @@ public:
             return {};
         if (fencesDeviceTimeline(false, request)) {
             /* It answers in order across the contexts and cannot be moved
-             * behind others. A busy context inside a compile has it held at
-             * the head of the ring for a bounded time: run now, its call
-             * would wait on the compiling driver thread, and with it every
-             * other context's request, fence and scanout. Outside a compile,
-             * or past the bound, it runs. */
-            if (startsWaiting(context) && holdsForCompile(index, header))
-                return {.kind = ParkVerdict::Kind::retry};
+             * behind others. */
             letRun(context, keys, parked);
             return waits ? ParkVerdict {.kind = ParkVerdict::Kind::retry} : ParkVerdict {};
         }
@@ -1524,6 +1530,14 @@ private:
             for (const auto& [owner, count] : kept->second.owners)
                 releaseContext(static_cast<std::uint32_t>(owner));
         }
+    }
+
+    /* A Virgl context has as many fences in flight as it may, whether or not
+     * it was let run: the state startsWaiting() leaves aside. */
+    [[nodiscard]] bool inFlightLimitReached(std::uint32_t context) const
+    {
+        return context != 0 && !fences_.empty() && !gpu_.isVenusContext(context) &&
+            fences_.busyCount(context) >= parking_.fenceLimit;
     }
 
     /* The host's driver has a thread inside a Metal compile: looked for at
