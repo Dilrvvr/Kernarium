@@ -132,6 +132,7 @@ def problems_of(files: dict[str, str]) -> list[str]:
                     "kk_cmd_note_attachment_memory(cmd, &render->color_att[i]);",
                     "kk_cmd_note_attachment_memory(cmd, &render->depth_att);",
                     "kk_cmd_note_attachment_memory(cmd, &render->stencil_att);",
+                    "kk_cmd_note_attachment_memory(cmd, &render->fsr_att);",
                 ],
             ),
         )
@@ -267,10 +268,16 @@ PLACE_MUTANTS: list[tuple[str, str, str, str]] = [
         "          kk_as_copies_fit(kk_as_convert_size_B(instances),",
     ),
     (
-        "a free of memory forgets the structures after the address space",
+        "a free of memory counts itself before it leaves the address space",
         "guard_memory",
         "   list_del(&mem->address_space_link);\n   p_atomic_inc(&dev->address_space.frees);",
         "   p_atomic_inc(&dev->address_space.frees);\n   list_del(&mem->address_space_link);",
+    ),
+    (
+        "a free of memory forgets the structures before it leaves the address space",
+        "guard_memory",
+        "   simple_mtx_lock(&dev->address_space.mutex);\n   list_del(&mem->address_space_link);\n   p_atomic_inc(&dev->address_space.frees);\n   simple_mtx_unlock(&dev->address_space.mutex);\n\n   /* A structure placed in this memory is gone with it, whatever the\n    * application does with its objects: no instance that names it reaches\n    * what is let go below. Only memory with no CPU address holds them. */\n   struct kk_rt_state *rt = __atomic_load_n(&dev->rt, __ATOMIC_ACQUIRE);\n   if (rt != NULL && mem->bo->is_private)\n      kk_rt_table_remove_range(dev, rt, mem->bo->gpu, mem->vk.size);\n",
+        "   /* A structure placed in this memory is gone with it, whatever the\n    * application does with its objects: no instance that names it reaches\n    * what is let go below. Only memory with no CPU address holds them. */\n   struct kk_rt_state *rt = __atomic_load_n(&dev->rt, __ATOMIC_ACQUIRE);\n   if (rt != NULL && mem->bo->is_private)\n      kk_rt_table_remove_range(dev, rt, mem->bo->gpu, mem->vk.size);\n\n   simple_mtx_lock(&dev->address_space.mutex);\n   list_del(&mem->address_space_link);\n   p_atomic_inc(&dev->address_space.frees);\n   simple_mtx_unlock(&dev->address_space.mutex);\n",
     ),
     (
         "a free of memory forgets no structure",
@@ -312,6 +319,12 @@ PLACE_MUTANTS: list[tuple[str, str, str, str]] = [
         "a pass does not note its attachments",
         "guard_draw",
         "   kk_cmd_note_attachment_memory(cmd, &render->stencil_att);\n",
+        "",
+    ),
+    (
+        "a pass does not note its fragment shading rate attachment",
+        "guard_draw",
+        "      kk_cmd_note_attachment_memory(cmd, &render->fsr_att);\n",
         "",
     ),
     (
