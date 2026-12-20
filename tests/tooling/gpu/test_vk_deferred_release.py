@@ -171,6 +171,12 @@ RECLAIM_MUTANTS: dict[str, tuple[str, str]] = {
         "if (room && (!pooled",
         "if ((!pooled",
     ),
+    "an allocation is judged by what its own sweep let go of": (
+        "      if (pass > 0)\n         ops->sweep(ops->user);",
+        "      if (pass > 0) {\n         const uint64_t before = ops->listed_B(ops->user);\n"
+        "         ops->sweep(ops->user);\n"
+        "         if (before - ops->listed_B(ops->user) < size_B)\n            return false;\n      }",
+    ),
 }
 
 # Where the upload storage of a command buffer goes.
