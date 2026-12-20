@@ -364,7 +364,8 @@ void aFailedCommandLeavesTheRingIdle()
         Stream bad;
         bad.u32(0x7ffffff0);                // not a command type
         bad.u32(0);
-        ring.submit(bad);
+        // The ring thread may end the context before the wake is submitted.
+        ring.submit(bad, true);
         waitIdleAt(ctx, 7, 1);
         // The ring thread has ended and the context has failed with it: the
         // context's destruction takes the ring.

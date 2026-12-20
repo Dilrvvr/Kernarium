@@ -699,6 +699,60 @@ if(TARGET uml_gpu_service)
     )
     set_tests_properties(gpu-venus-required-handles-ray-tracing PROPERTIES SKIP_RETURN_CODE 77)
 
+    # A command a guest makes by hand that breaks a valid-usage statement of the
+    # specification ends the context in the renderer, which names the command
+    # and the statement once, and a second context is served as before; the
+    # nearest valid call is served. The rows that name an extension the host
+    # driver lacks skip. Every row only creates and records, and the test runs
+    # each in a child under Guard Malloc.
+    uml_add_gpu_unit_test(
+        gpu-venus-guest-validation
+        uml_gpu_venus_guest_validation_tests
+        venus_guest_validation_tests.cpp
+        LIBRARIES ${_uml_host_gl_libraries}
+        VULKAN
+        UNIT_DIRECTORY
+        TIMEOUT 1800
+    )
+    set_tests_properties(gpu-venus-guest-validation PROPERTIES SKIP_RETURN_CODE 77)
+    # The rows of ray tracing pipelines, which a host offers when it is asked for
+    # ray tracing and has the hardware; a host without it skips.
+    foreach(
+        _uml_venus_ray_row
+        ray-tracing-pipeline-with-an-entry-from-past-the-data
+        ray-tracing-pipeline-with-an-entry-that-ends-past-the-data
+    )
+        uml_add_unit_test(NAME gpu-venus-guest-validation-${_uml_venus_ray_row}
+            COMMAND uml_gpu_venus_guest_validation_tests --only ${_uml_venus_ray_row}
+            LABELS gpu vulkan
+            TIMEOUT 300
+        )
+        set_property(
+            TEST gpu-venus-guest-validation-${_uml_venus_ray_row}
+            APPEND
+            PROPERTY ENVIRONMENT MESA_KK_EXPERIMENTAL=ray_tracing
+        )
+        set_tests_properties(
+            gpu-venus-guest-validation-${_uml_venus_ray_row}
+            PROPERTIES SKIP_RETURN_CODE 77
+        )
+    endforeach()
+
+    # What the renderer's checks cost a recording command: tight batches of the
+    # commands that carry one, timed in the renderer. This run is a smoke test
+    # of the program; a measurement links it against two renderers and runs them
+    # in alternating blocks (venus_validation_bench.cpp).
+    uml_add_gpu_unit_test(
+        gpu-venus-validation-bench
+        uml_gpu_venus_validation_bench
+        venus_validation_bench.cpp
+        LIBRARIES ${_uml_host_gl_libraries}
+        VULKAN
+        UNIT_DIRECTORY
+        TIMEOUT 600
+    )
+    set_tests_properties(gpu-venus-validation-bench PROPERTIES SKIP_RETURN_CODE 77)
+
     # A host with a device-only memory type, which a GPU with hardware ray
     # tracing has behind its unified one, shows the guest that type, a
     # device-local type and a host-visible type; a host with one type shows
