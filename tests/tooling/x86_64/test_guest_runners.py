@@ -121,6 +121,21 @@ RUNNERS = {
         "timeout must be positive",
         ("vnni_probe.cpp", (("vnni-probe", X86_64),)),
     ),
+    "vaes": (
+        options(compiler(ONE), TIMEOUT),
+        "timeout must be positive",
+        ("vaes_probe.cpp", (("vaes-probe", X86_64),)),
+    ),
+    "vpclmulqdq": (
+        options(compiler(ONE), TIMEOUT),
+        "timeout must be positive",
+        ("vpclmulqdq_probe.cpp", (("vpclmulqdq-probe", X86_64),)),
+    ),
+    "rdtscp": (
+        options(compiler(ONE), TIMEOUT),
+        "timeout must be positive",
+        ("rdtscp_probe.cpp", (("rdtscp-probe", X86_64),)),
+    ),
     "tso_litmus": (
         options(
             compiler(BOTH),

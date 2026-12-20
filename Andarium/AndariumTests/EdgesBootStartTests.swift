@@ -415,9 +415,20 @@ final class EdgesBootStartTests {
 
     /// The model of `model(...)` on a real runtime over empty storage, whose run is the gate's and whose
     /// preparation of files does nothing.
+    /// The device's free space as the runtime reads it, which a test changes while the guest runs.
+    private final class FreeSpace: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: UInt64
+        init(_ bytes: UInt64) { value = bytes }
+        var bytes: UInt64 {
+            get { lock.withLock { value } }
+            set { lock.withLock { value = newValue } }
+        }
+    }
+
     private func runtimeRig(
         gate: RunGate = RunGate(), screen: ScreenReading? = ScreenFixtures.island(), area: ScreenArea = .whole,
-        markerURL: URL? = nil
+        markerURL: URL? = nil, freeSpace: FreeSpace? = nil
     ) throws -> RuntimeRig {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let systemDirectory = try #require(Bundle.main.resourceURL).appendingPathComponent(SystemFolder.name)
@@ -427,8 +438,10 @@ final class EdgesBootStartTests {
         let marker = PauseMarker(url: markerURL ?? directory.appendingPathComponent("edges-boot.json"))
         let (model, _) = model(area: area, screen: screen, marker: marker)
         model.launchApplied = true
-        let runtime = LiveRuntime(
-            model: model, storage: storage, marker: PauseMarker(url: directory.appendingPathComponent("pause.json")))
+        let marker2 = PauseMarker(url: directory.appendingPathComponent("pause.json"))
+        let runtime = freeSpace.map { space in
+            LiveRuntime(model: model, storage: storage, marker: marker2, freeSpace: { space.bytes })
+        } ?? LiveRuntime(model: model, storage: storage, marker: marker2)
         model.driver = runtime
         model.snapshotDriver = runtime
         runtime.prepareFilesOverride = { _ in }
@@ -495,6 +508,150 @@ final class EdgesBootStartTests {
         layOut(rig, width: rig.size.width, height: rig.size.height)
         #expect(await eventually(15) { rig.model.runEnd.startFailure != nil })
         #expect(!rig.gate.hasBegun && !armed(rig))
+    }
+
+    /// The end of a start the runtime never ran is a failed start before the runtime: what the start changed
+    /// beforehand, and the record of the start, say so.
+    @Test func aStartThatFailsBeforeTheGuestRunsEndsBeforeTheRuntime() async throws {
+        let rig = try runtimeRig()
+        defer { try? FileManager.default.removeItem(at: rig.directory) }
+        rig.runtime.prepareFilesOverride = { _ in throw RigError.prepare }
+        rig.model.start(.normal)
+        layOut(rig, width: rig.size.width, height: rig.size.height)
+        #expect(await eventually(15) { rig.model.runEnd.startFailure != nil })
+        #expect(rig.model.runEnd.beforeRuntime)
+        #expect(rig.model.phase == .failed, "a failure is a failure screen, not Home")
+        #expect(rig.model.runEnd.result == -1)
+    }
+
+    /// The space watch begins with the boot: where the disk fills while Android is not up, the first reading
+    /// the watch takes pauses the guest, and the screen is the one a run's low space has. (The start found room:
+    /// the model's own reading is roomy, the runtime's is not.)
+    @Test func aDiskThatFillsDuringTheBootPausesTheGuestBeforeAndroidIsUp() async throws {
+        let space = FreeSpace(100 * Bytes.mib)
+        let rig = try runtimeRig(freeSpace: space)
+        defer { try? FileManager.default.removeItem(at: rig.directory) }
+        rig.model.host.freeStorageBytes = 20 * Limits.bytesPerGiB
+        try await startAndRun(rig)
+        #expect(await eventually(15) { rig.model.spacePause != nil }, "a disk that fills during the boot is noticed")
+        #expect(!rig.runtime.reachedBootCompleted, "Android is not up")
+        #expect(rig.model.spacePause?.freeBytes == 100 * Bytes.mib)
+        rig.gate.release()
+    }
+
+    /// Shut down on that screen, before Android is up, stops the boot as the person's Stop does: there is no
+    /// shell to ask, and the run's end says it was the person's.
+    @Test func shuttingDownAfterASpacePauseBeforeAndroidIsUpStopsTheBoot() async throws {
+        let space = FreeSpace(100 * Bytes.mib)
+        let rig = try runtimeRig(freeSpace: space)
+        defer { try? FileManager.default.removeItem(at: rig.directory) }
+        rig.model.host.freeStorageBytes = 20 * Limits.bytesPerGiB
+        try await startAndRun(rig)
+        #expect(await eventually(15) { rig.model.spacePause != nil })
+        // The pause settles (or does not) with no real guest to suspend; whichever it does, the guest may be
+        // woken, and the person shuts it down.
+        space.bytes = 20 * Limits.bytesPerGiB
+        let shutDown = Task { try await rig.runtime.shutDownAfterSpacePause() }
+        try await Task.sleep(for: .milliseconds(500))
+        rig.gate.release()
+        _ = try? await shutDown.value
+        #expect(await eventually(20) { !rig.runtime.runActive }, "the boot ended")
+        #expect(rig.model.runEnd.stoppedByUser, "it was the person's stop: \(rig.model.runEnd)")
+    }
+
+    /// A run that ended before the person's Shut down arrived has its own end on the screen: the shut down finds
+    /// nothing to stop and does not make the end that of a start that never ran.
+    @Test func shuttingDownAfterTheRunHasEndedLeavesItsEndAlone() async throws {
+        let rig = try runtimeRig(gate: RunGate(result: 1, blocks: false))
+        defer { try? FileManager.default.removeItem(at: rig.directory) }
+        try await startAndRun(rig)
+        #expect(await eventually { rig.model.phase == .failed }, "the run ended with a status")
+        try await rig.runtime.shutDownAfterSpacePause()
+        #expect(rig.model.phase == .failed, "the end of the run was kept")
+        #expect(!rig.model.runEnd.beforeRuntime, "and is still the end of a run: \(rig.model.runEnd)")
+        #expect(!rig.runtime.shuttingDown)
+    }
+
+    /// The guest the shut-down wakes may end on its own while it wakes: the shut-down then finds a run that has
+    /// ended over, whose end stays what the run said.
+    @Test func aGuestThatEndsWhileItWakesIsNotStoppedAgain() async throws {
+        let rig = try runtimeRig(gate: RunGate(result: 1))
+        defer { try? FileManager.default.removeItem(at: rig.directory) }
+        try await startAndRun(rig)
+        let runtime = rig.runtime
+        let gate = rig.gate
+        runtime.wakeGuestOverride = {
+            gate.release()
+            for _ in 0..<1500 where runtime.runActive { try? await Task.sleep(for: .milliseconds(10)) }
+        }
+        try await runtime.shutDownAfterSpacePause()
+        #expect(!runtime.runActive, "the run ended while the guest woke")
+        #expect(rig.model.phase == .failed, "the end of the run was kept")
+        #expect(rig.model.runEnd.result == 1 && !rig.model.runEnd.beforeRuntime, "and is still its own: \(rig.model.runEnd)")
+        #expect(!runtime.shuttingDown)
+    }
+
+    /// Whether Android was up is read when the person asks, not when the guest has woken: a boot that completes
+    /// meanwhile is stopped as the boot it was when it was asked to stop, which needs no shell (and has none to
+    /// ask: the power-off through adb would fail and leave the run).
+    @Test func aBootThatCompletesWhileTheGuestWakesIsStoppedAsABootNotAskedToPowerOff() async throws {
+        let rig = try runtimeRig()
+        defer { try? FileManager.default.removeItem(at: rig.directory) }
+        try await startAndRun(rig)
+        let runtime = rig.runtime
+        #expect(!runtime.reachedBootCompleted)
+        runtime.wakeGuestOverride = { runtime.reached([], bootCompleted: true, recoveryStarted: false) }
+        let shutDown = Task { try await runtime.shutDownAfterSpacePause() }
+        #expect(await eventually(10) { runtime.userStopped }, "the boot was stopped as the person's Stop stops it")
+        #expect(runtime.reachedBootCompleted, "Android's completion was recorded")
+        rig.gate.release()
+        _ = try? await shutDown.value
+        #expect(await eventually(20) { !runtime.runActive }, "the run ended")
+        #expect(rig.model.runEnd.stoppedByUser, "it was the person's stop: \(rig.model.runEnd)")
+    }
+
+    /// A shut-down under way takes the guest as it is: Android's completion is recorded, and nothing follows from
+    /// it. The boot screen is not moved to its end (the root app step would install onto a disk with no room), and a
+    /// shut-down that does not end the run gives the boot the end it was held from.
+    @Test func aBootThatCompletesDuringAShutDownIsRecordedAndNotCarriedOn() async throws {
+        let rig = try runtimeRig()
+        defer { try? FileManager.default.removeItem(at: rig.directory) }
+        try await startAndRun(rig)
+        let runtime = rig.runtime
+        var commands: [String] = []
+        runtime.runtimeShellOverride = { command, _, _ in
+            commands.append(command)
+            return ShellResult(stdout: Data(), exitCode: 0)
+        }
+        runtime.shuttingDown = true
+        runtime.reached([.ready], bootCompleted: true, recoveryStarted: false)
+        #expect(runtime.reachedBootCompleted, "Android's completion is recorded")
+        #expect(!rig.model.bootTracker.isReady, "the boot screen does not go on to its end")
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(commands.isEmpty, "nothing is asked of the guest that is going down: \(commands)")
+        // The same completion with no shut-down under way asks Android for the screen's shape: the rig does ask.
+        runtime.shuttingDown = false
+        runtime.reached([], bootCompleted: true, recoveryStarted: false)
+        #expect(await eventually(10) { !commands.isEmpty }, "a completion that is not held starts what follows it")
+        await finish(rig)
+    }
+
+    @Test func aShutDownThatDoesNotEndTheRunGivesTheHeldBootItsEnd() async throws {
+        let rig = try runtimeRig()
+        defer { try? FileManager.default.removeItem(at: rig.directory) }
+        try await startAndRun(rig)
+        let runtime = rig.runtime
+        runtime.reached([], bootCompleted: true, recoveryStarted: false)
+        #expect(!rig.model.bootTracker.isReady)
+        // The boot screen's end arrives while the guest wakes; the power-off is then refused (the rig has no adb).
+        runtime.wakeGuestOverride = {
+            runtime.reached([.ready], bootCompleted: false, recoveryStarted: false)
+            #expect(!rig.model.bootTracker.isReady, "held while the shut-down is under way")
+        }
+        await #expect(throws: (any Error).self) { try await runtime.shutDownAfterSpacePause() }
+        #expect(!runtime.shuttingDown)
+        #expect(rig.model.bootTracker.isReady, "the shut-down left the run, so the boot goes on as it would have")
+        await finish(rig)
     }
 
     @Test func theMarkIsThereWhileTheBootRunsAndAndroidsCompletionClearsIt() async throws {

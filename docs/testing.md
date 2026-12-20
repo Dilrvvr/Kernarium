@@ -458,16 +458,29 @@ The full LTP campaign is opt-in and runs only on the gadget or JIT engines.
 `tests/integration/ltp/verified-tests.tsv` and `disabled-tests.tsv` are the
 exact manifests; a disabled case is an intentional product or kernel-policy
 exclusion, and a kernel feature is never enabled solely to raise the count.
-The runner uses `/opt/ltp` from `rootfs.erofs` and the kernel bundle's
-`modules.builtin` (the shipped kernels have `CONFIG_MODULES=n`). Case bounds
-are sized on the gadget engine and scaled for `--engine jit`, which compiles
-every exec'd process from scratch
+The runner boots the LTP root image of the release that
+[`ltp-release.env`](../tools/rootfs/ltp-release.env) pins, built by the
+[arm64](../tools/rootfs/ltp-arm64/README.md) or
+[x86-64](../tools/rootfs/ltp-x86_64/README.md) producer and found in the image
+store `.build/rootfs/ltp-<arch>` (`--rootfs` or the CMake variable
+`UML_LTP_ROOTFS` chooses another image), checks that its `/opt/ltp` is that
+release, and uses the kernel bundle's `modules.builtin` (the shipped kernels
+have `CONFIG_MODULES=n`). A row's expectation names what its case must report:
+`pass`, `pass-with-skip` (with `skipped=N`), `skip`, or an exemption the reason
+explains. Case bounds are sized on the gadget engine and scaled for
+`--engine jit`, which compiles every exec'd process from scratch
 ([cold code](../darwin/cpu/arm64/jit/README.md#cold-code)); the factor is
-recorded in the results. `--guest-arch x86_64` runs the manifests on the
-[x86-64 LTP rootfs](../tools/rootfs/ltp-x86_64/README.md) with the overrides in
-`tests/integration/ltp/x86_64/`, which exist only where that userspace or the
-x86 ABI changes a case's outcome. `python3 tests/integration/ltp/run_guest_ltp.py
---help` lists the options.
+recorded in the results. `--guest-arch x86_64` runs the manifests on the x86-64
+root image with the overrides in `tests/integration/ltp/x86_64/`, which exist
+only where that userspace or the x86 ABI changes a case's outcome.
+`python3 tests/integration/ltp/run_guest_ltp.py --help` lists the options.
+
+A new LTP release or kernel is checked against the previous one with
+`python3 tests/integration/ltp/compare_ltp_results.py --strict OLD NEW` on two
+`--results-dir` outputs of the same architecture and engine. It refuses a
+partial, stale or mismatched campaign (exit status 2), lists every case whose
+outcome, counts or coverage changed, and with `--strict` exits 1 on a
+regression, a lost case, or a count change for the worse.
 
 ## CPU instruction tests
 
@@ -637,7 +650,11 @@ owns all cache variables, `ctest -N -L android` lists the suites, and each
 `run_android_*.py` docstring and `--help` owns its checks and options (and
 matching `android17-*` tooling tests run without a guest; the Java ones need the
 [host JDK](../dependencies/README.md#host-prerequisites), and
-`run_android_orientation.py` needs a JDK's `keytool` and `jarsigner`).
+`run_android_orientation.py` needs a JDK's `keytool` and `jarsigner`). The two
+mutation tests `android17-icon-renderer` and `android17-app-shortcuts-command`
+run as CTest shards named `<test>-shard<N>` (`--shard INDEX/COUNT`; `--list`
+prints a shard's cases and runs nothing), and `android17-mutation-shards` holds
+that the registered shards together run every case once.
 
 The `macos-android17` preset with `UML_BUILD_INTEGRATION_TESTS=ON` registers
 the Android suites without the Linux launcher or its rootfs.

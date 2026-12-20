@@ -39,6 +39,7 @@ _start:
 	vhaddpd %ymm10, %ymm9, %ymm8
 	hlt
 
+uml_corpus_text_end:
 	.balign 16
 denormals_are_zero:
 	.long 0x1fc0

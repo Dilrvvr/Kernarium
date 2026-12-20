@@ -161,6 +161,7 @@ _start:
 	movdqu 0x130(%r10), %xmm15
 	hlt
 
+uml_corpus_text_end:
 	.balign 16
 ones_s:
 	.long 0x3f800000, 0x3f800000, 0x3f800000, 0x3f800000

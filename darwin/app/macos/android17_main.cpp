@@ -671,6 +671,7 @@ int main(int argc, char *argv[], char *envp[])
 			.console_reports_boot_completion = true,
 			.states_aot_release = true,
 			.states_wide_colour = UML_APP_COLOUR_TEST != 0,
+			.explicit_graphics_sync = true,
 			.normal_android_boot = [&normal_boot] { return normal_boot; },
 		};
 		if (!information_only) {

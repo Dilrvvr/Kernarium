@@ -127,6 +127,10 @@ void host_fault(int signal, siginfo_t *info, void *context_pointer) noexcept
 	*output++ = '\n';
 	(void)write(STDERR_FILENO, message,
 		    static_cast<std::size_t>(output - message));
+	/* What owns the process's record of its session is told first: the
+	 * rest of this path may not return. */
+	if (const auto observer = host_fault_observer(); observer != nullptr)
+		observer(signal, pc, address);
 	/* This path never unwinds, so the bound socket paths would survive the
 	 * process and block the next run on the same names. */
 	remove_registered_socket_paths();

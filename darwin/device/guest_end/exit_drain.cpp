@@ -50,6 +50,7 @@ std::atomic<std::int64_t> deadline_nanoseconds{0};
 /* The thread the first caller ran on. */
 std::atomic<std::uintptr_t> caller_thread{0};
 std::atomic<bool> thread_started{false};
+std::atomic<HostFaultObserver> fault_observer{nullptr};
 int wake_read_descriptor = -1;
 
 [[nodiscard]] std::int64_t now_nanoseconds() noexcept
@@ -113,6 +114,16 @@ void drain_thread() noexcept
 }
 
 } // namespace
+
+void set_host_fault_observer(HostFaultObserver observer) noexcept
+{
+	fault_observer.store(observer, std::memory_order_release);
+}
+
+HostFaultObserver host_fault_observer() noexcept
+{
+	return fault_observer.load(std::memory_order_acquire);
+}
 
 ExitDrainRegistration::ExitDrainRegistration(Callback callback, void *context)
 {

@@ -72,6 +72,7 @@ cat >"$STUBS/mv" <<EOF
 if [ -e "\$5" ] || [ -L "\$5" ]; then
 	exit 0
 fi
+printf '%s\n' "\$5" >> "\$STUB_LOG.published"
 exec "$REAL_MV" -- "\$4" "\$5"
 EOF
 chmod 0755 "$STUBS/uname" "$STUBS/id" "$STUBS/sudo" "$STUBS/mv" \
@@ -96,6 +97,7 @@ usage()
 run_fixture() {
 	printf '%s%s\n' "$PRELUDE" "$1" >"$TEST_ROOT/case.sh"
 	: >"$LOG"
+	: >"$LOG.published"
 	status=0
 	PATH=$STUBS:$PATH HELPERS=$HELPERS P=$P STUB_LOG=$LOG \
 		"$shell" "$TEST_ROOT/case.sh" >"$TEST_ROOT/out" \
@@ -123,6 +125,7 @@ mode_of() {
 
 run_starter() {
 	: >"$LOG"
+	: >"$LOG.published"
 	status=0
 	STARTER_STUBS=$STUBS STUB_MACHINE=aarch64 STUB_UID=1000 \
 		STUB_LOG=$LOG STUB_SUDO_FAILS=1 \
@@ -394,6 +397,40 @@ printf "%s\n" "$root" "$output"'
 		fail "$shell: the EROFS checksum does not describe the image"
 	grep -q "^sudo -n chown $("$REAL_ID" -u):$("$REAL_ID" -g) $P/e2e-real/\\.image\\.erofs\\.partial\\.[^ ]*/image\\.erofs\$" \
 		"$LOG" || fail "$shell: the EROFS tail did not take the image from root"
+	# The sidecars are published first and the image last, so the image's
+	# presence means every sidecar is there.
+	[ "$(cat "$LOG.published")" = "$(printf '%s\n' \
+		"$P/e2e-real/image.erofs.packages.tsv" "$P/e2e-real/image.erofs.elf.tsv" \
+		"$P/e2e-real/image.erofs.sha256" "$P/e2e-real/image.erofs")" ] ||
+		fail "$shell: the EROFS tail published in the order $(cat "$LOG.published")"
+
+	# A run that loses the race for any of its outputs removes what it
+	# published and leaves the winner's file alone.
+	for taken in image.erofs image.erofs.elf.tsv; do
+		mkdir -p "$P/e2e-race"
+		TAKEN=$taken
+		export TAKEN
+		race=$(
+			cat <<'FIXTURE'
+producer_parse_erofs_options --work "$P/e2e-race-work" --output "$P/e2e-race/image.erofs"
+producer_stage_erofs_output
+printf image > "$staging"
+printf packages > "$staging.packages.tsv"
+printf elf > "$staging.elf.tsv"
+printf winner > "$P/e2e-race/$TAKEN"
+producer_publish_erofs
+FIXTURE
+		)
+		run_fixture "$race"
+		[ "$status" -ne 0 ] ||
+			fail "$shell: a lost race for $taken did not fail"
+		grep -qF "output appeared during publication" "$TEST_ROOT/err" ||
+			fail "$shell: a lost race for $taken printed '$(cat "$TEST_ROOT/err")'"
+		[ "$(ls -A "$P/e2e-race")" = "$taken" ] &&
+			[ "$(cat "$P/e2e-race/$taken")" = winner ] ||
+			fail "$shell: a lost race for $taken left $(ls -A "$P/e2e-race")"
+		rm -rf "$P/e2e-race" "$P/e2e-race-work"
+	done
 }
 
 # Each producer of a systemd root that carries D-Bus resets its machine ID.

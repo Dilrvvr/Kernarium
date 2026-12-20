@@ -68,6 +68,7 @@ _start:
 	xorl %r9d, %r9d
 	fninit
 	hlt
+uml_corpus_text_end:
 	.p2align 4
 positive_zero:
 	.quad 0

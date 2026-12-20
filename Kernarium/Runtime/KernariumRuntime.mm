@@ -2038,6 +2038,12 @@ public:
         std::printf("Kernarium: %s\n", message.c_str());
     }
 
+    void restartLoopStopped(const std::string& message) noexcept override
+    {
+        uml::runtime::end_session_restart_loop(
+            KERNARIUM_RUNTIME_RESULT_RESTART_LOOP, message);
+    }
+
     void restarting(unsigned restarts) noexcept override
     {
         if (FootprintReporter::enabled())
@@ -3143,6 +3149,9 @@ int runtimeRun(
                     .deviceMemoryLimit = deviceMemoryLimit,
                     /* Only the x86-64 product serves ray tracing to its guest. */
                     .allowRayTracing = DARWIN_UML_X86_64_USERSPACE_ONLY != 0,
+                    /* An Android guest orders its graphics work with explicit
+                     * fences. */
+                    .parkBusyContexts = KERNARIUM_RUNTIME_ANDROID_GUEST != 0,
                     .wideColour = grantedWideColour,
                 });
             /* Discovery of the hardware encoder takes test encodes, so it starts

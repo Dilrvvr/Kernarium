@@ -852,6 +852,69 @@ void test_a_fault_settles_the_device_and_ends_with_the_status()
 		"a fault did not wait for the device");
 }
 
+/* The path the observer looks at when a fault tells it. */
+const char *observed_path = nullptr;
+
+void observe_fault(int signal, std::uintptr_t program_counter,
+	std::uintptr_t address) noexcept
+{
+	struct stat status {};
+	char line[96];
+	(void)std::snprintf(line, sizeof(line),
+		"observer signal=%d pc=%s address=%s path=%s", signal,
+		program_counter != 0 ? "set" : "zero",
+		address == 0 ? "zero" : "set",
+		::lstat(observed_path, &status) == 0 ? "present" : "gone");
+	emit(line);
+}
+
+/* Whatever owns the record of the session is told of a fault, with the
+ * signal and where it was taken, before the socket paths are removed and the
+ * device is settled: the rest of the end may take the process with it. */
+void test_a_fault_tells_the_observer_first()
+{
+	const auto path = (socket_directory() / "observer.sock").string();
+	Child child{[&] {
+		StandIn device;
+		int descriptor = -1;
+		uml::device::SocketPath guard{path};
+		prepare_fault_child(StandIn{.name = "gpu"}, path, device,
+			descriptor, guard);
+		const ExitDrainRegistration registration{stand_in, &device};
+		observed_path = path.c_str();
+		uml::device::set_host_fault_observer(&observe_fault);
+		uml::device::install_host_faults(
+			uml::device::HostFaultEnd::exit_process);
+		(void)descriptor;
+		(void)::pthread_kill(::pthread_self(), SIGSEGV);
+		::pause();
+	}};
+	const auto result = child.finish(30s);
+	require_events(result, has(result, "observer signal=11 pc=set"),
+		"the observer was not told of the fault");
+	require_events(result, has(result, "path=present"),
+		"the observer was told after the socket paths were removed");
+	require_events(result,
+		where(result, "observer signal=11") < where(result, "callback gpu"),
+		"the observer was told after the device was settled");
+	require_events(result, WIFEXITED(result.status) &&
+			WEXITSTATUS(result.status) == 128 + SIGSEGV,
+		"a fault with an observer did not end with the status of its signal");
+}
+
+/* A fault with no observer ends as it did. */
+void test_a_fault_with_no_observer_ends_as_before()
+{
+	require(uml::device::host_fault_observer() == nullptr,
+		"an observer was named before any was set");
+	uml::device::set_host_fault_observer(&observe_fault);
+	require(uml::device::host_fault_observer() == &observe_fault,
+		"the observer was not kept");
+	uml::device::set_host_fault_observer(nullptr);
+	require(uml::device::host_fault_observer() == nullptr,
+		"the observer was not cleared");
+}
+
 /* The renderer's or a driver's fault is raised on the thread that made it,
  * which stands in the handler: the drain says so to the device, and a device
  * that would wait for that thread does not. */
@@ -1412,6 +1475,8 @@ int main(int argc, char **argv)
 		test_a_failed_hibernation_restore_settles_the_device_before_the_end();
 	} else if (mode == "fault") {
 		test_a_fault_settles_the_device_and_ends_with_the_status();
+		test_a_fault_tells_the_observer_first();
+		test_a_fault_with_no_observer_ends_as_before();
 		test_a_fault_on_a_thread_of_the_device_says_where_it_began();
 		test_a_fault_waits_the_fault_bound_when_nothing_settles();
 		test_a_fault_hands_the_signal_on();

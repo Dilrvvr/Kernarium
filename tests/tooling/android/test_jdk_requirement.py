@@ -13,18 +13,21 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
+import mutation_shards
+
 HERE = Path(__file__).resolve().parent
 PREREQUISITE = HERE / "test_jdk_prerequisite.py"
 
 # The registered tests that need a JDK, each with its runner and the arguments that select what needs it: the whole
-# run of a script, or the rows of a unittest file that use the tools.
+# run of a script, or the rows of a unittest file that use the tools. An argument may be several (a tuple). The
+# tests that run as shards (mutation_shards.MODULES) are added from CTest's registration: each shard needs one.
 RUNNERS = {
-    "android17-app-shortcuts-command": ("test_app_shortcuts_command.py", ()),
     "android17-app-shortcuts-runner": ("test_app_shortcuts_runner.py", ()),
     "android17-camera-front-runner": (
         "test_camera_front_runner.py",
@@ -35,7 +38,6 @@ RUNNERS = {
         "test_getdents_runner.py",
         ("ProbePackageTests.test_the_package_holds_the_code_and_one_32_bit_library",),
     ),
-    "android17-icon-renderer": ("test_icon_renderer.py", ()),
     "android17-installation-identity-runner": (
         "test_installation_identity_runner.py",
         (
@@ -209,7 +211,28 @@ def check_one_jdk(base: Path) -> None:
         expect(label, run(["-c", probe], path, java_home), 0, *lines)
 
 
-def check_runners(base: Path) -> None:
+def shard_runners(commands: dict[str, list[str]]) -> dict[str, tuple[str, tuple]]:
+    """The runners of the tests that run as shards: each registered shard, with the arguments CTest passes it."""
+    runners: dict[str, tuple[str, tuple]] = {}
+    for test, script in mutation_shards.MODULES.items():
+        shards = {
+            name: command
+            for name, command in commands.items()
+            if re.fullmatch(re.escape(test) + r"-shard\d+", name)
+        }
+        if not shards:
+            raise SystemExit(f"{test} has no registered shard")
+        for name, command in shards.items():
+            at = [
+                number for number, argument in enumerate(command) if Path(argument).name == script
+            ]
+            if len(at) != 1:
+                raise SystemExit(f"{name} does not run {script}: {command}")
+            runners[name] = (script, (tuple(command[at[0] + 1 :]),))
+    return runners
+
+
+def check_runners(base: Path, runners: dict[str, tuple[str, tuple]]) -> None:
     """Every runner and row that needs a JDK fails where there is none it can use: none skips, and none compiles."""
     hosts = {
         "an old JDK": (
@@ -225,17 +248,19 @@ def check_runners(base: Path) -> None:
             "has no keytool or jarsigner",
         ),
     }
-    for test, (script, rows) in RUNNERS.items():
+    for test, (script, rows) in runners.items():
         for row in rows or (None,):
+            arguments = (row,) if isinstance(row, str) else tuple(row or ())
             for host, (path, line) in hosts.items():
-                label = f"{test} {row or ''}".rstrip() + f" on {host}"
-                result = run([str(HERE / script), *((row,) if row else ())], path, None)
+                label = f"{test} {' '.join(arguments)}".rstrip() + f" on {host}"
+                result = run([str(HERE / script), *arguments], path, None)
                 expect(label, result, 1, "need a JDK 17 or newer", line)
                 if (path / "ran").exists():
                     raise SystemExit(f"{label}: went on to run a tool of the refused JDK")
 
 
-def check_registrations(ctest: str, build: Path) -> None:
+def registrations(ctest: str, build: Path) -> dict[str, dict]:
+    """Every registered test, as CTest lists it: its command and its properties."""
     listing = subprocess.run(
         [ctest, "--test-dir", str(build), "-N", "--show-only=json-v1"],
         stdin=subprocess.DEVNULL,
@@ -244,14 +269,18 @@ def check_registrations(ctest: str, build: Path) -> None:
         timeout=60,
         check=True,
     )
-    registered = {
-        test["name"]: {entry["name"]: entry["value"] for entry in test.get("properties", [])}
-        for test in json.loads(listing.stdout)["tests"]
+    return {test["name"]: test for test in json.loads(listing.stdout)["tests"]}
+
+
+def check_registrations(registered: dict[str, dict], runners: dict[str, tuple[str, tuple]]) -> None:
+    properties = {
+        name: {entry["name"]: entry["value"] for entry in test.get("properties", [])}
+        for name, test in registered.items()
     }
-    for name in ("android17-jdk-prerequisite", *RUNNERS):
-        if name not in registered:
+    for name in ("android17-jdk-prerequisite", *runners):
+        if name not in properties:
             raise SystemExit(f"{name} is not registered")
-        if "SKIP_RETURN_CODE" in registered[name]:
+        if "SKIP_RETURN_CODE" in properties[name]:
             raise SystemExit(f"{name} declares a skip status, and it needs a JDK")
 
 
@@ -260,14 +289,19 @@ def main() -> int:
     parser.add_argument("--ctest", required=True)
     parser.add_argument("--build-dir", type=Path, required=True)
     args = parser.parse_args()
+    registered = registrations(args.ctest, args.build_dir)
+    runners = {
+        **RUNNERS,
+        **shard_runners({name: test.get("command", []) for name, test in registered.items()}),
+    }
     with tempfile.TemporaryDirectory(prefix="jdk-requirement-") as directory:
         base = Path(directory).resolve()
         check_choice(base)
         check_one_jdk(base)
-        check_runners(base)
-    check_registrations(args.ctest, args.build_dir)
+        check_runners(base, runners)
+    check_registrations(registered, runners)
     print(
-        f"PASS the JDK's choice, {len(RUNNERS)} tests that fail without one, and their registrations"
+        f"PASS the JDK's choice, {len(runners)} tests that fail without one, and their registrations"
     )
     return 0
 
