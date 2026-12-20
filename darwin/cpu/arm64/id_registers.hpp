@@ -364,7 +364,7 @@ enum class A32IdRegister : std::uint8_t {
 			field(1, 8) | field(1, 4);
 	case A32IdRegister::isar1:
 		/* Jazelle, Interwork 3, Immediate, IfThen, Extend 2, Except_AR,
-		 * Except, Endian (SETEND is UNDEFINED at EL0). */
+		 * Except, Endian (SETEND BE is UNDEFINED at EL0). */
 		return field(1, 28) | field(3, 24) | field(1, 20) | field(1, 16) |
 			field(2, 12) | field(1, 8) | field(1, 4) | field(1, 0);
 	case A32IdRegister::isar2:

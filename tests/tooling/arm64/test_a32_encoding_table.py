@@ -290,6 +290,8 @@ def check_unpredictable_reason() -> None:
 
 
 def check_unpredictable_pins(tables: Tables) -> None:
+    import a32_expected as expected
+
     columns = ("class", "isa", "word", "it", "form", "status", "reason", "note")
     rows = read_tsv(DATA / "unpredictable_pins.tsv", columns)
     seen: set[tuple[str, str, str]] = set()
@@ -321,7 +323,14 @@ def check_unpredictable_pins(tables: Tables) -> None:
             row["status"] == "undefined" or row["reason"] == "none",
             f"pin {key} executes with a reason",
         )
-        found = tables.form_of(row["isa"], int(row["word"], 16))
+        word = int(row["word"], 16)
+        found = tables.form_of(row["isa"], word)
+        # A word that a Cortex-A72 runs as its neighbour decodes as that one.
+        neighbour = expected.measured_neighbour(
+            row["isa"], word, None if found == "Undefined" else found
+        )
+        if neighbour != word:
+            found = tables.form_of(row["isa"], neighbour)
         require(found == row["form"], f"pin {key} walks to {found}, not {row['form']}")
         kinds.setdefault(row["class"], set()).add(row["status"] == "undefined")
     require(len(kinds) >= 17, f"only {len(kinds)} kinds of UNPREDICTABLE encoding are pinned")

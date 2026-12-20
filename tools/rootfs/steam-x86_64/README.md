@@ -211,7 +211,10 @@ The session's processes run in the login scope, not in `steam-gaming.service`,
 so a power-off orders that scope after `steam-shutdown.service`
 (`overlay/etc/systemd/system/session-.scope.d`). The unit asks the client that
 has shown Big Picture to exit, then signals the session supervisor and gives
-its reaper a bounded wait before systemd stops the login scope.
+its reaper a bounded wait; with the client gone it gives the compositor
+4 seconds to leave and then ends it, before systemd stops the login scope.
+Gamescope's seat release can otherwise wait out logind's 25 second D-Bus
+timeout, although logind has answered, and hold the power-off that long.
 One supervisor owns the session state and, on TERM or HUP, can clear a
 Steam crash marker created after launch once the client group stops cleanly,
 with no Big Picture window or update phase observed in the session.
@@ -417,8 +420,8 @@ Flathub's address and key, and each font file has the glyphs of its script
   Host HID descriptors and reports create the guest controllers, and HID output
   reports return to the host for rumble. The relay carries its Apache-2.0 notice.
 - **Shutdown.** `steam-shutdown.service` stops before the session and asks the
-  client to exit (`steam -shutdown`, at most 40 seconds) before systemd powers
-  the machine off.
+  client to exit (`steam -shutdown`, at most 40 seconds), then ends a compositor
+  that has not left 4 seconds after it, before systemd powers the machine off.
 
 The host scans raw guest console bytes for a record separator (hex 1E),
 the exact ASCII payload below, and a unit separator (hex 1F). A fresh record

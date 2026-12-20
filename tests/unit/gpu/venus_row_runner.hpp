@@ -47,6 +47,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -66,22 +67,58 @@ constexpr std::uint64_t replySize = 16384;       // one host page
 constexpr std::size_t replyBytesKept = 1024;
 
 // The renderer says why it refuses a command; the log makes a failure here
-// read as one.
+// read as one. A ring's thread logs while the row reads, so the text is kept
+// under a lock and read as a copy.
+inline std::mutex& rendererLogLock()
+{
+    static std::mutex lock;
+    return lock;
+}
 inline std::string& rendererLog()
 {
     static std::string log;
     return log;
 }
+inline std::string rendererLogText()
+{
+    const std::lock_guard<std::mutex> hold(rendererLogLock());
+    return rendererLog();
+}
 inline void logRenderer(int, const char* message, void*)
 {
     std::fprintf(stderr, "  renderer: %s", message);
+    const std::lock_guard<std::mutex> hold(rendererLogLock());
     rendererLog() += message;
 }
 
 // True when the renderer has logged a line with this text since the row began.
 inline bool rendererSaid(const char* text)
 {
-    return rendererLog().find(text) != std::string::npos;
+    return rendererLogText().find(text) != std::string::npos;
+}
+
+// ... or says it within `limit`, for a line that another thread of the renderer
+// logs.
+inline bool rendererSaidWithin(const char* text, std::chrono::milliseconds limit = std::chrono::seconds(10))
+{
+    const auto deadline = std::chrono::steady_clock::now() + limit;
+    while (!rendererSaid(text)) {
+        if (std::chrono::steady_clock::now() > deadline)
+            return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
+}
+
+// How many times the renderer has logged a refusal of a command since the row
+// began.
+inline std::size_t refusalsLogged() {
+    std::size_t count = 0;
+    const std::string log = rendererLogText();
+    for (std::size_t at = log.find(" refused: "); at != std::string::npos;
+        at = log.find(" refused: ", at + 1))
+        ++count;
+    return count;
 }
 
 inline void retireFence(std::uint32_t, std::uint32_t, std::uint64_t) {}
@@ -229,6 +266,10 @@ struct Suite {
     const std::vector<Row>& rows;
     std::function<void(Stream&)> setup;
     const char* noun;       // "pipeline binary request" in "N pipeline binary request rows failed"
+    // A row that skips ends the run as skipped, unless this is set: then the
+    // rows after it run, and the run is skipped only when every row it ran
+    // was.
+    bool continueAfterSkip = false;
 };
 
 // Names the frames of a fault, so that a row that crashes the host says where.
@@ -478,9 +519,12 @@ inline int main(int argc, char** argv, const Suite& suite)
     }
 
     std::uint32_t failures = 0;
+    std::uint32_t ran = 0;
+    std::uint32_t skipped = 0;
     for (const Row& row : suite.rows) {
         if (only != nullptr && std::strcmp(only, row.name) != 0)
             continue;
+        ++ran;
         const int status = runChildUnderGuardMalloc(row.name, row.fillsMemory,
             row.budgetSeconds > 0 ? std::chrono::seconds(row.budgetSeconds) : childTimeBudget);
         if (WIFSIGNALED(status)) {
@@ -491,8 +535,13 @@ inline int main(int argc, char** argv, const Suite& suite)
         }
         uml::testing::require(WIFEXITED(status), "the child neither exited nor was signalled");
         const int code = WEXITSTATUS(status);
-        if (code == skippedExitCode)
-            return code;
+        if (code == skippedExitCode) {
+            if (!suite.continueAfterSkip)
+                return code;
+            std::fprintf(stderr, "row %s: skipped\n", row.name);
+            ++skipped;
+            continue;
+        }
         uml::testing::require(code != guardMallocMissingExitCode,
             "the child ran without Guard Malloc, so it cannot show the fault");
         if (code != 0) {
@@ -513,7 +562,9 @@ inline int main(int argc, char** argv, const Suite& suite)
     }
     uml::testing::require(failures == 0,
         std::to_string(failures) + " " + suite.noun + " rows failed");
-    return 0;
+    if (skipped != 0)
+        std::fprintf(stderr, "%u of %u rows skipped\n", skipped, ran);
+    return ran != 0 && skipped == ran ? skippedExitCode : 0;
 #endif
 }
 
