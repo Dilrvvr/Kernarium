@@ -62,7 +62,8 @@ static_assert(sizeof(ShaderScanoutSampling) == 40);
 /* Whether the pass can bind this texture as the float texture its fragment
  * stage reads: one it samples (scanoutPassSamples), that shaders may read
  * (MTLTextureUsageShaderRead) and of a scanoutPassFormat. A scanout whose
- * texture is not is shown from the CPU. */
+ * texture is not is read on the CPU: a Virgl scanout is read back from the
+ * renderer, a Venus Metal heap image has no pixels there and shows black. */
 [[nodiscard]] bool scanoutPassBinds(id<MTLTexture> texture) noexcept;
 
 /* How the pass samples a scanout stored in this texture, or nothing when the

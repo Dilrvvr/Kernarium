@@ -3,10 +3,11 @@
 /* Which textures the scanout pass binds, and the format it draws a scanout
  * in. The pass reads a scanout as a float 2D texture, so a texture it cannot
  * bind (an integer format, or one a shader may not read) is not presented
- * and the scanout is shown from the CPU. The textures here are stand-ins
- * that answer the three properties the rule reads: no Metal device is
- * opened. A drawn scanout keeps the ten bits of its source only where the
- * guest declared a 10-bit scanout. */
+ * and the device reads the scanout on the CPU (a Virgl scanout has pixels
+ * there, a Venus Metal heap image has none). The textures here are
+ * stand-ins that answer the three properties the rule reads: no Metal
+ * device is opened. A drawn scanout keeps the ten bits of its source only
+ * where the guest declared a 10-bit scanout. */
 
 #include "metal_scanout_shader.hpp"
 

@@ -1316,8 +1316,10 @@ struct MetalPresentationState final :
             }
             id<MTLTexture> texture = (__bridge id<MTLTexture>)scanout.texture;
             /* Every draw of the newest frame (the view's, the mirror's, a
-             * presented capture's) takes its texture from here: one the
-             * pass cannot bind is shown from the CPU instead. */
+             * presented capture's) takes its texture from here: for one the
+             * pass cannot bind the device reads the scanout on the CPU
+             * (a Venus Metal heap image has no pixels there: it shows
+             * black). */
             if (!scanoutPassBinds(texture) || texture.device != device ||
                 texture.width < scanout.sourceWidth ||
                 texture.height < scanout.sourceHeight) {
