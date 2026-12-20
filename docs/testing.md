@@ -271,6 +271,19 @@ recovery checks use a fresh disposable bundle with
 `TEST_RUNNER_KERNARIUM_ANDROID_BOOT_MODE=recovery`; never run wipe checks
 against an existing user bundle.
 
+A device cabled to another Mac is reached through a device route: an
+executable that `UML_IOS_DEVICE_ROUTE` names (the site's own, kept outside the
+repository). Set, every devicectl call of the runners goes through it as
+devicectl's own words and returns devicectl's own shapes
+([`ios_device.py`](../tests/integration/support/ios_device.py)); unset, the
+runners call devicectl as before. The device then reports the transport
+`route`, so `iproxy`, the report mover (`--move-device-reports`) and the JIT
+debugger refuse it. The summaries of the Android and Linux device runners carry
+`device_route` and name the wall-clock fields that include the route's own
+latency (`seconds`, and the Android runner's `boot_seconds` and
+`waited_for_active_seconds`); those rows are not comparable with unrouted rows.
+Times the guest measures itself are unaffected.
+
 `KernariumTests` runs on an iPad (reference, all pass), in the iOS Simulator
 (`Kernarium/scripts/run-ios-simulator-tests.sh` for UI tests and for
 `GuestRunEndTests`, which boot the KDE image it stages;
