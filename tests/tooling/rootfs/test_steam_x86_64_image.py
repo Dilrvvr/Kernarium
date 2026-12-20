@@ -9035,6 +9035,41 @@ class BootCommand(unittest.TestCase):
                     [argument],
                 )
 
+    def test_the_disk_check_accepts_the_partition_name_of_every_layout(self) -> None:
+        table = (
+            "Number  Start (sector)    End (sector)  Size       Code  Name\n"
+            "   1            2048         8388574   4.0 GiB     8300  %s\n"
+        )
+        for name, accepted in (
+            ("kernarium-data", True),
+            ("kernarium-data-v3", True),
+            ("kernarium-data-v12", True),
+            ("kernarium-data-v", False),
+            ("kernarium-data-vx", False),
+            ("kernarium-data-v3x", False),
+            ("kernarium-data2", False),
+            ("other-kernarium-data", False),
+        ):
+            with (
+                self.subTest(name=name),
+                tempfile.TemporaryDirectory() as directory,
+                mock.patch.object(
+                    boot,
+                    "disk_command",
+                    side_effect=lambda *args, name=name: (
+                        "No problems found.\n" if args[0] == "--verify" else table % name
+                    ),
+                ),
+            ):
+                disk = Path(directory) / "data.img"
+                disk.write_bytes(b"")
+                if accepted:
+                    boot.prepare_disk(disk, 4)
+                else:
+                    with self.assertRaisesRegex(ValueError, "GPT is invalid"):
+                        boot.prepare_disk(disk, 4)
+                self.assertEqual(disk.read_bytes(), b"", "an existing disk is never written")
+
     def test_there_is_no_seed_option(self) -> None:
         options = {option for action in boot.parser()._actions for option in action.option_strings}
         self.assertNotIn("--seed", options)

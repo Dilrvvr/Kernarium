@@ -16,6 +16,9 @@ import subprocess
 import tempfile
 
 NEW_DISK = b"KERNARIUM NEW USER DATA v1\n"
+# A disk this launcher makes names its partition `kernarium-data`; a disk the app made names it
+# `kernarium-data-v<layout>` for a layout other than 2 (darwin/device/block/README.md). Both boot.
+DATA_PARTITION_NAME = r"kernarium-data(?:-v[0-9]+)?"
 # The guest's execution engine is named explicitly so the launch contract never
 # depends on the emulator's default. Virtio sound plays through the Apple audio
 # output.
@@ -80,7 +83,9 @@ def prepare_disk(path: Path, size_gib: int) -> None:
     if (
         "No problems found" not in verified
         or len(partitions) != 1
-        or not re.search(r"^\s+1\s+2048\s+\d+\s+.*\s8300\s+kernarium-data\s*$", partitions[0])
+        or not re.search(
+            r"^\s+1\s+2048\s+\d+\s+.*\s8300\s+" + DATA_PARTITION_NAME + r"\s*$", partitions[0]
+        )
     ):
         raise ValueError("user-data GPT is invalid; preserve the disk and repair it before booting")
 
