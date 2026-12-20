@@ -110,6 +110,17 @@ inline bool rendererSaidWithin(const char* text, std::chrono::milliseconds limit
     return true;
 }
 
+// How many times the renderer has logged a refusal of a command since the row
+// began.
+inline std::size_t refusalsLogged() {
+    std::size_t count = 0;
+    const std::string log = rendererLogText();
+    for (std::size_t at = log.find(" refused: "); at != std::string::npos;
+        at = log.find(" refused: ", at + 1))
+        ++count;
+    return count;
+}
+
 inline void retireFence(std::uint32_t, std::uint32_t, std::uint64_t) {}
 inline void contextFatal(std::uint32_t) {}
 

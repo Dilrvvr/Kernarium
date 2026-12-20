@@ -613,17 +613,6 @@ struct Check {
     bool endsInDecoder = false;
 };
 
-// How many times the renderer has logged a refusal since the row began.
-std::size_t refusalsLogged()
-{
-    std::size_t count = 0;
-    const std::string log = rendererLogText();
-    for (std::size_t at = log.find(" refused: "); at != std::string::npos;
-         at = log.find(" refused: ", at + 1))
-        ++count;
-    return count;
-}
-
 // A context of its own is still served: a host that lives on answers a buffer.
 void requireFreshContextServed(const DeviceExtras& extras)
 {
