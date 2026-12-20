@@ -559,6 +559,19 @@ final class EdgesBootStartTests {
         #expect(rig.model.runEnd.stoppedByUser, "it was the person's stop: \(rig.model.runEnd)")
     }
 
+    /// A run that ended before the person's Shut down arrived has its own end on the screen: the shut down finds
+    /// nothing to stop and does not make the end that of a start that never ran.
+    @Test func shuttingDownAfterTheRunHasEndedLeavesItsEndAlone() async throws {
+        let rig = try runtimeRig(gate: RunGate(result: 1, blocks: false))
+        defer { try? FileManager.default.removeItem(at: rig.directory) }
+        try await startAndRun(rig)
+        #expect(await eventually { rig.model.phase == .failed }, "the run ended with a status")
+        try await rig.runtime.shutDownAfterSpacePause()
+        #expect(rig.model.phase == .failed, "the end of the run was kept")
+        #expect(!rig.model.runEnd.beforeRuntime, "and is still the end of a run: \(rig.model.runEnd)")
+        #expect(!rig.runtime.shuttingDown)
+    }
+
     @Test func theMarkIsThereWhileTheBootRunsAndAndroidsCompletionClearsIt() async throws {
         let rig = try runtimeRig()
         try await startAndRun(rig)

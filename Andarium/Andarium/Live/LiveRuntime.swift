@@ -2805,14 +2805,21 @@ final class LiveRuntime: RuntimeDriver {
     }
 
     func shutDownAfterSpacePause() async throws {
+        // A run that has ended has nothing to shut down, and `stopGuest` would end the start it takes this for.
+        guard runActive else { return }
         shuttingDown = true
+        // Whether Android was up when the person asked decides the way down: a boot that completes while the
+        // guest wakes is stopped as the boot it was asked to stop, which needs no shell.
+        let androidWasUp = reachedBootCompleted
         await wakeGuest()
+        // The woken guest may have ended on its own meanwhile (`finished` reports that and says why).
+        guard runActive else { return }
         guard !pause.isPausedForSpace else {
             shuttingDown = false
             throw AdbFailure(message: String(localized: "Android is still paused."))
         }
         do {
-            if reachedBootCompleted {
+            if androidWasUp {
                 let result = try await operations.shell("reboot -p", limit: .seconds(30))
                 if let code = result.exitCode, code != 0 {
                     throw AdbFailure(message: String(localized: "Android refused to power off (\(code))."))
