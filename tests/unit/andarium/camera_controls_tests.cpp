@@ -1332,6 +1332,80 @@ void check_focal_length_35mm()
     require(!focal_length_in_35mm_film(0.001f, 36.0f, 24.0f), "a result that rounds to zero: no tag");
 }
 
+// Android's AE state table has no way from PRECAPTURE to SEARCHING, and the host knows nothing of the trigger: while its
+// exposure is still searching after one, the results keep saying PRECAPTURE until the host settles.
+void check_an_ae_precapture_does_not_return_to_searching()
+{
+    const auto states_of = [](ControlPlanner& planner, const std::vector<std::uint32_t>& host, std::size_t trigger_at) {
+        std::vector<std::uint32_t> reported;
+        for (std::size_t index = 0; index < host.size(); ++index) {
+            abi::Meta meta{};
+            meta.ae_state = host[index];
+            Request request; // the call of V4l2FrameSource::FrameResult
+            if (index == trigger_at) request.ae_precapture_trigger = av::ae_trigger_start;
+            reported.push_back(result_of(meta, request, true, false, false, planner.ae_state_of(request, meta.ae_state)).ae_state);
+        }
+        return reported;
+    };
+    constexpr auto converged = av::ae_state_converged, searching = av::ae_state_searching, precapture = av::ae_state_precapture;
+    {
+        ControlPlanner planner(lens_limits());
+        require(states_of(planner, {converged, converged, converged, searching, searching, searching, converged}, 2) == std::vector<std::uint32_t>({converged, converged, precapture, precapture, precapture, precapture, converged}),
+                "PRECAPTURE lasts as long as the host searches, then the host's state follows");
+        require(states_of(planner, {searching, searching}, 99) == std::vector<std::uint32_t>({searching, searching}), "a settled sequence leaves SEARCHING as the host's own");
+    }
+    for (const auto settled : {av::ae_state_flash_required, av::ae_state_locked}) {
+        ControlPlanner planner(lens_limits());
+        require(states_of(planner, {searching, searching, settled, searching}, 0) == std::vector<std::uint32_t>({precapture, precapture, settled, searching}),
+                "FLASH_REQUIRED and LOCKED may follow PRECAPTURE, and the host's SEARCHING after them is the host's own");
+    }
+    {
+        // A host that never settles: PRECAPTURE ends after the limit, with CONVERGED, and SEARCHING may follow CONVERGED.
+        ControlPlanner planner(lens_limits());
+        const auto limit = ControlPlanner::precapture_results_limit;
+        const auto reported = states_of(planner, std::vector<std::uint32_t>(limit + 3, searching), 0);
+        for (std::size_t index = 0; index < limit; ++index)
+            require(reported[index] == precapture, "PRECAPTURE for the limit's number of results, the trigger's own among them");
+        require(reported[limit] == converged, "the next result says CONVERGED");
+        require(reported[limit + 1] == searching && reported[limit + 2] == searching, "and then the host's own state");
+    }
+    {
+        // A cancel, a lock and a manual exposure end the sequence, and a precapture with no automatic exposure has none.
+        const auto ae_of = [](ControlPlanner& planner, const Request& request) {
+            abi::Meta meta{};
+            meta.ae_state = searching;
+            return planner.ae_state_of(request, meta.ae_state);
+        };
+        Request trigger;
+        trigger.ae_precapture_trigger = av::ae_trigger_start;
+        Request next;
+        ControlPlanner cancelled(lens_limits());
+        require(ae_of(cancelled, trigger) == precapture && ae_of(cancelled, next) == precapture, "a precapture runs");
+        next.ae_precapture_trigger = av::ae_trigger_cancel;
+        require(ae_of(cancelled, next) == searching, "a cancel ends it");
+        next.ae_precapture_trigger = av::ae_trigger_idle;
+        require(ae_of(cancelled, next) == searching, "and it stays ended");
+        ControlPlanner locked(lens_limits());
+        require(ae_of(locked, trigger) == precapture, "a precapture runs");
+        next.ae_lock = true;
+        require(ae_of(locked, next) == searching, "an AE lock ends it");
+        next.ae_lock = false;
+        ControlPlanner manual(lens_limits());
+        require(ae_of(manual, trigger) == precapture, "a precapture runs");
+        next.ae_mode = av::ae_off;
+        require(ae_of(manual, next) == searching, "a manual exposure ends it");
+        next.ae_mode = av::ae_on;
+        require(ae_of(manual, next) == searching, "and it does not resume");
+        ControlPlanner without(lens_limits());
+        trigger.ae_mode = av::ae_off;
+        require(ae_of(without, trigger) == searching && ae_of(without, Request{}) == searching, "a trigger with no automatic exposure starts none");
+        trigger.ae_mode = av::ae_on;
+        ControlPlanner reset(lens_limits());
+        require(ae_of(reset, trigger) == precapture, "a precapture runs");
+        reset.reset();
+        require(ae_of(reset, Request{}) == searching, "a reset ends it");
+    }
+}
 } // namespace
 
 int main()
@@ -1359,6 +1433,7 @@ int main()
     check_the_ae_mode_decides_the_flash();
     check_a_trigger_of_a_continuous_mode_locks_as_android_says();
     check_focus_lock_follows_the_trigger();
+    check_an_ae_precapture_does_not_return_to_searching();
     check_regions();
     check_results();
     check_exif();

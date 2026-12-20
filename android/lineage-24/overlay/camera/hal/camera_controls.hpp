@@ -322,12 +322,42 @@ public:
         last_ae_words_ = last_af_words_ = {};
         focus_locked_ = false;
         af_engaged_ = false;
+        precapture_ = false;
         last_af_mode_.reset();
     }
 
     // A scan the request asked for (AF mode auto or macro, a trigger) is under way
     // or done, and no cancel or mode change has ended it.
     [[nodiscard]] bool af_engaged() const noexcept { return af_engaged_; }
+
+    // The AE state a request's result reports for the host's own, the results taken in order. The host's, except for an AE
+    // precapture sequence: it starts at the result of the request that triggers it (an AE mode that is off has none), which
+    // reports PRECAPTURE, and goes on reporting PRECAPTURE for every later result in which the host's exposure is still
+    // searching (Android's state table has no way from PRECAPTURE to SEARCHING). It ends at the first result in which the
+    // host is not searching (CONVERGED, FLASH_REQUIRED or LOCKED may follow PRECAPTURE), at a cancel, a lock or a manual
+    // exposure, and, for a host that never settles, after `precapture_results_limit` results, which report CONVERGED (and
+    // SEARCHING may follow CONVERGED).
+    [[nodiscard]] std::uint32_t ae_state_of(const Request& request, std::uint32_t host_state) noexcept
+    {
+        using namespace android_value;
+        if (request.ae_precapture_trigger == ae_trigger_start && request.ae_mode != ae_off) {
+            precapture_ = true;
+            precapture_results_ = 0;
+            return ae_state_precapture;
+        }
+        if (request.ae_precapture_trigger == ae_trigger_cancel || request.ae_lock || request.ae_mode == ae_off) precapture_ = false;
+        if (!precapture_) return host_state;
+        if (host_state != ae_state_searching) {
+            precapture_ = false;
+            return host_state;
+        }
+        if (++precapture_results_ >= precapture_results_limit) {
+            precapture_ = false;
+            return ae_state_converged;
+        }
+        return ae_state_precapture;
+    }
+    static constexpr unsigned precapture_results_limit = 90;
 
     // A trigger of a continuous AF mode has locked the focus, and no cancel or mode change has released it: the only
     // time a continuous mode reports a locked state.
@@ -417,6 +447,8 @@ private:
     std::optional<std::uint8_t> last_af_mode_;
     bool focus_locked_ = false;
     bool af_engaged_ = false;
+    bool precapture_ = false;
+    unsigned precapture_results_ = 0;
 };
 
 // The frame rate (whole frames a second) that a request runs the camera at, from the rate it asks for (frame_rate of an
@@ -627,12 +659,13 @@ struct ResultValues {
 // for the request that triggers, and the host's state after that; in the continuous
 // modes it is the host's state as continuous_af_state() puts it.
 inline ResultValues result_of(const abi::Meta& meta, const Request& request, bool flash_available,
-                              bool af_engaged, bool focus_locked) noexcept
+                              bool af_engaged, bool focus_locked,
+                              std::optional<std::uint32_t> ae_state = std::nullopt) noexcept
 {
     ResultValues result;
     result.ae_state = request.ae_precapture_trigger == android_value::ae_trigger_start
         ? android_value::ae_state_precapture
-        : meta.ae_state;
+        : ae_state.value_or(meta.ae_state);
     if (request.ae_mode == android_value::ae_off) result.ae_state = android_value::ae_state_inactive;
     result.af_state = meta.af_state;
     if (request.af_mode == android_value::af_off) {
