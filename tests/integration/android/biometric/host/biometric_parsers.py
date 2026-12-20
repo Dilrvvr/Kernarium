@@ -82,8 +82,9 @@ def log_lines_matching(text: str, pattern: re.Pattern[str]) -> list[str]:
 
 
 #: A line that names the probe application: its installation, its windows and its launch are the runner's own doing,
-#: whatever the image, and the pattern for the sensor's words matches its package name.
-PROBE_APP_LINE = re.compile(r"biometricprobe|BiometricActivity|CallerProbe")
+#: whatever the image, and the pattern for the sensor's words matches its package name and its label (the launcher
+#: logs the label of every application it lists once the home screen runs).
+PROBE_APP_LINE = re.compile(r"biometricprobe|Biometric Probe|BiometricActivity|CallerProbe")
 
 
 #: The platform's report that a service is not published (`SystemServiceRegistry`, for a system service that a manager

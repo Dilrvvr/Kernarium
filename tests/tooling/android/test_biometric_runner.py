@@ -198,6 +198,18 @@ class Parsers(unittest.TestCase):
             [parsers.normalize_log_line(own)],
         )
 
+    def test_the_launcher_listing_the_probes_label_is_no_baseline_line(self) -> None:
+        # Once the home screen runs, the launcher logs the label of each application it lists.
+        index = "12-20 18:47:29.336  1041  1060 D AlphabeticIndexCompat: computeSectionName: cs: Biometric Probe sectionName: B"
+        apps = "12-20 18:47:29.735  1041  1041 D AlphabeticalAppsList: addAppsWithSections: adding sectionName: B with appInfoTitle: Biometric Probe"
+        own = "12-16 07:20:02.000  1  2 D SystemServerTiming: FingerprintCredentialsAvailable"
+        pattern = re.compile(r"fingerprint|biometric", re.I)
+        self.assertEqual(parsers.baseline_log_lines(f"{index}\n{apps}", pattern), set())
+        self.assertEqual(
+            parsers.new_log_lines(set(), f"{index}\n{apps}\n{own}", pattern),
+            [parsers.normalize_log_line(own)],
+        )
+
     def test_native_programs_leave_out_kernel_threads_and_applications(self) -> None:
         names = {
             "init",
