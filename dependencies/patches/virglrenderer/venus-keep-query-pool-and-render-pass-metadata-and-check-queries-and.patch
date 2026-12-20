@@ -84,7 +84,7 @@ extensions are read from its properties and extensions, once, when the
 physical device is made; a type or a stream the device does not have is
 not one a guest is offered.
 ---
- src/venus/vkr_command_buffer.c  | 423 ++++++++++++++++++++++++++++++--
+ src/venus/vkr_command_buffer.c  | 432 ++++++++++++++++++++++++++++++--
  src/venus/vkr_command_buffer.h  |  46 ++++
  src/venus/vkr_common.h          |   5 +-
  src/venus/vkr_context.c         |   6 +
@@ -97,13 +97,33 @@ not one a guest is offered.
  src/venus/vkr_render_pass.h     |  28 +++
  src/venus/vkr_validate.c        | 335 ++++++++++++++++++++++++-
  src/venus/vkr_validate.h        | 199 ++++++++++++++-
- 13 files changed, 1152 insertions(+), 65 deletions(-)
+ 13 files changed, 1160 insertions(+), 66 deletions(-)
 
 diff --git a/src/venus/vkr_command_buffer.c b/src/venus/vkr_command_buffer.c
-index 29fe4b83db45d88642a397dda70a1ccfb906ee97..1ae6fb3c462fdfd3922b4d135752b880fd8da094 100644
+index 29fe4b83db45d88642a397dda70a1ccfb906ee97..8392479d041a6e5512634f7f24e46ebf572c1c17 100644
 --- a/src/venus/vkr_command_buffer.c
 +++ b/src/venus/vkr_command_buffer.c
-@@ -55,11 +55,21 @@ vkr_dispatch_vkDestroyCommandPool(struct vn_dispatch_context *dispatch,
+@@ -33,11 +33,18 @@ static void
+ vkr_dispatch_vkCreateCommandPool(struct vn_dispatch_context *dispatch,
+                                  struct vn_command_vkCreateCommandPool *args)
+ {
+-   struct vkr_command_pool *pool = vkr_command_pool_create_and_add(dispatch->data, args);
++   struct vkr_context *ctx = dispatch->data;
++   struct vkr_device *dev = vkr_device_from_handle(args->device);
++
++   struct vkr_command_pool *pool = vkr_command_pool_create(ctx, args);
+    if (!pool)
+       return;
+ 
++   /* The list of the pool's command buffers is ready before the pool is in the
++    * context's table: vkResetCommandPool walks it, and no command of another
++    * ring may find a pool whose list is not. */
+    list_inithead(&pool->command_buffers);
++   vkr_device_add_object(ctx, dev, &pool->base);
+ }
+ 
+ static void
+@@ -55,11 +62,21 @@ vkr_dispatch_vkDestroyCommandPool(struct vn_dispatch_context *dispatch,
  }
  
  static void
@@ -126,7 +146,7 @@ index 29fe4b83db45d88642a397dda70a1ccfb906ee97..1ae6fb3c462fdfd3922b4d135752b880
  
     vn_replace_vkResetCommandPool_args_handle(args);
     args->ret = vk->ResetCommandPool(args->device, args->commandPool, args->flags);
-@@ -97,6 +107,7 @@ vkr_dispatch_vkAllocateCommandBuffers(struct vn_dispatch_context *dispatch,
+@@ -97,6 +114,7 @@ vkr_dispatch_vkAllocateCommandBuffers(struct vn_dispatch_context *dispatch,
     for (uint32_t i = 0; i < arr.count; i++) {
        struct vkr_command_buffer *cmd = arr.objects[i];
        cmd->level = args->pAllocateInfo->level;
@@ -134,7 +154,7 @@ index 29fe4b83db45d88642a397dda70a1ccfb906ee97..1ae6fb3c462fdfd3922b4d135752b880
     }
  
     vkr_command_buffer_add_array(ctx, dev, pool, &arr);
-@@ -129,10 +140,44 @@ vkr_dispatch_vkResetCommandBuffer(UNUSED struct vn_dispatch_context *dispatch,
+@@ -129,10 +147,44 @@ vkr_dispatch_vkResetCommandBuffer(UNUSED struct vn_dispatch_context *dispatch,
     struct vkr_command_buffer *cmd = vkr_command_buffer_from_handle(args->commandBuffer);
     struct vn_device_proc_table *vk = &cmd->device->proc_table;
  
@@ -179,7 +199,7 @@ index 29fe4b83db45d88642a397dda70a1ccfb906ee97..1ae6fb3c462fdfd3922b4d135752b880
  static void
  vkr_dispatch_vkBeginCommandBuffer(struct vn_dispatch_context *dispatch,
                                    struct vn_command_vkBeginCommandBuffer *args)
-@@ -141,8 +186,10 @@ vkr_dispatch_vkBeginCommandBuffer(struct vn_dispatch_context *dispatch,
+@@ -141,8 +193,10 @@ vkr_dispatch_vkBeginCommandBuffer(struct vn_dispatch_context *dispatch,
     struct vkr_command_buffer *cmd = vkr_command_buffer_from_handle(args->commandBuffer);
     struct vn_device_proc_table *vk = &cmd->device->proc_table;
  
@@ -191,7 +211,7 @@ index 29fe4b83db45d88642a397dda70a1ccfb906ee97..1ae6fb3c462fdfd3922b4d135752b880
        return;
  
     vn_replace_vkBeginCommandBuffer_args_handle(args);
-@@ -157,6 +204,8 @@ vkr_dispatch_vkEndCommandBuffer(UNUSED struct vn_dispatch_context *dispatch,
+@@ -157,6 +211,8 @@ vkr_dispatch_vkEndCommandBuffer(UNUSED struct vn_dispatch_context *dispatch,
     struct vkr_command_buffer *cmd = vkr_command_buffer_from_handle(args->commandBuffer);
     struct vn_device_proc_table *vk = &cmd->device->proc_table;
  
@@ -200,7 +220,7 @@ index 29fe4b83db45d88642a397dda70a1ccfb906ee97..1ae6fb3c462fdfd3922b4d135752b880
     vn_replace_vkEndCommandBuffer_args_handle(args);
     args->ret = vk->EndCommandBuffer(args->commandBuffer);
  }
-@@ -511,40 +560,117 @@ vkr_dispatch_vkCmdPipelineBarrier(UNUSED struct vn_dispatch_context *dispatch,
+@@ -511,40 +567,117 @@ vkr_dispatch_vkCmdPipelineBarrier(UNUSED struct vn_dispatch_context *dispatch,
                  args->imageMemoryBarrierCount, args->pImageMemoryBarriers);
  }
  
@@ -323,7 +343,7 @@ index 29fe4b83db45d88642a397dda70a1ccfb906ee97..1ae6fb3c462fdfd3922b4d135752b880
     VKR_CMD_CALL(CmdCopyQueryPoolResults, args, args->queryPool, args->firstQuery,
                  args->queryCount, args->dstBuffer, args->dstOffset, args->stride,
                  args->flags);
-@@ -605,6 +731,94 @@ vkr_command_buffer_begin_render_pass_is_valid(struct vn_dispatch_context *dispat
+@@ -605,6 +738,94 @@ vkr_command_buffer_begin_render_pass_is_valid(struct vn_dispatch_context *dispat
               ctx, command, pass->attachment_count, pass->subpass_count, slots[1].found);
  }
  
@@ -418,7 +438,7 @@ index 29fe4b83db45d88642a397dda70a1ccfb906ee97..1ae6fb3c462fdfd3922b4d135752b880
  static void
  vkr_dispatch_vkCmdBeginRenderPass(struct vn_dispatch_context *dispatch,
                                    struct vn_command_vkCmdBeginRenderPass *args)
-@@ -613,20 +827,52 @@ vkr_dispatch_vkCmdBeginRenderPass(struct vn_dispatch_context *dispatch,
+@@ -613,20 +834,52 @@ vkr_dispatch_vkCmdBeginRenderPass(struct vn_dispatch_context *dispatch,
                                                        args->pRenderPassBegin))
        return;
  
@@ -473,7 +493,7 @@ index 29fe4b83db45d88642a397dda70a1ccfb906ee97..1ae6fb3c462fdfd3922b4d135752b880
     VKR_CMD_CALL(CmdEndRenderPass, args);
  }
  
-@@ -662,21 +908,53 @@ vkr_dispatch_vkCmdBeginRenderPass2(struct vn_dispatch_context *dispatch,
+@@ -662,21 +915,53 @@ vkr_dispatch_vkCmdBeginRenderPass2(struct vn_dispatch_context *dispatch,
                                                        args->pRenderPassBegin))
        return;
  
@@ -529,7 +549,7 @@ index 29fe4b83db45d88642a397dda70a1ccfb906ee97..1ae6fb3c462fdfd3922b4d135752b880
     VKR_CMD_CALL(CmdEndRenderPass2, args, args->pSubpassEndInfo);
  }
  
-@@ -736,17 +1014,48 @@ vkr_dispatch_vkCmdEndTransformFeedbackEXT(
+@@ -736,17 +1021,48 @@ vkr_dispatch_vkCmdEndTransformFeedbackEXT(
  }
  
  static void
@@ -580,7 +600,7 @@ index 29fe4b83db45d88642a397dda70a1ccfb906ee97..1ae6fb3c462fdfd3922b4d135752b880
     VKR_CMD_CALL(CmdEndQueryIndexedEXT, args, args->queryPool, args->query, args->index);
  }
  
-@@ -942,8 +1251,7 @@ vkr_dispatch_vkCmdBeginRendering(struct vn_dispatch_context *dispatch,
+@@ -942,8 +1258,7 @@ vkr_dispatch_vkCmdBeginRendering(struct vn_dispatch_context *dispatch,
                                   struct vn_command_vkCmdBeginRendering *args)
  {
     struct vkr_context *ctx = dispatch->data;
@@ -590,7 +610,7 @@ index 29fe4b83db45d88642a397dda70a1ccfb906ee97..1ae6fb3c462fdfd3922b4d135752b880
     const struct vkr_validate_limits *limits = &cmd->device->limits;
     const VkRenderingInfo *info = args->pRenderingInfo;
  
-@@ -951,16 +1259,53 @@ vkr_dispatch_vkCmdBeginRendering(struct vn_dispatch_context *dispatch,
+@@ -951,16 +1266,53 @@ vkr_dispatch_vkCmdBeginRendering(struct vn_dispatch_context *dispatch,
                       "vkCmdBeginRendering",
                       "VUID-VkRenderingInfo-colorAttachmentCount-06106") ||
         !VKR_VALIDATE(ctx, info->layerCount <= limits->max_framebuffer_layers,
@@ -646,7 +666,7 @@ index 29fe4b83db45d88642a397dda70a1ccfb906ee97..1ae6fb3c462fdfd3922b4d135752b880
     VKR_CMD_CALL(CmdEndRendering, args);
  }
  
-@@ -994,9 +1339,25 @@ vkr_dispatch_vkCmdWaitEvents2(UNUSED struct vn_dispatch_context *ctx,
+@@ -994,9 +1346,25 @@ vkr_dispatch_vkCmdWaitEvents2(UNUSED struct vn_dispatch_context *ctx,
  }
  
  static void
@@ -673,7 +693,7 @@ index 29fe4b83db45d88642a397dda70a1ccfb906ee97..1ae6fb3c462fdfd3922b4d135752b880
     VKR_CMD_CALL(CmdWriteTimestamp2, args, args->stage, args->queryPool, args->query);
  }
  
-@@ -1497,6 +1858,10 @@ vkr_dispatch_vkCmdWriteAccelerationStructuresPropertiesKHR(
+@@ -1497,6 +1865,10 @@ vkr_dispatch_vkCmdWriteAccelerationStructuresPropertiesKHR(
        if (VKR_REFUSE_NULL_HANDLE(dispatch->data, args->pAccelerationStructures[i]))
           return;
     }
@@ -684,7 +704,7 @@ index 29fe4b83db45d88642a397dda70a1ccfb906ee97..1ae6fb3c462fdfd3922b4d135752b880
  
     VKR_CMD_CALL(CmdWriteAccelerationStructuresPropertiesKHR, args,
                  args->accelerationStructureCount, args->pAccelerationStructures,
-@@ -1609,10 +1974,17 @@ vkr_dispatch_vkCmdPushDataEXT(UNUSED struct vn_dispatch_context *dispatch,
+@@ -1609,10 +1981,17 @@ vkr_dispatch_vkCmdPushDataEXT(UNUSED struct vn_dispatch_context *dispatch,
  }
  
  static void
@@ -705,7 +725,7 @@ index 29fe4b83db45d88642a397dda70a1ccfb906ee97..1ae6fb3c462fdfd3922b4d135752b880
     VKR_CMD_CALL(CmdEndRendering2KHR, args, args->pRenderingEndInfo);
  }
  
-@@ -1730,7 +2102,11 @@ vkr_dispatch_vkCmdCopyQueryPoolResultsToMemoryKHR(
+@@ -1730,7 +2109,11 @@ vkr_dispatch_vkCmdCopyQueryPoolResultsToMemoryKHR(
     struct vn_dispatch_context *dispatch,
     struct vn_command_vkCmdCopyQueryPoolResultsToMemoryKHR *args)
  {
@@ -718,7 +738,7 @@ index 29fe4b83db45d88642a397dda70a1ccfb906ee97..1ae6fb3c462fdfd3922b4d135752b880
        return;
  
     VKR_CMD_CALL(CmdCopyQueryPoolResultsToMemoryKHR, args, args->queryPool,
-@@ -2129,9 +2505,6 @@ vkr_context_init_command_buffer_dispatch(struct vkr_context *ctx)
+@@ -2129,9 +2512,6 @@ vkr_context_init_command_buffer_dispatch(struct vkr_context *ctx)
     dispatch->dispatch_vkCmdBindResourceHeapEXT = vkr_dispatch_vkCmdBindResourceHeapEXT;
     dispatch->dispatch_vkCmdPushDataEXT = vkr_dispatch_vkCmdPushDataEXT;
  
