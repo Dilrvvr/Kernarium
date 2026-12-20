@@ -521,6 +521,14 @@ its own keys. Known non-defect CTS outcomes:
   `#testDownloadWithDownloadManagerDisallowed` fail on LineageOS netd's
   split-tunnel VPN fallback behavior.
 - Device-reboot CTS tests cannot pass when the emulator exits on reboot.
+  `CtsWindowManagerHostTestCases` holds only such a test
+  (`PersistsAcrossRebootsTest`), so its row is `unverified`.
+- `NearbyDevicesPermissionTest` and `NearbyDevicesRenouncePermissionTest`
+  (`CtsPermissionTestCases`) and `PermissionTest30WithBluetooth`
+  (`CtsPermissionUiTestCases`) need a Bluetooth adapter, which the product
+  does not have: their class setup fails and tradefed ends the module
+  unfinished. The verified rows exclude them; the `bluetooth` rows of
+  `cts/modules.tsv` (`unverified`) run them.
 - `JobSchedulingTest#testAnr_*` and `SurfaceSyncGroupTests#testProcessCrash`
   assume `hw_timeout_multiplier < 5`.
 - Upstream dEQP `deqp:testercore` exit-race abort and quiet-host requirement
