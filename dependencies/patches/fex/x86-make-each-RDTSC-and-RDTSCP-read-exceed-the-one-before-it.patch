@@ -4,38 +4,54 @@ Date: Sun, 20 Dec 2026 19:22:42 +0900
 Subject: [PATCH] x86: make each RDTSC and RDTSCP read exceed the one before it
 
 The host counter ticks every few dozen nanoseconds and a guest can read
-it every few, so two reads in a row on one thread returned the same
-value. x86 never does that: its counter advances with the core's clock
-and a read takes longer than a cycle. The embedding keeps each thread's
-last value in its frame and returns the larger of the scaled counter and
-that value plus one. The reads that fit in one tick advance by one unit
-each, less than the step the next tick adds. The fault check, the
-ordering of RDTSCP and the output registers are unchanged.
+it every few, so two reads in a row returned the same value. x86 never
+does that: its counter advances with the core's clock and a read takes
+longer than a cycle. The embedding keeps the last value in the frame and
+returns the larger of the scaled counter and that value plus one, so each
+read through one frame exceeds the one before it. The frame belongs to
+one cached address space of a vCPU, not to a guest thread, and with a
+scale of zero a single repeat already reaches the next tick's value.
+
+The larger value is built from a subtraction and a mask. A compare and a
+select would write the host flags, and a load that faults before the
+guest's next write of every flag would then save the comparison's flags
+in place of the guest's. The fault check, the ordering of RDTSCP and the
+output registers are unchanged.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- .../Source/Interface/Core/OpcodeDispatcher.cpp   | 16 ++++++++++++++++
- FEXCore/include/FEXCore/Core/CoreState.h         |  3 +++
- 2 files changed, 19 insertions(+)
+ .../Interface/Core/OpcodeDispatcher.cpp       | 26 +++++++++++++++++++
+ FEXCore/include/FEXCore/Core/CoreState.h      |  3 +++
+ 2 files changed, 29 insertions(+)
 
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index 19dc148ab7068abf0a7a346d899e284914f4b552..af397374d514b3b99c561d5a31d0e48ae43134b1 100644
+index 19dc148ab7068abf0a7a346d899e284914f4b552..1012c80ea03524995661ecbe39020b12ab91772f 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-@@ -3477,6 +3477,22 @@ OpDispatchBuilder::CycleCounterPair OpDispatchBuilder::CycleCounter(bool SelfSyn
+@@ -3477,6 +3477,32 @@ OpDispatchBuilder::CycleCounterPair OpDispatchBuilder::CycleCounter(bool SelfSyn
  
    Ref Counter = _CycleCounter(SelfSynchronizingLoads);
    const uint64_t Scale = CTX->Config.TSCScale;
 +  if (CTX->Embedded) {
 +    // Two reads that follow each other on x86 differ, as the counter runs at
-+    // the core's clock. The host counter ticks every few dozen nanoseconds, so
-+    // a read that finds the same tick returns the thread's previous value plus
-+    // one, which is below the next tick whatever the scale.
++    // the core's clock, but the host counter ticks every few dozen
++    // nanoseconds. A read that does not pass the last value kept in this
++    // frame returns that value plus one: the value is one per frame, not one
++    // per guest thread, and with a scale of zero a single repeat already
++    // reaches the next tick's value.
++    //
++    // The larger of the two is built from a subtraction and a mask rather
++    // than a compare and a select: those write the host flags, and a guest
++    // load that faults before the next write of every flag would then save
++    // the comparison's flags in place of the guest's. The difference stays
++    // below 2^63 while the scaled counter does.
 +    constexpr auto Last = offsetof(Core::CpuStateFrame, Embedder.TimestampLast);
 +    Ref Scaled = Scale ? _Lshl(OpSize::i64Bit, Counter, Constant(Scale)) : Counter;
 +    Ref Previous = _LoadContextGPR(OpSize::i64Bit, Last);
-+    Ref Next = _Add(OpSize::i64Bit, Previous, Constant(1));
-+    Ref Value = _Select(OpSize::i64Bit, OpSize::i64Bit, CondClass::UGT, Scaled, Previous, Scaled, Next);
++    // Behind is Previous + 1 - Scaled, negative when the counter has moved on.
++    Ref Behind = _Sub(OpSize::i64Bit, Previous, _Sub(OpSize::i64Bit, Scaled, Constant(1)));
++    Ref Moved = _Ashr(OpSize::i64Bit, Behind, Constant(63));
++    Ref Value = _Add(OpSize::i64Bit, Scaled, _Andn(OpSize::i64Bit, Behind, Moved));
 +    _StoreContextGPR(OpSize::i64Bit, Value, Last);
 +    return {
 +      .CounterLow = _Bfe(OpSize::i64Bit, 32, 0, Value),

@@ -517,6 +517,105 @@ void stepped_locked_add()
 	expect(machine.get(data_base + 0x10c) == before + 5, "step locked", "operand");
 }
 
+/* RDTSC, RDTSCP, the 256-bit AES round and the 256-bit carry-less product
+ * write no flag. A load or a store after one faults before a CMP that writes
+ * every flag, so the state saved at the fault carries the flags the guest set
+ * on entry, never the ones of an operation the translation used inside. The
+ * control is the same shape around a plain move. */
+void timestamp_flags()
+{
+	using Bytes = std::vector<std::uint8_t>;
+	struct Read {
+		const char *name;
+		std::vector<Bytes> instructions;
+		bool counter;
+	};
+	static const Read reads[] = {
+		{"rdtsc", {{0x0f, 0x31}}, true},
+		{"rdtscp", {{0x0f, 0x01, 0xf9}}, true},
+		{"control", {{0x4d, 0x89, 0xda}}, false},  /* mov r10, r11 */
+		{"vaesenc", {{0xc4, 0xe2, 0x75, 0xdc, 0xc2}}, false},  /* ymm0, ymm1, ymm2 */
+		{"vpclmulqdq", {{0xc4, 0xe3, 0x75, 0x44, 0xc2, 0x00}}, false},
+		/* vaesenc ymm12, ymm13, ymm14; vpclmulqdq ymm12, ymm13, ymm14, 0x11 */
+		{"vaesenc, vpclmulqdq high",
+			{{0xc4, 0x42, 0x15, 0xdc, 0xe6}, {0xc4, 0x43, 0x15, 0x44, 0xe6, 0x11}}, false},
+	};
+	/* Subsets of CF, PF, AF, ZF, SF and OF. */
+	static constexpr std::uint64_t seeds[] = {0, 0x40, 0x880, 0x1, 0x8d5, 0x8c4};
+	for (const auto &read : reads) {
+		for (const bool store : {false, true}) {
+			Program program;
+			for (const auto &instruction : read.instructions)
+				program.add_bytes(instruction);
+			const std::size_t faulting = read.instructions.size();
+			if (store)
+				program.add({0x48, 0x89, 0x1f});  /* mov [rdi], rbx */
+			else
+				program.add({0x48, 0x8b, 0x1f});  /* mov rbx, [rdi] */
+			program.add({0x45, 0x39, 0xc8})           /* cmp r8d, r9d */
+				.add({0x0f, 0x05});               /* syscall */
+			for (const std::uint64_t seed : seeds) {
+				const std::string label = std::string{"timestamp flags "} +
+					read.name + (store ? " store " : " load ") +
+					std::to_string(seed);
+				for (const bool stepped : {false, true}) {
+					const std::string how = label + (stepped ? " stepped" : "");
+					/* Each run starts a thread whose last value is zero. */
+					Machine machine{program};
+					fill(machine);
+					auto cpu = entry_state();
+					cpu.rflags |= seed;
+					cpu.gpr(Register::rdi) = unmapped + 16;
+					cpu.gpr(Register::rax) = 0;
+					cpu.gpr(Register::rdx) = 0;
+					uml::cpu::ExecutionResult result;
+					if (stepped) {
+						for (std::size_t index = 0; index < faulting; ++index) {
+							result = machine.run(cpu, 1, true);
+							dump(how + " step " + std::to_string(index), result, cpu,
+								machine.digest());
+							expect(result.reason == ExitReason::instruction_budget &&
+								cpu.rip == program.at[index + 1], how,
+								"stops after the instruction");
+							expect((cpu.rflags & flag_mask) == seed, how,
+								"flags after the instruction");
+						}
+						result = machine.run(cpu, 1, true);
+					} else {
+						result = machine.run(cpu, 100);
+					}
+					dump(how, result, cpu, machine.digest());
+					expect(result.reason == ExitReason::memory_fault, how, "reason");
+					expect_fault(result, unmapped + 16,
+						store ? MemoryAccess::write : MemoryAccess::read, how);
+					expect(cpu.rip == program.at[faulting], how, "rip");
+					expect(result.retired_instructions == (stepped ? 0U : faulting), how,
+						"retired");
+					expect((cpu.rflags & flag_mask) == seed, how,
+						"flags at the fault");
+					expect(((cpu.gpr(Register::rax) | cpu.gpr(Register::rdx)) != 0) ==
+						read.counter, how, "the counter");
+				}
+			}
+		}
+	}
+	/* Nothing after the read but a system call: the flags go out unchanged. */
+	for (const std::uint64_t seed : seeds) {
+		Program program;
+		program.add({0x0f, 0x31}).add({0x0f, 0x05});  /* rdtsc; syscall */
+		const std::string label = "timestamp flags to a system call " +
+			std::to_string(seed);
+		Machine machine{program};
+		fill(machine);
+		auto cpu = entry_state();
+		cpu.rflags |= seed;
+		const auto result = machine.run(cpu, 100);
+		dump(label, result, cpu, machine.digest());
+		expect(result.reason == ExitReason::system_call, label, "reason");
+		expect((cpu.rflags & flag_mask) == seed, label, "flags at the exit");
+	}
+}
+
 /* These exits observe the state between guest instructions, before a corpus
  * program could reach its final HLT. MMX and x87 alias the same registers,
  * so exercise each in a separate dispatch. */
@@ -1073,6 +1172,7 @@ int main(int argc, char **argv)
 			steps(by_flag, 2);
 		}
 		stepped_locked_add();
+		timestamp_flags();
 		vector_exits();
 		redefinitions();
 		deferred_publication();
