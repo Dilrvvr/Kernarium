@@ -1,0 +1,287 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import AndariumCore
+import AndariumCoreTestSupport
+import Foundation
+import GuestHostCore
+import Testing
+
+@testable import Andarium
+
+/// The words of Home's JIT status where another application hosts Andarium
+/// (`JitHosting`): the three steps that send the person to StikDebug's list
+/// change, with the host's name where it is read and without it where it is
+/// not, and everything else, in a hosted run or an ordinary install, reads as
+/// it did.
+struct JitHostedLookTests {
+    private static let named = JitHosting.hosted(name: "LiveContainer")
+    private static let unnamed = JitHosting.hosted(name: nil)
+    private static let ordinary: [JitStatus.State: String] = [
+        .off: "To use JIT, open Andarium from StikDebug.",
+        .needsReopen: "The CPU or memory changed. Close Andarium, then open it from StikDebug.",
+        .failed: "Close Andarium, then open it from StikDebug with the universal script.",
+    ]
+    private static let allStates: [JitStatus.State] = [
+        .off, .preparing, .active, .needsReopen, .failed, .waiting, .timedOut,
+    ]
+
+    // MARK: An ordinary install
+
+    /// Today's words, byte for byte: stating that the install is no host's
+    /// changes nothing.
+    @Test func anOrdinaryInstallKeepsItsWordsByteForByte() {
+        for (state, step) in Self.ordinary {
+            #expect(state.look.step == step, "\(state)")
+            #expect(state.look(hosting: .installed).step == step, "\(state)")
+        }
+        for state in Self.allStates {
+            #expect(state.look(hosting: .installed) == state.look, "\(state)")
+        }
+    }
+
+    // MARK: A hosted run
+
+    @Test func hostedAndNamedTheThreeStepsSendThePersonThroughTheHost() {
+        #expect(JitStatus.State.off.look(hosting: Self.named).step == "Tap Turn on JIT, then confirm in StikDebug.")
+        #expect(
+            JitStatus.State.needsReopen.look(hosting: Self.named).step
+                == "The CPU or memory changed. Close and reopen LiveContainer, open Andarium inside it, then tap Turn on JIT."
+        )
+        #expect(
+            JitStatus.State.failed.look(hosting: Self.named).step
+                == "Close and reopen LiveContainer, open Andarium inside it, then tap Turn on JIT.")
+    }
+
+    @Test func hostedWithNoNameTheStepsSayTheAppThatRunsAndarium() {
+        #expect(JitStatus.State.off.look(hosting: Self.unnamed).step == "Tap Turn on JIT, then confirm in StikDebug.")
+        #expect(
+            JitStatus.State.needsReopen.look(hosting: Self.unnamed).step
+                == "The CPU or memory changed. Close and reopen the app that runs Andarium, open Andarium inside it, then tap Turn on JIT."
+        )
+        #expect(
+            JitStatus.State.failed.look(hosting: Self.unnamed).step
+                == "Close and reopen the app that runs Andarium, open Andarium inside it, then tap Turn on JIT.")
+    }
+
+    /// The host's name is a name, not a format: whatever it holds is drawn as
+    /// it is. (A name of the other direction is isolated by the system's own
+    /// formatting, which the comparison leaves out.)
+    @Test func aNameIsDrawnAsItIsWhateverItHolds() {
+        for name in ["100%", "%@", "%d %s", "Live \"Container\"", "コンテナ", "حاوية"] {
+            let hosting = JitHosting.hosted(name: name)
+            let step = JitStatus.State.failed.look(hosting: hosting).step?
+                .filter { $0 != "\u{2068}" && $0 != "\u{2069}" }
+            #expect(step == "Close and reopen \(name), open Andarium inside it, then tap Turn on JIT.", "\(name)")
+        }
+    }
+
+    /// Only the words of the three steps change: the mark, the tone, the
+    /// title and the page the row opens are the ordinary install's, and a step
+    /// that names the host is still a link to the JIT notes.
+    @Test func onlyTheStepIsHostedAndTheRowStillOpensTheJitNotes() {
+        for hosting in [Self.named, Self.unnamed] {
+            for state in [JitStatus.State.off, .needsReopen, .failed] {
+                let hosted = state.look(hosting: hosting)
+                var ordinary = state.look
+                #expect(hosted.step != ordinary.step, "\(state)")
+                #expect(hosted.opensGuide, "\(state)")
+                ordinary.step = hosted.step
+                #expect(hosted == ordinary, "\(state): more than the step changed")
+            }
+        }
+        // The three steps differ from one another in a hosted run too.
+        for hosting in [Self.named, Self.unnamed] {
+            let steps = [JitStatus.State.off, .needsReopen, .failed].compactMap { $0.look(hosting: hosting).step }
+            #expect(Set(steps).count == 3, "\(steps)")
+        }
+    }
+
+    /// Every other state reads as it did, in a hosted run as anywhere: they do
+    /// not send the person to StikDebug's list.
+    @Test func theOtherStatesAreTheSameInAHostedRun() {
+        for state in Self.allStates where Self.ordinary[state] == nil {
+            for hosting in [Self.named, Self.unnamed] {
+                #expect(state.look(hosting: hosting) == state.look, "\(state)")
+            }
+        }
+        // StikDebug did not answer: its sentence is true wherever it is read.
+        #expect(
+            JitStatus.State.timedOut.look(hosting: Self.named).step == "StikDebug did not respond. Try again.")
+    }
+
+    /// A step that names the host is read as VoiceOver reads the row: the
+    /// title, then the step.
+    @Test func theRowIsSpokenWithItsHostedStep() {
+        #expect(
+            JitStatus.State.off.look(hosting: Self.named).spoken
+                == "JIT is off, Tap Turn on JIT, then confirm in StikDebug.")
+        #expect(
+            JitStatus.State.failed.look(hosting: Self.unnamed).spoken
+                == "JIT is off, Close and reopen the app that runs Andarium, open Andarium inside it, then tap Turn on JIT."
+        )
+    }
+
+    // MARK: What the model says
+
+    private let device = HostDevice(
+        name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]), freeStorageBytes: 40_000_000_000)
+
+    /// A device model with a debugger attached that answers as told, as
+    /// `JitModelTests` has it.
+    @MainActor
+    private func model(_ hosting: JitHosting? = nil, answer: JitAnswer = .ready) -> (AppModel, StubDriver) {
+        let model = AppModel(
+            guest: Guest.fresh(on: device), host: device,
+            system: SystemInfo(version: "17", release: "r2", kernel: "Linux", architecture: "arm64", appVersion: "1"),
+            capabilities: .device, createRequirementBytes: 1)
+        let driver = StubDriver(plan: .normal)
+        driver.debuggerAttached = true
+        driver.jitAnswer = answer
+        model.driver = driver
+        model.jit = JitStatus(available: true, policy: .automatic)
+        if let hosting { model.jitHosting = hosting }
+        return (model, driver)
+    }
+
+    @MainActor
+    private var standard: JitShape {
+        let fresh = Guest.fresh(on: device)
+        return JitShape(memoryMiB: fresh.memoryMiB, processorCount: fresh.cores)
+    }
+
+    /// An application starts as an ordinary install; where it finds itself
+    /// hosted it states so once, and Home's look follows from the status.
+    @MainActor
+    @Test func theModelWordsItsStatusByWhereItRuns() async {
+        let (model, _) = model()
+        model.jit.debuggerAttached = false
+        #expect(model.jitHosting == .installed)
+        #expect(model.jitStatus.state == .off)
+        #expect(model.jitLook.step == Self.ordinary[.off])
+        model.jitHosting = Self.named
+        #expect(model.jitLook.step == "Tap Turn on JIT, then confirm in StikDebug.")
+        model.jitHosting = Self.unnamed
+        #expect(model.jitLook.step == "Tap Turn on JIT, then confirm in StikDebug.")
+        model.jitHosting = .installed
+        #expect(model.jitLook.step == Self.ordinary[.off])
+    }
+
+    @MainActor
+    @Test func aFailedPreparationIsWordedByWhereItRuns() async {
+        let (model, _) = model(answer: .failed)
+        model.prepareJitIfAttached(standard: standard)
+        await model.waitForJit()
+        #expect(model.jitStatus.state == .failed)
+        #expect(model.jitLook.step == Self.ordinary[.failed])
+        model.jitHosting = Self.named
+        #expect(model.jitLook.step == "Close and reopen LiveContainer, open Andarium inside it, then tap Turn on JIT.")
+        model.jitHosting = Self.unnamed
+        #expect(
+            model.jitLook.step
+                == "Close and reopen the app that runs Andarium, open Andarium inside it, then tap Turn on JIT.")
+    }
+
+    @MainActor
+    @Test func memoryPreparedForAnotherGuestIsWordedByWhereItRuns() async {
+        let (model, _) = model()
+        model.prepareJitIfAttached(standard: standard)
+        await model.waitForJit()
+        model.guest?.memoryMiB -= 512
+        #expect(model.jitStatus.state == .needsReopen)
+        #expect(model.jitLook == JitStatus.State.needsReopen.look)
+        model.jitHosting = Self.named
+        #expect(
+            model.jitLook.step
+                == "The CPU or memory changed. Close and reopen LiveContainer, open Andarium inside it, then tap Turn on JIT."
+        )
+        model.jitHosting = Self.unnamed
+        #expect(
+            model.jitLook.step
+                == "The CPU or memory changed. Close and reopen the app that runs Andarium, open Andarium inside it, then tap Turn on JIT."
+        )
+        model.jitHosting = .installed
+        #expect(model.jitLook.step == Self.ordinary[.needsReopen])
+    }
+
+    /// A runtime that cannot prepare JIT memory at all has nothing to be
+    /// mended by, hosted or not: its sentence stays.
+    @MainActor
+    @Test func aCopyThatCannotUseJitSaysSoWhereverItRuns() async {
+        let (model, _) = model(answer: .unsupported)
+        model.prepareJitIfAttached(standard: standard)
+        await model.waitForJit()
+        #expect(model.jitCoordinator.preparationUnsupported)
+        #expect(model.jitLook == .unsupported)
+        model.jitHosting = Self.named
+        #expect(model.jitLook == .unsupported)
+        model.jitHosting = Self.unnamed
+        #expect(model.jitLook == .unsupported)
+    }
+
+    /// The process the tests run in is an ordinary install, so the live
+    /// reader finds no host and no name.
+    @Test func thisProcessHasNoHostAndNoHostName() {
+        #expect(!HostedRun.current)
+        #expect(HostedRun.currentHostName == nil)
+    }
+}
+
+/// The five new texts are in every language the application has, under the
+/// keys the code asks for (an interpolated name is `%@` in the catalog), and a
+/// name is put where the phrase for the app that runs Andarium stood.
+struct JitHostedWordsTests {
+    private static let languages = ["ja", "zh-Hans", "zh-Hant", "es", "ar"]
+
+    private func text(_ key: String.LocalizationValue, in language: String) -> String {
+        String(
+            localized: LocalizedStringResource(key, table: "JIT", locale: Locale(identifier: language), bundle: .main))
+    }
+
+    @Test(arguments: JitHostedWordsTests.languages)
+    func theHostedStepsAreTranslatedAndTheNameIsPutIn(language: String) {
+        let name = "LiveContainer"
+        let off: String.LocalizationValue = "Tap Turn on JIT, then confirm in StikDebug."
+        let reopen: String.LocalizationValue =
+            "The CPU or memory changed. Close and reopen \(name), open Andarium inside it, then tap Turn on JIT."
+        let reopenGeneric: String.LocalizationValue =
+            "The CPU or memory changed. Close and reopen the app that runs Andarium, open Andarium inside it, then tap Turn on JIT."
+        let failed: String.LocalizationValue =
+            "Close and reopen \(name), open Andarium inside it, then tap Turn on JIT."
+        let failedGeneric: String.LocalizationValue =
+            "Close and reopen the app that runs Andarium, open Andarium inside it, then tap Turn on JIT."
+        for (key, english) in [
+            (off, "Tap Turn on JIT, then confirm in StikDebug."),
+            (
+                reopen,
+                "The CPU or memory changed. Close and reopen \(name), open Andarium inside it, then tap Turn on JIT."
+            ),
+            (
+                reopenGeneric,
+                "The CPU or memory changed. Close and reopen the app that runs Andarium, open Andarium inside it, then tap Turn on JIT."
+            ),
+            (failed, "Close and reopen \(name), open Andarium inside it, then tap Turn on JIT."),
+            (
+                failedGeneric,
+                "Close and reopen the app that runs Andarium, open Andarium inside it, then tap Turn on JIT."
+            ),
+        ] {
+            #expect(text(key, in: "en") == english)
+            let translated = text(key, in: language)
+            #expect(translated != english, "\(language) says it in English: \(english)")
+            #expect(translated.contains("StikDebug") || !english.contains("StikDebug"), "\(language): \(translated)")
+            #expect(translated.contains("Andarium") || !english.contains("Andarium"), "\(language): \(translated)")
+            // The button the step names is the button as it is written there.
+            #expect(translated.contains(text("Turn on JIT", in: language)), "\(language): \(translated)")
+        }
+        // The name is in the sentence once, and no placeholder is left.
+        for key in [reopen, failed] {
+            let translated = text(key, in: language)
+            #expect(translated.contains(name), "\(language): \(translated)")
+            #expect(!translated.contains("%@"), "\(language): \(translated)")
+            #expect(translated.components(separatedBy: name).count == 2, "\(language): \(translated)")
+        }
+        for key in [reopenGeneric, failedGeneric, off] {
+            #expect(!text(key, in: language).contains(name), "\(language)")
+        }
+    }
+}

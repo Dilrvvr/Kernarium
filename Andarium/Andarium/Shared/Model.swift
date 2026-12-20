@@ -941,11 +941,18 @@ final class AppModel {
         runOnJit = jitAvailable ? engine == .jit : nil
     }
     #if !NO_JIT
+    /// Whether this process runs in its own installation or inside another
+    /// application, and the name that application shows for itself; Home's
+    /// status words the steps that send the person to StikDebug by it
+    /// (`JitStatus.State.look(hosting:)`). The application reads it once at
+    /// launch (`HostedRun`); the preview and a test state it.
+    var jitHosting = JitHosting.installed
     /// The row's look for that state, where a runtime that cannot prepare
     /// JIT memory says so (it has nothing to be mended by).
     var jitLook: JitStatusLook {
         let state = jitStatus.state
-        return state == .failed && jitCoordinator.preparationUnsupported ? .unsupported : state.look
+        return state == .failed && jitCoordinator.preparationUnsupported
+            ? .unsupported : state.look(hosting: jitHosting)
     }
     #endif
     /// Reads whether a debugger that serves the request is attached now. The

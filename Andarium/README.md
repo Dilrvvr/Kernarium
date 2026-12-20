@@ -715,7 +715,10 @@ wait).
   Start is greyed on Home while Home's call to StikDebug waits. A process whose
   executable is outside its main bundle runs inside a host application
   (`HostedRun`): the "Turn on JIT" call is offered without the `canOpenURL`
-  check and names the host's bundle identifier. AOT
+  check and names the host's bundle identifier, and Home's JIT card words its
+  three steps to StikDebug for it: tap "Turn on JIT", or close and reopen the
+  host (named by its `Info.plist`, shown only) and open Andarium inside it
+  (`JitHosting`). AOT
   (`UmlArm64Aot.framework`) is always active when embedded (`ANDARIUM_AOT=0`
   disables for harnesses), with per-start choices and whether the process is
   hosted recorded in `start.txt` for bug reports. An uncaught exception adds

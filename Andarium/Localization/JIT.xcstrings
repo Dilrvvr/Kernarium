@@ -36,6 +36,76 @@
         }
       }
     },
+    "Close and reopen %@, open Andarium inside it, then tap Turn on JIT." : {
+      "comment" : "Under JIT is off on Home when another app, such as a container app, runs Andarium: a debugger was attached but JIT could not be prepared, and only a new process can try again, which here means closing the app that runs Andarium and opening it again. %@ is the name of the app that runs Andarium (for example LiveContainer); it is a name and stays as it is. JIT and StikDebug are names and stay as they are. Turn on JIT is the label of Home's button that calls StikDebug, and is written as that button is in every language.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يُرجى إغلاق ⁨%@⁩ وفتحه من جديد، وفتح Andarium داخله، ثم الضغط على «تشغيل JIT»."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cierra y vuelve a abrir %@, abre Andarium dentro y toca Activar JIT."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@を閉じて開き直し、その中でAndariumを開いてから、“JITをオンにする”をタップしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请关闭并重新打开%@，在其中打开Andarium，然后轻点“打开JIT”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請關閉並重新打開%@，在其中打開Andarium，然後點一下「開啟JIT」。"
+          }
+        }
+      }
+    },
+    "Close and reopen the app that runs Andarium, open Andarium inside it, then tap Turn on JIT." : {
+      "comment" : "Under JIT is off on Home when another app, such as a container app, runs Andarium: a debugger was attached but JIT could not be prepared, and only a new process can try again, which here means closing the app that runs Andarium and opening it again. Used where the name of the app that runs Andarium cannot be read, so it says the app that runs Andarium. JIT and StikDebug are names and stay as they are. Turn on JIT is the label of Home's button that calls StikDebug, and is written as that button is in every language.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يُرجى إغلاق التطبيق الذي يشغّل Andarium وفتحه من جديد، وفتح Andarium داخله، ثم الضغط على «تشغيل JIT»."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cierra y vuelve a abrir la app que ejecuta Andarium, abre Andarium dentro y toca Activar JIT."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andariumを実行しているアプリを閉じて開き直し、その中でAndariumを開いてから、“JITをオンにする”をタップしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请关闭并重新打开运行Andarium的应用，在其中打开Andarium，然后轻点“打开JIT”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請關閉並重新打開執行Andarium的應用程式，在其中打開Andarium，然後點一下「開啟JIT」。"
+          }
+        }
+      }
+    },
     "JIT is experimental: faster at heavy work, but apps may start more slowly." : {
       "comment" : "The note beneath the JIT status on Home, in the footer style, shown in every state of the status: JIT is experimental; it is faster at heavy work, but apps may start more slowly with it. JIT is a name and stays as it is.",
       "localizations" : {
@@ -526,6 +596,41 @@
         }
       }
     },
+    "Tap Turn on JIT, then confirm in StikDebug." : {
+      "comment" : "Under JIT is off on Home when another app, such as a container app, runs Andarium, so StikDebug's list holds that app and not Andarium: the button Turn on JIT is just below, and StikDebug asks the person to confirm. JIT and StikDebug are names and stay as they are. Turn on JIT is the label of Home's button that calls StikDebug, and is written as that button is in every language.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يُرجى الضغط على «تشغيل JIT»، ثم التأكيد في StikDebug."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Toca Activar JIT y confírmalo en StikDebug."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“JITをオンにする”をタップしてから、StikDebugで確認してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请轻点“打开JIT”，然后在StikDebug中确认。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請點一下「開啟JIT」，然後在StikDebug中確認。"
+          }
+        }
+      }
+    },
     "The CPU or memory changed after JIT was prepared." : {
       "comment" : "Why the boot screen asks about JIT: the virtual machine's CPU or memory no longer fits the prepared JIT. JIT is a name and stays as it is.",
       "localizations" : {
@@ -592,6 +697,76 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "CPU或記憶體已更改。請關閉Andarium，再從StikDebug打開。"
+          }
+        }
+      }
+    },
+    "The CPU or memory changed. Close and reopen %@, open Andarium inside it, then tap Turn on JIT." : {
+      "comment" : "Under JIT is off on Home when another app, such as a container app, runs Andarium: the virtual machine's CPU or memory changed after JIT was prepared, and only a new process can prepare it again, which here means closing the app that runs Andarium and opening it again. %@ is the name of the app that runs Andarium (for example LiveContainer); it is a name and stays as it is. JIT and StikDebug are names and stay as they are. Turn on JIT is the label of Home's button that calls StikDebug, and is written as that button is in every language.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تم تغيير CPU أو الذاكرة. يُرجى إغلاق ⁨%@⁩ وفتحه من جديد، وفتح Andarium داخله، ثم الضغط على «تشغيل JIT»."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cambió la configuración de CPU o memoria. Cierra y vuelve a abrir %@, abre Andarium dentro y toca Activar JIT."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CPUまたはメモリが変更されました。%@を閉じて開き直し、その中でAndariumを開いてから、“JITをオンにする”をタップしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CPU或内存已更改。请关闭并重新打开%@，在其中打开Andarium，然后轻点“打开JIT”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CPU或記憶體已更改。請關閉並重新打開%@，在其中打開Andarium，然後點一下「開啟JIT」。"
+          }
+        }
+      }
+    },
+    "The CPU or memory changed. Close and reopen the app that runs Andarium, open Andarium inside it, then tap Turn on JIT." : {
+      "comment" : "Under JIT is off on Home when another app, such as a container app, runs Andarium: the virtual machine's CPU or memory changed after JIT was prepared, and only a new process can prepare it again, which here means closing the app that runs Andarium and opening it again. Used where the name of the app that runs Andarium cannot be read, so it says the app that runs Andarium. JIT and StikDebug are names and stay as they are. Turn on JIT is the label of Home's button that calls StikDebug, and is written as that button is in every language.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تم تغيير CPU أو الذاكرة. يُرجى إغلاق التطبيق الذي يشغّل Andarium وفتحه من جديد، وفتح Andarium داخله، ثم الضغط على «تشغيل JIT»."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cambió la configuración de CPU o memoria. Cierra y vuelve a abrir la app que ejecuta Andarium, abre Andarium dentro y toca Activar JIT."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CPUまたはメモリが変更されました。Andariumを実行しているアプリを閉じて開き直し、その中でAndariumを開いてから、“JITをオンにする”をタップしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CPU或内存已更改。请关闭并重新打开运行Andarium的应用，在其中打开Andarium，然后轻点“打开JIT”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CPU或記憶體已更改。請關閉並重新打開執行Andarium的應用程式，在其中打開Andarium，然後點一下「開啟JIT」。"
           }
         }
       }
