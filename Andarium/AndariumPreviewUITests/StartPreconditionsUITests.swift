@@ -46,6 +46,31 @@ final class StartPreconditionsUITests: XCTestCase {
         XCTAssertFalse(start.isEnabled, "Start would only act out a boot")
     }
 
+    /// Erase is the one row of the guest's own on Home that a copy with no system has nothing behind: it is off
+    /// there, and on where the chip has no Metal 4 (a guest that exists can be erased).
+    private func eraseCard(_ app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Erase virtual machine")).firstMatch
+    }
+
+    @MainActor
+    func testACopyWithNoSystemHasNothingToErase() {
+        let app = launch("home-no-system")
+        let alert = app.alerts["Andarium is incomplete"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 20))
+        alert.buttons["OK"].tap()
+        let erase = eraseCard(app)
+        XCTAssertTrue(erase.waitForExistence(timeout: 20), "Home's Erase card")
+        XCTAssertFalse(erase.isEnabled, "erasing would only act on a guest that is not there")
+    }
+
+    @MainActor
+    func testAChipWithNoMetal4CanStillEraseItsGuest() {
+        let app = launch("home-no-metal")
+        let erase = eraseCard(app)
+        XCTAssertTrue(erase.waitForExistence(timeout: 20), "Home's Erase card")
+        XCTAssertTrue(erase.isEnabled)
+    }
+
     @MainActor
     func testACopyWithNoSystemOffersNoSetUp() {
         let app = launch("welcome-no-system")
