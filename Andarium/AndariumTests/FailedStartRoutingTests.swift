@@ -115,6 +115,16 @@ struct FailedStartRoutingTests {
         #expect(fresh.busy == nil)
     }
 
+    /// With no runtime there is nothing that deletes the guest's files: an erase would show the guest gone until the
+    /// next launch brought it back.
+    @Test func aCopyWithNoSystemErasesNothing() {
+        let (model, _) = model()
+        model.driver = nil
+        model.carriesNoSystem = true
+        model.erase()
+        #expect(model.guest != nil, "the guest's files are still there, so is the guest")
+    }
+
     @Test func aCopyWithASystemStillStartsAndCreates() async throws {
         let (model, driver) = model()
         #expect(!model.carriesNoSystem)

@@ -829,6 +829,8 @@ struct EraseCard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        // A copy with no usable system cannot delete the guest's files (`AppModel.erase`).
+        .disabled(model.carriesNoSystem)
         .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 26))
     }
 }

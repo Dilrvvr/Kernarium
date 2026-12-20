@@ -2131,6 +2131,9 @@ final class AppModel {
     /// Erase guest: everything the guest stored is deleted, its choices
     /// included, and Andarium returns to the first-launch screen.
     func erase() {
+        // A copy with no usable system cannot delete what the guest stored: it would only forget the guest in
+        // memory and show the files again at the next launch.
+        guard !carriesNoSystem else { return }
         // A virtual machine whose settings are missing has files and no guest:
         // its erase deletes them like any other.
         guard let driver else {
