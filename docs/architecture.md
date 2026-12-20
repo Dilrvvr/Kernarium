@@ -351,12 +351,17 @@ executor's TLB and `StaticGuestMemory::fetch`.
   shootdowns and stops are polled promptly; the JIT host refuses AOT while any
   vCPU holds a reservation. FP/SIMD runs under guest `FPCR`/`FPSR`.
 - **Illegal instruction:** The host runs the I8MM instructions of rewritten code
-  natively. Where the host has no FEAT_I8MM, its SIGILL at one of those words
-  is the guest's illegal instruction at that guest address, for that vCPU
-  thread alone, on both engines (`Reason::illegal`; the engine never steps it).
-  The runtime installs the SIGILL handler at a boot's first entry and answers
-  only a fault at such a word while the faulting thread is inside rewritten
-  code; every other SIGILL goes to the disposition that was in place before.
+  natively. Only a host without FEAT_I8MM installs a SIGILL handler (at a
+  boot's first entry); a host with it leaves SIGILL alone and its entries do
+  no extra work. There, a synchronous trap (the saved exception class says
+  undefined instruction; a sent SIGILL carries the same siginfo) at one of
+  those words, taken inside an entry of a vCPU, is the guest's illegal
+  instruction at that guest address, for that vCPU thread alone, on both
+  engines (`Reason::illegal`; the engine never steps it). The handler reads no
+  thread-local data and allocates nothing. Every other SIGILL goes to the
+  disposition in place before: a handler is called, a sent signal that was
+  ignored stays ignored, and the default ends the process (as does an ignored
+  trap, which would otherwise run again for ever).
 - **Diagnostics isolation:** `UML_AOT_DIAGNOSTICS` (default off) compiles
   separate instrumented AOT and MMU targets; product targets carry none
   (enforced by `scripts/check-no-aot-diagnostics.py`), and vCPU threads never

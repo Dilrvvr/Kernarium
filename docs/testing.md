@@ -504,7 +504,11 @@ cannot hold has focused tests whose headers say what they check
   shared AOT entry loop on both engines in the image-free macOS unit build.
   `arm64-aot-illegal` runs the six I8MM forms of a stand-in rewritten library
   on both engines, on any host of that build, and checks the guest's illegal
-  instruction and the hand-off of every other `SIGILL`; `arm64-aot-native-sites` checks the
+  instruction and the hand-off of every other `SIGILL` to each disposition
+  that was there (default, ignored, plain and information handlers) for a
+  trap and for a sent signal; `arm64-aot-illegal-host` runs the product's
+  runtime on the same words as they are, so that the host decides (handler
+  only without FEAT_I8MM); `arm64-aot-native-sites` checks the
   native I8MM words the release's manifest lists; and `aot-guest-illegal` and
   `aot-guest-illegal-jit` run one of them in an Android guest, skipping on a
   host that has FEAT_I8MM.
