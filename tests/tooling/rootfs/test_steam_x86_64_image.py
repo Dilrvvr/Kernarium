@@ -9035,6 +9035,62 @@ class BootCommand(unittest.TestCase):
                     [argument],
                 )
 
+    def test_a_disk_path_the_kernel_command_line_would_split_is_refused(self) -> None:
+        for name in (
+            "/Users/someone/Library/Application Support/data.img",
+            "/tab\tbed/data.img",
+            "/line\nbreak/data.img",
+            '/quoted"/data.img',
+            "/comma,/data.img",
+            "/colon:/data.img",
+            "/\u00e0/data.img",  # UTF-8 c3 a0: the kernel's whitespace table has byte 0xa0
+        ):
+            for role, rootfs, userdata in (
+                ("user-data disk", Path("/root.erofs"), Path(name)),
+                ("root image", Path(name), Path("/data.img")),
+            ):
+                with (
+                    self.subTest(name=name, role=role),
+                    self.assertRaisesRegex(
+                        ValueError, f"{role} path cannot be named on the kernel"
+                    ),
+                ):
+                    boot.command(Path("/emulator"), rootfs, userdata, "8G", "graphical.target", [])
+        self.assertIn(
+            "ubd1=/Volumes/data-1_a.b/disk.img",
+            boot.command(
+                Path("/emulator"),
+                Path("/root.erofs"),
+                Path("/Volumes/data-1_a.b/disk.img"),
+                "8G",
+                "graphical.target",
+                [],
+            ),
+        )
+
+    def test_a_refused_disk_path_makes_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            for name in ("emulator", "root.erofs"):
+                (base / name).write_text("")
+            for extra in ([], ["--dry-run"]):
+                args = boot.parser().parse_args(
+                    [
+                        "--emulator",
+                        str(base / "emulator"),
+                        "--rootfs",
+                        str(base / "root.erofs"),
+                        "--userdata",
+                        str(base / "with space" / "data.img"),
+                        *extra,
+                    ]
+                )
+                with self.assertRaisesRegex(ValueError, "kernel command line"):
+                    boot.launch(args)
+            self.assertEqual(
+                sorted(path.name for path in base.iterdir()), ["emulator", "root.erofs"]
+            )
+
     def test_the_disk_check_accepts_the_partition_name_of_every_layout(self) -> None:
         table = (
             "Number  Start (sector)    End (sector)  Size       Code  Name\n"

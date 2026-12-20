@@ -546,10 +546,12 @@ python3 tools/rootfs/steam-x86_64/boot.py \
 ```
 
 The launcher owns the storage, init, console, memory and engine arguments and
-rejects them in the trailing pass-through list. It creates a sparse GPT disk
-only when `--userdata` is absent and holds an exclusive launch lock; the size
-option applies at creation only and never resizes or resets existing data. Keep
-the data disk backed up separately from the replaceable image. The first start
+rejects them in the trailing pass-through list. The image and the data disk
+are named on the kernel command line, so it refuses a path with whitespace, a
+double quote, a comma or a colon. It creates a sparse GPT disk only when
+`--userdata` is absent and holds an exclusive launch lock; the size option
+applies at creation only and never resizes or resets existing data. Keep the
+data disk backed up separately from the replaceable image. The first start
 on a new disk needs the network and a few GiB of the disk; the disk policy's
 minimum and default capacities (`metadata/disk-policy.json`) leave room for games.
 
