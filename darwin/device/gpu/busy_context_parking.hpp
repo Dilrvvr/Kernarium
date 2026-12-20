@@ -4,8 +4,18 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 
 namespace uml::gpu {
+
+/* How long a request that carries a fence on the device's timeline is held at
+ * the head of the control ring for a busy Virgl context that is inside a Metal
+ * compile, at the most. It stays under the 3 s after which SurfaceFlinger
+ * reports a fence it waits on, and the compile bursts of a cold shader cache,
+ * which run 2 to 8 s, are mostly covered by the held request's retry rather
+ * than by a call of the service thread. What the other contexts wait for the
+ * head of the ring is this, at the worst, for each such request. */
+inline constexpr std::chrono::milliseconds busyCompileHold {2000};
 
 /* How the Virtio-GPU backend keeps the requests of a busy Virgl context
  * waiting in the server (README, "Busy Virgl contexts"). */
@@ -26,6 +36,17 @@ struct BusyContextParking final {
      * among them, for longer than a fence is kept. Past it the context is let
      * run, as for its share. */
     std::chrono::steady_clock::duration wait {std::chrono::seconds {15}};
+    /* How long a request that carries a fence on the device's timeline is
+     * held at the head of the ring while its busy context is inside a compile
+     * (busyCompileHold): past it, or when the compile ends, it runs. Zero
+     * holds none. */
+    std::chrono::steady_clock::duration compileHold {busyCompileHold};
+    /* How often the service looks for a compile while it holds a request. */
+    std::chrono::steady_clock::duration compileLook {std::chrono::milliseconds {50}};
+    /* Whether a thread of the host's driver is inside a Metal compile. Empty
+     * asks the runtime's watch (platform/graphics_wait_figures.hpp), which
+     * sees none when it does not run. */
+    std::function<bool()> compiling;
 };
 
 /* The orders a request joins. A key names what the request touches, and the

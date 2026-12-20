@@ -166,6 +166,10 @@ struct GraphicsWaitSnapshot final {
     std::uint32_t lastErrorReply {};
     std::uint32_t rendererErrors {};
     std::uint32_t lastRendererError {};
+    /* The requests of busy Virgl contexts the device kept from running, and
+     * how many of those the bound on a hold let run (busy_context_parking.hpp). */
+    std::uint32_t parkedRequests {};
+    std::uint32_t parkReleasedByBound {};
     /* The Vulkan (Venus) contexts there are, and a count that moves when the
      * renderer's ring threads may have come or gone. */
     std::uint32_t venusContexts {};
@@ -442,6 +446,29 @@ public:
         lastRendererError_.store(code, std::memory_order_relaxed);
     }
 
+    /* The device kept a request of a busy context from running: once for each
+     * request, whether it waits in the server's list or at the head of the
+     * ring. */
+    void noteParked() noexcept { bump(parkedRequests_); }
+
+    /* The bound on a request's hold ended it: the request ran. */
+    void noteParkReleasedByBound() noexcept { bump(parkReleasedByBound_); }
+
+    /* Looks whether a thread of the host's driver is inside a Metal compile.
+     * The runtime's watch sets it while it runs; nothing is set otherwise,
+     * and no compile is then seen. */
+    using CompileLook = bool (*)() noexcept;
+    void setCompileLook(CompileLook look) noexcept
+    {
+        compileLook_.store(look, std::memory_order_release);
+    }
+
+    [[nodiscard]] bool metalCompileInProgress() const noexcept
+    {
+        const auto look = compileLook_.load(std::memory_order_acquire);
+        return look != nullptr && look();
+    }
+
     /* The device, after a Venus context was made or went, and when the guest
      * asked the renderer for a ring: its ring threads come and go with these
      * and with nothing else. */
@@ -527,6 +554,9 @@ public:
         result.errorReplies = errorReplies_.load(std::memory_order_relaxed);
         result.lastErrorReply = lastErrorReply_.load(std::memory_order_relaxed);
         result.rendererErrors = rendererErrors_.load(std::memory_order_relaxed);
+        result.parkedRequests = parkedRequests_.load(std::memory_order_relaxed);
+        result.parkReleasedByBound =
+            parkReleasedByBound_.load(std::memory_order_relaxed);
         result.lastRendererError =
             lastRendererError_.load(std::memory_order_relaxed);
         result.venusRingChanges =
@@ -793,6 +823,9 @@ private:
     std::atomic<std::uint32_t> lastErrorReply_ {0};
     std::atomic<std::uint32_t> rendererErrors_ {0};
     std::atomic<std::uint32_t> lastRendererError_ {0};
+    std::atomic<std::uint32_t> parkedRequests_ {0};
+    std::atomic<std::uint32_t> parkReleasedByBound_ {0};
+    std::atomic<CompileLook> compileLook_ {nullptr};
     std::atomic<std::uint32_t> venusContexts_ {0};
     std::atomic<std::uint64_t> venusRingChanges_ {0};
     std::atomic<RingFiguresSource> ringFiguresSource_ {nullptr};

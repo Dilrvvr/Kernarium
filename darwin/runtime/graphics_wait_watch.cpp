@@ -276,6 +276,27 @@ void keep_peer(std::span<graphics_wait::Peer> found, std::size_t &kept,
 	kept = std::min(kept + 1, found.size());
 }
 
+/* Whether a queue thread of the driver, other than the calling one, is inside
+ * a Metal compile, by one walk of each. Read by the GPU service thread
+ * through the figures (GraphicsWaitFigures::metalCompileInProgress). */
+[[nodiscard]] bool queue_thread_in_metal_compile() noexcept
+{
+	const auto self = pthread_mach_thread_np(pthread_self());
+	Described described;
+	Walked walked{};
+	bool found = false;
+	for_each_thread([&](thread_act_t thread) {
+		if (found || thread == self || !queue_of_thread(thread))
+			return;
+		bool waiting = false;
+		const std::size_t count =
+			walk_of(thread, described, walked, waiting, any_walk);
+		found = graphics_wait::in_metal_compile(
+			std::span{walked}.first(count));
+	});
+	return found;
+}
+
 class HostProbe final : public graphics_wait::Probe {
 public:
 	bool kick_pending(int descriptor) noexcept override
@@ -433,6 +454,7 @@ struct GraphicsWaitWatch::State final {
 	std::int64_t base_unix;
 	char slot[graphics_wait::slot_bytes]{};
 	int queue{-1};
+	bool compile_look_set{false};
 	std::atomic<bool> stopping{false};
 	std::thread thread;
 
@@ -525,8 +547,10 @@ struct GraphicsWaitWatch::State final {
 			quiet_looks = 0;
 		}
 		figures.unpark();
-		if (log.close(figures.now(), figures, probe))
-			write();
+		/* The last record is always written: a session that waited for
+		 * nothing says so, with its counters. */
+		(void)log.close(figures.now(), figures, probe);
+		write();
 	}
 };
 
@@ -535,6 +559,11 @@ GraphicsWaitWatch::GraphicsWaitWatch(GraphicsWaitFigures &figures,
 	: state_{std::make_unique<State>(figures, std::move(writer),
 		  probe != nullptr ? *probe : host_graphics_probe())}
 {
+	/* The host's own probe also serves the GPU's parking of busy contexts. */
+	if (probe == nullptr) {
+		figures.setCompileLook(&queue_thread_in_metal_compile);
+		state_->compile_look_set = true;
+	}
 	state_->queue = ::kqueue();
 	if (state_->queue < 0)
 		return;
@@ -547,6 +576,8 @@ GraphicsWaitWatch::GraphicsWaitWatch(GraphicsWaitFigures &figures,
 
 GraphicsWaitWatch::~GraphicsWaitWatch()
 {
+	if (state_->compile_look_set)
+		state_->figures.setCompileLook(nullptr);
 	if (state_->thread.joinable()) {
 		state_->stopping.store(true, std::memory_order_release);
 		struct kevent event {};

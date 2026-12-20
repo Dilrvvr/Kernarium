@@ -6,6 +6,7 @@
 // transport, on a renderer whose fences the test retires one context at a
 // time, with the limit the test names.
 #include "held_gate_support.hpp"
+#include "platform/graphics_wait_figures.hpp"
 #include "virtio_gpu_device.hpp"
 
 #include <algorithm>
@@ -431,6 +432,298 @@ void aDeviceTimelineCommandOfABusyContextRunsInsteadOfStallingTheRing()
                     std::vector<std::string>({"submit 3", "submit 3", "submit 4", "submit 3"}),
                 "the commands did not run in the order they were sent, or waited for the fences");
     });
+}
+
+/* The two counters of the parking, as the session record keeps them, taken
+ * before a test so that it reads what it did. */
+struct ParkingCounters final {
+    std::uint32_t parked {};
+    std::uint32_t releasedByBound {};
+};
+
+[[nodiscard]] ParkingCounters parkingCounters()
+{
+    const auto figures = uml::platform::graphicsWaitFigures().snapshot();
+    return {figures.parkedRequests, figures.parkReleasedByBound};
+}
+
+/* The parking of a context with one fence in flight: a command on the
+ * device's timeline of a busy context is held at the head of the ring while
+ * `compiling` says a driver thread is inside a compile, for `hold` at most. */
+[[nodiscard]] BusyContextParking holdingForCompile(
+    std::function<bool()> compiling, std::chrono::steady_clock::duration hold)
+{
+    return BusyContextParking {
+        .fenceLimit = holdsBeforeParking,
+        .compileHold = hold,
+        .compileLook = std::chrono::steady_clock::duration::zero(),
+        .compiling = std::move(compiling),
+    };
+}
+
+/* A command on the device's timeline of a busy context that is inside a
+ * compile stays at the head of the ring: it does not run, and nothing behind
+ * it is read, as long as the compile goes on and the hold is under its bound.
+ * The server goes on meanwhile: when the context's fence retires, the command
+ * runs, and the request behind it. One request is counted as parked, and none
+ * as let run by the bound.
+ * Mutants: the command runs at once; the compile is not looked for. */
+void aDeviceTimelineCommandOfACompilingContextIsHeldUnderTheBound()
+{
+    const std::array<std::uint32_t, 2> contexts {3, 4};
+    const auto before = parkingCounters();
+    withParkingOptions(
+        holdingForCompile([] { return true; }, std::chrono::seconds {30}),
+        DeferredFences::maximumFenceWait,
+        contexts,
+        [&](auto& renderer, auto& guest, auto created) {
+            (void)guest.post(ownTimelineSubmit(3, 1));
+            (void)guest.post(fencedSubmit(3, 2));
+            (void)guest.post(unfencedSubmit(4));
+            guest.kickControl();
+            awaitCondition([&] { return renderer.submissions() == 1; });
+            letTheDeviceLookAtTheFences(renderer);
+            require(renderer.submissions() == 1 && eventsStarting(renderer, "submit 4").empty(),
+                    "the command ran, or the request behind it was read, in a compile");
+            require(guest.controlUsed() == created,
+                    "a request was answered while the head of the ring was held");
+            const auto held = parkingCounters();
+            require(held.parked == before.parked + 1 &&
+                        held.releasedByBound == before.releasedByBound,
+                    "the held command was not counted once, or was counted as let run");
+
+            renderer.retireContext(3);
+            awaitCondition([&] { return renderer.submissions() == 3; });
+            require(eventsStarting(renderer, "submit") ==
+                        std::vector<std::string>({"submit 3", "submit 3", "submit 4"}),
+                    "the commands did not run in the order they were sent");
+            const auto done = parkingCounters();
+            require(done.parked == before.parked + 1 &&
+                        done.releasedByBound == before.releasedByBound,
+                    "a command that ran when the fence retired was counted again, or as let run");
+        });
+}
+
+/* A command held for a compile runs when the bound is over, however long the
+ * compile goes on, and is counted once as let run by the bound; the request
+ * behind it follows. Not before: the first look finds it held.
+ * Mutants: the bound is not applied; the hold ends at once; the command is
+ * held again after it ran. */
+void aHeldDeviceTimelineCommandRunsWhenTheBoundIsOver()
+{
+    const std::array<std::uint32_t, 2> contexts {3, 4};
+    const auto before = parkingCounters();
+    withParkingOptions(
+        holdingForCompile([] { return true; }, std::chrono::milliseconds {400}),
+        DeferredFences::maximumFenceWait,
+        contexts,
+        [&](auto& renderer, auto& guest, auto) {
+            const auto start = std::chrono::steady_clock::now();
+            (void)guest.post(ownTimelineSubmit(3, 1));
+            (void)guest.post(fencedSubmit(3, 2));
+            (void)guest.post(unfencedSubmit(4));
+            guest.kickControl();
+            awaitCondition([&] { return renderer.submissions() == 1; });
+            letTheDeviceLookAtTheFences(renderer);
+            require(renderer.submissions() == 1, "the command ran before the bound was over");
+            awaitCondition([&] { return renderer.submissions() == 3; });
+            const auto waited = std::chrono::steady_clock::now() - start;
+            require(waited >= std::chrono::milliseconds {400},
+                    "the command ran before its hold of the bound");
+            require(eventsStarting(renderer, "submit") ==
+                        std::vector<std::string>({"submit 3", "submit 3", "submit 4"}),
+                    "the commands did not run in the order they were sent");
+            const auto done = parkingCounters();
+            require(done.parked == before.parked + 1 &&
+                        done.releasedByBound == before.releasedByBound + 1,
+                    "the bound did not count the command once as let run");
+            /* The context is let run, as for its share: its next command is
+             * not held again. */
+            (void)guest.post(fencedSubmit(3, 3));
+            guest.kickControl();
+            awaitCondition([&] { return renderer.submissions() == 4; });
+            const auto after = parkingCounters();
+            require(after.parked == done.parked && after.releasedByBound == done.releasedByBound,
+                    "a command of the context let run was held again");
+        });
+}
+
+/* A command held for a compile runs when the compile ends, before the bound,
+ * and is not counted as let run by the bound.
+ * Mutant: the compile is looked for once. */
+void aHeldDeviceTimelineCommandRunsWhenTheCompileEnds()
+{
+    const std::array<std::uint32_t, 2> contexts {3, 4};
+    const auto before = parkingCounters();
+    auto compiling = std::make_shared<std::atomic_bool>(true);
+    withParkingOptions(
+        holdingForCompile([compiling] { return compiling->load(); }, std::chrono::seconds {30}),
+        DeferredFences::maximumFenceWait,
+        contexts,
+        [&](auto& renderer, auto& guest, auto) {
+            (void)guest.post(ownTimelineSubmit(3, 1));
+            (void)guest.post(fencedSubmit(3, 2));
+            (void)guest.post(unfencedSubmit(4));
+            guest.kickControl();
+            awaitCondition([&] { return renderer.submissions() == 1; });
+            letTheDeviceLookAtTheFences(renderer);
+            require(renderer.submissions() == 1, "the command ran in a compile");
+            compiling->store(false);
+            awaitCondition([&] { return renderer.submissions() == 3; });
+            const auto done = parkingCounters();
+            require(done.parked == before.parked + 1 &&
+                        done.releasedByBound == before.releasedByBound,
+                    "the end of the compile was counted as the bound's");
+        });
+}
+
+/* A context with a fence that does not retire and no compile in sight is
+ * never held: its command on the device's timeline runs at once, and so does
+ * the request behind it, however long the fence stays. Nothing is counted.
+ * Mutant: the command is held when the context is busy, whatever the driver
+ * is doing. */
+void aDeviceTimelineCommandOfAStuckContextThatIsNotCompilingRuns()
+{
+    const std::array<std::uint32_t, 2> contexts {3, 4};
+    const auto before = parkingCounters();
+    withParkingOptions(
+        holdingForCompile([] { return false; }, std::chrono::seconds {30}),
+        DeferredFences::maximumFenceWait,
+        contexts,
+        [&](auto& renderer, auto& guest, auto) {
+            (void)guest.post(ownTimelineSubmit(3, 1));
+            (void)guest.post(fencedSubmit(3, 2));
+            (void)guest.post(unfencedSubmit(4));
+            guest.kickControl();
+            awaitCondition([&] { return renderer.submissions() == 3; });
+            letTheDeviceLookAtTheFences(renderer);
+            require(eventsStarting(renderer, "submit") ==
+                        std::vector<std::string>({"submit 3", "submit 3", "submit 4"}),
+                    "a stuck context that is not compiling held the head of the ring");
+            const auto done = parkingCounters();
+            require(done.parked == before.parked && done.releasedByBound == before.releasedByBound,
+                    "a command that ran at once was counted");
+        });
+}
+
+/* Nothing is held when nothing is parked and the context is under its limit:
+ * a compile is no reason to hold a request of a context with no fence in
+ * flight, and the probe is not asked.
+ * Mutant: every command on the device's timeline is held while a compile
+ * goes on. */
+void aDeviceTimelineCommandOfAnIdleContextIsNotHeldInACompile()
+{
+    const std::array<std::uint32_t, 1> contexts {3};
+    const auto before = parkingCounters();
+    auto looks = std::make_shared<std::atomic<std::size_t>>(0);
+    withParkingOptions(
+        holdingForCompile(
+            [looks] {
+                ++*looks;
+                return true;
+            },
+            std::chrono::seconds {30}),
+        DeferredFences::maximumFenceWait,
+        contexts,
+        [&](auto& renderer, auto& guest, auto created) {
+            (void)guest.post(fencedSubmit(3, 1));
+            guest.kickControl();
+            awaitCondition([&] { return renderer.submissions() == 1; });
+            awaitCondition([&] { return guest.controlUsed() == created; });
+            const auto done = parkingCounters();
+            require(done.parked == before.parked && done.releasedByBound == before.releasedByBound,
+                    "a command of a context with nothing in flight was held");
+            require(looks->load() == 0, "the driver was looked at for a context that is not busy");
+        });
+}
+
+/* A command of a context that is not busy, kept behind another context's
+ * waiting request through a resource they share, is not held for a compile:
+ * only a busy context's command is. It waits as it did, and runs at once when
+ * the contexts that hold its resource are let run.
+ * Mutant: every command on the device's timeline that waits is held while a
+ * compile goes on. */
+void aDeviceTimelineCommandOfAnIdleContextBehindAWaitingRequestIsNotHeld()
+{
+    const std::array<std::uint32_t, 2> contexts {3, 4};
+    const auto before = parkingCounters();
+    withParkingOptions(
+        holdingForCompile([] { return true; }, std::chrono::seconds {30}),
+        DeferredFences::maximumFenceWait,
+        contexts,
+        [&](auto& renderer, auto& guest, auto created) {
+            (void)guest.post(ownTimelineSubmit(3, 1));
+            (void)guest.post(resourceCreate3d(3, 40));
+            (void)guest.post(withFence(transferHost3d(GpuCommand::transferToHost3d, 4, 40), 9));
+            (void)guest.post(resourceUnref(42));
+            guest.kickControl();
+            awaitCondition([&] { return renderer.submissions() == 1; });
+            awaitCondition([&] { return guest.controlUsed() == created + 3; });
+            const auto done = parkingCounters();
+            /* Only the resource's creation, of the busy context, is kept. */
+            require(done.parked == before.parked + 1 && done.releasedByBound == before.releasedByBound,
+                    "a command of a context that is not busy was held");
+        });
+}
+
+/* A command held for a compile with requests of its context waiting before
+ * it is counted once as let run by the bound, however often the server offers
+ * it again while the requests that wait run first; the requests that waited
+ * run before it.
+ * Mutant: a command let run by the bound is counted each time it is offered
+ * again. */
+void aHeldDeviceTimelineCommandBehindWaitingRequestsIsCountedOnce()
+{
+    const std::array<std::uint32_t, 2> contexts {3, 4};
+    const auto before = parkingCounters();
+    withParkingOptions(
+        holdingForCompile([] { return true; }, std::chrono::milliseconds {300}),
+        DeferredFences::maximumFenceWait,
+        contexts,
+        [&](auto& renderer, auto& guest, auto) {
+            (void)guest.post(ownTimelineSubmit(3, 1));
+            (void)guest.post(ownTimelineSubmit(3, 2));
+            (void)guest.post(fencedSubmit(3, 3));
+            (void)guest.post(unfencedSubmit(4));
+            guest.kickControl();
+            awaitCondition([&] { return renderer.submissions() == 1; });
+            letTheDeviceLookAtTheFences(renderer);
+            require(renderer.submissions() == 1, "a command ran in a compile");
+            awaitCondition([&] { return renderer.submissions() == 4; });
+            require(eventsStarting(renderer, "submit") ==
+                        std::vector<std::string>({"submit 3", "submit 3", "submit 3", "submit 4"}),
+                    "the commands did not run in the order they were sent");
+            letTheDeviceLookAtTheFences(renderer);
+            const auto done = parkingCounters();
+            require(done.parked == before.parked + 2 &&
+                        done.releasedByBound == before.releasedByBound + 1,
+                    "the parked command and the held one were not counted once each");
+        });
+}
+
+/* A request of a busy context that waits in the server's list is counted as
+ * parked, once, whatever the driver is doing.
+ * Mutant: a request kept in the list is not counted. */
+void aParkedRequestIsCounted()
+{
+    const std::array<std::uint32_t, 1> contexts {3};
+    const auto before = parkingCounters();
+    withParkingOptions(
+        holdingForCompile([] { return false; }, std::chrono::seconds {30}),
+        DeferredFences::maximumFenceWait,
+        contexts,
+        [&](auto& renderer, auto& guest, auto) {
+            (void)guest.post(ownTimelineSubmit(3, 1));
+            (void)guest.post(ownTimelineSubmit(3, 2));
+            guest.kickControl();
+            awaitCondition([&] { return renderer.submissions() == 1; });
+            letTheDeviceLookAtTheFences(renderer);
+            const auto done = parkingCounters();
+            require(done.parked == before.parked + 1 && done.releasedByBound == before.releasedByBound,
+                    "the request that waits in the list was not counted once");
+            renderer.retireContext(3);
+            awaitCondition([&] { return renderer.submissions() == 2; });
+        });
 }
 
 /* With commands of the context waiting, a command on the device's timeline
@@ -1455,6 +1748,14 @@ int main(int argc, char** argv)
         {"destroy-waits-after-retire", aContextIsDestroyedBehindTheCommandsThatWaitWhenTheFencesHaveRetired},
         {"reset-drops", aResetDropsTheCommandsThatWait},
         {"device-timeline-runs", aDeviceTimelineCommandOfABusyContextRunsInsteadOfStallingTheRing},
+        {"compile-hold-under-bound", aDeviceTimelineCommandOfACompilingContextIsHeldUnderTheBound},
+        {"compile-hold-bound-over", aHeldDeviceTimelineCommandRunsWhenTheBoundIsOver},
+        {"compile-hold-compile-ends", aHeldDeviceTimelineCommandRunsWhenTheCompileEnds},
+        {"compile-stuck-not-compiling", aDeviceTimelineCommandOfAStuckContextThatIsNotCompilingRuns},
+        {"compile-idle-context", aDeviceTimelineCommandOfAnIdleContextIsNotHeldInACompile},
+        {"compile-idle-behind-waiting", aDeviceTimelineCommandOfAnIdleContextBehindAWaitingRequestIsNotHeld},
+        {"compile-counted-once", aHeldDeviceTimelineCommandBehindWaitingRequestsIsCountedOnce},
+        {"parked-counted", aParkedRequestIsCounted},
         {"device-timeline-after-waiting", aDeviceTimelineCommandRunsAfterTheOnesThatWaitWithoutTheFences},
         {"key-statements", everyCommandStatesItsKeys},
         {"resource-key-every-command", everyCommandThatNamesAResourceWaitsBehindTheOneBeforeIt},

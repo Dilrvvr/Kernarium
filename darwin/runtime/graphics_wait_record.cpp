@@ -922,6 +922,8 @@ GraphicsWaitSnapshot Log::of_session(
 	made.rendererErrors -= at_start_.rendererErrors;
 	if (made.rendererErrors == 0)
 		made.lastRendererError = 0;
+	made.parkedRequests -= at_start_.parkedRequests;
+	made.parkReleasedByBound -= at_start_.parkReleasedByBound;
 	return made;
 }
 
@@ -973,6 +975,12 @@ bool Log::look(std::uint64_t now_ns, const GraphicsWaitFigures &figures,
 	const auto ring = figures.readRing();
 	bool changed = collect_long_calls(now_ns, seen, figures, probe);
 	changed = follow_rings(now_ns, seen, probe) || changed;
+	const std::uint32_t parked = seen.parkedRequests - at_start_.parkedRequests;
+	const std::uint32_t released =
+		seen.parkReleasedByBound - at_start_.parkReleasedByBound;
+	changed = parked != parked_ || released != park_released_ || changed;
+	parked_ = parked;
+	park_released_ = released;
 
 	const bool queued =
 		!seen.held && ring && ring->available != ring->used;
@@ -1105,7 +1113,9 @@ std::size_t Log::format(char *slot, std::size_t size, std::int64_t base_unix,
 		text.text(", ring threads in one command for 1 s or longer: ");
 		count(text, hold_total_);
 	}
-	text.text("\n");
+	text.text("\nbusy-context requests kept from running: ");
+	count(text, parked_).text(", of them let run by the bound: ");
+	count(text, park_released_).text("\n");
 
 	char entry[entry_bytes];
 	/* The own lines of the slow calls and of the held ring threads are kept

@@ -548,6 +548,14 @@ public:
         if (!waits && !startsWaiting(context))
             return {};
         if (fencesDeviceTimeline(false, request)) {
+            /* It answers in order across the contexts and cannot be moved
+             * behind others. A busy context inside a compile has it held at
+             * the head of the ring for a bounded time: run now, its call
+             * would wait on the compiling driver thread, and with it every
+             * other context's request, fence and scanout. Outside a compile,
+             * or past the bound, it runs. */
+            if (startsWaiting(context) && holdsForCompile(index, header))
+                return {.kind = ParkVerdict::Kind::retry};
             letRun(context, keys, parked);
             return waits ? ParkVerdict {.kind = ParkVerdict::Kind::retry} : ParkVerdict {};
         }
@@ -577,6 +585,7 @@ public:
             }
         }
         verdict.keys = std::move(keys);
+        waitFiguresOfGpu().noteParked();
         return verdict;
     }
 
@@ -1517,6 +1526,57 @@ private:
         }
     }
 
+    /* The host's driver has a thread inside a Metal compile: looked for at
+     * most once in `compileLook`, so that a request offered again at every
+     * pass of the server costs a look at a time. */
+    [[nodiscard]] bool compileSpan(std::chrono::steady_clock::time_point now)
+    {
+        if (!compileLooked_ || now - compileLookedAt_ >= parking_.compileLook) {
+            compileSeen_ = parking_.compiling ? parking_.compiling()
+                                              : waitFiguresOfGpu().metalCompileInProgress();
+            compileLooked_ = true;
+            compileLookedAt_ = now;
+        }
+        return compileSeen_;
+    }
+
+    /* Whether the request at the head of the control ring stays there for
+     * the compile its busy context is inside. A request is held while the
+     * compile goes on and for less than `compileHold` since the first time it
+     * was held; once it is let run, it is not held again. */
+    [[nodiscard]] bool holdsForCompile(
+        std::uint32_t index, const protocol::GpuControlHeader& header)
+    {
+        if (parking_.compileHold <= std::chrono::steady_clock::duration::zero())
+            return false;
+        const auto now = std::chrono::steady_clock::now();
+        if (!heldHead_ || heldHead_->index != index ||
+            heldHead_->context != header.contextId || heldHead_->fenceId != header.fenceId) {
+            if (!compileSpan(now))
+                return false;
+            heldHead_ = HeldHead {
+                .index = index,
+                .context = header.contextId,
+                .fenceId = header.fenceId,
+                .since = now,
+            };
+            waitFiguresOfGpu().noteParked();
+            return true;
+        }
+        if (heldHead_->done)
+            return false;
+        if (now - heldHead_->since >= parking_.compileHold) {
+            heldHead_->done = true;
+            waitFiguresOfGpu().noteParkReleasedByBound();
+            return false;
+        }
+        if (!compileSpan(now)) {
+            heldHead_->done = true;
+            return false;
+        }
+        return true;
+    }
+
     /* The request carries a fence on the device's timeline. */
     [[nodiscard]] static bool fencesDeviceTimeline(
         bool cursorQueue,
@@ -1591,6 +1651,19 @@ private:
     std::string heldFirstParked_;
     /* When a context's commands wait (parkVerdict()), and how many. */
     BusyContextParking parking_;
+    /* The request held at the head of the ring for a compile, by what names
+     * it: it is offered again until it runs, and `done` says it was let run. */
+    struct HeldHead final {
+        std::uint32_t index {};
+        std::uint32_t context {};
+        std::uint64_t fenceId {};
+        std::chrono::steady_clock::time_point since;
+        bool done {};
+    };
+    std::optional<HeldHead> heldHead_;
+    std::chrono::steady_clock::time_point compileLookedAt_;
+    bool compileLooked_ {};
+    bool compileSeen_ {};
     /* The contexts whose commands the server keeps waiting no more until
      * their fences fall below the limit: a context that cannot be kept
      * waiting, or that the server's bounds ask to let run, runs as it did

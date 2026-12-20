@@ -107,12 +107,24 @@ A context cannot hold the others back for long:
   (`DeferredFences::maximumFenceWait`), and runs;
 - when the server's own bounds are reached, every kept context is released the
   same way;
-- a request that carries a device-timeline fence is not kept: it releases its
-  own context, if it is busy, and the contexts that have requests kept under
-  its keys or that those wait behind, and is answered once nothing older of
-  its keys waits, within a pass of the server. The same releases follow a
-  context over its share. Only a context the guest has made is remembered as
-  released, until its fences fall below the limit or none are left.
+- a request that carries a device-timeline fence is not kept in the list: it
+  releases its own context, if it is busy, and the contexts that have requests
+  kept under its keys or that those wait behind, and is answered once nothing
+  older of its keys waits, within a pass of the server. The same releases
+  follow a context over its share. Only a context the guest has made is
+  remembered as released, until its fences fall below the limit or none are
+  left. A busy context's request of this kind is held at the head of the ring
+  instead while a driver queue thread is inside a Metal compile (a stack walk
+  of the host's queue threads, looked for at most every
+  `BusyContextParking::compileLook`), for `busyCompileHold` (2 s) at the most:
+  run at once, its call would wait on the compiling thread and the service
+  would read no other request. Past the bound, or when the compile ends, the
+  request runs, and is not held again. The look names no context, so a busy
+  context that is not compiling is held while another context compiles, for
+  the same bound; with no look available (the watch not running), nothing is
+  held. The session record's graphics section counts the requests kept from
+  running (kept in the list or held at the head) and how many of the held ones
+  the bound let run.
 
 ## Scanout of a busy texture
 
