@@ -24,6 +24,16 @@ uml_add_tooling_test(
     TIMEOUT 120
 )
 
+# The x86-64 LTP producer pins the release tag's commit and a Debian snapshot,
+# and its README names the LTP it builds.
+uml_add_tooling_test(
+    NAME rootfs-ltp-x86-64-pins
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_ltp_x86_64_pins.py
+    LABELS rootfs;audit
+    TIMEOUT 30
+)
+
 uml_add_tooling_test(
     NAME rootfs-overlay-launcher-options
     COMMAND ${Python3_EXECUTABLE} -B

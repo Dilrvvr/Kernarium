@@ -8,7 +8,13 @@ export PATH
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 DEBIAN_SUITE=trixie
-LTP_TAG=20260529
+# A fixed snapshot.debian.org timestamp: the packages are the archive as it
+# stood at that moment, not whatever the mirror serves on the day of the build.
+DEBIAN_SNAPSHOT=20261219T203502Z
+DEBIAN_MIRROR=https://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT
+LTP_TAG=20260930
+# The commit the release tag peels to; the clone must land on it.
+LTP_COMMIT=2279d708c817db657611a30c427c7d06c4360049
 LTP_REPOSITORY=https://github.com/linux-test-project/ltp.git
 
 fail() {
@@ -55,14 +61,16 @@ build_packages='autoconf automake build-essential git libacl1-dev libaio-dev
 libattr1-dev libcap-dev libnuma-dev libselinux1-dev linux-libc-dev make
 pkgconf'
 
-printf '%s\n' '==> Bootstrapping Debian 13 amd64'
+printf '%s\n' "==> Bootstrapping Debian 13 amd64 from snapshot $DEBIAN_SNAPSHOT"
 sudo debootstrap --arch=amd64 --variant=minbase \
 	--include="$(printf '%s\n' $runtime_packages $build_packages | paste -sd, -)" \
-	"$DEBIAN_SUITE" "$root" http://deb.debian.org/debian
+	"$DEBIAN_SUITE" "$root" "$DEBIAN_MIRROR"
 
 printf '%s\n' "==> Building LTP $LTP_TAG"
 git clone --quiet --depth 1 --branch "$LTP_TAG" "$LTP_REPOSITORY" \
 	"$work_dir/ltp"
+[ "$(git -C "$work_dir/ltp" rev-parse HEAD)" = "$LTP_COMMIT" ] ||
+	fail "LTP tag $LTP_TAG is not commit $LTP_COMMIT"
 sudo install -d -m 0755 "$root/usr/src"
 sudo cp -a "$work_dir/ltp" "$root/usr/src/ltp"
 for mount_point in proc sys dev; do
