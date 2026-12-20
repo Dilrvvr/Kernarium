@@ -68,19 +68,6 @@ class TrackedTree(unittest.TestCase):
         os.symlink("sub", self.root / "link")
         os.symlink("nowhere", self.root / "dangling")
         git(self.root, "add", "-f", ".gitignore", *TRACKED, "link", "dangling")
-        git(
-            self.root,
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.invalid",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "-q",
-            "-m",
-            "t",
-        )
         for name in (*UNTRACKED_UNIGNORED, *IGNORED[:-1]):
             write(self.root, name)
         # A clone nested in the checkout, ignored as a whole; a second one that no
