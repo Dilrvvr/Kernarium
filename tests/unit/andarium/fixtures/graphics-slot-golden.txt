@@ -1,7 +1,6 @@
 graphics waits of this session, which began at 2023-11-14T22:13:20Z, last written at 2023-11-14T22:15:00Z
 Seconds below are counted from the guest's start and, like the durations, leave out time the device slept.
 stalls: 1, service calls of 1 s or longer: 2, ring threads in one command for 1 s or longer: 1
-busy-context requests kept from running: 0, of them let run by the bound: 0
 
 stall 1, 3 s snapshot: 2023-11-14T22:13:24Z, at 4.500 s, the guest had waited 3.000 s
  control queue: guest posted 1, device returned 0, device took up to 1 (ring positions, they wrap at 65536)

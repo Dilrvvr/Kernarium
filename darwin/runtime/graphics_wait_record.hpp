@@ -428,10 +428,6 @@ private:
 	bool second_taken_{};
 	std::uint64_t onset_ns_{};
 	std::uint64_t stalls_{};
-	/* The busy-context parking's counters since the session began
-	 * (figures.parkedRequests, parkReleasedByBound). */
-	std::uint32_t parked_{};
-	std::uint32_t park_released_{};
 	bool quiet_{true};
 
 	std::array<Record, first_stall_records> first_{};

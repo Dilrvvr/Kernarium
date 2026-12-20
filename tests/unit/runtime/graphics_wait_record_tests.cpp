@@ -296,9 +296,7 @@ void an_ordinary_frame_writes_nothing()
 			"2023-11-14T22:13:20Z, last written at 2023-11-14T22:15:00Z\n"
 			"Seconds below are counted from the guest's start and, like "
 			"the durations, leave out time the device slept.\n"
-			"stalls: 0, service calls of 1 s or longer: 0\n"
-			"busy-context requests kept from running: 0, of them let run "
-			"by the bound: 0\n",
+			"stalls: 0, service calls of 1 s or longer: 0\n",
 		scene.text());
 }
 
@@ -445,24 +443,6 @@ void a_stall_open_at_the_end_is_recorded_open()
 		scene.log.record(1).waited_ns == 5 * second);
 	require(!scene.log.close(fake_now, scene.figures, scene.probe),
 		"a stall was closed twice");
-}
-
-/* The record says how many requests the parking of busy contexts kept from
- * running, and how many of those the bound let run. */
-void the_record_counts_what_the_parking_kept()
-{
-	Scene scene;
-	scene.figures.noteParked();
-	scene.figures.noteParked();
-	scene.figures.noteParked();
-	scene.figures.noteParkReleasedByBound();
-	scene.post();
-	(void)scene.look();
-	require(scene.after(4 * second));
-	require(scene.text().find("\nbusy-context requests kept from running: "
-				  "3, of them let run by the bound: 1\n") !=
-			std::string::npos,
-		scene.text());
 }
 
 void a_kick_nobody_reads_keeps_the_watch_looking()
@@ -739,9 +719,6 @@ void a_restarted_guest_begins_a_record_of_its_own()
 	scene.figures.noteHold(false);
 	scene.figures.noteErrorReply(0x1205);
 	scene.figures.noteRendererError(7);
-	scene.figures.noteParked();
-	scene.figures.noteParked();
-	scene.figures.noteParkReleasedByBound();
 	scene.figures.beginReclaim();
 	fake_now += 20 * millisecond;
 	scene.figures.endReclaim();
@@ -769,7 +746,6 @@ void a_restarted_guest_begins_a_record_of_its_own()
 		figures.queue.written == 0 && figures.holds == 0 &&
 		figures.errorReplies == 0 && figures.lastErrorReply == 0 &&
 		figures.rendererErrors == 0 && figures.lastRendererError == 0 &&
-		figures.parkedRequests == 0 && figures.parkReleasedByBound == 0 &&
 		figures.reclaim.count == 0 && figures.reclaim.lastNs == 0);
 	for (const std::uint64_t retired : record.retired)
 		require(retired == 0);
@@ -2070,7 +2046,6 @@ int main(int argc, char **argv)
 		a_slow_call_keeps_its_stack_when_the_next_is_sampled_first();
 		the_slot_fits_the_stacks_of_a_long_session();
 		a_restarted_guest_begins_a_record_of_its_own();
-		the_record_counts_what_the_parking_kept();
 		a_new_connection_does_not_give_the_last_ones_position();
 		a_record_closed_over_a_write_says_so();
 		an_entry_has_the_wall_time_it_happened_at();
