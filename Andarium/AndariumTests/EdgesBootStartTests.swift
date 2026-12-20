@@ -618,11 +618,21 @@ final class EdgesBootStartTests {
         defer { try? FileManager.default.removeItem(at: rig.directory) }
         try await startAndRun(rig)
         let runtime = rig.runtime
+        var commands: [String] = []
+        runtime.runtimeShellOverride = { command, _, _ in
+            commands.append(command)
+            return ShellResult(stdout: Data(), exitCode: 0)
+        }
         runtime.shuttingDown = true
         runtime.reached([.ready], bootCompleted: true, recoveryStarted: false)
         #expect(runtime.reachedBootCompleted, "Android's completion is recorded")
         #expect(!rig.model.bootTracker.isReady, "the boot screen does not go on to its end")
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(commands.isEmpty, "nothing is asked of the guest that is going down: \(commands)")
+        // The same completion with no shut-down under way asks Android for the screen's shape: the rig does ask.
         runtime.shuttingDown = false
+        runtime.reached([], bootCompleted: true, recoveryStarted: false)
+        #expect(await eventually(10) { !commands.isEmpty }, "a completion that is not held starts what follows it")
         await finish(rig)
     }
 
