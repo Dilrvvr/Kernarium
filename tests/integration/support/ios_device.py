@@ -514,6 +514,32 @@ def runtime_result(application: Application, transcript: str) -> int | None:
     return int(results[-1]) if results else None
 
 
+def launch_command(
+    device: str,
+    application: Application,
+    *,
+    start_stopped: bool = False,
+    arguments: tuple[str, ...] = (),
+) -> list[str]:
+    """The devicectl command that launches the application with its console held.
+
+    ``arguments`` are the application's own command-line arguments; devicectl
+    takes them only after ``--``, and reads them as its own options before it.
+    """
+    return device_command(
+        "device",
+        "process",
+        "launch",
+        "--device",
+        device,
+        "--console",
+        "--terminate-existing",
+        *(["--start-stopped"] if start_stopped else []),
+        application.bundle_id,
+        *(["--", *arguments] if arguments else []),
+    )
+
+
 class Console:
     """The console of a launched application, held until the block ends.
 
@@ -537,19 +563,12 @@ class Console:
         *,
         start_stopped: bool = False,
         redact: Redact | None = None,
+        arguments: tuple[str, ...] = (),
     ) -> None:
         self.log = log
         self._redact = redact if redact is not None else device_redactor(device)
-        self._command = device_command(
-            "device",
-            "process",
-            "launch",
-            "--device",
-            device,
-            "--console",
-            "--terminate-existing",
-            *(["--start-stopped"] if start_stopped else []),
-            application.bundle_id,
+        self._command = launch_command(
+            device, application, start_stopped=start_stopped, arguments=arguments
         )
         self._environment = device_launch_environment(application, settings)
         self._capture: aot_start.Capture | None = None
