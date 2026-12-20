@@ -3149,6 +3149,9 @@ int runtimeRun(
                     .deviceMemoryLimit = deviceMemoryLimit,
                     /* Only the x86-64 product serves ray tracing to its guest. */
                     .allowRayTracing = DARWIN_UML_X86_64_USERSPACE_ONLY != 0,
+                    /* An Android guest orders its graphics work with explicit
+                     * fences. */
+                    .parkBusyContexts = KERNARIUM_RUNTIME_ANDROID_GUEST != 0,
                     .wideColour = grantedWideColour,
                 });
             /* Discovery of the hardware encoder takes test encodes, so it starts
