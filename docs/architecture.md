@@ -472,7 +472,10 @@ aborts.
 **Session record and stall watch.** `--session-record=PATH` maintains a
 fixed-layout in-place text file (`runtime/session_record.hpp`): `"running"`
 from boot until overwritten by any in-process end (so lingering `"running"` at
-next launch indicates external termination such as jetsam). Quoted console
+next launch indicates external termination such as jetsam). A host fault ends
+the record as `host-fault` before the signal is re-raised, a restart loop the
+guard stopped as `restart-loop`, and a returned kernel keeps its status and the
+loader's reason. Quoted console
 output strips installation identifiers (`androidboot.serialno`, `adb_key`,
 `timezone`, MAC addresses). State checkpoints finish on their own file before
 the runtime reuses its descriptor for the next session. Fixed slots carry
