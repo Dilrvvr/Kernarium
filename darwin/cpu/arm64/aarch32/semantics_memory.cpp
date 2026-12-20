@@ -73,7 +73,11 @@ bool exec_single_transfer(Exec &x, const OpInfo &info)
 		const auto offset = static_cast<std::uint32_t>(o.imm32);
 		address = o.add ? base + offset : base - offset;
 	} else {
-		const std::uint32_t base = x.reg(o.n);
+		/* A T32 STRD with the PC as its base, which a Cortex-A72 runs,
+		 * stores at the word-aligned PC (the decoder drops its
+		 * writeback). */
+		const std::uint32_t base = kind.pair && !kind.load && o.n == static_cast<std::int32_t>(reg_pc)
+			? x.pc_aligned() : x.reg(o.n);
 		std::uint32_t offset;
 		if (is_unprivileged(info.op)) {
 			offset = o.register_form

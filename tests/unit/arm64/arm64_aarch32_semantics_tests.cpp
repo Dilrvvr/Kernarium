@@ -940,6 +940,57 @@ void test_system()
 	result = f.step_a32_word(0xee070fba);
 	require(result.event == StepEvent::undefined && f.pc() == code_base,
 		"the CP15 barrier is undefined when disabled");
+
+	/* The x field of a register MSR sets the endianness from the register's
+	 * bit 9, which the core takes at run time: clear it has no effect, set it
+	 * is undefined. The f field and the immediate form are not checked. */
+	f.cpu.nzcv = 0x6000'0000;
+	f.cpu.registers[1] = 0;
+	result = f.step_a32_word(0xe122f001); /* msr cpsr_x, r1 */
+	require(result.event == StepEvent::retired && f.cpu.nzcv == 0x6000'0000,
+		"MSR with the x field and bit 9 clear has no effect");
+	f.cpu.registers[1] = 0x0000'0200;
+	for (const std::uint32_t word : {0xe122f001U, 0xe12af001U, 0xe12ff001U}) {
+		result = f.step_a32_word(word);
+		require(result.event == StepEvent::undefined && f.pc() == code_base &&
+				f.cpu.nzcv == 0x6000'0000,
+			"MSR with the x field and bit 9 set is undefined");
+	}
+	result = f.step_a32_word(0xe128f001); /* msr cpsr_f, r1 */
+	require(result.event == StepEvent::retired && f.cpu.nzcv == 0,
+		"MSR without the x field ignores bit 9");
+	f.cpu.nzcv = 0;
+	result = f.step_a32_word(0x0122f001); /* msreq cpsr_x, r1, Z clear */
+	require(result.event == StepEvent::retired, "a failed condition skips the bit 9 check");
+	f.cpu.nzcv = 0x4000'0000;
+	result = f.step_a32_word(0x0122f001);
+	require(result.event == StepEvent::undefined, "a passed condition takes the bit 9 check");
+	result = f.step_t32({0xf381, 0x8200}); /* msr cpsr_x, r1 */
+	require(result.event == StepEvent::undefined && f.pc() == code_base,
+		"T32 MSR with the x field and bit 9 set is undefined");
+	f.cpu.registers[1] = 0;
+	result = f.step_t32({0xf381, 0x8200});
+	require(result.event == StepEvent::retired, "T32 MSR with bit 9 clear has no effect");
+
+	/* A read of TPIDRURO, TPIDRURW, CNTFRQ or PMUSERENR into the PC leaves
+	 * the flags alone, while JIDR sets them from the value. */
+	for (const std::uint32_t word : {0xee1dff70U, 0xee1dff50U, 0xee1eff10U, 0xee19ff1eU}) {
+		f.cpu.nzcv = 0x6000'0000;
+		result = f.step_a32_word(word);
+		require(result.event == StepEvent::retired && f.cpu.nzcv == 0x6000'0000 &&
+				f.pc() == code_base + 4,
+			"an MRC into the PC that the core ignores leaves the flags");
+		f.cpu.nzcv = 0x6000'0000;
+		result = f.step_t32({static_cast<std::uint16_t>(word >> 16),
+				     static_cast<std::uint16_t>(word)});
+		require(result.event == StepEvent::retired && f.cpu.nzcv == 0x6000'0000 &&
+				f.pc() == code_base + 4,
+			"the T32 form leaves the flags");
+	}
+	f.cpu.nzcv = 0x6000'0000;
+	result = f.step_a32_word(0xeef0fe10); /* mrc p14, 7, pc, c0, c0, 0 */
+	require(result.event == StepEvent::retired && f.cpu.nzcv == 0,
+		"JIDR into the PC sets the flags from the value");
 }
 
 void test_counters()
