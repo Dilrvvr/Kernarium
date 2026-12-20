@@ -454,7 +454,9 @@ recorded in the results. `--guest-arch x86_64` runs the manifests on the
 [x86-64 LTP rootfs](../tools/rootfs/ltp-x86_64/README.md) with the overrides in
 `tests/integration/ltp/x86_64/`, which exist only where that userspace or the
 x86 ABI changes a case's outcome. `python3 tests/integration/ltp/run_guest_ltp.py
---help` lists the options.
+--help` lists the options; `tests/integration/ltp/compare_ltp_results.py OLD NEW`
+compares two `--results-dir` outputs, as when a new LTP release or kernel is
+checked against the previous one.
 
 ## CPU instruction tests
 
