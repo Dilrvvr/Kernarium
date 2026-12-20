@@ -407,11 +407,13 @@ Flathub's address and key, and each font file has the glyphs of its script
   image-owned `deck` user (UID and GID 1000), whose home is `deck` under
   the `/home` mount. The session is ready when the client's X window
   (`Steam Big Picture Mode` in English; found by its class in any language)
-  becomes viewable. A session that fails, such as
-  one whose Gamescope crashed, starts again after two seconds, at most three
-  times in five minutes. The session does not wait for the network: the image's
-  own `systemd-user-sessions.service` leaves `network.target` out of its order,
-  so NetworkManager starts beside the session, not before it.
+  becomes viewable. After a failure, such as a Gamescope crash, systemd waits
+  two seconds before trying again, subject to three starts per five-minute
+  interval including the initial start. Each attempt tries to stop a recorded
+  supervisor, then waits up to 12 seconds for an existing lock; failing to
+  acquire it fails that attempt. The session does not wait for the network:
+  the image's own `systemd-user-sessions.service` leaves `network.target` out
+  of its order, so NetworkManager starts beside the session, not before it.
 - **Controllers.** The `/dev/uhid` udev event activates
   `kernarium-gamepad.service` under a dedicated unprivileged account with
   access to that device. It uses the shared
@@ -544,10 +546,12 @@ python3 tools/rootfs/steam-x86_64/boot.py \
 ```
 
 The launcher owns the storage, init, console, memory and engine arguments and
-rejects them in the trailing pass-through list. It creates a sparse GPT disk
-only when `--userdata` is absent and holds an exclusive launch lock; the size
-option applies at creation only and never resizes or resets existing data. Keep
-the data disk backed up separately from the replaceable image. The first start
+rejects them in the trailing pass-through list. The image and the data disk
+are named on the kernel command line, so it refuses a path with whitespace, a
+double quote, a comma or a colon. It creates a sparse GPT disk only when
+`--userdata` is absent and holds an exclusive launch lock; the size option
+applies at creation only and never resizes or resets existing data. Keep the
+data disk backed up separately from the replaceable image. The first start
 on a new disk needs the network and a few GiB of the disk; the disk policy's
 minimum and default capacities (`metadata/disk-policy.json`) leave room for games.
 
