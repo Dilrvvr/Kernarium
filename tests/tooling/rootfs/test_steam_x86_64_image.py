@@ -2416,6 +2416,15 @@ class Overlay(unittest.TestCase):
                 assignments.append(value)
         return sections
 
+    def gaming_pre_steps(self) -> tuple[str, str]:
+        """The seat step and the supervisor step among the unit's ExecStartPre lines, found by purpose."""
+        pre = self.gaming_unit_settings().get("Service", {}).get("ExecStartPre", [])
+        seat = [step for step in pre if "kernarium-session clear-seat" in step]
+        supervisor = [step for step in pre if "kernarium-steam.py --stop" in step]
+        self.assertEqual((len(seat), len(supervisor)), (1, 1), pre)
+        self.assertLess(pre.index(seat[0]), pre.index(supervisor[0]), "the seat is cleared first")
+        return seat[0], supervisor[0]
+
     def test_the_gaming_session_restarts_failures_with_a_start_limit_and_a_free_lock(self) -> None:
         sections = self.gaming_unit_settings()
         for section, key, value in (
@@ -2423,27 +2432,35 @@ class Overlay(unittest.TestCase):
             ("Unit", "StartLimitBurst", "3"),
             ("Service", "Restart", "on-failure"),
             ("Service", "RestartSec", "2"),
+            # The directory holding the supervisor's lock outlives a stop: a replacement start must
+            # lock the file an old supervisor still holds, not one made in a directory systemd removed.
+            ("Service", "RuntimeDirectoryPreserve", "yes"),
         ):
             with self.subTest(section=section, key=key):
                 self.assertEqual(sections.get(section, {}).get(key, [])[-1:], [value])
         progress = session_launcher.STEAM_PROGRESS
-        pre = sections.get("Service", {}).get("ExecStartPre", [])
-        self.assertEqual(len(pre), 2)
-        self.assertIn("kernarium-session clear-seat", pre[0])
-        self.assertEqual(
-            pre[1],
-            f"+/bin/sh -c 'if [ -e {progress / session_launcher.SUPERVISOR_PID} ]; then "
-            "timeout -k 1 10 python3 -B /usr/local/libexec/kernarium-steam.py --stop || :; fi; "
-            f"[ ! -e {progress / session_launcher.SUPERVISOR_LOCK} ] || "
-            f"exec /usr/bin/flock -w 12 -F {progress / session_launcher.SUPERVISOR_LOCK} /bin/true'",
-        )
+        self.assertEqual(sections["Service"]["RuntimeDirectory"][-1:], [progress.name])
+        _seat, supervisor = self.gaming_pre_steps()
+        # A leading '+' runs the step as root; a '-' would forgive its failure, and a start whose
+        # lock stays busy has to fail so that Restart= tries again within the start limit.
+        prefix = re.match(r"[-+!@:]*", supervisor)[0]
+        self.assertIn("+", prefix)
+        self.assertNotIn("-", prefix)
+        for path in (session_launcher.SUPERVISOR_PID, session_launcher.SUPERVISOR_LOCK):
+            self.assertIn(str(progress / path), supervisor)
+        # The wait for the lock is a start step. A stop waits for nothing of the supervisor's.
+        for key in ("ExecStop", "ExecStopPost", "ExecReload"):
+            for command in sections["Service"].get(key, []):
+                with self.subTest(key=key, command=command):
+                    self.assertNotIn("flock", command)
+                    self.assertNotIn(session_launcher.SUPERVISOR_LOCK, command)
 
     def run_lock_wait(
         self, directory: Path, *, pid: bool, lock: bool, stop_rc: int, flock_rc: int
     ) -> tuple[int, list[str]]:
         """Run the unit's second pre-start step against stand-ins for timeout and flock."""
         progress = session_launcher.STEAM_PROGRESS
-        words = shlex.split(self.gaming_unit_settings()["Service"]["ExecStartPre"][1][1:])
+        words = shlex.split(self.gaming_pre_steps()[1].lstrip("-+!@:"))
         self.assertEqual(words[:2], ["/bin/sh", "-c"])
         run = directory / "run"
         run.mkdir()
@@ -2468,6 +2485,7 @@ class Overlay(unittest.TestCase):
             env={"PATH": f"{bin_dir}:/usr/bin:/bin"},
             capture_output=True,
             text=True,
+            timeout=30,
         )
         calls = log.read_text().splitlines() if log.exists() else []
         self.assertEqual(
@@ -2508,6 +2526,17 @@ class Overlay(unittest.TestCase):
             ),
             (
                 (True, True, 0, 1),
+                (
+                    1,
+                    [
+                        "timeout -k 1 10 python3 -B /usr/local/libexec/kernarium-steam.py --stop",
+                        "flock -w 12 -F <run>/supervisor.lock /bin/true",
+                    ],
+                ),
+            ),
+            # A stop that failed or timed out does not excuse a lock that stays busy: the start fails.
+            (
+                (True, True, 124, 1),
                 (
                     1,
                     [

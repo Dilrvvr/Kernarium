@@ -653,22 +653,35 @@ class Units(unittest.TestCase):
     def test_a_gaming_session_that_exits_by_failure_is_started_again_after_stopping_its_supervisor(
         self,
     ) -> None:
-        service = self.sections(UNITS / "steam-gaming.service")
-        self.assertIn("Restart=on-failure", service["Service"])
-        self.assertIn("RestartSec=2", service["Service"])
-        self.assertIn("StartLimitBurst=3", service["Unit"])
-        self.assertIn("StartLimitIntervalSec=300", service["Unit"])
+        # Directives in file order as (section, key, value): spacing around "=" does not matter.
+        directives: list[tuple[str, str, str]] = []
+        section = ""
+        for line in (UNITS / "steam-gaming.service").read_text().splitlines():
+            line = line.strip()
+            if line.startswith("[") and line.endswith("]"):
+                section = line[1:-1]
+            elif line and not line.startswith(("#", ";")) and "=" in line:
+                key, value = (part.strip() for part in line.split("=", 1))
+                directives.append((section, key, value))
+        for expected in (
+            ("Service", "Restart", "on-failure"),
+            ("Service", "RestartSec", "2"),
+            ("Unit", "StartLimitBurst", "3"),
+            ("Unit", "StartLimitIntervalSec", "300"),
+        ):
+            self.assertIn(expected, directives)
         # The failed session's supervisor holds the lock the new one needs.
         stop = [
-            line
-            for line in service["Service"]
-            if line.startswith("ExecStartPre=") and "kernarium-steam.py --stop" in line
+            index
+            for index, (_section, key, value) in enumerate(directives)
+            if key == "ExecStartPre" and "kernarium-steam.py --stop" in value
         ]
         self.assertEqual(len(stop), 1)
-        self.assertLess(
-            service["Service"].index(stop[0]),
-            service["Service"].index("ExecStart=/usr/local/bin/steam-gaming-session"),
-        )
+        start = [
+            index for index, (_section, key, _value) in enumerate(directives) if key == "ExecStart"
+        ]
+        self.assertEqual(len(start), 1)
+        self.assertLess(stop[0], start[0])
 
     def test_the_watcher_starts_the_reader_for_each_file_it_takes_or_keeps(self) -> None:
         watcher = self.sections(UNITS / "kernarium-steam-progress.path")
