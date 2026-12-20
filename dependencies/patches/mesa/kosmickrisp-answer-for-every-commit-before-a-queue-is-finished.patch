@@ -1036,7 +1036,7 @@ index 112af4803dc85107503b322c66e37ae06b39a164..3bce702f214dee8545f9f1df47c6abc9
         * signal operation has been submitted, never to wait for one to
         * complete: it decides there whether a queue needs its assisted
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 0fb71ac32859b027e981f620403649c5a03aab74..31b7e2cf1dad01b80e67d76a315d2204c830cf7d 100644
+index 0c38ede7d4ba7073584d41da721e50c7f96d0443..d1be683e58538c598d7c8a7ec33e42d4cbd1ebc9 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -130,6 +130,10 @@ kk_files = files(

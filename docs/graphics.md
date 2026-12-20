@@ -229,7 +229,20 @@ image height, in the blocks of the format). The mip level, texels and layers a
 region of such a copy names must lie in the image (a 3D image has one layer,
 whatever it is made to be seen as), and a region that cannot be
 converted (a row length or image height below the extent, or one a row cannot
-hold) fails the command buffer. Binding a buffer or an image to memory it does
+hold) fails the command buffer. A copy between two images is held to the same:
+the aspect, mip level, layers, offset and extent of each side lie in its image
+(a 3D image has one layer, whatever it is made to be seen as), the samples
+match, a compressed image's regions are whole blocks or end at its edge, and a
+copy that passes through a staging buffer, because the formats or the
+dimensions differ, is sized by the whole product of extent, layers and depth.
+A region that fails is left out, and fails the command buffer; the others are
+copied. The aspects, mip levels and layers that an image view or a clear names
+must lie in the image (the slices of a 3D image at the base level count as its
+layers, and "all the rest" of a count is taken from a base inside the image;
+a clear names only the aspects it clears). The creation of a view whose range
+does not lie in its image fails and makes nothing, and a clear with such a
+range makes no view and fails the command buffer. Binding a buffer or an image
+to memory it does
 not fit is refused. A fill of a bound buffer stops at its end. An indirect draw
 that reads its count on the GPU draws the lesser of its maximum and that count,
 so the draws that do not fit the buffer are left out and a maximum larger than
@@ -256,15 +269,25 @@ holds only memory that is still there. A submit of a command buffer that failed
 recording, or that names memory freed since it was recorded, loses the queue
 instead of running it; memory freed after the submit, while the GPU still runs
 the work, is not held back.
+A build of acceleration structures is held to memory objects too: the vertices,
+indices, transform and boxes of each geometry, the instances of a top-level
+build and the scratch (aligned to 256 bytes, of the size the size query
+reported) each lie in one memory object, or the command buffer fails and nothing
+is built. A bottom-level build does not let Metal read the application's indices:
+it copies them to its scratch with none above the geometry's `maxVertex`, so
+what Metal reads of the vertices lies in the range found to be memory, and the
+size query's scratch carries those copies. A size whose copies no buffer of the
+device could hold is reported as zero. Instances given as an array of pointers
+(`arrayOfPointers`) are refused, fail the command buffer, and are logged once
+per device.
 A write of a descriptor of a buffer, image or texel buffer type that has no array
 of infos is queued without a copy of the array. `vkGetQueryPoolResults` reads the queries
 of the pool and writes the results that fit in the data it is given.
 The iOS Simulator's software driver records commands for later and does not
 pass through these paths. Object creation (the create-info of pipelines,
-pipeline layouts, descriptor set layouts, render passes, image views, query
-pools and descriptor update templates), the other `vkGet*` commands and the
-builds of acceleration structures (whose geometry and scratch addresses are not
-looked up in a memory object) are not covered.
+pipeline layouts, descriptor set layouts, render passes, query pools and
+descriptor update templates, and what an image view names beyond its aspects,
+levels and layers) and the other `vkGet*` commands are not covered.
 `vkCreatePipelineCache` ignores guest data and `vkGetPipelineCacheData` returns
 an empty cache so guests cannot feed serialized pipelines to the host driver
 (guest SPIR-V still enters SPIR-V-to-NIR).
@@ -329,7 +352,7 @@ shrinks advertised heaps and budgets to its headroom.
   structure also holds, counted by the pool, a 4 KiB control block, an address
   table of 128 KiB (8192 slots) that grows as structures are made, and an empty top-level
   structure, and the first command that needs one, such as a top-level
-  build or a build over boxes, compiles four small Metal programs. The first descriptor set layout with an acceleration-structure
+  build or a build over boxes or indexed triangles, compiles five small Metal programs. The first descriptor set layout with an acceleration-structure
   binding, or a mutable binding that may hold one, makes the same table and
   control block. A guest that makes no structure and binds none, and a device
   with the gate closed or a GPU without ray tracing, hold none of it, create
@@ -337,7 +360,8 @@ shrinks advertised heaps and budgets to its headroom.
   made through `vkCreateAccelerationStructure2KHR` and a shader that declares
   the ray query capability. Build scratch is the guest's memory, and a top-level structure's scratch
   also holds its converted instances (72 bytes each), as a bottom-level
-  structure's holds its boxes (24 bytes each), in updates as well as builds.
+  structure's holds its boxes (24 bytes each) and the clamped copy of its
+  indices, in updates as well as builds.
 - **Boxes:** Metal tests a ray against a box as one with open faces, where a
   Vulkan box is closed, so a build copies each box to its scratch a little
   larger (on each axis, by a few parts in a million of that axis's largest
