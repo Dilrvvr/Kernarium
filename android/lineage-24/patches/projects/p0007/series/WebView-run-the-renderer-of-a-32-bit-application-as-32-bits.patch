@@ -26,9 +26,9 @@ starting when the provider changes is stopped, not kept.
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  core/java/android/os/Process.java             |   2 +-
- core/java/android/webkit/WebViewZygote.java   | 155 ++++++++++++++----
+ core/java/android/webkit/WebViewZygote.java   | 146 ++++++++++++++----
  .../com/android/server/am/ProcessList.java    |  24 +++
- 3 files changed, 147 insertions(+), 34 deletions(-)
+ 3 files changed, 138 insertions(+), 34 deletions(-)
 
 diff --git a/core/java/android/os/Process.java b/core/java/android/os/Process.java
 index 00dd71b722675356b923decfeb2db3085fab03b3..b343493e34750ffef859fe0e805ba12d6bd80732 100644
@@ -44,7 +44,7 @@ index 00dd71b722675356b923decfeb2db3085fab03b3..b343493e34750ffef859fe0e805ba12d
                          processClass,
                          niceName,
 diff --git a/core/java/android/webkit/WebViewZygote.java b/core/java/android/webkit/WebViewZygote.java
-index efe7f354af4779c3c9ba93a009384019c9da9019..91eb2912875ccfcd2a831674a8c354254301cbc1 100644
+index efe7f354af4779c3c9ba93a009384019c9da9019..aaad7281ca747de2b609390eeaded0009f9fd87e 100644
 --- a/core/java/android/webkit/WebViewZygote.java
 +++ b/core/java/android/webkit/WebViewZygote.java
 @@ -16,6 +16,7 @@
@@ -235,41 +235,32 @@ index efe7f354af4779c3c9ba93a009384019c9da9019..91eb2912875ccfcd2a831674a8c35425
                      "com.android.internal.os.WebViewZygoteInit",
                      "webview_zygote",
                      Process.WEBVIEW_ZYGOTE_UID,
-@@ -121,13 +188,35 @@ public class WebViewZygote {
+@@ -121,13 +188,26 @@ public class WebViewZygote {
                      null, // instructionSet
                      Process.FIRST_ISOLATED_UID,
                      Integer.MAX_VALUE,  // TODO(b/123615476) deal with user-id ranges properly
 -                    sPackage.applicationInfo);
 +                    packageInfo.applicationInfo);
+             ZygoteProcess.waitForConnectionToZygote(
+-                    sZygote.getZygoteProcessAsManaged().getPrimarySocketAddress());
+-            sZygote.getZygoteProcessAsManaged().preloadApp(sPackage.applicationInfo, abi);
++                    zygote.getZygoteProcessAsManaged().getPrimarySocketAddress());
++            zygote.getZygoteProcessAsManaged().preloadApp(packageInfo.applicationInfo, abi);
 +            synchronized (sLock) {
 +                if (sPackage != packageInfo) {
 +                    // The provider changed meanwhile: this zygote has the old package.
 +                    stopZygote(zygote);
 +                    return null;
 +                }
++                // Only a zygote that is connected and has preloaded is handed out.
 +                sZygotes.put(abi, zygote);
 +            }
-             ZygoteProcess.waitForConnectionToZygote(
--                    sZygote.getZygoteProcessAsManaged().getPrimarySocketAddress());
--            sZygote.getZygoteProcessAsManaged().preloadApp(sPackage.applicationInfo, abi);
-+                    zygote.getZygoteProcessAsManaged().getPrimarySocketAddress());
-+            zygote.getZygoteProcessAsManaged().preloadApp(packageInfo.applicationInfo, abi);
 +            return zygote;
          } catch (Exception e) {
              Log.e(LOGTAG, "Error connecting to webview zygote", e);
 -            stopZygoteLocked();
 +            if (zygote != null) {
-+                final boolean stillRunning;
-+                synchronized (sLock) {
-+                    // A change of provider has stopped it already.
-+                    stillRunning = sZygotes.get(abi) == zygote;
-+                    if (stillRunning) {
-+                        sZygotes.remove(abi);
-+                    }
-+                }
-+                if (stillRunning) {
-+                    stopZygote(zygote);
-+                }
++                stopZygote(zygote);
 +            }
 +            return null;
          }
