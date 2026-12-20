@@ -146,12 +146,26 @@ producer_cleanup()
 	if [ -n "${producer_exit_hook-}" ]; then
 		"$producer_exit_hook" || true
 	fi
+	producer_rollback
 	[ -n "$staging_dir" ] || return 0
 	if [ "$producer_stage_mode" = --unprivileged ]; then
 		rm -rf -- "$staging_dir"
 	else
 		sudo -n rm -rf -- "$staging_dir"
 	fi
+}
+
+# producer_rollback: remove the outputs this run published and has not yet
+# finished with, so that an interrupted publication leaves no sidecar beside
+# a missing image.
+producer_rollback()
+{
+	while IFS= read -r producer_rolled; do
+		[ -z "$producer_rolled" ] || rm -f -- "$producer_rolled"
+	done <<EOF
+${producer_published-}
+EOF
+	producer_published=
 }
 
 # producer_publish STAGED FINAL: rename STAGED to the absent name FINAL. GNU
@@ -171,6 +185,7 @@ producer_finish()
 		rmdir -- "$staging_dir"
 	fi
 	staging_dir=
+	producer_published=
 	trap - EXIT HUP INT TERM
 }
 
@@ -241,16 +256,20 @@ producer_stage_erofs_output()
 }
 
 # producer_publish_erofs: checksum the staged image, which root's mkfs.erofs
-# wrote, and publish it before its package inventory, ELF inventory and
-# checksum.
+# wrote, and publish its package inventory, ELF inventory and checksum, then
+# the image. Nothing replaces an existing file, and a failure part way removes
+# what this run published, so the image's presence means every sidecar is there.
 producer_publish_erofs()
 {
 	sudo -n chown "$owner_uid:$owner_gid" "$staging"
 	producer_checksum=$(sha256sum "$staging" | awk '{print $1}')
 	printf '%s  %s\n' "$producer_checksum" "$output_name" > "$staging.sha256"
+	producer_published=
+	for producer_suffix in .packages.tsv .elf.tsv .sha256; do
+		producer_publish "$staging$producer_suffix" "$output$producer_suffix"
+		producer_published="${producer_published}$output$producer_suffix
+"
+	done
 	producer_publish "$staging" "$output"
-	producer_publish "$staging.packages.tsv" "$output.packages.tsv"
-	producer_publish "$staging.elf.tsv" "$output.elf.tsv"
-	producer_publish "$staging.sha256" "$output.sha256"
 	producer_finish
 }
