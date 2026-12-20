@@ -932,7 +932,14 @@ std::unique_ptr<StallWatch> start_stall_watch(
 {
 	if (!session_record_open())
 		return nullptr;
-	return std::make_unique<StallWatch>(std::move(thermal));
+	try {
+		return std::make_unique<StallWatch>(std::move(thermal));
+	} catch (...) {
+		/* The run ends before its kernel runs: its record says why, as it
+		 * does for a kernel the loader refused. */
+		note_loader_failure("UML host: the stall watch could not start\n");
+		throw;
+	}
 }
 
 } // namespace uml::runtime

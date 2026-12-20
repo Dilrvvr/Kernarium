@@ -5,6 +5,7 @@
 #include "fixed_text.hpp"
 #include "guest_memory_budget.hpp"
 #include "platform/apple/os_process_entitlements.hpp"
+#include "platform/host_environment.hpp"
 #include "platform/host_wait.hpp"
 
 #include <algorithm>
@@ -76,6 +77,8 @@ std::atomic<bool> session_open{false};
 std::atomic<std::int64_t> session_started{0};
 std::atomic<bool> exit_hook_installed{false};
 std::atomic<bool> crash_recorded{false};
+/* True once the thread that took the crash record has written it. */
+std::atomic<bool> crash_written{false};
 
 /* The record and the output it quotes: static, so an end formats nothing on
  * a stack it does not know the size of. One end writes them, the first. */
@@ -105,11 +108,23 @@ char checkpoint_scratch[session_state_max_bytes];
 std::atomic_flag state_checkpointing = ATOMIC_FLAG_INIT;
 /* The size of the end's record in `record_text`, 0 while the session runs. */
 std::atomic<std::size_t> terminal_size{0};
+/* The end that record says; running while the session runs. */
+std::atomic<SessionEnd> terminal_end{SessionEnd::running};
+/* The loader's reason for a kernel it refused (note_loader_failure). */
+constexpr std::size_t loader_failure_size = 240;
+char loader_failure_text[loader_failure_size];
+std::atomic<std::size_t> loader_failure_length{0};
 std::atomic<std::uint64_t> checkpointed_output_end{0};
 std::atomic<bool> checkpointed_completed{false};
 /* The most an end waits for a checkpoint of the state under way, in
  * milliseconds. */
 constexpr unsigned state_checkpoint_wait_ms = 50;
+/* The most a thread whose fault came second waits for the first to write the
+ * crash record, in milliseconds. */
+constexpr unsigned crash_record_wait_ms = 100;
+/* The most the loop guard's end waits for a checkpoint under way, in
+ * milliseconds (end_session_restart_loop). */
+constexpr unsigned restart_loop_flag_wait_ms = 1000;
 
 /* The record's first bytes are a fixed slot that only the checkpoints write,
  * the next are the stall slot that only the stall watch writes, the network
@@ -1683,6 +1698,7 @@ void write_record(SessionEnd end, int status, std::string_view message,
 	/* A checkpoint whose write lands from here on writes this record again
 	 * (checkpoint_state); it reads the size, so the record is formatted. */
 	terminal_size.store(size, std::memory_order_seq_cst);
+	terminal_end.store(end, std::memory_order_seq_cst);
 	write_state(descriptor, record_text);
 }
 
@@ -1766,9 +1782,38 @@ int fault_signal(std::string_view registers) noexcept
 	return signal_number;
 }
 
+/* The session's one crash record. The thread that takes it writes the record
+ * and says so when it is done; a thread whose fault came meanwhile waits a
+ * bounded time for that write, since the process ends when this thread's
+ * handler does, and a record that is not written yet is lost with it. */
+struct CrashRecordTurn {
+	const bool mine;
+
+	CrashRecordTurn() noexcept
+	    : mine(!crash_recorded.exchange(true, std::memory_order_acq_rel))
+	{
+		if (mine)
+			return;
+		const std::int64_t deadline = steady_ms() + crash_record_wait_ms;
+		while (!crash_written.load(std::memory_order_acquire) &&
+		       steady_ms() < deadline)
+			sched_yield();
+	}
+
+	~CrashRecordTurn()
+	{
+		if (mine)
+			crash_written.store(true, std::memory_order_release);
+	}
+
+	CrashRecordTurn(const CrashRecordTurn &) = delete;
+	CrashRecordTurn &operator=(const CrashRecordTurn &) = delete;
+};
+
 void record_host_fault() noexcept
 {
-	if (crash_recorded.exchange(true, std::memory_order_acq_rel))
+	const CrashRecordTurn turn;
+	if (!turn.mine)
 		return;
 	if (!session_open.exchange(false, std::memory_order_seq_cst))
 		return;
@@ -1776,6 +1821,18 @@ void record_host_fault() noexcept
 	const auto registers = host_fault_message(tail);
 	write_record(SessionEnd::host_fault, fault_signal(registers), registers,
 		tail);
+}
+
+/* `value` as sixteen hex digits, the form a register is read in. */
+Text &hex_register(Text &text, std::uintptr_t value) noexcept
+{
+	constexpr char digits[] = "0123456789abcdef";
+	char word[sizeof(std::uintptr_t) * 2];
+	for (std::size_t index = sizeof(word); index != 0; --index) {
+		word[index - 1] = digits[value & 0xfU];
+		value >>= 4U;
+	}
+	return text.text({word, sizeof(word)});
 }
 
 void name_thread(std::string_view message) noexcept
@@ -1814,6 +1871,8 @@ std::string_view session_end_name(SessionEnd end) noexcept
 		return "process-exit";
 	case SessionEnd::host_fault:
 		return "host-fault";
+	case SessionEnd::restart_loop:
+		return "restart-loop";
 	}
 	return "unknown";
 }
@@ -1955,6 +2014,8 @@ bool begin_session_record(std::string_view path,
 		std::memory_order_relaxed);
 	checkpointed_completed.store(false, std::memory_order_relaxed);
 	terminal_size.store(0, std::memory_order_seq_cst);
+	terminal_end.store(SessionEnd::running, std::memory_order_seq_cst);
+	loader_failure_length.store(0, std::memory_order_seq_cst);
 	session_open.store(true, std::memory_order_seq_cst);
 	write_record_unguarded(descriptor, SessionEnd::running, 0, {}, {});
 	state_checkpointing.clear(std::memory_order_seq_cst);
@@ -2108,12 +2169,18 @@ void capture_process_entitlements() noexcept
 {
 	static const bool captured = [] {
 		try {
+			/* The kind of process the loader reads the entitlements of
+			 * (GuestHost/Sources/KernariumRuntimeLoader.mm): an iOS
+			 * application on a Mac has the Mac's address space and is
+			 * read as such. */
 #if TARGET_OS_OSX
-			constexpr auto where = platform::EntitlementPlatform::macos;
+			const auto where = platform::EntitlementPlatform::macos;
 #elif TARGET_OS_SIMULATOR
-			constexpr auto where = platform::EntitlementPlatform::ios_simulator;
+			const auto where = platform::EntitlementPlatform::ios_simulator;
 #else
-			constexpr auto where = platform::EntitlementPlatform::ios_device;
+			const auto where = platform::running_ios_app_on_macos() ?
+				platform::EntitlementPlatform::ios_app_on_mac :
+				platform::EntitlementPlatform::ios_device;
 #endif
 			const auto run = platform::os_limited_free_address_run(
 				guest_memory::native_window_floor_bytes);
@@ -2148,7 +2215,8 @@ void record_kernel_crash() noexcept
 {
 	/* A second vCPU that crashes while the first records leaves the first
 	 * one's record and name alone. */
-	if (crash_recorded.exchange(true, std::memory_order_acq_rel))
+	const CrashRecordTurn turn;
+	if (!turn.mine)
 		return;
 	const auto tail = output_tail();
 	const auto message = panic_message(tail);
@@ -2158,6 +2226,76 @@ void record_kernel_crash() noexcept
 		return;
 	write_record(message.empty() ? SessionEnd::kernel_abort :
 		SessionEnd::guest_panic, SIGABRT, message, tail);
+}
+
+void end_session_restart_loop(int status, std::string_view message) noexcept
+{
+	/* The first end of a session wins, and only a record that says the guest
+	 * restarted is the one the loop's stop changes: it rewrites what the same
+	 * boot's own end wrote, with that boot's output. */
+	if (session_open.load(std::memory_order_seq_cst) ||
+	    terminal_end.load(std::memory_order_seq_cst) != SessionEnd::restarted)
+		return;
+	const int descriptor = record_descriptor.load(std::memory_order_acquire);
+	if (descriptor < 0)
+		return;
+	/* The first end's record is still in `record_text`, and a checkpoint
+	 * that was delayed past that end writes it again from the flag: this end
+	 * takes the flag too, so that no checkpoint reads the text while it is
+	 * formatted again. Nothing here is a signal handler, so it waits a
+	 * moment for a checkpoint to finish its write, and leaves the first
+	 * end's record (the guest restarted) if one does not. */
+	const std::int64_t deadline = steady_ms() + restart_loop_flag_wait_ms;
+	while (state_checkpointing.test_and_set(std::memory_order_seq_cst)) {
+		if (steady_ms() >= deadline)
+			return;
+		sched_yield();
+	}
+	if (terminal_end.load(std::memory_order_seq_cst) ==
+	    SessionEnd::restarted) {
+		write_network_slot(descriptor);
+		const std::size_t size = format_state(record_text, record_scratch,
+			SessionEnd::restart_loop, status, message, output_tail());
+		terminal_size.store(size, std::memory_order_seq_cst);
+		terminal_end.store(SessionEnd::restart_loop,
+			std::memory_order_seq_cst);
+		write_state(descriptor, record_text);
+	}
+	state_checkpointing.clear(std::memory_order_seq_cst);
+}
+
+void record_host_signal(int signal_number, std::uintptr_t program_counter,
+	std::uintptr_t address) noexcept
+{
+	const CrashRecordTurn turn;
+	if (!turn.mine)
+		return;
+	if (!session_open.exchange(false, std::memory_order_seq_cst))
+		return;
+	char registers[sizeof("signal=-2147483648 pc=0x address=0x") +
+		2 * sizeof(std::uintptr_t) * 2];
+	Text text{registers, sizeof(registers)};
+	text.text("signal=").number(signal_number).text(" pc=0x");
+	hex_register(text, program_counter).text(" address=0x");
+	hex_register(text, address);
+	write_record(SessionEnd::host_fault, signal_number,
+		{registers, text.size()}, output_tail());
+}
+
+void note_loader_failure(std::string_view message) noexcept
+{
+	while (!message.empty() &&
+	       (message.back() == '\n' || message.back() == '\r'))
+		message.remove_suffix(1);
+	const std::size_t size = std::min(message.size(), loader_failure_size);
+	std::memcpy(loader_failure_text, message.data(), size);
+	loader_failure_length.store(size, std::memory_order_release);
+}
+
+std::string_view loader_failure_message() noexcept
+{
+	return {loader_failure_text,
+		loader_failure_length.load(std::memory_order_acquire)};
 }
 
 ssize_t kernel_write(int descriptor, const void *buffer, std::size_t length)
@@ -2253,6 +2391,9 @@ void reset_session_record() noexcept
 	boot_restarts.store(0, std::memory_order_relaxed);
 	boot_ramdisk.store(BootRamdisk::unreported, std::memory_order_relaxed);
 	crash_recorded.store(false, std::memory_order_release);
+	crash_written.store(false, std::memory_order_release);
+	terminal_end.store(SessionEnd::running, std::memory_order_release);
+	loader_failure_length.store(0, std::memory_order_release);
 	while (state_checkpointing.test_and_set(std::memory_order_seq_cst))
 		sched_yield();
 	learn_known_values({});

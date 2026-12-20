@@ -359,8 +359,8 @@ SITES = {
     "the index buffer by address": ("                               pInfo->addressRange.size))", 1),
     "the footprint of a copy with an image": ("if (!vk_buffer_image_footprint(", 1),
     "the footprint of a copy with a buffer": (
-        "!kk_buffer_image_region_fits(cmd, buffer, region, &info))",
-        2,
+        "!kk_buffer_image_region_fits(cmd, buffer, region, &copy) ||",
+        1,
     ),
     "the footprint of a copy with memory, held to the range claimed": (
         "if (info.buffer_bytes_B > region->addressRange.size) {",
@@ -421,17 +421,17 @@ SITES = {
         "return (uint64_t)subresource->baseArrayLayer + subresource->layerCount <=",
         1,
     ),
-    "the texels of a copy with an image": ("(uint64_t)offset->x + extent->width > width ||", 1),
+    "the texels of a copy with an image": ("(uint64_t)offset->x + extent->width > room_x ||", 1),
     "the row length of a copy with an image": (
-        "region->bufferRowLength < region->imageExtent.width",
+        "row_texels < extent->width",
         1,
     ),
     "the image height of a copy with an image": (
-        "region->bufferImageHeight < region->imageExtent.height",
+        "slice_rows < extent->height",
         1,
     ),
     "a region of a copy that cannot be converted fails the command buffer": (
-        "if (!kk_buffer_image_region_fits(cmd, buffer, region, &info))",
+        "if (!kk_buffer_image_copy_layout(image, plane, ",
         2,
     ),
 }
@@ -505,6 +505,11 @@ NOTING_CALLS = (
     "kk_cmd_find_memory(",
     "kk_cmd_resolve_address(",
     "kk_cmd_fitting_draws(",
+    # The builds of acceleration structures go through these, each of which
+    # looks a range up with kk_cmd_range_is_memory.
+    "kk_as_reads_memory(",
+    "kk_as_scratch_in_memory(",
+    "kk_as_top_level_reads(",
 )
 # The names that carry an address from the application.
 ADDRESS_TOKENS = re.compile(
@@ -547,13 +552,6 @@ ADDRESSES_WITHOUT_A_NOTE = {
     ("kk_acceleration_structure.c", "kk_as_create"): "object creation",
     ("kk_acceleration_structure.c", "kk_CreateAccelerationStructureKHR"): "object creation",
     ("kk_acceleration_structure.c", "kk_CreateAccelerationStructure2KHR"): "object creation",
-    # The builds of acceleration structures read the geometry and the scratch
-    # from the addresses the application gives, and check them for nothing but
-    # a sum that wraps: no memory object is looked for, so none is noted. Not
-    # covered by this series.
-    ("kk_acceleration_structure.c", "kk_as_translate_geometries"): "NOT CHECKED",
-    ("kk_acceleration_structure.c", "kk_as_build_bottom_level"): "NOT CHECKED",
-    ("kk_acceleration_structure.c", "kk_as_build_top_level"): "NOT CHECKED",
     # It refuses the command and reads no address.
     ("kk_acceleration_structure.c", "kk_CmdBuildAccelerationStructuresIndirectKHR"): "refuses",
 }
@@ -624,6 +622,11 @@ static inline uint32_t u_minify(uint32_t value, uint32_t levels)
    return MAX2(1u, value >> levels);
 }
 
+/* Texels of one block: the block alignment is the subject of another test. */
+static inline uint32_t util_format_get_blockwidth(int format) { (void)format; return 1; }
+static inline uint32_t util_format_get_blockheight(int format) { (void)format; return 1; }
+static inline uint64_t align64(uint64_t value, uint64_t alignment) { return (value + alignment - 1) / alignment * alignment; }
+
 #define VK_REMAINING_ARRAY_LAYERS (~0U)
 #define VK_IMAGE_TYPE_2D 1
 #define VK_IMAGE_TYPE_3D 2
@@ -643,7 +646,7 @@ struct kk_image {
 };
 struct kk_image_plane {
    uint64_t offset_B;
-   struct { uint32_t width_px, height_px, depth_px; uint64_t size_B; } layout;
+   struct { uint32_t width_px, height_px, depth_px; uint64_t size_B; struct { int pipe; } format; } layout;
 };
 struct kk_device_memory {
    struct { uint64_t size; } vk;
@@ -780,18 +783,24 @@ IMAGE_MUTANTS = {
     "a negative x is not looked at": ("offset->x < 0 || ", ""),
     "a negative y is not looked at": ("offset->y < 0 || ", ""),
     "a negative z is not looked at": ("offset->z < 0 ||\n       ", "offset->z < 0 &&\n       "),
-    "the sum of x wraps": ("(uint64_t)offset->x + extent->width", "offset->x + extent->width"),
-    "the sum of y wraps": ("(uint64_t)offset->y + extent->height", "offset->y + extent->height"),
+    "the sum of x wraps": (
+        "(uint64_t)offset->x + extent->width > room_x",
+        "offset->x + extent->width > room_x",
+    ),
+    "the sum of y wraps": (
+        "(uint64_t)offset->y + extent->height > room_y",
+        "offset->y + extent->height > room_y",
+    ),
     "the sum of z wraps": ("(uint64_t)offset->z + extent->depth", "offset->z + extent->depth"),
-    "the texels up to the width are out": ("extent->width > width", "extent->width >= width"),
-    "the texels up to the height are out": ("extent->height > height", "extent->height >= height"),
+    "the texels up to the width are out": ("extent->width > room_x", "extent->width >= room_x"),
+    "the texels up to the height are out": ("extent->height > room_y", "extent->height >= room_y"),
     "the texels up to the depth are out": ("extent->depth > depth", "extent->depth >= depth"),
     "the width is not looked at": (
-        "(uint64_t)offset->x + extent->width > width ||\n       ",
+        "(uint64_t)offset->x + extent->width > room_x ||\n       ",
         "",
     ),
     "the height is not looked at": (
-        "(uint64_t)offset->y + extent->height > height ||\n       ",
+        "(uint64_t)offset->y + extent->height > room_y ||\n       ",
         "",
     ),
     "the depth is not looked at": ("||\n       (uint64_t)offset->z + extent->depth > depth)", ")"),
@@ -868,6 +877,10 @@ IMAGE_MUTANTS = {
 def image_side_functions(patch: str) -> str:
     return "\n".join(
         [
+            c_function(
+                post_image(patch, "src/kosmickrisp/vulkan/kk_cmd_copy.c"),
+                "kk_image_texels_in_image",
+            ),
             c_function(
                 post_image(patch, "src/kosmickrisp/vulkan/kk_cmd_copy.c"),
                 "kk_image_region_in_image",
