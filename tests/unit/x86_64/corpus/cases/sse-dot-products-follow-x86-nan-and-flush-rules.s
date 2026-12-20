@@ -44,6 +44,7 @@ _start:
 	dpps $0x7f, %xmm7, %xmm6
 	hlt
 
+uml_corpus_text_end:
 	.balign 16
 flush_to_zero:
 	.long 0x9f80

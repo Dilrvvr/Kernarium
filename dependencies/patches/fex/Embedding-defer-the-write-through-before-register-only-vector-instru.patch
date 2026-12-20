@@ -1,0 +1,163 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 17:10:49 +0900
+Subject: [PATCH] Embedding: defer the write-through before register-only
+ vector instructions
+
+An embedded translation publishes every register to the context before
+each guest instruction, so that an exception reports the state at the
+start of the faulting instruction, and keeps the registers that have no
+host register cached. A 256-bit sequence therefore stored the high half
+of every register it wrote after each instruction that wrote it, though
+the next instruction wrote the register again or read it from the cache.
+
+A 256-bit instruction that names only registers, whose handler emits
+nothing that faults or leaves the block, now publishes the static
+registers only. The non-static registers it leaves stay cached and
+unwritten until the next instruction that can fault or leave the block,
+or the end of the block, publishes them; that instruction sees the same
+context as before. The list of such instructions is closed and names the
+AES round, carry-less multiplication, bitwise, shuffle, move and insert
+handlers. A 128-bit instruction keeps the publish: its high half is zero
+and stores faster at once. Full SMC detection checks code after the
+publish, so it keeps the publish before every instruction.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ FEXCore/Source/Interface/Core/Core.cpp        | 10 +++-
+ .../Source/Interface/Core/OpcodeDispatcher.h  | 18 ++++++-
+ .../Core/OpcodeDispatcher/AVX_128.cpp         | 53 +++++++++++++++++++
+ 3 files changed, 78 insertions(+), 3 deletions(-)
+
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index 282d8139458dddd976024ac998bf4cf09878e29d..a49a42814b7bac7df83e2a44897514fce5c140f6 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -670,8 +670,16 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
+         // An embedding host reports guest exceptions with the state at the
+         // start of the faulting instruction, so publish earlier writes to the
+         // context before recording this instruction's RIP.
++        //
++        // An instruction that touches only registers and cannot leave the
++        // block keeps the non-static registers it leaves in the cache: the
++        // next instruction that can fault or leave publishes them.
+         using RegisterCacheFlush = FEXCore::IR::OpDispatchBuilder::RegisterCacheFlush;
+-        Thread->OpDispatcher->FlushRegisterCache(Embedded ? RegisterCacheFlush::WriteThrough : RegisterCacheFlush::SRAOnly);
++        const bool DefersWriteThrough = Embedded && Config.SMCChecks != FEXCore::Config::CONFIG_SMC_FULL && !Block.ForceFullSMCDetection &&
++                                        Thread->OpDispatcher->CanDeferWriteThrough(TableInfo, DecodedInfo);
++        Thread->OpDispatcher->FlushRegisterCache(!Embedded         ? RegisterCacheFlush::SRAOnly :
++                                                 DefersWriteThrough ? RegisterCacheFlush::DeferredWriteThrough :
++                                                                      RegisterCacheFlush::WriteThrough);
+ 
+         if (ExtendedDebugInfo || Embedded || Thread->OpDispatcher->CanHaveSideEffects(TableInfo, DecodedInfo)) {
+           IR::Ref Start = Thread->OpDispatcher->_GuestOpcode(InstAddress - GuestRIP);
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
+index 303249faab79f30762f0c1870a6c71b7c4b8f642..b803d82e31ac7b53fe8e258a664b7daa7b8b4755 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
+@@ -285,6 +285,14 @@ public:
+     return CanHaveSideEffects;
+   }
+ 
++  // Whether the instruction, which Embedded dispatches after a write-through
++  // of the register cache, leaves the guest's registers in the host's
++  // registers and nowhere else until the next instruction that can fault or
++  // leave the block: it names only registers, and its handler emits nothing
++  // that exits. The list is closed; an instruction not named here publishes
++  // every register before it.
++  bool CanDeferWriteThrough(const FEXCore::X86Tables::X86InstInfo* TableInfo, FEXCore::X86Tables::DecodedOp Op) const;
++
+   template<typename F>
+   void ForeachDirection(F&& Routine) {
+     // Otherwise, prepare to branch.
+@@ -1236,12 +1244,18 @@ public:
+     _StoreContext(Size, Class, Value, Offset);
+   }
+ 
+-  enum class RegisterCacheFlush { All, SRAOnly, MMXOnly, WriteThrough };
++  // WriteThrough publishes every register to the context while it keeps the
++  // non-static ones cached. DeferredWriteThrough does the same for the static
++  // registers only: the non-static ones stay cached and unwritten, for an
++  // instruction that cannot fault or leave the block (CanDeferWriteThrough)
++  // before the next WriteThrough or All publishes them.
++  enum class RegisterCacheFlush { All, SRAOnly, MMXOnly, WriteThrough, DeferredWriteThrough };
+ 
+   void FlushRegisterCache(RegisterCacheFlush Mode = RegisterCacheFlush::All) {
+     const bool SRAOnly = Mode == RegisterCacheFlush::SRAOnly;
+     const bool MMXOnly = Mode == RegisterCacheFlush::MMXOnly;
+     const bool WriteThrough = Mode == RegisterCacheFlush::WriteThrough;
++    const bool Deferred = Mode == RegisterCacheFlush::DeferredWriteThrough;
+     // At block boundaries, fix up the carry flag.
+     if (!SRAOnly) {
+       RectifyCarryInvert(CFInvertedABI);
+@@ -1276,7 +1290,7 @@ public:
+     constexpr uint64_t FPRMask = ((1ull << (FPR15Index - FPR0Index + 1)) - 1) << FPR0Index;
+     constexpr uint64_t SRAMask = GPRMask | FPRMask;
+     constexpr uint64_t MMXMask = ((1ull << (MM7Index - MM0Index + 1)) - 1) << MM0Index;
+-    const uint64_t Mask = SRAOnly ? SRAMask : MMXOnly ? MMXMask : ~0ULL;
++    const uint64_t Mask = (SRAOnly || Deferred) ? SRAMask : MMXOnly ? MMXMask : ~0ULL;
+     uint64_t Bits = RegCache.Written & Mask;
+     if (WriteThrough) {
+       Bits &= ~RegCache.WrittenBack;
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/AVX_128.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/AVX_128.cpp
+index bfc81cba6f0e6333a1637c4093e2d5f07345b168..840919bef5ee2cf8312ec4348c89f3eaf156d9bc 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/AVX_128.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/AVX_128.cpp
+@@ -2573,4 +2573,57 @@ void OpDispatchBuilder::AVX128_VCVTNEPS2BF16(OpcodeArgs) {
+   AVX128_StoreResult_WithOpSize(Op, Op->Dest, Result);
+ }
+ 
++bool OpDispatchBuilder::CanDeferWriteThrough(const FEXCore::X86Tables::X86InstInfo* TableInfo, FEXCore::X86Tables::DecodedOp Op) const {
++  if (!CTX->Embedded || !Is64BitMode || !TableInfo) {
++    return false;
++  }
++
++  if (TableInfo->Flags & (X86Tables::InstFlags::FLAGS_DEBUG_MEM_ACCESS | X86Tables::InstFlags::FLAGS_SETS_RIP | X86Tables::InstFlags::FLAGS_BLOCK_END)) {
++    return false;
++  }
++
++  // Only a 256-bit result has high-half data worth keeping out of the context:
++  // a 128-bit result's zero high half is cheaper to store at once than to defer.
++  if (X86Tables::DecodeFlags::GetSizeDstFlags(Op->Flags) != X86Tables::DecodeFlags::SIZE_256BIT) {
++    return false;
++  }
++
++  // A memory operand can fault, and a lock prefix makes the instruction a
++  // memory access whatever its operands are.
++  auto RegisterOnly = [](const X86Tables::DecodedOperand& Operand) { return Operand.IsNone() || Operand.IsGPR() || Operand.IsLiteral(); };
++  if ((Op->Flags & X86Tables::DecodeFlags::FLAG_LOCK) || !RegisterOnly(Op->Dest) || !RegisterOnly(Op->Src[0]) || !RegisterOnly(Op->Src[1]) ||
++      !RegisterOnly(Op->Src[2])) {
++    return false;
++  }
++
++  const auto Fn = TableInfo->OpcodeDispatcher.OpDispatch;
++  if (!Fn) {
++    return false;
++  }
++
++  // Integer vector handlers that emit vector operations and context stores
++  // and nothing that leaves the block.
++  using Handler = X86Tables::OpDispatchPtr;
++  const Handler Handlers[] = {
++    &OpDispatchBuilder::AVX128_VAESEnc,
++    &OpDispatchBuilder::AVX128_VAESEncLast,
++    &OpDispatchBuilder::AVX128_VAESDec,
++    &OpDispatchBuilder::AVX128_VAESDecLast,
++    &OpDispatchBuilder::AVX128_VectorXOR,
++    &OpDispatchBuilder::Bind<&OpDispatchBuilder::AVX128_VectorALU, IR::OP_VAND, OpSize::i128Bit>,
++    &OpDispatchBuilder::Bind<&OpDispatchBuilder::AVX128_VectorALU, IR::OP_VOR, OpSize::i128Bit>,
++    &OpDispatchBuilder::AVX128_VPSHUFB,
++    &OpDispatchBuilder::AVX128_VMOVAPS,
++    &OpDispatchBuilder::AVX128_VINSERT,
++  };
++  for (const auto Allowed : Handlers) {
++    if (Fn == Allowed) {
++      return true;
++    }
++  }
++
++  // Without PMULL on 128 bits the handler raises an undefined instruction.
++  return Fn == &OpDispatchBuilder::AVX128_VPCLMULQDQ && CTX->HostFeatures.SupportsPMULL_128Bit;
++}
++
+ } // namespace FEXCore::IR

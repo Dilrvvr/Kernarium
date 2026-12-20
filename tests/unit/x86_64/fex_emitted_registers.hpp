@@ -36,10 +36,12 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace uml::testing::fex {
@@ -63,6 +65,16 @@ public:
 				state.original.InvalidateInstructionCache,
 		});
 		state.installed = true;
+	}
+
+	/* Called for every block that parses, with its guest RIP, its code
+	 * words and which of them the walk reached. */
+	using Observer = std::function<void(std::uint64_t rip,
+		const std::uint32_t *words, const std::vector<bool> &reached)>;
+
+	void observe(Observer observer)
+	{
+		observer_ = std::move(observer);
 	}
 
 	/* Checks every block placed since the previous call. */
@@ -242,6 +254,8 @@ private:
 			if (!overlap)
 				break;
 		}
+		if (observer_)
+			observer_(rip, words, reached);
 		for (std::size_t index = 0; index < count; ++index) {
 			if (!reached[index])
 				continue;
@@ -358,6 +372,7 @@ private:
 	std::size_t code_words_{};
 	std::size_t reached_words_{};
 	std::size_t failures_{};
+	Observer observer_;
 };
 
 } // namespace uml::testing::fex

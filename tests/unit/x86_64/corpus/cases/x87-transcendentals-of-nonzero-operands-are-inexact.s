@@ -91,6 +91,7 @@ _start:
 	movl 0x168(%r9), %r15d
 	xorl %r9d, %r9d
 	hlt
+uml_corpus_text_end:
 	.p2align 4
 two_minus_70:
 	.quad 0x8000000000000000

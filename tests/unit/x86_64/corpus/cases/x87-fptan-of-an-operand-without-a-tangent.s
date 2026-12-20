@@ -86,6 +86,7 @@ _start:
 	movq 0x148(%r9), %r11
 	xorl %r9d, %r9d
 	hlt
+uml_corpus_text_end:
 	.p2align 4
 plus_infinity:
 	.quad 0x8000000000000000
