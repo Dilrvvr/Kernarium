@@ -12,10 +12,8 @@ DEBIAN_SUITE=trixie
 # stood at that moment, not whatever the mirror serves on the day of the build.
 DEBIAN_SNAPSHOT=20261219T203502Z
 DEBIAN_MIRROR=https://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT
-LTP_TAG=20260930
-# The commit the release tag peels to; the clone must land on it.
-LTP_COMMIT=2279d708c817db657611a30c427c7d06c4360049
-LTP_REPOSITORY=https://github.com/linux-test-project/ltp.git
+# LTP_TAG, LTP_COMMIT and LTP_REPOSITORY, shared with the arm64 producer.
+. "$SCRIPT_DIR/../ltp-release.env"
 
 fail() {
 	printf '%s\n' "tools/rootfs/ltp-x86_64/build.sh: $*" >&2

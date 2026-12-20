@@ -11,22 +11,28 @@ import pathlib
 import re
 import unittest
 
-PRODUCER = pathlib.Path(__file__).resolve().parents[3] / "tools/rootfs/ltp-x86_64"
+ROOTFS = pathlib.Path(__file__).resolve().parents[3] / "tools/rootfs"
+PRODUCER = ROOTFS / "ltp-x86_64"
 SCRIPT = (PRODUCER / "build.sh").read_text(encoding="utf-8")
 README = (PRODUCER / "README.md").read_text(encoding="utf-8")
+RELEASE = (ROOTFS / "ltp-release.env").read_text(encoding="utf-8")
 
 
 def pin(name: str) -> str:
-    match = re.search(rf"^{name}=(\S+)$", SCRIPT, re.MULTILINE)
-    if match is None:
-        raise AssertionError(f"build.sh has no {name} assignment")
-    return match.group(1)
+    """The value of a pin in build.sh or in the release file it sources."""
+    for text in (SCRIPT, RELEASE):
+        match = re.search(rf"^{name}=(\S+)$", text, re.MULTILINE)
+        if match is not None:
+            return match.group(1)
+    raise AssertionError(f"neither build.sh nor ltp-release.env assigns {name}")
 
 
 class ProducerPinTests(unittest.TestCase):
     def test_the_release_tag_is_pinned_to_a_commit_and_the_clone_is_checked(self) -> None:
+        self.assertIn('. "$SCRIPT_DIR/../ltp-release.env"', SCRIPT)
         self.assertRegex(pin("LTP_TAG"), r"^[0-9]{8}$")
         self.assertRegex(pin("LTP_COMMIT"), r"^[0-9a-f]{40}$")
+        self.assertNotRegex(SCRIPT, r"(?m)^LTP_(TAG|COMMIT)=")
         clone = SCRIPT.index('git clone --quiet --depth 1 --branch "$LTP_TAG"')
         check = SCRIPT.index('rev-parse HEAD)" = "$LTP_COMMIT"')
         copy = SCRIPT.index('sudo cp -a "$work_dir/ltp"')
