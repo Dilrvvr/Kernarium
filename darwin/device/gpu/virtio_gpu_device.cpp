@@ -3859,6 +3859,11 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
                 scanoutMappingSize_ = mappingSize;
             }
 
+            /* As for a 2-D resource: a display that converts a frame's
+             * colours needs the whole of it. */
+            const auto fallbackDamage =
+                UML_GPU_DISPLAY.needsFullCpuFallbackFor(description_) ?
+                scanoutRectangle_ : *damage;
             try {
                 const auto* pixels = static_cast<const std::uint8_t*>(
                     scanoutMapping_);
@@ -3871,12 +3876,12 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
                     scanoutHeight_,
                     scanoutStride_,
                     scanoutFormat_,
-                    damage->x,
-                    damage->y,
-                    damage->x - scanoutRectangle_.x,
-                    damage->y - scanoutRectangle_.y,
-                    damage->width,
-                    damage->height,
+                    fallbackDamage.x,
+                    fallbackDamage.y,
+                    fallbackDamage.x - scanoutRectangle_.x,
+                    fallbackDamage.y - scanoutRectangle_.y,
+                    fallbackDamage.width,
+                    fallbackDamage.height,
                     description_);
             } catch (const std::bad_alloc&) {
                 return response(

@@ -59,6 +59,10 @@ public:
     int contexts {};
     int blobScanouts {};
     int updates {};
+    /* Whether the display asks for the whole of a frame, as a display does
+     * that converts colours; and the source rectangle of its last update. */
+    bool needsWholeFrame {};
+    protocol::GpuRectangle lastUpdate {};
     bool scanoutActive {};
 
     [[nodiscard]] int count(Kind kind) const
@@ -96,6 +100,12 @@ public:
         std::uint32_t rectangleHeight,
         const FrameDescription&) override
     {
+        lastUpdate = {
+            .x = sourceX,
+            .y = sourceY,
+            .width = rectangleWidth,
+            .height = rectangleHeight,
+        };
         for (std::uint32_t row = 0; row < rectangleHeight; ++row) {
             const auto from =
                 static_cast<std::size_t>(sourceY + row) * sourceRowBytes +
@@ -254,7 +264,7 @@ public:
     }
     [[nodiscard]] bool needsFullCpuFallback() const noexcept override
     {
-        return false;
+        return needsWholeFrame;
     }
     void recordCpuFallbackFrame() noexcept override {}
     [[nodiscard]] int createFenceAndWait(std::uint32_t, std::uint32_t,
@@ -500,6 +510,40 @@ void aVenusBlobScanoutIsCopiedFromItsMapping()
     require(renderer.framebuffer[5] == pixels[5]);
 }
 
+/* The part of a frame a flush leaves alone is in the colour class of the
+ * frame before it, so a display that converts colours is given the whole
+ * frame, as for a 2-D resource; any other display is given the damage. */
+void aMappedBlobFlushIsWholeWhereTheDisplayNeedsIt()
+{
+    for (const bool wholeFrame : {false, true}) {
+        SoftwareRenderer renderer;
+        renderer.needsWholeFrame = wholeFrame;
+        VirtioGpuDevice device {renderer, noGuestReads, noGuestMappings};
+        constexpr std::uint32_t blob = 0x515;
+        scanOut(device, renderer, blob);
+        auto& pixels = renderer.blobs.at(blob);
+        for (std::size_t at = 0; at < side * stride; ++at)
+            pixels[at] = static_cast<std::uint8_t>(at * 5U + 1U);
+        auto flush = flushOf(blob);
+        flush.rectangle = {.x = 2, .y = 3, .width = 3, .height = 2};
+        requireOk(device, requestBytes(flush));
+        require(renderer.updates == 1, "the flush copied nothing");
+        const auto& copied = renderer.lastUpdate;
+        if (wholeFrame) {
+            require(copied.x == 0 && copied.y == 0 && copied.width == side &&
+                    copied.height == side,
+                "a mapped blob's flush was not the whole frame");
+            require(std::memcmp(renderer.framebuffer.data(), pixels.data(),
+                        renderer.framebuffer.size()) == 0,
+                "the display does not hold the whole frame");
+        } else {
+            require(copied.x == 2 && copied.y == 3 && copied.width == 3 &&
+                    copied.height == 2,
+                "a mapped blob's flush was not the damage");
+        }
+    }
+}
+
 void releasingTheScannedOutBlobUnmapsItFirst()
 {
     SoftwareRenderer renderer;
@@ -644,6 +688,7 @@ int main()
     using namespace uml::gpu::testing;
     theVenusCapsetIsOfferedAndServed();
     aVenusBlobScanoutIsCopiedFromItsMapping();
+    aMappedBlobFlushIsWholeWhereTheDisplayNeedsIt();
     releasingTheScannedOutBlobUnmapsItFirst();
     aScanoutPastItsMappingIsNotCopied();
     theGuestsOwnMappingIsIndependentOfTheScanouts();
