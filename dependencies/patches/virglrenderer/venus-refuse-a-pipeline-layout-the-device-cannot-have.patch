@@ -1,0 +1,132 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 12:04:20 +0900
+Subject: [PATCH] venus: refuse a pipeline layout the device cannot have
+
+vkCreatePipelineLayout refuses, before the driver sees the create info:
+
+- more set layouts than maxBoundDescriptorSets
+  (VUID-VkPipelineLayoutCreateInfo-setLayoutCount-00286);
+- a push constant range that names no stage (stageFlags is a required
+  bitmask), a stage the renderer does not carry
+  (VUID-VkPushConstantRange-stageFlags-parameter), a stage that another
+  range names too (VUID-VkPipelineLayoutCreateInfo-pPushConstantRanges-
+  00292), or an offset or size the limit or the multiple of four rules
+  out (VUID-VkPushConstantRange-offset-00294, -00295, -size-00296,
+  -00297, -00298).
+
+VK_SHADER_STAGE_ALL names every stage, so a range that uses it is served
+and any other range with a stage is not. The non-overlap rule is the
+only bound the specification puts on the number of ranges; it is
+checked from the stage masks, not from a count. A range is never
+dropped or changed: the driver sees the layout the guest wrote or none.
+
+The check runs when a layout is made, never on a bind or a push.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/venus/vkr_pipeline.c |  6 +++++
+ src/venus/vkr_validate.c | 58 ++++++++++++++++++++++++++++++++++++++++
+ src/venus/vkr_validate.h |  8 ++++++
+ 3 files changed, 72 insertions(+)
+
+diff --git a/src/venus/vkr_pipeline.c b/src/venus/vkr_pipeline.c
+index 29494bd26b7cbb932b6a3496c60a833b27aa7228..6262ecc43675d13781806dc05d2c4df03d594717 100644
+--- a/src/venus/vkr_pipeline.c
++++ b/src/venus/vkr_pipeline.c
+@@ -55,6 +55,12 @@ static void
+ vkr_dispatch_vkCreatePipelineLayout(struct vn_dispatch_context *dispatch,
+                                     struct vn_command_vkCreatePipelineLayout *args)
+ {
++   const struct vkr_device *dev = vkr_device_from_handle(args->device);
++
++   if (!vkr_validate_pipeline_layout_create_info(dispatch->data, &dev->limits,
++                                                 args->pCreateInfo))
++      return;
++
+    vkr_pipeline_layout_create_and_add(dispatch->data, args);
+ }
+ 
+diff --git a/src/venus/vkr_validate.c b/src/venus/vkr_validate.c
+index 24ed3fac6fac6f5c5606858378580b54a360ae7b..4065b09f28a6baaed644d4e2edea6b41228d51ef 100644
+--- a/src/venus/vkr_validate.c
++++ b/src/venus/vkr_validate.c
+@@ -247,3 +247,61 @@ vkr_validate_command_buffer_begin_info(struct vkr_context *ctx,
+            vkr_validate_rendering_input_attachment_indices(ctx, limits, command,
+                                                            slots[2].found));
+ }
++
++/* Every stage a push constant range can name: the stages the protocol carries
++ * and the renderer exposes.  VK_SHADER_STAGE_ALL names them all. */
++#define VKR_VALIDATE_ALL_SHADER_STAGES                                                   \
++   (VK_SHADER_STAGE_ALL_GRAPHICS | VK_SHADER_STAGE_COMPUTE_BIT |                         \
++    VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT |                        \
++    VK_SHADER_STAGE_RAYGEN_BIT_KHR | VK_SHADER_STAGE_ANY_HIT_BIT_KHR |                   \
++    VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR | VK_SHADER_STAGE_MISS_BIT_KHR |                 \
++    VK_SHADER_STAGE_INTERSECTION_BIT_KHR | VK_SHADER_STAGE_CALLABLE_BIT_KHR)
++
++bool
++vkr_validate_pipeline_layout_create_info(struct vkr_context *ctx,
++                                         const struct vkr_validate_limits *limits,
++                                         const VkPipelineLayoutCreateInfo *info)
++{
++   static const char command[] = "vkCreatePipelineLayout";
++
++   if (!VKR_VALIDATE(ctx, info->setLayoutCount <= limits->max_bound_descriptor_sets,
++                     command, "VUID-VkPipelineLayoutCreateInfo-setLayoutCount-00286") ||
++       !VKR_VALIDATE(ctx, !info->setLayoutCount || info->pSetLayouts, command,
++                     "VUID-VkPipelineLayoutCreateInfo-pSetLayouts-parameter") ||
++       !VKR_VALIDATE(ctx, !info->pushConstantRangeCount || info->pPushConstantRanges,
++                     command,
++                     "VUID-VkPipelineLayoutCreateInfo-pPushConstantRanges-parameter"))
++      return false;
++
++   /* Every range names a stage, and no stage is named twice, so the ranges
++    * are at most as many as the stages there are. */
++   VkShaderStageFlags named = 0;
++   for (uint32_t i = 0; i < info->pushConstantRangeCount; i++) {
++      const VkPushConstantRange *range = &info->pPushConstantRanges[i];
++      const VkShaderStageFlags stages = range->stageFlags == VK_SHADER_STAGE_ALL
++                                           ? VKR_VALIDATE_ALL_SHADER_STAGES
++                                           : range->stageFlags;
++
++      if (!VKR_VALIDATE(ctx, stages != 0, command,
++                        "VkPushConstantRange stageFlags must not be 0") ||
++          !VKR_VALIDATE(ctx, !(stages & ~VKR_VALIDATE_ALL_SHADER_STAGES), command,
++                        "VUID-VkPushConstantRange-stageFlags-parameter") ||
++          !VKR_VALIDATE(ctx, !(named & stages), command,
++                        "VUID-VkPipelineLayoutCreateInfo-pPushConstantRanges-00292") ||
++          !VKR_VALIDATE(ctx, range->offset < limits->max_push_constants_size, command,
++                        "VUID-VkPushConstantRange-offset-00294") ||
++          !VKR_VALIDATE(ctx, !(range->offset % 4), command,
++                        "VUID-VkPushConstantRange-offset-00295") ||
++          !VKR_VALIDATE(ctx, range->size > 0, command,
++                        "VUID-VkPushConstantRange-size-00296") ||
++          !VKR_VALIDATE(ctx, !(range->size % 4), command,
++                        "VUID-VkPushConstantRange-size-00297") ||
++          !VKR_VALIDATE(ctx,
++                        range->size <= limits->max_push_constants_size - range->offset,
++                        command, "VUID-VkPushConstantRange-size-00298"))
++         return false;
++      named |= stages;
++   }
++
++   return true;
++}
+diff --git a/src/venus/vkr_validate.h b/src/venus/vkr_validate.h
+index c174612869485e92749d25fe462b679976d85dad..d161055e9f81734a06af93018de6d4573231e0ec 100644
+--- a/src/venus/vkr_validate.h
++++ b/src/venus/vkr_validate.h
+@@ -152,4 +152,12 @@ vkr_validate_command_buffer_begin_info(struct vkr_context *ctx,
+                                        VkCommandBufferLevel level,
+                                        const VkCommandBufferBeginInfo *info);
+ 
++/* Creation commands.  Each takes the decoded create info, before the driver
++ * sees it, and returns false after ending the context. */
++
++bool
++vkr_validate_pipeline_layout_create_info(struct vkr_context *ctx,
++                                         const struct vkr_validate_limits *limits,
++                                         const VkPipelineLayoutCreateInfo *info);
++
+ #endif /* VKR_VALIDATE_H */
