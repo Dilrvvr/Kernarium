@@ -9,8 +9,11 @@ does that: its counter advances with the core's clock and a read takes
 longer than a cycle. The embedding keeps the last value in the frame and
 returns the larger of the scaled counter and that value plus one, so each
 read through one frame exceeds the one before it. The frame belongs to
-one cached address space of a vCPU, not to a guest thread, and with a
-scale of zero a single repeat already reaches the next tick's value.
+one cached address space of a vCPU in one execution and floating-point
+mode, not to a guest thread, and with a scale of zero a single repeat
+already reaches the next tick's value. The larger value is exact while
+the last value plus one differs from the scaled counter by less than
+2^63.
 
 The larger value is built from a subtraction and a mask. A compare and a
 select would write the host flags, and a load that faults before the
@@ -20,15 +23,15 @@ output registers are unchanged.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- .../Interface/Core/OpcodeDispatcher.cpp       | 26 +++++++++++++++++++
- FEXCore/include/FEXCore/Core/CoreState.h      |  3 +++
- 2 files changed, 29 insertions(+)
+ .../Interface/Core/OpcodeDispatcher.cpp       | 28 +++++++++++++++++++
+ FEXCore/include/FEXCore/Core/CoreState.h      |  5 ++++
+ 2 files changed, 33 insertions(+)
 
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index 19dc148ab7068abf0a7a346d899e284914f4b552..1012c80ea03524995661ecbe39020b12ab91772f 100644
+index 19dc148ab7068abf0a7a346d899e284914f4b552..c85e95b0550024a35425e37a75b01254df5b7bf0 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-@@ -3477,6 +3477,32 @@ OpDispatchBuilder::CycleCounterPair OpDispatchBuilder::CycleCounter(bool SelfSyn
+@@ -3477,6 +3477,34 @@ OpDispatchBuilder::CycleCounterPair OpDispatchBuilder::CycleCounter(bool SelfSyn
  
    Ref Counter = _CycleCounter(SelfSynchronizingLoads);
    const uint64_t Scale = CTX->Config.TSCScale;
@@ -43,8 +46,10 @@ index 19dc148ab7068abf0a7a346d899e284914f4b552..1012c80ea03524995661ecbe39020b12
 +    // The larger of the two is built from a subtraction and a mask rather
 +    // than a compare and a select: those write the host flags, and a guest
 +    // load that faults before the next write of every flag would then save
-+    // the comparison's flags in place of the guest's. The difference stays
-+    // below 2^63 while the scaled counter does.
++    // the comparison's flags in place of the guest's. The result is the larger
++    // of Scaled and Last + 1 exactly while Last + 1 - Scaled, as a true
++    // difference, lies in [-2^63, 2^63); beyond that the sign picks the wrong
++    // side, and the counter needs at least 190 years from zero to get there.
 +    constexpr auto Last = offsetof(Core::CpuStateFrame, Embedder.TimestampLast);
 +    Ref Scaled = Scale ? _Lshl(OpSize::i64Bit, Counter, Constant(Scale)) : Counter;
 +    Ref Previous = _LoadContextGPR(OpSize::i64Bit, Last);
@@ -62,15 +67,17 @@ index 19dc148ab7068abf0a7a346d899e284914f4b552..1012c80ea03524995661ecbe39020b12
      // The scaled counter is Counter << Scale. Its low half is the low half of
      // the counter shifted, and its high half is bits [32 - Scale, 64 - Scale)
 diff --git a/FEXCore/include/FEXCore/Core/CoreState.h b/FEXCore/include/FEXCore/Core/CoreState.h
-index 49d1ac0fa8dce39c93c2f6578db3f4161ef324b7..631930877a096b7e3e2661183f783c20dd9adf0a 100644
+index 49d1ac0fa8dce39c93c2f6578db3f4161ef324b7..9bae6bc90f2fd81433eac8fd59086869a8a9b5bb 100644
 --- a/FEXCore/include/FEXCore/Core/CoreState.h
 +++ b/FEXCore/include/FEXCore/Core/CoreState.h
-@@ -783,6 +783,9 @@ struct CpuStateFrame {
+@@ -783,6 +783,11 @@ struct CpuStateFrame {
      uint32_t PublishAfter {};
      // Whether userspace RDTSC and RDTSCP must raise #GP (CR4.TSD).
      uint32_t TimestampFaults {};
-+    // The last value RDTSC or RDTSCP returned on this thread, which the next
-+    // read exceeds: the host counter ticks more slowly than a guest reads.
++    // The last value RDTSC or RDTSCP returned through this frame, which the next
++    // read through it exceeds: the host counter ticks more slowly than a guest
++    // reads. A frame is one cached address space of a vCPU in one execution and
++    // floating-point mode, so a guest thread can read through another frame.
 +    alignas(8) uint64_t TimestampLast {};
      // Bounce buffer for an access that crosses a guest page, an ordered
      // access across a 16-byte granule, and the copy of a locked operand
