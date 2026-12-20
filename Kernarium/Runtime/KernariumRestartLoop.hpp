@@ -408,6 +408,10 @@ private:
          * link. */
         machine.stopBoot();
         machine.resetLink();
+        /* A quit that came while the services stopped is the user's, not the
+         * loop's: the session record must not say the loop ended it. */
+        if (machine.stopRequested())
+            return 0;
         if (!guard.may_restart(machine.now(), end.completion)) {
             const std::string stopped =
                 "the guest " + guard.end_message() + "; not booting it again";

@@ -649,6 +649,22 @@ void fiveEarlyRestartsInARowEndTheLoopWithItsOwnResult()
             "the memory-refused result collides with another result");
 }
 
+void aStopThatArrivesAsTheLastGuestsServicesEndIsTheUsersNotTheLoops()
+{
+    FakeMachine machine;
+    machine.script = {restarts("", 3s)};
+    // The fifth guest ends the loop; the quit arrives while its services stop.
+    machine.onCall = [](FakeMachine& self, const std::string& call) {
+        if (call == "stop-services" && self.count("stop-services") == 5U)
+            self.stop.store(true);
+    };
+    require(kernarium::restart::run(machine, quickly) == 0,
+            "a quit during the last guest's stop did not end as the user's");
+    require(machine.count("loop-stopped") == 0U,
+            "the session record was told that the loop stopped a guest the "
+            "user quit");
+}
+
 /* The status the library returns for a run the host refused for want of
  * memory, and the one it returns for a failed allocation of its own, which
  * is the same number. */
@@ -1085,6 +1101,8 @@ const uml::testing::NamedTest tests[] {
         aHoldThatArrivesWhileTheFirstBootIsBuiltDoesNotKeepItBack},
     {"five-early-restarts-end-the-loop",
         fiveEarlyRestartsInARowEndTheLoopWithItsOwnResult},
+    {"a-stop-as-the-last-guests-services-end-is-the-users-not-the-loops",
+        aStopThatArrivesAsTheLastGuestsServicesEndIsTheUsersNotTheLoops},
     {"a-fifteen-second-boot-resets-the-count",
         aBootThatLastsFifteenSecondsResetsTheCount},
     {"an-android-guest-restarting-at-once-ends-at-five",
