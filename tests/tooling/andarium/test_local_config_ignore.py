@@ -34,6 +34,7 @@ IGNORED = (
     "Andarium/Config/Developer.local.xcconfig",
     "Andarium/Config/Arbitrary.local.xcconfig",
     "GuestHost/Config/Signing.local.xcconfig",
+    "GuestHost/Config/Update.local.xcconfig",
     "Andarium/Config/Local/x-logo.svg",
 )
 
