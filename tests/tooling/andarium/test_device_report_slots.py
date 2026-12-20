@@ -2034,8 +2034,8 @@ PLUMBING = {
     "tests/integration/support/andarium.py",
 }
 IMPORTS_PLUMBING = {"ios_device", "ios_jit_debugger"}
-# Importing only these from the plumbing reads a type, it starts nothing.
-HARMLESS_IMPORTS = {"DeviceError"}
+# Importing only these from the plumbing reads a type or the device route's name, it starts nothing.
+HARMLESS_IMPORTS = {"DeviceError", "device_route"}
 
 
 def callee(node: ast.Call) -> str | None:
