@@ -9037,7 +9037,7 @@ class BootCommand(unittest.TestCase):
 
     def test_a_disk_path_the_kernel_command_line_would_split_is_refused(self) -> None:
         for name in (
-            "/Users/someone/Library/Application Support/data.img",
+            "/support dir/Application Support/data.img",
             "/tab\tbed/data.img",
             "/line\nbreak/data.img",
             '/quoted"/data.img',
@@ -9057,11 +9057,11 @@ class BootCommand(unittest.TestCase):
                 ):
                     boot.command(Path("/emulator"), rootfs, userdata, "8G", "graphical.target", [])
         self.assertIn(
-            "ubd1=/Volumes/data-1_a.b/disk.img",
+            "ubd1=/mnt/data-1_a.b/disk.img",
             boot.command(
                 Path("/emulator"),
                 Path("/root.erofs"),
-                Path("/Volumes/data-1_a.b/disk.img"),
+                Path("/mnt/data-1_a.b/disk.img"),
                 "8G",
                 "graphical.target",
                 [],
