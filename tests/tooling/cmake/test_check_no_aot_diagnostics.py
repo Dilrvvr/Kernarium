@@ -46,6 +46,9 @@ MEASURE_SYMBOL = b"__ZN3uml3cpu5arm6422register_jit_measurementEPKNS1_14JitMeasu
     16
 )
 MEASURE_STRING = b"JITMEAS %s wall=%llu\0" + bytes(16)
+# Deckarium's session capture build (Deckarium/Deckarium/Live/Capture): the
+# marker string its session start line writes. The stock app holds none.
+CAPTURE_STRING = b"DECKARIUM_SESSION_CAPTURE_BUILD\0" + bytes(16)
 # The executor's own names, which the measurement build adds to and the
 # product holds as they are.
 EXECUTOR = b"__ZN3uml3cpu5arm6410JitExecutor9run_blockEv" + bytes(16)
@@ -110,6 +113,11 @@ def main() -> int:
         measure_bundle = root / "Measure.app" / "Frameworks" / "Measure.framework"
         measure_bundle.mkdir(parents=True)
         (measure_bundle / "Measure").write_bytes(MACHO + MEASURE_STRING)
+        capture = root / "capture.o"
+        capture.write_bytes(MACHO + CAPTURE_STRING)
+        capture_app = root / "Capture.app" / "Capture"
+        capture_app.parent.mkdir()
+        capture_app.write_bytes(MACHO + CLEAN + CAPTURE_STRING)
         both = root / "both.o"
         both.write_bytes(MACHO + SYMBOL + MEASURE_STRING)
         audit_objects = []
@@ -217,6 +225,39 @@ def main() -> int:
                 1,
                 "3aot11diagnostics",
                 ("--allow-jit-measurement",),
+            ),
+            (
+                "session capture build",
+                [capture],
+                1,
+                "session capture build (DECKARIUM_SESSION_CAPTURE_BUILD)",
+            ),
+            (
+                "session capture in an application",
+                [root / "Capture.app"],
+                1,
+                "session capture build",
+            ),
+            (
+                "session capture is not a measurement build",
+                [capture],
+                1,
+                "session capture build",
+                ("--allow-jit-measurement",),
+            ),
+            (
+                "session capture named by the packaging",
+                [capture, root / "Capture.app"],
+                0,
+                "no AOT diagnostics or JIT measurement build in 2",
+                ("--allow-session-capture",),
+            ),
+            (
+                "the capture allowance does not cover the diagnostics build",
+                [symbol],
+                1,
+                "3aot11diagnostics",
+                ("--allow-session-capture",),
             ),
             ("the AOT diagnostics build has its own failure", [both], 1, "3aot11diagnostics"),
             *(
