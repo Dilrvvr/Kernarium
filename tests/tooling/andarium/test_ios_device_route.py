@@ -108,7 +108,9 @@ class Seam(Routed):
             [str(self.route), "device", "info", "lockState"],
         )
         # the JIT debugger's own name for the same builder
-        self.assertEqual(ios_jit_debugger.device_command("device", "x"), [str(self.route), "device", "x"])
+        self.assertEqual(
+            ios_jit_debugger.device_command("device", "x"), [str(self.route), "device", "x"]
+        )
         os.environ.pop(ios_device.ROUTE_VARIABLE)
         self.assertEqual(ios_jit_debugger.device_command("device", "x")[:2], ["xcrun", "devicectl"])
 
@@ -188,9 +190,12 @@ class Reports(Routed):
             self.run_preflight()
 
     def test_unset_the_store_is_counted_as_before(self) -> None:
-        with mock.patch.object(ios_device_reports, "DeviceStore") as store, mock.patch.object(
-            ios_device_reports, "ensure_report_slots", return_value="slots"
-        ) as ensure:
+        with (
+            mock.patch.object(ios_device_reports, "DeviceStore") as store,
+            mock.patch.object(
+                ios_device_reports, "ensure_report_slots", return_value="slots"
+            ) as ensure,
+        ):
             result = ios_device_reports.preflight(self.options(), [])
         self.assertEqual(result, "slots")
         store.assert_called_once_with("routed")
@@ -200,7 +205,9 @@ class Reports(Routed):
 
 class Alert(Routed):
     def test_unset_the_host_is_this_macs_client(self) -> None:
-        self.assertEqual(tuple(ios_device_alert.host_command()), tuple(ios_device_alert.HOST_COMMAND))
+        self.assertEqual(
+            tuple(ios_device_alert.host_command()), tuple(ios_device_alert.HOST_COMMAND)
+        )
 
     def test_routed_the_question_goes_to_the_routes_host(self) -> None:
         self.use_route()
@@ -208,8 +215,18 @@ class Alert(Routed):
         reading = ios_device_alert.read_alert("routed", seconds=30)
         self.assertEqual(
             self.calls(),
-            [["host", "--device", "routed", "--bundle", "com.apple.springboard",
-              "--timeout", "60", "tree"]],
+            [
+                [
+                    "host",
+                    "--device",
+                    "routed",
+                    "--bundle",
+                    "com.apple.springboard",
+                    "--timeout",
+                    "60",
+                    "tree",
+                ]
+            ],
         )
         self.assertIsNotNone(reading)
 
@@ -224,7 +241,9 @@ class Summaries(Routed):
 
     def test_the_android_runner_names_its_wall_clock_fields(self) -> None:
         runner = android_runner
-        self.assertEqual(runner.ROUTED_WALL_CLOCK, ("seconds", "boot_seconds", "waited_for_active_seconds"))
+        self.assertEqual(
+            runner.ROUTED_WALL_CLOCK, ("seconds", "boot_seconds", "waited_for_active_seconds")
+        )
         run = object.__new__(runner.Run)
         run.summary = {}
         run.problems = []
@@ -235,7 +254,10 @@ class Summaries(Routed):
         self.assertNotIn("device_route", run.summary)
         self.use_route()
         run.write_summary()
-        self.assertEqual(run.summary["device_route"]["wall_clock_includes_the_hop"], list(runner.ROUTED_WALL_CLOCK))
+        self.assertEqual(
+            run.summary["device_route"]["wall_clock_includes_the_hop"],
+            list(runner.ROUTED_WALL_CLOCK),
+        )
         self.assertFalse(run.summary["device_route"]["comparable_wall_clock"])
 
     def workload_summary(self) -> dict:
@@ -264,7 +286,14 @@ class Summaries(Routed):
                 stack.enter_context(patch)
             with contextlib.redirect_stdout(io.StringIO()):
                 status = runner.main(
-                    ["--device", "routed", "--script", str(script), "--artifact-root", str(artifact_root)]
+                    [
+                        "--device",
+                        "routed",
+                        "--script",
+                        str(script),
+                        "--artifact-root",
+                        str(artifact_root),
+                    ]
                 )
         self.assertEqual(status, 0)
         (summary,) = artifact_root.glob("*/summary.json")
@@ -284,8 +313,16 @@ class JitDebugger(Routed):
         errors = io.StringIO()
         with contextlib.redirect_stderr(errors):
             status = ios_jit_debugger.main(
-                ["--device", "routed", "--bundle-id", "com.example.app", "--process-name", "app",
-                 "--log", str(self.folder / "log")]
+                [
+                    "--device",
+                    "routed",
+                    "--bundle-id",
+                    "com.example.app",
+                    "--process-name",
+                    "app",
+                    "--log",
+                    str(self.folder / "log"),
+                ]
             )
         self.assertEqual(status, 2)
         self.assertIn("device route", errors.getvalue())
