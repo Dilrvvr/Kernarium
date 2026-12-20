@@ -2,8 +2,8 @@
 """The command line of a mutation test that CTest runs as several shards side by side.
 
 The icon renderer and the app shortcuts command tests compile and run a Java test on a copy of the
-sources for each mutation (about a hundred javac and java runs, each a case of its own), so CTest
-runs each of them as several processes. The test script takes:
+sources for each mutation (about a hundred javac and java runs, each a case of its own, a mutant run on
+the rows it must fail and no others), so CTest runs each of them as several processes. The test script takes:
 
   (no argument)          every case, as before
   --shard INDEX/COUNT    the cases of one shard (INDEX counts from 0)
