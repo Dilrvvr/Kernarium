@@ -2727,6 +2727,84 @@ void theBytesKeptForAKeyAreBounded()
     });
 }
 
+/* The bytes kept for a request are counted with what the device says it
+ * belongs to: a request that carries a thousand owners costs the server
+ * what they take, so that five of them, which fit 4 MiB without the owners,
+ * do not, and the fifth stays in its ring until the key is free.
+ * Mutant: the owners of a request are not counted in what it costs. */
+void theBytesKeptForTheOwnersOfARequestAreCounted()
+{
+    constexpr std::size_t requests = 5;
+    constexpr std::uint32_t length = 836'308;
+    auto device = std::make_unique<KeyedRequestDevice>();
+    auto* recorder = device.get();
+    device->keysOfAll({1});
+    std::vector<std::uint64_t> owners(1000);
+    for (std::size_t owner = 0; owner < owners.size(); ++owner)
+        owners[owner] = owner + 1U;
+    device->ownersOf(0x5b, owners);
+    device->busy(1, true);
+    VhostUserServer server {std::move(device)};
+    SplitRing ring;
+    const ScratchBacking large {memoryBackingName, 1U << 20U};
+    void* const mapped = ::mmap(
+        nullptr, 1U << 20U, PROT_READ | PROT_WRITE, MAP_SHARED, large.descriptor(), 0);
+    require(mapped != MAP_FAILED, "mmap");
+    std::memset(mapped, 0x5c, 1U << 20U);
+    require(::munmap(mapped, 1U << 20U) == 0);
+    constexpr std::uint64_t largeGuestBase = 0x10'0000;
+    std::array<protocol::VirtqueueDescriptor, requests> descriptors {};
+    for (auto& descriptor : descriptors) {
+        descriptor = {
+            .address = largeGuestBase,
+            .length = length,
+            .flags = 0,
+            .next = 0,
+        };
+    }
+    const std::array<std::uint16_t, requests> heads {0, 1, 2, 3, 4};
+    ring.writeDescriptors(descriptors);
+    ring.writeHeads(heads);
+
+    withServerConnection(server, [&](int socket) {
+        negotiateProtocolFeatures(socket, protocol::protocolFeatureReplyAck);
+        const std::array regions {
+            protocol::MemoryRegion {
+                .guestAddress = SplitRing::guestBase,
+                .size = SplitRing::size,
+                .userAddress = SplitRing::userBase,
+                .mmapOffset = 0,
+            },
+            protocol::MemoryRegion {
+                .guestAddress = largeGuestBase,
+                .size = 1U << 20U,
+                .userAddress = 0x2000'0000,
+                .mmapOffset = 0,
+            },
+        };
+        const std::array memoryDescriptors {ring.descriptor(), large.descriptor()};
+        sendRequestAndReadAcknowledgement(
+            socket,
+            protocol::VhostRequest::setMemTable,
+            memoryTablePayload(regions),
+            memoryDescriptors);
+        const auto channels = startQueue(socket, ring);
+        ring.setAvailableIndex(requests);
+        writeKick(channels.kick);
+        awaitCondition([&] { return recorder->offers() >= requests; });
+        std::this_thread::sleep_for(std::chrono::milliseconds {200});
+        const auto refusals = recorder->refusals();
+        require(refusals.size() == 1 && refusals.front().parked.at(1).requests == requests - 1U,
+                "the owners of the requests kept were not counted in what they cost");
+
+        recorder->busy(1, false);
+        awaitCondition([&] { return ring.usedIndex() == requests; });
+        std::this_thread::sleep_for(std::chrono::milliseconds {200});
+        require(ring.usedIndex() == requests && recorder->calls().size() == requests,
+                "a request was answered twice or not at all");
+    });
+}
+
 /* A gate that closes while requests wait for a key leaves the requests behind
  * them in their ring: none is offered to the device as held, which would answer
  * or keep it ahead of what waits. When the gate opens, and the key is free,
@@ -4759,6 +4837,7 @@ void runVhostUserProtocolTests()
     aBusyKeyKeepsItsRequestsInOrderAndNotTheOthers();
     aRequestOfTwoKeysWaitsForBothAndHoldsBackTheLater();
     theBytesKeptForAKeyAreBounded();
+    theBytesKeptForTheOwnersOfARequestAreCounted();
     aClosedGateKeepsLaterRequestsBehindThoseThatWaitForAKey();
     aDiscardingGateCompletesWhatWaitsForAKey();
     aResetDropsWhatWaitsForAKey();

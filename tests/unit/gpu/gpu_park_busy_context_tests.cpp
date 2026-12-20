@@ -25,6 +25,8 @@
 #include <utility>
 #include <vector>
 
+#include <sys/mman.h>
+
 namespace uml::gpu::testing {
 namespace {
 
@@ -71,7 +73,8 @@ void withParkingOptions(
     std::span<const std::uint32_t> contexts,
     const std::function<void(FenceHoldingRenderer&, GpuGuest&, std::uint16_t)>& body,
     const std::function<void(GpuGuest&, std::uint16_t&)>& setup = {},
-    std::shared_ptr<Display> display = std::make_shared<PlainDisplay>())
+    std::shared_ptr<Display> display = std::make_shared<PlainDisplay>(),
+    std::optional<GpuGuest::ExtraMemory> extraMemory = std::nullopt)
 {
     FenceHoldingRenderer renderer;
     renderer.setCreationsSucceed(true);
@@ -79,7 +82,7 @@ void withParkingOptions(
         std::move(display), renderer, 0, parking, window);
     std::optional<GpuGuest> guest;
     withServerConnection(*server, [&](int socket) {
-        guest.emplace(socket, true);
+        guest.emplace(socket, true, extraMemory);
         std::uint16_t created = 0;
         for (const auto context : contexts) {
             (void)guest->post(contextCreate(context));
@@ -1036,9 +1039,10 @@ void aContextThatNeverSignalsHoldsTheCompositorForTheWaitOnly()
 
 /* Where in the order the guest was answered `number` is, or the size of the
  * answers so far when it has not been. */
-[[nodiscard]] std::size_t answeredAt(const GpuGuest& guest, std::size_t number)
+[[nodiscard]] std::size_t answeredAt(
+    const GpuGuest& guest, std::size_t number, std::size_t from = 0)
 {
-    for (std::size_t entry = 0; entry < guest.controlUsed(); ++entry) {
+    for (std::size_t entry = from; entry < guest.controlUsed(); ++entry) {
         if (guest.controlUsedHead(entry) == 2U * number)
             return entry;
     }
@@ -1260,6 +1264,176 @@ void aContextThatWasLetRunIsKeptAgainOnceItsFencesAreGone()
         });
 }
 
+/* The release of a resource that a change of the scanout, which waits, will
+ * put on the scanout is ordered by the scanout as well: the live scanout is
+ * not that resource yet, but by the time the release runs it is, and the
+ * release then blanks it, ahead of the later change that replaces it and
+ * waits for another context. The picture stays up until that change is made.
+ * Mutant: the release of a resource orders itself by the scanout only when
+ * the scanout shows the resource now. */
+void theReleaseOfTheResourceAKeptChangeWillShowWaitsBehindTheChangeAfterIt()
+{
+    const std::array<std::uint32_t, 2> contexts {3, 4};
+    auto display = std::make_shared<ClearCountingDisplay>();
+    withParkingOptions(
+        BusyContextParking {.fenceLimit = holdsBeforeParking},
+        DeferredFences::maximumFenceWait,
+        contexts,
+        [&](auto& renderer, auto& guest, auto created) {
+            /* The two context creations are answered: their slots are free. */
+            guest.reuseAnsweredSlots();
+            const auto blanked = display->clears();
+            (void)guest.post(ownTimelineSubmit(3, 1));
+            (void)guest.post(ownTimelineSubmit(4, 2));
+            (void)guest.post(resourceCreate3d(3, 11));
+            (void)guest.post(resourceCreate3d(4, 12));
+            const auto first = guest.post(setScanout(11));
+            const auto second = guest.post(setScanout(12));
+            const auto release = guest.post(resourceUnref(11));
+            guest.kickControl();
+            awaitCondition([&] { return renderer.submissions() == 2; });
+            letTheDeviceLookAtTheFences(renderer);
+            require(guest.controlUsed() == created,
+                    "a request ran while the contexts it waits for held their fences");
+
+            renderer.retireContext(3);
+            awaitCondition([&] {
+                return answeredAt(guest, first, created) < guest.controlUsed();
+            });
+            letTheDeviceLookAtTheFences(renderer);
+            require(answeredAt(guest, release, created) == guest.controlUsed(),
+                    "the release ran while the change of the scanout after it waited");
+            require(display->clears() == blanked,
+                    "the picture was blanked ahead of the change of the scanout that waited");
+
+            renderer.retireContext(4);
+            awaitCondition([&] { return guest.controlUsed() == created + 7; });
+            require(answeredAt(guest, release, created) > answeredAt(guest, second, created),
+                    "the release was answered before the change of the scanout before it");
+            require(display->clears() == blanked,
+                    "the picture was blanked by the release of a resource it no longer showed");
+        },
+        {},
+        display);
+}
+
+/* The release of a blob that a mapping, which waits, will put in the aperture
+ * is ordered by the aperture as well: the blob is not mapped yet, but by the
+ * time the release runs it is, and a mapping of another blob that follows it
+ * must not run first, at the offset the release frees. The mapping waits for
+ * one context and the release for another as well.
+ * Mutant: the release of a resource orders itself by the aperture only when
+ * the resource is mapped now. */
+void theReleaseOfTheBlobAKeptMappingWillMapWaitsBehindTheMappingAfterIt()
+{
+    const std::array<std::uint32_t, 2> contexts {3, 4};
+    withParking(
+        holdsBeforeParking,
+        contexts,
+        [](auto& renderer, auto& guest, auto created) {
+            guest.reuseAnsweredSlots();
+            (void)guest.post(ownTimelineSubmit(3, 1));
+            (void)guest.post(ownTimelineSubmit(4, 2));
+            (void)guest.post(contextAttachResource(4, 50));
+            const auto first = guest.post(resourceMapBlob(50));
+            (void)guest.post(ownTimelineSubmit(3, 3));
+            const auto release = guest.post(resourceUnref(50));
+            const auto second = guest.post(resourceMapBlob(51));
+            guest.kickControl();
+            awaitCondition([&] { return renderer.submissions() == 2; });
+            letTheDeviceLookAtTheFences(renderer);
+            require(guest.controlUsed() == created,
+                    "a request ran while the contexts it waits for held their fences");
+
+            renderer.retireContext(4);
+            awaitCondition([&] {
+                return answeredAt(guest, first, created) < guest.controlUsed();
+            });
+            std::this_thread::sleep_for(std::chrono::milliseconds {300});
+            require(answeredAt(guest, second, created) == guest.controlUsed(),
+                    "a mapping ran ahead of the release before it, which waited");
+
+            renderer.retireContext(3);
+            awaitCondition([&] { return guest.controlUsed() == created + 7; });
+            require(answeredAt(guest, second, created) > answeredAt(guest, release, created),
+                    "a mapping was answered before the release before it");
+        },
+        [](GpuGuest& guest, std::uint16_t& created) {
+            (void)guest.post(resourceCreateBlob(3, 50));
+            ++created;
+        });
+}
+
+/* What the server keeps for a device that parks is bounded in bytes, and a
+ * request that would pass the bound is not left at the head of the ring
+ * while the contexts that wait hold their fences: the device releases them,
+ * what waits runs in the order it was sent, and the request is let through
+ * after it. Two contexts keep requests of the largest size a request may
+ * have, each within the context's own bound (set above the server's), and
+ * together they pass the server's.
+ * Mutant: the device does nothing when the server's bounds ask it to drain. */
+void theBoundsOfTheServerReleaseTheContextsThatWait()
+{
+    constexpr std::uint64_t largeGuestBase = 0x10'0000;
+    constexpr std::size_t large = maximumVhostUserMessagePayload;
+    constexpr std::size_t requests = 4;
+    const ScratchBacking memory {memoryBackingName, requests * large};
+    void* const mapped = ::mmap(
+        nullptr, requests * large, PROT_READ | PROT_WRITE, MAP_SHARED, memory.descriptor(), 0);
+    require(mapped != MAP_FAILED, "mmap");
+    /* A, B, C and D: contexts 3, 4, 3 and 4. */
+    for (std::size_t request = 0; request < requests; ++request) {
+        protocol::GpuSubmit3d submit {};
+        submit.header.type = static_cast<std::uint32_t>(GpuCommand::submit3d);
+        submit.header.contextId = static_cast<std::uint32_t>(3U + request % 2U);
+        submit.size = static_cast<std::uint32_t>(large - sizeof(submit));
+        std::memcpy(static_cast<std::uint8_t*>(mapped) + request * large, &submit, sizeof(submit));
+    }
+    require(::munmap(mapped, requests * large) == 0);
+
+    const std::array<std::uint32_t, 2> contexts {3, 4};
+    /* A context may keep more than the server does, so that the bound that
+     * releases them is the server's. */
+    withParkingOptions(
+        BusyContextParking {.fenceLimit = holdsBeforeParking, .contextBytes = std::size_t {8} << 20U},
+        DeferredFences::maximumFenceWait,
+        contexts,
+        [&](auto& renderer, auto& guest, auto created) {
+            (void)guest.place(ownTimelineSubmit(3, 1));
+            std::array<std::size_t, requests> numbers {};
+            numbers[0] = guest.placeAt(largeGuestBase, static_cast<std::uint32_t>(large));
+            (void)guest.place(ownTimelineSubmit(4, 2));
+            for (std::size_t request = 1; request < requests; ++request) {
+                numbers[request] = guest.placeAt(
+                    largeGuestBase + request * large, static_cast<std::uint32_t>(large));
+            }
+            guest.publishControl();
+            guest.kickControl();
+            /* A, B and C are kept and D passes the bound: with no fence
+             * retired, all four have run and been answered. */
+            awaitCondition([&] { return guest.controlUsed() == created + requests; });
+            auto submits = eventsStarting(renderer, "submit");
+            std::sort(submits.begin(), submits.end());
+            require(submits == std::vector<std::string>(
+                                   {"submit 3", "submit 3", "submit 3", "submit 4", "submit 4",
+                                    "submit 4"}),
+                    "the requests that waited did not run, once each");
+            /* Each context's requests were answered in the order they were
+             * sent; the two contexts' are not ordered by one another. */
+            require(answeredAt(guest, numbers[0], created) < answeredAt(guest, numbers[2], created) &&
+                        answeredAt(guest, numbers[1], created) <
+                            answeredAt(guest, numbers[3], created) &&
+                        answeredAt(guest, numbers[3], created) < guest.controlUsed(),
+                    "the requests of a context were not answered in the order they were sent");
+            renderer.retireContext(3);
+            renderer.retireContext(4);
+            awaitCondition([&] { return guest.controlUsed() == created + requests + 2U; });
+        },
+        {},
+        std::make_shared<PlainDisplay>(),
+        GpuGuest::ExtraMemory {memory.descriptor(), largeGuestBase, requests * large});
+}
+
 } // namespace
 } // namespace uml::gpu::testing
 
@@ -1300,6 +1474,9 @@ int main(int argc, char** argv)
         {"over-share-behind-another-context", aContextOverItsShareBehindAnotherContextDoesNotStallTheRing},
         {"unmade-context-not-remembered", aContextNumberNamedBeforeItWasMadeIsNotRememberedAsReleased},
         {"released-kept-again", aContextThatWasLetRunIsKeptAgainOnceItsFencesAreGone},
+        {"unref-behind-parked-scanout-flip", theReleaseOfTheResourceAKeptChangeWillShowWaitsBehindTheChangeAfterIt},
+        {"map-behind-parked-map-and-unref", theReleaseOfTheBlobAKeptMappingWillMapWaitsBehindTheMappingAfterIt},
+        {"global-cap-releases-gpu-device", theBoundsOfTheServerReleaseTheContextsThatWait},
     };
     try {
         for (const auto& test : cases) {

@@ -835,11 +835,43 @@ inline constexpr std::uint16_t queueDepth = 16;
  * them, posts control commands and reads what the device wrote back. */
 class GpuGuest {
 public:
-    GpuGuest(int socket, bool enable) : socket_(socket)
+    /* A second range of the guest's memory, past the ring's page, that a
+     * request too large for the page lies in (placeAt). */
+    struct ExtraMemory {
+        int descriptor;
+        std::uint64_t guestAddress;
+        std::uint64_t size;
+    };
+
+    GpuGuest(int socket, bool enable, std::optional<ExtraMemory> extra = std::nullopt)
+        : socket_(socket)
     {
         negotiateProtocolFeatures(
             socket_, protocol::protocolFeatureReplyAck | protocol::protocolFeatureConfig);
-        configureMemory(socket_, ring_.descriptor());
+        if (extra) {
+            const std::array regions {
+                protocol::MemoryRegion {
+                    .guestAddress = SplitRing::guestBase,
+                    .size = SplitRing::size,
+                    .userAddress = SplitRing::userBase,
+                    .mmapOffset = 0,
+                },
+                protocol::MemoryRegion {
+                    .guestAddress = extra->guestAddress,
+                    .size = extra->size,
+                    .userAddress = 0x2000'0000,
+                    .mmapOffset = 0,
+                },
+            };
+            const std::array descriptors {ring_.descriptor(), extra->descriptor};
+            sendRequestAndReadAcknowledgement(
+                socket_,
+                protocol::VhostRequest::setMemTable,
+                memoryTablePayload(regions),
+                descriptors);
+        } else {
+            configureMemory(socket_, ring_.descriptor());
+        }
         start(controlQueue, controlLayout, enable);
         start(cursorQueue, cursorLayout, enable);
     }
@@ -894,28 +926,38 @@ public:
             spillOffset_ = responseOffset + align(responseLength);
             require(spillOffset_ <= SplitRing::size, "the guest's page has no room for the request");
         }
-        responseOffsets_.resize(number + 1U);
-        responseOffsets_[number] = responseOffset;
         std::memcpy(ring_.memory().data() + requestOffset, request.data(), request.size());
-        std::memset(ring_.memory().data() + responseOffset, 0xa5, responseLength);
-        const auto head = static_cast<std::uint16_t>(2U * number);
-        const auto chain = requestChain(
-            requestOffset,
-            static_cast<std::uint32_t>(request.size()),
-            responseOffset,
-            static_cast<std::uint32_t>(responseLength),
-            head);
-        auto* memory = ring_.memory().data();
-        std::memcpy(
-            memory + controlLayout.descriptors + head * sizeof(protocol::VirtqueueDescriptor),
-            chain.data(),
-            chain.size() * sizeof(chain[0]));
-        std::memcpy(
-            memory + controlLayout.available + protocol::splitRingHeaderSize +
-                (number % queueDepth) * sizeof(std::uint16_t),
-            &head,
-            sizeof(head));
+        link(number, requestOffset, request.size(), responseOffset, responseLength);
         return number;
+    }
+    /* As place(), but the request of `length` bytes lies at `guestAddress`,
+     * in the extra range of the guest's memory, which the caller has filled:
+     * a request that does not fit the ring's page. */
+    std::size_t placeAt(
+        std::uint64_t guestAddress,
+        std::uint32_t length,
+        std::size_t responseLength = sizeof(protocol::GpuControlHeader))
+    {
+        const auto number = posted_++;
+        require(number < queueDepth / 2U);
+        require(responseLength >= sizeof(protocol::GpuControlHeader) &&
+                responseLength <= bufferStride);
+        link(number, guestAddress - SplitRing::guestBase, length,
+             buffersOffset + number * bufferStride, responseLength);
+        return number;
+    }
+    /* The driver reuses the slots of the commands the device has answered, as
+     * a driver does once it has read them: the numbers of the commands
+     * placed from here on begin again at zero, and the device's answers keep
+     * counting. */
+    void reuseAnsweredSlots()
+    {
+        require(controlUsed() == static_cast<std::uint16_t>(first_ + posted_),
+                "a command was not answered");
+        first_ = static_cast<std::uint16_t>(first_ + posted_);
+        posted_ = 0;
+        responseOffsets_.clear();
+        spillOffset_ = buffersOffset + (queueDepth / 2U) * bufferStride;
     }
     /* Makes every command placed so far available to the device. */
     void publishControl() const
@@ -923,7 +965,7 @@ public:
         std::atomic_ref<std::uint16_t>(
             *reinterpret_cast<std::uint16_t*>(
                 ring_.memory().data() + controlLayout.available + sizeof(std::uint16_t)))
-            .store(static_cast<std::uint16_t>(posted_), std::memory_order_release);
+            .store(static_cast<std::uint16_t>(first_ + posted_), std::memory_order_release);
     }
     void kickControl() const { writeKick(control_.kick); }
 
@@ -1124,6 +1166,38 @@ private:
         Pipe kick;
     };
 
+    /* Writes the chain of command `number`: its request at `requestOffset`
+     * from the ring's page, which the device reads, and its response at
+     * `responseOffset`, which it writes; and makes it the next entry of the
+     * available ring. */
+    void link(
+        std::size_t number,
+        std::size_t requestOffset,
+        std::size_t requestLength,
+        std::size_t responseOffset,
+        std::size_t responseLength)
+    {
+        responseOffsets_.resize(number + 1U);
+        responseOffsets_[number] = responseOffset;
+        std::memset(ring_.memory().data() + responseOffset, 0xa5, responseLength);
+        const auto head = static_cast<std::uint16_t>(2U * number);
+        const auto chain = requestChain(
+            requestOffset,
+            static_cast<std::uint32_t>(requestLength),
+            responseOffset,
+            static_cast<std::uint32_t>(responseLength),
+            head);
+        auto* memory = ring_.memory().data();
+        std::memcpy(
+            memory + controlLayout.descriptors + head * sizeof(protocol::VirtqueueDescriptor),
+            chain.data(),
+            chain.size() * sizeof(chain[0]));
+        std::memcpy(
+            memory + controlLayout.available + protocol::splitRingHeaderSize +
+                ((first_ + number) % queueDepth) * sizeof(std::uint16_t),
+            &head,
+            sizeof(head));
+    }
     void start(std::uint32_t index, Layout layout, bool enableRing)
     {
         const protocol::VringState size {.index = index, .value = queueDepth};
@@ -1164,6 +1238,7 @@ private:
     Channels control_;
     Channels cursor_;
     std::size_t posted_ {};
+    std::uint16_t first_ {};
     std::size_t cursorPosted_ {};
     std::size_t spillOffset_ {buffersOffset + (queueDepth / 2U) * bufferStride};
     std::vector<std::size_t> responseOffsets_;

@@ -509,10 +509,20 @@ public:
                 join(parking_key::resource(names->resource));
                 if (names->releases) {
                     /* What the release ends beyond the resource is state of
-                     * the device, not of the request. */
+                     * the device, not of the request: what the device shows
+                     * or maps of it now, and what a request that waits for
+                     * it will show or map by the time the release runs. Such
+                     * a request carries the resource's key and the
+                     * scanout's or the aperture's, so a release of a
+                     * resource with requests waiting joins either key that
+                     * has requests waiting. */
                     const auto effects = gpu_.releaseEffects(names->resource);
-                    scanout = scanout || effects.scanout;
-                    aperture = aperture || effects.aperture;
+                    const bool waitingOnIt =
+                        parked.contains(parking_key::resource(names->resource));
+                    scanout = scanout || effects.scanout ||
+                        (waitingOnIt && parked.contains(parking_key::scanout));
+                    aperture = aperture || effects.aperture ||
+                        (waitingOnIt && parked.contains(parking_key::aperture));
                 }
             }
             if (scanout)

@@ -78,8 +78,11 @@ What is kept stays in order by keys. A request declares the keys it touches:
 its context (when not 0), every resource it names, the scanout for what
 changes or presents one, and the host-visible aperture for what maps or
 unmaps a blob. The release of a resource also takes the scanout when the
-resource is the one shown and the aperture when it is a mapped blob; that is
-read from the device when the request is met (`releaseEffects`).
+resource is the one shown, or a kept request will show it, and the aperture
+when it is a mapped blob, or a kept request will map it. What the device shows
+or maps is read from it when the request is met (`releaseEffects`); a kept
+request that will show or map the resource is one that names it and has the
+scanout's or the aperture's key kept, and the release then takes that key.
 `VirtioGpuDevice::orderingKeys` states the rest for every command, and a unit
 test walks every command. Requests that share a key run in arrival order, so a
 request of the control queue with a key in common with a kept one is kept

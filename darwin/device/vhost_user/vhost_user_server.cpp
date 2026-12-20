@@ -99,9 +99,9 @@ std::atomic<std::int64_t> testingStartupReportMilliseconds{0};
  * driver that follows the protocol cannot have more in flight, and one that
  * republishes a chain gets no more than that held for it), and the host memory
  * the parked requests keep is counted in bytes: each one's request, the
- * descriptor segments of its chain and a fixed cost for its entries. A request
- * that would pass either stays in its ring, with the ones behind it, as it does
- * for a device that does not park. */
+ * descriptor segments of its chain, its keys and owners and a fixed cost for
+ * its entries. A request that would pass either stays in its ring, with the
+ * ones behind it, as it does for a device that does not park. */
 constexpr std::size_t maximumParkedRequestBytes = std::size_t{4} << 20U;
 constexpr std::size_t parkedEntryCost = 512;
 
@@ -2305,7 +2305,8 @@ void VhostUserServer::processQueue(std::uint32_t index) {
         if (auto verdict = device_->parkVerdict(index, request, keyedKeys_);
             verdict.kind != uml::virtio::VhostUserDevice::ParkVerdict::Kind::run) {
             const auto cost = request.size() + segments.size() * sizeof(DescriptorSegment) +
-                verdict.keys.size() * sizeof(std::uint64_t) + parkedEntryCost;
+                (verdict.keys.size() + verdict.owners.size()) * sizeof(std::uint64_t) +
+                parkedEntryCost;
             const bool retry =
                 verdict.kind == uml::virtio::VhostUserDevice::ParkVerdict::Kind::retry ||
                 verdict.keys.empty();
