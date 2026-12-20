@@ -572,6 +572,78 @@ final class EdgesBootStartTests {
         #expect(!rig.runtime.shuttingDown)
     }
 
+    /// The guest the shut-down wakes may end on its own while it wakes: the shut-down then finds a run that has
+    /// ended over, whose end stays what the run said.
+    @Test func aGuestThatEndsWhileItWakesIsNotStoppedAgain() async throws {
+        let rig = try runtimeRig(gate: RunGate(result: 1))
+        defer { try? FileManager.default.removeItem(at: rig.directory) }
+        try await startAndRun(rig)
+        let runtime = rig.runtime
+        let gate = rig.gate
+        runtime.wakeGuestOverride = {
+            gate.release()
+            for _ in 0..<1500 where runtime.runActive { try? await Task.sleep(for: .milliseconds(10)) }
+        }
+        try await runtime.shutDownAfterSpacePause()
+        #expect(!runtime.runActive, "the run ended while the guest woke")
+        #expect(rig.model.phase == .failed, "the end of the run was kept")
+        #expect(rig.model.runEnd.result == 1 && !rig.model.runEnd.beforeRuntime, "and is still its own: \(rig.model.runEnd)")
+        #expect(!runtime.shuttingDown)
+    }
+
+    /// Whether Android was up is read when the person asks, not when the guest has woken: a boot that completes
+    /// meanwhile is stopped as the boot it was when it was asked to stop, which needs no shell (and has none to
+    /// ask: the power-off through adb would fail and leave the run).
+    @Test func aBootThatCompletesWhileTheGuestWakesIsStoppedAsABootNotAskedToPowerOff() async throws {
+        let rig = try runtimeRig()
+        defer { try? FileManager.default.removeItem(at: rig.directory) }
+        try await startAndRun(rig)
+        let runtime = rig.runtime
+        #expect(!runtime.reachedBootCompleted)
+        runtime.wakeGuestOverride = { runtime.reached([], bootCompleted: true, recoveryStarted: false) }
+        let shutDown = Task { try await runtime.shutDownAfterSpacePause() }
+        #expect(await eventually(10) { runtime.userStopped }, "the boot was stopped as the person's Stop stops it")
+        #expect(runtime.reachedBootCompleted, "Android's completion was recorded")
+        rig.gate.release()
+        _ = try? await shutDown.value
+        #expect(await eventually(20) { !runtime.runActive }, "the run ended")
+        #expect(rig.model.runEnd.stoppedByUser, "it was the person's stop: \(rig.model.runEnd)")
+    }
+
+    /// A shut-down under way takes the guest as it is: Android's completion is recorded, and nothing follows from
+    /// it. The boot screen is not moved to its end (the root app step would install onto a disk with no room), and a
+    /// shut-down that does not end the run gives the boot the end it was held from.
+    @Test func aBootThatCompletesDuringAShutDownIsRecordedAndNotCarriedOn() async throws {
+        let rig = try runtimeRig()
+        defer { try? FileManager.default.removeItem(at: rig.directory) }
+        try await startAndRun(rig)
+        let runtime = rig.runtime
+        runtime.shuttingDown = true
+        runtime.reached([.ready], bootCompleted: true, recoveryStarted: false)
+        #expect(runtime.reachedBootCompleted, "Android's completion is recorded")
+        #expect(!rig.model.bootTracker.isReady, "the boot screen does not go on to its end")
+        runtime.shuttingDown = false
+        await finish(rig)
+    }
+
+    @Test func aShutDownThatDoesNotEndTheRunGivesTheHeldBootItsEnd() async throws {
+        let rig = try runtimeRig()
+        defer { try? FileManager.default.removeItem(at: rig.directory) }
+        try await startAndRun(rig)
+        let runtime = rig.runtime
+        runtime.reached([], bootCompleted: true, recoveryStarted: false)
+        #expect(!rig.model.bootTracker.isReady)
+        // The boot screen's end arrives while the guest wakes; the power-off is then refused (the rig has no adb).
+        runtime.wakeGuestOverride = {
+            runtime.reached([.ready], bootCompleted: false, recoveryStarted: false)
+            #expect(!rig.model.bootTracker.isReady, "held while the shut-down is under way")
+        }
+        await #expect(throws: (any Error).self) { try await runtime.shutDownAfterSpacePause() }
+        #expect(!runtime.shuttingDown)
+        #expect(rig.model.bootTracker.isReady, "the shut-down left the run, so the boot goes on as it would have")
+        await finish(rig)
+    }
+
     @Test func theMarkIsThereWhileTheBootRunsAndAndroidsCompletionClearsIt() async throws {
         let rig = try runtimeRig()
         try await startAndRun(rig)

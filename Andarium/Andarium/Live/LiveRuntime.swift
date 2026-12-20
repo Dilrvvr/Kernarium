@@ -346,6 +346,11 @@ final class LiveRuntime: RuntimeDriver {
     /// The person asked to shut a guest paused for space down: Android is
     /// not asked anything else, and the space is not watched, as it goes.
     var shuttingDown = false
+    /// Android's completion, and the boot screen's end, that arrived while a shut-down was under way: nothing is
+    /// started on a guest that is going down, and a shut-down that does not end the run takes them up
+    /// (`takeUpHeldBoot`).
+    private var bootCompletionHeld = false
+    private var bootReadyHeld = false
     /// The screen over the session says the space is short, whether Android
     /// is paused or still runs behind it: the space is not watched, and the
     /// guest is asked nothing, until the person answers it.
@@ -408,6 +413,9 @@ final class LiveRuntime: RuntimeDriver {
     /// test can hold in flight.
     var jitAttachedOverride: (@Sendable () -> Bool)?
     var prepareJitOverride: (@Sendable (Bool, JitShape) async -> JitAnswer)?
+    /// A test's stand-in for the wake of a guest the space paused, which a test holds while things happen to the
+    /// guest that the wake lets run.
+    var wakeGuestOverride: (@MainActor () async -> Void)?
     /// A test's stand-in for the result of the silent speech check.
     var speechCheckPassedOverride: Bool?
     /// The write of the speech default under way, for a test to wait on.
@@ -1070,6 +1078,8 @@ final class LiveRuntime: RuntimeDriver {
         runActive = true
         background.guestStarted()
         shuttingDown = false
+        bootCompletionHeld = false
+        bootReadyHeld = false
         bootStartedAt = Date()
         runStartedAt = Date()
         startThermalObservation()
@@ -1839,16 +1849,24 @@ final class LiveRuntime: RuntimeDriver {
             reachedBootCompleted = true
             androidIsGoingDown = false
             updateAndroidTurnWatch()
-            clipboard?.guestDidBoot()
-            writeSpeechDefaultIfEligible()
-            // First, so that the command is on its way before a player makes a track.
-            audioHardening?.guestBooted(shell: audioHardeningShell())
+            // A guest the person is shutting down is asked for nothing more: its completion is recorded below, and
+            // what it starts on the guest waits for a shut-down that does not end the run.
+            let shutDownUnderWay = shuttingDown
+            if shutDownUnderWay { bootCompletionHeld = true }
+            if !shutDownUnderWay {
+                clipboard?.guestDidBoot()
+                writeSpeechDefaultIfEligible()
+                // First, so that the command is on its way before a player makes a track.
+                audioHardening?.guestBooted(shell: audioHardeningShell())
+            }
             // Android's completion is the end of what a told boot owed (`AppModel.edgesBootMarker`): a boot that
             // told nothing leaves what an earlier boot owes alone.
             if model.edgesBootToldAtStart { model.edgesBootMarker?.disarm() }
             edgesMarkerArmedAfterCompletion = false
-            edges.androidIsUp()
-            partialSweep?.guestBooted()
+            if !shutDownUnderWay {
+                edges.androidIsUp()
+                partialSweep?.guestBooted()
+            }
             updateThermal()
             updateGuestRotation()
             updateSpaceWatch()
@@ -1859,15 +1877,34 @@ final class LiveRuntime: RuntimeDriver {
                 // The sensor connects for a normal boot whose record says it booted, never before: until then the
                 // data is tentative, and a tag made on it would outlive an update that is restored. Recovery has no
                 // sensor, whatever its console says.
-                if !bootIsRecovery { faceIDLink?.guestDidBoot() }
+                if !bootIsRecovery && !shutDownUnderWay { faceIDLink?.guestDidBoot() }
             } catch {
                 print("Andarium: the guest's record was not updated: \(error.localizedDescription)")
                 if !bootIsRecovery { faceIDLink?.bootNotRecorded() }
             }
         }
-        for milestone in milestones where model.bootTracker.reach(milestone, atSeconds: seconds) {
-            print("Andarium: boot reached \(milestone) at \(seconds) s")
+        for milestone in milestones {
+            // The boot screen's end is Android's: the root app step and the start of the session follow it, and
+            // neither is made while the guest is being shut down.
+            if milestone == .ready && shuttingDown {
+                bootReadyHeld = true
+                continue
+            }
+            if model.bootTracker.reach(milestone, atSeconds: seconds) {
+                print("Andarium: boot reached \(milestone) at \(seconds) s")
+            }
         }
+    }
+
+    /// A shut-down that does not end the run leaves the guest as it was, and a completion that arrived meanwhile
+    /// is taken up now (`reached`).
+    private func takeUpHeldBoot() {
+        let completed = bootCompletionHeld
+        let ready = bootReadyHeld
+        bootCompletionHeld = false
+        bootReadyHeld = false
+        guard runActive, completed || ready else { return }
+        reached(ready ? [.ready] : [], bootCompleted: completed, recoveryStarted: false)
     }
 
     /// Gives the runtime the value that the guest's next boot in this run carries (API 53): what Android is taken
@@ -1963,6 +2000,8 @@ final class LiveRuntime: RuntimeDriver {
         cancelSpeechDefaultWrite()
         stylus?.release()
         shuttingDown = false
+        bootCompletionHeld = false
+        bootReadyHeld = false
         spaceAlertOpen = false
         motion.stop()
         updateGuestRotation()
@@ -2816,6 +2855,7 @@ final class LiveRuntime: RuntimeDriver {
         guard runActive else { return }
         guard !pause.isPausedForSpace else {
             shuttingDown = false
+            takeUpHeldBoot()
             throw AdbFailure(message: String(localized: "Android is still paused."))
         }
         do {
@@ -2838,6 +2878,7 @@ final class LiveRuntime: RuntimeDriver {
             if runActive { try? await waitForRunToEnd(.seconds(5)) }
             guard runActive else { return }
             shuttingDown = false
+            takeUpHeldBoot()
             spaceAlertOpen = false
             updateGuestRotation()
             updateSpaceWatch()
@@ -2857,6 +2898,9 @@ final class LiveRuntime: RuntimeDriver {
 
     /// Wakes the guest the pause holds and returns once it is back.
     private func wakeGuest() async {
+        #if DEBUG
+        if let wakeGuestOverride { return await wakeGuestOverride() }
+        #endif
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             if !pause.resumeFromSpacePause(finished: { continuation.resume() }) { continuation.resume() }
         }
