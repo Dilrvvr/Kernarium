@@ -27,7 +27,8 @@ public struct SessionRecord: Equatable, Sendable {
     public var running: Bool
     /// The runtime's word for the end: running, powered-off, restarted,
     /// stopped, failed, guest-panic, kernel-abort, kernel-exit,
-    /// hibernation-restore-failed, process-exit or host-fault.
+    /// hibernation-restore-failed, process-exit, host-fault or restart-loop
+    /// (the guest kept restarting until the runtime stopped it).
     public var end: String
     public var status: Int
     public var processID: Int

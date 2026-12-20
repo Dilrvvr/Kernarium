@@ -186,6 +186,7 @@ struct SessionRecordTests {
             "hibernation-restore-failed": "Android could not resume",
             "host-fault": "Andarium crashed",
             "process-exit": "Andarium crashed",
+            "restart-loop": "Android stopped",
         ]
         for (end, title) in titles {
             let ended = try #require(SessionRecord(text: record("state ended\nend \(end)\nstatus 11\npid 9\n")))
@@ -259,6 +260,21 @@ struct SessionRecordTests {
     private func title(of previous: (record: SessionRecord, notice: HomeNotice?)?) -> String? {
         guard case let .sessionEnded(notice)? = previous?.notice else { return nil }
         return notice.title
+    }
+
+    /// The end a stopped restart loop leaves is no orderly end: it is not "restarted", which the record
+    /// said before the loop guard said otherwise, and the summary carries the guard's reason.
+    @Test func aStoppedRestartLoopIsNotAnOrderlyEnd() throws {
+        let stopped = try #require(SessionRecord(text: record(
+            "state ended\nend restart-loop\nstatus -100\npid 9\n"
+                + "message the guest restarted 5 times in a row within 15 s of booting; not booting it again\n")))
+        #expect(!stopped.orderly)
+        #expect(stopped.status == -100)
+        #expect(stopped.summary.hasPrefix(
+            "The previous session ended: restart-loop: the guest restarted 5 times in a row"))
+        #expect(stopped.notice(endedOutOfForeground: false)?.title == "Android stopped")
+        // Out of the foreground changes nothing: this end is no iOS suspension.
+        #expect(stopped.notice(endedOutOfForeground: true)?.title == "Android stopped")
     }
 
     @Test func anOrderlyEndHasNoNotice() throws {

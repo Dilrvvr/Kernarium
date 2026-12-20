@@ -23,11 +23,12 @@ public enum RootFallbackRule {
     /// Whether a session record, read at the next launch or at the end of a
     /// run, is the end of a start with root that never finished booting: the
     /// record says the boot used the Magisk ramdisk, the guest's kernel
-    /// panicked, crashed, ended the process with an error status or returned
-    /// with no word of how it ended ("failed"), and the
-    /// console had not said that Android booted, whether or not init had
-    /// printed anything ("boot unobserved" is a failed start, as the first
-    /// line of init is the first thing a ramdisk with no /init never prints).
+    /// panicked, crashed, ended the process with an error status, returned
+    /// with no word of how it ended ("failed") or restarted until the
+    /// runtime's loop guard stopped it ("restart-loop"), and the console had
+    /// not said that Android booted, whether or not init had printed anything
+    /// ("boot unobserved" is a failed start, as the first line of init is the
+    /// first thing a ramdisk with no /init never prints).
     /// What the application asked for is no evidence, only the record of the
     /// boot that ran: a boot that restarted into recovery, one the runtime
     /// never began and a record of a runtime that does not name the ramdisk or
@@ -41,7 +42,7 @@ public enum RootFallbackRule {
         case .completed?, nil: return false
         }
         switch record.end {
-        case "guest-panic", "kernel-abort", "failed": return true
+        case "guest-panic", "kernel-abort", "failed", "restart-loop": return true
         case "kernel-exit": return record.status != 0
         default: return false
         }

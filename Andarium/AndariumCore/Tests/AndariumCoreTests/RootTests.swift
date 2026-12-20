@@ -531,6 +531,20 @@ struct RootFallbackRecordTests {
         #expect(!RootFallbackRule.endedBeforeBoot(try record(end: "failed", running: true)))
     }
 
+    /// A guest that restarted until the runtime's guard stopped it ends its last session as "restart-loop"
+    /// (C14): the in-process rule counts the same run as a failed start (`restartedInALoop`), and a record read
+    /// at the next launch must say the same, where the old word, "restarted", was an orderly end.
+    @Test func aRootedStartThatRestartedUntilTheGuardStoppedItIsAFailedStartToo() throws {
+        #expect(RootFallbackRule.endedBeforeBoot(try record(end: "restart-loop", status: -100)))
+        #expect(RootFallbackRule.endedBeforeBoot(try record(end: "restart-loop", boot: "unobserved")))
+        #expect(!RootFallbackRule.endedBeforeBoot(try record(end: "restart-loop", boot: "completed")))
+        #expect(!RootFallbackRule.endedBeforeBoot(try record(end: "restart-loop", ramdisk: "stock")))
+        #expect(!RootFallbackRule.endedBeforeBoot(try record(end: "restart-loop", ramdisk: "recovery")))
+        #expect(!RootFallbackRule.endedBeforeBoot(try record(end: "restart-loop", running: true)))
+        // An ordinary restart is still an orderly end.
+        #expect(!RootFallbackRule.endedBeforeBoot(try record(end: "restarted")))
+    }
+
     @Test func aRootedStartThatPanickedBeforeInitSaidAnythingIsAFailedStartToo() throws {
         // A ramdisk with no /init, or a magiskinit that dies before AOSP's
         // first stage: the runtime saw no output of init, so the boot is "unobserved".
