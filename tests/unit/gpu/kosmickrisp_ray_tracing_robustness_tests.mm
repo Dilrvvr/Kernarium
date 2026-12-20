@@ -1160,22 +1160,37 @@ void check_wrapping_scratch(Device& d) {
     destroy_scene(d, scene);
 }
 
-// A list of pointers to instances with one that is not there: the instance
-// is one that is not there, and the rest of the list is built and traced.
-void check_null_instance_pointer(Device& d) {
+// Instances given as a list of pointers are not built: ending the recording
+// says so, the structure is not made, and the device builds and traces what
+// is given the usual way afterwards. A list with a pointer that is not there
+// is refused for the same reason, and not read.
+void check_instance_pointers_refused(Device& d) {
     Scene scene = make_scene(d);
     Buffer pointers = make_buffer(d, 64, kInput, Placement::Host);
-    const uint64_t list[4] = {0, scene.instance_buffer.address, 0, 0};
-    std::memcpy(pointers.mapped, list, sizeof list);
+    const uint64_t lists[2][4] = {
+        {scene.instance_buffer.address, 0, 0, 0}, {0, scene.instance_buffer.address, 0, 0}};
     Geometry top;
     top.type = kTop;
     top.add(instances(pointers.address, true), range(4));
-    As built = build_as(d, top);
-    Tracer tracer(d);
-    require(tracer.covered(built) == kCovered,
-        "instances that are pointed to are traced beside pointers that are not there");
-    destroy_as(d, built);
+    const auto sizes = build_sizes(d, top);
+    As target = make_as(d, kTop, std::max<VkDeviceSize>(sizes.accelerationStructureSize, 4096));
+    Buffer scratch = make_scratch(d, sizes.buildScratchSize);
+    for (const auto& list : lists) {
+        std::memcpy(pointers.mapped, list, sizeof list);
+        for (int again = 0; again < 2; ++again) {
+            require(record_result(d,
+                        [&](VkCommandBuffer cmd) { record_build(d, cmd, top, target, scratch); }) !=
+                    VK_SUCCESS,
+                "a build of instances given as a list of pointers is refused");
+        }
+    }
+    destroy_buffer(d, scratch);
+    destroy_as(d, target);
     destroy_buffer(d, pointers);
+
+    Tracer tracer(d);
+    require(tracer.covered(scene.top) == kCovered,
+        "instances given the usual way are built and traced after the refusals");
     destroy_scene(d, scene);
 }
 
@@ -1568,7 +1583,7 @@ constexpr Case kCases[] = {
     {"entry_points", check_entry_points},
     {"null_and_ranges", check_null_and_ranges},
     {"wrapping_scratch", check_wrapping_scratch},
-    {"null_instance_pointer", check_null_instance_pointer},
+    {"instance_pointers_refused", check_instance_pointers_refused},
     {"mutable_layouts_refused", check_mutable_layouts_refused},
     {"buffer_destruction", check_buffer_destruction},
     {"zero_stride", check_zero_stride},

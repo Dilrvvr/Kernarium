@@ -46,8 +46,11 @@ KERNEL_FATAL = re.compile(r"^(BUG:|Oops:|Kernel panic|Unable to handle kernel)",
 VALID_EXPECTATIONS = {
     "exit-zero",
     "pass",
+    "pass-with-skip",
+    "skip",
     "hardware-exempt",
     "hardware-failure-exempt",
+    "kernel-config-failure-exempt",
     "libc-exempt",
     "static-kernel-exempt",
     "userspace-exempt",
@@ -58,6 +61,10 @@ VALID_EXPECTATIONS = {
     "userspace-missing-exempt",
     "userspace-variable-matrix-exempt",
 }
+# These two expectations name the exact number of skipped checks the case must
+# report (the row's skipped=N option); no other expectation takes one.
+SKIP_COUNT_EXPECTATIONS = {"pass-with-skip", "skip"}
+SKIP_COUNT_OPTION = "skipped="
 VALID_WORKSPACES = {"tmpfs", "ext2"}
 HOST_PRESSURE_OPTION = "host-pressure"
 SERIAL_OPTION = "serial"
@@ -65,7 +72,14 @@ CGROUP2_NSDELEGATE_OPTION = "cgroup2=nsdelegate"
 KERNEL_ARGUMENT_PREFIX = "kernel-arg="
 CGROUP1_CONTROLLER = re.compile(r"^[a-z0-9_]+$")
 LTP_ROOT = "/opt/ltp"
+LTP_VERSION_FILE = f"{LTP_ROOT}/Version"
 MANIFEST_DIRECTORY = pathlib.Path(__file__).resolve().parent
+REPOSITORY_ROOT = MANIFEST_DIRECTORY.parents[2]
+# The release the manifests are verified for is the one the image producers
+# pin; a campaign refuses a root image that holds another.
+LTP_RELEASE_PIN = REPOSITORY_ROOT / "tools/rootfs/ltp-release.env"
+LTP_ROOTFS_STORE = REPOSITORY_ROOT / ".build/rootfs"
+LTP_RELEASE_VALUE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._-]*$")
 # The shared manifest describes the arm64 guest. Another guest architecture
 # overrides the expectations its ABI changes and disables its own omissions.
 GUEST_ARCHITECTURES = ("arm64", "x86_64")
@@ -210,13 +224,29 @@ def ltp_metadata_check(
     kernel_config: str = "/proc/config.gz",
     config_reader: tuple[str, ...] = ("zcat",),
     release_reader: tuple[str, ...] = ("uname", "-r"),
+    ltp_release: str | None = None,
+    ltp_version_file: str = LTP_VERSION_FILE,
 ) -> str:
     """The script a booted guest runs before its first case.
 
     The metadata is accepted only for the kernel it came from, only while
-    loadable modules are disabled, and only where LTP looks for it."""
+    loadable modules are disabled, and only where LTP looks for it. With an
+    ``ltp_release``, the image must also hold exactly that LTP release."""
     if not release_reader:
         raise ValueError("release reader command must be nonempty")
+    release_check: tuple[str, ...] = ()
+    if ltp_release is not None:
+        if not LTP_RELEASE_VALUE.fullmatch(ltp_release):
+            raise ValueError("expected LTP release is invalid")
+        release_check = (
+            f"expected_ltp_release={shlex.quote(ltp_release)}",
+            f"ltp_release=$(cat {shlex.quote(ltp_version_file)} 2>/dev/null || true)",
+            'if [ "$ltp_release" != "$expected_ltp_release" ]; then',
+            "printf '%s\\n' \"LTP release mismatch: expected "
+            '$expected_ltp_release, image holds ${ltp_release:-none}" >&2',
+            "exit 1",
+            "fi",
+        )
     return "\n".join(
         (
             "#!/bin/sh",
@@ -228,6 +258,7 @@ def ltp_metadata_check(
             '$expected_kernel_release, running $kernel_release" >&2',
             "exit 1",
             "fi",
+            *release_check,
             *static_kmod_config_check(kernel_config, config_reader),
             f"modules_dir={shlex.quote(modules_root)}/$kernel_release",
             "for file in modules.builtin modules.dep; do",
@@ -242,14 +273,17 @@ def ltp_metadata_check(
 
 
 def ltp_builtin_driver_payloads(
-    modules_builtin_data: bytes, expected_kernel_release: str
+    modules_builtin_data: bytes,
+    expected_kernel_release: str,
+    ltp_release: str | None = None,
 ) -> dict[str, GuestFile]:
     """Expose authoritative Kbuild built-in metadata to LTP.
 
     ``TST_NEEDS_DRIVERS`` searches ``modules.dep`` and ``modules.builtin`` for
     ``/<driver>.ko``. The complete metadata comes from the exact kernel build
     and lands, with the kmod shim, in the run's writable layer; the check
-    script proves it matches the running guest.
+    script proves it matches the running guest, and that the image holds the
+    ``ltp_release`` the manifests are verified for.
     """
     entries = validate_modules_builtin(modules_builtin_data)
     if not KERNEL_RELEASE_VALUE.fullmatch(expected_kernel_release):
@@ -263,8 +297,46 @@ def ltp_builtin_driver_payloads(
         f"{modules}/modules.builtin": GuestFile(modules_builtin_data),
         f"{modules}/modules.dep": GuestFile(b""),
         **{f"{LTP_TOOLS}/{tool}": shim for tool in ("kmod", "modprobe", "rmmod")},
-        LTP_METADATA_CHECK: GuestFile(ltp_metadata_check(expected_kernel_release).encode(), 0o755),
+        LTP_METADATA_CHECK: GuestFile(
+            ltp_metadata_check(expected_kernel_release, ltp_release=ltp_release).encode(), 0o755
+        ),
     }
+
+
+def load_ltp_release(path: pathlib.Path = LTP_RELEASE_PIN) -> str:
+    """The LTP release the image producers pin, which the manifests describe."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as error:
+        raise ValueError(f"cannot read the LTP release pin: {path}: {error}") from error
+    for line in text.splitlines():
+        name, separator, value = line.partition("=")
+        if separator and name == "LTP_TAG":
+            if not LTP_RELEASE_VALUE.fullmatch(value):
+                raise ValueError(f"invalid LTP_TAG in {path}")
+            return value
+    raise ValueError(f"{path} does not pin LTP_TAG")
+
+
+def default_rootfs(
+    guest_arch: str, ltp_release: str, store: pathlib.Path = LTP_ROOTFS_STORE
+) -> pathlib.Path:
+    """The one LTP root image of ``ltp_release`` for ``guest_arch`` in the store.
+
+    An image is ``ltp-<arch>-<release>.erofs`` or, for a rebuild of the same
+    release, ``ltp-<arch>-<release>-r<N>.erofs``, in ``<store>/ltp-<arch>``."""
+    directory = store / f"ltp-{guest_arch}"
+    name = re.compile(rf"ltp-{re.escape(guest_arch)}-{re.escape(ltp_release)}(-r[0-9]+)?\.erofs")
+    try:
+        found = sorted(entry for entry in directory.iterdir() if name.fullmatch(entry.name))
+    except OSError:
+        found = []
+    if len(found) != 1:
+        raise ValueError(
+            f"expected exactly one {guest_arch} LTP {ltp_release} image in {directory} "
+            f"(found {len(found)}); pass --rootfs to choose"
+        )
+    return found[0]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -285,10 +357,22 @@ class Case:
     kernel_arguments: tuple[str, ...] = ()
     engine: str = "jit"
     ltp_timeout_mul: int = LTP_TIMEOUT_MUL
+    skipped: int | None = None
 
     @property
     def key(self) -> str:
         return f"{self.scenario}/{self.test_id}"
+
+
+def skip_count_problem(expectation: str, skipped: int | None) -> str | None:
+    """Why ``skipped`` does not fit ``expectation``, or None if it does."""
+    if expectation in SKIP_COUNT_EXPECTATIONS:
+        if skipped is None:
+            return f"{expectation} needs a {SKIP_COUNT_OPTION}N option"
+    elif skipped is not None:
+        names = " and ".join(sorted(SKIP_COUNT_EXPECTATIONS))
+        return f"a {SKIP_COUNT_OPTION}N option belongs only to {names}"
+    return None
 
 
 def case_bound_factor(guest_arch: str, engine: str) -> int:
@@ -411,6 +495,14 @@ class Guest(GuestHarness):
         return None
 
 
+def parse_skip_count(option: str, where: str) -> int:
+    """The N of a ``skipped=N`` option: a positive decimal number."""
+    value = option.removeprefix(SKIP_COUNT_OPTION)
+    if not value.isascii() or not value.isdecimal() or int(value) < 1:
+        raise ValueError(f"{where}: invalid {SKIP_COUNT_OPTION}N option {option!r}")
+    return int(value)
+
+
 def load_manifest(path: pathlib.Path) -> list[Case]:
     cases: list[Case] = []
     keys: set[str] = set()
@@ -432,6 +524,7 @@ def load_manifest(path: pathlib.Path) -> list[Case]:
             cgroup2_nsdelegate = False
             host_pressure = False
             serial = False
+            skipped: int | None = None
             kernel_arguments: list[str] = []
             for extra in fields[6:]:
                 if extra in VALID_WORKSPACES:
@@ -448,6 +541,12 @@ def load_manifest(path: pathlib.Path) -> list[Case]:
                             f"{path}:{line_number}: duplicate {SERIAL_OPTION!r} option"
                         )
                     serial = True
+                elif extra.startswith(SKIP_COUNT_OPTION):
+                    if skipped is not None:
+                        raise ValueError(
+                            f"{path}:{line_number}: duplicate {SKIP_COUNT_OPTION!r} option"
+                        )
+                    skipped = parse_skip_count(extra, f"{path}:{line_number}")
                 elif extra.startswith("swap=") and swap is None:
                     swap = extra.removeprefix("swap=")
                     size_bytes(swap)
@@ -488,6 +587,9 @@ def load_manifest(path: pathlib.Path) -> list[Case]:
                 )
             if expectation not in VALID_EXPECTATIONS:
                 raise ValueError(f"{path}:{line_number}: invalid expectation {expectation!r}")
+            problem = skip_count_problem(expectation, skipped)
+            if problem is not None:
+                raise ValueError(f"{path}:{line_number}: {problem}")
             case = Case(
                 scenario=scenario,
                 test_id=test_id,
@@ -503,6 +605,7 @@ def load_manifest(path: pathlib.Path) -> list[Case]:
                 host_pressure=host_pressure,
                 serial=serial,
                 kernel_arguments=tuple(kernel_arguments),
+                skipped=skipped,
             )
             if case.key in keys:
                 raise ValueError(f"{path}:{line_number}: duplicate case {case.key}")
@@ -516,18 +619,26 @@ def load_manifest(path: pathlib.Path) -> list[Case]:
 def load_expectation_overrides(path: pathlib.Path, cases: list[Case]) -> list[Case]:
     """Apply one guest architecture's expectation overrides to the manifest."""
     by_key = {case.key: case for case in cases}
-    overrides: dict[str, tuple[str, str]] = {}
+    overrides: dict[str, tuple[str, str, int | None]] = {}
     with path.open(encoding="utf-8") as manifest:
         for line_number, raw_line in enumerate(manifest, 1):
             line = raw_line.rstrip("\n")
             if not line or line.startswith("#"):
                 continue
             fields = line.split("\t")
-            if len(fields) != 4 or not all(fields):
+            if len(fields) not in (4, 5) or not all(fields):
                 raise ValueError(
-                    f"{path}:{line_number}: expected four nonempty tab-separated fields"
+                    f"{path}:{line_number}: expected four nonempty tab-separated fields, "
+                    f"or five with a {SKIP_COUNT_OPTION}N option last"
                 )
-            scenario, test_id, expectation, reason = fields
+            scenario, test_id, expectation, reason = fields[:4]
+            skipped = None
+            if len(fields) == 5:
+                if not fields[4].startswith(SKIP_COUNT_OPTION):
+                    raise ValueError(
+                        f"{path}:{line_number}: the fifth field must be a {SKIP_COUNT_OPTION}N option"
+                    )
+                skipped = parse_skip_count(fields[4], f"{path}:{line_number}")
             key = f"{scenario}/{test_id}"
             if key in overrides:
                 raise ValueError(f"{path}:{line_number}: duplicate case {key}")
@@ -535,14 +646,18 @@ def load_expectation_overrides(path: pathlib.Path, cases: list[Case]) -> list[Ca
                 raise ValueError(f"{path}:{line_number}: unknown case {key}")
             if expectation not in VALID_EXPECTATIONS:
                 raise ValueError(f"{path}:{line_number}: invalid expectation {expectation!r}")
-            if expectation == by_key[key].expectation:
+            problem = skip_count_problem(expectation, skipped)
+            if problem is not None:
+                raise ValueError(f"{path}:{line_number}: {problem}")
+            if expectation == by_key[key].expectation and skipped == by_key[key].skipped:
                 raise ValueError(f"{path}:{line_number}: {key} already expects {expectation}")
-            overrides[key] = (expectation, reason)
+            overrides[key] = (expectation, reason, skipped)
     return [
         dataclasses.replace(
             case,
             expectation=overrides[case.key][0],
             reason=overrides[case.key][1],
+            skipped=overrides[case.key][2],
         )
         if case.key in overrides
         else case
@@ -717,7 +832,29 @@ def accepted(result: Result) -> bool:
         return code == 0 and failed == 0 and broken == 0 and skipped == 0
     if expectation == "pass":
         return clean_pass or warning_only
-    if expectation in ("userspace-failure-exempt", "hardware-failure-exempt"):
+    if expectation == "pass-with-skip":
+        return (
+            code == 0
+            and passed > 0
+            and failed == 0
+            and broken == 0
+            and warnings == 0
+            and skipped == result.case.skipped
+        )
+    if expectation == "skip":
+        return (
+            code == 32
+            and passed == 0
+            and failed == 0
+            and broken == 0
+            and warnings == 0
+            and skipped == result.case.skipped
+        )
+    if expectation in (
+        "userspace-failure-exempt",
+        "hardware-failure-exempt",
+        "kernel-config-failure-exempt",
+    ):
         return code != 0 and failed > 0 and broken == 0
     if expectation == "userspace-legacy-matrix-exempt":
         return code == 0 and passed > 0 and failed > 0 and broken == 0 and skipped == 0
@@ -741,7 +878,21 @@ def accepted(result: Result) -> bool:
 def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--emulator", required=True, type=pathlib.Path)
-    parser.add_argument("--rootfs", required=True, type=pathlib.Path)
+    parser.add_argument(
+        "--rootfs",
+        type=pathlib.Path,
+        help=(
+            "root image to boot (default: the one LTP root image of the pinned release "
+            "for --guest-arch in .build/rootfs/ltp-<arch>)"
+        ),
+    )
+    parser.add_argument(
+        "--ltp-release",
+        help=(
+            "the LTP release the root image must hold (default: LTP_TAG of "
+            "tools/rootfs/ltp-release.env, the release the manifests describe)"
+        ),
+    )
     parser.add_argument("--manifest", required=True, type=pathlib.Path)
     parser.add_argument(
         "--modules-builtin",
@@ -843,7 +994,7 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--candidate-expectation",
-        choices=sorted(VALID_EXPECTATIONS),
+        choices=sorted(VALID_EXPECTATIONS - SKIP_COUNT_EXPECTATIONS),
         default="pass",
         help="expected outcome for --candidate (default: pass)",
     )
@@ -888,6 +1039,15 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
 def main() -> int:
     arguments = parse_arguments()
     cleanup_stale_swap_images()
+    try:
+        ltp_release = arguments.ltp_release or load_ltp_release()
+        if not LTP_RELEASE_VALUE.fullmatch(ltp_release):
+            raise ValueError(f"invalid LTP release {ltp_release!r}")
+        if arguments.rootfs is None:
+            arguments.rootfs = default_rootfs(arguments.guest_arch, ltp_release)
+    except ValueError as error:
+        print(str(error), file=sys.stderr)
+        return 2
     for path in (
         arguments.emulator,
         arguments.rootfs,
@@ -902,7 +1062,9 @@ def main() -> int:
         modules_builtin_data, expected_kernel_release = load_modules_builtin(
             arguments.modules_builtin
         )
-        driver_metadata = ltp_builtin_driver_payloads(modules_builtin_data, expected_kernel_release)
+        driver_metadata = ltp_builtin_driver_payloads(
+            modules_builtin_data, expected_kernel_release, ltp_release
+        )
     except ValueError as error:
         print(str(error), file=sys.stderr)
         return 2
@@ -998,6 +1160,17 @@ def main() -> int:
                 return 2
 
     cases, skipped_pressure_count = select_host_pressure_cases(cases, arguments.run_host_pressure)
+    if not cases:
+        print(
+            "no cases selected"
+            + (
+                f" ({skipped_pressure_count} host-pressure cases need --run-host-pressure)"
+                if skipped_pressure_count
+                else ""
+            ),
+            file=sys.stderr,
+        )
+        return 2
     cases = [bound_for_engine(case, arguments.guest_arch, arguments.engine) for case in cases]
     bound_factor = case_bound_factor(arguments.guest_arch, arguments.engine)
     if bound_factor != 1:
@@ -1021,6 +1194,8 @@ def main() -> int:
     campaign_records: list[dict[str, object]] = []
     if results_directory is not None:
         results_directory.mkdir(parents=True, exist_ok=True)
+        # An earlier campaign's completion must not outlive this one's start.
+        (results_directory / "summary.json").unlink(missing_ok=True)
     emulator = arguments.emulator.resolve()
     rootfs = arguments.rootfs.resolve()
     if arguments.jobs > 1 and cases:
@@ -1106,18 +1281,24 @@ def main() -> int:
     )
     if results_directory is not None:
         campaign_summary = {
-            "schema_version": 1,
+            "schema_version": 2,
+            "architecture": arguments.guest_arch,
             "engine": arguments.engine,
+            "ltp_release": ltp_release,
             "case_bound_factor": bound_factor,
             "elapsed_seconds": time.monotonic() - run_started,
+            "expected_cases": sorted(case.key for case in cases),
+            "complete": completed == len(cases),
             "completed": completed,
             "failures": failures,
             "cases": campaign_records,
         }
-        (results_directory / "summary.json").write_text(
+        temporary = results_directory / ".summary.json.tmp"
+        temporary.write_text(
             json.dumps(campaign_summary, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
         )
+        temporary.replace(results_directory / "summary.json")
     return 1 if failures else 0
 
 
