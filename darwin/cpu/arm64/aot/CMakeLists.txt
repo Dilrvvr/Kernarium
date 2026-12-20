@@ -469,11 +469,12 @@ endif()
 function(_uml_aot_add_runtime TARGET DIAGNOSTICS)
     add_library(${TARGET} OBJECT aot_runtime.cpp aot_cross_access.cpp)
     uml_declare_architecture_target(${TARGET} cpu shared)
-    target_link_libraries(
-        ${TARGET}
-        PUBLIC uml_arm64_aot_framework
-        PRIVATE UML::BridgeAbi UML::CpuContract UML::MemoryContract
-    )
+    target_link_libraries(${TARGET} PRIVATE UML::BridgeAbi UML::CpuContract UML::MemoryContract)
+    # The variant a test links beside a blob of its own carries the framework's
+    # symbols itself.
+    if(NOT "${ARGN}" STREQUAL "STAND_IN")
+        target_link_libraries(${TARGET} PUBLIC uml_arm64_aot_framework)
+    endif()
     target_include_directories(${TARGET} PRIVATE ${PROJECT_SOURCE_DIR}/darwin)
     target_compile_definitions(
         ${TARGET}
@@ -492,4 +493,74 @@ if(UML_AOT_DIAGNOSTICS)
     set_property(GLOBAL PROPERTY UML_AOT_RUNTIME_TARGET uml_arm64_aot_runtime_diagnostics)
 else()
     set_property(GLOBAL PROPERTY UML_AOT_RUNTIME_TARGET uml_arm64_aot_runtime)
+endif()
+
+if(UML_BUILD_UNIT_TESTS AND UML_TARGET_MACOS AND NOT UML_AOT_DIAGNOSTICS)
+    # The test of an illegal instruction in rewritten code runs on any host: it
+    # links the runtime compiled to take the all-zero word for an I8MM form, and
+    # a small blob of the test fixture library whose six I8MM words are that
+    # word (tests/support/aot/aot_native_sites.py). Neither reaches a product.
+    set(_uml_aot_illegal_dir ${_uml_aot_dir}/illegal-test)
+    set(_uml_aot_illegal_support ${PROJECT_SOURCE_DIR}/tests/support/aot/aot_native_sites.py)
+    set(_uml_aot_illegal_library ${_uml_aot_illegal_dir}/libaotfixture.so)
+    set(_uml_aot_illegal_sites ${_uml_aot_illegal_dir}/i8mm_sites.txt)
+    set(_uml_aot_illegal_plain ${_uml_aot_illegal_dir}/blob.bin)
+    set(_uml_aot_illegal_blob ${_uml_aot_illegal_dir}/blob-stand-in.bin)
+    string(REPEAT "0" 64 _uml_aot_illegal_digest)
+    file(MAKE_DIRECTORY ${_uml_aot_illegal_dir}/root)
+    add_custom_command(
+        OUTPUT ${_uml_aot_illegal_library}
+        COMMAND
+            ${Python3_EXECUTABLE} -B ${_uml_aot_tools}/fixture.py --out ${_uml_aot_illegal_library}
+        DEPENDS ${_uml_aot_tools}/fixture.py
+        COMMENT "Generating the AOT test library for the illegal instruction test"
+        VERBATIM
+    )
+    add_custom_command(
+        OUTPUT ${_uml_aot_illegal_plain} ${_uml_aot_illegal_sites}
+        COMMAND
+            ${Python3_EXECUTABLE} -B ${_uml_aot_tools}/rewrite.py --root
+            ${_uml_aot_illegal_dir}/root --generated
+            "/aot-test/libaotfixture.so=${_uml_aot_illegal_library}" --i8mm-dispatched
+            "/aot-test/libaotfixture.so" --release-id test-fixtures --release-manifest-sha256
+            ${_uml_aot_illegal_digest} --system-partition-sha256 ${_uml_aot_illegal_digest} --out
+            ${_uml_aot_illegal_dir}
+        DEPENDS
+            ${_uml_aot_illegal_library}
+            ${_uml_aot_tool_sources}
+            ${PROJECT_SOURCE_DIR}/tests/unit/arm64/a64_instruction_decode_partitions.tsv
+            ${PROJECT_SOURCE_DIR}/darwin/cpu/arm64/layout/assembly_offsets.h
+        COMMENT "Rewriting the AOT test library for the illegal instruction test"
+        VERBATIM
+    )
+    add_custom_command(
+        OUTPUT ${_uml_aot_illegal_blob}
+        COMMAND
+            ${Python3_EXECUTABLE} -B ${_uml_aot_illegal_support} stand-in --blob
+            ${_uml_aot_illegal_plain} --sites ${_uml_aot_illegal_sites} --out
+            ${_uml_aot_illegal_blob}
+        DEPENDS ${_uml_aot_illegal_support} ${_uml_aot_illegal_plain} ${_uml_aot_illegal_sites}
+        COMMENT "Standing the zero word in for the I8MM words of the test blob"
+        VERBATIM
+    )
+    add_custom_target(
+        uml_aot_illegal_test_inputs
+        DEPENDS ${_uml_aot_illegal_library} ${_uml_aot_illegal_sites} ${_uml_aot_illegal_blob}
+    )
+    uml_declare_architecture_target(uml_aot_illegal_test_inputs cpu shared)
+    configure_file(aot_blob.S ${_uml_aot_illegal_dir}/aot_blob_stand_in.S COPYONLY)
+    set_source_files_properties(
+        ${_uml_aot_illegal_dir}/aot_blob_stand_in.S
+        PROPERTIES
+            COMPILE_DEFINITIONS "AOT_BLOB=\"${_uml_aot_illegal_blob}\""
+            OBJECT_DEPENDS ${_uml_aot_illegal_blob}
+    )
+    add_library(uml_arm64_aot_illegal_test_blob OBJECT ${_uml_aot_illegal_dir}/aot_blob_stand_in.S)
+    uml_declare_architecture_target(uml_arm64_aot_illegal_test_blob cpu shared)
+    _uml_aot_add_runtime(uml_arm64_aot_runtime_illegal_test 0 STAND_IN)
+    target_compile_definitions(
+        uml_arm64_aot_runtime_illegal_test
+        PRIVATE UML_AOT_ILLEGAL_STAND_IN=1
+    )
+    set_property(GLOBAL PROPERTY UML_AOT_ILLEGAL_TEST_DIR "${_uml_aot_illegal_dir}")
 endif()

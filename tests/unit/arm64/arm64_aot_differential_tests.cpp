@@ -4950,6 +4950,46 @@ void i8mm_runs_without_steps(const LibraryImage &image)
 	std::fprintf(stderr, "I8MM fixture: six native words and two neighbour steps agreed\n");
 }
 
+/* The other half of the row above, for a host without the extension: the host
+ * takes the illegal instruction at each of the six native words, and the entry
+ * reports it as the guest's own, at the word, with the guest's state as it was
+ * and no step taken (a step would carry the instruction out). */
+void i8mm_without_the_extension_is_illegal(const LibraryImage &image)
+{
+	if (has_native_i8mm()) {
+		std::fprintf(stderr, "I8MM illegal row needs a host without FEAT_I8MM\n");
+		return;
+	}
+	const auto probed = ::uml::platform::apple::probed_host_capabilities();
+	const ::uml::cpu::HostCapabilitiesScope scope{probed};
+	const auto bias = Fixture::bias;
+	/* The words are entered where the other rows keep clear of them. */
+	auto bare = image;
+	bare.i8mm_excluded.clear();
+	Fixture fixture{4944, bare};
+	for (std::uint64_t word = 0; word < 6; ++word) {
+		const auto pc = i8mm_fixture_pc + 4 * word;
+		SplitMix rng{8012 + word};
+		auto c = make_case(rng, bias, pc, false, true, arena_base(bias));
+		enterable(c);
+		aot::set_enabled(false);
+		auto want = drive(fixture.env, fixture.arena, c, 0);
+		want.last = EngineEvent::illegal_instruction;
+		aot::reset_stats();
+		aot::set_enabled(true);
+		const auto have = drive(fixture.env, fixture.arena, c, aot_max_blocks);
+		aot::set_enabled(false);
+		require(have.last == EngineEvent::illegal_instruction);
+		require(have.cpu.pc == bias + pc);
+		require(same(want, have, c));
+		const auto stats = aot::stats();
+		require(stats.enters == 1 && stats.steps == 0);
+	}
+	std::fprintf(stderr, "I8MM fixture: six native words are the guest's "
+		"illegal instruction at their own addresses, state untouched, "
+		"no step\n");
+}
+
 void i8mm_incomplete_trace_is_refused(const LibraryImage &image)
 {
 	auto guarded = image;
@@ -8304,6 +8344,7 @@ int main(int argc, char **argv)
 	                              const std::vector<Function> &functions) {
 		AOT_ROW(i8mm_fixture_is_native(full_image));
 		AOT_ROW(i8mm_runs_without_steps(full_image));
+		AOT_ROW(i8mm_without_the_extension_is_illegal(full_image));
 		AOT_ROW(i8mm_incomplete_trace_is_refused(full_image));
 		std::optional<LibraryImage> fixed;
 		std::vector<Function> fixed_functions;

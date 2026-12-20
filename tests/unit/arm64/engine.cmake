@@ -100,6 +100,29 @@ if(UML_TARGET_MACOS AND NOT UML_AOT_DIAGNOSTICS)
     target_link_libraries(uml_arm64_aot_code_synchronize_tests PRIVATE UML::CpuContract)
 endif()
 
+if(TARGET uml_arm64_aot_runtime_illegal_test)
+    # The engines against a runtime that takes the zero word for an I8MM form
+    # and a blob of the fixture library with that word where it has I8MM
+    # forms, on any host: an illegal instruction in rewritten code ends in the
+    # guest's, on both engines, and any other one is not answered.
+    get_property(_uml_aot_illegal_dir GLOBAL PROPERTY UML_AOT_ILLEGAL_TEST_DIR)
+    set(_aot_illegal_test_objects ${UML_ARM64_STATIC_TEST_OBJECTS})
+    list(
+        TRANSFORM _aot_illegal_test_objects
+        REPLACE "uml_arm64_aot_runtime>" "uml_arm64_aot_runtime_illegal_test>"
+    )
+    list(APPEND _aot_illegal_test_objects $<TARGET_OBJECTS:uml_arm64_aot_illegal_test_blob>)
+    uml_add_arm64_unit_test(
+        aot_illegal
+        WITHOUT_HARNESS
+        TIMEOUT 60
+        OBJECTS ${_aot_illegal_test_objects}
+        ARGS ${_uml_aot_illegal_dir}/libaotfixture.so ${_uml_aot_illegal_dir}/i8mm_sites.txt
+    )
+    target_link_libraries(uml_arm64_aot_illegal_tests PRIVATE UML::CpuContract)
+    add_dependencies(uml_arm64_aot_illegal_tests uml_aot_illegal_test_inputs)
+endif()
+
 if(TARGET uml_arm64_aot_framework)
     link_libraries(uml_arm64_aot_framework)
 endif()
@@ -923,6 +946,29 @@ if(TARGET uml_arm64_aot_framework)
         uml_arm64_aot_cross_table_tests
         PRIVATE UML_AOT_DIAGNOSTICS=$<BOOL:${UML_AOT_DIAGNOSTICS}>
     )
+    # Every I8MM word the blob carries as the host's own, found by its offset
+    # in the blob (the sites its manifest lists).
+    get_property(_uml_aot_manifest GLOBAL PROPERTY UML_AOT_MANIFEST)
+    set(_uml_aot_native_sites_script ${PROJECT_SOURCE_DIR}/tests/support/aot/aot_native_sites.py)
+    set(_uml_aot_native_sites ${CMAKE_CURRENT_BINARY_DIR}/aot-native-sites.txt)
+    add_custom_command(
+        OUTPUT ${_uml_aot_native_sites}
+        COMMAND
+            ${Python3_EXECUTABLE} -B ${_uml_aot_native_sites_script} sites --manifest
+            ${_uml_aot_manifest} --out ${_uml_aot_native_sites}
+        DEPENDS ${_uml_aot_native_sites_script} ${_uml_aot_manifest}
+        COMMENT "Listing the native I8MM words of the AOT blob"
+        VERBATIM
+    )
+    add_custom_target(uml_aot_native_sites DEPENDS ${_uml_aot_native_sites})
+    uml_add_arm64_unit_test(
+        aot_native_sites
+        WITHOUT_HARNESS
+        NO_OBJECTS
+        ARGS ${_uml_aot_native_sites}
+    )
+    target_link_libraries(uml_arm64_aot_native_sites_tests PRIVATE uml_cpu_jit_component)
+    add_dependencies(uml_arm64_aot_native_sites_tests uml_aot_native_sites)
 endif()
 # The differential harness drives the executor with the AOT component on
 # and off and reads the diagnostics build's counters. It runs every
@@ -963,11 +1009,11 @@ if(TARGET uml_arm64_aot_framework AND UML_AOT_DIAGNOSTICS)
     )
     uml_add_unit_test(NAME arm64-aot-i8mm
             COMMAND uml_arm64_aot_differential_tests
-                --rows i8mm_fixture_is_native,i8mm_runs_without_steps,i8mm_incomplete_trace_is_refused
+                --rows i8mm_fixture_is_native,i8mm_runs_without_steps,i8mm_without_the_extension_is_illegal,i8mm_incomplete_trace_is_refused
     )
     uml_add_unit_test(NAME arm64-aot-i8mm-jit
             COMMAND uml_arm64_aot_differential_tests --executor jit
-                --rows i8mm_fixture_is_native,i8mm_runs_without_steps,i8mm_incomplete_trace_is_refused
+                --rows i8mm_fixture_is_native,i8mm_runs_without_steps,i8mm_without_the_extension_is_illegal,i8mm_incomplete_trace_is_refused
     )
     # The diagnostics runtime's reporter thread, and a process that ends
     # through exit() while it runs.
