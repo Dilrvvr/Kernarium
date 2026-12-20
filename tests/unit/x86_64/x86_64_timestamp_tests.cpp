@@ -137,6 +137,118 @@ std::vector<std::uint8_t> counter_loop(bool first_with_aux, bool second_with_aux
 	return code;
 }
 
+/* The arm64 that a block emits for RDTSC or RDTSCP between the counter read
+ * and the store of the last value, run on chosen values. The host counter and
+ * the frame's last value are inputs the guest cannot set, so the arithmetic
+ * that keeps each read above the one before is checked here, on the
+ * instructions the translator emitted; an instruction outside the lowering
+ * fails the check. */
+struct Lowering {
+	bool decoded{};
+	std::uint64_t stored{};
+};
+
+[[nodiscard]] Lowering run_lowering(const std::vector<std::uint32_t> &words,
+	std::uint64_t counter_value, std::uint64_t last)
+{
+	std::uint64_t x[31]{};
+	std::size_t index = 0;
+	while (index < words.size() && (words[index] & ~31U) != mrs_cntvct_el0 &&
+		(words[index] & ~31U) != mrs_cntvctss_el0)
+		++index;
+	bool loaded = false;
+	unsigned frame{};
+	unsigned offset{};
+	for (; index < words.size(); ++index) {
+		const std::uint32_t word = words[index];
+		const unsigned rd = word & 31U;
+		const unsigned rn = (word >> 5) & 31U;
+		const unsigned rm = (word >> 16) & 31U;
+		const unsigned immr = (word >> 16) & 63U;
+		const unsigned imms = (word >> 10) & 63U;
+		const std::uint64_t imm12 = (word >> 10) & 0xfffU;
+		const std::uint64_t imm = imm12 << (((word >> 22) & 1U) != 0U ? 12 : 0);
+		if (rd == 31U && (word & 0xffc00000U) != 0xf9000000U)
+			return {};
+		if ((word & ~31U) == mrs_cntvct_el0 || (word & ~31U) == mrs_cntvctss_el0) {
+			x[rd] = counter_value;
+		} else if ((word & 0xffc00000U) == 0xd3400000U && imms != 63U && imms + 1U == immr &&
+			rn != 31U) {
+			x[rd] = x[rn] << (63U - imms); // LSL
+		} else if ((word & 0xffc0fc00U) == 0x9340fc00U && rn != 31U) {
+			x[rd] = static_cast<std::uint64_t>(static_cast<std::int64_t>(x[rn]) >> immr); // ASR
+		} else if ((word & 0xffc0fc00U) == 0xd340fc00U && rn != 31U) {
+			x[rd] = x[rn] >> immr; // LSR
+		} else if ((word & 0xff800000U) == 0xd1000000U && rn != 31U) {
+			x[rd] = x[rn] - imm;
+		} else if ((word & 0xff800000U) == 0x91000000U && rn != 31U) {
+			x[rd] = x[rn] + imm;
+		} else if ((word & 0xffe0fc00U) == 0xcb000000U && rn != 31U && rm != 31U) {
+			x[rd] = x[rn] - x[rm];
+		} else if ((word & 0xffe0fc00U) == 0x8b000000U && rn != 31U && rm != 31U) {
+			x[rd] = x[rn] + x[rm];
+		} else if ((word & 0xffe0fc00U) == 0x8a200000U && rn != 31U && rm != 31U) {
+			x[rd] = x[rn] & ~x[rm]; // BIC
+		} else if ((word & 0xffe0fc00U) == 0x8a000000U && rn != 31U && rm != 31U) {
+			x[rd] = x[rn] & x[rm]; // AND
+		} else if ((word & 0xffc00000U) == 0xf9400000U && !loaded && rd != 31U) {
+			loaded = true;
+			frame = rn;
+			offset = static_cast<unsigned>(imm12);
+			x[rd] = last;
+		} else if ((word & 0xffc00000U) == 0xf9000000U && loaded && rn == frame &&
+			imm12 == offset && rd != 31U) {
+			return {true, x[rd]};
+		} else {
+			return {};
+		}
+	}
+	return {};
+}
+
+/* The larger of the scaled counter and the last value plus one, for the pairs
+ * where their true difference is within 2^63 in either direction. */
+bool check_lowering(const char *name, const std::vector<std::uint32_t> &words, unsigned shift)
+{
+	constexpr unsigned __int128 half = static_cast<unsigned __int128>(1) << 63;
+	const std::uint64_t counters[] = {1, 2, (1ULL << 20) + 3, 0x123456789aULL,
+		(1ULL << (62 - shift)) + 7, (1ULL << (63 - shift)) - 5, 1ULL << (63 - shift),
+		(1ULL << (63 - shift)) + 1, ~std::uint64_t{} >> shift};
+	const __int128 deltas[] = {-static_cast<__int128>(half) - 1, -static_cast<__int128>(half),
+		-(static_cast<__int128>(1) << 62), -(static_cast<__int128>(1) << 40),
+		-((static_cast<__int128>(1) << 32) + 3), -(static_cast<__int128>(1) << 31) - 1,
+		-(static_cast<__int128>(1) << 31), -(static_cast<__int128>(1) << 31) + 1, -1000, -2, -1,
+		0, 1, 7, (static_cast<__int128>(1) << 31) - 2, (static_cast<__int128>(1) << 31) - 1,
+		static_cast<__int128>(1) << 31, (static_cast<__int128>(1) << 31) + 1,
+		(static_cast<__int128>(1) << 32) + 5, static_cast<__int128>(1) << 40,
+		static_cast<__int128>(1) << 62, static_cast<__int128>(half) - 2};
+	unsigned tested{};
+	for (const auto counter_value : counters) {
+		const std::uint64_t scaled = counter_value << shift;
+		for (const auto delta : deltas) {
+			const __int128 last = static_cast<__int128>(scaled) + delta;
+			const __int128 step = delta + 1; // the last value plus one, less the scaled counter
+			if (last < 0 || last > static_cast<__int128>(~std::uint64_t{}) - 1 ||
+				step < -static_cast<__int128>(half) || step >= static_cast<__int128>(half))
+				continue;
+			const std::uint64_t next = static_cast<std::uint64_t>(last) + 1;
+			const std::uint64_t expected = next > scaled ? next : scaled;
+			const auto result = run_lowering(words, counter_value, static_cast<std::uint64_t>(last));
+			++tested;
+			if (!result.decoded || result.stored != expected) {
+				std::printf("FAIL JIT %s lowering %s: counter=%" PRIu64 " last=%" PRIu64
+					" expected=%" PRIu64 " stored=%" PRIu64 "\n", name,
+					result.decoded ? "differs" : "not decoded", counter_value,
+					static_cast<std::uint64_t>(last), expected, result.stored);
+				return false;
+			}
+		}
+	}
+	std::printf("PASS JIT %s lowering returns the larger of the counter and the last value "
+		"plus one: %u controlled pairs\n", name, tested);
+	return tested != 0;
+}
+
 } // namespace
 
 unsigned x86::timestamp_shift() noexcept
@@ -200,12 +312,17 @@ int main(int argc, char **argv)
 	uml::testing::fex::EmittedRegisterScan emitted;
 	CounterReads rdtsc_reads;
 	CounterReads rdtscp_reads;
+	std::vector<std::uint32_t> rdtsc_words;
+	std::vector<std::uint32_t> rdtscp_words;
 	emitted.observe([&](std::uint64_t rip, const std::uint32_t *words,
 				const std::vector<bool> &reached) {
-		if (rip == rdtsc)
+		if (rip == rdtsc) {
 			count_counter_reads(words, reached, rdtsc_reads);
-		else if (rip == rdtscp)
+			rdtsc_words.assign(words, words + reached.size());
+		} else if (rip == rdtscp) {
 			count_counter_reads(words, reached, rdtscp_reads);
+			rdtscp_words.assign(words, words + reached.size());
+		}
 	});
 	const auto run_jit = [&](x86::CpuState &cpu) {
 		return engine.run(cpu, memory, {.generation = generation, .instruction_budget = 1,
@@ -231,6 +348,8 @@ int main(int argc, char **argv)
 		emitted_pass ? "PASS" : "FAIL", rdtsc_reads.plain, rdtsc_reads.ordered,
 		rdtsc_reads.isb_before_plain, rdtscp_reads.plain, rdtscp_reads.ordered,
 		rdtscp_reads.isb_before_plain, emitted.summary().c_str());
+	const bool lowering_pass = check_lowering("rdtsc", rdtsc_words, expected_shift) &&
+		check_lowering("rdtscp", rdtscp_words, expected_shift);
 
 	/* The JIT's reads on one thread increase, wherever the counter ticks. */
 	constexpr std::uint32_t loop_pairs = 20000;
@@ -264,11 +383,11 @@ int main(int argc, char **argv)
 		increasing_pass = increasing_pass && pass;
 		loop_address += 128;
 	}
-	/* A frame that has not read before starts from zero, so its first read is
-	 * far from the last value and must still return the scaled counter. Two
-	 * reads a few nanoseconds apart in one block then differ by about a tick,
-	 * whatever the counter's magnitude. A block can be interrupted between the
-	 * reads, so the least difference of several fresh frames is checked. */
+	/* A frame that has not read before starts from zero. Two reads one after
+	 * the other in one block must not return the same value, which the host
+	 * counter would give for reads in one tick. The size of the difference
+	 * depends on the host's timing, so the lowering's arithmetic is checked
+	 * on chosen values above. */
 	const std::vector<std::uint8_t> back_to_back{
 		0x0f, 0x31, 0x48, 0xc1, 0xe2, 0x20, 0x48, 0x09, 0xd0, 0x49, 0x89, 0xc0, /* rdtsc; shl rdx, 32; or rax, rdx; mov r8, rax */
 		0x0f, 0x31, 0x48, 0xc1, 0xe2, 0x20, 0x48, 0x09, 0xd0, 0x4c, 0x29, 0xc0, /* rdtsc; shl rdx, 32; or rax, rdx; sub rax, r8 */
@@ -293,11 +412,10 @@ int main(int argc, char **argv)
 		fresh_ran = fresh_ran && result.reason == uml::cpu::ExitReason::system_call;
 		least_difference = std::min(least_difference, cpu.gpr(x86::Register::rax));
 	}
-	const std::uint64_t difference_bound = std::uint64_t{4} << expected_shift;
-	const bool fresh_pass = fresh_ran && least_difference != 0 && least_difference <= difference_bound;
+	const bool fresh_pass = fresh_ran && least_difference != 0;
 	std::printf("%s JIT back-to-back reads of fresh frames: least difference %" PRIu64
-		" of %u, bound %" PRIu64 "\n", fresh_pass ? "PASS" : "FAIL", least_difference,
-		fresh_frames, difference_bound);
-	return gadget_pass && jit_pass && handover_pass && emitted_pass && increasing_pass &&
-		fresh_pass ? 0 : 1;
+		" of %u, none equal\n", fresh_pass ? "PASS" : "FAIL", least_difference,
+		fresh_frames);
+	return gadget_pass && jit_pass && handover_pass && emitted_pass && lowering_pass &&
+		increasing_pass && fresh_pass ? 0 : 1;
 }
