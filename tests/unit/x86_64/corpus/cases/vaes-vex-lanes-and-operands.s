@@ -44,6 +44,7 @@ _start:
 	check_round aesdec, %r10b
 	check_round aesdeclast, %r11b
 	hlt
+uml_corpus_text_end:
 	.p2align 5
 state:
 	.quad 0x3141592653589793, 0x2384626433832795

@@ -112,6 +112,7 @@ _start:
 	movzwl 0x80(%r9), %eax
 	xorl %r9d, %r9d
 	hlt
+uml_corpus_text_end:
 	.p2align 4
 one:
 	.quad 0x8000000000000000

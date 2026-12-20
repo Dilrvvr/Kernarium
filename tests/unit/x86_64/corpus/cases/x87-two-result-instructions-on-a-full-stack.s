@@ -67,6 +67,7 @@ fill:
 	decl %r12d
 	jnz 1b
 	ret
+uml_corpus_text_end:
 	.p2align 3
 three_quarters:
 	.double 0.75

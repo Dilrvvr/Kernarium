@@ -9712,6 +9712,10 @@
       "file": "repository-cases.jsonl"
     },
     {
+      "name": "repository/rdtscp-aux-dependent-consumer.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
       "name": "repository/rdtscp-bracketed-by-rdtsc.s",
       "file": "repository-cases.jsonl"
     },
@@ -9768,11 +9772,31 @@
       "file": "repository-cases.jsonl"
     },
     {
+      "name": "repository/vaes-round-state-and-key-aliases.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/vaes-split-read-fault-keeps-destination.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
       "name": "repository/vaes-vex-lanes-and-operands.s",
       "file": "repository-cases.jsonl"
     },
     {
+      "name": "repository/vpclmulqdq-register-xor-span.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/vpclmulqdq-split-read-fault-keeps-destination.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
       "name": "repository/vpclmulqdq-vex-lanes-and-operands.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/vpclmulqdq-xor-fault-keeps-completed-product.s",
       "file": "repository-cases.jsonl"
     },
     {

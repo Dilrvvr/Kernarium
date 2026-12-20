@@ -483,6 +483,7 @@ struct Configuration final {
 	bool force_wrap{};
 	bool timestamp_faults{};
 	std::optional<std::uint64_t> resume_at{};
+	std::optional<std::uint64_t> read_fault{};
 	uml::cpu::x86_64::ExecutionMode mode{
 		uml::cpu::x86_64::ExecutionMode::long64};
 };
@@ -632,6 +633,17 @@ template<std::unsigned_integral Value>
 			error = "FEX_X87REDUCEDPRECISION selects a reduced-precision "
 				"x87 mode the engine does not implement";
 			return false;
+		}
+		if (key == "UML_X86_CORPUS_READ_FAULT") {
+			std::uint64_t address{};
+			const auto parsed = std::from_chars(value.data(),
+				value.data() + value.size(), address, 16);
+			if (configuration.read_fault || parsed.ec != std::errc{} ||
+				parsed.ptr != value.data() + value.size()) {
+				error = "invalid corpus read fault address";
+				return false;
+			}
+			configuration.read_fault = address;
 		}
 		cursor = static_cast<std::size_t>(value_end - bytes.begin()) + 1U;
 	}
@@ -904,6 +916,11 @@ void linux_segments(uml::cpu::x86_64::CpuState &cpu,
 {
 	if (opcode.empty() || opcode.front() != std::byte{0xf4})
 		return std::nullopt;
+	if (configuration.read_fault) {
+		print_result("result_mismatch", retired, cpu.rip, opcode,
+			"reached HLT before expected read fault", test);
+		return 1;
+	}
 	std::string status;
 	std::string detail;
 	const auto passed = compare_registers(configuration, cpu, status, detail);
@@ -911,6 +928,28 @@ void linux_segments(uml::cpu::x86_64::CpuState &cpu,
 		print_result(status, retired, cpu.rip, opcode, detail, test);
 		if (capture_results)
 			report_stop_state(cpu, {});
+	}
+	return passed ? 0 : 1;
+}
+
+[[nodiscard]] std::optional<int> finish_at_read_fault(
+	const Configuration &configuration, uml::cpu::x86_64::CpuState &cpu,
+	std::span<const std::byte> opcode, const uml::cpu::FaultInfo &fault,
+	std::size_t retired, bool quiet_success, std::string_view test)
+{
+	if (!configuration.read_fault)
+		return std::nullopt;
+	std::string status = "result_mismatch";
+	std::string detail = "wrong access kind or address for expected read fault";
+	const auto matching_fault = fault.access == uml::memory::MemoryAccess::read &&
+		fault.address == *configuration.read_fault && !fault.alignment;
+	const auto passed = matching_fault &&
+		compare_registers(configuration, cpu, status, detail);
+	if (!passed || !quiet_success) {
+		if (passed)
+			detail = "read fault with expected state";
+		print_result(status, retired, cpu.rip, opcode, detail, test);
+		report_stop_state(cpu, fault);
 	}
 	return passed ? 0 : 1;
 }
@@ -1324,6 +1363,11 @@ private:
 			if (!marker.empty() && marker.front() == std::byte{0xf4})
 				continue;
 		}
+		if (result.reason == uml::cpu::ExitReason::memory_fault) {
+			if (const auto finished = finish_at_read_fault(configuration, cpu,
+				memory.snapshot(cpu.rip, 15), result.fault, retired, quiet_success, test))
+				return *finished;
+		}
 		const auto status = result.reason ==
 			uml::cpu::ExitReason::memory_fault ? "memory_fault" :
 			result.reason == uml::cpu::ExitReason::illegal_instruction ?
@@ -1422,6 +1466,11 @@ private:
 			const auto marker = memory.snapshot(cpu.rip, 1);
 			if (!marker.empty() && marker.front() == std::byte{0xf4})
 				continue;
+		}
+		if (result.event == uml::cpu::EngineEvent::memory_fault) {
+			if (const auto finished = finish_at_read_fault(configuration, cpu,
+				memory.snapshot(cpu.rip, 15), result.fault, retired, quiet_success, test))
+				return *finished;
 		}
 		if (result.event != uml::cpu::EngineEvent::continued) {
 			const auto status = result.event ==

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Native Linux/x86-64 oracle for the x86 unit-corpus producer: it traces K
- * programs one instruction at a time and runs repository cases to their HLT.
+ * programs one instruction at a time and runs repository cases to their stop.
  *
  * Build it freestanding for an Intel Linux host (tests/unit/x86_64/corpus/
  * README.md has the workflow):
@@ -29,10 +29,12 @@ constexpr u64 stack_pointer = stack_address + 1024;
 constexpr usize page_size = 4096;
 constexpr usize request_capacity = 32 * 1024 * 1024;
 constexpr usize xstate_capacity = 64 * 1024;
+constexpr usize native_state_size = 4 + 4 + 16 * 8 + 16 * 32 + 8;
 
 constexpr isize sys_read = 0;
 constexpr isize sys_write = 1;
 constexpr isize sys_mmap = 9;
+constexpr isize sys_rt_sigaction = 13;
 constexpr isize sys_fork = 57;
 constexpr isize sys_exit = 60;
 constexpr isize sys_wait4 = 61;
@@ -40,6 +42,9 @@ constexpr isize sys_kill = 62;
 constexpr isize sys_getpid = 39;
 constexpr isize sys_alarm = 37;
 constexpr isize sys_ptrace = 101;
+constexpr isize sys_sigaltstack = 131;
+constexpr isize sys_sched_setaffinity = 203;
+constexpr isize sys_sched_getaffinity = 204;
 
 constexpr isize prot_read = 1;
 constexpr isize prot_write = 2;
@@ -54,6 +59,7 @@ constexpr isize ptrace_continue = 7;
 constexpr isize ptrace_single_step = 9;
 constexpr isize ptrace_get_regs = 12;
 constexpr isize ptrace_set_regs = 13;
+constexpr isize ptrace_get_siginfo = 0x4202;
 constexpr isize ptrace_get_regset = 0x4204;
 constexpr isize ptrace_set_regset = 0x4205;
 constexpr isize ptrace_set_options = 0x4200;
@@ -66,6 +72,13 @@ constexpr int signal_bus = 7;
 constexpr int signal_fpe = 8;
 constexpr int signal_kill = 9;
 constexpr int signal_segv = 11;
+constexpr u32 segv_maperr = 1;
+constexpr u32 case_protocol_version = 2;
+constexpr u32 case_read_fault = 2;
+constexpr u32 case_write_fault = 3;
+constexpr u32 case_execute_fault = 4;
+constexpr u32 case_pin_cpu = 1;
+constexpr u32 case_trace_fault = 2;
 constexpr int signal_alarm = 14;
 constexpr int signal_stop = 19;
 /* A repository case that has not reached its HLT by then never will. */
@@ -73,6 +86,7 @@ constexpr isize case_time_limit_seconds = 10;
 
 alignas(page_size) u8 request_bytes[request_capacity];
 alignas(64) u8 xstate[xstate_capacity];
+alignas(16) u8 fault_stack[128 * 1024];
 
 struct Iovec final {
 	void *base;
@@ -153,6 +167,7 @@ struct CaseRecord final {
 	u32 name_size;
 	u32 code_size;
 	u32 region_count;
+	u32 flags;
 	const u8 *region_bytes;
 	const u8 *name;
 	const u8 *code;
@@ -362,7 +377,8 @@ void require_profile(char vendor[12], u32 &signature)
 	return 0;
 }
 
-[[nodiscard]] bool write_state(isize child, u32 event, u32 rip_index)
+[[nodiscard]] bool capture_state(isize child, u32 event, u32 rip_index,
+	u8 (&state)[native_state_size])
 {
 	Registers registers{};
 	if (failed(syscall6(sys_ptrace, ptrace_get_regs, child, 0,
@@ -371,8 +387,6 @@ void require_profile(char vendor[12], u32 &signature)
 	Iovec vector{};
 	if (!get_xstate(child, vector) || vector.length < 832)
 		return false;
-	constexpr usize state_size = 4 + 4 + 16 * 8 + 16 * 32 + 8;
-	u8 state[state_size];
 	store_u32(state, event);
 	store_u32(state + 4, rip_index);
 	const u64 gprs[16]{registers.rax, registers.rbx, registers.rcx,
@@ -386,9 +400,15 @@ void require_profile(char vendor[12], u32 &signature)
 		copy(vectors + index * 32, xstate + 160 + index * 16, 16);
 		copy(vectors + index * 32 + 16, xstate + 576 + index * 16, 16);
 	}
-	copy(state + state_size - 8,
-		reinterpret_cast<const u8 *>(&registers.rflags), 8);
-	return write_all(1, state, sizeof(state));
+	copy(state + native_state_size - 8, reinterpret_cast<const u8 *>(&registers.rflags), 8);
+	return true;
+}
+
+[[nodiscard]] bool write_state(isize child, u32 event, u32 rip_index)
+{
+	u8 state[native_state_size];
+	return capture_state(child, event, rip_index, state) &&
+		write_all(1, state, sizeof(state));
 }
 
 [[noreturn]] void child_run(const Record &record)
@@ -495,6 +515,8 @@ void trace_record(const Record &record)
 	if (!cursor.read_u32(record.name_size) ||
 		!cursor.read_u32(record.code_size) ||
 		!cursor.read_u32(record.region_count) ||
+		!cursor.read_u32(record.flags) ||
+		(record.flags & ~(case_pin_cpu | case_trace_fault)) != 0 ||
 		record.name_size == 0 || record.code_size == 0 ||
 		record.region_count > 64)
 		return false;
@@ -514,11 +536,70 @@ void trace_record(const Record &record)
 
 #define UML_CASE_FATAL(record, text) case_fatal(record, text "\n", sizeof(text))
 
+[[nodiscard]] bool pin_to_allowed_cpu()
+{
+	u64 mask[128];
+	const auto bytes = syscall6(sys_sched_getaffinity, 0, sizeof(mask),
+		reinterpret_cast<isize>(mask));
+	if (failed(bytes))
+		return false;
+	for (usize index = 0; index < static_cast<usize>(bytes) / sizeof(mask[0]); ++index) {
+		if (mask[index] != 0) {
+			const auto selected = 1ULL << __builtin_ctzll(mask[index]);
+			zero(reinterpret_cast<u8 *>(mask), sizeof(mask));
+			mask[index] = selected;
+			return !failed(syscall6(sys_sched_setaffinity, 0, sizeof(mask),
+				reinterpret_cast<isize>(mask)));
+		}
+	}
+	return false;
+}
+
+/* Linux x86-64 ucontext_t has its gregs at byte 40. Report the hardware
+ * error code (REG_ERR) and trap number (REG_TRAPNO) to the tracer. */
+void report_fault(int, const void *, const u8 *context)
+{
+	const auto error = load_u64(context + 40 + 19 * sizeof(u64));
+	const auto trap = load_u64(context + 40 + 20 * sizeof(u64));
+	__asm__ volatile("int3" : : "a"(error), "d"(trap) : "memory");
+	terminate(126);
+}
+
+[[gnu::naked]] void signal_restorer()
+{
+	__asm__ volatile("mov $15, %eax\n\tsyscall");
+}
+
+[[nodiscard]] bool install_fault_handler()
+{
+	const struct {
+		void *base;
+		int flags;
+		usize size;
+	} stack{fault_stack, 0, sizeof(fault_stack)};
+	constexpr u64 sa_siginfo = 4;
+	constexpr u64 sa_onstack = 0x08000000;
+	constexpr u64 sa_restorer = 0x04000000;
+	const struct {
+		decltype(&report_fault) handler;
+		u64 flags;
+		decltype(&signal_restorer) restorer;
+		u64 mask;
+	} action{report_fault, sa_siginfo | sa_onstack | sa_restorer, signal_restorer, 0};
+	return !failed(syscall6(sys_sigaltstack, reinterpret_cast<isize>(&stack))) &&
+		!failed(syscall6(sys_rt_sigaction, signal_segv, reinterpret_cast<isize>(&action),
+			0, sizeof(action.mask)));
+}
+
 /* The case's regions and code are mapped where the unit runner maps them.
  * No mapping may replace one the helper itself occupies. */
 [[noreturn]] void case_child_run(const CaseRecord &record)
 {
 	(void)syscall6(sys_alarm, case_time_limit_seconds);
+	if ((record.flags & case_pin_cpu) && !pin_to_allowed_cpu())
+		UML_CASE_FATAL(record, "cannot pin native case to one allowed CPU");
+	if ((record.flags & case_trace_fault) && !install_fault_handler())
+		UML_CASE_FATAL(record, "cannot install native page fault handler");
 	for (u32 index = 0; index < record.region_count; ++index) {
 		const auto address = load_u64(record.region_bytes + index * 16);
 		const auto size = load_u64(record.region_bytes + index * 16 + 8);
@@ -577,10 +658,38 @@ void run_case(const CaseRecord &record)
 		UML_CASE_FATAL(record, "native case raised an alignment or bus fault");
 	if (signal != signal_segv)
 		UML_CASE_FATAL(record, "native case stopped on an unexpected signal");
-	if (registers.rip < code_address || offset >= record.code_size ||
-		record.code[offset] != 0xf4)
-		UML_CASE_FATAL(record, "native case raised a memory fault");
-	if (!write_state(child, 0, static_cast<u32>(offset)))
+	if (registers.rip < code_address || offset >= record.code_size)
+		UML_CASE_FATAL(record, "native case stopped outside its code");
+	u8 state[native_state_size];
+	if (!capture_state(child, 0, static_cast<u32>(offset), state))
+		UML_CASE_FATAL(record, "cannot capture native case state");
+	if (record.code[offset] != 0xf4) {
+		/* Linux x86-64 siginfo_t: si_code at byte 8, the aligned
+		 * signal-specific union (si_addr for SIGSEGV) at byte 16. */
+		alignas(8) u8 info[128]{};
+		if (!(record.flags & case_trace_fault) ||
+		    failed(syscall6(sys_ptrace, ptrace_get_siginfo, child, 0,
+			    reinterpret_cast<isize>(info))) ||
+		    load_u32(info + 8) != segv_maperr)
+			UML_CASE_FATAL(record, "native case stopped without an unmapped page fault");
+		const auto fault_address = load_u64(info + 16);
+		/* Deliver SIGSEGV only after saving the faulting GPRs and XSAVE
+		 * state. The alternate-stack handler stops with the access bits. */
+		if (failed(syscall6(sys_ptrace, ptrace_continue, child, 0, signal_segv)) ||
+		    failed(syscall6(sys_wait4, child, reinterpret_cast<isize>(&status), 0, 0)) ||
+		    (status & 0xff) != 0x7f || stopped_signal(status) != signal_trap ||
+		    failed(syscall6(sys_ptrace, ptrace_get_regs, child, 0,
+			    reinterpret_cast<isize>(&registers))) || registers.rdx != 14)
+			UML_CASE_FATAL(record, "cannot read native page fault access kind");
+		constexpr u64 page_fault_fetch = 1U << 4;
+		constexpr u64 page_fault_write = 1U << 1;
+		const auto event = registers.rax & page_fault_fetch ? case_execute_fault :
+			registers.rax & page_fault_write ? case_write_fault : case_read_fault;
+		store_u32(state, event);
+		copy(state + native_state_size - 8,
+			reinterpret_cast<const u8 *>(&fault_address), 8);
+	}
+	if (!write_all(1, state, sizeof(state)))
 		UML_CASE_FATAL(record, "cannot write native case state");
 	(void)syscall6(sys_kill, child, signal_kill);
 	(void)syscall6(sys_wait4, child, reinterpret_cast<isize>(&status), 0, 0);
@@ -607,7 +716,7 @@ int run()
 	const u8 *request_identity{};
 	if (!cursor.take(8, magic) || (!equal(magic, "UMLKREQ\0", 8) &&
 		!equal(magic, "UMLCREQ\0", 8)) ||
-		!cursor.read_u32(version) || version != 1 ||
+	    !cursor.read_u32(version) || version != (magic[3] == 'C' ? case_protocol_version : 1U) ||
 		!cursor.read_u32(record_count) || record_count == 0 ||
 		!cursor.take(32, request_identity))
 		UML_NATIVE_FATAL("invalid native trace request header");
