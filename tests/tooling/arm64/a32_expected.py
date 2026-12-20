@@ -47,6 +47,7 @@ class Reference:
         self.catalog = catalog
         self.storage = {id(m): storage_type(m.cpp) for m in model.member_list}
         self.last: evaluator.Evaluator | None = None
+        self.measured = False  # the last decode ran an UNPREDICTABLE encoding by a measurement
 
     def program_ast(self, form: tm.FormModel):
         """The form's own Decode pseudocode, parsed: forms that share an
@@ -87,6 +88,7 @@ class Reference:
 
     def decode(self, isa: str, word: int, it_state: int, features: set[str]) -> Expected:
         thumb = isa != "A32"
+        self.measured = False
         row = render.walk_tree(self.trees, self.rows, isa, word)
         if row is None:
             return Expected("Undefined", "undefined", "unallocated", "none", 14, 0)
@@ -117,7 +119,8 @@ class Reference:
             ev.execute(self.program_ast(form))
         except evaluator.Outcome as outcome:
             if not (
-                outcome.kind == "unpredictable" and executes_although_unpredictable(form.name, ev)
+                outcome.kind == "unpredictable"
+                and executes_although_unpredictable(form.name, ev, word)
             ):
                 mapped = {
                     "nop": ("nop", "none"),
@@ -132,6 +135,7 @@ class Reference:
                 result.status, result.reason = mapped
                 self.conditioned(result, form, word, it_state, thumb)
                 return result
+            self.measured = form.name in MEASURED_FORMS or form.name in CPS_A32 | CPS_T32
         sysreg = "none"
         if form.check == "coprocessor":
             sysreg = coprocessor_register(form.name, word)
@@ -187,6 +191,8 @@ class Reference:
     ) -> None:
         if result.status == "undefined" or not form.conditional:
             return
+        if form.name in ("UDF_T1", "UDF_T2"):
+            return  # undefined whatever the IT block's condition
         if form.cond_low is not None:
             result.cond = word >> form.cond_low & 0xF
         elif thumb and it_state & 0xF:
@@ -209,8 +215,30 @@ def unpredictable_reason(form: str, features: set[str], fields: dict, word: int)
     return "unpredictable"
 
 
-def executes_although_unpredictable(form: str, ev) -> bool:
+# The CPSIE and CPSID forms: CPS #mode (imod 00) never has an empty mask.
+CPS_A32 = frozenset(("CPSID_A1_AS", "CPSID_A1_ASM", "CPSIE_A1_AS", "CPSIE_A1_ASM"))
+CPS_T32 = frozenset(("CPSID_T2_AS", "CPSID_T2_ASM", "CPSIE_T2_AS", "CPSIE_T2_ASM"))
+# Forms whose UNPREDICTABLE outcome is only the case a Cortex-A72 runs: T16 MOV
+# (register) T2 of 0x0000..0x003f in an IT block, a conditional A32 CSDB, and
+# CSDB, SSBB and PSSBB in an IT block.
+MEASURED_FORMS = frozenset(("MOV_r_T2", "CSDB_A1", "CSDB_T1", "SSBB_T1", "PSSBB_T1"))
+
+
+def empty_cps_mask(word: int, thumb: bool, it_active: bool) -> bool:
+    """A CPS with A, I and F clear, the interrupt mask enabled or disabled and
+    the mode field zero, outside an IT block: a Cortex-A72 runs it as a NOP.
+    Its program stops before it sets the CPS operands, so the word decides."""
+    imod = word >> 9 & 3 if thumb else word >> 18 & 3
+    flags = word >> 5 & 7 if thumb else word >> 6 & 7
+    return not it_active and imod >> 1 == 1 and flags == 0 and word & 0x1F == 0
+
+
+def executes_although_unpredictable(form: str, ev, word: int) -> bool:
     """The UNPREDICTABLE encodings that execute; decode.cpp says why."""
+    if form in MEASURED_FORMS:
+        return True
+    if form in CPS_A32 or form in CPS_T32:
+        return empty_cps_mask(word, form in CPS_T32, ev.it_active)
     if form == "CMP_r_T2":
         return all(evaluator.to_int(ev.locals[name]) < 8 for name in ("n", "m"))
     if form not in ("STM_T2", "STMDB_T1", "LDM_T2", "LDMDB_T1"):
