@@ -900,6 +900,107 @@ void an_undefined_word_faults_whatever_its_condition() {
   }
 }
 
+// The x field of a register MSR takes the endianness from the register's bit 9
+// at run time: clear it has no effect, set it is undefined. A condition that
+// fails skips the check; the f field has none.
+void the_x_field_of_msr_checks_bit_9() {
+  struct Row {
+    std::uint32_t word;
+    std::uint32_t value;
+    std::uint32_t nzcv;
+    bool undefined;
+  };
+  constexpr Row rows[] = {
+      {0xe122'f001U, 0x000U, 0x6000'0000U, false}, // msr cpsr_x, r1
+      {0xe122'f001U, 0x200U, 0x6000'0000U, true},
+      {0xe122'f001U, 0x3ffU, 0x6000'0000U, true},
+      {0xe12a'f001U, 0x200U, 0x6000'0000U, true},  // msr cpsr_fx, r1
+      {0xe12f'f001U, 0x200U, 0x6000'0000U, true},  // msr cpsr_fsxc, r1
+      {0xe12f'f001U, 0x1ffU, 0x6000'0000U, false},
+      {0xe128'f001U, 0x200U, 0x6000'0000U, false}, // msr cpsr_f, r1
+      {0x0122'f001U, 0x200U, 0x0000'0000U, false}, // msreq cpsr_x, Z clear
+      {0x0122'f001U, 0x200U, 0x4000'0000U, true},
+      {0x1122'f001U, 0x200U, 0x4000'0000U, false}, // msrne cpsr_x, Z set
+  };
+  unsigned long generation = 0x1a32'0f00;
+  for (const auto &row : rows) {
+    Fixture fixture{generation++};
+    fixture.code32(0, {row.word, 0xef00'0000U});
+    auto cpu = Fixture::task(false);
+    cpu.registers[1] = row.value;
+    cpu.nzcv = row.nzcv;
+    const auto result = fixture.run(cpu);
+    if (row.undefined) {
+      require(result.reason == ExitReason::illegal_instruction);
+      require(result.retired_instructions == 0);
+      require(cpu.pc == key::a32_key(code_base));
+    } else {
+      require(result.reason == ExitReason::system_call);
+      require(result.retired_instructions == 2);
+    }
+  }
+  for (const bool set : {false, true}) {
+    Fixture fixture{generation++};
+    fixture.code16(0, {0xf381, 0x8200, 0xdf00}); // msr cpsr_x, r1
+    auto cpu = Fixture::task(true);
+    cpu.registers[1] = set ? 0x200U : 0U;
+    const auto result = fixture.run(cpu);
+    require(result.reason ==
+            (set ? ExitReason::illegal_instruction : ExitReason::system_call));
+    if (set)
+      require(cpu.pc == key::t32_key(code_base));
+  }
+  for (const bool z : {false, true}) {
+    Fixture fixture{generation++};
+    fixture.code16(0, {0xbf08, 0xf381, 0x8200, 0xdf00}); // it eq; msreq
+    auto cpu = Fixture::task(true);
+    cpu.registers[1] = 0x200;
+    cpu.nzcv = z ? 0x4000'0000U : 0U;
+    const auto result = fixture.run(cpu);
+    require(result.reason ==
+            (z ? ExitReason::illegal_instruction : ExitReason::system_call));
+  }
+}
+
+// A read of TPIDRURO, TPIDRURW, CNTFRQ or PMUSERENR into the PC leaves the
+// flags alone, as the core does; JIDR sets them from the value it reads.
+void reads_into_the_pc_leave_the_flags() {
+  struct Row {
+    std::uint32_t word;
+    std::uint32_t nzcv;
+  };
+  constexpr Row rows[] = {
+      {0xee1d'ff70U, 0x6000'0000U}, {0xee1d'ff50U, 0x6000'0000U},
+      {0xee1e'ff10U, 0x6000'0000U}, {0xee19'ff1eU, 0x6000'0000U},
+      {0xeef0'fe10U, 0x0000'0000U},
+  };
+  unsigned long generation = 0x1a32'0f80;
+  for (const auto &row : rows) {
+    for (const bool thumb : {false, true}) {
+      Fixture fixture{generation++};
+      if (thumb)
+        fixture.code16(0, {static_cast<std::uint16_t>(row.word >> 16),
+                           static_cast<std::uint16_t>(row.word), 0xdf00});
+      else
+        fixture.code32(0, {row.word, 0xef00'0000U});
+      auto cpu = Fixture::task(thumb);
+      cpu.nzcv = 0x6000'0000U;
+      const auto result = fixture.run(cpu);
+      require(result.reason == ExitReason::system_call);
+      require(result.retired_instructions == 2U);
+      require(cpu.nzcv == row.nzcv);
+    }
+  }
+  for (const bool z : {false, true}) {
+    Fixture fixture{generation++};
+    fixture.code32(0, {0x0e1d'ff70U, 0x0e1d'ff70U, 0xef00'0000U});
+    auto cpu = Fixture::task(false);
+    cpu.nzcv = z ? 0x4000'0000U : 0x2000'0000U;
+    require(fixture.run(cpu).reason == ExitReason::system_call);
+    require(cpu.nzcv == (z ? 0x4000'0000U : 0x2000'0000U));
+  }
+}
+
 // ---------------------------------------------------------------------------
 // A block goes on past a conditional forward branch (B with a condition, CBZ,
 // CBNZ) and leaves by a side exit when it is taken. Random programs of those
@@ -1817,6 +1918,8 @@ int main() {
   native_loops();
   extensions_decode_only_where_the_host_has_them();
   an_undefined_word_faults_whatever_its_condition();
+  the_x_field_of_msr_checks_bit_9();
+  reads_into_the_pc_leave_the_flags();
   std::puts("arm64-jit-a32-control: ok");
   return 0;
 }

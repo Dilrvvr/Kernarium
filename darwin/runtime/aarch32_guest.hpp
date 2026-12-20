@@ -36,7 +36,7 @@ inline constexpr std::uint64_t a32_address_limit = 0xffff'ffffU;
 
 /* Whether the kernel may hand `registers` over as an AArch32 entry. Every
  * condition is a kernel invariant: the mode is
- * User, E is clear (SETEND is undefined, so no AArch32 EL0 code runs
+ * User, E is clear (SETEND BE is undefined, so no AArch32 EL0 code runs
  * big-endian), IT bits come with T, and the task is not in streaming mode. An entry that
  * breaks one is fatal rather than run. */
 [[nodiscard]] inline bool entry_is_valid(
