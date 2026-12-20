@@ -722,6 +722,41 @@ of vector registers and the MMX registers stayed in the cache and were lost
 when an instruction faulted or exited, as at a floating-point mode change.
 The flush belongs at the start of every instruction.
 
+Carry-less products and AES rounds on 256-bit registers still stored the upper
+half of each result the moment it was written. Deferring the store of a
+register-only 256-bit instruction to the end of the block, and letting an AES
+round take its input in place, gave carry-less chains a couple of percent and
+left AES rounds level on a core whose AES units bound the loop. The 128-bit
+forms must not defer: their per-instruction zero store is cheaper than a vector
+zero followed by a paired store, and deferring them ran about a percent slower.
+Instructions with a memory operand still publish first, because a fault or an
+exit has to see the halves; deferring them needs those paths to publish. One
+row, a ghash step with its data and key in registers, ran about a percent
+slower with a shorter block and fewer stores; the cause is not found.
+Splitting the scaled time-stamp counter from the counter's own read ran a few
+percent faster for both reads. RDTSCP stays several times slower than
+LFENCE then RDTSC because the ordered read waits for the pipeline, which is
+the hardware's cost and not the lowering's.
+Two RDTSC reads in a row returned the same value, because the host counter
+ticks every few dozen nanoseconds and a guest reads it every few, so a program
+that compares one read with the next saw a counter that did not run. Keeping
+the last value in the frame of the vCPU's cached address space and returning
+the larger of the scaled counter and that value plus one makes each read
+through that frame exceed the one before it, and a repeat within a tick
+already reaches the next tick's value at a scale of zero. The price is a
+dependent store and load per read, paid in full by a chain of back-to-back
+reads. The larger value comes from a subtraction and a mask: a compare and a
+select wrote the host flags, which a load that faulted before the guest's next
+flag write then saved in place of the guest's. A chain of back-to-back reads
+costs three fifths more than it did, the compare-and-select form having cost a
+fifth more; reads with work between them are level. Folding the mask into a
+shifted operand of the AND, to shorten the dependent steps from four to three,
+did not move the chain: the shifted operand seems to cost the cycle of the
+instruction it replaces. Only fewer dependent cycles would help, and the one
+instruction that gives the larger of two values exists only on newer hosts,
+so the code would differ by host. The gadget engine reads the same counter and
+repeats values as often; it has no per-thread state to hold the last one.
+
 ## AArch32 gadget engine
 
 Measured on the iPad's A15 (gadget engine) with Geekbench 5 armv7 workloads

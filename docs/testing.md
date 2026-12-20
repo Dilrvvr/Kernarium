@@ -644,7 +644,11 @@ owns all cache variables, `ctest -N -L android` lists the suites, and each
 `run_android_*.py` docstring and `--help` owns its checks and options (and
 matching `android17-*` tooling tests run without a guest; the Java ones need the
 [host JDK](../dependencies/README.md#host-prerequisites), and
-`run_android_orientation.py` needs a JDK's `keytool` and `jarsigner`).
+`run_android_orientation.py` needs a JDK's `keytool` and `jarsigner`). The two
+mutation tests `android17-icon-renderer` and `android17-app-shortcuts-command`
+run as CTest shards named `<test>-shard<N>` (`--shard INDEX/COUNT`; `--list`
+prints a shard's cases and runs nothing), and `android17-mutation-shards` holds
+that the registered shards together run every case once.
 
 The `macos-android17` preset with `UML_BUILD_INTEGRATION_TESTS=ON` registers
 the Android suites without the Linux launcher or its rootfs.

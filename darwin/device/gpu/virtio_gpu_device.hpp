@@ -314,6 +314,45 @@ public:
     {
         return venusContexts_.contains(contextId);
     }
+    /* Whether the guest has made the context, of either kind, and not yet
+     * destroyed it. */
+    [[nodiscard]] bool hasContext(std::uint32_t contextId) const noexcept
+    {
+        return contexts_.contains(contextId);
+    }
+    /* What a request orders itself by while the server keeps requests of
+     * busy contexts waiting (parkVerdict): the resource it names, or 0,
+     * whether it changes or presents the scanout, whether it maps or unmaps
+     * in the host-visible aperture, and whether it releases the resource. One
+     * statement for every command: a command added to GpuCommand has no key
+     * set, and so does not compile, until it states one. Empty for a type that
+     * is no command. */
+    struct OrderingKeys final {
+        std::uint32_t resource {};
+        bool scanout {};
+        /* The host-visible aperture, which a mapping and an unmapping share. */
+        bool aperture {};
+        /* It releases its resource, which ends more than the resource when
+         * the resource is shown or mapped (releaseEffects). */
+        bool releases {};
+        [[nodiscard]] friend bool operator==(
+            const OrderingKeys&, const OrderingKeys&) noexcept = default;
+    };
+    [[nodiscard]] static std::optional<OrderingKeys> orderingKeys(
+        std::span<const std::uint8_t> request) noexcept;
+    /* What the release of this resource would end beyond the resource: the
+     * picture on the scanout when it is the resource shown, and the mapping
+     * of a blob in the host-visible aperture. State the request does not name,
+     * read when the request is met. */
+    struct ReleaseEffects final {
+        bool scanout {};
+        bool aperture {};
+    };
+    [[nodiscard]] ReleaseEffects releaseEffects(
+        std::uint32_t resourceId) const noexcept;
+    /* The contexts that hold the resource, as the ledger has it. */
+    [[nodiscard]] std::vector<std::uint32_t> contextsHolding(
+        std::uint32_t resourceId) const;
     /* Idle guest contexts release what the host GL driver keeps for them
      * (VirglRenderer::trimIdleContexts): how long until the next could be
      * idle, and the call to make when that time has passed. */

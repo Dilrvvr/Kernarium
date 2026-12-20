@@ -32,12 +32,19 @@ namespace uml::gpu {
 /* The Virtio-GPU backend for one guest: a vhost-user server whose device
  * renders through virglrenderer and presents on `display`. The device only
  * borrows the display, resets it when it goes, and leaves it to the caller,
- * so a display that other guests present on after this one survives it. */
+ * so a display that other guests present on after this one survives it.
+ *
+ * `parkBusyContexts` lets the device set the commands of a Virgl context that
+ * holds several unfinished fences aside until they retire, and serve the
+ * other contexts meanwhile (README, "Busy Virgl contexts"). It changes the
+ * order in which commands of different contexts are served, so only a guest
+ * that orders its work across contexts with explicit fences may ask. */
 [[nodiscard]] std::unique_ptr<VhostUserServer> makeGpuVhostUserServer(
     std::shared_ptr<Display> display,
     std::string vncBindAddress,
     std::uint32_t dotsPerInch = 0,
-    bool selfTestPattern = false);
+    bool selfTestPattern = false,
+    bool parkBusyContexts = false);
 
 /* The same with a display of its own, which goes with the server. */
 [[nodiscard]] std::unique_ptr<VhostUserServer> makeGpuVhostUserServer(

@@ -35,6 +35,7 @@ _start:
 	vcmpps $0x08, %xmm1, %xmm10, %xmm9
 	hlt
 
+uml_corpus_text_end:
 	.balign 16
 left_single:
 	.long 0x7fc00000, 0x3f800000, 0x40000000, 0x3f800000
