@@ -1929,6 +1929,16 @@ if(TARGET uml_gpu_display)
         UNIT_DIRECTORY
     )
 
+    # Which textures the scanout pass binds. The textures are stand-ins that
+    # answer the properties the rule reads; no Metal device is opened.
+    uml_add_gpu_unit_test(
+        gpu-scanout-pass-binding
+        uml_gpu_scanout_pass_binding_tests
+        scanout_pass_binding_tests.mm
+        LIBRARIES uml_gpu_display "-framework Foundation" "-framework Metal"
+        UNIT_DIRECTORY
+    )
+
     # This one links the shipped display library rather than a test variant,
     # so it also answers whether the product was built with the native Metal
     # readback that a Venus scanout has no alternative to.
@@ -2001,6 +2011,20 @@ if(TARGET uml_gpu_display)
             TIMEOUT 120
         )
         set_tests_properties(gpu-native-ten-bit-presentation PROPERTIES SKIP_RETURN_CODE 77)
+
+        # A native presentation takes only a scanout texture the scanout pass
+        # binds. Nothing is drawn into a view; it skips on a host with no
+        # Metal device.
+        uml_add_gpu_unit_test(
+            gpu-scanout-pass-device
+            uml_gpu_scanout_pass_device_tests
+            scanout_pass_device_tests.mm
+            LIBRARIES uml_gpu_display "-framework Foundation" "-framework Metal"
+            INCLUDES ${_uml_gpu_device_directory}
+            UNIT_DIRECTORY
+            TIMEOUT 90
+        )
+        set_tests_properties(gpu-scanout-pass-device PROPERTIES SKIP_RETURN_CODE 77)
 
         # The one-shot capture of the presentation's newest frame, as the
         # guest's own pixels and as the view's, which must be the very bytes a

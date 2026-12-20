@@ -74,6 +74,14 @@ transport thread retries it every 500 µs for as long as one is pending
 (`pollPendingScanout`) and presents it as a flush would, with no readback. A
 scanout change, a removal of the resource and a reset drop it.
 
+## Scanout textures
+
+A display presents a scanout's texture only when the scanout pass can bind it
+(`scanoutPassBinds`): a 2D texture, or a 2D array of one layer, that shaders may
+read, in one of the 8-bit or 10-bit unsigned-normalised formats the pass reads
+as float (the formats `MetalReadback` lists). Any other texture is
+`unsupported`, and the flush shows the scanout from its mapped pixels instead.
+
 ## Leaving the process
 
 A process that ends with GPU work open stays in the host's kernel until that
