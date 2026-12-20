@@ -41,12 +41,18 @@ executables (desktop-launcher-colour-options, android17-launcher-arguments).
 from __future__ import annotations
 
 import dataclasses
+import functools
 import json
-import os
 import pathlib
 import re
+import subprocess
 import sys
+import tempfile
 import unittest
+from unittest import mock
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "support"))
+import tracked_tree  # noqa: E402
 
 ROOT = pathlib.Path()
 
@@ -103,18 +109,16 @@ OFF_VALUES = {"off", "false", "0", "no", "n"}
 # ---------------------------------------------------------------- sources ---
 
 
+@functools.cache
+def listed_files(root: pathlib.Path) -> tuple[pathlib.Path, ...]:
+    return tuple(tracked_tree.files(root, pruned_names=PRUNED_NAMES, pruned_top=PRUNED_TOP))
+
+
 def repository_files() -> list[pathlib.Path]:
-    """Every file of the repository's own source, relative to ROOT."""
-    found = []
-    for directory, names, files in os.walk(ROOT):
-        relative = pathlib.Path(directory).relative_to(ROOT)
-        names[:] = sorted(
-            name
-            for name in names
-            if name not in PRUNED_NAMES and not (not relative.parts and name in PRUNED_TOP)
-        )
-        found.extend(relative / name for name in sorted(files))
-    return found
+    """Every file of the repository's own source, relative to ROOT: the files Git
+    lists, never an ignored one (the dependency sources under external/, the
+    nested Deckarium clone); the walk of an exported tree has no others."""
+    return list(listed_files(ROOT))
 
 
 def read(relative: pathlib.Path) -> str | None:
@@ -906,6 +910,38 @@ class CMakeScannerTests(unittest.TestCase):
             self.assertTrue(all_off(value), value)
         for value in ("ON", "true", "1", "$flag", "${X}", ""):
             self.assertFalse(all_off(value), value)
+
+
+class ListedFilesTests(unittest.TestCase):
+    """The checks judge the files Git lists: a checkout that also holds ignored
+    ones (dependency sources, a nested clone) gives the verdict of a clean one."""
+
+    def test_an_ignored_file_is_never_a_file_of_the_repository(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            root = pathlib.Path(scratch)
+            git = ["git", "-C", scratch]
+            subprocess.run([*git, "init", "-q"], check=True, stdin=subprocess.DEVNULL)
+            (root / ".gitignore").write_text("/external/*\n", encoding="utf-8")
+            for name in ("darwin/CMakeLists.txt", "external/sources/dwarves/CMakeLists.txt"):
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text("install(TARGETS codiff)\n", encoding="utf-8")
+            subprocess.run([*git, "add", "darwin"], check=True, stdin=subprocess.DEVNULL)
+            listed_files.cache_clear()
+            try:
+                with mock.patch.object(sys.modules[__name__], "ROOT", root):
+                    self.assertEqual(
+                        [
+                            path.as_posix()
+                            for path in repository_files()
+                            if path.name != ".gitignore"
+                        ],
+                        ["darwin/CMakeLists.txt"],
+                    )
+                    self.assertEqual(
+                        [command.path for command in cmake_commands()], ["darwin/CMakeLists.txt"]
+                    )
+            finally:
+                listed_files.cache_clear()
 
 
 if __name__ == "__main__":
