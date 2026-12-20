@@ -535,6 +535,32 @@ static bool in_memory(u128 address, u128 size)
    return false;
 }
 
+/* The memory object that holds the range, and its room from the address to its end. */
+struct kk_memory_extent {
+   uint64_t address;
+   uint64_t size;
+};
+static inline uint64_t kk_memory_extent_room(const struct kk_memory_extent *extent, uint64_t address)
+{
+   return extent->size - (address - extent->address);
+}
+
+static bool kk_cmd_find_memory(struct kk_cmd_buffer *cmd, uint64_t address, uint64_t size,
+                               struct kk_memory_extent *found)
+{
+   if (cmd == NULL)
+      fail("a size query looked a range up in memory");
+   g_lookups++;
+   for (int i = 0; i < nmem; i++) {
+      if (address >= mem[i].base && (u128)address + size <= (u128)mem[i].base + mem[i].size) {
+         found->address = mem[i].base;
+         found->size = mem[i].size;
+         return true;
+      }
+   }
+   return false;
+}
+
 static bool kk_cmd_range_is_memory(struct kk_cmd_buffer *cmd, uint64_t address, uint64_t size)
 {
    if (cmd == NULL)
@@ -1090,7 +1116,20 @@ static void metal_geometry(uint32_t i, const struct mtl_as_geometry *g)
          fail("Metal is told of another length of the vertices");
    } else {
       last = (3 * count - 1) * s->vstride + f->vertex_B;
-      if (g->vertex_len != last)
+      /* A stride for each vertex, the last one's too, where the object has the room, and no further than its end. */
+      u128 expected = last;
+      const u128 strides = (u128)3 * count * s->vstride;
+      if (strides > last) {
+         u128 room = 0;
+         for (int m = 0; m < nmem; m++) {
+            if (g->vertex_addr >= mem[m].base && g->vertex_addr + last <= (u128)mem[m].base + mem[m].size) {
+               room = (u128)mem[m].base + mem[m].size - g->vertex_addr;
+               break;
+            }
+         }
+         expected = strides < room ? strides : room;
+      }
+      if (g->vertex_len != expected)
          fail("Metal is told of another length of the vertices");
    }
    gpu("the vertices", g->vertex_addr, last, false);
@@ -2478,6 +2517,14 @@ MUTANTS: dict[str, tuple[str, str, str]] = {
     "Metal is told of the whole of the vertices of triangles with no index": mutant(
         "   if (!indexed) {\n      g->vertex_len = vertices_B;",
         "   if (!indexed) {\n      g->vertex_len = UINT64_MAX;",
+    ),
+    "Metal is told of a stride for each vertex past the end of the memory object": mutant(
+        "            MIN2(strides_B, kk_memory_extent_room(&found, g->vertex_addr));",
+        "            strides_B;",
+    ),
+    "Metal is told of no stride for the last vertex of triangles with no index": mutant(
+        "          strides_B > vertices_B &&\n",
+        "          strides_B > vertices_B + 0x1000000 &&\n",
     ),
     "Metal is told of the stride past the last vertex": mutant(
         "   g->vertex_len = vertices_B;\n   *pass = (struct kk_copy_pass){",

@@ -118,12 +118,15 @@ they name:
   Metal's copy no longer wrap in 32 bits. The update and the copy of
   memory by address take the size they write from the data and the
   source, not from a range the destination claims.
-- Binding a buffer or an image to memory it does not fit is refused,
-  for the host pointer memory too, which gives the buffer all of its
-  Metal buffer from the offset; every plane fits before one is bound,
-  and a disjoint bind that has no plane or names one the image has not
-  is refused. Each refusal logs the one line that a bind Metal refuses
-  logs, because a Venus guest does not see the result.
+- Binding a buffer or an image to memory it does not fit is refused, for
+  the host pointer memory too, which gives the buffer all of its Metal
+  buffer from the offset; every plane fits before one is bound, and a
+  disjoint bind that has no plane or names one the image has not is
+  refused. Each refusal logs the one line that a bind Metal refuses
+  logs, because a Venus guest does not see the result. The address of a
+  buffer is where its memory object puts it: Metal's shader validation
+  gives every buffer it wraps an address of its own, which no lookup of
+  memory by address finds.
 - vkGetQueryPoolResults reads the queries the pool has, and writes the
   results that fit in the data.
 - The index check of an indexed draw is formed in 64 bits.
@@ -156,19 +159,22 @@ they name:
   transform, boxes and instances of its geometries, and writes its
   scratch, at addresses and sizes the guest gives, and the GPU follows
   them. Each lies in one memory object, in the exact range the build
-  reads (the vertices up to maxVertex, three indices a primitive, a
-  box, an instance), formed in 64 bits, with the scratch aligned and of
-  the size the size query reported, or the build is left out and fails
-  the command buffer. Metal does not read the application's indices:
-  a pass copies them, none above maxVertex, and the boxes and the
-  converted instances too, to storage the driver owns (a pooled buffer
-  of the build, held by the command buffer until it is reset), so the
-  guest's scratch never holds what the GPU trusts and the size query
-  reports the scratch Metal asks for alone. The vertex length Metal
-  gets is the one the build was checked for. A geometry with no
-  primitives names no address. Instances given as an array of pointers
-  are refused, and the driver says so once per device in its log. The
-  pass is one more Metal program, compiled with the others.
+  reads (the vertices up to maxVertex, three indices a primitive, a box,
+  an instance), formed in 64 bits, with the scratch aligned and of the
+  size the size query reported, or the build is left out and fails the
+  command buffer. Metal does not read the application's indices: a pass
+  copies them, none above maxVertex, and the boxes and the converted
+  instances too, to storage the driver owns (a pooled buffer of the
+  build, held by the command buffer until it is reset), so the guest's
+  scratch never holds what the GPU trusts and the size query reports the
+  scratch Metal asks for alone. The vertex length Metal gets is the one
+  the build was checked for; for triangles with no index it is made up
+  to a stride for each vertex (what Metal's validation layer asks) as
+  far as the memory object has the room, and never past its end. A
+  geometry with no primitives names no address. Instances given as an
+  array of pointers are refused, and the driver says so once per device
+  in its log. The pass is one more Metal program, compiled with the
+  others.
 - A copy of an acceleration structure takes a clone or a compaction,
   into a structure at least as large (a clone) that does not overlap
   the source; an update of another structure takes one of the same
@@ -214,9 +220,9 @@ A call whose range lies inside the arrays does what it did before.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- .../vulkan/kk_acceleration_structure.c        |  821 +++++++++----
+ .../vulkan/kk_acceleration_structure.c        |  833 ++++++++++----
  src/kosmickrisp/vulkan/kk_as_ranges.h         |  157 +++
- src/kosmickrisp/vulkan/kk_buffer.c            |   37 +-
+ src/kosmickrisp/vulkan/kk_buffer.c            |   46 +-
  src/kosmickrisp/vulkan/kk_cmd_buffer.c        |  319 ++++-
  src/kosmickrisp/vulkan/kk_cmd_buffer.h        |   56 +
  src/kosmickrisp/vulkan/kk_cmd_clear.c         |   45 +-
@@ -251,14 +257,14 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  src/vulkan/runtime/vk_meta_clear.c            |  122 +-
  src/vulkan/runtime/vk_render_pass.c           |   16 +-
  src/vulkan/util/vk_cmd_queue_gen.py           |   10 +
- 37 files changed, 4603 insertions(+), 804 deletions(-)
+ 37 files changed, 4622 insertions(+), 806 deletions(-)
  create mode 100644 src/kosmickrisp/vulkan/kk_as_ranges.h
  create mode 100644 src/kosmickrisp/vulkan/kk_image_range.h
  create mode 100644 src/kosmickrisp/vulkan/tests/test_as_ranges.c
  create mode 100644 src/kosmickrisp/vulkan/tests/test_image_range.c
 
 diff --git a/src/kosmickrisp/vulkan/kk_acceleration_structure.c b/src/kosmickrisp/vulkan/kk_acceleration_structure.c
-index d9e74dee44a540befd71178792afbe7f5bd94599..3d3cd018210a516a33fead92747e2489fdb33d36 100644
+index d9e74dee44a540befd71178792afbe7f5bd94599..250e0f0ee0cf40af7876f50fae557dc103c43289 100644
 --- a/src/kosmickrisp/vulkan/kk_acceleration_structure.c
 +++ b/src/kosmickrisp/vulkan/kk_acceleration_structure.c
 @@ -7,6 +7,7 @@
@@ -315,7 +321,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..3d3cd018210a516a33fead92747e2489
  };
  
  /* base + offset + index * stride, which an application's numbers can carry
-@@ -682,32 +703,248 @@ kk_as_data_address(uint64_t base, uint64_t offset, uint64_t index,
+@@ -682,32 +703,260 @@ kk_as_data_address(uint64_t base, uint64_t offset, uint64_t index,
            kk_checked_add_u64(*out, span, out);
  }
  
@@ -454,6 +460,18 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..3d3cd018210a516a33fead92747e2489
 +
 +   if (!indexed) {
 +      g->vertex_len = vertices_B;
++      /* Metal's validation layer asks the length to hold a stride for each
++       * vertex it reads, the last one's too, which the build does not read
++       * and the memory object may not have. The length is made up to that
++       * where the object has the room, and never past its end. */
++      uint64_t strides_B;
++      struct kk_memory_extent found;
++      if (kk_checked_mul_u64((uint64_t)*count * 3u, t->vertexStride,
++                             &strides_B) &&
++          strides_B > vertices_B &&
++          kk_cmd_find_memory(cmd, g->vertex_addr, vertices_B, &found))
++         g->vertex_len =
++            MIN2(strides_B, kk_memory_extent_room(&found, g->vertex_addr));
 +      return true;
 +   }
 +
@@ -578,7 +596,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..3d3cd018210a516a33fead92747e2489
     uint32_t passes_made = 0;
  
     if (sizes_only && max_counts == NULL && info->geometryCount > 0) {
-@@ -724,6 +961,10 @@ kk_as_translate_geometries(
+@@ -724,6 +973,10 @@ kk_as_translate_geometries(
        }
        struct mtl_as_geometry *g = &out[i];
        uint32_t count = sizes_only ? max_counts[i] : ranges[i].primitiveCount;
@@ -589,7 +607,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..3d3cd018210a516a33fead92747e2489
  
        *g = (struct mtl_as_geometry){
           .opaque = (geometry->flags & VK_GEOMETRY_OPAQUE_BIT_KHR) != 0,
-@@ -732,134 +973,27 @@ kk_as_translate_geometries(
+@@ -732,134 +985,27 @@ kk_as_translate_geometries(
               VK_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT_KHR) == 0,
        };
  
@@ -739,7 +757,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..3d3cd018210a516a33fead92747e2489
  
        g->primitive_count = count;
        total += count;
-@@ -870,7 +1004,7 @@ kk_as_translate_geometries(
+@@ -870,7 +1016,7 @@ kk_as_translate_geometries(
     }
  
     *total_primitives = total;
@@ -748,7 +766,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..3d3cd018210a516a33fead92747e2489
     if (pass_count != NULL)
        *pass_count = passes_made;
     return true;
-@@ -899,14 +1033,6 @@ kk_as_convert_size_B(uint64_t instances)
+@@ -899,14 +1045,6 @@ kk_as_convert_size_B(uint64_t instances)
     return align64(instances * KK_MTL_INSTANCE_SIZE_B, KK_AS_SCRATCH_ALIGNMENT);
  }
  
@@ -763,7 +781,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..3d3cd018210a516a33fead92747e2489
  static inline uint64_t
  kk_as_metal_scratch_B(uint64_t metal_B)
  {
-@@ -926,7 +1052,6 @@ kk_GetAccelerationStructureBuildSizesKHR(
+@@ -926,7 +1064,6 @@ kk_GetAccelerationStructureBuildSizesKHR(
     VK_FROM_HANDLE(kk_device, dev, device);
     struct kk_physical_device *pdev = kk_as_physical(dev);
  
@@ -771,7 +789,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..3d3cd018210a516a33fead92747e2489
     mtl_as_descriptor *descriptor = NULL;
  
     /* A build this device cannot make has no size: all zero, which no buffer
-@@ -951,7 +1076,17 @@ kk_GetAccelerationStructureBuildSizesKHR(
+@@ -951,7 +1088,17 @@ kk_GetAccelerationStructureBuildSizesKHR(
  
     if (top_level) {
        const uint32_t instances = top_instances;
@@ -790,7 +808,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..3d3cd018210a516a33fead92747e2489
        descriptor = mtl_new_instance_as_descriptor(
           KK_AS_FAKE_ADDRESS, (uint64_t)instances * KK_MTL_INSTANCE_SIZE_B,
           instances, kk_as_usage(pBuildInfo->flags, 0));
-@@ -966,11 +1101,16 @@ kk_GetAccelerationStructureBuildSizesKHR(
+@@ -966,11 +1113,16 @@ kk_GetAccelerationStructureBuildSizesKHR(
        } else if (pBuildInfo->geometryCount == 0) {
           kk_as_empty_geometry(&geometries[0]);
        } else {
@@ -812,7 +830,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..3d3cd018210a516a33fead92747e2489
        }
  
        if (error == VK_SUCCESS)
-@@ -998,10 +1138,8 @@ kk_GetAccelerationStructureBuildSizesKHR(
+@@ -998,10 +1150,8 @@ kk_GetAccelerationStructureBuildSizesKHR(
  
     pSizeInfo->accelerationStructureSize = kk_as_reported_size_B(
        heap_size_B, sizes.as_size_B, pdev->info.as_heap_alignment);
@@ -825,7 +843,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..3d3cd018210a516a33fead92747e2489
  }
  
  /* ---- Compatibility and the header of a serialized structure ---- */
-@@ -1119,7 +1257,7 @@ struct kk_convert_args {
+@@ -1119,7 +1269,7 @@ struct kk_convert_args {
     uint64_t destination;
     uint64_t control;
     uint32_t count;
@@ -834,7 +852,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..3d3cd018210a516a33fead92747e2489
  };
  
  struct kk_inflate_args {
-@@ -1129,10 +1267,19 @@ struct kk_inflate_args {
+@@ -1129,10 +1279,19 @@ struct kk_inflate_args {
     uint32_t count;
  };
  
@@ -857,7 +875,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..3d3cd018210a516a33fead92747e2489
  {
     struct kk_device *dev = kk_cmd_buffer_device(cmd);
     struct kk_rt_state *rt = kk_rt_state_get(dev);
-@@ -1144,20 +1291,135 @@ kk_as_inflate_boxes(struct kk_cmd_buffer *cmd, mtl_compute_encoder *encoder,
+@@ -1144,20 +1303,135 @@ kk_as_inflate_boxes(struct kk_cmd_buffer *cmd, mtl_compute_encoder *encoder,
     }
  
     for (uint32_t i = 0; i < pass_count; i++) {
@@ -1001,7 +1019,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..3d3cd018210a516a33fead92747e2489
  kk_as_build_bottom_level(
     struct kk_cmd_buffer *cmd, mtl_compute_encoder *encoder,
     const VkAccelerationStructureBuildGeometryInfoKHR *info,
-@@ -1168,11 +1430,12 @@ kk_as_build_bottom_level(
+@@ -1168,11 +1442,12 @@ kk_as_build_bottom_level(
  
     const uint32_t count = MAX2(info->geometryCount, 1u);
     STACK_ARRAY(struct mtl_as_geometry, geometries, count);
@@ -1016,7 +1034,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..3d3cd018210a516a33fead92747e2489
     const uint64_t scratch = info->scratchData.deviceAddress;
  
     if (geometries == NULL || passes == NULL) {
-@@ -1180,24 +1443,18 @@ kk_as_build_bottom_level(
+@@ -1180,24 +1455,18 @@ kk_as_build_bottom_level(
        goto out;
     }
  
@@ -1046,7 +1064,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..3d3cd018210a516a33fead92747e2489
     mtl_as_descriptor *descriptor = mtl_new_primitive_as_descriptor(
        geometries, count, kk_as_usage(info->flags, total));
     if (descriptor == NULL) {
-@@ -1206,36 +1463,59 @@ kk_as_build_bottom_level(
+@@ -1206,36 +1475,59 @@ kk_as_build_bottom_level(
     }
  
     const struct mtl_as_sizes sizes = mtl_device_as_sizes(dev->mtl_handle, descriptor);
@@ -1114,7 +1132,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..3d3cd018210a516a33fead92747e2489
  kk_as_build_top_level(struct kk_cmd_buffer *cmd, mtl_compute_encoder *encoder,
                        const VkAccelerationStructureBuildGeometryInfoKHR *info,
                        const VkAccelerationStructureBuildRangeInfoKHR *ranges,
-@@ -1248,72 +1528,87 @@ kk_as_build_top_level(struct kk_cmd_buffer *cmd, mtl_compute_encoder *encoder,
+@@ -1248,72 +1540,87 @@ kk_as_build_top_level(struct kk_cmd_buffer *cmd, mtl_compute_encoder *encoder,
        rt != NULL ? kk_rt_get_programs(dev, rt) : NULL;
     if (programs == NULL) {
        vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
@@ -1240,7 +1258,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..3d3cd018210a516a33fead92747e2489
  }
  
  VKAPI_ATTR void VKAPI_CALL
-@@ -1354,16 +1649,32 @@ kk_CmdBuildAccelerationStructuresKHR(
+@@ -1354,16 +1661,32 @@ kk_CmdBuildAccelerationStructuresKHR(
             !kk_as_cmd_place(cmd, src)))
           return;
  
@@ -1279,7 +1297,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..3d3cd018210a516a33fead92747e2489
     }
     kk_as_barrier(encoder);
  }
-@@ -1386,12 +1697,32 @@ kk_CmdCopyAccelerationStructureKHR(
+@@ -1386,12 +1709,32 @@ kk_CmdCopyAccelerationStructureKHR(
     if (encoder == NULL)
        return;
  
@@ -1313,7 +1331,7 @@ index d9e74dee44a540befd71178792afbe7f5bd94599..3d3cd018210a516a33fead92747e2489
        mtl_encode_as_copy_and_compact(encoder, src->mtl, dst->mtl);
     else
        mtl_encode_as_copy(encoder, src->mtl, dst->mtl);
-@@ -1519,17 +1850,15 @@ kk_CmdCopyMemoryToAccelerationStructureKHR(
+@@ -1519,17 +1862,15 @@ kk_CmdCopyMemoryToAccelerationStructureKHR(
        dst->mtl_va;
     /* The blob is the application's memory, and its header says how much
      * there is of it, so what is read is held to the allocation it starts in. */
@@ -1501,7 +1519,7 @@ index 0000000000000000000000000000000000000000..4ea7cac8e5aa91da72c6f0c80819ce7b
 +
 +#endif /* KK_AS_RANGES_H */
 diff --git a/src/kosmickrisp/vulkan/kk_buffer.c b/src/kosmickrisp/vulkan/kk_buffer.c
-index 81375e10ad2ce64c3a40c2d45320478f8b079b58..32acd140f48eb765656e7f772fcd8bc5d5cee074 100644
+index 81375e10ad2ce64c3a40c2d45320478f8b079b58..15b4cf3ef771e27ed78cb9e8a92aca3178673ec8 100644
 --- a/src/kosmickrisp/vulkan/kk_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_buffer.c
 @@ -234,6 +234,23 @@ unsupported:
@@ -1545,7 +1563,7 @@ index 81375e10ad2ce64c3a40c2d45320478f8b079b58..32acd140f48eb765656e7f772fcd8bc5
     if (mem->bo->mtl_handle) {
        buffer->metal.handle = mtl_new_buffer_with_length(
           mem->bo->mtl_handle, buffer->vk.size, info->memoryOffset);
-@@ -259,15 +286,9 @@ kk_bind_buffer_memory(struct kk_device *dev, const VkBindBufferMemoryInfo *info)
+@@ -259,22 +286,21 @@ kk_bind_buffer_memory(struct kk_device *dev, const VkBindBufferMemoryInfo *info)
      * Apple's GPU drivers dereference, so a buffer with none is a failed bind
      * and not a bound one. */
     if (!buffer->metal.handle) {
@@ -1563,6 +1581,20 @@ index 81375e10ad2ce64c3a40c2d45320478f8b079b58..32acd140f48eb765656e7f772fcd8bc5
     }
  
     if (buffer->vk.base.object_name)
+       mtl_resource_set_label(buffer->metal.handle, buffer->vk.base.object_name);
+ 
+-   buffer->vk.device_address =
+-      mtl_buffer_get_gpu_address(buffer->metal.handle) + buffer->metal.offset;
++   /* The buffer's address is where its memory object puts it, which is the
++    * address of its Metal buffer, except under Metal's shader validation: it
++    * gives every buffer it wraps an address of its own, outside the memory
++    * object's, and no lookup of memory by address (every command that names a
++    * range, the runtime's own forms of the commands that take a buffer) finds
++    * the memory object by it. */
++   buffer->vk.device_address = mem->bo->gpu + info->memoryOffset;
+    /* We need Metal to give us a CPU mapping so it correctly captures the
+     * data in the GPU debugger... A private buffer has none to give. */
+    if (!mem->bo->is_private)
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 index 723da62a701d5773d8853f5eb64c6797a9ab2545..3fe4fd7b9ff0877dec8e859296aa1878f4016ed2 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c

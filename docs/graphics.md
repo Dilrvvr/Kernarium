@@ -266,7 +266,10 @@ memory and an image is held to the range claimed as well. A range of no bytes
 is valid at any address. A command buffer remembers the last eight memory
 objects it found an address in, so that check is a compare, and takes the
 device's lock and walks its allocations only for an object it has not used
-since the last free of memory. The commands that name a buffer or an image by
+since the last free of memory. The address of a buffer is where its memory
+object puts it, the memory's address plus the bind offset, also under Metal's
+shader validation, which gives each Metal buffer an address of its own. The
+commands that name a buffer or an image by
 handle (copies, fills, updates, blits, resolves, the attachments of a
 rendering, and the acceleration structures a build or a copy names) note the
 memory it is bound to the same way, once per command or per pass and never per
@@ -288,7 +291,10 @@ is built. A bottom-level build does not let Metal read the application's indices
 boxes: it copies them, with no index above the geometry's `maxVertex`, to
 storage that only the driver allocates, a private buffer of the pool made for
 the build and kept until its command buffer is reset or freed, and what Metal
-reads of the vertices lies in the range found to be memory. The size query's
+reads of the vertices lies in the range found to be memory; the length Metal
+is told for triangles with no index is made up to a stride for each vertex, as
+far as the memory object reaches, which Metal's validation layer asks for. The
+size query's
 scratch is what Metal asks for and no more. A build whose copies no buffer of
 the device could hold fails the command buffer, and the size query reports it
 as zero; so does one whose copies the pool cannot hold. A command that builds several
