@@ -331,14 +331,17 @@ def always(form: tm.FormModel) -> bool:
 def beyond_the_xml(form: tm.FormModel, operands: dict, word: int) -> bool:
     """An encoding the XML calls UNPREDICTABLE that executes (decode.cpp says why). No draw takes
     one, so that each suite's cases stay as drawn; the suites add theirs by name. A draw decodes
-    outside an IT block and with an always-true condition, where only the empty CPS mask of the
-    measured encodings is one."""
+    outside an IT block and with an always-true condition, where only the measured encodings
+    below are one."""
     if form.name in expected.CPS_A32 or form.name in expected.CPS_T32:
         return expected.empty_cps_mask(word, form.name in expected.CPS_T32, False)
     if form.name == "CMP_r_T2":
         return operands["n"] < 8 and operands["m"] < 8
     if form.name in ("STM_T2", "STMDB_T1", "LDM_T2", "LDMDB_T1"):
         return bin(operands["registers"]).count("1") == 1
+    if form.name in ("MSR_r_A1_AS", "MSR_r_T1_AS"):
+        # The x field, which the core takes from the register's bit 9 at run time.
+        return bool(word >> (17 if form.name == "MSR_r_A1_AS" else 9) & 1)
     return False
 
 

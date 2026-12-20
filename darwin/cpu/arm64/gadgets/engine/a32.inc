@@ -604,6 +604,16 @@ gadget a32_mrs
 	str w9, [_vcpu, x8]
 	next_gadget
 
+/* The x field of MSR (register) writes PSTATE.E from bit 9 of the value, the
+ * endianness the profile does not implement: a set bit is an undefined
+ * instruction. [rn offset, key] */
+gadget a32_msr_endian_check
+	ldr x8, [_stream], #8
+	ldr x21, [_stream], #8
+	ldr w9, [_vcpu, x8]
+	tbnz w9, #9, La32_undefined
+	next_gadget
+
 /* MSR APSR_nzcvq and APSR_g: [rn offset[0:8], bit 8 for N Z C V and Q,
  * bit 9 for GE]. */
 gadget a32_msr
@@ -659,6 +669,17 @@ gadget a32_read_cntfrq
 	ldr x8, [_stream], #8
 	mrs x9, cntfrq_el0
 	str w9, [_vcpu, x8]
+	next_gadget
+
+/* A register that reads zero (PMUSERENR, the Jazelle ID register), to a
+ * register or, as MRC to the PC, to the flags. */
+gadget a32_read_zero
+	ldr x8, [_stream], #8
+	str wzr, [_vcpu, x8]
+	next_gadget
+
+gadget a32_zero_flags
+	mov w27, wzr
 	next_gadget
 
 /* MRRC CNTVCT: [rt offset[0:8], rt2 offset[8:16]] */

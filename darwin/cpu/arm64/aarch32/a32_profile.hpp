@@ -17,8 +17,9 @@ namespace uml::cpu::arm64 {
  * VMAXNM, VRINT and VCVT with a rounding mode), and, each where the host has
  * the A64 feature the engines lower it onto, CRC32, AES, PMULL, SHA1, SHA2,
  * FP16 arithmetic, the dot product, FHM, BF16, I8MM, SB, RDM, FCMA and
- * JSCVT. It has no SWP, SETEND, short vectors, floating-point trap enables
- * or ThumbEE, and every encoding outside it is UNDEFINED. */
+ * JSCVT. It has no SWP, SETEND BE, short vectors, floating-point trap enables
+ * or ThumbEE, and every encoding outside it is UNDEFINED; SETEND LE, which
+ * a Cortex-A72 runs as a NOP, is a NOP. */
 
 /* Which optional parts of the profile a guest sees on a host, each where the
  * A64 host predicate its lowering uses holds. The AArch32 identification
