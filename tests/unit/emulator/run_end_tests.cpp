@@ -25,6 +25,7 @@
 #include <fcntl.h>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -52,12 +53,17 @@ struct Script final {
 	int during_result{};
 	uml_emulator_run_end during{};
 	uml_emulator_run_end during_console{};
+	/* What the loader says of a kernel it refused (uml_elf_run notes it, and
+	 * clears it first, in a product); the scripted kernel stands in for it. */
+	const char *loader_failure{};
 };
 
 Script script;
 
 int scripted_kernel(int, char *const[], char *const[])
 {
+	::uml::runtime::note_loader_failure(script.loader_failure != nullptr ?
+		std::string_view{script.loader_failure} : std::string_view{});
 	if (script.disk >= 0) {
 		struct flock lock {};
 		lock.l_type = F_WRLCK;
@@ -471,6 +477,15 @@ void test_a_failed_run_records_what_its_kernel_returned()
 	require(run(emulator.get(), argument.c_str()) == 0);
 	require(says(read_record(path), "end failed\nstatus 0\n"),
 		"a kernel that returned 0 with no word was recorded wrong");
+
+	/* A kernel the loader refused says why in the record. */
+	script = {.emulator = emulator.get(), .status = 126,
+		.loader_failure = "UML ELF: invalid AArch64 ET_DYN image\n"};
+	require(run(emulator.get(), argument.c_str()) == 126);
+	record = read_record(path);
+	require(says(record, "end failed\nstatus 126\n") &&
+			says(record, "UML ELF: invalid AArch64 ET_DYN image"),
+		"the loader's reason was not recorded: " + record);
 	::uml::device::set_host_fault_observer(nullptr);
 }
 
