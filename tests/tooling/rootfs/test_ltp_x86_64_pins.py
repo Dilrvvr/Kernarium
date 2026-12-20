@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The x86-64 LTP producer pins what it downloads, and its README names the same LTP."""
+"""The x86-64 LTP producer pins what it downloads and links the mount table; its README names the LTP."""
 
 from __future__ import annotations
 
@@ -51,6 +51,11 @@ class ProducerPinTests(unittest.TestCase):
     def test_the_installed_version_check_and_the_readme_follow_the_tag(self) -> None:
         self.assertIn('"$(cat "$root/opt/ltp/Version")" = "$LTP_TAG"', SCRIPT)
         self.assertIn(f"LTP {pin('LTP_TAG')} built", README.replace("\n", " "))
+
+    def test_the_mount_table_is_linked_before_ltp_is_built(self) -> None:
+        link = SCRIPT.index('ln -sf ../proc/self/mounts "$root/etc/mtab"')
+        self.assertLess(SCRIPT.index("debootstrap --arch=amd64"), link)
+        self.assertLess(link, SCRIPT.index('printf \'%s\\n\' "==> Building LTP'))
 
 
 if __name__ == "__main__":

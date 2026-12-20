@@ -64,6 +64,10 @@ sudo debootstrap --arch=amd64 --variant=minbase \
 	--include="$(printf '%s\n' $runtime_packages $build_packages | paste -sd, -)" \
 	"$DEBIAN_SUITE" "$root" "$DEBIAN_MIRROR"
 
+# The kernel's mount table under its traditional name. Tools such as e4crypt
+# read it, and the packages do not reliably create the link.
+sudo ln -sf ../proc/self/mounts "$root/etc/mtab"
+
 printf '%s\n' "==> Building LTP $LTP_TAG"
 git clone --quiet --depth 1 --branch "$LTP_TAG" "$LTP_REPOSITORY" \
 	"$work_dir/ltp"
