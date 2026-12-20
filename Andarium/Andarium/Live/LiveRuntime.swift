@@ -980,8 +980,12 @@ final class LiveRuntime: RuntimeDriver {
         // The start is over: nothing owns the launch any more.
         preparing = false
         launching = false
+        // Every way here is before the runtime ran the guest: what the start changed beforehand, the
+        // root choices, is put back as a Stop on the JIT question puts it back.
         model?.runEnded(
-            RunEnd(result: -1, startFailure: startFailure, memoryRefusedMiB: memoryRefusedMiB), uptimeSeconds: nil)
+            RunEnd(
+                result: -1, startFailure: startFailure, memoryRefusedMiB: memoryRefusedMiB, beforeRuntime: true),
+            uptimeSeconds: nil)
     }
 
     /// What a start decides before the runtime runs, beyond the guest: on a

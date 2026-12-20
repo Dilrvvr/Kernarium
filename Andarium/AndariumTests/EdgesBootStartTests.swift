@@ -497,6 +497,20 @@ final class EdgesBootStartTests {
         #expect(!rig.gate.hasBegun && !armed(rig))
     }
 
+    /// The end of a start the runtime never ran is a failed start before the runtime: what the start changed
+    /// beforehand, and the record of the start, say so.
+    @Test func aStartThatFailsBeforeTheGuestRunsEndsBeforeTheRuntime() async throws {
+        let rig = try runtimeRig()
+        defer { try? FileManager.default.removeItem(at: rig.directory) }
+        rig.runtime.prepareFilesOverride = { _ in throw RigError.prepare }
+        rig.model.start(.normal)
+        layOut(rig, width: rig.size.width, height: rig.size.height)
+        #expect(await eventually(15) { rig.model.runEnd.startFailure != nil })
+        #expect(rig.model.runEnd.beforeRuntime)
+        #expect(rig.model.phase == .failed, "a failure is a failure screen, not Home")
+        #expect(rig.model.runEnd.result == -1)
+    }
+
     @Test func theMarkIsThereWhileTheBootRunsAndAndroidsCompletionClearsIt() async throws {
         let rig = try runtimeRig()
         try await startAndRun(rig)
