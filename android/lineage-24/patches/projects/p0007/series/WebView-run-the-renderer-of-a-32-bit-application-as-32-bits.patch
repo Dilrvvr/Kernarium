@@ -10,41 +10,118 @@ the 64-bit zygote forks. A 32-bit application paired its 32-bit WebView
 with that 64-bit renderer, which crashed once the application trimmed
 its memory.
 
-ProcessList now takes the ABI of a WebView renderer from its
-application: the package's ABI of the application's bitness, or its
-primary ABI where it has none of that bitness. WebViewZygote keeps a
-zygote for each ABI that a renderer was started as. The zygote of the
-package's primary ABI starts when the package is ready, as before; the
-other starts with the first renderer of an application of that
-bitness, from the secondary zygote that this application already runs,
-so a device with no such application never has one.
+ProcessList now takes the ABI of a WebView renderer from the process
+that binds it: the package's ABI of the bitness that process runs as
+(ActiveServices records the binder's running ABI on the service and in
+the HostingRecord), or the package's primary ABI where it has none of
+that bitness. WebViewZygote keeps a zygote for each ABI that a renderer
+was started as. The zygote of the package's primary ABI starts when the
+package is ready, as before; the other starts with the first renderer
+of an application of that bitness, from the secondary zygote that this
+application already runs, so a device with no such application never
+has one. The 32-bit zygote preloads once the 32-bit relro file is made,
+for a bounded wait.
 
 A zygote starts without WebViewZygote's lock held, which the activity
-manager takes under its own lock, and one provider's zygote that is still
-starting when the provider changes is stopped, not kept.
+manager takes under its own lock, and each ABI has a start lock of its
+own, so one ABI's slow start does not hold up another's. The ABI and the
+package are read under the lock when the zygote starts, not before the
+wait for the start lock. A zygote that is still starting when the
+provider changes is stopped, not kept, and the caller starts the new
+provider's: getProcess returns null, never throws, when no zygote can
+start, and Process.startWebView turns that into the start failure that
+the activity manager already handles. A zygote whose process died is
+replaced. The wait for a new zygote's socket ends when its process is
+gone or after a bound, and a renderer whose zygote is not running starts
+off the process start thread.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- core/java/android/os/Process.java             |   2 +-
- core/java/android/webkit/WebViewZygote.java   | 146 ++++++++++++++----
- .../com/android/server/am/ProcessList.java    |  24 +++
- 3 files changed, 138 insertions(+), 34 deletions(-)
+ core/java/android/os/Process.java             |   9 +-
+ core/java/android/os/ZygoteProcess.java       |  34 ++
+ core/java/android/webkit/WebViewZygote.java   | 316 ++++++++++++++++--
+ .../com/android/server/am/ActiveServices.java |   6 +-
+ .../com/android/server/am/HostingRecord.java  |  18 +-
+ .../com/android/server/am/ProcessList.java    |  36 ++
+ .../com/android/server/am/ServiceRecord.java  |   3 +
+ .../com/android/server/webkit/SystemImpl.java |   8 +-
+ .../webkit/WebViewUpdateServiceImpl2.java     |  28 ++
+ 9 files changed, 416 insertions(+), 42 deletions(-)
 
 diff --git a/core/java/android/os/Process.java b/core/java/android/os/Process.java
-index 00dd71b722675356b923decfeb2db3085fab03b3..b343493e34750ffef859fe0e805ba12d6bd80732 100644
+index 00dd71b722675356b923decfeb2db3085fab03b3..2cdabc68b29db49f0b36b097024f8d9577b00e9d 100644
 --- a/core/java/android/os/Process.java
 +++ b/core/java/android/os/Process.java
-@@ -824,7 +824,7 @@ public class Process {
+@@ -824,7 +824,14 @@ public class Process {
                                                    @Nullable String[] zygoteArgs) {
          // Webview zygote can't access app private data files, so doesn't need to know its data
          // info.
 -        return WebViewZygote.getProcess()
-+        return WebViewZygote.getProcess(abi)
++        final ZygoteProcess webViewZygote = WebViewZygote.getProcess(abi);
++        if (webViewZygote == null) {
++            // The caller (the activity manager) ends the start of the renderer. It is no reason
++            // for anything else to end.
++            throw new RuntimeException("Cannot start a WebView renderer of " + abi
++                    + ": its zygote does not run and could not be started");
++        }
++        return webViewZygote
                  .start(
                          processClass,
                          niceName,
+diff --git a/core/java/android/os/ZygoteProcess.java b/core/java/android/os/ZygoteProcess.java
+index 0a458b3cb11c47957861c418bc5c5352df0ebca4..833263364eedaf887cc1e999313ffb124d2843fe 100644
+--- a/core/java/android/os/ZygoteProcess.java
++++ b/core/java/android/os/ZygoteProcess.java
+@@ -45,6 +45,7 @@ import java.util.Collections;
+ import java.util.List;
+ import java.util.Map;
+ import java.util.UUID;
++import java.util.function.BooleanSupplier;
+ 
+ /*package*/ class ZygoteStartFailedEx extends Exception {
+     @UnsupportedAppUsage
+@@ -1567,6 +1568,39 @@ public class ZygoteProcess implements IZygoteProcess {
+         waitForConnectionToZygote(zygoteSocketAddress, false);
+     }
+ 
++    /**
++     * Try connecting to the Zygote over and over again until it accepts, {@code timeoutMs} have
++     * passed, or {@code gone} says that the zygote is no more. Unlike
++     * {@link #waitForConnectionToZygote(LocalSocketAddress)} this logs no failure and never waits
++     * for a zygote that has died: the caller says what a failure means.
++     * @param zygoteSocketAddress The name of the socket to connect to.
++     * @param timeoutMs The longest to wait.
++     * @param gone Whether the zygote's process is gone; asked every few attempts.
++     * @return whether the zygote accepted a connection.
++     */
++    public static boolean waitForConnectionToZygote(LocalSocketAddress zygoteSocketAddress,
++            long timeoutMs, BooleanSupplier gone) {
++        final long deadline = SystemClock.elapsedRealtime() + timeoutMs;
++        int attempts = 0;
++        while (true) {
++            try {
++                ZygoteState.connect(zygoteSocketAddress, null, deadline).close();
++                return true;
++            } catch (IOException ioe) {
++                // The zygote does not accept connections yet.
++            }
++            if (SystemClock.elapsedRealtime() >= deadline) {
++                return false;
++            }
++            if (++attempts % 10 == 0 && gone.getAsBoolean()) {
++                return false;
++            }
++            try {
++                Thread.sleep(ZYGOTE_CONNECT_RETRY_DELAY_MS);
++            } catch (InterruptedException ignored) { }
++        }
++    }
++
+     /**
+      * Try connecting to the Native Zygote over and over again until we hit a time-out.
+      * @param zygoteSocketAddress The name of the socket to connect to.
 diff --git a/core/java/android/webkit/WebViewZygote.java b/core/java/android/webkit/WebViewZygote.java
-index efe7f354af4779c3c9ba93a009384019c9da9019..aaad7281ca747de2b609390eeaded0009f9fd87e 100644
+index efe7f354af4779c3c9ba93a009384019c9da9019..f2ab82fe9e0fe97a543e21d0754c930ab46431e0 100644
 --- a/core/java/android/webkit/WebViewZygote.java
 +++ b/core/java/android/webkit/WebViewZygote.java
 @@ -16,6 +16,7 @@
@@ -55,7 +132,7 @@ index efe7f354af4779c3c9ba93a009384019c9da9019..aaad7281ca747de2b609390eeaded000
  import android.content.pm.PackageInfo;
  import android.os.Build;
  import android.os.ChildZygoteProcess;
-@@ -23,26 +24,38 @@ import android.os.Process;
+@@ -23,26 +24,59 @@ import android.os.Process;
  import android.os.UserHandle;
  import android.os.ZygoteProcess;
  import android.text.TextUtils;
@@ -73,18 +150,39 @@ index efe7f354af4779c3c9ba93a009384019c9da9019..aaad7281ca747de2b609390eeaded000
  
      /**
 -     * Lock object that protects all other static members.
-+     * Lock object that protects all other static members, except that sStartLock serialises the
-+     * starts of zygotes. It is held only to look at or change them, never across a zygote's start,
-+     * because the activity manager calls in while it holds its own lock.
++     * How many times getProcess() starts over for a WebView package that changed while a zygote
++     * started, which made that zygote stale.
++     */
++    private static final int MAX_START_ATTEMPTS = 3;
++
++    /**
++     * The longest a zygote that was started is waited for to accept a connection, before the
++     * scaling that slow hardware gets. The wait ends at once if the zygote's process is gone.
++     */
++    private static final int ZYGOTE_CONNECT_TIMEOUT_MS = 30000;
++
++    /**
++     * The longest the start of a zygote of a 32-bit ABI waits for the 32-bit relro file to be
++     * made, so that the library it preloads is the shared one for the length of its life.
++     */
++    private static final long SECONDARY_RELRO_WAIT_MS = 5000;
++
++    /**
++     * Lock object that protects all other static members. It is held only to look at or change
++     * them, never across a zygote's start, because the activity manager calls in while it holds
++     * its own lock.
       */
      private static final Object sLock = new Object();
  
      /**
 -     * Instance that maintains the socket connection to the zygote. This is {@code null} if the
 -     * zygote is not running or is not connected.
-+     * Serialises the starts of zygotes, which take seconds. Taken before sLock, never inside it.
++     * The locks that serialise the starts of the zygote of each ABI (a start takes seconds, and
++     * the start of one ABI does not wait for another's), created as they are needed. A start lock
++     * is taken before sLock, never inside it.
 +     */
-+    private static final Object sStartLock = new Object();
++    @GuardedBy("sLock")
++    private static final ArrayMap<String, Object> sStartLocks = new ArrayMap<>();
 +
 +    /**
 +     * Instances that maintain the socket connections to the zygotes, by the ABI of the processes
@@ -98,11 +196,33 @@ index efe7f354af4779c3c9ba93a009384019c9da9019..aaad7281ca747de2b609390eeaded000
  
      /**
       * Information about the selected WebView package. This is set from #onWebViewProviderChanged().
-@@ -50,12 +63,25 @@ public class WebViewZygote {
+@@ -50,18 +84,82 @@ public class WebViewZygote {
      @GuardedBy("sLock")
      private static PackageInfo sPackage;
  
-+    /** The zygote of the package's primary ABI. */
++    /**
++     * What the update service does so that the 32-bit relro file exists before a zygote of a
++     * 32-bit ABI preloads the library (see {@link #setSecondaryRelroWaiter}).
++     */
++    public interface SecondaryRelroWaiter {
++        /**
++         * Starts the 32-bit relro file of the current provider if the secondary zygote runs and
++         * none has started, and waits for the creation that runs, for at most {@code timeoutMs}.
++         */
++        void waitForSecondaryRelro(long timeoutMs);
++    }
++
++    private static volatile SecondaryRelroWaiter sSecondaryRelroWaiter;
++
++    /** Set by the WebView update service, which makes the relro files. */
++    public static void setSecondaryRelroWaiter(@Nullable SecondaryRelroWaiter waiter) {
++        sSecondaryRelroWaiter = waiter;
++    }
++
++    /**
++     * The zygote of the package's primary ABI, or {@code null} if there is none and none can start.
++     */
++    @Nullable
      public static ZygoteProcess getProcess() {
 -        synchronized (sLock) {
 -            if (sZygote != null) return sZygote.getZygoteProcessAsManaged();
@@ -113,22 +233,58 @@ index efe7f354af4779c3c9ba93a009384019c9da9019..aaad7281ca747de2b609390eeaded000
 -            return sZygote.getZygoteProcessAsManaged();
 +    /**
 +     * The zygote that forks the renderers of the ABI {@code abi}, as {@link #getRendererAbi}
-+     * names it, started if it is not running.
++     * names it, started if it is not running. {@code null} when no WebView package is set, when
++     * the zygote cannot start (the failure is logged), or when the package kept changing while it
++     * started: never an exception, because the system server calls this from threads that the
++     * default handler would end the system server for.
 +     */
++    @Nullable
 +    public static ZygoteProcess getProcess(@Nullable String abi) {
-+        final String zygoteAbi;
++        for (int attempt = 0; attempt < MAX_START_ATTEMPTS; attempt++) {
++            final PackageInfo requested;
++            synchronized (sLock) {
++                requested = sPackage;
++            }
++            if (requested == null) {
++                Log.e(LOGTAG, "No WebView zygote: no WebView package is set");
++                return null;
++            }
++            final ChildZygoteProcess zygote = getZygote(abi);
++            if (zygote != null) {
++                return zygote.getZygoteProcessAsManaged();
++            }
++            synchronized (sLock) {
++                if (sPackage == requested) {
++                    // The start itself failed, and logged why.
++                    return null;
++                }
++            }
++            Log.w(LOGTAG, "The WebView package changed while the zygote started: starting over");
+         }
++        Log.e(LOGTAG, "The WebView package kept changing while the zygote started");
++        return null;
+     }
+ 
++    /**
++     * Whether the zygote that forks the renderers of {@code abi} runs, so that a renderer's
++     * start does not have to start it.
++     */
++    public static boolean isRunning(@Nullable String abi) {
 +        synchronized (sLock) {
-+            zygoteAbi = getRendererAbiLocked(abi);
-+            final ChildZygoteProcess running = sZygotes.get(zygoteAbi);
-+            if (running != null) return running.getZygoteProcessAsManaged();
++            final String zygoteAbi = getRendererAbiLocked(abi);
++            return zygoteAbi != null && getRunningLocked(zygoteAbi) != null;
 +        }
-+        synchronized (sStartLock) {
-+            final ChildZygoteProcess started = connectToZygoteIfNeeded(zygoteAbi);
-+            return started.getZygoteProcessAsManaged();
++    }
++
++    @Nullable
+     public static String getPackageName() {
+         synchronized (sLock) {
+-            return sPackage.packageName;
++            return sPackage != null ? sPackage.packageName : null;
          }
      }
  
-@@ -71,44 +97,85 @@ public class WebViewZygote {
+@@ -71,44 +169,157 @@ public class WebViewZygote {
          }
      }
  
@@ -150,11 +306,15 @@ index efe7f354af4779c3c9ba93a009384019c9da9019..aaad7281ca747de2b609390eeaded000
 +    private static String getRendererAbiLocked(@Nullable String applicationAbi) {
 +        if (sPackage == null) return null;
 +        final String primary = sPackage.applicationInfo.primaryCpuAbi;
-+        if (applicationAbi == null) return primary;
++        if (TextUtils.isEmpty(applicationAbi)) return primary;
 +        final boolean is64Bit = VMRuntime.is64BitAbi(applicationAbi);
-+        if (primary != null && VMRuntime.is64BitAbi(primary) == is64Bit) return primary;
++        if (!TextUtils.isEmpty(primary) && VMRuntime.is64BitAbi(primary) == is64Bit) {
++            return primary;
++        }
 +        final String secondary = sPackage.applicationInfo.secondaryCpuAbi;
-+        if (secondary != null && VMRuntime.is64BitAbi(secondary) == is64Bit) return secondary;
++        if (!TextUtils.isEmpty(secondary) && VMRuntime.is64BitAbi(secondary) == is64Bit) {
++            return secondary;
++        }
 +        return primary;
 +    }
 +
@@ -183,10 +343,6 @@ index efe7f354af4779c3c9ba93a009384019c9da9019..aaad7281ca747de2b609390eeaded000
 +        sZygotes.clear();
      }
  
--    @GuardedBy("sLock")
--    private static void connectToZygoteIfNeededLocked() {
--        if (sZygote != null) {
--            return;
 +    /**
 +     * Close the connection and kill the zygote process. This will not cause child processes to be
 +     * killed by itself. But if this is called in response to onWebViewProviderChanged(), the
@@ -194,57 +350,154 @@ index efe7f354af4779c3c9ba93a009384019c9da9019..aaad7281ca747de2b609390eeaded000
 +     */
 +    private static void stopZygote(ChildZygoteProcess zygote) {
 +        zygote.getZygoteProcessAsManaged().close();
-+        Process.killProcess(zygote.getPid());
++        // A process that is gone is not killed: its pid may be another process's by now.
++        if (!zygote.isDead()) {
++            Process.killProcess(zygote.getPid());
++        }
 +    }
 +
 +    /**
-+     * Starts the zygote of {@code abi} unless it runs, and returns it, or {@code null} if it does
-+     * not run. Takes sStartLock; holds no other lock across the start.
++     * The zygote of {@code abi}, if it runs. A zygote whose process has died is dropped, so that
++     * the next call starts another: its sockets never open again.
 +     */
-+    @GuardedBy("sStartLock")
 +    @Nullable
-+    private static ChildZygoteProcess connectToZygoteIfNeeded(@Nullable String abi) {
-+        final PackageInfo packageInfo;
+     @GuardedBy("sLock")
+-    private static void connectToZygoteIfNeededLocked() {
+-        if (sZygote != null) {
+-            return;
++    private static ChildZygoteProcess getRunningLocked(String abi) {
++        final ChildZygoteProcess running = sZygotes.get(abi);
++        if (running == null) {
++            return null;
++        }
++        if (!running.isDead()) {
++            return running;
+         }
++        Log.w(LOGTAG, "The " + abi + " zygote died: it starts again with the next renderer");
++        sZygotes.remove(abi);
++        // Its process is gone, and it is not killed: the pid may be another process's by now.
++        running.getZygoteProcessAsManaged().close();
++        return null;
++    }
+ 
+-        if (sPackage == null) {
+-            Log.e(LOGTAG, "Cannot connect to zygote, no package specified");
+-            return;
++    /**
++     * The zygote of the renderer ABI that {@code requestedAbi} names, started if it does not run.
++     * {@code null} if it cannot start, or if the package changed, so that this zygote was not the
++     * one wanted (the caller looks at which). The package and so the ABI are those at the time of
++     * the start, not those from before the wait for the start lock.
++     */
++    @Nullable
++    private static ChildZygoteProcess getZygote(@Nullable String requestedAbi) {
++        final String expectedAbi;
++        final Object startLock;
 +        synchronized (sLock) {
-+            final ChildZygoteProcess running = sZygotes.get(abi);
++            expectedAbi = getRendererAbiLocked(requestedAbi);
++            if (expectedAbi == null) {
++                Log.e(LOGTAG, "Cannot connect to zygote, no package specified");
++                return null;
++            }
++            final ChildZygoteProcess running = getRunningLocked(expectedAbi);
++            if (running != null) {
++                return running;
++            }
++            Object lock = sStartLocks.get(expectedAbi);
++            if (lock == null) {
++                lock = new Object();
++                sStartLocks.put(expectedAbi, lock);
++            }
++            startLock = lock;
++        }
++        synchronized (startLock) {
++            return startZygote(requestedAbi, expectedAbi);
++        }
++    }
++
++    /**
++     * Starts the zygote of the renderer ABI that {@code requestedAbi} names now, with the package
++     * of now. Holds the start lock of {@code expectedAbi}, and no other lock across the start.
++     */
++    @Nullable
++    private static ChildZygoteProcess startZygote(@Nullable String requestedAbi,
++            String expectedAbi) {
++        final PackageInfo packageInfo;
++        final String abi;
++        synchronized (sLock) {
++            // The package may have changed while this waited for the start lock.
++            abi = getRendererAbiLocked(requestedAbi);
++            if (abi == null) {
++                Log.e(LOGTAG, "Cannot connect to zygote, no package specified");
++                return null;
++            }
++            if (!abi.equals(expectedAbi)) {
++                Log.w(LOGTAG, "The renderer ABI changed from " + expectedAbi + " to " + abi
++                        + " while waiting to start a zygote");
++                return null;
++            }
++            final ChildZygoteProcess running = getRunningLocked(abi);
 +            if (running != null) {
 +                return running;
 +            }
 +            packageInfo = sPackage;
          }
  
--        if (sPackage == null) {
-+        if (packageInfo == null) {
-             Log.e(LOGTAG, "Cannot connect to zygote, no package specified");
--            return;
-+            return null;
-         }
- 
 +        ChildZygoteProcess zygote = null;
          try {
 -            String abi = sPackage.applicationInfo.primaryCpuAbi;
++            final boolean is64Bit = VMRuntime.is64BitAbi(abi);
++            // The memory tagging of a 32-bit process is none, whatever the system server's is.
              int runtimeFlags = Zygote.getMemorySafetyRuntimeFlagsForSecondaryZygote(
 -                    sPackage.applicationInfo, null);
 -            final int[] sharedAppGid = {
 -                    UserHandle.getSharedAppGid(UserHandle.getAppId(sPackage.applicationInfo.uid)) };
 -            sZygote = Process.ZYGOTE_PROCESS.startChildZygote(
 +                    packageInfo.applicationInfo, null);
++            if (!is64Bit) {
++                runtimeFlags &= ~Zygote.MEMORY_TAG_LEVEL_MASK;
++            }
 +            final int[] sharedAppGid = {UserHandle.getSharedAppGid(
 +                    UserHandle.getAppId(packageInfo.applicationInfo.uid))};
 +            zygote = Process.ZYGOTE_PROCESS.startChildZygote(
                      "com.android.internal.os.WebViewZygoteInit",
                      "webview_zygote",
                      Process.WEBVIEW_ZYGOTE_UID,
-@@ -121,13 +188,26 @@ public class WebViewZygote {
-                     null, // instructionSet
+@@ -117,17 +328,48 @@ public class WebViewZygote {
+                     runtimeFlags,
+                     "webview_zygote",  // seInfo
+                     abi,  // abi
+-                    TextUtils.join(",", Build.SUPPORTED_ABIS),
+-                    null, // instructionSet
++                    // The ABIs of the zygote's bitness only: it forks no other.
++                    TextUtils.join(",", is64Bit
++                            ? Build.SUPPORTED_64_BIT_ABIS : Build.SUPPORTED_32_BIT_ABIS),
++                    VMRuntime.getInstructionSet(abi),  // instructionSet
                      Process.FIRST_ISOLATED_UID,
                      Integer.MAX_VALUE,  // TODO(b/123615476) deal with user-id ranges properly
 -                    sPackage.applicationInfo);
-+                    packageInfo.applicationInfo);
-             ZygoteProcess.waitForConnectionToZygote(
+-            ZygoteProcess.waitForConnectionToZygote(
 -                    sZygote.getZygoteProcessAsManaged().getPrimarySocketAddress());
 -            sZygote.getZygoteProcessAsManaged().preloadApp(sPackage.applicationInfo, abi);
-+                    zygote.getZygoteProcessAsManaged().getPrimarySocketAddress());
++                    packageInfo.applicationInfo);
++            final ChildZygoteProcess started = zygote;
++            if (!ZygoteProcess.waitForConnectionToZygote(
++                    zygote.getZygoteProcessAsManaged().getPrimarySocketAddress(),
++                    (long) ZYGOTE_CONNECT_TIMEOUT_MS * Math.max(1, Build.HW_TIMEOUT_MULTIPLIER),
++                    started::isDead)) {
++                throw new IllegalStateException(started.isDead()
++                        ? "the zygote died before it accepted a connection"
++                        : "the zygote did not accept a connection in time");
++            }
++            if (!is64Bit) {
++                // The 32-bit relro file is made once the secondary zygote runs, which may be
++                // just now: a zygote that preloads without it keeps its own copy of the
++                // library's relocated data for as long as it lives.
++                final SecondaryRelroWaiter waiter = sSecondaryRelroWaiter;
++                if (waiter != null) {
++                    waiter.waitForSecondaryRelro(SECONDARY_RELRO_WAIT_MS);
++                }
++            }
 +            zygote.getZygoteProcessAsManaged().preloadApp(packageInfo.applicationInfo, abi);
 +            synchronized (sLock) {
 +                if (sPackage != packageInfo) {
@@ -266,11 +519,90 @@ index efe7f354af4779c3c9ba93a009384019c9da9019..aaad7281ca747de2b609390eeaded000
          }
      }
  }
+diff --git a/services/core/java/com/android/server/am/ActiveServices.java b/services/core/java/com/android/server/am/ActiveServices.java
+index 32c6f6f031c86d02e75df7474af213ac451ea1df..03a4c77d70c499dd8d2d47a9de97bb6262d48c61 100644
+--- a/services/core/java/com/android/server/am/ActiveServices.java
++++ b/services/core/java/com/android/server/am/ActiveServices.java
+@@ -4322,6 +4322,9 @@ public final class ActiveServices {
+             return -1;
+         }
+         ServiceRecord s = res.record;
++        // A WebView renderer runs as the ABI of the process that binds it, whatever its package's
++        // primary ABI is.
++        s.mRecentCallerAbi = callerApp.getRequiredAbi();
+         final AppBindRecord b = s.retrieveAppBindingLocked(service, callerApp, attributedApp);
+         final ProcessServiceRecord clientPsr = b.client.mServices;
+         if (clientPsr.numberOfConnections() >= mAm.mConstants.mMaxServiceConnectionsPerProcess) {
+@@ -6323,7 +6326,8 @@ public final class ActiveServices {
+                     hostingRecord = HostingRecord.byWebviewZygote(hostingType, r.instanceName,
+                             r.definingPackageName,
+                             r.definingUid, r.serviceInfo.processName,
+-                            r.mRecentCallingUid, r.getRecentCallerProcessName());
++                            r.mRecentCallingUid, r.getRecentCallerProcessName(),
++                            r.mRecentCallerAbi);
+                 }
+                 if ((r.serviceInfo.flags & ServiceInfo.FLAG_USE_APP_ZYGOTE) != 0) {
+                     boolean isNativeService =
+diff --git a/services/core/java/com/android/server/am/HostingRecord.java b/services/core/java/com/android/server/am/HostingRecord.java
+index 76cfe0fa13ea6a3f3ff77355340952d064354ac3..51fc50f4e9ebb4af907d916a174bb127e4cf8f14 100644
+--- a/services/core/java/com/android/server/am/HostingRecord.java
++++ b/services/core/java/com/android/server/am/HostingRecord.java
+@@ -136,6 +136,11 @@ public final class HostingRecord {
+     private final boolean mIsNativeService;
+     private final int mCallerUid;
+     @Nullable private final String mCallerProcessName;
++    /**
++     * The ABI that the calling process runs as, which a WebView renderer's ABI follows (see
++     * {@link #byWebviewZygote}); null where it is not known.
++     */
++    @Nullable private String mCallerAbi;
+ 
+     /** The authority of the content provider that triggered the process start. */
+     @Nullable private final String mHostingAuthority;
+@@ -341,6 +346,12 @@ public final class HostingRecord {
+         return mCallerProcessName;
+     }
+ 
++    /** The ABI that the calling process runs as; null where it is not known. */
++    @Nullable
++    public String getCallerAbi() {
++        return mCallerAbi;
++    }
++
+     /**
+      * Returns the authority for the content provider that triggered the process start.
+      *
+@@ -367,12 +378,15 @@ public final class HostingRecord {
+      */
+     public static HostingRecord byWebviewZygote(@NonNull String hostingType,
+             ComponentName hostingName, String definingPackageName, int definingUid,
+-            String definingProcessName, int callerUid, @Nullable String callerProcessName) {
+-        return new HostingRecord(hostingType, hostingName.toShortString(),
++            String definingProcessName, int callerUid, @Nullable String callerProcessName,
++            @Nullable String callerAbi) {
++        final HostingRecord record = new HostingRecord(hostingType, hostingName.toShortString(),
+                 ZYGOTE_TYPE_WEBVIEW, definingPackageName, definingUid, false /* isTopApp */,
+                 definingProcessName, null /* action */, TRIGGER_TYPE_UNKNOWN, false /* isPcc */,
+                 false /* isNativeService */, callerUid, callerProcessName,
+                 null /* authority */, false /* isProviderStable */);
++        record.mCallerAbi = callerAbi;
++        return record;
+     }
+ 
+     /**
 diff --git a/services/core/java/com/android/server/am/ProcessList.java b/services/core/java/com/android/server/am/ProcessList.java
-index d8e2cfaae0671d20740f11da8698eace47e925d4..6c52a04fa936dc19f844dc6ee7debe3619b2110b 100644
+index d8e2cfaae0671d20740f11da8698eace47e925d4..7e467d6a6a70c6c4a1dee8ace737f370fbe3477c 100644
 --- a/services/core/java/com/android/server/am/ProcessList.java
 +++ b/services/core/java/com/android/server/am/ProcessList.java
-@@ -161,6 +161,7 @@ import android.util.SparseBooleanArray;
+@@ -126,6 +126,7 @@ import android.graphics.Point;
+ import android.net.LocalSocket;
+ import android.net.LocalSocketAddress;
+ import android.os.AppZygote;
++import android.os.AsyncTask;
+ import android.os.Binder;
+ import android.os.Build;
+ import android.os.Bundle;
+@@ -161,6 +162,7 @@ import android.util.SparseBooleanArray;
  import android.util.TimeUtils;
  import android.util.proto.ProtoOutputStream;
  import android.view.Display;
@@ -278,7 +610,7 @@ index d8e2cfaae0671d20740f11da8698eace47e925d4..6c52a04fa936dc19f844dc6ee7debe36
  
  import com.android.internal.annotations.CompositeRWLock;
  import com.android.internal.annotations.GuardedBy;
-@@ -2034,6 +2035,18 @@ public final class ProcessList extends ProcessListInternal
+@@ -2034,6 +2036,22 @@ public final class ProcessList extends ProcessListInternal
              if (requiredAbi == null) {
                  requiredAbi = Build.SUPPORTED_ABIS[0];
              }
@@ -287,9 +619,13 @@ index d8e2cfaae0671d20740f11da8698eace47e925d4..6c52a04fa936dc19f844dc6ee7debe36
 +                // with the WebView package's ApplicationInfo, so the ABI above is the package's
 +                // primary one, whatever the application runs as. A 64-bit renderer of a 32-bit
 +                // WebView crashes once the application trims its memory: the renderer runs as the
-+                // package's ABI of the application's bitness, from the zygote of that ABI.
-+                final String rendererAbi = WebViewZygote.getRendererAbi(
-+                        getPrimaryAbiOfPackage(app.info.packageName));
++                // package's ABI of the bitness that the binding process runs as (which a debug
++                // override can make another than its package's), from the zygote of that ABI.
++                String callerAbi = hostingRecord.getCallerAbi();
++                if (TextUtils.isEmpty(callerAbi)) {
++                    callerAbi = getPrimaryAbiOfPackage(app.info.packageName);
++                }
++                final String rendererAbi = WebViewZygote.getRendererAbi(callerAbi);
 +                if (rendererAbi != null) {
 +                    requiredAbi = rendererAbi;
 +                }
@@ -297,7 +633,21 @@ index d8e2cfaae0671d20740f11da8698eace47e925d4..6c52a04fa936dc19f844dc6ee7debe36
  
              String instructionSet = null;
              if (app.info.primaryCpuAbi != null) {
-@@ -2717,6 +2730,17 @@ public final class ProcessList extends ProcessListInternal
+@@ -2236,6 +2254,13 @@ public final class ProcessList extends ProcessListInternal
+         final ProcessRecord predecessor = app.mPredecessor;
+         if (predecessor != null && predecessor.getDyingPid() > 0) {
+             handleProcessStartWithPredecessor(predecessor, startRunnable);
++        } else if (app.getHostingRecord().usesWebviewZygote()
++                && !WebViewZygote.isRunning(requiredAbi)) {
++            // The start of a renderer whose WebView zygote does not run yet waits for that zygote
++            // to start and preload, which takes seconds (the first renderer of a 32-bit
++            // application on a device with a 64-bit WebView does it): it must not hold up the
++            // start of every other process on this thread.
++            AsyncTask.THREAD_POOL_EXECUTOR.execute(startRunnable);
+         } else {
+             // Kick off the process start for real.
+             startRunnable.run();
+@@ -2717,6 +2742,17 @@ public final class ProcessList extends ProcessListInternal
          }
      }
  
@@ -309,9 +659,88 @@ index d8e2cfaae0671d20740f11da8698eace47e925d4..6c52a04fa936dc19f844dc6ee7debe36
 +        final PackageStateInternal packageState =
 +                mService.getPackageManagerInternal().getPackageStateInternal(packageName);
 +        final String abi = packageState != null ? packageState.getPrimaryCpuAbi() : null;
-+        return abi != null ? abi : Build.SUPPORTED_ABIS[0];
++        return !TextUtils.isEmpty(abi) ? abi : Build.SUPPORTED_ABIS[0];
 +    }
 +
      private boolean hasAppStorage(PackageManagerInternal pmInt, String packageName) {
          final AndroidPackage pkg = pmInt.getPackage(packageName);
          if (pkg == null) {
+diff --git a/services/core/java/com/android/server/am/ServiceRecord.java b/services/core/java/com/android/server/am/ServiceRecord.java
+index 31bea490f8d2b5284c4e703d7429cdc2e951a1ad..f1702375d514d5da6470e451967c5392f0487667 100644
+--- a/services/core/java/com/android/server/am/ServiceRecord.java
++++ b/services/core/java/com/android/server/am/ServiceRecord.java
+@@ -226,6 +226,9 @@ final class ServiceRecord extends ServiceRecordInternal implements ComponentName
+     int mRecentCallingUid;
+     // ApplicationInfo of the most recent callingPackage that start/bind this service.
+     @Nullable ApplicationInfo mRecentCallerApplicationInfo;
++    // The ABI that the process of the most recent binder ran as; null if the service was started
++    // or none is known.
++    @Nullable String mRecentCallerAbi;
+ 
+     void updateRecentCallingAppInfo(@Nullable String callingPackage, int callingUid) {
+         mRecentCallingPackage = callingPackage;
+diff --git a/services/core/java/com/android/server/webkit/SystemImpl.java b/services/core/java/com/android/server/webkit/SystemImpl.java
+index e8b00288dde29e3e727bfebcdf4e871208c639f6..ef5d8c8cde55a9ccd84380bffadfe983a90a26d2 100644
+--- a/services/core/java/com/android/server/webkit/SystemImpl.java
++++ b/services/core/java/com/android/server/webkit/SystemImpl.java
+@@ -276,7 +276,13 @@ public class SystemImpl implements SystemInterface {
+ 
+     @Override
+     public void ensureZygoteStarted() {
+-        WebViewZygote.getProcess();
++        try {
++            // Null when it cannot start: the first renderer tries again.
++            WebViewZygote.getProcess();
++        } catch (RuntimeException e) {
++            // This runs on a thread that the system server ends for an exception.
++            Log.e(TAG, "Cannot start the WebView zygote", e);
++        }
+     }
+ 
+     @Override
+diff --git a/services/core/java/com/android/server/webkit/WebViewUpdateServiceImpl2.java b/services/core/java/com/android/server/webkit/WebViewUpdateServiceImpl2.java
+index b80d49820bb0ae75e21111121767752840233fec..7fd17dd43cf03c5e93b4e54fd261d47052a6e0b4 100644
+--- a/services/core/java/com/android/server/webkit/WebViewUpdateServiceImpl2.java
++++ b/services/core/java/com/android/server/webkit/WebViewUpdateServiceImpl2.java
+@@ -31,6 +31,7 @@ import android.webkit.UserPackage;
+ import android.webkit.WebViewFactory;
+ import android.webkit.WebViewProviderInfo;
+ import android.webkit.WebViewProviderResponse;
++import android.webkit.WebViewZygote;
+ 
+ import com.android.modules.expresslog.Counter;
+ 
+@@ -131,6 +132,33 @@ class WebViewUpdateServiceImpl2 {
+             throw new AndroidRuntimeException("No available by default WebView Provider.");
+         }
+         mDefaultProvider = defaultProvider;
++        WebViewZygote.setSecondaryRelroWaiter(this::waitForSecondaryRelro);
++    }
++
++    /**
++     * Called before the WebView zygote of a 32-bit ABI preloads the library, which a 32-bit
++     * process has asked for, so that the secondary zygote runs: makes the 32-bit relro file if
++     * it has not been started, and waits for the creation that runs, for at most
++     * {@code timeoutMs}. A zygote that preloads without the file keeps its own copy of the
++     * library's relocated data for as long as it lives.
++     */
++    private void waitForSecondaryRelro(long timeoutMs) {
++        final long timeoutTimeMs = System.nanoTime() / NS_PER_MS + timeoutMs;
++        synchronized (mLock) {
++            startSecondaryRelroLocked();
++            while (mNumRelroCreationsStarted != mNumRelroCreationsFinished) {
++                final long timeNowMs = System.nanoTime() / NS_PER_MS;
++                if (timeNowMs >= timeoutTimeMs) {
++                    Slog.w(TAG, "timed out waiting for the 32-bit relro file");
++                    return;
++                }
++                try {
++                    mLock.wait(timeoutTimeMs - timeNowMs);
++                } catch (InterruptedException e) {
++                    // ignore
++                }
++            }
++        }
+     }
+ 
+     public void packageStateChanged(String packageName, int changedState, int userId) {
