@@ -200,6 +200,13 @@ struct TurnedGapTests {
             }
         }
 
+        /// The safe area's inset at the glass's left or right edge, which the keys keep to. The glass is a fixed size
+        /// over the window, and a window with a strip beside its safe area, which the folding phone's cover keeps for
+        /// its camera, reaches into it, as `topInset` does for the person's top.
+        func sideInset(onTheLeft: Bool) -> CGFloat {
+            onTheLeft ? host.view.safeAreaInsets.left : host.view.safeAreaInsets.right
+        }
+
         /// How far each depth from the person's top is lit, along the glass's middle (the pieces hang from the middle
         /// of the person's width): the pixels that differ from the black glass. Index = whole points from the glass
         /// edge.
@@ -453,9 +460,9 @@ struct TurnedGapTests {
     }
 
     /// What the keys' hit shape is where a notice is up: the keys' glass and its room, and not the whole 36 points,
-    /// while Android is sideways; the whole frame otherwise, and the narrow part is the one at the glass's edge in
-    /// either layout direction. A touch 28 points from the edge, on the keys' row, reaches Android's picture under the
-    /// narrow shape and stays with the keys under the whole one; a touch 6 points from the edge is the keys' either way.
+    /// while Android is sideways; the whole frame otherwise, and the narrow part is the one at the edge they keep to in
+    /// either layout direction. A touch 28 points in from that edge, on the keys' row, reaches Android's picture under
+    /// the narrow shape and stays with the keys under the whole one; a touch 6 points in is the keys' either way.
     @Test(arguments: [AndroidTurn.left, .right, .upright], [false, true])
     func theKeysTouchFrameIsNarrowWhereANoticeIsUpAndAndroidIsSideways(
         _ turn: AndroidTurn, rightToLeft: Bool
@@ -474,8 +481,9 @@ struct TurnedGapTests {
             #expect(
                 ClosedKeysPlacement.touchWidth(turn: turn, noticeShowing: model.noticesShowing)
                     == (narrow ? ClosedKeysPlacement.neighbourInset : ClosedKeysPlacement.size.width))
+            let inset = shown.sideInset(onTheLeft: onTheLeft)
             func reachesPicture(inFromTheEdge points: CGFloat) -> Bool {
-                let x = onTheLeft ? points : Self.glass.width - points
+                let x = onTheLeft ? inset + points : Self.glass.width - inset - points
                 return shown.hit(CGPoint(x: x, y: keys.midY)) is GuestView
             }
             guard #available(iOS 27.1, *) else { continue }
@@ -487,8 +495,8 @@ struct TurnedGapTests {
         }
     }
 
-    /// Where the closed keys are drawn: the glass key's edge is `ClosedKeysPlacement.edgeInset` from the glass's edge,
-    /// in either layout direction.
+    /// Where the closed keys are drawn: the glass key's edge is `ClosedKeysPlacement.edgeInset` from the edge they keep
+    /// to, the safe area's, in either layout direction.
     @Test(arguments: [false, true])
     func theClosedKeysAreDrawnAtTheGlassEdgeInEitherLayoutDirection(_ rightToLeft: Bool) async throws {
         let lease = try await HostWindow.take()
@@ -499,8 +507,10 @@ struct TurnedGapTests {
         let keys = try #require(shown.frame(of: "Side keys"), "no keys")
         let onTheLeft = keys.midX < Self.glass.width / 2
         let drawn = try #require(shown.litAlong(row: keys.midY, fromTheLeft: onTheLeft), "nothing drawn")
+        let expected = ClosedKeysPlacement.edgeInset + shown.sideInset(onTheLeft: onTheLeft)
         #expect(
-            abs(CGFloat(drawn) - ClosedKeysPlacement.edgeInset) <= 1.5,
-            "\(rightToLeft ? "RTL" : "LTR"): the glass key is \(drawn) points from the edge, the keys' frame is \(keys)")
+            abs(CGFloat(drawn) - expected) <= 1.5,
+            "\(rightToLeft ? "RTL" : "LTR"): the glass key is \(drawn) points from the edge, not \(expected), the keys' frame is \(keys)"
+        )
     }
 }
