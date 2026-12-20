@@ -614,7 +614,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "“JITをオンにする”をタップしてから、StikDebugで確認してください。"
+            "value" : "“JITをオンにする”をタップしてから、StikDebugで承認してください。"
           }
         },
         "zh-Hans" : {
