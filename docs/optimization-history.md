@@ -722,6 +722,22 @@ of vector registers and the MMX registers stayed in the cache and were lost
 when an instruction faulted or exited, as at a floating-point mode change.
 The flush belongs at the start of every instruction.
 
+Carry-less products and AES rounds on 256-bit registers still stored the upper
+half of each result the moment it was written. Deferring the store of a
+register-only 256-bit instruction to the end of the block, and letting an AES
+round take its input in place, gave carry-less chains a couple of percent and
+left AES rounds level on a core whose AES units bound the loop. The 128-bit
+forms must not defer: their per-instruction zero store is cheaper than a vector
+zero followed by a paired store, and deferring them ran about a percent slower.
+Instructions with a memory operand still publish first, because a fault or an
+exit has to see the halves; deferring them needs those paths to publish. One
+row, a ghash step with its data and key in registers, ran about a percent
+slower with a shorter block and fewer stores; the cause is not found.
+Splitting the scaled time-stamp counter from the counter's own read ran a few
+percent faster for both reads. RDTSCP stays several times slower than
+LFENCE then RDTSC because the ordered read waits for the pipeline, which is
+the hardware's cost and not the lowering's.
+
 ## AArch32 gadget engine
 
 Measured on the iPad's A15 (gadget engine) with Geekbench 5 armv7 workloads
