@@ -409,7 +409,9 @@ Flathub's address and key, and each font file has the glyphs of its script
   (`Steam Big Picture Mode` in English; found by its class in any language)
   becomes viewable. A session that fails, such as
   one whose Gamescope crashed, starts again after two seconds, at most three
-  times in five minutes. The session does not wait for the network: the image's
+  times in five minutes. Each start stops a supervisor the failed one left and
+  requires its lock to be free (waiting at most 12 seconds), or it fails and is
+  retried. The session does not wait for the network: the image's
   own `systemd-user-sessions.service` leaves `network.target` out of its order,
   so NetworkManager starts beside the session, not before it.
 - **Controllers.** The `/dev/uhid` udev event activates

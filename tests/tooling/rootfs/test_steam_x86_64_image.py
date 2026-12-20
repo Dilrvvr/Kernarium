@@ -21,6 +21,7 @@ import json
 import os
 import re
 import select
+import shlex
 import shutil
 import signal
 import stat
@@ -43,6 +44,7 @@ ROOT = Path(__file__).resolve().parents[3]
 PRODUCER = "tools/rootfs/steam-x86_64"
 OVERLAY = ROOT / PRODUCER / "overlay"
 SESSION = "usr/local/bin/steam-gaming-session"
+SESSION_UNIT = "etc/systemd/system/steam-gaming.service"
 LAUNCHER = "usr/local/libexec/kernarium-steam.py"
 STORAGE = "usr/local/libexec/kernarium-storage.py"
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -2395,6 +2397,93 @@ def run_steam_shutdown(
 
 
 class Overlay(unittest.TestCase):
+    def gaming_unit_settings(self) -> dict[str, dict[str, list[str]]]:
+        """The unit's directives by section, with an empty ExecStartPre= resetting the list."""
+        sections: dict[str, dict[str, list[str]]] = {}
+        directives: dict[str, list[str]] = {}
+        for line in (OVERLAY / SESSION_UNIT).read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith(("#", ";")):
+                continue
+            if line.startswith("[") and line.endswith("]"):
+                directives = sections.setdefault(line[1:-1], {})
+                continue
+            key, value = (part.strip() for part in line.split("=", 1))
+            assignments = directives.setdefault(key, [])
+            if key == "ExecStartPre" and not value:
+                assignments.clear()
+            else:
+                assignments.append(value)
+        return sections
+
+    def test_the_gaming_session_restarts_failures_with_a_start_limit_and_a_free_lock(self) -> None:
+        sections = self.gaming_unit_settings()
+        for section, key, value in (
+            ("Unit", "StartLimitIntervalSec", "300"),
+            ("Unit", "StartLimitBurst", "3"),
+            ("Service", "Restart", "on-failure"),
+            ("Service", "RestartSec", "2"),
+        ):
+            with self.subTest(section=section, key=key):
+                self.assertEqual(sections.get(section, {}).get(key, [])[-1:], [value])
+        progress = session_launcher.STEAM_PROGRESS
+        pre = sections.get("Service", {}).get("ExecStartPre", [])
+        self.assertEqual(len(pre), 2)
+        self.assertIn("kernarium-session clear-seat", pre[0])
+        self.assertEqual(
+            pre[1],
+            f"+/bin/sh -c 'if [ -e {progress / session_launcher.SUPERVISOR_PID} ]; then "
+            "timeout -k 1 10 python3 -B /usr/local/libexec/kernarium-steam.py --stop || :; fi; "
+            f"[ ! -e {progress / session_launcher.SUPERVISOR_LOCK} ] || "
+            f"exec /usr/bin/flock -w 12 -F {progress / session_launcher.SUPERVISOR_LOCK} /bin/true'",
+        )
+
+    def run_lock_wait(self, directory: Path, *, pid: bool, lock: bool, stop_rc: int, flock_rc: int) -> tuple[int, list[str]]:
+        """Run the unit's second pre-start step against stand-ins for timeout and flock."""
+        progress = session_launcher.STEAM_PROGRESS
+        words = shlex.split(self.gaming_unit_settings()["Service"]["ExecStartPre"][1][1:])
+        self.assertEqual(words[:2], ["/bin/sh", "-c"])
+        run = directory / "run"
+        run.mkdir()
+        bin_dir = directory / "bin"
+        bin_dir.mkdir()
+        log = directory / "calls"
+        for name, rc in (("timeout", stop_rc), ("flock", flock_rc)):
+            stub = bin_dir / name
+            stub.write_text(f'#!/bin/sh\necho "{name} $*" >> {log}\nexit {rc}\n')
+            stub.chmod(0o755)
+        script = words[2].replace(str(progress), str(run)).replace("/usr/bin/flock", str(bin_dir / "flock"))
+        if pid:
+            (run / "supervisor.pid").touch()
+        if lock:
+            (run / "supervisor.lock").touch()
+        result = subprocess.run(
+            ["/bin/sh", "-c", script], env={"PATH": f"{bin_dir}:/usr/bin:/bin"}, capture_output=True, text=True
+        )
+        calls = log.read_text().splitlines() if log.exists() else []
+        self.assertEqual(sorted(path.name for path in run.iterdir()), sorted(
+            name for name, present in (("supervisor.pid", pid), ("supervisor.lock", lock)) if present
+        ), "the step makes no file: a lock made by root would lock the session out")
+        return result.returncode, [call.replace(str(run), "<run>") for call in calls]
+
+    def test_the_lock_wait_stops_a_stale_supervisor_then_requires_the_lock(self) -> None:
+        cases = (
+            # (pid file, lock file, stop rc, flock rc) -> (exit, calls)
+            ((False, False, 0, 0), (0, [])),
+            ((False, True, 0, 0), (0, ["flock -w 12 -F <run>/supervisor.lock /bin/true"])),
+            ((True, True, 0, 0), (0, ["timeout -k 1 10 python3 -B /usr/local/libexec/kernarium-steam.py --stop",
+                                      "flock -w 12 -F <run>/supervisor.lock /bin/true"])),
+            ((True, True, 124, 0), (0, ["timeout -k 1 10 python3 -B /usr/local/libexec/kernarium-steam.py --stop",
+                                        "flock -w 12 -F <run>/supervisor.lock /bin/true"])),
+            ((True, True, 0, 1), (1, ["timeout -k 1 10 python3 -B /usr/local/libexec/kernarium-steam.py --stop",
+                                      "flock -w 12 -F <run>/supervisor.lock /bin/true"])),
+        )
+        for (pid, lock, stop_rc, flock_rc), expected in cases:
+            with self.subTest(pid=pid, lock=lock, stop_rc=stop_rc, flock_rc=flock_rc), tempfile.TemporaryDirectory() as folder:
+                self.assertEqual(
+                    self.run_lock_wait(Path(folder), pid=pid, lock=lock, stop_rc=stop_rc, flock_rc=flock_rc), expected
+                )
+
     def test_progress_has_its_own_reporter_and_neither_client_nor_compositor_stdout(self) -> None:
         units = OVERLAY / "etc/systemd/system"
         unit = (units / "steam-gaming.service").read_text()
