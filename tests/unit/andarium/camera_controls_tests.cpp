@@ -1332,78 +1332,236 @@ void check_focal_length_35mm()
     require(!focal_length_in_35mm_film(0.001f, 36.0f, 24.0f), "a result that rounds to zero: no tag");
 }
 
-// Android's AE state table has no way from PRECAPTURE to SEARCHING, and the host knows nothing of the trigger: while its
-// exposure is still searching after one, the results keep saying PRECAPTURE until the host settles.
-void check_an_ae_precapture_does_not_return_to_searching()
+// What a request of the AE state tests says and what the host reports for it.
+struct AeStep {
+    std::uint32_t host = av::ae_state_converged;
+    std::uint8_t trigger = av::ae_trigger_idle;
+    bool lock = false;
+    std::uint8_t mode = av::ae_on;
+    std::uint64_t frame_ns = 33'333'333;
+};
+
+// Whether Android's CONTROL_AE_STATE table (CaptureResult) has the step from the state of one result to the next result's
+// for the request of that result, the table's own steps and the ones a device may skip over: the host's own states (INACTIVE,
+// SEARCHING, CONVERGED, FLASH_REQUIRED, LOCKED) follow each other as the host's exposure goes; the rows of the table that
+// bind the HAL are these. PRECAPTURE follows any state but LOCKED (a trigger ignored when the AE is locked), and holds until
+// the sequence is done, with CONVERGED, FLASH_REQUIRED, or LOCKED when the lock is on; a cancel and a change of the mode
+// reset it to INACTIVE. A lock that is on and reached keeps LOCKED.
+bool ae_step_is_legal(std::uint32_t before, std::uint32_t after, const AeStep& step, bool mode_changed)
 {
-    const auto states_of = [](ControlPlanner& planner, const std::vector<std::uint32_t>& host, std::size_t trigger_at) {
-        std::vector<std::uint32_t> reported;
-        for (std::size_t index = 0; index < host.size(); ++index) {
-            abi::Meta meta{};
-            meta.ae_state = host[index];
-            Request request; // the call of V4l2FrameSource::FrameResult
-            if (index == trigger_at) request.ae_precapture_trigger = av::ae_trigger_start;
-            reported.push_back(result_of(meta, request, true, false, false, planner.ae_state_of(request, meta.ae_state)).ae_state);
-        }
+    constexpr auto inactive = av::ae_state_inactive, searching = av::ae_state_searching, locked = av::ae_state_locked,
+                   precapture = av::ae_state_precapture;
+    if (step.mode == av::ae_off) return after == inactive;
+    if (before == locked && step.lock) return after == locked;
+    if (after == precapture) {
+        if (before == precapture) return !mode_changed || step.trigger == av::ae_trigger_start;
+        return step.trigger == av::ae_trigger_start && !(before == locked && step.lock);
+    }
+    if (before == precapture) {
+        if (after == searching) return false;
+        if (after == inactive) return step.trigger == av::ae_trigger_cancel || mode_changed;
+        if (after == locked) return step.lock;
+        return !mode_changed && step.trigger != av::ae_trigger_cancel;
+    }
+    return true;
+}
+
+// The AE states of a series of results, each through result_of with the planner's state as V4l2FrameSource::FrameResult
+// does it, and whether every step of them is one that the table has.
+struct AeRun {
+    ControlPlanner planner{lens_limits()};
+    std::vector<std::uint32_t> reported;
+    bool legal = true;
+    std::optional<std::uint8_t> last_mode;
+
+    std::uint32_t next(const AeStep& step)
+    {
+        abi::Meta meta{};
+        meta.ae_state = step.host;
+        meta.frame_duration_ns = step.frame_ns;
+        Request request;
+        request.ae_mode = step.mode;
+        request.ae_lock = step.lock;
+        request.ae_precapture_trigger = step.trigger;
+        const auto state = result_of(meta, request, true, false, false, planner.ae_state_of(request, meta.ae_state, meta.frame_duration_ns)).ae_state;
+        if (!reported.empty() && !ae_step_is_legal(reported.back(), state, step, last_mode && *last_mode != step.mode)) legal = false;
+        last_mode = step.mode;
+        reported.push_back(state);
+        return state;
+    }
+    std::vector<std::uint32_t> run(const std::vector<AeStep>& steps)
+    {
+        for (const auto& step : steps) next(step);
         return reported;
-    };
-    constexpr auto converged = av::ae_state_converged, searching = av::ae_state_searching, precapture = av::ae_state_precapture;
+    }
+};
+
+using States = std::vector<std::uint32_t>;
+
+// Android's AE state table has no way from PRECAPTURE to SEARCHING, INACTIVE or (the lock off) LOCKED, none from LOCKED to
+// PRECAPTURE, and the host knows nothing of the trigger: the results keep saying PRECAPTURE until the host settles, and a
+// trigger of an AE that is locked is ignored.
+void check_the_ae_states_follow_the_table()
+{
+    constexpr auto inactive = av::ae_state_inactive, searching = av::ae_state_searching, converged = av::ae_state_converged,
+                   locked = av::ae_state_locked, flash_required = av::ae_state_flash_required, precapture = av::ae_state_precapture;
+    constexpr auto idle = av::ae_trigger_idle, start = av::ae_trigger_start, cancel = av::ae_trigger_cancel;
     {
-        ControlPlanner planner(lens_limits());
-        require(states_of(planner, {converged, converged, converged, searching, searching, searching, converged}, 2) == std::vector<std::uint32_t>({converged, converged, precapture, precapture, precapture, precapture, converged}),
+        AeRun run;
+        require(run.run({{converged}, {converged}, {converged, start}, {searching}, {searching}, {searching}, {converged}}) ==
+                    States({converged, converged, precapture, precapture, precapture, precapture, converged}) && run.legal,
                 "PRECAPTURE lasts as long as the host searches, then the host's state follows");
-        require(states_of(planner, {searching, searching}, 99) == std::vector<std::uint32_t>({searching, searching}), "a settled sequence leaves SEARCHING as the host's own");
+        AeRun plain;
+        require(plain.run({{searching}, {searching}}) == States({searching, searching}), "no trigger leaves the host's SEARCHING its own");
     }
-    for (const auto settled : {av::ae_state_flash_required, av::ae_state_locked}) {
-        ControlPlanner planner(lens_limits());
-        require(states_of(planner, {searching, searching, settled, searching}, 0) == std::vector<std::uint32_t>({precapture, precapture, settled, searching}),
-                "FLASH_REQUIRED and LOCKED may follow PRECAPTURE, and the host's SEARCHING after them is the host's own");
-    }
-    {
-        // A host that never settles: PRECAPTURE ends after the limit, with CONVERGED, and SEARCHING may follow CONVERGED.
-        ControlPlanner planner(lens_limits());
-        const auto limit = ControlPlanner::precapture_results_limit;
-        const auto reported = states_of(planner, std::vector<std::uint32_t>(limit + 3, searching), 0);
-        for (std::size_t index = 0; index < limit; ++index)
-            require(reported[index] == precapture, "PRECAPTURE for the limit's number of results, the trigger's own among them");
-        require(reported[limit] == converged, "the next result says CONVERGED");
-        require(reported[limit + 1] == searching && reported[limit + 2] == searching, "and then the host's own state");
+    for (const auto settled : {flash_required, converged}) {
+        AeRun run;
+        require(run.run({{searching, start}, {searching}, {settled}, {searching}}) == States({precapture, precapture, settled, searching}) && run.legal,
+                "CONVERGED and FLASH_REQUIRED end PRECAPTURE, and the host's SEARCHING after them is its own");
     }
     {
-        // A cancel, a lock and a manual exposure end the sequence, and a precapture with no automatic exposure has none.
-        const auto ae_of = [](ControlPlanner& planner, const Request& request) {
-            abi::Meta meta{};
-            meta.ae_state = searching;
-            return planner.ae_state_of(request, meta.ae_state);
+        // The host's INACTIVE (a restarted stream, a record that says nothing) does not end a sequence.
+        AeRun run;
+        require(run.run({{converged, start}, {inactive}, {inactive}, {searching}, {converged}}) ==
+                    States({precapture, precapture, precapture, precapture, converged}) && run.legal,
+                "the host's INACTIVE ends nothing");
+    }
+    {
+        // A trigger while a sequence runs goes on with it, and with a full wait of its own.
+        AeRun run;
+        run.run({{searching, start}, {searching}, {searching}, {searching, start}});
+        require(run.reported == States({precapture, precapture, precapture, precapture}) && run.legal, "a trigger while PRECAPTURE stays PRECAPTURE");
+        for (int index = 0; index < 50; ++index) run.next({searching});
+        require(run.reported.back() == precapture, "and the wait starts over (50 frames after the second trigger is 1.7 s)");
+    }
+    {
+        // A lock held: a trigger is ignored (LOCKED stays), whether the lock arrives with it or before.
+        AeRun run;
+        require(run.run({{searching}, {locked, idle, true}, {locked, start, true}, {searching, start, true}, {searching, idle, true}, {converged, idle, true}}) ==
+                    States({searching, locked, locked, locked, locked, locked}) && run.legal,
+                "START while the AE is locked stays LOCKED, whatever the host says of its lock");
+        require(run.run({{searching, cancel, true}, {searching, idle, false}}) ==
+                    States({searching, locked, locked, locked, locked, locked, locked, searching}) && run.legal,
+                "a cancel while locked is ignored, and the unlock follows the host");
+    }
+    {
+        // A lock that arrives during a sequence: the sequence is not left for SEARCHING; it ends with LOCKED.
+        AeRun run;
+        require(run.run({{searching, start}, {searching, idle, true}, {searching, idle, true}, {converged, idle, true}, {searching, idle, true}, {searching}}) ==
+                    States({precapture, precapture, precapture, locked, locked, searching}) && run.legal,
+                "an AE lock during PRECAPTURE holds PRECAPTURE until the host settles, then LOCKED");
+        AeRun host_locks;
+        require(host_locks.run({{searching, start}, {searching, idle, true}, {locked, idle, true}, {locked, idle, true}}) ==
+                    States({precapture, precapture, locked, locked}) && host_locks.legal,
+                "a host that locks ends the sequence with LOCKED");
+        // The lock the host still reports from before, with no lock asked for: the sequence waits for the host's unlock.
+        AeRun stale;
+        require(stale.run({{locked}, {locked, start}, {locked}, {converged}}) == States({locked, precapture, precapture, converged}) && stale.legal,
+                "a stale host LOCKED with the lock off does not end a sequence");
+    }
+    {
+        // A host that never settles: PRECAPTURE ends after the limit, with CONVERGED (LOCKED when the lock is on), and
+        // SEARCHING may follow CONVERGED. The limit is two seconds at any rate, and 90 results at a high one.
+        for (const bool lock : {false, true}) {
+            for (const std::uint64_t frame_ns : {100'000'000ULL, 33'333'333ULL, 66'666'667ULL, 11'111'111ULL}) {
+                AeRun run;
+                run.next({searching, start, lock, av::ae_on, frame_ns});
+                std::uint64_t elapsed = 0;
+                unsigned results = 1;
+                while (run.reported.back() == precapture && results < 200) {
+                    run.next({searching, idle, lock, av::ae_on, frame_ns});
+                    elapsed += frame_ns;
+                    ++results;
+                }
+                const bool by_results = results - 1 >= ControlPlanner::precapture_results_limit && elapsed < ControlPlanner::precapture_limit_ns;
+                require(run.reported.back() == (lock ? locked : converged), "a host that never settles ends it with CONVERGED, or LOCKED");
+                require(elapsed >= ControlPlanner::precapture_limit_ns || by_results, "after the time or the results limit");
+                require(elapsed <= ControlPlanner::precapture_limit_ns + frame_ns, "in the limit's time, not in a number of frames");
+                require(results - 1 <= ControlPlanner::precapture_results_limit, "and within the results CTS waits for");
+                run.next({searching, idle, lock, av::ae_on, frame_ns});
+                require(run.reported.back() == (lock ? locked : searching), "then the host's own state, but under a lock");
+                require(run.legal, "all of it by the table");
+            }
+        }
+        AeRun slow;
+        slow.next({searching, start, false, av::ae_on, 100'000'000});
+        for (int index = 0; index < 18; ++index) slow.next({searching, idle, false, av::ae_on, 100'000'000});
+        require(slow.reported.back() == precapture, "at 10 a second the limit is 20 results, not 90");
+        slow.next({searching, idle, false, av::ae_on, 100'000'000});
+        require(slow.reported.back() == precapture, "19 later results");
+        slow.next({searching, idle, false, av::ae_on, 100'000'000});
+        require(slow.reported.back() == converged, "and the 20th ends it");
+        AeRun unknown; // a frame whose time is not known counts as 30 a second
+        unknown.next({searching, start, false, av::ae_on, 0});
+        for (int index = 0; index < 59; ++index) unknown.next({searching, idle, false, av::ae_on, 0});
+        require(unknown.reported.back() == precapture, "an unknown time is a thirtieth of a second (33333334 ns): 59 results are not 2 s");
+        unknown.next({searching, idle, false, av::ae_on, 0});
+        require(unknown.reported.back() == converged, "60 are");
+    }
+    {
+        // A cancel ends a sequence with INACTIVE, and what follows is the host's own.
+        AeRun run;
+        require(run.run({{searching, start}, {searching}, {searching, cancel}, {searching}, {converged}}) ==
+                    States({precapture, precapture, inactive, searching, converged}) && run.legal,
+                "a cancel ends it with INACTIVE and it stays ended");
+        AeRun idle_cancel;
+        require(idle_cancel.run({{converged}, {converged, cancel}}) == States({converged, converged}), "a cancel with no sequence is the host's own state");
+    }
+    {
+        // A manual exposure has no state, and ends a sequence; a trigger with no automatic exposure starts none; enabling the
+        // AE again starts from INACTIVE.
+        AeRun run;
+        require(run.run({{searching, start}, {searching, idle, false, av::ae_off}, {searching, idle, false, av::ae_on}, {converged}}) ==
+                    States({precapture, inactive, searching, converged}) && run.legal,
+                "a manual exposure ends it with INACTIVE and it does not resume");
+        AeRun without;
+        require(without.run({{searching, start, false, av::ae_off}, {searching, idle, false, av::ae_off}, {searching}}) ==
+                    States({inactive, inactive, searching}) && without.legal,
+                "a trigger with no automatic exposure starts none");
+    }
+    {
+        // A change from one automatic AE mode to another resets the state, ending a sequence with INACTIVE.
+        AeRun run;
+        require(run.run({{searching, start}, {searching}, {searching, idle, false, av::ae_on_auto_flash}, {searching, idle, false, av::ae_on_auto_flash}, {converged}}) ==
+                    States({precapture, precapture, inactive, searching, converged}) && run.legal,
+                "a change of the AE mode ends a sequence with INACTIVE");
+        AeRun steady;
+        require(steady.run({{converged}, {converged, idle, false, av::ae_on_always_flash}, {searching, idle, false, av::ae_on}}) ==
+                    States({converged, converged, searching}),
+                "a change of the AE mode with no sequence is the host's own state");
+        AeRun trigger;
+        require(trigger.run({{searching, start}, {searching, start, false, av::ae_on_auto_flash}}) == States({precapture, precapture}) && trigger.legal,
+                "a trigger that arrives with the change starts a sequence of the new mode");
+    }
+    {
+        // A reset (the camera closed, the stream restarted) ends it and forgets the lock and the mode.
+        AeRun run;
+        run.run({{searching, start}, {searching, idle, true}, {locked, idle, true}});
+        run.planner.reset();
+        require(run.next({searching}) == searching, "a reset ends a sequence and forgets a lock");
+    }
+    {
+        // Every step of every request any series of them can make is one the table has: a series of 20000 results of requests
+        // that change one thing at a time (the host's state follows its own rules, which the tables allow in any order).
+        std::uint32_t seed = 12345;
+        const auto roll = [&seed](std::uint32_t range) {
+            seed = seed * 1664525u + 1013904223u;
+            return (seed >> 8) % range;
         };
-        Request trigger;
-        trigger.ae_precapture_trigger = av::ae_trigger_start;
-        Request next;
-        ControlPlanner cancelled(lens_limits());
-        require(ae_of(cancelled, trigger) == precapture && ae_of(cancelled, next) == precapture, "a precapture runs");
-        next.ae_precapture_trigger = av::ae_trigger_cancel;
-        require(ae_of(cancelled, next) == searching, "a cancel ends it");
-        next.ae_precapture_trigger = av::ae_trigger_idle;
-        require(ae_of(cancelled, next) == searching, "and it stays ended");
-        ControlPlanner locked(lens_limits());
-        require(ae_of(locked, trigger) == precapture, "a precapture runs");
-        next.ae_lock = true;
-        require(ae_of(locked, next) == searching, "an AE lock ends it");
-        next.ae_lock = false;
-        ControlPlanner manual(lens_limits());
-        require(ae_of(manual, trigger) == precapture, "a precapture runs");
-        next.ae_mode = av::ae_off;
-        require(ae_of(manual, next) == searching, "a manual exposure ends it");
-        next.ae_mode = av::ae_on;
-        require(ae_of(manual, next) == searching, "and it does not resume");
-        ControlPlanner without(lens_limits());
-        trigger.ae_mode = av::ae_off;
-        require(ae_of(without, trigger) == searching && ae_of(without, Request{}) == searching, "a trigger with no automatic exposure starts none");
-        trigger.ae_mode = av::ae_on;
-        ControlPlanner reset(lens_limits());
-        require(ae_of(reset, trigger) == precapture, "a precapture runs");
-        reset.reset();
-        require(ae_of(reset, Request{}) == searching, "a reset ends it");
+        constexpr std::uint8_t modes[] = {av::ae_off, av::ae_on, av::ae_on_auto_flash, av::ae_on_always_flash};
+        constexpr std::uint8_t triggers[] = {idle, idle, idle, start, cancel};
+        constexpr std::uint32_t hosts[] = {inactive, searching, converged, locked};
+        AeRun run;
+        AeStep step;
+        for (int index = 0; index < 20000; ++index) {
+            if (roll(8) == 0) step.mode = modes[roll(4)];
+            if (roll(6) == 0) step.lock = !step.lock;
+            step.trigger = triggers[roll(5)];
+            if (roll(3) == 0) step.host = hosts[roll(4)];
+            step.frame_ns = roll(4) == 0 ? 0 : (10'000'000ULL + roll(90'000'000));
+            run.next(step);
+        }
+        require(run.legal, "20000 results of requests that change, a step by a step: every step is in the table");
     }
 }
 } // namespace
@@ -1433,7 +1591,7 @@ int main()
     check_the_ae_mode_decides_the_flash();
     check_a_trigger_of_a_continuous_mode_locks_as_android_says();
     check_focus_lock_follows_the_trigger();
-    check_an_ae_precapture_does_not_return_to_searching();
+    check_the_ae_states_follow_the_table();
     check_regions();
     check_results();
     check_exif();

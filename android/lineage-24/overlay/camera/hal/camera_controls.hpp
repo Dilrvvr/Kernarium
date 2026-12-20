@@ -323,6 +323,10 @@ public:
         focus_locked_ = false;
         af_engaged_ = false;
         precapture_ = false;
+        precapture_ns_ = 0;
+        precapture_results_ = 0;
+        last_ae_mode_.reset();
+        reported_ae_ = android_value::ae_state_inactive;
         last_af_mode_.reset();
     }
 
@@ -330,34 +334,69 @@ public:
     // or done, and no cancel or mode change has ended it.
     [[nodiscard]] bool af_engaged() const noexcept { return af_engaged_; }
 
-    // The AE state a request's result reports for the host's own, the results taken in order. The host's, except for an AE
-    // precapture sequence: it starts at the result of the request that triggers it (an AE mode that is off has none), which
-    // reports PRECAPTURE, and goes on reporting PRECAPTURE for every later result in which the host's exposure is still
-    // searching (Android's state table has no way from PRECAPTURE to SEARCHING). It ends at the first result in which the
-    // host is not searching (CONVERGED, FLASH_REQUIRED or LOCKED may follow PRECAPTURE), at a cancel, a lock or a manual
-    // exposure, and, for a host that never settles, after `precapture_results_limit` results, which report CONVERGED (and
-    // SEARCHING may follow CONVERGED).
-    [[nodiscard]] std::uint32_t ae_state_of(const Request& request, std::uint32_t host_state) noexcept
+    // The AE state a request's result reports for the host's own, the results taken in order, so that no result follows another
+    // by a step that Android's CONTROL_AE_STATE table does not have. The host's, except in these cases:
+    //  - A precapture trigger (START) of an automatic exposure that is not already locked starts a sequence (the AE state is
+    //    PRECAPTURE from any state but LOCKED; with the lock on and the state LOCKED the trigger is ignored). The sequence
+    //    reports PRECAPTURE for the request that triggers it and for every later result until the host's exposure is settled
+    //    (CONVERGED, or FLASH_REQUIRED, or LOCKED when the request holds the lock): the table has no step from PRECAPTURE to
+    //    SEARCHING, INACTIVE or (with the lock off) LOCKED. The result that ends it is LOCKED when the request holds the lock
+    //    and the host's own state otherwise. A host that never settles ends the sequence after `precapture_limit_ns` of
+    //    frames (a time: the number of frames is a different time at 10 and at 30 a second) or, at a high frame rate,
+    //    `precapture_results_limit` results (CTS gives up waiting for an AE that is stable after 100), with CONVERGED, or
+    //    LOCKED when the request holds the lock; SEARCHING may follow CONVERGED.
+    //  - A cancel (CANCEL) ends a sequence under way with INACTIVE, and a change of the AE mode ends it the same way (a change
+    //    of the mode resets the state to INACTIVE). Neither does anything to a lock that holds.
+    //  - A lock that was reported (LOCKED) and is still asked for stays LOCKED, whatever the host's state says.
+    //  - An AE mode that is off has no state: INACTIVE.
+    // `frame_duration_ns` is the time of the frame this result is of (0 when unknown).
+    [[nodiscard]] std::uint32_t ae_state_of(const Request& request, std::uint32_t host_state, std::uint64_t frame_duration_ns) noexcept
     {
         using namespace android_value;
-        if (request.ae_precapture_trigger == ae_trigger_start && request.ae_mode != ae_off) {
+        const bool had_precapture = precapture_;
+        const bool mode_changed = last_ae_mode_ && *last_ae_mode_ != request.ae_mode;
+        last_ae_mode_ = request.ae_mode;
+        if (request.ae_mode == ae_off) {
+            precapture_ = false;
+            return reported_ae_ = ae_state_inactive;
+        }
+        const bool lock_holds = request.ae_lock && (reported_ae_ == ae_state_locked || host_state == ae_state_locked);
+        bool ended = mode_changed && had_precapture;
+        if (mode_changed) precapture_ = false;
+        if (request.ae_precapture_trigger == ae_trigger_cancel && !lock_holds) {
+            ended = ended || precapture_;
+            precapture_ = false;
+        }
+        bool triggered = false;
+        if (request.ae_precapture_trigger == ae_trigger_start && (precapture_ || !lock_holds)) {
             precapture_ = true;
+            precapture_ns_ = 0;
             precapture_results_ = 0;
-            return ae_state_precapture;
+            triggered = true;
         }
-        if (request.ae_precapture_trigger == ae_trigger_cancel || request.ae_lock || request.ae_mode == ae_off) precapture_ = false;
-        if (!precapture_) return host_state;
-        if (host_state != ae_state_searching) {
-            precapture_ = false;
-            return host_state;
+        if (precapture_) {
+            if (triggered) return reported_ae_ = ae_state_precapture;
+            precapture_ns_ += frame_duration_ns != 0 ? frame_duration_ns : precapture_default_frame_ns;
+            ++precapture_results_;
+            const bool settled = host_state == ae_state_converged || host_state == ae_state_flash_required ||
+                (host_state == ae_state_locked && request.ae_lock);
+            if (settled || precapture_ns_ >= precapture_limit_ns || precapture_results_ >= precapture_results_limit) {
+                precapture_ = false;
+                if (request.ae_lock) return reported_ae_ = ae_state_locked;
+                return reported_ae_ = settled ? host_state : ae_state_converged;
+            }
+            return reported_ae_ = ae_state_precapture;
         }
-        if (++precapture_results_ >= precapture_results_limit) {
-            precapture_ = false;
-            return ae_state_converged;
-        }
-        return ae_state_precapture;
+        if (ended) return reported_ae_ = ae_state_inactive;
+        if (request.ae_lock && reported_ae_ == ae_state_locked) return ae_state_locked;
+        return reported_ae_ = host_state;
     }
+    // A precapture sequence the host never settles ends after this long (the frames the results are of): applications wait a
+    // few seconds for it, and the host's exposure converges in well under one.
+    static constexpr std::uint64_t precapture_limit_ns = 2'000'000'000;
     static constexpr unsigned precapture_results_limit = 90;
+    // The time of a frame whose duration is not known: 30 a second.
+    static constexpr std::uint64_t precapture_default_frame_ns = 33'333'334;
 
     // A trigger of a continuous AF mode has locked the focus, and no cancel or mode change has released it: the only
     // time a continuous mode reports a locked state.
@@ -448,7 +487,10 @@ private:
     bool focus_locked_ = false;
     bool af_engaged_ = false;
     bool precapture_ = false;
+    std::uint64_t precapture_ns_ = 0;
     unsigned precapture_results_ = 0;
+    std::optional<std::uint8_t> last_ae_mode_;
+    std::uint32_t reported_ae_ = android_value::ae_state_inactive;
 };
 
 // The frame rate (whole frames a second) that a request runs the camera at, from the rate it asks for (frame_rate of an
@@ -651,9 +693,9 @@ struct ResultValues {
     }
 }
 
-// The request's AE precapture trigger reports PRECAPTURE for the exposure it
-// arrives with, and the host's own state after it (iOS meters while it takes a
-// photo, so there is no separate precapture sequence to wait for). AF reports
+// The AE state is the one supplied (ControlPlanner::ae_state_of, which follows a precapture sequence and the table of Android's
+// states), or, with none, the host's own, PRECAPTURE for the exposure that a precapture trigger arrives with (not one that holds
+// a lock the host has made). An AE mode that is off has none. AF reports
 // inactive when focus is off; in the scanning modes (auto, macro) it is inactive
 // until a trigger and after a cancel or a change of mode (`af_engaged`), ACTIVE_SCAN
 // for the request that triggers, and the host's state after that; in the continuous
@@ -663,9 +705,9 @@ inline ResultValues result_of(const abi::Meta& meta, const Request& request, boo
                               std::optional<std::uint32_t> ae_state = std::nullopt) noexcept
 {
     ResultValues result;
-    result.ae_state = request.ae_precapture_trigger == android_value::ae_trigger_start
-        ? android_value::ae_state_precapture
-        : ae_state.value_or(meta.ae_state);
+    const bool triggered = request.ae_precapture_trigger == android_value::ae_trigger_start &&
+        !(request.ae_lock && meta.ae_state == android_value::ae_state_locked);
+    result.ae_state = ae_state.value_or(triggered ? android_value::ae_state_precapture : meta.ae_state);
     if (request.ae_mode == android_value::ae_off) result.ae_state = android_value::ae_state_inactive;
     result.af_state = meta.af_state;
     if (request.af_mode == android_value::af_off) {
