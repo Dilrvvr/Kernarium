@@ -70,8 +70,7 @@ struct SideloadSourceTests {
     // MARK: The contract of a file that trails the build
 
     /// The address every release's page and app file lie under: the repository the tracked file names by its own
-    /// address (the one the README gives, `theFileNamesTheAddressTheReadmeTellsPeopleToAdd`), so that no test names
-    /// the account. Empty when the address is not a raw file of a repository, which fails every test that uses it.
+    /// address (`theFileNamesTheAddressABuildIsGiven`), so that no test names the account. Empty when the address is not a raw file of a repository, which fails every test that uses it.
     private static let releases: String = {
         // https://raw.githubusercontent.com/<account>/<repository>/<branch>/<path in the repository>
         guard let root = try? fileObject(), let text = root["sourceURL"] as? String, let url = URL(string: text),
@@ -586,11 +585,11 @@ struct SideloadSourceTests {
         }
     }
 
-    @Test func theFileNamesTheAddressTheReadmeTellsPeopleToAdd() throws {
-        let readme = try String(contentsOf: Self.repositoryFile("README.md"), encoding: .utf8)
+    /// The README sends people to the website for the address, so the file's own address is checked against
+    /// what a build is given, not against the README.
+    @Test func theFileNamesTheAddressABuildIsGiven() throws {
         let root = try Self.fileObject()
         let address = try #require(root["sourceURL"] as? String)
-        #expect(readme.contains("\n\(address)\n"), "the README does not give the source's own address")
         // The address is what a build is given as a host and a path.
         let url = try #require(URL(string: address))
         #expect(UpdateConfiguration.address(host: url.host ?? "", path: url.path)?.absoluteString == address)
