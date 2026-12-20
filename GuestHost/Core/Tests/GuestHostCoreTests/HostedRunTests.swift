@@ -221,6 +221,38 @@ struct HostedRunTests {
         #expect(try name(longest + "a") == nil)
     }
 
+    private func shown(_ raw: String) throws -> String? {
+        HostedRun.displayName(infoPlist: try infoPlist(["CFBundleDisplayName": raw]))
+    }
+
+    /// The zero-width non-joiner is part of Persian names (and of other scripts'): it stays, and a mark of
+    /// text direction beside it still goes.
+    @Test func aNameKeepsItsZeroWidthNonJoiner() throws {
+        let persian = "می\u{200C}خواهم"
+        #expect(try shown(persian) == persian)
+        #expect(try shown("\u{200F}\(persian)\u{2069}") == persian)
+        #expect(try shown("Café\u{200C}Lab") == "Café\u{200C}Lab")
+    }
+
+    /// The zero-width joiner is part of Indic names and of emoji sequences: it stays, with the same rule.
+    @Test func aNameKeepsItsZeroWidthJoiner() throws {
+        let indic = "क\u{200D}ष Lab"
+        #expect(try shown(indic) == indic)
+        let emoji = "👩\u{200D}💻 Lab"
+        #expect(try shown(emoji) == emoji)
+        #expect(try shown("\u{202E}\(emoji)\u{200F}") == emoji)
+    }
+
+    /// A joiner draws nothing by itself, so a name of joiners (with or without the other invisible
+    /// characters) is no name, and the bundle name says it instead.
+    @Test func aNameOfJoinersAloneIsNoName() throws {
+        for raw in ["\u{200C}", "\u{200D}", "\u{200C}\u{200D} \u{200F}", "\u{200D}\u{200B}"] {
+            #expect(try shown(raw) == nil, "\(raw.unicodeScalars.map(\.value))")
+            let data = try infoPlist(["CFBundleDisplayName": raw, "CFBundleName": "LiveContainer"])
+            #expect(HostedRun.displayName(infoPlist: data) == "LiveContainer")
+        }
+    }
+
     @Test func aHostWithNoNameInItsInfoPlistHasNone() throws {
         #expect(HostedRun.displayName(infoPlist: Data()) == nil)
         #expect(HostedRun.displayName(infoPlist: Data("not a property list".utf8)) == nil)

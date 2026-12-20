@@ -85,10 +85,12 @@ public enum HostedRun {
     /// The name an Info.plist's bytes show people: `CFBundleDisplayName`, and
     /// where that is missing or holds no name, `CFBundleName`. Control and
     /// format characters (a right-to-left mark or an isolate among them) are
-    /// no part of a name and line breaks become spaces, so that whatever a
-    /// host writes there reads as one run of words; nil when the bytes are not
-    /// a property list, neither key holds a name, or the name is longer than
-    /// `displayNameLimit`.
+    /// no part of a name, and line breaks become spaces, so that whatever a
+    /// host writes there reads as one run of words. The two joiners stay: the
+    /// names of some scripts and of emoji sequences are written with them, and
+    /// they do not change the direction of the text around them. Nil when the
+    /// bytes are not a property list, neither key holds a name (a name of
+    /// joiners alone is none), or the name is longer than `displayNameLimit`.
     public static func displayName(infoPlist data: Data) -> String? {
         guard
             let list = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)
@@ -100,19 +102,25 @@ public enum HostedRun {
         return nil
     }
 
+    /// The zero-width non-joiner and the zero-width joiner, which a name keeps.
+    private static let joiners: Set<Unicode.Scalar> = ["\u{200C}", "\u{200D}"]
+
     /// `raw` as one run of words, or nil when nothing is left of it or it is
     /// longer than `displayNameLimit`.
     private static func plainName(_ raw: String) -> String? {
         var text = String.UnicodeScalarView()
         for scalar in raw.unicodeScalars {
             switch scalar.properties.generalCategory {
-            case .format, .surrogate, .privateUse, .unassigned: continue
+            case .format: if joiners.contains(scalar) { text.append(scalar) }
+            case .surrogate, .privateUse, .unassigned: continue
             case .control, .lineSeparator, .paragraphSeparator: text.append(" ")
             default: text.append(scalar)
             }
         }
         let name = String(text).split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        return name.isEmpty || name.count > displayNameLimit ? nil : name
+        // A joiner draws nothing by itself: a name of joiners alone says nothing.
+        guard name.unicodeScalars.contains(where: { !joiners.contains($0) }) else { return nil }
+        return name.count > displayNameLimit ? nil : name
     }
 
     /// The path the kernel recorded when it started the process, from the
