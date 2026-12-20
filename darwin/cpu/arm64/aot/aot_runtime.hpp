@@ -45,6 +45,26 @@ namespace uml::cpu::arm64::aot {
 [[nodiscard]] bool blob_layout_is_sound(const std::uint8_t *blob,
 	std::size_t size) noexcept;
 
+/* The six I8MM encodings (SUDOT and USDOT by element, USDOT, SMMLA, UMMLA and
+ * USMMLA) that rewritten code runs as the host's own word, where the unit was
+ * built to (tools/aot/rewrite.py: I8MM_FORMS). */
+[[nodiscard]] bool is_native_i8mm_word(std::uint32_t word) noexcept;
+
+/* Where rewritten code is when the host takes an illegal instruction
+ * `host_offset` bytes into `blob`: the word there is the last one the unit
+ * holds for one guest instruction, and `guest_offset` is that instruction's
+ * offset in its library (the PC less the load bias). `unit_offset` is where
+ * the unit begins, and the exit it leaves an instruction to the engine by is
+ * 16 bytes in. False for any other offset. The function reads only `blob`,
+ * inside `size`, and calls nothing: it runs in a signal handler. */
+struct NativeSite final {
+	std::uint64_t guest_offset;
+	std::uint32_t unit_offset;
+	std::uint32_t library;
+};
+[[nodiscard]] bool native_site(const std::uint8_t *blob, std::size_t size,
+	std::size_t host_offset, NativeSite &site) noexcept;
+
 /* Admission for both engines. Both formats require host FEAT_DotProd.
  * The format with native SHA-512 also requires host FEAT_SHA512. */
 [[nodiscard]] bool host_runs_blob(const std::uint8_t *blob, std::size_t size,
@@ -170,13 +190,18 @@ void note_run_start() noexcept;
 [[nodiscard]] std::uint64_t step_begin() noexcept;
 void step_end(std::uint64_t began) noexcept;
 
-/* Why AOT code returned; the numbers are the generator's. */
+/* Why AOT code returned; the first four numbers are the generator's. */
 enum class Reason : std::uint64_t {
 	budget = 0,
 	branch = 1,
 	step = 2,
 	/* A system call: the PC is the next instruction. */
 	svc = 3,
+	/* The host took an illegal instruction at a guest instruction it runs as
+	 * its own word (an I8MM form, on a host without FEAT_I8MM): the PC is that
+	 * instruction, which did not run. It is the guest's illegal instruction,
+	 * and the engine must not run it: its own gadgets carry the forms out. */
+	illegal = 4,
 };
 
 /* `retired` is the budget the entry used up. In the product layout charge
@@ -526,7 +551,14 @@ private:
 
 /* Run rewritten code from `hit` until it leaves. `budget` bounds the
  * instructions it may retire before it returns. The guest registers, vectors
- * and flags are committed in `cpu` on every return. */
+ * and flags are committed in `cpu` on every return.
+ *
+ * A host without FEAT_I8MM takes an illegal instruction at an I8MM form the
+ * unit carries as its own word. The runtime answers that one fault, on the
+ * thread that took it and nowhere else: it returns Reason::illegal with the
+ * PC at the guest instruction and everything else as it was before it. A
+ * fault anywhere else goes on to the disposition SIGILL had before the first
+ * entry of the session. */
 [[nodiscard]] EnterResult enter(CpuState &cpu, ::uml::memory::Tlb &tlb,
 	const Hit &hit, std::uint64_t budget, const CrossTable &table) noexcept;
 

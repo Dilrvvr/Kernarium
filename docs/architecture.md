@@ -350,6 +350,13 @@ executor's TLB and `StaticGuestMemory::fetch`.
   entries and instructions (`cpu/arm64/aot/aot_entry_loop.hpp`) so interrupts,
   shootdowns and stops are polled promptly; the JIT host refuses AOT while any
   vCPU holds a reservation. FP/SIMD runs under guest `FPCR`/`FPSR`.
+- **Illegal instruction:** The host runs the I8MM instructions of rewritten code
+  natively. Where the host has no FEAT_I8MM, its SIGILL at one of those words
+  is the guest's illegal instruction at that guest address, for that vCPU
+  thread alone, on both engines (`Reason::illegal`; the engine never steps it).
+  The runtime installs the SIGILL handler at a boot's first entry and answers
+  only a fault at such a word while the faulting thread is inside rewritten
+  code; every other SIGILL goes to the disposition that was in place before.
 - **Diagnostics isolation:** `UML_AOT_DIAGNOSTICS` (default off) compiles
   separate instrumented AOT and MMU targets; product targets carry none
   (enforced by `scripts/check-no-aot-diagnostics.py`), and vCPU threads never

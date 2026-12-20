@@ -262,6 +262,17 @@ public:
 			 * (the engine's catch adds `executed` to the request's count)
 			 * must carry what the entries retired. */
 			executed = total;
+			if (result.reason == Reason::illegal) {
+				/* The host took an illegal instruction at a guest
+				 * instruction it runs as its own word: the guest's illegal
+				 * instruction, at the PC the entry left. It is never stepped:
+				 * the engine would carry the instruction out. */
+				cpu.gadget_indirect_miss = nullptr;
+#if UML_AOT_DIAGNOSTICS
+				diag::note_dispatch(finds, entered, total);
+#endif
+				return ::uml::cpu::EngineEvent::illegal_instruction;
+			}
 			if (shorty.pc != start) {
 				shorty.pc = start;
 				shorty.streak = 0;

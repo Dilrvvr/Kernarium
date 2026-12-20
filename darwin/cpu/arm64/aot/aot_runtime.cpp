@@ -17,9 +17,14 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mach/mach.h>
+#include <mutex>
+#include <pthread.h>
+#include <signal.h>
 #include <span>
 #include <string_view>
 #include <sys/mman.h>
+#include <sys/ucontext.h>
 
 #if UML_AOT_DIAGNOSTICS
 #include "cpu/arm64/aot/aot_diagnostics.hpp"
@@ -109,6 +114,7 @@ constexpr std::size_t record_page_hashes = 204;
  * its record (a byte for each word, then the anchor). */
 constexpr std::uint64_t group_words = 16;
 constexpr std::uint64_t group_record_size = group_words + 4;
+constexpr std::uint64_t guest_word_bytes = 4;
 
 template<typename T>
 [[nodiscard]] T read_from(const std::uint8_t *blob, std::size_t offset) noexcept
@@ -271,6 +277,161 @@ bool host_runs_blob(const std::uint8_t *blob, std::size_t size,
 	return (legacy || current) && blob_layout_is_sound(blob, size);
 }
 
+bool is_native_i8mm_word(std::uint32_t word) noexcept
+{
+	/* The first three are the by-element forms and the vector USDOT, the
+	 * others the three matrix multiplies. */
+	return (word & 0xbfc0f400U) == 0x0f00f000U ||
+		(word & 0xbfc0f400U) == 0x0f80f000U ||
+		(word & 0xbfe0fc00U) == 0x0e809c00U ||
+		(word & 0xffe0fc00U) == 0x4e80a400U ||
+		(word & 0xffe0fc00U) == 0x6e80a400U ||
+		(word & 0xffe0fc00U) == 0x4e80ac00U;
+}
+
+namespace {
+
+/* The text of a unit holds, for each guest instruction, a span of host words
+ * that ends at the instruction's own (the span of a word begins at its entry
+ * in the table), and a page's gate between the spans where a function runs
+ * into the next page: a load, an optional add, a load of the byte and a
+ * branch, one word longer where the branch is relaxed. */
+constexpr std::uint64_t page_gate_bytes = 24;
+
+/* The unit-relative end of the exit an engine step leaves by, in the two
+ * layouts: `movz T1, #2` (the product's) or the load that gives back the
+ * count (UML_AOT_COUNT_RETIRED), as tools/aot/rewrite.py: emit_exits writes
+ * them after EXIT_BUDGET and EXIT_BRANCH, two words each. */
+constexpr std::size_t step_exit_offset = 16;
+constexpr std::uint32_t step_exit_words[2] = {0xd280005bU, 0xf9408bfcU};
+
+} // namespace
+
+bool native_site(const std::uint8_t *blob, std::size_t size,
+	std::size_t host_offset, NativeSite &site) noexcept
+{
+	if (size < header_bytes || (host_offset & 3U) != 0 ||
+	    host_offset > size || size - host_offset < sizeof(std::uint32_t))
+		return false;
+	const std::uint64_t libraries =
+		read_from<std::uint32_t>(blob, header_library_count);
+	const std::uint64_t records = read_from<std::uint32_t>(blob, header_records);
+	if (libraries == 0 || records >= size ||
+	    (size - records) / record_size < libraries)
+		return false;
+	const auto field = [&](std::uint64_t index, std::size_t at) {
+		return std::uint64_t{read_from<std::uint32_t>(blob,
+			records + record_size * index + at)};
+	};
+	/* The last unit that begins at or before the word; the units are in order
+	 * (blob_layout_is_sound). */
+	std::uint64_t low = 0, high = libraries;
+	while (low < high) {
+		const auto middle = low + (high - low) / 2;
+		if (field(middle, record_unit_offset) <= host_offset)
+			low = middle + 1;
+		else
+			high = middle;
+	}
+	if (low == 0)
+		return false;
+	const auto library = low - 1;
+	const auto unit = field(library, record_unit_offset);
+	const auto table = field(library, record_table_offset);
+	const auto words = field(library, record_table_words);
+	const auto base = read_from<std::uint64_t>(blob,
+		records + record_size * library + record_table_base);
+	const auto groups = (words + group_words - 1) / group_words;
+	/* The code of a unit is what lies between its start and its table. */
+	if (host_offset >= table || table + group_record_size * groups > size)
+		return false;
+	/* The offset in the blob of the native code of a guest word, or 0:
+	 * through its row where the group has one. */
+	const auto entry = [&](std::uint64_t word) -> std::uint64_t {
+		if (word >= words)
+			return 0;
+		const auto record = table + group_record_size * (word / group_words);
+		const auto delta = blob[record + word % group_words];
+		if (delta == 0)
+			return 0;
+		auto position = static_cast<std::int64_t>(record) +
+			read_from<std::int32_t>(blob, record + group_words) +
+			4 * static_cast<std::int64_t>(delta);
+		if (position >= static_cast<std::int64_t>(table)) {
+			if (position < 0 || static_cast<std::uint64_t>(position) +
+			    sizeof(std::uint32_t) > size)
+				return 0;
+			const auto branch = read_from<std::uint32_t>(blob,
+				static_cast<std::size_t>(position));
+			if ((branch & 0xfc000000U) != 0x14000000U)
+				return 0;
+			position += 4 * (static_cast<std::int32_t>(branch << 6) >> 6);
+		}
+		if (position < static_cast<std::int64_t>(unit) ||
+		    position >= static_cast<std::int64_t>(table))
+			return 0;
+		return static_cast<std::uint64_t>(position);
+	};
+	/* The group whose first entry is the last one at or before the word: the
+	 * entries rise with the guest word, and a group the rewriter left no
+	 * entry in (data between functions) is skipped. */
+	const auto first_entry = [&](std::uint64_t group) {
+		for (std::uint64_t word = group * group_words;
+		     word < (group + 1) * group_words; ++word)
+			if (const auto at = entry(word); at != 0)
+				return at;
+		return std::uint64_t{0};
+	};
+	std::uint64_t first = 0, last = groups;
+	bool found = false;
+	std::uint64_t winner = 0;
+	while (first < last) {
+		const auto middle = first + (last - first) / 2;
+		auto probe = middle;
+		std::uint64_t probed = 0;
+		while (probe < last && (probed = first_entry(probe)) == 0)
+			++probe;
+		if (probe == last) {
+			last = middle;
+		} else if (probed <= host_offset) {
+			found = true;
+			winner = probe;
+			first = probe + 1;
+		} else {
+			last = middle;
+		}
+	}
+	if (!found)
+		return false;
+	std::uint64_t word = (winner + 1) * group_words;
+	std::uint64_t start = 0;
+	while (word-- > winner * group_words)
+		if ((start = entry(word)) != 0 && start <= host_offset)
+			break;
+	if (start == 0 || start > host_offset)
+		return false;
+	/* The word is the one that ends the span: where the next guest word's
+	 * entry begins, or its page's gate does. */
+	const auto next = entry(word + 1);
+	const auto end = std::uint64_t{host_offset} + sizeof(std::uint32_t);
+	const bool gated = next > end && next - end <= page_gate_bytes &&
+		((base + guest_word_bytes * (word + 1)) & (page_size - 1)) == 0;
+	if (next != end && !gated)
+		return false;
+	/* The exit the unit leaves an instruction to the engine by must be where
+	 * the redirect will go. */
+	std::uint32_t exit_word;
+	if (unit + step_exit_offset + sizeof(exit_word) > table)
+		return false;
+	exit_word = read_from<std::uint32_t>(blob, unit + step_exit_offset);
+	if (exit_word != step_exit_words[0] && exit_word != step_exit_words[1])
+		return false;
+	site.guest_offset = base + guest_word_bytes * word;
+	site.unit_offset = static_cast<std::uint32_t>(unit);
+	site.library = static_cast<std::uint32_t>(library);
+	return true;
+}
+
 namespace {
 
 [[nodiscard]] const Directory &directory() noexcept
@@ -335,6 +496,9 @@ namespace {
 
 
 std::atomic<int> g_state{-1};
+/* Whether the handler for an illegal instruction in rewritten code (below,
+ * before enter()) is the process's SIGILL handler for the boot that runs. */
+std::atomic<bool> g_sigill_installed{false};
 
 /* What Binder::find answered: an entry, or why it found none. */
 enum class FindResult : unsigned {
@@ -1478,6 +1642,7 @@ bool select(::uml::cpu::AotSelection selection,
 	 * the next one afresh): a launch under
 	 * `automatic` then runs on the engine, which is always correct, and one
 	 * that insists on it does not start. */
+	g_sigill_installed.store(false, std::memory_order_relaxed);
 	auto state = g_state.load(std::memory_order_relaxed);
 	for (;;) {
 		if (state < 0) {
@@ -1515,6 +1680,7 @@ bool select(::uml::cpu::AotSelection selection,
 void end_session() noexcept
 {
 	g_state.store(-1, std::memory_order_relaxed);
+	g_sigill_installed.store(false, std::memory_order_relaxed);
 }
 
 int choice() noexcept
@@ -2546,6 +2712,173 @@ bool Binder::locate(unsigned long generation, std::uint64_t address,
 	return false;
 }
 
+namespace {
+
+/* An illegal instruction the host takes in rewritten code.
+ *
+ * A host without FEAT_I8MM faults at an I8MM form a unit carries as its own
+ * word, and only there. The guest executed an instruction its CPU does not
+ * have, which is its own illegal instruction: the handler turns the fault
+ * into the exit the unit has for an instruction the engine runs, with the
+ * PC at the guest instruction, and the entry returns Reason::illegal, which
+ * the engines report without running it.
+ *
+ * The handler acts for a fault of a thread that is inside an entry, at a word
+ * native_site() names as the last of a guest instruction's span, that is
+ * one of the six I8MM forms, with the stack frame of that entry. Any other
+ * fault goes on to the disposition SIGILL had before the first entry, which
+ * is as loud as it was. It uses no lock, no allocation and no library call
+ * beyond the signal calls, and it returns through the signal return, which
+ * restores the thread's own signal mask: a fault signal that stays blocked
+ * makes the thread run the instruction again forever, and a jump out of a
+ * handler resets the mask of every thread. */
+
+/* What the handler may know of the thread that is in an entry. A plain
+ * thread-local, read only for a fault in the blob, so that a fault of a thread
+ * that never entered cannot reach its first use. */
+struct EntryFrame final {
+	const CpuState *cpu;
+	bool active;
+	bool caught;
+};
+constinit thread_local EntryFrame t_entry{};
+
+/* The host stack of an entry holds the guest's CpuState pointer at this offset
+ * (tools/aot/rewrite.py: SLOT_CPU), and the unit leaves by the exit at
+ * step_exit_offset with the guest offset in x26 (T0). */
+constexpr std::size_t slot_cpu = 0xa0;
+constexpr unsigned t0_register = 26;
+
+#ifndef UML_AOT_ILLEGAL_STAND_IN
+#define UML_AOT_ILLEGAL_STAND_IN 0
+#endif
+/* A test build stands the all-zero word in for the I8MM forms, so that a host
+ * with the extension takes the fault too. Never set in a product. */
+constexpr bool illegal_stand_in = UML_AOT_ILLEGAL_STAND_IN != 0;
+
+/* The disposition SIGILL had before the handler, kept from before the handler
+ * is installed until the next time it is. */
+struct sigaction g_displaced_sigill{};
+
+[[nodiscard]] std::mutex &sigill_lock() noexcept
+{
+	static std::mutex &lock = *new std::mutex;
+	return lock;
+}
+
+/* The fault is not one the handler answers: what the disposition before it
+ * would have done. */
+void pass_on(int signal_number, siginfo_t *information, void *context)
+{
+	const struct sigaction displaced = g_displaced_sigill;
+	const bool with_information = (displaced.sa_flags & SA_SIGINFO) != 0;
+	const bool handled = with_information ? displaced.sa_sigaction != nullptr :
+		displaced.sa_handler != SIG_DFL && displaced.sa_handler != SIG_IGN;
+	if (!handled) {
+		/* The default again: the instruction runs once more and ends the
+		 * process there, and a signal sent to the thread ends it now. */
+		struct sigaction fallback {};
+		fallback.sa_handler = SIG_DFL;
+		sigemptyset(&fallback.sa_mask);
+		(void)sigaction(SIGILL, &fallback, nullptr);
+		if (displaced.sa_handler == SIG_IGN || information->si_code > 0)
+			return;
+		(void)pthread_kill(pthread_self(), SIGILL);
+		return;
+	}
+	if ((displaced.sa_flags & SA_RESETHAND) != 0) {
+		struct sigaction fallback {};
+		fallback.sa_handler = SIG_DFL;
+		sigemptyset(&fallback.sa_mask);
+		(void)sigaction(SIGILL, &fallback, nullptr);
+	}
+	/* The handler runs without SIGILL blocked, as it asked; the one before it
+	 * ran with it blocked unless it asked for the other. */
+	if ((displaced.sa_flags & SA_NODEFER) == 0) {
+		sigset_t block;
+		sigemptyset(&block);
+		sigaddset(&block, SIGILL);
+		(void)pthread_sigmask(SIG_BLOCK, &block, nullptr);
+	}
+	if (with_information)
+		displaced.sa_sigaction(signal_number, information, context);
+	else
+		displaced.sa_handler(signal_number);
+}
+
+/* Whether the fault at `offset` in the blob is the guest's illegal
+ * instruction, and if it is the exit of the unit, redirected to. */
+[[nodiscard]] bool take_illegal(ucontext_t &context,
+	std::size_t offset) noexcept
+{
+	auto &state = context.uc_mcontext->__ss;
+	auto &entry = t_entry;
+	if (!entry.active || entry.caught)
+		return false;
+	const auto size = static_cast<std::size_t>(uml_aot_blob_end - uml_aot_blob);
+	NativeSite site{};
+	if (!native_site(uml_aot_blob, size, offset, site))
+		return false;
+	const auto word = read<std::uint32_t>(offset);
+	if (!is_native_i8mm_word(word) && !(illegal_stand_in && word == 0))
+		return false;
+	/* The stack of the entry the thread made: nothing else the thread runs at
+	 * this word has that frame. */
+	std::uint64_t cpu_slot;
+	std::memcpy(&cpu_slot, reinterpret_cast<const void *>(
+		static_cast<std::uintptr_t>(arm_thread_state64_get_sp(state)) +
+		slot_cpu), sizeof(cpu_slot));
+	if (cpu_slot != reinterpret_cast<std::uintptr_t>(entry.cpu))
+		return false;
+	state.__x[t0_register] = site.guest_offset;
+	arm_thread_state64_set_pc_fptr(state, reinterpret_cast<void (*)()>(
+		const_cast<std::uint8_t *>(uml_aot_blob) + site.unit_offset +
+		step_exit_offset));
+	entry.caught = true;
+	return true;
+}
+
+void on_illegal_instruction(int signal_number, siginfo_t *information,
+	void *context)
+{
+	auto &interrupted = *static_cast<ucontext_t *>(context);
+	const auto pc = static_cast<std::uintptr_t>(
+		arm_thread_state64_get_pc(interrupted.uc_mcontext->__ss));
+	const auto begin = reinterpret_cast<std::uintptr_t>(uml_aot_blob);
+	const auto end = reinterpret_cast<std::uintptr_t>(uml_aot_blob_end);
+	if (pc >= begin && pc < end && take_illegal(interrupted, pc - begin))
+		return;
+	pass_on(signal_number, information, context);
+}
+
+/* Make the handler SIGILL's, once for each boot of a process: the kernel sets
+ * its own handler when it starts, after the choice this follows, so the first
+ * entry of a boot is the first time the handler can be put over it. Nothing
+ * here runs in an entry's hot path but the load that finds it done. */
+void install_illegal_handler() noexcept
+{
+	const std::lock_guard guard{sigill_lock()};
+	if (g_sigill_installed.load(std::memory_order_relaxed))
+		return;
+	struct sigaction current {};
+	if (sigaction(SIGILL, nullptr, &current) == 0 &&
+	    !((current.sa_flags & SA_SIGINFO) != 0 &&
+	      current.sa_sigaction == on_illegal_instruction)) {
+		/* What a fault outside the blob goes to is in place before the
+		 * handler is. */
+		g_displaced_sigill = current;
+		struct sigaction action {};
+		action.sa_sigaction = on_illegal_instruction;
+		action.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
+		action.sa_mask = current.sa_mask;
+		sigdelset(&action.sa_mask, SIGILL);
+		(void)sigaction(SIGILL, &action, nullptr);
+	}
+	g_sigill_installed.store(true, std::memory_order_release);
+}
+
+} // namespace
+
 EnterResult enter(CpuState &cpu, ::uml::memory::Tlb &tlb, const Hit &hit,
 	std::uint64_t budget, const CrossTable &table) noexcept
 {
@@ -2575,8 +2908,21 @@ EnterResult enter(CpuState &cpu, ::uml::memory::Tlb &tlb, const Hit &hit,
 	const auto began = timed ?
 		clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) : 0;
 #endif
+	if (!g_sigill_installed.load(std::memory_order_acquire)) [[unlikely]]
+		install_illegal_handler();
+	auto &entry = t_entry;
+	entry.cpu = &cpu;
+	entry.caught = false;
+	entry.active = true;
+	std::atomic_signal_fence(std::memory_order_seq_cst);
 	auto result = function(&cpu, &tlb, hit.bias, hit.native, budget,
 		&table, hit.pages);
+	std::atomic_signal_fence(std::memory_order_seq_cst);
+	entry.active = false;
+	if (entry.caught) [[unlikely]] {
+		entry.caught = false;
+		result.reason = Reason::illegal;
+	}
 #if UML_AOT_DIAGNOSTICS
 	if (timed) {
 		const auto spent =
