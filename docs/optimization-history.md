@@ -747,9 +747,15 @@ already reaches the next tick's value at a scale of zero. The price is a
 dependent store and load per read, paid in full by a chain of back-to-back
 reads. The larger value comes from a subtraction and a mask: a compare and a
 select wrote the host flags, which a load that faulted before the guest's next
-flag write then saved in place of the guest's. The gadget engine reads the same
-counter and repeats values as often; it has no per-thread state to hold the
-last one.
+flag write then saved in place of the guest's. A chain of back-to-back reads
+costs three fifths more than it did, the compare-and-select form having cost a
+fifth more; reads with work between them are level. Folding the mask into a
+shifted operand of the AND, to shorten the dependent steps from four to three,
+did not move the chain: the shifted operand seems to cost the cycle of the
+instruction it replaces. Only fewer dependent cycles would help, and the one
+instruction that gives the larger of two values exists only on newer hosts,
+so the code would differ by host. The gadget engine reads the same counter and
+repeats values as often; it has no per-thread state to hold the last one.
 
 ## AArch32 gadget engine
 
