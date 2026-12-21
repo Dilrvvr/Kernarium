@@ -125,6 +125,18 @@ transport thread retries it every 500 µs for as long as one is pending
 (`pollPendingScanout`) and presents it as a flush would, with no readback. A
 scanout change, a removal of the resource and a reset drop it.
 
+## Scanout textures
+
+A display presents a scanout's texture only when the scanout pass can bind it
+(`scanoutPassBinds`): a 2D texture, or a 2D array of one layer, that shaders may
+read, in one of the 8-bit or 10-bit unsigned-normalised formats the pass reads
+as float (the formats `MetalReadback` lists). Any other texture is
+`unsupported`, and the device reads the scanout on the CPU instead. A Virgl
+scanout is read back from the renderer and shown from those pixels. A Venus
+scanout whose texture is a Metal heap image has no pixels on the CPU (its
+blob names the host allocation and holds none): it shows black, and the device
+logs that once.
+
 ## Leaving the process
 
 A process that ends with GPU work open stays in the host's kernel until that
@@ -309,7 +321,7 @@ colour attachments of the mirror's buffer.
 | Path | A Display P3 frame |
 | --- | --- |
 | Glass | The view's layer takes the Display P3 colour space before the drawable is acquired, because a drawable keeps the space the layer had at that moment; the frame that turns the layer is therefore drawn into a drawable of its own colour with no synchronous present. A frame that is not P3 gives the layer back the space it had, a blank frame (the first after a resize) keeps the layer as it is, and a presentation that stops restores a layer it turned, on the main thread, and a draw that began before the stop either tagged first or finds the presentation stopped and writes nothing. The system converts for a screen that cannot show P3, so a window on a second screen needs no pass of ours. A CPU frame's pixels and colour are read together, in the claim that draws it. |
-| VNC | Converted to sRGB (RFB carries 24-bit sRGB) by the gamut formula, in the critical section that writes the framebuffer. A change of colour class re-sends the whole view, and the device asks the display about the frame's own description (`needsFullCpuFallbackFor`) at every flush of a CPU or readback frame, the flush of a 2D resource included, so the update that carries a new colour reads the whole frame and no pixel stays in the old one. |
+| VNC | Converted to sRGB (RFB carries 24-bit sRGB) by the gamut formula, in the critical section that writes the framebuffer. A change of colour class re-sends the whole view, and the device asks the display about the frame's own description (`needsFullCpuFallbackFor`) at every flush of a CPU or readback frame, the flush of a 2D resource and of a blob's mapped pixels included, so the update that carries a new colour reads the whole frame and no pixel stays in the old one. |
 | Capture | A P3 PNG with the Display P3 profile and the frame's own codes, at the frame's own depth, for `scanout` and `presented` alike; `other` is refused as `unsupportedEncoding` before any GPU work. |
 | Picture in Picture | The mirror's buffers carry the Display P3 colour space, primaries and transfer attachments (only P3 buffers are tagged); the window's layer converts. A mirrored CPU frame is uploaded to a private texture of the mirror, so the glass's draw and the mirror never share one; the mirror gives those textures back when a native frame replaces the CPU image, when the mode changes and when it stops. The application remakes its sample format description when the attachment values change ([`KernariumRuntime.h`](../../../Kernarium/Runtime/KernariumRuntime.h)). |
 
@@ -327,7 +339,7 @@ path rounds once, by the 8-bit rule, where it reads the frame.
 | Path | A ten-bit frame |
 | --- | --- |
 | Glass | Drawn in one pass into a `BGR10A2Unorm` drawable, on the classic, blob and Venus paths and for a CPU frame alike, in sRGB and in Display P3, on any screen. The drawable takes `BGR10A2Unorm` once, with the first ten-bit frame and before the drawable is acquired, and keeps it until the presentation stops, when it is restored to `BGRA8Unorm`: an 8-bit frame is drawn on it as it is (every 8-bit code is held and comes back by one rounding), so a screen that scans out frames of ten and of eight bits in turn, as a wide-colour run's does, never reallocates the drawable pool; an 8-bit guest never has a 10-bit drawable and its frames take no extra pass, copy or memory. A texture of 10-bit pixels is shown at ten bits only behind a scanout the guest declared in a 10-bit format (`MetalScanout::tenBitAllowed`); behind any other it is drawn at 8 bits. A layer that refuses the format stays at 8 bits, which rounds on the store. |
-| VNC | The framebuffer the RFB encoder reads is 8 bits; a 10-bit frame is rounded once when it is written or, for a CPU frame at another size than the guest's mode, when its 10-bit staging texture is read (the P3 map of a Display P3 frame takes the 10-bit code and rounds once). |
+| VNC | The framebuffer the RFB encoder reads is 8 bits; a 10-bit frame is rounded once when it is written or, for a CPU frame at another size than the guest's mode, when its 10-bit staging texture is read (the P3 map of a Display P3 frame takes the 10-bit code and rounds once). A texture that is scaled, turned over or `BGR10A2Unorm` is drawn at ten bits only behind a scanout the guest declared in a 10-bit format, and at 8 bits behind any other. |
 | Capture | A `scanout` capture keeps ten bits wherever the glass shows them: a CPU frame of a 10-bit format, and a 10-bit texture behind a scanout declared in a 10-bit format; it reads the words as they are, and the PNG is 16 bits ([Capture](#capture)). A `presented` capture is drawn by the glass's pass into an 8-bit target, whose store is the rule, so its PNG is 8 bits, as is a frame the glass shows at 8 bits (a 10-bit texture behind an 8-bit scanout), rounded once. |
 | Picture in Picture | The mirror's buffers stay `BGRA8Unorm`; a 10-bit texture or CPU frame is drawn into them at ten bits and rounded by the store. |
 
