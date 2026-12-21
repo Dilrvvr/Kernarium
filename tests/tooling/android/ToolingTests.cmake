@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-uml_add_tooling_test(
+# Each shard runs every COUNTth check of the verifiers part; together they run every check once.
+uml_add_tooling_shards(
     NAME lineage24-builder-lane
-    COMMAND ${Python3_EXECUTABLE} -B
-        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_builder_lane.py
-        --source-root ${PROJECT_SOURCE_DIR} --part verifiers
+    SCRIPT ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_builder_lane.py
+    ARGS --source-root ${PROJECT_SOURCE_DIR} --part verifiers
+    COUNT 3
     LABELS android;audit
     TIMEOUT 180
 )

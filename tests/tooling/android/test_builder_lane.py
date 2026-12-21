@@ -23307,7 +23307,8 @@ def main() -> None:
         "--shard",
         default="0/1",
         help="INDEX/COUNT: with --part target-files, run only the rejection cases whose place is "
-        "INDEX modulo COUNT (the first shard also runs the accepted archives)",
+        "INDEX modulo COUNT (the first shard also runs the accepted archives); with --part verifiers, "
+        "run only the checks whose place is INDEX modulo COUNT",
     )
     args = parser.parse_args()
     try:
@@ -23316,8 +23317,8 @@ def main() -> None:
         parser.error("--shard takes INDEX/COUNT")
     if not 0 <= shard_index < shard_count:
         parser.error("--shard takes INDEX/COUNT with 0 <= INDEX < COUNT")
-    if args.part != "target-files" and (shard_index, shard_count) != (0, 1):
-        parser.error("--shard applies to --part target-files")
+    if args.part == "all" and (shard_index, shard_count) != (0, 1):
+        parser.error("--shard applies to --part target-files and --part verifiers")
     root = args.source_root.resolve()
 
     android_root = root / "android/lineage-24"
@@ -23330,95 +23331,115 @@ def main() -> None:
         print("Android 17 target-files verifier fixtures passed")
         return
 
-    subprocess.run(
-        [
-            str(android_root / "tools/verify-aosp-patches.py"),
-            "--android-root",
-            str(android_root),
-        ],
-        check=True,
-    )
-    verify_kernel_elf_fixtures(android_root / "build/verify-kernel-elf.py")
-    if args.part == "all":
-        verify_target_files_fixtures(android_root / "tools/verify-target-files.py")
-    verify_hal_selections(android_root)
-    verify_net_setup_tool(android_root)
-    verify_erofs_board(android_root)
-    verify_userdata_grow(android_root)
-    verify_zram_fstab(android_root)
-    verify_product_identity(android_root)
-    verify_hardware_identity(android_root)
-    verify_compiler_target(android_root)
-    verify_host_cpu_name(root, android_root)
-    verify_pinner_overlay(android_root)
-    verify_wifi_network(android_root)
-    verify_secondary_zygote_topic(android_root)
-    verify_on_demand_zygote_topics(android_root)
-    verify_decoder_output_delay_topic(android_root)
-    verify_secure_element_topic(android_root)
-    verify_reclaim_boot_apps(android_root)
-    verify_sms_holder(android_root)
-    verify_time_zone(android_root)
-    verify_keyboard_default(android_root)
-    verify_safe_mode(android_root)
-    verify_default_wallpaper(android_root)
-    verify_setup_wizard_flow(android_root)
-    verify_launcher_layouts(android_root)
-    verify_overlay_sepolicy(android_root)
-    verify_speech_policy_source(android_root)
-    verify_lmkd_gpu_reclaim(android_root)
-    verify_network_stack_topic(android_root)
-    verify_wifi_tracker_topic(android_root)
-    verify_camerax_denylist_assertion(android_root)
-    verify_stale_build_properties(android_root)
-    verify_media_codecs_overlay(android_root)
-    verify_package_assertions(android_root)
-    verify_debugging_defaults(android_root)
-    verify_adb_secure_and_lunch_topics(android_root)
-    verify_pin_manifest(android_root / "tools/render-pin-manifest.py")
-    verify_initramfs_fixtures(android_root / "tools/verify-initramfs.py")
-    verify_boot_image_fixtures(android_root / "tools/boot-image.py")
-    verify_lineage_recovery_fixtures(
-        android_root / "tools/verify-lineage-recovery.py", android_root
-    )
-    verify_ubd_disk_fixtures(
-        android_root / "tools/ubd-disk.py",
-        android_root / "support/image/disk-policy.json",
-    )
-
-    scripts = list((android_root / "build").rglob("*.sh"))
-    scripts += list((android_root / "tools").rglob("*.py"))
-    forbidden_commands = re.compile(
-        r"(^|[;&|()\s])(ssh|scp|sftp|rsync|rsh)([;&|()\s]|$)", re.MULTILINE
-    )
-    forbidden_endpoint = re.compile(
-        r"(BUILDER_(HOST|USER|PORT)|SSH_|CREDENTIAL|PRIVATE_KEY|REMOTE_URI)"
-    )
-    for script in scripts:
-        text = script.read_text()
-        if forbidden_commands.search(text):
-            fail(f"tracked producer contains a transport command: {script}")
-        if forbidden_endpoint.search(text):
-            fail(f"tracked producer contains endpoint or credential state: {script}")
-        if "/home/build/" in text:
-            fail(f"tracked producer stores a builder-specific path: {script}")
-
-    tracked_policy_text = "\n".join(
-        path.read_text(errors="surrogateescape")
-        for path in (
-            android_root / "README.md",
-            android_root / "metadata/lineage.env",
-            kernel_root / "README.md",
-            root / "kernel/common/config/darwin-uml.fragment",
-            kernel_root / "config/android.fragment",
-            kernel_root / "patches/metadata.env",
+    # The checks of the verifiers part, in the order they ran as one; shard INDEX/COUNT runs the
+    # checks whose place is INDEX modulo COUNT, so that together the shards run every check once.
+    def producer_policy_scans() -> None:
+        scripts = list((android_root / "build").rglob("*.sh"))
+        scripts += list((android_root / "tools").rglob("*.py"))
+        forbidden_commands = re.compile(
+            r"(^|[;&|()\s])(ssh|scp|sftp|rsync|rsh)([;&|()\s]|$)", re.MULTILINE
         )
-    )
-    for token in ("BUILDER_ALIAS", "/home/build/", "BUILDER_HOST", "PRIVATE_KEY"):
-        if token in tracked_policy_text:
-            fail(f"tracked Android policy stores operator state: {token}")
+        forbidden_endpoint = re.compile(
+            r"(BUILDER_(HOST|USER|PORT)|SSH_|CREDENTIAL|PRIVATE_KEY|REMOTE_URI)"
+        )
+        for script in scripts:
+            text = script.read_text()
+            if forbidden_commands.search(text):
+                fail(f"tracked producer contains a transport command: {script}")
+            if forbidden_endpoint.search(text):
+                fail(f"tracked producer contains endpoint or credential state: {script}")
+            if "/home/build/" in text:
+                fail(f"tracked producer stores a builder-specific path: {script}")
 
-    print("Android 17 builder lane verifiers passed")
+        tracked_policy_text = "\n".join(
+            path.read_text(errors="surrogateescape")
+            for path in (
+                android_root / "README.md",
+                android_root / "metadata/lineage.env",
+                kernel_root / "README.md",
+                root / "kernel/common/config/darwin-uml.fragment",
+                kernel_root / "config/android.fragment",
+                kernel_root / "patches/metadata.env",
+            )
+        )
+        for token in ("BUILDER_ALIAS", "/home/build/", "BUILDER_HOST", "PRIVATE_KEY"):
+            if token in tracked_policy_text:
+                fail(f"tracked Android policy stores operator state: {token}")
+
+    checks = [
+        lambda: subprocess.run(
+            [
+                str(android_root / "tools/verify-aosp-patches.py"),
+                "--android-root",
+                str(android_root),
+            ],
+            check=True,
+        ),
+        lambda: verify_kernel_elf_fixtures(android_root / "build/verify-kernel-elf.py"),
+        *(
+            [lambda: verify_target_files_fixtures(android_root / "tools/verify-target-files.py")]
+            if args.part == "all"
+            else []
+        ),
+        lambda: verify_hal_selections(android_root),
+        lambda: verify_net_setup_tool(android_root),
+        lambda: verify_erofs_board(android_root),
+        lambda: verify_userdata_grow(android_root),
+        lambda: verify_zram_fstab(android_root),
+        lambda: verify_product_identity(android_root),
+        lambda: verify_hardware_identity(android_root),
+        lambda: verify_compiler_target(android_root),
+        lambda: verify_host_cpu_name(root, android_root),
+        lambda: verify_pinner_overlay(android_root),
+        lambda: verify_wifi_network(android_root),
+        lambda: verify_secondary_zygote_topic(android_root),
+        lambda: verify_on_demand_zygote_topics(android_root),
+        lambda: verify_decoder_output_delay_topic(android_root),
+        lambda: verify_secure_element_topic(android_root),
+        lambda: verify_reclaim_boot_apps(android_root),
+        lambda: verify_sms_holder(android_root),
+        lambda: verify_time_zone(android_root),
+        lambda: verify_keyboard_default(android_root),
+        lambda: verify_safe_mode(android_root),
+        lambda: verify_default_wallpaper(android_root),
+        lambda: verify_setup_wizard_flow(android_root),
+        lambda: verify_launcher_layouts(android_root),
+        lambda: verify_overlay_sepolicy(android_root),
+        lambda: verify_speech_policy_source(android_root),
+        lambda: verify_lmkd_gpu_reclaim(android_root),
+        lambda: verify_network_stack_topic(android_root),
+        lambda: verify_wifi_tracker_topic(android_root),
+        lambda: verify_camerax_denylist_assertion(android_root),
+        lambda: verify_stale_build_properties(android_root),
+        lambda: verify_media_codecs_overlay(android_root),
+        lambda: verify_package_assertions(android_root),
+        lambda: verify_debugging_defaults(android_root),
+        lambda: verify_adb_secure_and_lunch_topics(android_root),
+        lambda: verify_pin_manifest(android_root / "tools/render-pin-manifest.py"),
+        lambda: verify_initramfs_fixtures(android_root / "tools/verify-initramfs.py"),
+        lambda: verify_boot_image_fixtures(android_root / "tools/boot-image.py"),
+        lambda: verify_lineage_recovery_fixtures(
+            android_root / "tools/verify-lineage-recovery.py", android_root
+        ),
+        lambda: verify_ubd_disk_fixtures(
+            android_root / "tools/ubd-disk.py", android_root / "support/image/disk-policy.json"
+        ),
+        producer_policy_scans,
+    ]
+    ran = 0
+    for place, check in enumerate(checks):
+        if place % shard_count == shard_index:
+            check()
+            ran += 1
+    if not ran:
+        fail(f"shard {shard_index}/{shard_count} selects none of the {len(checks)} checks")
+
+    suffix = (
+        f" (shard {shard_index}/{shard_count} ran {ran} of {len(checks)} checks)"
+        if shard_count > 1
+        else ""
+    )
+    print(f"Android 17 builder lane verifiers passed{suffix}")
 
 
 if __name__ == "__main__":

@@ -184,11 +184,11 @@ uml_add_tooling_shards(
 )
 
 # The Acknowledgements list must come from the notices of the accepted AOT artifact.
-uml_add_tooling_test(
+uml_add_tooling_shards(
     NAME andarium-embedded-artifacts-aot
-    COMMAND ${Python3_EXECUTABLE} -B
-        ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_check_embedded_artifacts.py
-        AotTests
+    SCRIPT ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_check_embedded_artifacts.py
+    ARGS AotTests
+    COUNT 3
     LABELS andarium;android;package
     TIMEOUT 240
 )
