@@ -1106,6 +1106,283 @@ void aBiasOfAnAutomaticExposureIsLeftToTheDevicesFlag()
     require(shown.ae == CameraControlState::converged, "three frames at rest settle it, as the device's flag stays out");
 }
 
+// What the backend does with the exposure for the settings the guest wrote, as the tracker sees it (the writes of
+// apple/camera_capture.mm): the mode and the bias are written apart, a target begins for either, and the bias is answered later.
+struct HostWrites {
+    ExposureTracker tracker;
+    CameraSettings held;
+    ExposureTracker::Ticket bias {};
+    bool begun {};  // the last apply began a target
+
+    // How the preview was when the guest locked the exposure: it had settled at `reading` and the lock latched it, or it was
+    // still adjusting (at `reading`) and nothing was latched or seen settled, or it had settled at another exposure long before.
+    enum class Preview { settled, adjusting, stale };
+
+    // A lock at `reading`, which the guest then moves by a bias.
+    explicit HostWrites(ExposureReading reading, Preview preview = Preview::settled)
+    {
+        held.exposureMode = locked;
+        if (preview == Preview::settled) {
+            const auto ticket = write(tracker, locked, start);
+            tracker.reached(ticket, start + 100 * millisecond);
+            for (unsigned count = 0; count < 6; ++count)
+                (void)tracker.resolveFrame(frame(start + 100 * millisecond + count * 33 * millisecond, reading, locked));
+            return;
+        }
+        const auto ticket = write(tracker, automatic, start - 3 * second);
+        tracker.reached(ticket, start - 3 * second + 10 * millisecond);
+        if (preview == Preview::stale)
+            for (unsigned count = 0; count < 6; ++count)
+                (void)tracker.resolveFrame(frame(start - 2 * second + count * 33 * millisecond, {20'000'000, reading.iso * 2}, automatic));
+        for (unsigned count = 0; count < 4; ++count)
+            (void)tracker.resolveFrame(frame(start - second + count * 33 * millisecond, reading, automatic, true));
+        const auto lock = write(tracker, locked, start - 100 * millisecond);
+        tracker.reached(lock, start);
+    }
+
+    void apply(const CameraSettings& wanted, std::uint64_t now)
+    {
+        const bool mode = exposureModeChanged(held, wanted, true, false);
+        const bool change = exposureBiasChanged(held, wanted, true, false);
+        begun = mode || change;
+        if (begun) tracker.begin(wanted.exposureMode, now);
+        if (mode) tracker.reached(tracker.call(), now + 100 * millisecond);
+        if (change) {
+            tracker.movesBy(double(wanted.exposureBiasStops) - double(held.exposureBiasStops));
+            bias = tracker.call();
+        }
+        held = wanted;
+    }
+};
+
+// A region alone is where the device meters next, and a lock meters nothing: under a lock it is no write of the mode (which
+// would begin a target afresh and lose the bias under way), and the settings the backend keeps hold it for the unlock.
+void aRegionAloneUnderALockIsNoWriteAndIsKeptForTheUnlock()
+{
+    CameraSettings held;
+    held.exposureMode = locked;
+    CameraSettings region = held;
+    region.aeRegion = CameraRegion {0.1f, 0.1f, 0.2f, 0.2f, 1};
+    require(!exposureModeChanged(held, region, true, false) && !exposureBiasChanged(held, region, true, false) && !exposureChanged(held, region, true, false),
+            "a region alone under a lock writes nothing");
+    require(exposureModeChanged(held, region, false, false) && exposureModeChanged(held, region, true, true),
+            "unless nothing was written yet, or the device's state is not known");
+    CameraSettings moved = region;
+    moved.aeRegion = CameraRegion {0.3f, 0.3f, 0.2f, 0.2f, 1};
+    require(!exposureModeChanged(region, moved, true, false), "nor does a region that moves again");
+    CameraSettings other = region;
+    other.iso = 400;
+    require(exposureModeChanged(region, other, true, false), "a value of the exposure that changes with it is written");
+    CameraSettings unlocked = moved;
+    unlocked.exposureMode = automatic;
+    require(exposureModeChanged(moved, unlocked, true, false) && unlocked.aeRegion == moved.aeRegion, "the write that unlocks is of the mode, and carries the latest region");
+    CameraSettings metering;
+    CameraSettings meteringRegion = metering;
+    meteringRegion.aeRegion = region.aeRegion;
+    require(exposureModeChanged(metering, meteringRegion, true, false), "an automatic exposure takes a region as it did");
+    metering.exposureMode = meteringRegion.exposureMode = manual;
+    require(exposureModeChanged(metering, meteringRegion, true, false), "and a manual one");
+}
+
+// The planner sends the bias and then the region: the region does not begin a target that has no bias, and frames at the old
+// exposure that come before the device's answer latch nothing.
+void aRegionWrittenAfterABiasKeepsTheLockAndTheBias()
+{
+    HostWrites host({20'000'000, 400});
+    const std::uint64_t at = start + second;
+    CameraSettings biased = host.held;
+    biased.exposureBiasStops = -1.0f;
+    host.apply(biased, at);
+    require(host.begun, "a bias is a target");
+    CameraSettings tracked = biased;
+    tracked.aeRegion = CameraRegion {0.25f, 0.25f, 0.5f, 0.5f, 500};
+    host.apply(tracked, at + 3 * millisecond);
+    require(!host.begun, "the region under the lock begins none");
+    // The frames at the old exposure come before the device's answer (its sync time is at +250 ms): none of them is a lock.
+    std::uint64_t when = at + 50 * millisecond;
+    for (; when < at + 250 * millisecond; when += 33 * millisecond)
+        require(host.tracker.resolveFrame(frame(when, {20'000'000, 400}, locked)).ae == CameraControlState::searching, "before the answer, at the old exposure");
+    host.tracker.reached(host.bias, at + 250 * millisecond);
+    for (unsigned count = 0; count < 3; ++count, when += 33 * millisecond)
+        require(host.tracker.resolveFrame(frame(when, {20'000'000, 400}, locked)).ae == CameraControlState::searching, "after it, three frames still at the old exposure");
+    ExposureDecision shown;
+    for (unsigned count = 0; count < ExposureTracker::stableFrames; ++count, when += 33 * millisecond) {
+        shown = host.tracker.resolveFrame(frame(when, {20'000'000, 200}, locked));
+        require(count + 1 == ExposureTracker::stableFrames || shown.ae == CameraControlState::searching, "moving to the exposure the bias asks");
+    }
+    require(shown.ae == CameraControlState::locked && shown.reading.iso == 200, "the lock is latched at the exposure of the bias");
+    // A photo that was taken after the latch, with the file's own exposure, is the lock's.
+    const auto photo = host.tracker.resolvePhoto(frame(when, {20'000'000, 200}, locked));
+    require(photo.ae == CameraControlState::locked && photo.reading.iso == 200, "and so is a photo of it");
+}
+
+// Subject tracking moves the region at every other frame: the lock written with a bias is not written again by any of them, and
+// the results reach LOCKED (an application that waits for it before it shoots does not wait for the tracking to end).
+void aRegionThatMovesAtEveryOtherFrameDoesNotKeepTheLockSearching()
+{
+    HostWrites host({20'000'000, 400});
+    const std::uint64_t at = start + second;
+    CameraSettings biased = host.held;
+    biased.exposureBiasStops = -1.0f;
+    host.apply(biased, at);
+    unsigned searching = 0, lockedFrames = 0;
+    std::uint32_t last = 0;
+    for (unsigned index = 0; index < 180; ++index) {
+        const std::uint64_t when = at + 15 * millisecond + index * 33 * millisecond;
+        if (index % 2 == 0) {
+            CameraSettings tracked = host.held;
+            tracked.aeRegion = CameraRegion {0.1f + 0.0005f * float(index), 0.25f, 0.5f, 0.5f, 500};
+            host.apply(tracked, when - 12 * millisecond);
+            require(!host.begun, "none of the region writes begins a target");
+        }
+        if (index == 7) host.tracker.reached(host.bias, at + 230 * millisecond);
+        const auto shown = host.tracker.resolveFrame(frame(when, {20'000'000, when < at + 230 * millisecond ? 400u : 200u}, locked));
+        if (shown.ae == CameraControlState::searching) ++searching;
+        if (shown.ae == CameraControlState::locked) ++lockedFrames;
+        last = shown.reading.iso;
+        if (index >= 14) require(shown.ae == CameraControlState::locked && shown.reading.iso == 200, "latched, and held as the region goes on moving");
+    }
+    require(searching < 15 && lockedFrames > 165 && last == 200, "the results reach LOCKED while the region moves");
+}
+
+// What the bias moves from is the newest frame strictly before the sync time, whether the frames come before the device's
+// answer, after it, or some of them on each side of it.
+void framesBeforeTheBiasAnswerAreTheExposureItMovesFrom()
+{
+    // `framesBeforeAnswer`: how many of the frames after the sync time come before the answer.
+    for (const auto preview : {HostWrites::Preview::settled, HostWrites::Preview::adjusting, HostWrites::Preview::stale})
+    for (unsigned answerAfter : {0u, 1u, 2u, 12u}) {
+        HostWrites host({20'000'000, 400}, preview);
+        const std::uint64_t at = start + second;
+        CameraSettings biased = host.held;
+        biased.exposureBiasStops = -1.0f;
+        host.apply(biased, at);
+        const std::uint64_t sync = at + 250 * millisecond;
+        std::uint64_t when = at + 50 * millisecond;
+        // The frames before the sync time, with the answer coming first (`answerAfter` is 0 and the answer is at once) or later.
+        if (answerAfter == 0) host.tracker.reached(host.bias, sync);
+        for (; when < sync; when += 33 * millisecond)
+            require(host.tracker.resolveFrame(frame(when, {20'000'000, 400}, locked)).ae == CameraControlState::searching, "before the sync time");
+        // After it the device's exposure lags for two frames, which latch nothing (they are the exposure that it moves from).
+        const std::uint32_t lag[] = {400, 400, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200};
+        ExposureDecision shown;
+        unsigned lockedAt = 0;
+        for (unsigned index = 0; index < std::size(lag); ++index, when += 33 * millisecond) {
+            if (answerAfter != 0 && index == answerAfter) host.tracker.reached(host.bias, sync);
+            shown = host.tracker.resolveFrame(frame(when, {20'000'000, lag[index]}, locked));
+            if (shown.ae == CameraControlState::locked && lockedAt == 0) lockedAt = index + 1;
+            if (index < 4) require(shown.ae == CameraControlState::searching, "the lag, the ramp: not a lock");
+        }
+        // With the answer after n frames the frames that came before it are not counted; the lock is latched by the third
+        // that agrees at the exposure the bias moved it to once the answer is in, and never by the old exposure.
+        const unsigned firstAnswered = std::max(2u, answerAfter);
+        require(lockedAt == firstAnswered + ExposureTracker::stableFrames && shown.ae == CameraControlState::locked && shown.reading.iso == 200,
+                "the lock is at the exposure the bias moved it to, three frames after the answer");
+    }
+}
+
+// A frame that its own attachment states in a standard step (ISO 50 for the device's 56) does not replace the device's exact
+// reading as the exposure the bias moves from: the frame's step is a sixth of a stop off, and the wait that follows from it
+// is the whole bound.
+void aStandardStepOfAFrameDoesNotReplaceAnExactBaseline()
+{
+    const auto taken = [](std::uint64_t at, std::uint64_t delivered, std::uint32_t attachmentIso, std::uint32_t deviceIso, CameraExposureMode mode,
+                          bool adjusting = false) {
+        ExposureFrameInput in;
+        in.captureNanoseconds = start + at * millisecond;
+        in.nowNanoseconds = start + delivered * millisecond;
+        in.attachment = {20'000'000, attachmentIso};
+        in.device = {20'000'000, deviceIso};
+        in.deviceMode = mode;
+        in.deviceAdjusting = adjusting;
+        in.frameDurationNanoseconds = 33'333'333;
+        return in;
+    };
+    // The frames before the sync time that were delivered before it state the device's exact reading; where none was (the
+    // answer came first), the preview that settled before the write has it. Where neither, the attachment's step is all there is.
+    for (const auto [exactFramesBefore, settledBefore] : {std::pair {true, true}, std::pair {false, true}, std::pair {true, false}}) {
+        ExposureTracker tracker;
+        // The preview is at ISO 56 (the attachments say 50), delivered 40 ms after they were taken: settled, or still adjusting.
+        for (std::uint64_t at = 379; at <= 544; at += 33) (void)tracker.resolveFrame(taken(at, at + 40, 50, 56, automatic, !settledBefore));
+        tracker.begin(locked, start + 600 * millisecond);
+        const auto ticket = tracker.call();
+        tracker.movesBy(1.0);
+        // The device applies the bias from 709 ms: the frames taken before it carry the attachment of the old exposure, and
+        // are delivered after the device has moved (the attachments are 50, the device 112, which are no one exposure).
+        const std::uint64_t sync = 709;
+        if (!exactFramesBefore) tracker.reached(ticket, start + sync * millisecond);
+        for (std::uint64_t at = 577; at < sync; at += 33) {
+            const std::uint64_t delivered = at + 40;
+            const bool moved = !exactFramesBefore || delivered >= sync;
+            (void)tracker.resolveFrame(taken(at, exactFramesBefore ? delivered : sync + 50, 50, moved ? 112 : 56, locked));
+        }
+        if (exactFramesBefore) tracker.reached(ticket, start + sync * millisecond);
+        unsigned lockedAt = 0;
+        ExposureDecision shown;
+        for (std::uint64_t at = sync; at < sync + 33 * 12; at += 33) {
+            shown = tracker.resolveFrame(taken(at, at + 40, 100, 112, locked));
+            if (shown.ae == CameraControlState::locked) {
+                lockedAt = unsigned(at + 40 - 600);
+                break;
+            }
+        }
+        require(lockedAt != 0 && lockedAt < 300 && shown.reading.iso == 112 && shown.reading.nanoseconds == 20'000'000,
+                "the lock is latched a few frames after the sync time, at the exposure the bias moved it to, not at the bound");
+    }
+}
+
+// A frame that was taken before the sync time but delivered after the device has moved carries the device's reading of the new
+// exposure, and that reading (a few percent of the old one, where a bias is small) is not the exposure the bias moves from.
+void aReadingTheDeviceTookAfterTheChangeIsNotWhatTheBiasMovesFrom()
+{
+    HostWrites host({20'000'000, 400});
+    const std::uint64_t at = start + second;
+    CameraSettings biased = host.held;
+    biased.exposureBiasStops = -0.18f;  // ISO 400 to 353: within the step the device's reading agrees with the attachment's
+    host.apply(biased, at);
+    const std::uint64_t sync = at + 250 * millisecond;
+    std::uint64_t when = at + 50 * millisecond;
+    for (; when < sync - 33 * millisecond; when += 33 * millisecond)
+        (void)host.tracker.resolveFrame(frame(when, {20'000'000, 400}, locked));
+    host.tracker.reached(host.bias, sync);
+    // The last frame before the sync time, delivered after it: its own attachment says 400, the device already says 353.
+    ExposureFrameInput late = frame(when, {20'000'000, 400}, locked);
+    late.nowNanoseconds = sync + 40 * millisecond;
+    late.device = {20'000'000, 353};
+    require(host.tracker.resolveFrame(late).ae == CameraControlState::searching, "a frame from before the sync time");
+    when = sync;
+    ExposureDecision shown;
+    unsigned lockedAt = 0;
+    for (unsigned index = 1; index <= 6; ++index, when += 33 * millisecond) {
+        shown = host.tracker.resolveFrame(frame(when, {20'000'000, 353}, locked));
+        if (shown.ae == CameraControlState::locked && lockedAt == 0) lockedAt = index;
+    }
+    require(lockedAt == ExposureTracker::stableFrames && shown.reading.iso == 353, "the lock is latched from the exposure that moved, three frames on");
+}
+
+// A frame from before the sync time that comes after the first of the frames from after it is no part of the choice of the
+// exposure the bias moves from: that was made, and the frames go on from it.
+void aFrameThatComesLateIsNoPartOfTheChoiceOfWhatTheBiasMovesFrom()
+{
+    HostWrites host({20'000'000, 400});
+    const std::uint64_t at = start + second;
+    CameraSettings biased = host.held;
+    biased.exposureBiasStops = -1.0f;
+    host.apply(biased, at);
+    const std::uint64_t sync = at + 250 * millisecond;
+    std::uint64_t when = at + 50 * millisecond;
+    for (; when < sync; when += 33 * millisecond)
+        (void)host.tracker.resolveFrame(frame(when, {20'000'000, 400}, locked));
+    host.tracker.reached(host.bias, sync);
+    require(host.tracker.resolveFrame(frame(when, {20'000'000, 400}, locked)).ae == CameraControlState::searching, "the first frame after the sync time");
+    when += 33 * millisecond;
+    require(host.tracker.resolveFrame(frame(sync - 10 * millisecond, {20'000'000, 100}, locked)).ae == CameraControlState::searching, "a late frame");
+    ExposureDecision shown;
+    for (unsigned count = 0; count < ExposureTracker::stableFrames; ++count, when += 33 * millisecond)
+        shown = host.tracker.resolveFrame(frame(when, {20'000'000, 200}, locked));
+    require(shown.ae == CameraControlState::locked && shown.reading.iso == 200, "the lock is at the exposure the bias moved it to");
+}
+
 // The still of the compensation test is taken while the preview ramps: the lock is latched from frames taken after it, and a
 // photo from before the latch that states another exposure is not stated as the held one.
 void aPhotoTakenBeforeTheLockWasLatchedStatesItsOwnExposure()
@@ -1317,6 +1594,13 @@ int main()
     theExposureABiasMovesFromIsTheOneOfTheFramesBeforeTheSyncTime();
     aBiasThatMovesNothingIsNotWaitedFor();
     aBiasOfAnAutomaticExposureIsLeftToTheDevicesFlag();
+    aRegionAloneUnderALockIsNoWriteAndIsKeptForTheUnlock();
+    aRegionWrittenAfterABiasKeepsTheLockAndTheBias();
+    aRegionThatMovesAtEveryOtherFrameDoesNotKeepTheLockSearching();
+    framesBeforeTheBiasAnswerAreTheExposureItMovesFrom();
+    aStandardStepOfAFrameDoesNotReplaceAnExactBaseline();
+    aReadingTheDeviceTookAfterTheChangeIsNotWhatTheBiasMovesFrom();
+    aFrameThatComesLateIsNoPartOfTheChoiceOfWhatTheBiasMovesFrom();
     aPhotoTakenBeforeTheLockWasLatchedStatesItsOwnExposure();
     anExposureTheDeviceKeepsAdjustingSettlesAtTheBoundWhereTheReadingsAreAtRest();
     aDeviceThatAdjustsLongAfterTheWriteIsSearchingForTheWait();
