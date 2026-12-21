@@ -6,8 +6,9 @@ kernarium_apps runs as the adb shell user and draws no icon: it names an applica
 provider only the shell user may use and whose service runs in an isolated process, and it checks the PNG that comes
 back. What the two share (IconProtocol: the shell user's uid, the shape of a request, a path's rules, the sizes and
 bounds) does not touch the platform: IconProtocolTest.java runs it on a plain JVM, and again on copies of the source
-with one rule removed at a time, where the rows named here must fail. The app's own code (provider, worker, drawing,
-service) cannot run on a JVM: what it must and must not do is checked on its text, each rule with a mutant, and its
+with one rule removed at a time, where the rows named here must fail: a copy runs those rows alone, which is all that
+judges it (each row builds its own rig and reads nothing an earlier row left). The app's own code (provider, worker,
+drawing, service) cannot run on a JVM: what it must and must not do is checked on its text, each rule with a mutant, and its
 manifest and build file are read back for the facts that make it an ordinary, unprivileged, direct-boot-aware
 application with a guarded provider and an isolated service. The drawing and the processes' domains are exercised by
 the runner on an image. The text checks run first; it then fails where the host has no JDK it can run on (jdk_requirement).
@@ -26,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ElementTree
+from collections.abc import Sequence  # noqa: E402
 
 import jdk_requirement  # noqa: E402
 import mutation_shards  # noqa: E402
@@ -1386,9 +1388,19 @@ def check_app() -> int:
     return 1 if problems else 0
 
 
+#: javac's own JVM, which is most of what it costs on a file this small, runs in its first compiler tier only: a
+#: third of the processor time, the same classes. The test's JVM keeps the defaults: its rows are timed.
+JAVAC_JVM_OPTIONS = ("-J-XX:TieredStopAtLevel=1",)
+
+
 def compile_and_run(
-    javac: str, java: str, scratch: pathlib.Path, sources: list[pathlib.Path]
+    javac: str,
+    java: str,
+    scratch: pathlib.Path,
+    sources: list[pathlib.Path],
+    rows: Sequence[str] = (),
 ) -> tuple[int, str]:
+    """Compiles the sources and the test and runs it: (status, output). `rows` names the rows to run, none is all."""
     classes = scratch / "classes"
     if classes.exists():
         shutil.rmtree(classes)
@@ -1396,6 +1408,7 @@ def compile_and_run(
     compiled = subprocess.run(
         [
             javac,
+            *JAVAC_JVM_OPTIONS,
             "-Xlint:all",
             "-Werror",
             "-encoding",
@@ -1414,6 +1427,11 @@ def compile_and_run(
     )
     if compiled.returncode != 0:
         return -1, f"javac:\n{compiled.stdout}"
+    return run_test(java, classes, rows)
+
+
+def run_test(java: str, classes: pathlib.Path, rows: Sequence[str] = ()) -> tuple[int, str]:
+    """Runs the compiled test, on the rows named or on all of them: (status, output)."""
     ran = subprocess.run(
         [
             java,
@@ -1422,6 +1440,7 @@ def compile_and_run(
             "-cp",
             str(classes),
             "com.kernarium.icons.IconProtocolTest",
+            *rows,
         ],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
@@ -1435,6 +1454,21 @@ def compile_and_run(
 
 def failed_rows(output: str) -> set[str]:
     return {m.group(1) for m in re.finditer(r"^FAIL ([a-z0-9-]+)", output, re.MULTILINE)}
+
+
+def row_filter_problems(java: str, classes: pathlib.Path, output: str) -> list[str]:
+    """What a run of the test on named rows must do for a mutant to be judged on those rows alone: run exactly the
+    rows named, in the test's own order, as the full run did, and end in PASS; and fail on a name that is no row."""
+    full = re.findall(r"^ok [a-z0-9-]+$", output, re.MULTILINE)
+    chosen = [full[0], full[len(full) // 2], full[-1]]
+    status, text = run_test(java, classes, [line.split()[1] for line in reversed(chosen)])
+    problems = []
+    if status != 0 or text.splitlines() != [*chosen, "PASS"]:
+        problems.append(f"rows named on the command line are not run alone, in order: {text!r}")
+    status, text = run_test(java, classes, ["no-such-row"])
+    if status == 0 or "FAIL no-such-row" not in text:
+        problems.append(f"a row name that is no row did not fail the run: {text!r}")
+    return problems
 
 
 def java_mutants() -> list[tuple]:
@@ -1475,6 +1509,9 @@ def main(arguments: list[str]) -> int:
             print("FAIL: the protocol's test", file=sys.stderr)
             return 1
         rows = set(re.findall(r"^ok ([a-z0-9-]+)", output, re.MULTILINE))
+        for problem in row_filter_problems(java, scratch / "base" / "classes", output):
+            print(f"FAIL: {problem}", file=sys.stderr)
+            return 1
 
         def mutate(mutation: tuple) -> tuple[bool, str]:
             file, name, old, new, must_fail = mutation
@@ -1496,7 +1533,7 @@ def main(arguments: list[str]) -> int:
             target.write_text(text.replace(old, new), encoding="utf-8")
             others = [path for other, path in sources.items() if other != file]
             mutant_status, mutant_output = compile_and_run(
-                javac, java, scratch / f"run-{name}", [target, *others]
+                javac, java, scratch / f"run-{name}", [target, *others], sorted(must_fail)
             )
             shutil.rmtree(copy)
             if mutant_status == -1:

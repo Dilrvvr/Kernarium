@@ -7,6 +7,8 @@
 // dies: one deadline for a request from its arrival, a failed or slow worker unbound, an idle worker unbound without
 // ever making the main thread wait for the turn of a request.
 // Each row prints "ok <name>" or "FAIL <name>: why"; the last line is PASS when no row failed.
+// Without arguments every row runs. With row names as arguments only those rows run, in their own order, and a name
+// that is no row fails the run: test_icon_renderer.py runs a mutant on the rows it must fail and no others.
 // test_icon_renderer.py compiles and runs it, and runs it again on a copy of IconProtocol or IconWorkerCore with one
 // rule removed at a time, where the rows named there must fail.
 
@@ -40,8 +42,15 @@ public final class IconProtocolTest {
     }
 
     private static int failures;
+    /** The rows to run, or null for every row; a row that is not named here is skipped without a trace. */
+    private static java.util.Set<String> selected;
+    private static final java.util.Set<String> ran = new java.util.HashSet<>();
 
     private static void row(String name, Row body) {
+        if (selected != null && !selected.contains(name)) {
+            return;
+        }
+        ran.add(name);
         try {
             body.run();
             System.out.println("ok " + name);
@@ -82,6 +91,9 @@ public final class IconProtocolTest {
     }
 
     public static void main(String[] args) {
+        if (args.length > 0) {
+            selected = new java.util.HashSet<>(Arrays.asList(args));
+        }
         names();
         shell();
         request();
@@ -89,6 +101,14 @@ public final class IconProtocolTest {
         sizes();
         drawing();
         worker();
+        if (selected != null) {
+            for (String name : new java.util.TreeSet<>(selected)) {
+                if (!ran.contains(name)) {
+                    failures++;
+                    System.out.println("FAIL " + name + ": no such row");
+                }
+            }
+        }
         System.out.println(failures == 0 ? "PASS" : "FAILED " + failures);
         System.exit(failures == 0 ? 0 : 1);
     }
