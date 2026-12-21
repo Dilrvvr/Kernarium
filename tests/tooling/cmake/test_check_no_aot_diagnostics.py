@@ -54,7 +54,7 @@ CAPTURE_STRING = b"DECKARIUM_SESSION_CAPTURE_BUILD\0" + bytes(16)
 CAPTURE_PIECES = (
     b"DECKARIUM_CAPTURE_SCREEN",
     b"deckarium.capture.screen",
-    b"unset HISTFILE; bash -c 'x'",
+    b": deckarium capture reader; bash -c 'x'",
     b"$s16DeckariumCore17CaptureGuestRouteO",
     b"$s16DeckariumCapture0A8RecorderC",
     b"CaptureRecorder",

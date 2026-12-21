@@ -85,7 +85,7 @@ CAPTURE_MARKERS = (
     b"DECKARIUM_SESSION_CAPTURE_BUILD",
     b"DECKARIUM_CAPTURE",
     b"deckarium.capture",
-    b"unset HISTFILE; bash -c '",
+    b": deckarium capture reader; bash -c '",
     b"CaptureGuestRoute",
     b"CaptureRecorder",
     b"CaptureConsoleTap",
