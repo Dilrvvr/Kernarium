@@ -32,10 +32,10 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  create mode 100644 src/virtio/vulkan/tests/vn_ring_release_test.c
 
 diff --git a/src/virtio/vulkan/meson.build b/src/virtio/vulkan/meson.build
-index e934d0b63431708cd4362df0031a21e09c345cd9..9fe8d685a6fec4d3ae15fefc9550a7e81f263650 100644
+index f615308bc3788812e580eebe3bbe2594ab561af1..4c364a2f582c8f908fa4fec6c64aeb9b3876d8ce 100644
 --- a/src/virtio/vulkan/meson.build
 +++ b/src/virtio/vulkan/meson.build
-@@ -218,4 +218,18 @@ if with_tests
+@@ -212,4 +212,18 @@ if with_tests
                 include_directories : inc_include),
      suite : ['venus'],
    )

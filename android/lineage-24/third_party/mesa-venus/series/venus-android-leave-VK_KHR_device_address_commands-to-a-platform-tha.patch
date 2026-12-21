@@ -21,10 +21,10 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  1 file changed, 5 insertions(+)
 
 diff --git a/src/virtio/vulkan/vn_physical_device.c b/src/virtio/vulkan/vn_physical_device.c
-index 92ca7362b9a3ed27df2d10935ef013416aec8396..4483e6e5ed81e8e66d6408eab4809787ee0bfd69 100644
+index b9f0eac29934ab8aed410c8b132de29ed0276220..2f5ac17562bcb7db390810e28300c14da82862f1 100644
 --- a/src/virtio/vulkan/vn_physical_device.c
 +++ b/src/virtio/vulkan/vn_physical_device.c
-@@ -1364,7 +1364,12 @@ vn_physical_device_get_passthrough_extensions(
+@@ -1363,7 +1363,12 @@ vn_physical_device_get_passthrough_extensions(
        .KHR_compute_shader_derivatives = true,
        .KHR_cooperative_matrix = true,
        .KHR_depth_clamp_zero_one = true,

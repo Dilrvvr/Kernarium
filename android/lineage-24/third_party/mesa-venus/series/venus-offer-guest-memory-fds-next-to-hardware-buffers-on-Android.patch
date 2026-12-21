@@ -35,10 +35,10 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  1 file changed, 20 insertions(+), 11 deletions(-)
 
 diff --git a/src/virtio/vulkan/vn_physical_device.c b/src/virtio/vulkan/vn_physical_device.c
-index 4483e6e5ed81e8e66d6408eab4809787ee0bfd69..91ed71d3efdb1e4478e8a79c464fa4867961077d 100644
+index 2f5ac17562bcb7db390810e28300c14da82862f1..35e542671140616f5e7e3fda55847bff0e16390d 100644
 --- a/src/virtio/vulkan/vn_physical_device.c
 +++ b/src/virtio/vulkan/vn_physical_device.c
-@@ -1102,13 +1102,12 @@ vn_physical_device_init_external_memory(
+@@ -1101,13 +1101,12 @@ vn_physical_device_init_external_memory(
        physical_dev->external_memory.renderer_handle_type =
           VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
  
@@ -55,7 +55,7 @@ index 4483e6e5ed81e8e66d6408eab4809787ee0bfd69..91ed71d3efdb1e4478e8a79c464fa486
  #endif
     } else if (physical_dev->external_memory.renderer_supports_host_allocation &&
                physical_dev->instance->renderer->info.has_dma_buf_import) {
-@@ -1119,13 +1118,12 @@ vn_physical_device_init_external_memory(
+@@ -1118,13 +1117,12 @@ vn_physical_device_init_external_memory(
         */
        physical_dev->external_memory.renderer_handle_type =
           VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
@@ -72,7 +72,7 @@ index 4483e6e5ed81e8e66d6408eab4809787ee0bfd69..91ed71d3efdb1e4478e8a79c464fa486
  #endif
        if (physical_dev->external_memory.renderer_supports_metal_heap) {
           physical_dev->external_memory.renderer_optimal_image_handle_type =
-@@ -1208,14 +1206,19 @@ vn_physical_device_get_native_extensions(
+@@ -1207,14 +1205,19 @@ vn_physical_device_get_native_extensions(
        exts->ANDROID_external_memory_android_hardware_buffer = true;
        exts->ANDROID_native_buffer = true;
     }
@@ -94,7 +94,7 @@ index 4483e6e5ed81e8e66d6408eab4809787ee0bfd69..91ed71d3efdb1e4478e8a79c464fa486
  
  #ifdef VN_USE_WSI_PLATFORM
     exts->KHR_incremental_present = true;
-@@ -2727,8 +2730,14 @@ vn_sanitize_external_memory_properties(
+@@ -2720,8 +2723,14 @@ vn_sanitize_external_memory_properties(
     VkExternalMemoryHandleTypeFlagBits renderer_handle_type,
     VkExternalMemoryProperties *props)
  {

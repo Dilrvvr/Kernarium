@@ -104242,7 +104242,7 @@ index 0000000000000000000000000000000000000000..52bf255efba9169908dc4eca50780233
 +
 +#endif /* VN_PROTOCOL_DRIVER_TYPES_H */
 diff --git a/src/virtio/vulkan/meson.build b/src/virtio/vulkan/meson.build
-index b5856512fe0aad2166d254576c4026fd92e989ac..8d79172c6719d8440d47a9b5a4034d31d9cc06f2 100644
+index 491450b6c2bcb929f29fdf06d98f841e700c41df..fbc5d54b08d829309b8ce6cec94e4f6109d188c9 100644
 --- a/src/virtio/vulkan/meson.build
 +++ b/src/virtio/vulkan/meson.build
 @@ -93,13 +93,20 @@ libvn_files = files(
