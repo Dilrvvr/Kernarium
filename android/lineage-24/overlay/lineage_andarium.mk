@@ -849,8 +849,8 @@ PRODUCT_PRODUCT_PROPERTIES := $(filter-out \
 # The WebView provider declares use32bitAbi. Left alone, that makes its 32-bit
 # libraries primary, and every WebView renderer, including those of 64-bit
 # applications, a 32-bit process. Keep the 64-bit ABI primary: 32-bit
-# applications still load the 32-bit WebView library in their own process and
-# talk to a 64-bit renderer.
+# applications load the 32-bit WebView library in their own process, and the
+# framework (p0007) starts their renderer as a 32-bit process too.
 PRODUCT_PRODUCT_PROPERTIES += \
     ro.config.ignore_use32bitabi=true
 

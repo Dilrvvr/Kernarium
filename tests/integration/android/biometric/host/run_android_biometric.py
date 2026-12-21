@@ -44,7 +44,8 @@ The stages, in this order:
   request nobody taps, a miss and its retry, the person's close, an application not in front, changed faces, another
   virtual machine's tag (with a generation of its own and without), a restart of Android, a retired pairing and a
   new one made over the guest's old tag; the last steps end the run's use of the enrolment;
-- sigill: the kernel and process logs and the launcher's logs hold no illegal instruction.
+- sigill: the process log, the kernel's lines (read on the host from the launcher's log, where the guest console goes,
+  so a user build needs no readable `dmesg`) and the launcher's logs hold no illegal instruction.
 
 An illegal instruction in a log, or a launcher that dies of SIGILL, fails the run at once.
 
