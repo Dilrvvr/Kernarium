@@ -46,6 +46,21 @@ MEASURE_SYMBOL = b"__ZN3uml3cpu5arm6422register_jit_measurementEPKNS1_14JitMeasu
     16
 )
 MEASURE_STRING = b"JITMEAS %s wall=%llu\0" + bytes(16)
+# Deckarium's session capture build (Deckarium/Deckarium/Shared/Capture and
+# Live/Capture): the marker string its session start line writes, the switch's
+# keys, the opening of the command it types into the guest and its type names. The stock app
+# holds none, and the check refuses each of them alone, with no option.
+CAPTURE_STRING = b"DECKARIUM_SESSION_CAPTURE_BUILD\0" + bytes(16)
+CAPTURE_PIECES = (
+    b"DECKARIUM_CAPTURE_SCREEN",
+    b"deckarium.capture.screen",
+    b": deckarium capture reader; bash -c 'x'",
+    b"$s16DeckariumCore17CaptureGuestRouteO",
+    b"$s16DeckariumCapture0A8RecorderC",
+    b"CaptureRecorder",
+    b"13CaptureConsoleTap",
+    b"15DeckariumCapture",
+)
 # The executor's own names, which the measurement build adds to and the
 # product holds as they are.
 EXECUTOR = b"__ZN3uml3cpu5arm6410JitExecutor9run_blockEv" + bytes(16)
@@ -110,6 +125,16 @@ def main() -> int:
         measure_bundle = root / "Measure.app" / "Frameworks" / "Measure.framework"
         measure_bundle.mkdir(parents=True)
         (measure_bundle / "Measure").write_bytes(MACHO + MEASURE_STRING)
+        capture = root / "capture.o"
+        capture.write_bytes(MACHO + CAPTURE_STRING)
+        capture_app = root / "Capture.app" / "Capture"
+        capture_app.parent.mkdir()
+        capture_app.write_bytes(MACHO + CLEAN + CAPTURE_STRING)
+        capture_pieces = []
+        for number, piece in enumerate(CAPTURE_PIECES):
+            capture_piece = root / f"capture-piece-{number}.o"
+            capture_piece.write_bytes(MACHO + CLEAN + piece + bytes(16))
+            capture_pieces.append(capture_piece)
         both = root / "both.o"
         both.write_bytes(MACHO + SYMBOL + MEASURE_STRING)
         audit_objects = []
@@ -217,6 +242,43 @@ def main() -> int:
                 1,
                 "3aot11diagnostics",
                 ("--allow-jit-measurement",),
+            ),
+            (
+                "session capture build",
+                [capture],
+                1,
+                "session capture build (DECKARIUM_SESSION_CAPTURE_BUILD)",
+            ),
+            (
+                "session capture in an application",
+                [root / "Capture.app"],
+                1,
+                "session capture build",
+            ),
+            (
+                "session capture is not a measurement build",
+                [capture],
+                1,
+                "session capture build",
+                ("--allow-jit-measurement",),
+            ),
+            *(
+                (f"session capture piece {number}", [piece], 1, "session capture build")
+                for number, piece in enumerate(capture_pieces)
+            ),
+            (
+                "session capture is refused even in a measurement build",
+                [capture, root / "Capture.app"],
+                1,
+                "session capture build",
+                ("--allow-jit-measurement",),
+            ),
+            (
+                "no option names a capture build",
+                [capture],
+                2,
+                "unrecognized arguments: --allow-session-capture",
+                ("--allow-session-capture",),
             ),
             ("the AOT diagnostics build has its own failure", [both], 1, "3aot11diagnostics"),
             *(

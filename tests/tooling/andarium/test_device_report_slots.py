@@ -44,6 +44,8 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "gpu"))
 sys.path.insert(0, str(REPOSITORY / "tests" / "perf"))
+sys.path.append(str(REPOSITORY / "tests" / "tooling" / "kernarium"))
+import automation_shards  # noqa: E402
 import ios_device  # noqa: E402
 import ios_device_reports as reports  # noqa: E402
 import ios_jit_debugger as debugger  # noqa: E402
@@ -2317,4 +2319,4 @@ class RunnerStructureTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    automation_shards.main()

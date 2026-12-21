@@ -144,6 +144,13 @@ bool scanoutPassSamples(id<MTLTexture> texture) noexcept
           texture.arrayLength == 1));
 }
 
+bool scanoutPassBinds(id<MTLTexture> texture) noexcept
+{
+    return scanoutPassSamples(texture) &&
+        (texture.usage & MTLTextureUsageShaderRead) != 0 &&
+        scanoutPassFormat(texture.pixelFormat);
+}
+
 std::optional<ScanoutSampling> scanoutPassSampling(
     id<MTLTexture> texture,
     const MetalScanout& scanout) noexcept

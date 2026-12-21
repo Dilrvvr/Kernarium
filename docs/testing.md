@@ -21,7 +21,10 @@ Rules every test follows:
 
 - Every test has a hard `TIMEOUT` (unit default 600 s; tooling sized for gate
   concurrency on a loaded host). Internal waits are bounded below the test's
-  `TIMEOUT` and never retried or unbounded.
+  `TIMEOUT` and never retried or unbounded. A tooling test that needs more
+  than half its `TIMEOUT` on a loaded host is made cheaper (shared set-up, an
+  event where a poll or sleep stands, fewer process starts) or split into
+  `<test>-shard<N>` with `uml_add_tooling_shards`; it keeps its `TIMEOUT`.
 - Remove temporary files on every exit path: Swift `ScratchDirectory` or
   `defer`, Java `finally`, Python `with` / `tempfile.TemporaryDirectory`
   (CTest sends `SIGINT` then `SIGKILL`, and `unittest` skips cleanup callbacks
@@ -507,6 +510,25 @@ cannot hold has focused tests whose headers say what they check
   for a release image.
   `arm64-aot-code-synchronize` checks IC IVAU fault and retry through the
   shared AOT entry loop on both engines in the image-free macOS unit build.
+  `arm64-aot-illegal` runs the six I8MM forms of a stand-in rewritten library
+  on both engines, on any host of that build, and checks the guest's illegal
+  instruction and the hand-off of every other `SIGILL` to each disposition
+  that was there (default, ignored, plain and information handlers, with
+  `SA_RESTART`, masks and `errno`) for a trap of each class and for a sent
+  signal; `arm64-aot-illegal-entries` injects the saved syndromes and stacks
+  the handler must refuse, and runs the leased slots (many `CpuState`s, hand-over
+  between threads, a full table, a frame left held by a jump);
+  `arm64-aot-active-entries` checks the slot table itself (the nearest frame,
+  a nested entry, the lease and its release);
+  `arm64-aot-displaced-disposition` checks the record of the displaced
+  disposition against a fake signal API, from readers on one cache line and on
+  several;
+  `arm64-aot-illegal-host` runs the product's runtime on the same words as
+  they are, so that the host decides (handler only without FEAT_I8MM);
+  `arm64-aot-native-sites` checks the native I8MM words the release's manifest
+  lists, and that a literal of the same bits inside another instruction's
+  expansion is not one; and `aot-guest-illegal` and `aot-guest-illegal-jit`
+  run one of them in an Android guest, skipping on a host that has FEAT_I8MM.
   Opt-in `aot-guest-workloads` and
   `aot-guest-workloads-jit` (`tests/integration/aot/run_aot_guest.py`) compare
   an Android guest with `DARWIN_UML_AOT=0` vs `1` across covered library
@@ -694,8 +716,11 @@ executable-memory region. The `engine-kind-link-audit` and
 `x86-64-jit-configure-scope` tooling tests enforce the JIT's build scope.
 `ios-products-carry-no-fexcore` and `ios-products-carry-no-x86-engine` enforce
 the corresponding binary boundaries for packaged runtimes and applications.
-`andarium-embedded-artifacts` also checks Deckarium's archive gate for the
-packaged x86-64 kernel.
+The `andarium-embedded-artifacts` shards also check Deckarium's archive gate for
+the packaged x86-64 kernel. `deckarium-capture-timeline` and `deckarium-capture-build`
+check the [session capture](../Deckarium/docs/README.md#session-capture)'s
+reader and its compile-out; `packaged-products-carry-no-aot-diagnostics`
+refuses, with no option, a product that holds any of the capture's names.
 
 The CPUID unit tests check both engines against an independent baseline
 snapshot. An isolated macOS unit build can select just the listed candidate

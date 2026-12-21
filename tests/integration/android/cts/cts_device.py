@@ -682,7 +682,7 @@ class DeviceControl:
                 if new:
                     pid = max(new)
                     break
-                time.sleep(2)
+                time.sleep(self.spec.poll_seconds)
             gone = False
             for _ in range(30):
                 try:
@@ -693,7 +693,7 @@ class DeviceControl:
                     gone = False
                 if gone:
                     break
-                time.sleep(2)
+                time.sleep(self.spec.poll_seconds)
             if pid is not None:
                 self.command(self.terminate, pid)
         finally:

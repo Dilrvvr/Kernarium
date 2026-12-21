@@ -49,6 +49,9 @@ Entry points are `ctest -R '^arm64-aot-tools$'` for the encoders, decoder and
 assembler, and `ctest -R '^arm64-aot-differential(-jit)?$'` (a configuration with
 `UML_AOT_DIAGNOSTICS=ON`) for gadget and JIT differential execution.
 `UML_AOT_TEST_FIXTURES=ON` limits a diagnostics unit build to the synthetic libraries.
+`ctest -R '^arm64-aot-(illegal|illegal-entries|illegal-host|active-entries|displaced-disposition|native-sites)$'`
+covers an illegal instruction in rewritten code (the guest's, per thread) on any
+host, and finds each I8MM word of the accepted blob.
 
 Before acceptance, set `UML_AOT_ARTIFACT` and `UML_AOT_GUEST_RELEASE` and
 require both AOT guest workload rows to report qualification on a host without

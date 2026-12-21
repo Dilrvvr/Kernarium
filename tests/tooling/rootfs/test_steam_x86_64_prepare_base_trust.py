@@ -10,12 +10,13 @@ agents of the private keyring when the build fails, and a cache whose publicatio
 from __future__ import annotations
 
 import sys
-import unittest
 from pathlib import Path
 
 __import__("sys").dont_write_bytecode = True
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.append(str(Path(__file__).resolve().parents[1] / "kernarium"))
+import automation_shards  # noqa: E402
 import test_steam_x86_64_prepare_base as fixture  # noqa: E402
 from test_steam_x86_64_prepare_base import (  # noqa: E402
     HOST_DEBS,
@@ -391,4 +392,4 @@ class Publication(Harness):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    automation_shards.main()

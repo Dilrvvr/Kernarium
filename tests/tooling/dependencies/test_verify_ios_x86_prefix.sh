@@ -10,6 +10,25 @@ trap 'rm -rf -- "$TEST_ROOT"' EXIT HUP INT TERM
 TEST_NAME=test-verify-ios-x86-prefix.sh
 . "$(dirname -- "$0")/../support/expect.sh"
 
+# --shard INDEX/COUNT runs every COUNTth check from INDEX: the shards together
+# run each check once. Each shard builds the fixtures its own checks use.
+SHARD_INDEX=0
+SHARD_COUNT=1
+if [ "${1:-}" = --shard ]; then
+	SHARD_INDEX=${2%/*}
+	SHARD_COUNT=${2#*/}
+fi
+CHECKS=0
+CHECKS_RUN=0
+mine() {
+	CHECKS=$((CHECKS + 1))
+	[ $(((CHECKS - 1) % SHARD_COUNT)) -eq "$SHARD_INDEX" ] || return 1
+	CHECKS_RUN=$((CHECKS_RUN + 1))
+}
+check_diagnostic() {
+	if mine; then expect_cmake_diagnostic "$@"; fi
+}
+
 # Both platforms carry the first set; the device carries the second as well.
 ARCHIVES="libsoftfloat_3e.a libcephes_128bit.a"
 HEADERS="include/SoftFloat-3e/opts-GCC.h include/SoftFloat-3e/platform.h
@@ -138,18 +157,26 @@ make_prefix "$DEVICE" ios
 make_prefix "$SIMULATOR" ios-simulator
 TREES="$DEVICE/share/uml-dependencies/source-trees.tsv"
 
-verify "$DEVICE" ios >/dev/null || fail "a valid device prefix was rejected"
-verify "$SIMULATOR" ios-simulator >/dev/null ||
-	fail "a valid Simulator prefix was rejected"
+if mine; then
+	verify "$DEVICE" ios >/dev/null || fail "a valid device prefix was rejected"
+fi
+if mine; then
+	verify "$SIMULATOR" ios-simulator >/dev/null ||
+		fail "a valid Simulator prefix was rejected"
+fi
 
 # A relative prefix and source root name the same files as absolute ones,
 # whichever directory the script runs in.
-(CDPATH= cd -- "$TEST_ROOT" && cmake -DPREFIX=device -DSOURCE_ROOT=source \
-	-DPLATFORM=ios -P "$VERIFIER") >/dev/null ||
-	fail "a valid device prefix was rejected under a relative path"
-(CDPATH= cd -- "$TEST_ROOT" && cmake -DPREFIX=simulator -DSOURCE_ROOT=./source \
-	-DPLATFORM=ios-simulator -P "$VERIFIER") >/dev/null ||
-	fail "a valid Simulator prefix was rejected under a relative path"
+if mine; then
+	(CDPATH= cd -- "$TEST_ROOT" && cmake -DPREFIX=device -DSOURCE_ROOT=source \
+		-DPLATFORM=ios -P "$VERIFIER") >/dev/null ||
+		fail "a valid device prefix was rejected under a relative path"
+fi
+if mine; then
+	(CDPATH= cd -- "$TEST_ROOT" && cmake -DPREFIX=simulator -DSOURCE_ROOT=./source \
+		-DPLATFORM=ios-simulator -P "$VERIFIER") >/dev/null ||
+		fail "a valid Simulator prefix was rejected under a relative path"
+fi
 CASE="$TEST_ROOT/relative-extra-archive"
 copy_fixture "$CASE"
 archive "$CASE/lib/libz.a" iphoneos arm64-apple-ios26.0
@@ -157,12 +184,12 @@ relative_verify() {
 	(CDPATH= cd -- "$TEST_ROOT" && cmake -DPREFIX=relative-extra-archive \
 		-DSOURCE_ROOT=source -DPLATFORM=ios -P "$VERIFIER")
 }
-expect_cmake_diagnostic "relative-extra-archive/lib holds" relative_verify
+check_diagnostic "relative-extra-archive/lib holds" relative_verify
 
-expect_cmake_diagnostic "Unsupported iOS x86 platform" \
+check_diagnostic "Unsupported iOS x86 platform" \
 	verify "$DEVICE" macos
 # The Simulator prefix has no FEXCore, which the device prefix must carry.
-expect_cmake_diagnostic "lib/libFEXCore.a" verify "$SIMULATOR" ios
+check_diagnostic "lib/libFEXCore.a" verify "$SIMULATOR" ios
 
 # Every archive is an arm64 archive for the platform at iOS 26.0.
 CASE="$TEST_ROOT/simulator-as-device"
@@ -170,36 +197,36 @@ copy_fixture "$CASE"
 for name in $ARCHIVES $FEXCORE_ARCHIVES; do
 	archive "$CASE/lib/$name" iphonesimulator arm64-apple-ios26.0-simulator
 done
-expect_cmake_diagnostic "lib/libsoftfloat_3e.a" verify "$CASE" ios
+check_diagnostic "lib/libsoftfloat_3e.a" verify "$CASE" ios
 CASE="$TEST_ROOT/device-as-simulator"
 cp -R "$SIMULATOR" "$CASE"
 for name in $ARCHIVES; do
 	archive "$CASE/lib/$name" iphoneos arm64-apple-ios26.0
 done
-expect_cmake_diagnostic "lib/libsoftfloat_3e.a" verify "$CASE" ios-simulator
+check_diagnostic "lib/libsoftfloat_3e.a" verify "$CASE" ios-simulator
 
 CASE="$TEST_ROOT/simulator-member"
 copy_fixture "$CASE"
 archive "$CASE/lib/libcephes_128bit.a" iphonesimulator \
 	arm64-apple-ios26.0-simulator
-expect_cmake_diagnostic "lib/libcephes_128bit.a" verify "$CASE" ios
+check_diagnostic "lib/libcephes_128bit.a" verify "$CASE" ios
 
 CASE="$TEST_ROOT/old-deployment-target"
 copy_fixture "$CASE"
 archive "$CASE/lib/libsoftfloat_3e.a" iphoneos arm64-apple-ios18.0
-expect_cmake_diagnostic "lib/libsoftfloat_3e.a" verify "$CASE" ios
+check_diagnostic "lib/libsoftfloat_3e.a" verify "$CASE" ios
 
 # A prefix built at the macOS floor is a stale iOS prefix.
 CASE="$TEST_ROOT/macos-floor-deployment-target"
 copy_fixture "$CASE"
 archive "$CASE/lib/libsoftfloat_3e.a" iphoneos arm64-apple-ios27.0
-expect_cmake_diagnostic "lib/libsoftfloat_3e.a: minos 27.0" verify "$CASE" ios
+check_diagnostic "lib/libsoftfloat_3e.a: minos 27.0" verify "$CASE" ios
 
 CASE="$TEST_ROOT/intel-archive"
 copy_fixture "$CASE"
 archive "$CASE/lib/libcephes_128bit.a" iphonesimulator \
 	x86_64-apple-ios26.0-simulator
-expect_cmake_diagnostic "lib/libcephes_128bit.a" verify "$CASE" ios
+check_diagnostic "lib/libcephes_128bit.a" verify "$CASE" ios
 
 # Each library is a static archive: a dynamic library under an archive's name
 # is arm64 and built for the platform at iOS 26.0, and a consumer would load it
@@ -212,7 +239,7 @@ xcrun --sdk iphoneos clang -target arm64-apple-ios26.0 -dynamiclib \
 	"$TEST_ROOT/dylib.c" -o "$TEST_ROOT/libdynamic.dylib"
 rm -f -- "$CASE/lib/libcephes_128bit.a"
 cp "$TEST_ROOT/libdynamic.dylib" "$CASE/lib/libcephes_128bit.a"
-expect_cmake_diagnostic "lib/libcephes_128bit.a is not a static archive" \
+check_diagnostic "lib/libcephes_128bit.a is not a static archive" \
 	verify "$CASE" ios
 
 # FEXCore, fmt and xxHash are archives for the device at iOS 26.0 too.
@@ -220,21 +247,21 @@ for name in $FEXCORE_ARCHIVES; do
 	CASE="$TEST_ROOT/simulator-$name"
 	copy_fixture "$CASE"
 	archive "$CASE/lib/$name" iphonesimulator arm64-apple-ios26.0-simulator
-	expect_cmake_diagnostic "lib/$name" verify "$CASE" ios
+	check_diagnostic "lib/$name" verify "$CASE" ios
 	CASE="$TEST_ROOT/missing-$name"
 	copy_fixture "$CASE"
 	rm "$CASE/lib/$name"
-	expect_cmake_diagnostic "lib/$name" verify "$CASE" ios
+	check_diagnostic "lib/$name" verify "$CASE" ios
 done
 CASE="$TEST_ROOT/old-fexcore-deployment-target"
 copy_fixture "$CASE"
 archive "$CASE/lib/libFEXCore.a" iphoneos arm64-apple-ios18.0
-expect_cmake_diagnostic "lib/libFEXCore.a" verify "$CASE" ios
+check_diagnostic "lib/libFEXCore.a" verify "$CASE" ios
 CASE="$TEST_ROOT/fexcore-dylib-as-archive"
 copy_fixture "$CASE"
 rm -f -- "$CASE/lib/libfmt.a"
 cp "$TEST_ROOT/libdynamic.dylib" "$CASE/lib/libfmt.a"
-expect_cmake_diagnostic "lib/libfmt.a is not a static archive" \
+check_diagnostic "lib/libfmt.a is not a static archive" \
 	verify "$CASE" ios
 
 # FEXCore reaches executable memory through its embedder's hooks: no archive of
@@ -251,7 +278,7 @@ for name in $ARCHIVES $FEXCORE_ARCHIVES; do
 	copy_fixture "$CASE"
 	archive "$CASE/lib/$name" iphoneos arm64-apple-ios26.0 \
 		"$TEST_ROOT/jit-pthread_jit_write_protect_np.o"
-	expect_cmake_diagnostic \
+	check_diagnostic \
 		"lib/$name imports _pthread_jit_write_protect_np, which writes JIT memory outside the executable-memory owner" \
 		verify "$CASE" ios
 done
@@ -260,14 +287,14 @@ for name in libFEXCore.a libfmt.a; do
 	copy_fixture "$CASE"
 	archive "$CASE/lib/$name" iphoneos arm64-apple-ios26.0 \
 		"$TEST_ROOT/jit-pthread_jit_write_with_callback_np.o"
-	expect_cmake_diagnostic \
+	check_diagnostic \
 		"lib/$name imports _pthread_jit_write_with_callback_np" \
 		verify "$CASE" ios
 	CASE="$TEST_ROOT/jit-write-freeze-$name"
 	copy_fixture "$CASE"
 	archive "$CASE/lib/$name" iphoneos arm64-apple-ios26.0 \
 		"$TEST_ROOT/jit-pthread_jit_write_freeze_callbacks_np.o"
-	expect_cmake_diagnostic \
+	check_diagnostic \
 		"lib/$name imports _pthread_jit_write_freeze_callbacks_np" \
 		verify "$CASE" ios
 done
@@ -278,16 +305,16 @@ done
 CASE="$TEST_ROOT/swapped-archive"
 copy_fixture "$CASE"
 cp "$CASE/lib/libxxhash.a" "$CASE/lib/libfmt.a"
-expect_cmake_diagnostic "lib/libfmt.a does not define __ZN3fmt3v12" \
+check_diagnostic "lib/libfmt.a does not define __ZN3fmt3v12" \
 	verify "$CASE" ios
 CASE="$TEST_ROOT/swapped-fexcore-archive"
 copy_fixture "$CASE"
 cp "$CASE/lib/libFEXCore_Base.a" "$CASE/lib/libFEXCore.a"
-expect_cmake_diagnostic "lib/libFEXCore.a does not define" verify "$CASE" ios
+check_diagnostic "lib/libFEXCore.a does not define" verify "$CASE" ios
 CASE="$TEST_ROOT/swapped-simulator-archive"
 cp -R "$SIMULATOR" "$CASE"
 cp "$CASE/lib/libcephes_128bit.a" "$CASE/lib/libsoftfloat_3e.a"
-expect_cmake_diagnostic "lib/libsoftfloat_3e.a does not define _extF80_add" \
+check_diagnostic "lib/libsoftfloat_3e.a does not define _extF80_add" \
 	verify "$CASE" ios-simulator
 CASE="$TEST_ROOT/sentinel-without-symbols"
 copy_fixture "$CASE"
@@ -296,7 +323,7 @@ xcrun --sdk iphoneos clang -target arm64-apple-ios26.0 -c \
 	"$TEST_ROOT/empty.s" -o "$TEST_ROOT/empty.o"
 rm -f -- "$CASE/lib/libxxhash.a"
 xcrun ar rcs "$CASE/lib/libxxhash.a" "$TEST_ROOT/empty.o"
-expect_cmake_diagnostic "lib/libxxhash.a does not define" verify "$CASE" ios
+check_diagnostic "lib/libxxhash.a does not define" verify "$CASE" ios
 UNBOUND="$TEST_ROOT/unbound-archive-source"
 cp -R "$FIXTURE_ROOT" "$UNBOUND"
 grep -v '^defines:libfmt.a' \
@@ -306,7 +333,7 @@ CASE="$TEST_ROOT/unbound-archive"
 copy_fixture "$CASE"
 cp "$UNBOUND/dependencies/platforms/ios-device-x86-arm64.tsv" \
 	"$CASE/share/uml-dependencies/"
-expect_cmake_diagnostic "binds no symbols to libfmt.a" \
+check_diagnostic "binds no symbols to libfmt.a" \
 	verify "$CASE" ios "$UNBOUND"
 UNBOUND="$TEST_ROOT/foreign-archive-source"
 cp -R "$FIXTURE_ROOT" "$UNBOUND"
@@ -317,7 +344,7 @@ CASE="$TEST_ROOT/foreign-archive"
 cp -R "$SIMULATOR" "$CASE"
 cp "$UNBOUND/dependencies/platforms/ios-simulator-x86-arm64.tsv" \
 	"$CASE/share/uml-dependencies/"
-expect_cmake_diagnostic "binds symbols to libFEXCore.a, which ios-simulator does not carry" \
+check_diagnostic "binds symbols to libFEXCore.a, which ios-simulator does not carry" \
 	verify "$CASE" ios-simulator "$UNBOUND"
 
 # The prefix holds its platform's archives and no other payload: the Simulator
@@ -326,38 +353,38 @@ CASE="$TEST_ROOT/simulator-with-fexcore-archive"
 cp -R "$SIMULATOR" "$CASE"
 archive "$CASE/lib/libFEXCore.a" iphonesimulator \
 	arm64-apple-ios26.0-simulator
-expect_cmake_diagnostic "lib holds libFEXCore.a" verify "$CASE" ios-simulator
+check_diagnostic "lib holds libFEXCore.a" verify "$CASE" ios-simulator
 CASE="$TEST_ROOT/simulator-with-fexcore-headers"
 cp -R "$SIMULATOR" "$CASE"
 mkdir -p "$CASE/include/FEXCore/Core"
 printf '%s\n' fixture >"$CASE/include/FEXCore/Core/Context.h"
-expect_cmake_diagnostic "the iOS Simulator prefix carries FEXCore" \
+check_diagnostic "the iOS Simulator prefix carries FEXCore" \
 	verify "$CASE" ios-simulator
 CASE="$TEST_ROOT/simulator-with-xxhash-header"
 cp -R "$SIMULATOR" "$CASE"
 printf '%s\n' fixture >"$CASE/include/xxhash.h"
-expect_cmake_diagnostic "the iOS Simulator prefix carries FEXCore" \
+check_diagnostic "the iOS Simulator prefix carries FEXCore" \
 	verify "$CASE" ios-simulator
 CASE="$TEST_ROOT/undeclared-device-archive"
 copy_fixture "$CASE"
 archive "$CASE/lib/libz.a" iphoneos arm64-apple-ios26.0
-expect_cmake_diagnostic "lib holds" verify "$CASE" ios
+check_diagnostic "lib holds" verify "$CASE" ios
 CASE="$TEST_ROOT/undeclared-simulator-file"
 cp -R "$SIMULATOR" "$CASE"
 printf '%s\n' fixture >"$CASE/lib/libextra.dylib"
-expect_cmake_diagnostic "lib holds" verify "$CASE" ios-simulator
+check_diagnostic "lib holds" verify "$CASE" ios-simulator
 
 # Each staged library carries its licence.
 for license in $LICENSES $FEXCORE_LICENSES; do
 	CASE="$TEST_ROOT/missing-licence-$(printf '%s' "$license" | tr / -)"
 	copy_fixture "$CASE"
 	rm "$CASE/share/uml-dependencies/licenses/$license"
-	expect_cmake_diagnostic "licenses/$license" verify "$CASE" ios
+	check_diagnostic "licenses/$license" verify "$CASE" ios
 done
 CASE="$TEST_ROOT/simulator-missing-licence"
 cp -R "$SIMULATOR" "$CASE"
 rm "$CASE/share/uml-dependencies/licenses/fex/cephes-LICENSE"
-expect_cmake_diagnostic "licenses/fex/cephes-LICENSE" \
+check_diagnostic "licenses/fex/cephes-LICENSE" \
 	verify "$CASE" ios-simulator
 
 # The receipt binds each licence file by digest: an empty or edited licence
@@ -366,23 +393,23 @@ for license in $LICENSES $FEXCORE_LICENSES; do
 	CASE="$TEST_ROOT/empty-licence-$(printf '%s' "$license" | tr / -)"
 	copy_fixture "$CASE"
 	: >"$CASE/share/uml-dependencies/licenses/$license"
-	expect_cmake_diagnostic "licenses/$license has sha256" verify "$CASE" ios
+	check_diagnostic "licenses/$license has sha256" verify "$CASE" ios
 	CASE="$TEST_ROOT/edited-licence-$(printf '%s' "$license" | tr / -)"
 	copy_fixture "$CASE"
 	printf '%s\n' changed \
 		>"$CASE/share/uml-dependencies/licenses/$license"
-	expect_cmake_diagnostic "licenses/$license has sha256" verify "$CASE" ios
+	check_diagnostic "licenses/$license has sha256" verify "$CASE" ios
 done
 CASE="$TEST_ROOT/simulator-empty-licence"
 cp -R "$SIMULATOR" "$CASE"
 : >"$CASE/share/uml-dependencies/licenses/fex/LICENSE"
-expect_cmake_diagnostic "licenses/fex/LICENSE has sha256" \
+check_diagnostic "licenses/fex/LICENSE has sha256" \
 	verify "$CASE" ios-simulator
 CASE="$TEST_ROOT/extra-licence"
 copy_fixture "$CASE"
 mkdir -p "$CASE/share/uml-dependencies/licenses/softfloat"
 printf '%s\n' fixture >"$CASE/share/uml-dependencies/licenses/softfloat/LICENSE"
-expect_cmake_diagnostic "licenses/softfloat/LICENSE is installed, and ios-device-x86-arm64.tsv binds no digest for it" \
+check_diagnostic "licenses/softfloat/LICENSE is installed, and ios-device-x86-arm64.tsv binds no digest for it" \
 	verify "$CASE" ios
 UNBOUND="$TEST_ROOT/unbound-licence-source"
 cp -R "$FIXTURE_ROOT" "$UNBOUND"
@@ -393,25 +420,25 @@ CASE="$TEST_ROOT/unbound-licence"
 copy_fixture "$CASE"
 cp "$UNBOUND/dependencies/platforms/ios-device-x86-arm64.tsv" \
 	"$CASE/share/uml-dependencies/"
-expect_cmake_diagnostic "binds no digest for share/uml-dependencies/licenses/fex/vixl-LICENSE" \
+check_diagnostic "binds no digest for share/uml-dependencies/licenses/fex/vixl-LICENSE" \
 	verify "$CASE" ios "$UNBOUND"
 
 # The receipt binds each header by digest.
 CASE="$TEST_ROOT/edited-header"
 copy_fixture "$CASE"
 printf '%s\n' 'changed' >"$CASE/include/cephes_128bit.h"
-expect_cmake_diagnostic "include/cephes_128bit.h has sha256" \
+check_diagnostic "include/cephes_128bit.h has sha256" \
 	verify "$CASE" ios
 CASE="$TEST_ROOT/edited-opts-header"
 copy_fixture "$CASE"
 printf '%s\n' 'changed' >"$CASE/include/SoftFloat-3e/opts-GCC.h"
-expect_cmake_diagnostic "include/SoftFloat-3e/opts-GCC.h has sha256" \
+check_diagnostic "include/SoftFloat-3e/opts-GCC.h has sha256" \
 	verify "$CASE" ios
 for header in $FEXCORE_HEADERS; do
 	CASE="$TEST_ROOT/edited-$(printf '%s' "$header" | tr / -)"
 	copy_fixture "$CASE"
 	printf '%s\n' 'changed' >"$CASE/$header"
-	expect_cmake_diagnostic "$header has sha256" verify "$CASE" ios
+	check_diagnostic "$header has sha256" verify "$CASE" ios
 done
 UNBOUND="$TEST_ROOT/unbound-source"
 cp -R "$FIXTURE_ROOT" "$UNBOUND"
@@ -422,7 +449,7 @@ CASE="$TEST_ROOT/unbound-header"
 copy_fixture "$CASE"
 cp "$UNBOUND/dependencies/platforms/ios-device-x86-arm64.tsv" \
 	"$CASE/share/uml-dependencies/"
-expect_cmake_diagnostic "binds no digest for include/cephes_128bit.h" \
+check_diagnostic "binds no digest for include/cephes_128bit.h" \
 	verify "$CASE" ios "$UNBOUND"
 
 # The prefix holds the headers its receipt binds and no other: a header the
@@ -432,36 +459,36 @@ for header in $UNNAMED_HEADERS; do
 	CASE="$TEST_ROOT/edited-unnamed-$(printf '%s' "$header" | tr / -)"
 	copy_fixture "$CASE"
 	printf '%s\n' changed >"$CASE/$header"
-	expect_cmake_diagnostic "$header has sha256" verify "$CASE" ios
+	check_diagnostic "$header has sha256" verify "$CASE" ios
 	CASE="$TEST_ROOT/removed-unnamed-$(printf '%s' "$header" | tr / -)"
 	copy_fixture "$CASE"
 	rm "$CASE/$header"
-	expect_cmake_diagnostic "$header" verify "$CASE" ios
+	check_diagnostic "$header" verify "$CASE" ios
 done
 CASE="$TEST_ROOT/extra-device-header"
 copy_fixture "$CASE"
 printf '%s\n' fixture >"$CASE/include/FEXCore/Utils/Extra.h"
-expect_cmake_diagnostic "include/FEXCore/Utils/Extra.h is installed, and ios-device-x86-arm64.tsv binds no digest for it" \
+check_diagnostic "include/FEXCore/Utils/Extra.h is installed, and ios-device-x86-arm64.tsv binds no digest for it" \
 	verify "$CASE" ios
 CASE="$TEST_ROOT/extra-device-header-outside-fexcore"
 copy_fixture "$CASE"
 printf '%s\n' fixture >"$CASE/include/extra.h"
-expect_cmake_diagnostic "include/extra.h is installed" verify "$CASE" ios
+check_diagnostic "include/extra.h is installed" verify "$CASE" ios
 CASE="$TEST_ROOT/extra-simulator-header"
 cp -R "$SIMULATOR" "$CASE"
 printf '%s\n' fixture >"$CASE/include/SoftFloat-3e/extra.h"
-expect_cmake_diagnostic "include/SoftFloat-3e/extra.h is installed, and ios-simulator-x86-arm64.tsv binds no digest for it" \
+check_diagnostic "include/SoftFloat-3e/extra.h is installed, and ios-simulator-x86-arm64.tsv binds no digest for it" \
 	verify "$CASE" ios-simulator
 for header in $HEADERS; do
 	CASE="$TEST_ROOT/simulator-edited-$(printf '%s' "$header" | tr / -)"
 	cp -R "$SIMULATOR" "$CASE"
 	printf '%s\n' changed >"$CASE/$header"
-	expect_cmake_diagnostic "$header has sha256" \
+	check_diagnostic "$header has sha256" \
 		verify "$CASE" ios-simulator
 	CASE="$TEST_ROOT/simulator-removed-$(printf '%s' "$header" | tr / -)"
 	cp -R "$SIMULATOR" "$CASE"
 	rm "$CASE/$header"
-	expect_cmake_diagnostic "$header" verify "$CASE" ios-simulator
+	check_diagnostic "$header" verify "$CASE" ios-simulator
 done
 # A row the prefix has no file for, one that is neither a header nor a
 # licence, and a directory link that hides installed files all fail.
@@ -475,7 +502,7 @@ CASE="$TEST_ROOT/phantom-row"
 copy_fixture "$CASE"
 cp "$UNBOUND/dependencies/platforms/ios-device-x86-arm64.tsv" \
 	"$CASE/share/uml-dependencies/"
-expect_cmake_diagnostic "include/FEXCore/Phantom.h" verify "$CASE" ios "$UNBOUND"
+check_diagnostic "include/FEXCore/Phantom.h" verify "$CASE" ios "$UNBOUND"
 UNBOUND="$TEST_ROOT/stray-row-source"
 cp -R "$FIXTURE_ROOT" "$UNBOUND"
 printf 'sha256:lib/libfmt.a\t%s\n' \
@@ -486,26 +513,26 @@ CASE="$TEST_ROOT/stray-row"
 copy_fixture "$CASE"
 cp "$UNBOUND/dependencies/platforms/ios-device-x86-arm64.tsv" \
 	"$CASE/share/uml-dependencies/"
-expect_cmake_diagnostic "binds lib/libfmt.a, which is neither a header nor a licence" \
+check_diagnostic "binds lib/libfmt.a, which is neither a header nor a licence" \
 	verify "$CASE" ios "$UNBOUND"
 CASE="$TEST_ROOT/linked-header-directory"
 copy_fixture "$CASE"
 mkdir -p "$TEST_ROOT/elsewhere"
 printf '%s\n' fixture >"$TEST_ROOT/elsewhere/hidden.h"
 ln -s "$TEST_ROOT/elsewhere" "$CASE/include/hidden"
-expect_cmake_diagnostic "holds a symbolic link" verify "$CASE" ios
+check_diagnostic "holds a symbolic link" verify "$CASE" ios
 
 # Required payload is present and not a symlink.
 CASE="$TEST_ROOT/missing-archive"
 copy_fixture "$CASE"
 rm "$CASE/lib/libsoftfloat_3e.a"
-expect_cmake_diagnostic "lib/libsoftfloat_3e.a" verify "$CASE" ios
+check_diagnostic "lib/libsoftfloat_3e.a" verify "$CASE" ios
 
 CASE="$TEST_ROOT/linked-header"
 copy_fixture "$CASE"
 rm "$CASE/include/cephes_128bit.h"
 ln -s "$DEVICE/include/cephes_128bit.h" "$CASE/include/cephes_128bit.h"
-expect_cmake_diagnostic "include/cephes_128bit.h" verify "$CASE" ios
+check_diagnostic "include/cephes_128bit.h" verify "$CASE" ios
 
 # The installed platform receipt is the checked-in one, byte for byte.
 CASE="$TEST_ROOT/edited-receipt"
@@ -516,12 +543,12 @@ sed 's/^format\t2$/format\t3/' \
 cmp -s "$DEVICE/share/uml-dependencies/ios-device-x86-arm64.tsv" \
 	"$CASE/share/uml-dependencies/ios-device-x86-arm64.tsv" &&
 	fail "the receipt fixture edit changed nothing"
-expect_cmake_diagnostic "provenance does not match" verify "$CASE" ios
+check_diagnostic "provenance does not match" verify "$CASE" ios
 
 CASE="$TEST_ROOT/missing-receipt"
 copy_fixture "$CASE"
 rm "$CASE/share/uml-dependencies/ios-device-x86-arm64.tsv"
-expect_cmake_diagnostic "share/uml-dependencies/ios-device-x86-arm64.tsv" \
+check_diagnostic "share/uml-dependencies/ios-device-x86-arm64.tsv" \
 	verify "$CASE" ios
 
 # The prefix was built from the product's manifest rows, and only from them:
@@ -531,7 +558,7 @@ copy_fixture "$CASE"
 awk -F '\t' -v OFS='\t' '$1 == "fex" { $5 = "0000000" } { print }' \
 	"$ROOT_DIR/dependencies/manifest.tsv" \
 	>"$CASE/share/uml-dependencies/manifest.tsv"
-expect_cmake_diagnostic "manifest rows do not match" verify "$CASE" ios
+check_diagnostic "manifest rows do not match" verify "$CASE" ios
 CASE="$TEST_ROOT/other-product-row"
 copy_fixture "$CASE"
 awk -F '\t' -v OFS='\t' '$1 == "libslirp" { $5 = "0000000" } { print }' \
@@ -555,14 +582,14 @@ for source in fmt xxhash unordered-dense; do
 		fail "the $source pin edit changed nothing"
 	verify "$SIMULATOR" ios-simulator "$PINNED" >/dev/null ||
 		fail "a changed $source pin invalidated the Simulator prefix"
-	expect_cmake_diagnostic "manifest rows do not match" \
+	check_diagnostic "manifest rows do not match" \
 		verify "$DEVICE" ios "$PINNED"
 done
 PINNED="$TEST_ROOT/changed-fex-pin"
 cp -R "$FIXTURE_ROOT" "$PINNED"
 awk -F '\t' -v OFS='\t' '$1 == "fex" { $5 = "0000000" } { print }' \
 	"$ROOT_DIR/dependencies/manifest.tsv" >"$PINNED/dependencies/manifest.tsv"
-expect_cmake_diagnostic "manifest rows do not match" \
+check_diagnostic "manifest rows do not match" \
 	verify "$SIMULATOR" ios-simulator "$PINNED"
 
 # The patched FEX source records the tree its series records.
@@ -571,43 +598,51 @@ copy_fixture "$CASE"
 awk -F '\t' -v OFS='\t' \
 	'$1 == "fex" { $2 = "0000000000000000000000000000000000000000" }
 	{ print }' "$TREES" >"$CASE/share/uml-dependencies/source-trees.tsv"
-expect_cmake_diagnostic "fex was built from tree" verify "$CASE" ios
+check_diagnostic "fex was built from tree" verify "$CASE" ios
 
 CASE="$TEST_ROOT/missing-fex-tree"
 copy_fixture "$CASE"
 grep -v '^fex	' "$TREES" >"$CASE/share/uml-dependencies/source-trees.tsv"
-expect_cmake_diagnostic "fex was built from tree ''" verify "$CASE" ios
+check_diagnostic "fex was built from tree ''" verify "$CASE" ios
 
 CASE="$TEST_ROOT/extra-source-tree"
 copy_fixture "$CASE"
 printf 'glib\t%s\n' 0000000000000000000000000000000000000000 \
 	>>"$CASE/share/uml-dependencies/source-trees.tsv"
-expect_cmake_diagnostic "source trees list" verify "$CASE" ios
+check_diagnostic "source trees list" verify "$CASE" ios
 
 CASE="$TEST_ROOT/missing-source-trees"
 copy_fixture "$CASE"
 rm "$CASE/share/uml-dependencies/source-trees.tsv"
-expect_cmake_diagnostic "source trees are missing" verify "$CASE" ios
+check_diagnostic "source trees are missing" verify "$CASE" ios
 
 # bind-ios-x86-digests.sh rewrites a receipt's digest rows from a prefix and
 # keeps its other rows: a second run changes nothing, and a prefix without a
 # header directory is refused.
-BOUND="$TEST_ROOT/bound-receipt.tsv"
-cp "$ROOT_DIR/dependencies/platforms/ios-device-x86-arm64.tsv" "$BOUND"
-"$ROOT_DIR/dependencies/bind-ios-x86-digests.sh" "$DEVICE" "$BOUND"
-cp "$BOUND" "$BOUND.again"
-"$ROOT_DIR/dependencies/bind-ios-x86-digests.sh" "$DEVICE" "$BOUND.again"
-cmp -s "$BOUND" "$BOUND.again" ||
-	fail "binding the digests twice changed the receipt"
-cmp -s "$BOUND" "$DEVICE/share/uml-dependencies/ios-device-x86-arm64.tsv" ||
-	fail "the digest rows differ from the ones the fixture receipt binds"
-grep -v '^sha256:' "$BOUND" >"$BOUND.rows"
-grep -v '^sha256:' "$ROOT_DIR/dependencies/platforms/ios-device-x86-arm64.tsv" \
-	>"$BOUND.checked-in"
-cmp -s "$BOUND.rows" "$BOUND.checked-in" ||
-	fail "binding the digests changed a row that is not a digest"
-expect_diagnostic "no include directory" \
-	"$ROOT_DIR/dependencies/bind-ios-x86-digests.sh" "$TEST_ROOT/lib-only" \
-	"$BOUND"
+if mine; then
+	BOUND="$TEST_ROOT/bound-receipt.tsv"
+	cp "$ROOT_DIR/dependencies/platforms/ios-device-x86-arm64.tsv" "$BOUND"
+	"$ROOT_DIR/dependencies/bind-ios-x86-digests.sh" "$DEVICE" "$BOUND"
+	cp "$BOUND" "$BOUND.again"
+	"$ROOT_DIR/dependencies/bind-ios-x86-digests.sh" "$DEVICE" "$BOUND.again"
+	cmp -s "$BOUND" "$BOUND.again" ||
+		fail "binding the digests twice changed the receipt"
+	cmp -s "$BOUND" "$DEVICE/share/uml-dependencies/ios-device-x86-arm64.tsv" ||
+		fail "the digest rows differ from the ones the fixture receipt binds"
+	grep -v '^sha256:' "$BOUND" >"$BOUND.rows"
+	grep -v '^sha256:' "$ROOT_DIR/dependencies/platforms/ios-device-x86-arm64.tsv" \
+		>"$BOUND.checked-in"
+	cmp -s "$BOUND.rows" "$BOUND.checked-in" ||
+		fail "binding the digests changed a row that is not a digest"
+	expect_diagnostic "no include directory" \
+		"$ROOT_DIR/dependencies/bind-ios-x86-digests.sh" "$TEST_ROOT/lib-only" \
+		"$BOUND"
+fi
 
-printf '%s\n' "iOS x86 prefix verifier tests passed"
+[ "$CHECKS_RUN" -gt 0 ] ||
+	fail "shard $SHARD_INDEX/$SHARD_COUNT selects none of the $CHECKS checks"
+if [ "$SHARD_COUNT" -eq 1 ]; then
+	printf '%s\n' "iOS x86 prefix verifier tests passed"
+else
+	printf '%s\n' "iOS x86 prefix verifier tests passed (shard $SHARD_INDEX/$SHARD_COUNT ran $CHECKS_RUN of $CHECKS checks)"
+fi

@@ -123,7 +123,8 @@ struct HIDDescriptor {
     private enum Main: UInt8 { case input = 0x80, output = 0x90, feature = 0xb0, collection = 0xa0, endCollection = 0xc0 }
     private enum Global: UInt8 {
         case usagePage = 0x04, logicalMinimum = 0x14, logicalMaximum = 0x24, physicalMinimum = 0x34
-        case physicalMaximum = 0x44, unit = 0x64, reportSize = 0x74, reportID = 0x84, reportCount = 0x94
+        case physicalMaximum = 0x44, unitExponent = 0x54, unit = 0x64, reportSize = 0x74, reportID = 0x84
+        case reportCount = 0x94
     }
     private enum Local: UInt8 { case usage = 0x08, usageMinimum = 0x18, usageMaximum = 0x28 }
 
@@ -170,6 +171,7 @@ struct HIDDescriptor {
     mutating func logicalMaximum(_ value: Int) { item(Global.logicalMaximum.rawValue, value) }
     mutating func physicalMinimum(_ value: Int) { item(Global.physicalMinimum.rawValue, value) }
     mutating func physicalMaximum(_ value: Int) { item(Global.physicalMaximum.rawValue, value) }
+    mutating func unitExponent(_ value: Int) { item(Global.unitExponent.rawValue, value) }
     mutating func unit(_ value: Int) { item(Global.unit.rawValue, value) }
     mutating func reportSize(_ bits: Int) { item(Global.reportSize.rawValue, bits) }
     mutating func reportCount(_ count: Int) { item(Global.reportCount.rawValue, count) }
@@ -177,8 +179,12 @@ struct HIDDescriptor {
     mutating func input(_ flags: Flags) { item(Main.input.rawValue, Int(flags.rawValue)) }
     mutating func output(_ flags: Flags) { item(Main.output.rawValue, Int(flags.rawValue)) }
     mutating func feature(_ flags: Flags) { item(Main.feature.rawValue, Int(flags.rawValue)) }
+    /// A physical collection.
+    mutating func beginPhysical() { item(Main.collection.rawValue, 0) }
     /// An application collection.
     mutating func beginApplication() { item(Main.collection.rawValue, 1) }
+    /// A logical collection.
+    mutating func beginLogical() { item(Main.collection.rawValue, 2) }
     mutating func endCollection() { item(Main.endCollection.rawValue, nil) }
 
     /// `count` padding bits, as a constant input; nothing for none.
@@ -187,6 +193,14 @@ struct HIDDescriptor {
         reportSize(bits)
         reportCount(1)
         input(.padding)
+    }
+
+    /// `count` padding bits, as a constant output; nothing for none.
+    mutating func paddingOutput(bits: Int) {
+        guard bits > 0 else { return }
+        reportSize(bits)
+        reportCount(1)
+        output(.padding)
     }
 
     /// `count` bytes of a vendor defined input (`page` 0xff00 and up).

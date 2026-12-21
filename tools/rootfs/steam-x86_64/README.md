@@ -526,6 +526,13 @@ Korean or Chinese font's full-width forms while Hangul, kana and Han still do.
 The Steam launcher copies it to `~/.config/fontconfig/conf.d`, the one place
 Steam's own runtime reads, at each start of the client, and replaces a copy
 there only when its text is one an image shipped: an edited one stays.
+A Vulkan Loader settings file
+(`overlay/etc/vulkan/loader_settings.d/vk_loader_settings.json`) turns
+Gamescope's WSI layer off for Steam's own UI processes (`steam`,
+`steamwebhelper`, `gldriverquery`) alone by exact executable path, keeping
+`ENABLE_GAMESCOPE_WSI=1` for launched games; the Steam launcher copies it to
+`~/.config/vulkan/loader_settings.d`, which Steam's runtime shares, replacing
+a copy there only when its text is one an image shipped.
 
 ## Video decode
 

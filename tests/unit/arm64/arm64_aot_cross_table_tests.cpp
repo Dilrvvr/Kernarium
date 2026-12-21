@@ -52,7 +52,7 @@ static_assert(offsetof(Table, refill) == 0 && offsetof(Table, lookup) == 8 &&
 static_assert(offsetof(Table, count) == 32 && offsetof(Table, entries) == 40);
 static_assert(Table::capacity == 128);
 static_assert(Table::hint_slots == 512);
-static_assert(sizeof(Table) == 5680);
+static_assert(sizeof(Table) == 5688);
 
 constexpr std::uint64_t max_address = ~std::uint64_t{0};
 

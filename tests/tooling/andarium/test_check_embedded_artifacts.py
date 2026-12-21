@@ -37,6 +37,8 @@ from pathlib import Path
 REPOSITORY = Path(__file__).resolve().parents[3]
 SCRIPT = REPOSITORY / "scripts/check-embedded-artifacts.py"
 sys.path.insert(0, str(REPOSITORY / "android/lineage-24/tools"))
+sys.path.append(str(REPOSITORY / "tests/tooling/kernarium"))
+import automation_shards  # noqa: E402
 import magisk_image  # noqa: E402
 import release_inputs  # noqa: E402
 
@@ -3135,4 +3137,4 @@ class KernelAbiTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    automation_shards.main(verbosity=2)
