@@ -31,6 +31,11 @@ Rules every test follows:
 - Tooling tests run tools against fixtures rather than grepping tracked source
   or restating values another file owns; guest shell run on the host gets stubs
   for host-wide commands such as `sync`.
+- A tooling test that reads the repository judges the files Git lists
+  (`tests/tooling/support/tracked_tree.py`), never a directory walk that meets
+  ignored files, and a test that resolves build settings states every local
+  setting on the command line: a checkout with ignored local files gives the
+  verdict of a clean worktree of the same commit.
 - Unit tests keep scratch under `tests/unit/scratch/` (or `$TMPDIR` for Unix
   sockets so paths fit `sun_path`), take data paths as registration arguments,
   and assert with `tests/unit/require/require.hpp`. Shell tooling tests receive

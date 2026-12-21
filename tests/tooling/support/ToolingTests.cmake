@@ -41,3 +41,15 @@ uml_add_tooling_test(
     LABELS guest
     TIMEOUT 30
 )
+
+# The listing that the tree-reading tooling tests share judges the files Git
+# lists and never one it ignores (the dependency sources under external/, the
+# nested Deckarium clone, build folders), where a checkout holds such files; a
+# tree without Git is walked.
+uml_add_tooling_test(
+    NAME tooling-tracked-tree
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/support/test_tracked_tree.py
+    LABELS audit
+    TIMEOUT 60
+)

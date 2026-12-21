@@ -11,6 +11,7 @@ could, and the tests assert the exit status and what the run says.
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import importlib.util
 import io
@@ -23,7 +24,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
+from collections.abc import Iterator
 from unittest import mock
 
 ROOTFS = pathlib.Path(__file__).resolve().parents[3] / "tools/rootfs"
@@ -42,128 +45,169 @@ OLD_TAG = "20260529"
 BIG = 10**15
 OUTPUT = "ltp-arm64.erofs"
 
-# One script serves every fake tool: it acts on the name it is called by and on
-# the scenario in state.json beside it, and it logs each call.
-FAKE = r"""#!{python}
-import json
+# Two scripts serve the fake tools; each acts on the name it is called by and on
+# the scenario in the state directory beside it, and logs each call as a start
+# mark followed by the name and the arguments, each ended by a NUL. The tools are
+# started some three hundred times, so the simple ones are a shell script, the
+# others a Python script that imports almost nothing, and the scenario is one
+# small file per setting rather than a JSON document to parse.
+FAKE_SHELL = r"""#!/bin/sh
+here=${0%/*}
+tool=${0##*/}
+{
+    printf '\001%s\0' "$tool"
+    for argument in "$@"; do printf '%s\0' "$argument"; done
+} >>"$here/log"
+case $tool in
+git)
+    if [ "$1" = clone ]; then
+        for destination; do :; done
+        mkdir "$destination" && printf 'all:\n' >"$destination/Makefile"
+    else
+        cat "$here/state/commit"
+    fi
+    ;;
+dump.erofs)
+    printf 'Filesystem compr_algs:                       %s\n' "$(cat "$here/state/compression")"
+    printf 'Filesystem inode count:                      42\n'
+    printf 'Filesystem UUID:                             00000000-0000-0000-0000-000000000000\n'
+    ;;
+mount) ;;
+umount)
+    for target; do :; done
+    name=${target##*/}
+    if [ -f "$here/state/umount_hangs" ] && grep -qxF "$name" "$here/state/umount_hangs"; then
+        exec sleep 30
+    fi
+    if [ -f "$here/state/umount_fails" ] && grep -qxF "$name" "$here/state/umount_fails"; then
+        exit 32
+    fi
+    ;;
+chroot) cat "$here/state/audit" ;;
+*)
+    echo "unexpected tool $tool" >&2
+    exit 1
+    ;;
+esac
+"""
+
+FAKE_PYTHON = r"""#!{python} -S
 import os
-import shutil
-import signal
-import subprocess
 import sys
 import time
-from pathlib import Path
 
-here = Path(__file__).resolve().parent
-tool = Path(sys.argv[0]).name
+here = os.path.dirname(os.path.realpath(__file__))
+tool = os.path.basename(sys.argv[0])
 args = sys.argv[1:]
-state = json.loads((here / "state.json").read_text())
-with (here / "log").open("a") as log:
-    log.write(json.dumps([tool, args]) + "\n")
+join = os.path.join
+
+
+def setting(name, default=None):
+    try:
+        with open(join(here, "state", name), encoding="utf-8") as handle:
+            return handle.read()
+    except FileNotFoundError:
+        return default
+
+
+def names(name):
+    return [line for line in setting(name, "").split("\n") if line]
+
+
+with open(join(here, "log"), "a", encoding="utf-8") as log:
+    log.write("\x01" + "".join(word + "\0" for word in [tool, *args]))
+
+
+def write(path, text):
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(text)
 
 
 def replace_keeping_time(path, data):
     before = os.stat(path)
-    path.write_bytes(data)
+    with open(path, "wb") as handle:
+        handle.write(data)
     os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
 
 
 def build(root):
-    if state.get("build") == "hang":
+    if setting("build") == "hang":
         time.sleep(120)
-    if not (root / "usr/src/ltp/Makefile").is_file():
+    if not os.path.isfile(join(root, "usr/src/ltp/Makefile")):
         sys.exit("the release source is not in the chroot")
-    (root / "opt/ltp/testcases/bin").mkdir(parents=True)
-    (root / "opt/ltp/Version").write_text(state.get("installed", "20260930") + "\n")
-    (root / "opt/ltp/testcases/bin/case").write_text("case")
-    for mutation in state.get("mutations", []):
+    os.makedirs(join(root, "opt/ltp/testcases/bin"))
+    write(join(root, "opt/ltp/Version"), setting("installed", "20260930") + "\n")
+    write(join(root, "opt/ltp/testcases/bin/case"), "case")
+    for mutation in names("mutations"):
         if mutation == "delete-home-source":
-            shutil.rmtree(root / "home/uml/ltp-20260529")
+            import shutil
+
+            shutil.rmtree(join(root, "home/uml/ltp-20260529"))
         elif mutation == "rewrite-keep-mtime":
-            replace_keeping_time(root / "usr/bin/tool", b"TOOL-BINARY-V2")
+            replace_keeping_time(join(root, "usr/bin/tool"), b"TOOL-BINARY-V2")
         elif mutation == "split-hardlink":
-            copy = root / "usr/bin/hl2.copy"
-            shutil.copy2(root / "usr/bin/hl2", copy)
-            (root / "usr/bin/hl2").unlink()
-            copy.rename(root / "usr/bin/hl2")
+            import shutil
+
+            copy = join(root, "usr/bin/hl2.copy")
+            shutil.copy2(join(root, "usr/bin/hl2"), copy)
+            os.unlink(join(root, "usr/bin/hl2"))
+            os.rename(copy, join(root, "usr/bin/hl2"))
         elif mutation == "chmod":
-            os.chmod(root / "etc/shadow", 0o644)
+            os.chmod(join(root, "etc/shadow"), 0o644)
         elif mutation == "chmod-root":
             os.chmod(root, 0o700)
         elif mutation == "add-file":
-            (root / "etc/new").write_text("new")
+            write(join(root, "etc/new"), "new")
         elif mutation == "retarget-link":
-            (root / "usr/bin/alias").unlink()
-            os.symlink("other", root / "usr/bin/alias")
+            os.unlink(join(root, "usr/bin/alias"))
+            os.symlink("other", join(root, "usr/bin/alias"))
         elif mutation == "remove-file":
-            (root / "etc/passwd").unlink()
+            os.unlink(join(root, "etc/passwd"))
         else:
             sys.exit("unknown mutation " + mutation)
 
 
-if tool == "git":
-    if args[0] == "clone":
-        destination = Path(args[-1])
-        destination.mkdir()
-        (destination / "Makefile").write_text("all:\n")
-    else:
-        print(state.get("commit", "a" * 40))
-elif tool == "dump.erofs":
-    print("Filesystem compr_algs:                       " + state.get("compression", "zstd"))
-    print("Filesystem inode count:                      42")
-    print("Filesystem UUID:                             00000000-0000-0000-0000-000000000000")
-elif tool == "fsck.erofs":
+if tool == "fsck.erofs":
     extraction = [arg for arg in args if arg.startswith("--extract=")]
     if not extraction:
-        sys.exit(state.get("fsck_status", 0))
-    if state.get("extract_ignores_term"):
+        sys.exit(int(setting("fsck_status", "0")))
+    if setting("extract_ignores_term"):
+        import signal
+
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    (here / "extract.pid").write_text(str(os.getpid()))
-    time.sleep(state.get("extract_sleep", 0))
-    if state.get("extract_status"):
-        sys.exit(state["extract_status"])
-    destination = Path(extraction[0].split("=", 1)[1])
-    destination.mkdir(parents=True)
-    subprocess.run(["tar", "-xpf", args[-1], "-C", str(destination)], check=True)
+    write(join(here, "extract.pid"), str(os.getpid()))
+    time.sleep(int(setting("extract_sleep", "0")))
+    if setting("extract_status"):
+        sys.exit(int(setting("extract_status")))
+    destination = extraction[0].split("=", 1)[1]
+    os.makedirs(destination)
+    os.execvp("tar", ["tar", "-xpf", args[-1], "-C", destination])
 elif tool == "mkfs.erofs":
     if args == ["--version"]:
         print("mkfs.erofs 1.8.6")
     else:
-        image, tree = args[-2], Path(args[-1])
-        drop = state.get("mkfs_drop")
-        aside = Path(image + ".dropped")
-        if drop:
-            (tree / drop).rename(aside)
-        subprocess.run(["tar", "-cf", image, "-C", str(tree), "."], check=True)
-        if drop:
-            aside.rename(tree / drop)
-elif tool == "mount":
-    pass
-elif tool == "umount":
-    if Path(args[-1]).name in state.get("umount_hangs", []):
-        time.sleep(30)
-    if Path(args[-1]).name in state.get("umount_fails", []):
-        sys.exit(32)
+        image, tree = args[-2], args[-1]
+        drop = setting("mkfs_drop")
+        if not drop:
+            os.execvp("tar", ["tar", "-cf", image, "-C", tree, "."])
+        import subprocess
+
+        aside = image + ".dropped"
+        os.rename(join(tree, drop), aside)
+        subprocess.run(["tar", "-cf", image, "-C", tree, "."], check=True)
+        os.rename(aside, join(tree, drop))
 elif tool == "unshare":
     if args[:2] != ["--net", "chroot"]:
         sys.exit("the build must run in a chroot without a network")
-    build(Path(args[2]))
-elif tool == "chroot":
-    print(state.get("audit", ""), end="")
+    build(args[2])
 else:
     sys.exit("unexpected tool " + tool)
 """
 
-TOOLS = (
-    "git",
-    "dump.erofs",
-    "fsck.erofs",
-    "mkfs.erofs",
-    "mount",
-    "umount",
-    "unshare",
-    "chroot",
-)
+SHELL_TOOLS = ("git", "dump.erofs", "mount", "umount", "chroot")
+PYTHON_TOOLS = ("fsck.erofs", "mkfs.erofs", "unshare")
+# What a scenario sets when it says nothing, for the settings the shell tools read.
+DEFAULTS = {"commit": COMMIT, "compression": "zstd", "audit": ""}
 
 
 def make_source_tree(root: pathlib.Path) -> None:
@@ -192,6 +236,18 @@ def make_source_tree(root: pathlib.Path) -> None:
     (root / "var/lib/dpkg/status").write_text("Package: bash\n")
 
 
+@functools.cache
+def source_image() -> bytes:
+    """The source image of every case: the tree above as a tar archive, made once."""
+    with tempfile.TemporaryDirectory() as directory:
+        tree = pathlib.Path(directory) / "tree"
+        tree.mkdir()
+        make_source_tree(tree)
+        archive = pathlib.Path(directory) / "rootfs.erofs"
+        subprocess.run(["tar", "-cf", str(archive), "-C", str(tree), "."], check=True)
+        return archive.read_bytes()
+
+
 def sha256_of(path: pathlib.Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -209,20 +265,21 @@ class DerivationCase(unittest.TestCase):
         self.path = pathlib.Path(self.directory.name)
         self.fakes = self.path / "fakes"
         self.fakes.mkdir()
-        script = self.fakes / "fake.py"
-        script.write_text(FAKE.replace("{python}", sys.executable), encoding="utf-8")
-        script.chmod(0o755)
-        for tool in TOOLS:
-            os.symlink("fake.py", self.fakes / tool)
+        for name, text in (
+            ("fake.sh", FAKE_SHELL),
+            ("fake.py", FAKE_PYTHON.replace("{python}", sys.executable)),
+        ):
+            script = self.fakes / name
+            script.write_text(text, encoding="utf-8")
+            script.chmod(0o755)
+        for tools, script in ((SHELL_TOOLS, "fake.sh"), (PYTHON_TOOLS, "fake.py")):
+            for tool in tools:
+                os.symlink(script, self.fakes / tool)
         self.state: dict = {}
         self.write_state()
 
-        tree = self.path / "source-tree"
-        tree.mkdir()
-        make_source_tree(tree)
         self.source = self.path / "rootfs.erofs"
-        subprocess.run(["tar", "-cf", str(self.source), "-C", str(tree), "."], check=True)
-        shutil.rmtree(tree)
+        self.source.write_bytes(source_image())
         self.manifest = self.path / "manifest.json"
         self.pin_source()
         self.release = self.path / "ltp-release.env"
@@ -263,7 +320,13 @@ class DerivationCase(unittest.TestCase):
         )
 
     def write_state(self) -> None:
-        (self.fakes / "state.json").write_text(json.dumps(self.state), encoding="utf-8")
+        """One file per setting, which is what the fake reads: a list is one entry per line."""
+        directory = self.fakes / "state"
+        shutil.rmtree(directory, ignore_errors=True)
+        directory.mkdir()
+        for name, value in {**DEFAULTS, **self.state}.items():
+            text = "\n".join(value) if isinstance(value, list) else str(value)
+            (directory / name).write_text(text, encoding="utf-8")
 
     def write_release(self, tag: str, commit: str) -> None:
         self.release.write_text(
@@ -274,7 +337,9 @@ class DerivationCase(unittest.TestCase):
         log = self.fakes / "log"
         if not log.exists():
             return []
-        return [tuple(json.loads(line)) for line in log.read_text().splitlines()]
+        records = log.read_text(encoding="utf-8").split("\x01")[1:]
+        words = [record.split("\0")[:-1] for record in records]
+        return [(call[0], call[1:]) for call in words]
 
     def derive(self, *extra: str, **state: object) -> tuple[int, str, str]:
         """Run the producer with the scenario in ``state``; return status, stdout, stderr."""
@@ -711,6 +776,9 @@ class ExtractionTests(DerivationCase):
         self.write_state()
         return self.path / "target"
 
+    def started(self) -> bool:
+        return (self.fakes / "extract.pid").exists()
+
     def alive(self) -> bool:
         pid = int((self.fakes / "extract.pid").read_text())
         try:
@@ -719,11 +787,30 @@ class ExtractionTests(DerivationCase):
             return False
         return True
 
+    @contextlib.contextmanager
+    def deadline_passes_once_started(self) -> Iterator[None]:
+        """Run the extraction's clock an hour ahead from the moment the fake has started.
+
+        The deadline is then met as soon as the extraction runs, however long the
+        host takes to start the fake, and the test waits for no wall time.
+        """
+        clock = types.SimpleNamespace(
+            monotonic=lambda: time.monotonic() + (3600 if self.started() else 0)
+        )
+        with (
+            mock.patch.object(derive, "time", clock),
+            mock.patch.object(derive, "POLL_SECONDS", 0.05),
+        ):
+            yield
+
     def test_an_extraction_past_its_deadline_is_ended(self) -> None:
         target = self.stuck()
         started = time.monotonic()
-        with self.assertRaisesRegex(derive.DerivationError, "in time"):
-            derive.extract(self.source, target, 0, timeout=1.5)
+        with (
+            self.deadline_passes_once_started(),
+            self.assertRaisesRegex(derive.DerivationError, "in time"),
+        ):
+            derive.extract(self.source, target, 0, timeout=60)
         self.assertLess(time.monotonic() - started, 30)
         self.assertFalse(self.alive())
 
@@ -731,18 +818,19 @@ class ExtractionTests(DerivationCase):
         target = self.stuck(extract_ignores_term=True)
         started = time.monotonic()
         with (
-            mock.patch.object(derive, "TERMINATE_GRACE", 0.5),
+            mock.patch.object(derive, "TERMINATE_GRACE", 0.2),
+            self.deadline_passes_once_started(),
             self.assertRaisesRegex(derive.DerivationError, "in time"),
         ):
-            derive.extract(self.source, target, 0, timeout=1.5)
+            derive.extract(self.source, target, 0, timeout=60)
         self.assertLess(time.monotonic() - started, 30)
         self.assertFalse(self.alive())
 
     def test_an_extraction_that_runs_the_host_out_of_space_is_ended(self) -> None:
         target = self.stuck()
-        self.free.side_effect = lambda path: 0
+        self.free.side_effect = lambda path: 0 if self.started() else BIG
         with (
-            mock.patch.object(derive, "POLL_SECONDS", 1.5),
+            mock.patch.object(derive, "POLL_SECONDS", 0.05),
             self.assertRaisesRegex(derive.DerivationError, "would leave less than"),
         ):
             derive.extract(self.source, target, 1 << 30, timeout=60)
