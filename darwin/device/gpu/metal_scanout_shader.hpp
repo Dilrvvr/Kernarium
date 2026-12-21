@@ -40,6 +40,32 @@ static_assert(sizeof(ShaderScanoutSampling) == 40);
  * one layer. */
 [[nodiscard]] bool scanoutPassSamples(id<MTLTexture> texture) noexcept;
 
+/* Whether the pass reads a texture of this pixel format as float: the 8-bit
+ * and the ten-bit unsigned-normalised formats a scanout is shown in, which
+ * MetalReadback names too. Any other format (an integer one, say) is not
+ * bound to the pass's float texture. */
+[[nodiscard]] constexpr bool scanoutPassFormat(MTLPixelFormat format) noexcept
+{
+    switch (format) {
+    case MTLPixelFormatBGRA8Unorm:
+    case MTLPixelFormatBGRA8Unorm_sRGB:
+    case MTLPixelFormatRGBA8Unorm:
+    case MTLPixelFormatRGBA8Unorm_sRGB:
+    case MTLPixelFormatRGB10A2Unorm:
+    case MTLPixelFormatBGR10A2Unorm:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* Whether the pass can bind this texture as the float texture its fragment
+ * stage reads: one it samples (scanoutPassSamples), that shaders may read
+ * (MTLTextureUsageShaderRead) and of a scanoutPassFormat. A scanout whose
+ * texture is not is read on the CPU: a Virgl scanout is read back from the
+ * renderer, a Venus Metal heap image has no pixels there and shows black. */
+[[nodiscard]] bool scanoutPassBinds(id<MTLTexture> texture) noexcept;
+
 /* How the pass samples a scanout stored in this texture, or nothing when the
  * scanout's rectangle cannot be sampled from it. */
 [[nodiscard]] std::optional<ScanoutSampling> scanoutPassSampling(
@@ -107,6 +133,22 @@ inline bool awaitCompleted(
 {
     return format == MTLPixelFormatRGB10A2Unorm ||
         format == MTLPixelFormatBGR10A2Unorm;
+}
+
+/* The format a scanout is drawn in when it cannot be copied as it is: the
+ * source's own encoding, so an sRGB texture stays comparable to a copied one.
+ * A ten-bit source is drawn at ten bits (RGB10A2Unorm, which keeps them for
+ * the one rounding) only where the guest declared a 10-bit scanout
+ * (MetalScanout::tenBitAllowed); any other scanout is drawn at 8 bits. */
+[[nodiscard]] inline MTLPixelFormat scanoutDrawnFormat(
+    MTLPixelFormat source, bool tenBitAllowed) noexcept
+{
+    if (tenBitAllowed && isTenBitPixelFormat(source))
+        return MTLPixelFormatRGB10A2Unorm;
+    return source == MTLPixelFormatBGRA8Unorm_sRGB ||
+            source == MTLPixelFormatRGBA8Unorm_sRGB ?
+        MTLPixelFormatBGRA8Unorm_sRGB :
+        MTLPixelFormatBGRA8Unorm;
 }
 
 /* The pass for one colour attachment format. A one-layer 2D-array texture
