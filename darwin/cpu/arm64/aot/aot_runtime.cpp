@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "cpu/arm64/aot/aot_runtime.hpp"
 #include "cpu/arm64/aot/aot_cross_access.hpp"
+#include "cpu/arm64/aot/aot_displaced_disposition.hpp"
 #include "cpu/arm64/aot/aot_start_line.hpp"
 
 #include "cpu/arm64/aot/shared_verdicts.hpp"
@@ -536,10 +537,16 @@ std::atomic<int> g_state{-1};
  * has not, until that entry puts the handler over SIGILL, then on. The
  * decision is the entry's, not a session's start: whatever enables rewritten
  * code reaches the same answer. */
-enum : int { catch_unset = 0, catch_pending = 1, catch_on = 2, catch_off = 3 };
+enum : int {
+	catch_unset = 0,
+	catch_pending = 1,
+	catch_on = 2,
+	catch_off = 3,
+	/* The host needs the handler and it could not be put in place: no entry. */
+	catch_refused = 4,
+};
 std::atomic<int> g_catch{catch_unset};
-void begin_catching() noexcept;
-void end_catching() noexcept;
+void restart_catching() noexcept;
 
 /* What Binder::find answered: an entry, or why it found none. */
 enum class FindResult : unsigned {
@@ -1683,7 +1690,7 @@ bool select(::uml::cpu::AotSelection selection,
 	 * the next one afresh): a launch under
 	 * `automatic` then runs on the engine, which is always correct, and one
 	 * that insists on it does not start. */
-	begin_catching();
+	restart_catching();
 	auto state = g_state.load(std::memory_order_relaxed);
 	for (;;) {
 		if (state < 0) {
@@ -1721,7 +1728,7 @@ bool select(::uml::cpu::AotSelection selection,
 void end_session() noexcept
 {
 	g_state.store(-1, std::memory_order_relaxed);
-	end_catching();
+	restart_catching();
 }
 
 int choice() noexcept
@@ -2766,18 +2773,18 @@ namespace {
  *
  * Only a host without the extension has the handler, and only its first entry
  * of a boot puts it over SIGILL. It acts for a synchronous trap of an
- * undefined instruction (the syndrome the CPU saved in the context: Darwin
- * gives a SIGILL that was sent the same si_code and si_pid as a trap, so
- * neither says which it is) at a word that native_site() names as the first
- * of a guest instruction's own and that is one of the six I8MM forms, with the
- * stack frame of an entry of a CpuState that has entered. Every other SIGILL
- * goes on to the disposition it had before the first entry, as if the handler
- * were not there (pass_on()).
+ * undefined instruction, which the syndrome the CPU saved in the context shows
+ * exactly (is_undefined_instruction(); Darwin gives a SIGILL that was sent the
+ * same si_code and si_pid as a trap, so neither says which it is), at a word
+ * that native_site() names as the first of a guest instruction's own and that
+ * is one of the six I8MM forms, on the stack of an active entry. Every other
+ * SIGILL goes on to the disposition it had before the first entry, as if the
+ * handler were not there (pass_on()).
  *
  * The handler path holds no lock and makes no allocation, no library call
  * beyond the signal calls, and no thread-local access (the first access of a
- * thread to one calls the allocator): what it knows of the entries is in
- * fixed tables of atomics. It returns through the signal return, which
+ * thread to one calls the allocator): what it knows of the entries is in a
+ * fixed table of atomics. It returns through the signal return, which
  * restores the thread's own signal mask: a fault signal that stays blocked
  * makes the thread run the instruction again forever, and a jump out of a
  * handler resets the mask of every thread. */
@@ -2797,16 +2804,50 @@ constexpr std::uintptr_t lowest_stack_address = 0x10000;
  * with the extension takes the fault too. Never set in a product. */
 constexpr bool illegal_stand_in = UML_AOT_ILLEGAL_STAND_IN != 0;
 
-/* The exception class of the syndrome (ESR_EL1.EC) the CPU saved in the
- * context of a fault: 0 for an instruction that is undefined. A signal that is
- * sent finds the syndrome of the last system call there. */
+/* The syndrome (ESR_EL1) the CPU saved in the context of a fault, and its
+ * exception class (the top six bits). A SIGILL that was sent finds there the
+ * syndrome the core took last: a system call, mostly. */
 constexpr std::uint32_t syndrome_class_shift = 26;
-constexpr std::uint32_t syndrome_undefined_instruction = 0;
+constexpr std::uint32_t syndrome_undefined_instruction = 0x0200'0000;
+/* The other classes in which Darwin raises SIGILL for an instruction the
+ * thread ran: a trapped WFI or WFE, an access to SIMD and floating point, a
+ * trapped MSR or MRS, an access to SME that the thread may not make, and a
+ * trapped floating-point exception. */
+constexpr std::uint32_t class_wait_trap = 0x01;
+constexpr std::uint32_t class_simd_fp_access = 0x07;
+constexpr std::uint32_t class_system_register_trap = 0x18;
+constexpr std::uint32_t class_sme_access = 0x1d;
+constexpr std::uint32_t class_fp_exception = 0x2c;
 
-[[nodiscard]] bool is_trap(const ucontext_t &context) noexcept
+/* Whether the syndrome is that of an undefined instruction: class 0, a 32-bit
+ * instruction and no syndrome bits. A zero syndrome (a core that has taken
+ * nothing) is not. The syndrome is the one the core took last, so a SIGILL
+ * sent from outside that arrives by interrupt on a core whose last trap was
+ * an undefined instruction, at a thread that stands on one of the six words
+ * of an entry, is answered as the guest's. That one case is accepted: telling
+ * it apart takes a Mach exception port, which a debugger and the crash
+ * reporter own, and a bigger mechanism than the case. */
+[[nodiscard]] bool is_undefined_instruction(std::uint32_t syndrome) noexcept
 {
-	return (context.uc_mcontext->__es.__esr >> syndrome_class_shift) ==
-		syndrome_undefined_instruction;
+	return syndrome == syndrome_undefined_instruction;
+}
+
+/* Whether the signal is a trap of an instruction the thread ran: the
+ * undefined instruction, or one of the other classes that raise SIGILL. */
+[[nodiscard]] bool is_instruction_trap(std::uint32_t syndrome) noexcept
+{
+	if (is_undefined_instruction(syndrome))
+		return true;
+	switch (syndrome >> syndrome_class_shift) {
+	case class_wait_trap:
+	case class_simd_fp_access:
+	case class_system_register_trap:
+	case class_sme_access:
+	case class_fp_exception:
+		return true;
+	default:
+		return false;
+	}
 }
 
 /* The code address the saved context takes for its PC (a pointer authenticated
@@ -2822,29 +2863,43 @@ constexpr std::uint32_t syndrome_undefined_instruction = 0;
 #endif
 }
 
-/* ---- The CpuStates that enter. ----
+/* ---- The entries that are active. ----
  *
- * The handler takes the frame at the thread's stack for an entry's only if
- * the CpuState it names is one of these and that CpuState is in an entry whose
- * frame this stack is within reach of: a table of 256 that the hash of the
- * address finds, probed in line, which an entry reads with one load and the
- * handler reads without a lock. A slot is written once (nothing leaves the
- * table until the session ends, when no thread is in an entry). `frame` is
- * the address of the frame of the entry that runs, or 0, written by the
- * thread that enters; `caught` is set by the handler on that thread and read
- * by its entry when it returns. */
-struct Entrant final {
-	std::atomic<const void *> cpu{nullptr};
+ * An entry on a host that answers the fault holds a slot of this table for as
+ * long as it runs. `frame` is the address of the frame of the entry (never 0
+ * for a held slot; its low bit is set by the handler when it redirected the
+ * unit's exit for a trap) and `cpu` the CpuState the entry runs. The handler
+ * takes the stack at the fault for an entry's only if it lies just below the
+ * frame of a held slot, and reads that stack only then. An entry claims a slot
+ * with one compare-and-swap, at the slot its CpuState hashes to or the next
+ * free one, and gives it back when it returns: nothing else writes a slot, and
+ * nothing clears the table. A jump out of a handler past the entry leaves its
+ * slot held (nothing in the runtime does that).
+ *
+ * A guest has at most 64 vCPUs, one carrier thread each (a CpuState belongs
+ * to a carrier, and Linux tasks migrate between carriers on their own stacks),
+ * and a carrier is in one entry at a time: 256 slots serve four guests at
+ * once. A call that finds no free slot does not enter. A slot has the 128
+ * bytes of a cache line of the host to itself, so that carriers do not share
+ * one. */
+struct alignas(128) Entrant final {
 	std::atomic<std::uintptr_t> frame{0};
-	std::atomic<bool> caught{false};
+	std::atomic<const void *> cpu{nullptr};
 };
 static_assert(std::atomic<const void *>::is_always_lock_free);
 static_assert(std::atomic<std::uintptr_t>::is_always_lock_free);
-static_assert(std::atomic<bool>::is_always_lock_free);
-/* The stack of the unit's frame lies this far below the entry's own frame at
- * most: the entry's locals, and the frame ENTER pushes (0x110 or 0x120). */
+static_assert(sizeof(Entrant) == 128);
+constexpr std::uintptr_t entrant_caught = 1;
+/* The unit's frame (the 0x110 bytes ENTER pushes, 0x120 when it counts) lies
+ * below the frame of the entry's own function, this far at least and this far
+ * at most: the entry's locals and the registers it saves. */
+constexpr std::uintptr_t entry_frame_least = 0x110;
 constexpr std::uintptr_t entry_frame_reach = 0x800;
-constexpr unsigned entrant_bits = 8;
+#ifndef UML_AOT_ENTRANT_BITS
+#define UML_AOT_ENTRANT_BITS 8
+#endif
+/* The table has 2^bits slots. A test build makes it small, to fill it. */
+constexpr unsigned entrant_bits = UML_AOT_ENTRANT_BITS;
 constexpr std::size_t entrant_slots = std::size_t{1} << entrant_bits;
 constinit Entrant g_entrants[entrant_slots]{};
 
@@ -2855,71 +2910,53 @@ constinit Entrant g_entrants[entrant_slots]{};
 		(64 - entrant_bits));
 }
 
-/* Where `cpu` is in the table, or null. A reader only: the probe ends at the
- * first free slot. */
-[[nodiscard]] Entrant *find_entrant(const void *cpu) noexcept
+[[nodiscard]] bool claim_slot(Entrant &slot, const void *cpu,
+	std::uintptr_t frame) noexcept
+{
+	std::uintptr_t free = 0;
+	if (!slot.frame.compare_exchange_strong(free, frame,
+		    std::memory_order_acquire, std::memory_order_relaxed))
+		return false;
+	slot.cpu.store(cpu, std::memory_order_relaxed);
+	return true;
+}
+
+/* The slot after the home one that is free, or null where the table is full. */
+[[gnu::noinline]] Entrant *claim_elsewhere(const void *cpu,
+	std::uintptr_t frame) noexcept
 {
 	auto index = entrant_home(cpu);
-	for (std::size_t probe = 0; probe < entrant_slots; ++probe) {
-		auto &slot = g_entrants[index];
-		const void *held = slot.cpu.load(std::memory_order_acquire);
-		if (held == cpu)
-			return &slot;
-		if (held == nullptr)
-			return nullptr;
+	for (std::size_t probe = 1; probe < entrant_slots; ++probe) {
 		index = (index + 1) % entrant_slots;
+		auto &slot = g_entrants[index];
+		if (slot.frame.load(std::memory_order_relaxed) == 0 &&
+		    claim_slot(slot, cpu, frame))
+			return &slot;
 	}
 	return nullptr;
 }
 
-/* The slot of `cpu`, taken at its first entry. Null where the table is full:
- * that CpuState's illegal instruction goes on as it did. */
-[[gnu::noinline]] Entrant *take_entrant(const void *cpu) noexcept
-{
-	auto index = entrant_home(cpu);
-	for (std::size_t probe = 0; probe < entrant_slots; ++probe) {
-		auto &slot = g_entrants[index];
-		const void *held = slot.cpu.load(std::memory_order_acquire);
-		if (held == nullptr &&
-		    slot.cpu.compare_exchange_strong(held, cpu, std::memory_order_acq_rel))
-			return &slot;
-		if (held == cpu)
-			return &slot;
-		index = (index + 1) % entrant_slots;
-	}
-	return nullptr;
-}
-
-[[nodiscard]] Entrant *entrant_of(const void *cpu) noexcept
+[[nodiscard]] Entrant *claim_entrant(const void *cpu,
+	std::uintptr_t frame) noexcept
 {
 	auto &home = g_entrants[entrant_home(cpu)];
-	if (home.cpu.load(std::memory_order_relaxed) == cpu) [[likely]]
+	if (claim_slot(home, cpu, frame)) [[likely]]
 		return &home;
-	return take_entrant(cpu);
+	return claim_elsewhere(cpu, frame);
 }
 
-/* ---- The disposition SIGILL had. ----
- *
- * A record is written once, under the lock, before the handler is put over
- * it, and the newest is the one the handler reads; the older ones stay for
- * a handler that is still reading them. */
-constexpr unsigned displaced_records = 4;
-constinit struct sigaction g_displaced[displaced_records]{};
-std::atomic<unsigned> g_displaced_count{0};
+/* The entry has returned: the slot is free again. Whether the handler sent the
+ * unit's exit for a trap. */
+[[nodiscard]] bool release_entrant(Entrant &slot) noexcept
+{
+	const auto word = slot.frame.load(std::memory_order_relaxed);
+	slot.frame.store(0, std::memory_order_release);
+	return (word & entrant_caught) != 0;
+}
+
+/* ---- The disposition SIGILL had. ---- */
+constinit DispositionRing<16> g_displaced;
 [[clang::no_destroy]] constinit std::mutex g_sigill_lock;
-
-void publish_displaced(const struct sigaction &previous) noexcept
-{
-	const auto next = g_displaced_count.load(std::memory_order_relaxed) + 1;
-	g_displaced[next % displaced_records] = previous;
-	g_displaced_count.store(next, std::memory_order_release);
-}
-
-[[nodiscard]] struct sigaction displaced_now() noexcept
-{
-	return g_displaced[g_displaced_count.load(std::memory_order_acquire) %
-		displaced_records];
-}
 
 void restore_default_disposition() noexcept
 {
@@ -2943,19 +2980,22 @@ void restore_default_disposition() noexcept
  *                SA_RESETHAND is not carried out, as the kernel does not for
  *                SIGILL.
  * SIG_DFL and SIG_IGN are told by the handler's own value, whether or not
- * SA_SIGINFO is set. */
+ * SA_SIGINFO is set. `trap` is whether the signal is the trap of an
+ * instruction the thread ran (is_instruction_trap()). */
 void pass_on(int signal_number, siginfo_t *information, void *context,
 	bool trap) noexcept
 {
 	const int saved_errno = errno;
-	const struct sigaction displaced = displaced_now();
+	const struct sigaction displaced = g_displaced.newest();
 	if (displaced.sa_handler == SIG_DFL) {
 		restore_default_disposition();
 		if (!trap)
 			(void)pthread_kill(pthread_self(), SIGILL);
+		errno = saved_errno;
 	} else if (displaced.sa_handler == SIG_IGN) {
 		if (trap)
 			restore_default_disposition();
+		errno = saved_errno;
 	} else {
 		if ((displaced.sa_flags & SA_NODEFER) == 0 ||
 		    sigismember(&displaced.sa_mask, SIGILL) == 1) {
@@ -2964,17 +3004,19 @@ void pass_on(int signal_number, siginfo_t *information, void *context,
 			sigaddset(&block, SIGILL);
 			(void)pthread_sigmask(SIG_BLOCK, &block, nullptr);
 		}
+		/* The handler sees the errno of the thread, and leaves its own. */
+		errno = saved_errno;
 		if ((displaced.sa_flags & SA_SIGINFO) != 0)
 			displaced.sa_sigaction(signal_number, information, context);
 		else
 			displaced.sa_handler(signal_number);
 	}
-	errno = saved_errno;
 }
 
 /* Whether the trap at `offset` in the blob is the guest's illegal instruction,
  * and if it is the exit of the unit, redirected to. The cheap rejections come
- * first, and the frame of the stack last. */
+ * first; the stack is read only once it lies in the frame of an active entry,
+ * and that entry's slot is marked for the entry to find. */
 [[nodiscard]] bool take_illegal(ucontext_t &context, std::size_t offset) noexcept
 {
 	const auto size = static_cast<std::size_t>(uml_aot_blob_end - uml_aot_blob);
@@ -2987,22 +3029,30 @@ void pass_on(int signal_number, siginfo_t *information, void *context,
 	if (!native_site(uml_aot_blob, size, offset, site))
 		return false;
 	auto &state = context.uc_mcontext->__ss;
-	/* The stack of the entry the thread made: nothing else the thread runs at
-	 * this word has that frame. */
 	const auto sp = static_cast<std::uintptr_t>(arm_thread_state64_get_sp(state));
 	if (sp < lowest_stack_address || (sp & 15U) != 0)
 		return false;
-	std::uint64_t cpu_slot;
-	std::memcpy(&cpu_slot, reinterpret_cast<const void *>(sp + slot_cpu),
-		sizeof(cpu_slot));
-	const auto entrant = find_entrant(reinterpret_cast<const void *>(
-		static_cast<std::uintptr_t>(cpu_slot)));
-	if (entrant == nullptr)
+	bool held = false;
+	for (auto &slot : g_entrants) {
+		const auto frame =
+			slot.frame.load(std::memory_order_acquire) & ~entrant_caught;
+		if (frame == 0 || sp >= frame || frame - sp < entry_frame_least ||
+		    frame - sp > entry_frame_reach)
+			continue;
+		/* The stack is the entry's: the unit's frame holds the CpuState the
+		 * entry runs. */
+		std::uint64_t cpu_slot;
+		std::memcpy(&cpu_slot, reinterpret_cast<const void *>(sp + slot_cpu),
+			sizeof(cpu_slot));
+		if (reinterpret_cast<const void *>(
+			    static_cast<std::uintptr_t>(cpu_slot)) !=
+		    slot.cpu.load(std::memory_order_relaxed))
+			continue;
+		slot.frame.fetch_or(entrant_caught, std::memory_order_relaxed);
+		held = true;
+	}
+	if (!held)
 		return false;
-	const auto frame = entrant->frame.load(std::memory_order_relaxed);
-	if (frame == 0 || sp >= frame || frame - sp > entry_frame_reach)
-		return false;
-	entrant->caught.store(true, std::memory_order_relaxed);
 	state.__x[t0_register] = site.guest_offset;
 	arm_thread_state64_set_pc_fptr(state,
 		code_pointer(uml_aot_blob + site.unit_offset + step_exit_offset));
@@ -3013,8 +3063,8 @@ void on_illegal_instruction(int signal_number, siginfo_t *information,
 	void *context)
 {
 	auto &interrupted = *static_cast<ucontext_t *>(context);
-	const bool trap = is_trap(interrupted);
-	if (trap) {
+	const std::uint32_t syndrome = interrupted.uc_mcontext->__es.__esr;
+	if (is_undefined_instruction(syndrome)) {
 		const auto pc = static_cast<std::uintptr_t>(
 			arm_thread_state64_get_pc(interrupted.uc_mcontext->__ss));
 		const auto begin = reinterpret_cast<std::uintptr_t>(uml_aot_blob);
@@ -3022,60 +3072,49 @@ void on_illegal_instruction(int signal_number, siginfo_t *information,
 		if (pc >= begin && pc < end && take_illegal(interrupted, pc - begin))
 			return;
 	}
-	pass_on(signal_number, information, context, trap);
+	pass_on(signal_number, information, context,
+		is_instruction_trap(syndrome));
 }
 
-[[nodiscard]] bool is_the_handler(const struct sigaction &disposition) noexcept
-{
-	return (disposition.sa_flags & SA_SIGINFO) != 0 &&
-		disposition.sa_sigaction == on_illegal_instruction;
-}
+/* The signal calls the handler is put over SIGILL with. */
+struct SigillCalls final {
+	[[nodiscard]] int read(struct sigaction *seen) const noexcept
+	{
+		return sigaction(SIGILL, nullptr, seen);
+	}
+	[[nodiscard]] int replace(const struct sigaction &action,
+		struct sigaction *previous) const noexcept
+	{
+		return sigaction(SIGILL, &action, previous);
+	}
+};
 
-[[nodiscard]] bool same_disposition(const struct sigaction &a,
-	const struct sigaction &b) noexcept
+/* Under g_sigill_lock: the state the boot is in from here, which is returned. */
+int settle_catching(int state) noexcept
 {
-	return a.sa_sigaction == b.sa_sigaction && a.sa_flags == b.sa_flags &&
-		a.sa_mask == b.sa_mask;
+	g_catch.store(state, std::memory_order_release);
+	return state;
 }
 
 /* Make the handler SIGILL's, once for each boot of a process: the kernel sets
  * its own handler when it starts, after the choice this follows, so the first
- * entry of a boot is the first time the handler can be put over it. The
- * disposition it replaces is read by the call that replaces it. */
-[[gnu::noinline]] void install_illegal_handler() noexcept
+ * entry of a boot is the first time the handler can be put over it
+ * (put_handler_over() reads the disposition it replaces, and records it before
+ * the handler is there). Returns the state of the boot: on, once the handler
+ * stands (a state that another thread or a reset of the boot changed before
+ * this ran is returned as it is), and refused where it cannot be put there. */
+[[gnu::noinline]] int install_illegal_handler() noexcept
 {
 	const std::lock_guard guard{g_sigill_lock};
-	if (g_catch.load(std::memory_order_relaxed) != catch_pending)
-		return;
-	struct sigaction seen {};
-	if (sigaction(SIGILL, nullptr, &seen) != 0) {
-		g_catch.store(catch_off, std::memory_order_release);
-		return;
-	}
-	for (unsigned attempt = 0; attempt < 3 && !is_the_handler(seen); ++attempt) {
-		/* What a fault outside the blob goes to is in place before the
-		 * handler is. */
-		publish_displaced(seen);
-		struct sigaction action {};
-		action.sa_sigaction = on_illegal_instruction;
-		action.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER |
-			(seen.sa_flags & SA_RESTART);
-		action.sa_mask = seen.sa_mask;
-		sigdelset(&action.sa_mask, SIGILL);
-		struct sigaction previous {};
-		if (sigaction(SIGILL, &action, &previous) != 0) {
-			g_catch.store(catch_off, std::memory_order_release);
-			return;
-		}
-		if (same_disposition(previous, seen))
-			break;
-		/* Another thread changed it between the two calls: what was really
-		 * there is what the handler passes on. */
-		seen = previous;
-	}
-	if (!is_the_handler(seen))
-		publish_displaced(seen);
-	g_catch.store(catch_on, std::memory_order_release);
+	if (const int state = g_catch.load(std::memory_order_relaxed);
+	    state != catch_pending)
+		return state;
+	SigillCalls calls;
+	return settle_catching(
+		put_handler_over(calls, g_displaced, on_illegal_instruction) ==
+				Installed::over
+			? catch_on
+			: catch_refused);
 }
 
 /* The first entry of a boot decides, once, whether this boot answers a trap
@@ -3093,26 +3132,29 @@ void on_illegal_instruction(int signal_number, siginfo_t *information,
 }
 
 /* The runtime's calls at the start and end of a session: the next boot
- * decides afresh. */
-void begin_catching() noexcept
+ * decides afresh. Under the lock, so that a first entry that is putting the
+ * handler over SIGILL has finished first. */
+void restart_catching() noexcept
 {
+	const std::lock_guard guard{g_sigill_lock};
 	g_catch.store(catch_unset, std::memory_order_release);
 }
 
-void end_catching() noexcept
+/* The state of the boot for an entry that is not on a host that never
+ * answers: decides it and puts the handler in place when it is the first. */
+[[gnu::noinline]] int catching_state(int state) noexcept
 {
-	g_catch.store(catch_unset, std::memory_order_release);
-	for (auto &slot : g_entrants) {
-		slot.cpu.store(nullptr, std::memory_order_relaxed);
-		slot.frame.store(0, std::memory_order_relaxed);
-		slot.caught.store(false, std::memory_order_relaxed);
-	}
+	if (state == catch_unset)
+		state = decide_catching();
+	if (state == catch_pending)
+		state = install_illegal_handler();
+	return state;
 }
 
 } // namespace
 
-EnterResult enter(CpuState &cpu, ::uml::memory::Tlb &tlb, const Hit &hit,
-	std::uint64_t budget, const CrossTable &table) noexcept
+std::optional<EnterResult> enter(CpuState &cpu, ::uml::memory::Tlb &tlb,
+	const Hit &hit, std::uint64_t budget, const CrossTable &table) noexcept
 {
 	using Entry = EnterResult (*)(CpuState *, void *, std::uint64_t,
 		const void *, std::uint64_t, const CrossTable *,
@@ -3121,8 +3163,8 @@ EnterResult enter(CpuState &cpu, ::uml::memory::Tlb &tlb, const Hit &hit,
 	if (static_cast<const void *>(tlb.entries.data()) !=
 	    static_cast<const void *>(&tlb))
 		std::abort();
-	const auto function = reinterpret_cast<Entry>(
-		const_cast<std::uint8_t *>(uml_aot_blob) + directory().enter);
+	const auto function = reinterpret_cast<Entry>(code_pointer(
+		uml_aot_blob + directory().enter));
 	UML_AOT_COUNT(enters, 1);
 	UML_AOT_SAMPLE_STACK();
 #if UML_AOT_DIAGNOSTICS
@@ -3140,36 +3182,27 @@ EnterResult enter(CpuState &cpu, ::uml::memory::Tlb &tlb, const Hit &hit,
 	const auto began = timed ?
 		clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) : 0;
 #endif
-	/* A host that has FEAT_I8MM never takes the fault: this is all it does. */
+	/* A host that has FEAT_I8MM never takes the fault: this is all it does.
+	 * One that does enters only with the handler in place and a slot for the
+	 * entry; where it has neither, the engine runs the code. */
 	Entrant *entrant = nullptr;
-	if (auto catching = g_catch.load(std::memory_order_acquire);
+	if (const auto catching = g_catch.load(std::memory_order_acquire);
 	    catching != catch_off) [[unlikely]] {
-		if (catching == catch_unset)
-			catching = decide_catching();
-		if (catching != catch_off) {
-			if (catching == catch_pending)
-				install_illegal_handler();
-			entrant = entrant_of(&cpu);
-		}
+		if (catching_state(catching) != catch_on)
+			return std::nullopt;
+		entrant = claim_entrant(&cpu, reinterpret_cast<std::uintptr_t>(
+			__builtin_frame_address(0)));
+		if (entrant == nullptr)
+			return std::nullopt;
 	}
-	const auto outer = entrant != nullptr ?
-		entrant->frame.load(std::memory_order_relaxed) : std::uintptr_t{0};
-	if (entrant != nullptr)
-		entrant->frame.store(
-			reinterpret_cast<std::uintptr_t>(__builtin_frame_address(0)),
-			std::memory_order_relaxed);
+	std::atomic_signal_fence(std::memory_order_acq_rel);
 	auto result = function(&cpu, &tlb, hit.bias, hit.native, budget,
 		&table, hit.pages);
-	if (entrant != nullptr) {
-		entrant->frame.store(outer, std::memory_order_relaxed);
-		/* The handler left through the unit's exit for an engine step. */
-		if (result.reason == Reason::step) [[unlikely]] {
-			if (entrant->caught.load(std::memory_order_relaxed)) {
-				entrant->caught.store(false, std::memory_order_relaxed);
-				result.reason = Reason::illegal;
-			}
-		}
-	}
+	std::atomic_signal_fence(std::memory_order_acq_rel);
+	/* The handler left through the unit's exit for an engine step. */
+	if (entrant != nullptr && release_entrant(*entrant) &&
+	    result.reason == Reason::step) [[unlikely]]
+		result.reason = Reason::illegal;
 #if UML_AOT_DIAGNOSTICS
 	if (timed) {
 		const auto spent =

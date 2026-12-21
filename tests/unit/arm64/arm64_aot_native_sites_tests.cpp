@@ -15,6 +15,7 @@
 #include <cstring>
 #include <fstream>
 #include <set>
+#include <vector>
 
 extern "C" const std::uint8_t uml_aot_blob[];
 extern "C" const std::uint8_t uml_aot_blob_end[];
@@ -189,6 +190,60 @@ bool no_other_word_is_a_site(const char *list)
 	return true;
 }
 
+/* A word that has the bits of one of the six forms where the rewriter put no
+ * instruction's own (a literal, an immediate it keeps in the code) is not a
+ * site, whatever its bits say: the accepted blob has no such word, so the
+ * forms are put into a copy of it, one at a time, at the words of an
+ * instruction's expansion after its own word, up to where the next
+ * instruction's own word and what it puts before it begin. */
+bool a_form_literal_that_is_not_an_instructions_own_is_not_a_site()
+{
+	std::vector<std::uint8_t> copy(uml_aot_blob, uml_aot_blob_end);
+	const auto size = copy.size();
+	const auto count = word_at(header_library_count);
+	constexpr std::uint32_t forms[] = {
+		0x0f00f000U, 0x4f80f3ffU, 0x0e809c00U, 0x4e80a400U, 0x4e80afffU};
+	/* The most a unit puts before an instruction's own word: the charge
+	 * (three words) and the count (four). */
+	constexpr std::size_t prefix_bytes = 28;
+	constexpr std::size_t scanned_words = 20000;
+	aot::NativeSite site{};
+	std::size_t patched = 0;
+	for (std::uint32_t library = 0; library < count; ++library) {
+		const auto unit = word_at(record_of(library) + record_unit_offset);
+		const auto table = word_at(record_of(library) + record_table_offset);
+		const auto end = std::min<std::size_t>(table, unit + 4 * scanned_words);
+		std::size_t own = 0;
+		for (std::size_t at = unit; at + 4 <= end; at += 4) {
+			if (!aot::native_site(copy.data(), size, at, site))
+				continue;
+			/* `own` and `at` are the own words of two instructions. */
+			if (own != 0) {
+				for (auto inner = own + 4; inner + prefix_bytes < at;
+				     inner += 4) {
+					std::uint32_t kept;
+					std::memcpy(&kept, copy.data() + inner, sizeof(kept));
+					for (const auto form : forms) {
+						std::memcpy(copy.data() + inner, &form, sizeof(form));
+						require(!aot::native_site(
+							copy.data(), size, inner, site));
+						++patched;
+					}
+					std::memcpy(copy.data() + inner, &kept, sizeof(kept));
+				}
+			}
+			own = at;
+		}
+	}
+	for (const auto form : forms)
+		require(aot::is_native_i8mm_word(form));
+	require(patched > 0);
+	std::printf("%zu words with the bits of a native form put where no "
+		    "instruction's own is: none is a site\n",
+		patched);
+	return true;
+}
+
 /* The words a unit puts before an instruction's own (the charge of the
  * budget, the count of retired instructions) are not it. */
 bool the_words_before_a_site_are_not_a_site(const char *list)
@@ -281,6 +336,7 @@ int main(int argc, char **argv)
 	if (!the_six_forms_are_the_native_forms() ||
 		!every_site_of_the_blob_is_found(argv[1]) ||
 		!no_other_word_is_a_site(argv[1]) ||
+		!a_form_literal_that_is_not_an_instructions_own_is_not_a_site() ||
 		!the_words_before_a_site_are_not_a_site(argv[1]) ||
 		!a_guest_offset_has_one_word(argv[1]) ||
 		!other_offsets_are_not_found())

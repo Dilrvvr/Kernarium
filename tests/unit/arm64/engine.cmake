@@ -122,6 +122,18 @@ if(TARGET uml_arm64_aot_runtime_illegal_test)
     target_link_libraries(uml_arm64_aot_illegal_tests PRIVATE UML::CpuContract)
     add_dependencies(uml_arm64_aot_illegal_tests uml_aot_illegal_test_inputs)
 
+    # The handler's decisions (the syndrome, the stack) and the table of the
+    # entries it answers for, which has four slots in this runtime.
+    uml_add_arm64_unit_test(
+        aot_illegal_entries
+        WITHOUT_HARNESS
+        TIMEOUT 120
+        OBJECTS ${_aot_illegal_test_objects}
+        ARGS ${_uml_aot_illegal_dir}/libaotfixture.so ${_uml_aot_illegal_dir}/i8mm_sites.txt
+    )
+    target_link_libraries(uml_arm64_aot_illegal_entries_tests PRIVATE UML::CpuContract)
+    add_dependencies(uml_arm64_aot_illegal_entries_tests uml_aot_illegal_test_inputs)
+
     # The product's runtime against the same blob as it is: the host decides.
     set(_aot_illegal_host_objects ${UML_ARM64_STATIC_TEST_OBJECTS})
     list(APPEND _aot_illegal_host_objects $<TARGET_OBJECTS:uml_arm64_aot_illegal_host_blob>)

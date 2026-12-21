@@ -66,21 +66,22 @@ struct Seen final {
 	std::atomic<unsigned> calls{0};
 	std::atomic<std::uintptr_t> pc{0};
 	std::atomic<bool> blocked{false};
+	std::atomic<bool> usr2_blocked{false};
+	std::atomic<int> errno_seen{0};
 };
 Seen seen;
 sigjmp_buf jump;
 
-[[nodiscard]] bool in_blob(std::uintptr_t address)
-{
-	return address >= reinterpret_cast<std::uintptr_t>(uml_aot_blob) &&
-		address < reinterpret_cast<std::uintptr_t>(uml_aot_blob_end);
-}
-
 void note_fault(std::uintptr_t pc)
 {
+	/* The handler sees the errno the thread had when the signal came, and
+	 * leaves its own. */
+	seen.errno_seen.store(errno);
+	errno = EDOM;
 	sigset_t mask;
 	pthread_sigmask(SIG_BLOCK, nullptr, &mask);
 	seen.blocked.store(sigismember(&mask, SIGILL) == 1);
+	seen.usr2_blocked.store(sigismember(&mask, SIGUSR2) == 1);
 	seen.pc.store(pc);
 	seen.calls.fetch_add(1);
 }
@@ -103,8 +104,7 @@ void displaced_with_information(int, siginfo_t *, void *context)
 	const auto resume = in_blob(pc)
 		? static_cast<std::uintptr_t>(arm_thread_state64_get_lr(state))
 		: pc + 4;
-	arm_thread_state64_set_pc_fptr(
-		state, reinterpret_cast<void (*)()>(resume));
+	arm_thread_state64_set_pc_fptr(state, signed_code(resume));
 }
 
 void displaced_plain(int)
@@ -114,7 +114,16 @@ void displaced_plain(int)
 		siglongjmp(jump, 1);
 }
 
-enum class Kind { with_information, with_information_nodefer, plain };
+enum class Kind {
+	with_information,
+	with_information_nodefer,
+	/* sa_mask holds SIGUSR2: the handler runs with it blocked. */
+	with_information_mask,
+	/* SA_NODEFER with SIGILL in sa_mask: the handler runs with SIGILL blocked
+	 * all the same. */
+	with_information_nodefer_masking_sigill,
+	plain,
+};
 
 void install_displaced(Kind kind)
 {
@@ -129,6 +138,16 @@ void install_displaced(Kind kind)
 		action.sa_sigaction = displaced_with_information;
 		action.sa_flags = SA_SIGINFO | SA_NODEFER;
 		break;
+	case Kind::with_information_mask:
+		action.sa_sigaction = displaced_with_information;
+		action.sa_flags = SA_SIGINFO;
+		sigaddset(&action.sa_mask, SIGUSR2);
+		break;
+	case Kind::with_information_nodefer_masking_sigill:
+		action.sa_sigaction = displaced_with_information;
+		action.sa_flags = SA_SIGINFO | SA_NODEFER;
+		sigaddset(&action.sa_mask, SIGILL);
+		break;
 	case Kind::plain:
 		action.sa_handler = displaced_plain;
 		break;
@@ -141,10 +160,22 @@ void install_displaced(Kind kind)
 	asm volatile(".inst 0x00000000" ::: "memory");
 }
 
+/* An instruction that traps to the kernel, which raises SIGILL for it, and
+ * that is not an undefined one: a trapped read of an ID register (exception
+ * class 0x18) and a trapped wait for an interrupt (class 0x01). */
+[[gnu::noinline]] void mrs_in_the_test()
+{
+	asm volatile("mrs x0, MIDR_EL1" ::: "x0", "memory");
+}
+
+[[gnu::noinline]] void wfi_in_the_test()
+{
+	asm volatile("wfi" ::: "memory");
+}
+
 [[gnu::noinline]] void call_into_the_blob(std::size_t host)
 {
-	reinterpret_cast<void (*)()>(const_cast<std::uint8_t *>(uml_aot_blob) +
-		host)();
+	code_pointer(reinterpret_cast<std::uintptr_t>(uml_aot_blob) + host)();
 }
 
 void unblock_sigill()
@@ -173,17 +204,24 @@ template <typename Fault> void faulted(bool plain, const Fault &fault)
 }
 
 /* Runs `fault` and says whether the displaced handler answered it once, at
- * `in_the_blob` or not, with SIGILL blocked or not as the handler asked. */
+ * `in_the_blob` or not, with the signals blocked that it asked to have blocked
+ * (SIGILL unless it asked for the other and left it out of its mask, and what
+ * its mask holds), with the errno the thread had, and leaving the errno it set
+ * itself. */
 template<typename Fault>
 bool answered(Kind kind, bool in_the_blob, const Fault &fault)
 {
 	seen.calls.store(0);
+	errno = ERANGE;
 	faulted(kind == Kind::plain, fault);
+	const int errno_after = errno;
 	/* A handler that is not given the context cannot say where it was. */
 	const bool where = kind == Kind::plain ||
 		in_blob(seen.pc.load()) == in_the_blob;
 	return seen.calls.load() == 1 && where &&
-		seen.blocked.load() == (kind != Kind::with_information_nodefer);
+		seen.blocked.load() == (kind != Kind::with_information_nodefer) &&
+		seen.usr2_blocked.load() == (kind == Kind::with_information_mask) &&
+		seen.errno_seen.load() == ERANGE && errno_after == EDOM;
 }
 
 /* What the fault outside rewritten code, or in it with no entry made, does
@@ -244,66 +282,6 @@ void words_on(EngineKind kind, const Image &image, unsigned threads,
 
 /* ---- Processes: what each disposition before the runtime's does. ---- */
 
-/* How a child process ended. */
-struct Ended final {
-	bool timed_out;
-	bool ready; /* it reached the fault */
-	bool signaled;
-	int value; /* the signal, or the exit status */
-};
-
-int ready_pipe = -1; /* the child's end */
-
-/* In a child only: the fault comes next. */
-void reached_the_fault()
-{
-	require(write(ready_pipe, "r", 1) == 1);
-}
-
-/* In a child only: the test failed, and says what. */
-[[noreturn]] void failed_in_the_child(const char *what)
-{
-	std::fprintf(stderr, "%s\n", what);
-	_exit(10);
-}
-
-/* Runs `body` in a child process, which ends with status 0 if it returns. */
-[[nodiscard]] Ended in_a_child(const std::function<void()> &body)
-{
-	int pipes[2];
-	require(pipe(pipes) == 0);
-	const pid_t pid = fork();
-	require(pid >= 0, "fork failed");
-	if (pid == 0) {
-		close(pipes[0]);
-		ready_pipe = pipes[1];
-		body();
-		_exit(0);
-	}
-	close(pipes[1]);
-	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{40};
-	int status = 0;
-	bool timed_out = false;
-	for (;;) {
-		const pid_t ended = waitpid(pid, &status, WNOHANG);
-		if (ended == pid)
-			break;
-		require(ended >= 0, "waitpid failed");
-		if (std::chrono::steady_clock::now() >= deadline) {
-			(void)kill(pid, SIGKILL);
-			(void)waitpid(pid, &status, 0);
-			timed_out = true;
-			break;
-		}
-		std::this_thread::sleep_for(std::chrono::milliseconds{10});
-	}
-	char ready = 0;
-	const bool went_through = read(pipes[0], &ready, 1) == 1 && ready == 'r';
-	close(pipes[0]);
-	return {timed_out, went_through, WIFSIGNALED(status),
-		WIFSIGNALED(status) ? WTERMSIG(status) : WEXITSTATUS(status)};
-}
-
 /* The default disposition: where the fault happens, with the runtime's
  * handler in place. */
 enum class Death { in_the_test, in_the_blob_without_an_entry };
@@ -351,10 +329,38 @@ constexpr Previous all_previous[] = {Previous::default_action,
 /* How the signal comes. */
 enum class Fault {
 	trap, /* an undefined instruction outside rewritten code */
+	trap_system_register, /* a trapped MRS (exception class 0x18) */
+	trap_wait, /* a trapped WFI (exception class 0x01) */
 	sent, /* pthread_kill() of the thread's own SIGILL */
 	sent_on_word, /* a sent signal that finds the thread on a native word */
+	sent_by_another_thread, /* pthread_kill() by another thread, in an entry */
 };
-constexpr Fault all_faults[] = {Fault::trap, Fault::sent, Fault::sent_on_word};
+constexpr Fault all_faults[] = {Fault::trap, Fault::trap_system_register,
+	Fault::trap_wait, Fault::sent, Fault::sent_on_word,
+	Fault::sent_by_another_thread};
+
+/* A signal the thread's own instruction raises. */
+[[nodiscard]] bool is_trap(Fault fault)
+{
+	return fault == Fault::trap || fault == Fault::trap_system_register ||
+		fault == Fault::trap_wait;
+}
+
+/* Runs the instruction of a trap fault. */
+void run_trap(Fault fault)
+{
+	switch (fault) {
+	case Fault::trap_system_register:
+		mrs_in_the_test();
+		break;
+	case Fault::trap_wait:
+		wfi_in_the_test();
+		break;
+	default:
+		udf_in_the_test();
+		break;
+	}
+}
 
 [[nodiscard]] const char *name_of(Previous previous)
 {
@@ -382,10 +388,16 @@ constexpr Fault all_faults[] = {Fault::trap, Fault::sent, Fault::sent_on_word};
 	switch (fault) {
 	case Fault::trap:
 		return "trap";
+	case Fault::trap_system_register:
+		return "trapped MRS";
+	case Fault::trap_wait:
+		return "trapped WFI";
 	case Fault::sent:
 		return "sent";
 	case Fault::sent_on_word:
 		return "sent on a native word";
+	case Fault::sent_by_another_thread:
+		return "sent by another thread";
 	}
 	return "?";
 }
@@ -440,7 +452,7 @@ void install_previous(Previous previous)
 	if (previous == Previous::default_action ||
 		previous == Previous::information_with_default)
 		return true;
-	return fault == Fault::trap &&
+	return is_trap(fault) &&
 		(previous == Previous::ignored ||
 			previous == Previous::information_with_ignore);
 }
@@ -451,7 +463,7 @@ void install_previous(Previous previous)
 {
 	if (fault == Fault::sent_on_word)
 		return false;
-	return !(fault == Fault::trap &&
+	return !(is_trap(fault) &&
 		(previous == Previous::ignored ||
 			previous == Previous::information_with_ignore));
 }
@@ -472,8 +484,7 @@ void arm_on_a_word(int, siginfo_t *, void *context)
 		!in_blob(static_cast<std::uintptr_t>(
 			arm_thread_state64_get_pc(state))))
 		return;
-	arm_thread_state64_set_pc_fptr(
-		state, reinterpret_cast<void (*)()>(native_word.load()));
+	arm_thread_state64_set_pc_fptr(state, signed_code(native_word.load()));
 	armed.store(true);
 	(void)pthread_kill(pthread_self(), SIGILL);
 }
@@ -528,6 +539,83 @@ void arm_on_a_word(int, siginfo_t *, void *context)
 	return static_cast<ExitReason>(reason.load());
 }
 
+/* How many signals the other thread's were, and how many of them the handler
+ * before the runtime's was called for at an address of the blob. */
+struct Sent final {
+	unsigned signals;
+	unsigned in_the_blob;
+};
+
+/* Runs a guest in rewritten code on a thread (a spinning thread where the
+ * runtime is not selected), and sends SIGILL to that thread from this one: a
+ * signal that finds the thread at some address of the entry, with the syndrome
+ * of whatever the thread took last. It sends until one has found the thread
+ * in the blob (`rounds` of them at least; one only where the first ends the
+ * process). Each is answered once by the handler that was SIGILL's before, if
+ * it has one. */
+[[nodiscard]] Sent sent_by_another_thread(const Image &image, bool runtime,
+	unsigned rounds, bool has_handler)
+{
+	constexpr std::uint64_t late_loop = 0x3800;
+	only_note.store(true);
+	std::atomic<bool> stop{false};
+	std::atomic<bool> running{false};
+	std::atomic<int> reason{-1};
+	std::thread worker{[&] {
+		if (!runtime) {
+			running.store(true);
+			while (!stop.load())
+				std::this_thread::yield();
+			return;
+		}
+		Guest guest{EngineKind::gadgets, image};
+		uml::cpu::arm64::CpuState cpu{};
+		fill(cpu, guest.generation);
+		cpu.registers[0] = std::uint64_t{1} << 44;
+		cpu.pc = bias + late_loop;
+		running.store(true);
+		ExitReason ended;
+		do
+			ended = cross::run(*guest.vcpu.engine, *guest.vcpu.memory,
+				guest.generation, cpu)
+					.reason;
+		while (ended == ExitReason::instruction_budget && !stop.load());
+		reason.store(static_cast<int>(ended));
+	}};
+	const auto deadline =
+		std::chrono::steady_clock::now() + std::chrono::seconds{20};
+	while (!running.load()) {
+		if (std::chrono::steady_clock::now() >= deadline)
+			failed_in_the_child("the worker did not start");
+		std::this_thread::sleep_for(std::chrono::milliseconds{1});
+	}
+	std::this_thread::sleep_for(std::chrono::milliseconds{50});
+	unsigned in_the_blob = 0;
+	unsigned signals = 0;
+	seen.calls.store(0);
+	while (signals < rounds || (runtime && has_handler && in_the_blob == 0 &&
+					   signals < 400)) {
+		seen.pc.store(0);
+		(void)pthread_kill(worker.native_handle(), SIGILL);
+		++signals;
+		for (unsigned wait = 0; wait < 2000 && has_handler &&
+			seen.calls.load() < signals; ++wait)
+			std::this_thread::sleep_for(std::chrono::milliseconds{1});
+		std::this_thread::sleep_for(std::chrono::milliseconds{7});
+		if (in_blob(seen.pc.load()))
+			++in_the_blob;
+	}
+	stop.store(true);
+	worker.join();
+	/* The guest was in the blob and is not the guest's illegal instruction. */
+	if (runtime && static_cast<ExitReason>(reason.load()) ==
+			ExitReason::illegal_instruction)
+		failed_in_the_child(
+			"a signal sent by another thread ended the guest as its "
+			"illegal instruction");
+	return {signals, in_the_blob};
+}
+
 /* The body of a child of the table: SIGILL had `previous` before, the
  * runtime's handler is over it (unless `runtime` is false: the control), and
  * `fault` happens. A child that outlives the fault has seen what the table
@@ -558,16 +646,52 @@ void table_cell(Previous previous, Fault fault, bool runtime,
 	/* The disposition must answer a second signal as it did the first; a
 	 * process that the first ends has no second. */
 	const unsigned rounds = ends_the_process(previous, fault) ? 1 : 2;
+	/* The thread's errno comes through to a handler unchanged, and what the
+	 * handler sets stays; with no handler it is never touched. */
+	bool errno_kept = true;
+	unsigned sent_total = 0;
 	switch (fault) {
 	case Fault::trap:
-		for (unsigned round = 0; round < rounds; ++round)
-			faulted(plain, [] { udf_in_the_test(); });
+	case Fault::trap_system_register:
+	case Fault::trap_wait:
+		for (unsigned round = 0; round < rounds; ++round) {
+			faulted(plain, [&] {
+				errno = ERANGE;
+				run_trap(fault);
+			});
+			errno_kept = errno_kept &&
+				errno == (has_a_handler(previous) ? EDOM : ERANGE);
+		}
 		break;
 	case Fault::sent:
-		for (unsigned round = 0; round < rounds; ++round)
+		/* The signal comes where pthread_kill() is: the context stays as it
+		 * was, and the call returns. */
+		only_note.store(true);
+		for (unsigned round = 0; round < rounds; ++round) {
 			faulted(plain, [] {
+				errno = ERANGE;
 				(void)pthread_kill(pthread_self(), SIGILL);
 			});
+			errno_kept = errno_kept &&
+				errno == (has_a_handler(previous) ? EDOM : ERANGE);
+		}
+		break;
+	case Fault::sent_by_another_thread:
+		/* In the blob: the guest is in an entry, and the handler before the
+		 * runtime's is called there. */
+		{
+			const auto sent = sent_by_another_thread(
+				image, runtime, rounds, has_a_handler(previous));
+			sent_total = sent.signals;
+			/* A handler that is given the context says where the thread
+			 * was, and one signal at least found it in the blob. */
+			if (runtime && (previous == Previous::information_handler ||
+				    previous == Previous::information_resethand) &&
+				sent.in_the_blob == 0)
+				failed_in_the_child(
+					"no signal sent to a thread in an entry was "
+					"answered at an address of the blob");
+		}
 		break;
 	case Fault::sent_on_word:
 		/* The word is then run, and is the guest's own illegal instruction. */
@@ -581,8 +705,14 @@ void table_cell(Previous previous, Fault fault, bool runtime,
 	if (ends_the_process(previous, fault))
 		failed_in_the_child(
 			"the process outlived a signal that ends it");
+	if (!errno_kept)
+		failed_in_the_child("the thread's errno was not as the handler left it");
+	if (has_a_handler(previous) && is_trap(fault) &&
+		seen.errno_seen.load() != ERANGE)
+		failed_in_the_child("the handler did not see the thread's errno");
 	const unsigned expected = !has_a_handler(previous) ? 0
 		: fault == Fault::sent_on_word		   ? 1
+		: fault == Fault::sent_by_another_thread ? sent_total
 							   : 2;
 	if (seen.calls.load() != expected) {
 		std::fprintf(stderr,
@@ -596,15 +726,125 @@ void table_cell(Previous previous, Fault fault, bool runtime,
 			"the runtime's handler was not there after");
 }
 
+/* Whether the host raises SIGILL for the instruction of the trap `fault`: the
+ * trapped system register read and wait for an interrupt do on the hosts the
+ * product runs on, and a host that does not gives no cell of the kind. */
+[[nodiscard]] bool host_traps(Fault fault)
+{
+	const auto ended = in_a_child(
+		[&] {
+			install_displaced(Kind::with_information);
+			seen.calls.store(0);
+			run_trap(fault);
+			_exit(seen.calls.load() == 1 ? 0 : 3);
+		},
+		10);
+	return ended_well(ended);
+}
+
+/* ---- A call that a signal interrupts: SA_RESTART. ---- */
+
+enum class Restart {
+	ignored, /* SIG_IGN: the signal never interrupts a call */
+	handler, /* a handler without SA_RESTART: the call fails with EINTR */
+	handler_restarting, /* a handler with it: the call goes on */
+};
+
+/* A thread blocked in read() receives a sent SIGILL with the runtime's handler
+ * over `which` (not at all in the control, where the child never selected the
+ * runtime), and the read ends with EINTR where and only where the disposition
+ * alone would end it. */
+void restart_cell(Restart which, bool runtime, const Image &image,
+	const uml::cpu::AotRelease &release)
+{
+	const uml::testing::RuntimeTestRoute route;
+	struct sigaction action {};
+	sigemptyset(&action.sa_mask);
+	switch (which) {
+	case Restart::ignored:
+		action.sa_handler = SIG_IGN;
+		break;
+	case Restart::handler:
+		action.sa_sigaction = displaced_with_information;
+		action.sa_flags = SA_SIGINFO;
+		break;
+	case Restart::handler_restarting:
+		action.sa_sigaction = displaced_with_information;
+		action.sa_flags = SA_SIGINFO | SA_RESTART;
+		break;
+	}
+	require(sigaction(SIGILL, &action, nullptr) == 0);
+	std::optional<Guest> guest;
+	if (runtime) {
+		require(aot::select(uml::cpu::AotSelection::on, &release));
+		guest.emplace(EngineKind::gadgets, image);
+		if (!guest->illegal_at(0))
+			failed_in_the_child("the guest's own illegal instruction was lost");
+	}
+	only_note.store(true);
+	int pipes[2];
+	require(pipe(pipes) == 0);
+	std::atomic<long> result{-2};
+	std::atomic<int> error{0};
+	std::thread reader{[&] {
+		char byte;
+		const auto count = read(pipes[0], &byte, 1);
+		error.store(errno);
+		result.store(count);
+	}};
+	std::this_thread::sleep_for(std::chrono::milliseconds{100});
+	(void)pthread_kill(reader.native_handle(), SIGILL);
+	std::this_thread::sleep_for(std::chrono::milliseconds{100});
+	const bool interrupted = result.load() != -2;
+	if (!interrupted)
+		require(write(pipes[1], "x", 1) == 1);
+	reader.join();
+	close(pipes[0]);
+	close(pipes[1]);
+	if (interrupted != (which == Restart::handler)) {
+		std::fprintf(stderr, "the read %s\n",
+			interrupted ? "was interrupted" : "was not interrupted");
+		failed_in_the_child("a blocked read was not as the disposition has it");
+	}
+	if (interrupted && (result.load() != -1 || error.load() != EINTR))
+		failed_in_the_child("the interrupted read did not fail with EINTR");
+	if (!interrupted && result.load() != 1)
+		failed_in_the_child("the read that went on did not read its byte");
+	if ((which != Restart::ignored) != (seen.calls.load() == 1))
+		failed_in_the_child("the handler before the runtime's was called wrongly");
+}
+
+unsigned restart_cells(const Image &image, const uml::cpu::AotRelease &release)
+{
+	unsigned cells = 0;
+	for (const auto which : {Restart::ignored, Restart::handler,
+		     Restart::handler_restarting})
+		for (const bool runtime : {false, true}) {
+			const auto ended = in_a_child([&] {
+				restart_cell(which, runtime, image, release);
+			}, 20);
+			if (!ended_well(ended))
+				std::fprintf(stderr,
+					"restart cell %d, %s: status %d%s\n",
+					static_cast<int>(which),
+					runtime ? "with the runtime" : "without",
+					ended.value,
+					ended.timed_out ? " (timed out)" : "");
+			require(ended_well(ended), "a restart cell failed");
+			++cells;
+		}
+	return cells;
+}
+
 /* Every cell of the table, in a child process each, with the runtime and, where
  * the signal is not one that runs for ever without it, without. Returns the
  * number of cells. */
-unsigned pass_on_table(const Image &image, const std::vector<Word> &sites,
-	const uml::cpu::AotRelease &release)
+unsigned pass_on_table(const std::vector<Fault> &faults, const Image &image,
+	const std::vector<Word> &sites, const uml::cpu::AotRelease &release)
 {
 	unsigned cells = 0;
 	for (const auto previous : all_previous)
-		for (const auto fault : all_faults)
+		for (const auto fault : faults)
 			for (const bool runtime : {false, true}) {
 				if (!runtime && !has_a_control(previous, fault))
 					continue;
@@ -675,9 +915,21 @@ int main(int argc, char **argv)
 		"a fault in the blob outside an entry did not end the process");
 	std::puts(
 		"a fault in the blob outside an entry ends the process as it did");
+	std::vector<Fault> faults;
+	for (const auto fault : all_faults) {
+		if (is_trap(fault) && fault != Fault::trap && !host_traps(fault)) {
+			std::printf("the host raises no SIGILL for a %s: no cell\n",
+				name_of(fault));
+			continue;
+		}
+		faults.push_back(fault);
+	}
 	std::printf(
 		"pass-on table: %u cells as the process had it before the runtime\n",
-		pass_on_table(image, sites, *release));
+		pass_on_table(faults, image, sites, *release));
+	std::printf("restart: %u cells, a blocked call goes on or fails as the "
+		    "disposition has it\n",
+		restart_cells(image, *release));
 
 	const uml::testing::RuntimeTestRoute route;
 	require(aot::select(uml::cpu::AotSelection::on, &*release));
@@ -701,7 +953,9 @@ int main(int argc, char **argv)
 	}
 	std::printf("%u forms of rewritten code ended as the guest's illegal "
 		"instruction\n", done.load());
-	for (const auto kind : {Kind::with_information, Kind::with_information_nodefer, Kind::plain})
+	for (const auto kind : {Kind::with_information,
+		     Kind::with_information_nodefer, Kind::with_information_mask,
+		     Kind::with_information_nodefer_masking_sigill, Kind::plain})
 		chained(kind, image, sites, *release);
 	std::puts("every other illegal instruction reached the disposition before the runtime's");
 	std::puts("arm64 aot illegal tests passed");

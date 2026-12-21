@@ -44,6 +44,8 @@ void enter_somewhere(Guest &guest)
 	cpu.pc = bias + 0x3800;
 	(void)cross::run(
 		*guest.vcpu.engine, *guest.vcpu.memory, guest.generation, cpu);
+	/* The laps were all run: the entry did not end early. */
+	require(cpu.registers[0] == 0, "the guest did not run its laps");
 }
 
 } // namespace

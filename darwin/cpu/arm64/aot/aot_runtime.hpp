@@ -173,8 +173,10 @@ enum class Refusal : unsigned {
 	exclusive_monitor,
 	fp_environment,
 	short_entry,
-	/* The executor could not take the entry: the JIT's stores are tracked
-	 * while any vCPU holds a reservation, which rewritten code cannot do. */
+	/* The executor or the runtime could not take the entry: the JIT's stores
+	 * are tracked while any vCPU holds a reservation, which rewritten code
+	 * cannot do; and a host that answers an illegal instruction in rewritten
+	 * code enters only with a free slot for the entry (enter()). */
 	store_tracking,
 	count,
 };
@@ -557,12 +559,19 @@ private:
  *
  * A host without FEAT_I8MM takes an illegal instruction at an I8MM form the
  * unit carries as its own word. The runtime answers that one fault, a
- * synchronous trap on the thread that took it and nowhere else: it returns
- * Reason::illegal with the PC at the guest instruction and everything else as
- * it was before it. Any other SIGILL goes on to the disposition it had before
- * the first entry of the session, and a host that has the extension neither
- * installs the handler nor keeps any state of an entry. */
-[[nodiscard]] EnterResult enter(CpuState &cpu, ::uml::memory::Tlb &tlb,
-	const Hit &hit, std::uint64_t budget, const CrossTable &table) noexcept;
+ * synchronous trap of an undefined instruction on the thread that took it and
+ * nowhere else: it returns Reason::illegal with the PC at the guest
+ * instruction and everything else as it was before it. Any other SIGILL goes
+ * on to the disposition it had before the first entry of the boot, and a host
+ * that has the extension neither installs the handler nor keeps any state of
+ * an entry.
+ *
+ * A host that answers the fault enters only while the entry has a slot of the
+ * table of active entries (at most 256, where a guest has at most 64 vCPUs,
+ * each in one entry at a time) and the handler stands: otherwise the call
+ * returns nothing and the engine runs the code itself. */
+[[nodiscard]] std::optional<EnterResult> enter(CpuState &cpu,
+	::uml::memory::Tlb &tlb, const Hit &hit, std::uint64_t budget,
+	const CrossTable &table) noexcept;
 
 } // namespace uml::cpu::arm64::aot

@@ -662,9 +662,11 @@ struct JitExecutor::Implementation::AotHost final {
 #if UML_JIT_MEASUREMENT
     const auto entered = ::uml::cpu::arm64::aot::enter(
         cpu, executor.tlb_, hit, budget, cross);
+    if (!entered)
+      return std::nullopt;
     ++executor.measurement_.aot_entries;
     executor.measurement_.aot_budget_exits +=
-        entered.reason == ::uml::cpu::arm64::aot::Reason::budget;
+        entered->reason == ::uml::cpu::arm64::aot::Reason::budget;
     return entered;
 #else
     return ::uml::cpu::arm64::aot::enter(cpu, executor.tlb_, hit, budget,

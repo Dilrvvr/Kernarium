@@ -571,7 +571,8 @@ if(UML_BUILD_UNIT_TESTS AND UML_TARGET_MACOS AND NOT UML_AOT_DIAGNOSTICS)
     _uml_aot_add_runtime(uml_arm64_aot_runtime_illegal_test 0 STAND_IN)
     target_compile_definitions(
         uml_arm64_aot_runtime_illegal_test
-        PRIVATE UML_AOT_ILLEGAL_STAND_IN=1
+        # Four slots of entries, so that a test holds them all.
+        PRIVATE UML_AOT_ILLEGAL_STAND_IN=1 UML_AOT_ENTRANT_BITS=2
     )
     set_property(GLOBAL PROPERTY UML_AOT_ILLEGAL_TEST_DIR "${_uml_aot_illegal_dir}")
 endif()
