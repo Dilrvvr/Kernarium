@@ -1093,11 +1093,11 @@ final class SpeechBridgeTests {
     }
 
     @Test func aSpaceHoldWhileTheDefaultEngineConnectsLeavesItOwed() async throws {
-        // The space watch begins with the boot and reads the space again after a time that its last reading sets:
-        // the shortest, 2 s, where the space is just above the line it pauses below.
+        // The space watch begins with the boot, and its next reading comes after a time that the last one sets:
+        // 2 s, the shortest, where the space is just above the line the watch pauses below.
         let nearlyFull = RunSpace.pauseBelowBytes + 100 * Bytes.mib
         try await withOwedRun(freeAtStart: nearlyFull) { rig in
-            // A reading of the watch, seen in the figure it hands the model, and so a time its next one follows.
+            // A reading of the watch leaves its figure in the model: wait for one, so that the next follows in 2 s.
             rig.model.host.freeStorageBytes = 1
             try await until { rig.model.host.freeStorageBytes == nearlyFull }
             rig.guest.holdNext()
