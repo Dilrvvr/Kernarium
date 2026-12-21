@@ -396,6 +396,73 @@ done'"
     )
 endif()
 
+set(UML_VENUS_SYNC_EXPORT_PROBE_BINARY
+    ""
+    CACHE FILEPATH
+    "Guest executable built from tests/unit/gpu/venus_sync_export_tests.cpp"
+)
+set(UML_VULKAN_VENUS_ROOTFS
+    ""
+    CACHE FILEPATH
+    "Sealed Vulkan Venus root filesystem the guest Vulkan probes run on"
+)
+if(UML_VENUS_SYNC_EXPORT_PROBE_BINARY)
+    if(NOT EXISTS "${UML_VENUS_SYNC_EXPORT_PROBE_BINARY}")
+        message(FATAL_ERROR "The Venus sync export test requires its compiled guest probe")
+    endif()
+    if(NOT UML_VULKAN_VENUS_ROOTFS OR NOT EXISTS "${UML_VULKAN_VENUS_ROOTFS}")
+        message(
+            FATAL_ERROR
+            "The Venus sync export test needs the sealed Vulkan image in UML_VULKAN_VENUS_ROOTFS"
+        )
+    endif()
+    # The probe runner checks the image against its receipt, so the test runs
+    # only on an image sealed from the current guest Mesa series.
+    uml_add_integration_test(
+        NAME guest-venus-sync-export
+        COMMAND ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/gpu/run_vulkan_probe.py
+            --emulator $<TARGET_FILE:uml-darwin>
+            --rootfs ${UML_VULKAN_VENUS_ROOTFS}
+            --probe ${UML_VENUS_SYNC_EXPORT_PROBE_BINARY}
+            --artifact-root ${CMAKE_CURRENT_BINARY_DIR}/venus-sync-export
+        LABELS guest;gpu
+        TIMEOUT 600
+        PROCESSORS 4
+        RESOURCE_GROUPS cpus:4,gpus:1
+    )
+endif()
+
+set(UML_VENUS_QUERY_PROBE_BINARY
+    ""
+    CACHE FILEPATH
+    "Guest executable built from tests/unit/gpu/venus_query_tests.cpp"
+)
+if(UML_VENUS_QUERY_PROBE_BINARY)
+    if(NOT EXISTS "${UML_VENUS_QUERY_PROBE_BINARY}")
+        message(FATAL_ERROR "The Venus query test requires its compiled guest probe")
+    endif()
+    if(NOT UML_VULKAN_VENUS_ROOTFS OR NOT EXISTS "${UML_VULKAN_VENUS_ROOTFS}")
+        message(
+            FATAL_ERROR
+            "The Venus query test needs the sealed Vulkan image in UML_VULKAN_VENUS_ROOTFS"
+        )
+    endif()
+    uml_add_integration_test(
+        NAME guest-venus-query
+        COMMAND ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/gpu/run_vulkan_probe.py
+            --emulator $<TARGET_FILE:uml-darwin>
+            --rootfs ${UML_VULKAN_VENUS_ROOTFS}
+            --probe ${UML_VENUS_QUERY_PROBE_BINARY}
+            --artifact-root ${CMAKE_CURRENT_BINARY_DIR}/venus-query
+        LABELS guest;gpu
+        TIMEOUT 600
+        PROCESSORS 4
+        RESOURCE_GROUPS cpus:4,gpus:1
+    )
+endif()
+
 if(NOT UML_ACTIVE_KERNEL_ARTIFACT_TARGET OR NOT TARGET "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}")
     message(FATAL_ERROR "Integration tests require a selected kernel artifact")
 endif()

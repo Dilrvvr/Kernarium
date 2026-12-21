@@ -190,6 +190,15 @@ properties a guest reads do not depend on it. Conformance is asserted only by
 receipt-bound guest CTS campaigns
 ([`testing.md`](testing.md#graphics-conformance-campaigns)).
 
+The guest driver exports and imports only what its renderer can serve: a sync
+file for binary semaphores and fences where the renderer has external sync, and
+no handle for timeline semaphores. A semaphore or fence created for any other
+handle type, and a descriptor command for one, returns
+`VK_ERROR_INVALID_EXTERNAL_HANDLE` and creates nothing on the host. A counter
+command on a binary semaphore returns `VK_ERROR_VALIDATION_FAILED` before it
+reaches the renderer. A physical device query for a feature the renderer's
+device lacks answers empty without a host command.
+
 ### Guest memory boundary
 
 Because untrusted guest code drives the renderer, every layer bounds writes

@@ -38,10 +38,10 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  2 files changed, 40 insertions(+)
 
 diff --git a/src/virtio/vulkan/vn_physical_device.c b/src/virtio/vulkan/vn_physical_device.c
-index 35e542671140616f5e7e3fda55847bff0e16390d..87ea32fd84cd692292bcef5ff7a36f684d0f9d41 100644
+index 91ed71d3efdb1e4478e8a79c464fa4867961077d..b7e5f2471acaefa8d80a9b01e605e7bf891e4552 100644
 --- a/src/virtio/vulkan/vn_physical_device.c
 +++ b/src/virtio/vulkan/vn_physical_device.c
-@@ -2812,6 +2812,35 @@ vn_get_ahb_image_props(struct vn_physical_device *physical_dev,
+@@ -2819,6 +2819,35 @@ vn_get_ahb_image_props(struct vn_physical_device *physical_dev,
     if (result != VK_SUCCESS)
        return result;
  

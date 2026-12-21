@@ -332,6 +332,8 @@ if(TARGET uml_gpu_vulkan_draw_test_support)
         kosmickrisp_pre_render_heap
         kosmickrisp_guest_state
         kosmickrisp_descriptor_writes
+        venus_query
+        venus_sync_export
     )
         string(REPLACE "_" "-" test_name "gpu-${stem}")
         uml_add_gpu_unit_test(
