@@ -58,6 +58,8 @@ static_assert(offsetof(CpuState, deferred_flags) +
 	UML_X86_64_CPU_DEFERRED_PENDING);
 static_assert(offsetof(CpuState, carry_slot) == UML_X86_64_CPU_CARRY_SLOT);
 static_assert(offsetof(CpuState, segments) == UML_X86_64_CPU_SEGMENTS);
+static_assert(offsetof(CpuState, timestamp_last) ==
+	UML_X86_64_CPU_TIMESTAMP_LAST);
 static_assert(sizeof(SegmentCache) == UML_X86_64_SEGMENT_CACHE_SIZE);
 static_assert(offsetof(SegmentCache, check_low) ==
 	UML_X86_64_SEGMENT_CHECK_LOW);
