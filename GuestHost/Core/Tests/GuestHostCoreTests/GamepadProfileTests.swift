@@ -438,33 +438,263 @@ struct GamepadProfileTests {
         #expect(report == [1])
     }
 
-    @Test func theXboxRecordButtonIsItsOwnReportSentWhenItChanges() throws {
+    @Test func theXboxRecordButtonIsInReport1Byte16AndThereIsNoReport2() throws {
         let profile = XboxProfile()
         let model = try HIDDescriptorModel(profile.create(slot: 0).descriptor)
+        #expect(model.reportSize(.input, id: 1) == 17)
+        #expect(model.reportSize(.input, id: 2) == nil)
+        #expect(model.reportSize(.output, id: 3) == 9)
+
         var encoder = profile.makeEncoder()
         let first = encoder.reports(for: .neutral, after: nil)
-        // The first report of a session sends the Record report whatever it holds.
-        #expect(first.count == 2)
-        #expect(first[1] == [2, 0])
+        #expect(first.count == 1)
+        #expect(first[0].count == 17)
+        #expect(first[0][16] == 0)
+
         let held = GamepadState(buttons: .record)
         let pressed = encoder.reports(for: held, after: .neutral)
-        #expect(pressed.count == 2)
-        #expect(model.value(page: 0x0c, usage: 0xb2, in: pressed[1], reportID: 2) == 1)
-        #expect(model.reportSize(.input, id: 2) == 2)
-        // Record unchanged: the report of the pad alone.
-        let moved = encoder.reports(for: GamepadState(buttons: .record, leftTrigger: 0.5), after: held)
-        #expect(moved.count == 1)
+        #expect(pressed.count == 1)
+        #expect(pressed[0].count == 17)
+        #expect(pressed[0][16] == 0x01)
+        #expect(model.value(page: 0x0c, usage: 0xb2, in: pressed[0], reportID: 1) == 1)
+        for usage in 1...15 { #expect(button(usage, model, pressed[0]) == 0, "usage \(usage)") }
+
         let released = encoder.reports(for: .neutral, after: held)
-        #expect(released.count == 2)
-        #expect(released[1] == [2, 0])
+        #expect(released.count == 1)
+        #expect(released[0][16] == 0)
+        #expect(model.value(page: 0x0c, usage: 0xb2, in: released[0], reportID: 1) == 0)
     }
 
-    @Test func theXboxPadReportHasNoRecordButtonInIt() throws {
+    // MARK: Real Xbox 045e:0b13 Bluetooth decoder (SDL HIDAPI layout)
+
+    /// Mirrors SDL3's `HIDAPI_DriverXboxOne_InitDevice` check for Linux hidraw:
+    /// expands the descriptor's input fields, requires Generic Desktop X and Y,
+    /// and counts contiguous 1-bit Button Page usages starting at usage 1.
+    private func sdlAcceptedXboxButtonCount(descriptor: [UInt8]) throws -> Int? {
+        let model = try HIDDescriptorModel(descriptor)
+        guard model.field(page: 0x01, usage: 0x30) != nil, model.field(page: 0x01, usage: 0x31) != nil else {
+            return nil
+        }
+        var flat: [(reportID: Int, page: Int, usage: Int, bitOffset: Int, bitSize: Int)] = []
+        for field in model.fields where field.kind == .input && !field.isConstant {
+            for (index, usage) in field.usages.enumerated() {
+                guard let usage else { continue }
+                flat.append(
+                    (
+                        field.reportID, field.usagePage, usage,
+                        field.bitOffset + index * field.bitSize, field.bitSize
+                    ))
+            }
+        }
+        guard let start = flat.firstIndex(where: { $0.page == 0x09 && $0.usage == 1 }) else { return nil }
+        var expectedUsage = 1
+        var expectedOffset = flat[start].bitOffset
+        var count = 0
+        for field in flat[start...] {
+            if field.page != 0x09 || field.usage != expectedUsage || field.bitOffset != expectedOffset { break }
+            count += 1
+            expectedUsage += 1
+            expectedOffset += 1
+        }
+        return (count == 12 || count == 15) ? count : nil
+    }
+
+    private struct SDLDecodedXboxReport: Equatable {
+        var buttons: Set<String>
+        var hat: UInt8
+        var leftX: Int
+        var leftY: Int
+        var rightX: Int
+        var rightY: Int
+        var leftTrigger: Int
+        var rightTrigger: Int
+    }
+
+    /// Mirrors SDL's 17-byte Bluetooth `HIDAPI_DriverXboxOneBluetooth_HandleButtons`
+    /// and `HandleStatePacket` for `045e:0b13` (Series X|S BLE, `has_share_button = true`).
+    private func decodeRealXboxBT17(_ report: [UInt8]) -> SDLDecodedXboxReport? {
+        guard report.count == 17, report[0] == 0x01 else { return nil }
+        var buttons = Set<String>()
+        let b14 = report[14]
+        if b14 & 0x01 != 0 { buttons.insert("south") }
+        if b14 & 0x02 != 0 { buttons.insert("east") }
+        if b14 & 0x08 != 0 { buttons.insert("west") }
+        if b14 & 0x10 != 0 { buttons.insert("north") }
+        if b14 & 0x40 != 0 { buttons.insert("leftShoulder") }
+        if b14 & 0x80 != 0 { buttons.insert("rightShoulder") }
+        let b15 = report[15]
+        if b15 & 0x04 != 0 { buttons.insert("back") }
+        if b15 & 0x08 != 0 { buttons.insert("start") }
+        if b15 & 0x10 != 0 { buttons.insert("guide") }
+        if b15 & 0x20 != 0 { buttons.insert("leftStick") }
+        if b15 & 0x40 != 0 { buttons.insert("rightStick") }
+        if report[16] & 0x01 != 0 { buttons.insert("share") }
+
+        func u16(_ offset: Int) -> Int { Int(report[offset]) | Int(report[offset + 1]) << 8 }
+        func trigger(_ raw: Int) -> Int {
+            let scaled = raw * 64 - 32768
+            return scaled == 32704 ? 32767 : scaled
+        }
+        return SDLDecodedXboxReport(
+            buttons: buttons,
+            hat: report[13],
+            leftX: u16(1) - 0x8000,
+            leftY: u16(3) - 0x8000,
+            rightX: u16(5) - 0x8000,
+            rightY: u16(7) - 0x8000,
+            leftTrigger: trigger(u16(9)),
+            rightTrigger: trigger(u16(11)))
+    }
+
+    @Test func theXboxProfileMatchesTheReal045e0b13Decoder() throws {
         let profile = XboxProfile()
-        let model = try HIDDescriptorModel(profile.create(slot: 0).descriptor)
-        var encoder = profile.makeEncoder()
-        let report = encoder.reports(for: GamepadState(buttons: .record), after: nil)[0]
-        #expect(report.count == model.reportSize(.input, id: 1))
-        for usage in 1...15 { #expect(button(usage, model, report) != 1) }
+        let descriptor = profile.create(slot: 0).descriptor
+        #expect(try sdlAcceptedXboxButtonCount(descriptor: descriptor) == 15)
+
+        let buttonCases: [(GamepadButtons, String?)] = [
+            (.south, "south"), (.east, "east"), (.west, "west"), (.north, "north"),
+            (.leftShoulder, "leftShoulder"), (.rightShoulder, "rightShoulder"),
+            (.leftTrigger, nil), (.rightTrigger, nil),
+            (.select, "back"), (.start, "start"), (.mode, "guide"),
+            (.leftThumbstick, "leftStick"), (.rightThumbstick, "rightStick"),
+            (.record, "share"),
+        ]
+        for (pressed, expectedName) in buttonCases {
+            let report = encode(profile, GamepadState(buttons: pressed))
+            let decoded = try #require(decodeRealXboxBT17(report), "\(pressed)")
+            let expected: Set<String> = expectedName.map { [$0] } ?? []
+            #expect(decoded.buttons == expected, "\(pressed)")
+        }
+
+        // Verify the descriptor path (button_map_15 + Consumer Record) agrees with HandleButtons.
+        let model = try HIDDescriptorModel(descriptor)
+        let buttonMap15: [Int: String] = [
+            1: "south", 2: "east", 4: "west", 5: "north", 7: "leftShoulder", 8: "rightShoulder",
+            11: "back", 12: "start", 13: "guide", 14: "leftStick", 15: "rightStick",
+        ]
+        for (pressed, expectedName) in buttonCases {
+            let report = encode(profile, GamepadState(buttons: pressed))
+            var decodedButtons = Set<String>()
+            for (usage, name) in buttonMap15 where button(usage, model, report) == 1 {
+                decodedButtons.insert(name)
+            }
+            if model.value(page: 0x0c, usage: 0xb2, in: report, reportID: 1) == 1 {
+                decodedButtons.insert("share")
+            }
+            let expected: Set<String> = expectedName.map { [$0] } ?? []
+            #expect(decodedButtons == expected, "descriptor path \(pressed)")
+        }
+
+        // Hat switch, sticks (y down), and triggers.
+        let hatCases: [(GamepadDirections, UInt8)] = [
+            ([], 0), (.up, 1), ([.up, .right], 2), (.right, 3), ([.down, .right], 4),
+            (.down, 5), ([.down, .left], 6), (.left, 7), ([.up, .left], 8),
+        ]
+        for (directions, expectedHat) in hatCases {
+            let decoded = try #require(decodeRealXboxBT17(encode(profile, GamepadState(directions: directions))))
+            #expect(decoded.hat == expectedHat, "\(directions)")
+        }
+        let analog = GamepadState(
+            leftStick: GamepadStick(x: 1, y: 1), rightStick: GamepadStick(x: -1, y: -1),
+            leftTrigger: 1, rightTrigger: 0)
+        let decodedAnalog = try #require(decodeRealXboxBT17(encode(profile, analog)))
+        #expect(decodedAnalog.leftX == 32767)
+        #expect(decodedAnalog.leftY == -32768)
+        #expect(decodedAnalog.rightX == -32768)
+        #expect(decodedAnalog.rightY == 32767)
+        #expect(decodedAnalog.leftTrigger == 32767)
+        #expect(decodedAnalog.rightTrigger == -32768)
+
+        // Staggered Quick Access chord: Guide -> Guide + A -> Guide -> neutral.
+        let chord: [(GamepadState, Set<String>)] = [
+            (GamepadState(buttons: .mode), ["guide"]),
+            (GamepadState(buttons: [.mode, .south]), ["guide", "south"]),
+            (GamepadState(buttons: .mode), ["guide"]),
+            (.neutral, []),
+        ]
+        for (state, expected) in chord {
+            let decoded = try #require(decodeRealXboxBT17(encode(profile, state)))
+            #expect(decoded.buttons == expected)
+        }
+    }
+
+    @Test func theOld16ByteXboxLayoutFailsTheRealPadDecoder() throws {
+        // The old XboxProfile used GamepadGenericLayout(elements: .extended) for report 1.
+        let oldLayout = GamepadGenericLayout(elements: .extended)
+        let oldDescriptor = oldLayout.descriptor()
+        // SDL3 rejects the old descriptor because usages 3 and 6 are omitted without padding.
+        #expect(try sdlAcceptedXboxButtonCount(descriptor: oldDescriptor) == nil)
+        // The 16-byte report is rejected by the 17-byte real-pad decoder.
+        let oldGuide = oldLayout.report(for: GamepadState(buttons: .mode))
+        #expect(oldGuide.count == 16)
+        #expect(decodeRealXboxBT17(oldGuide) == nil)
+        // Under SDL's 16-byte legacy fallback (HandleButtons16), Guide is unread and RT reads as Start.
+        #expect(oldGuide[14] == 0)
+        #expect(oldGuide[15] == 0x04)
+        let oldRT = oldLayout.report(for: GamepadState(buttons: .rightTrigger))
+        #expect(oldRT[14] == 0x80)
+    }
+
+    @Test func theXboxProfileKeepsEveryAndroidHIDUsageAndAxisRangeUnchanged() throws {
+        let oldLayout = GamepadGenericLayout(elements: .extended)
+        let oldModel = try HIDDescriptorModel(oldLayout.descriptor())
+        let profile = XboxProfile()
+        let newModel = try HIDDescriptorModel(profile.create(slot: 0).descriptor)
+
+        // All 13 standard button usages match between old and new descriptors and reports.
+        let usages: [(GamepadButtons, Int)] = [
+            (.south, 1), (.east, 2), (.west, 4), (.north, 5), (.leftShoulder, 7), (.rightShoulder, 8),
+            (.leftTrigger, 9), (.rightTrigger, 10), (.select, 11), (.start, 12), (.mode, 13),
+            (.leftThumbstick, 14), (.rightThumbstick, 15),
+        ]
+        var compared = 0
+        for (pressed, usage) in usages {
+            let oldReport = oldLayout.report(for: GamepadState(buttons: pressed))
+            let newReport = encode(profile, GamepadState(buttons: pressed))
+            for (_, other) in usages {
+                #expect(
+                    button(other, newModel, newReport) == button(other, oldModel, oldReport),
+                    "\(pressed) usage \(other)")
+                #expect(button(other, newModel, newReport) == (other == usage ? 1 : 0))
+            }
+            compared += 1
+        }
+        // Consumer Record (0x0c:0x00b2) keeps its exact usage and boolean value.
+        #expect(
+            newModel.value(page: 0x0c, usage: 0xb2, in: encode(profile, GamepadState(buttons: .record)), reportID: 1)
+                == 1)
+        #expect(newModel.value(page: 0x0c, usage: 0xb2, in: encode(profile, .neutral), reportID: 1) == 0)
+        compared += 1
+        #expect(compared == 14)
+
+        // Unused usages 3 and 6 stay 0 even with every button held.
+        let allHeld = encode(profile, GamepadState(buttons: GamepadButtons.standard.union(.record)))
+        #expect(button(3, newModel, allHeld) == 0)
+        #expect(button(6, newModel, allHeld) == 0)
+
+        // Stick axes, triggers, and hat switch keep identical logical ranges and decoded values.
+        let analogState = GamepadState(
+            directions: [.down, .left],
+            leftStick: GamepadStick(x: 0.5, y: -0.5),
+            rightStick: GamepadStick(x: -1, y: 1),
+            leftTrigger: 0.75,
+            rightTrigger: 0.25)
+        let oldAnalog = oldLayout.report(for: analogState)
+        let newAnalog = encode(profile, analogState)
+        let axisSpecs: [(page: Int, usage: Int, min: Int, max: Int)] = [
+            (0x01, 0x30, 0, 65535), (0x01, 0x31, 0, 65535), (0x01, 0x32, 0, 65535), (0x01, 0x35, 0, 65535),
+            (0x02, 0xc5, 0, 1023), (0x02, 0xc4, 0, 1023),
+            (0x01, 0x39, 1, 8),
+        ]
+        for spec in axisSpecs {
+            let oldField = try #require(oldModel.field(page: spec.page, usage: spec.usage)).field
+            let newField = try #require(newModel.field(page: spec.page, usage: spec.usage)).field
+            #expect(newField.logicalMinimum == spec.min && oldField.logicalMinimum == spec.min)
+            #expect(newField.logicalMaximum == spec.max && oldField.logicalMaximum == spec.max)
+            #expect(newField.hasNullState == oldField.hasNullState)
+            #expect(
+                newModel.value(page: spec.page, usage: spec.usage, in: newAnalog)
+                    == oldModel.value(page: spec.page, usage: spec.usage, in: oldAnalog))
+        }
     }
 }
