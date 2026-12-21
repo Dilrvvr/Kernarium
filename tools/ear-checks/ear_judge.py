@@ -1,0 +1,451 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Ask a model that can hear to describe one sound clip, and print its answer as JSON.
+
+The judge is blind by construction. It gets the clip and one fixed neutral
+question (`PROMPT`) and nothing else: no expected sentence, no name of the
+check, no video, and a clip name that says nothing. Whether the answer is the
+right one is decided afterwards by `ear_compare.py`, which holds the
+expectation; this file does not import it.
+
+    ear_judge.py --clip sample.wav --backend appserver --appserver-command "<codex> app-server ..."
+    ear_judge.py --clip sample.wav --backend command --command "<script> {clip}"
+
+Backends (`BACKENDS`; a new one is one function and one entry there):
+
+- `appserver`: the Codex CLI's `codex app-server` on stdio. One ephemeral
+  thread, one turn whose input is the question and the clip as a `localAudio`
+  item. The server runs with an empty scratch folder as its working directory,
+  every request it makes of the client (an approval, a question) is refused,
+  and it receives an allow-listed environment only. No key of any kind is
+  passed on: the server uses the sign-in its own home holds, and the command
+  line (permission profile, home folder, extra options) is the caller's.
+- `command`: any program that takes the clip's path in place of `{clip}` and
+  prints the model's answer; for a model reached through a wrapper.
+
+The answer is checked against the shape in `validate`. Exit status: 0 answer
+valid, 2 usage, 3 the backend gave no answer, 4 the answer is not the shape.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import queue
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+PROMPT = """\
+You are given one audio clip, attached to this message. Listen to it and report only \
+what you hear. Do not use any tool, and do not guess or fill in words you cannot hear.
+
+Answer with one JSON object and nothing else (no markdown fence). Its keys:
+- "has_speech": true if any human or synthetic speech is audible, false if the clip is \
+silent or holds only noise.
+- "utterances": every spoken utterance, in the order it starts. Each item has \
+"start_s" and "end_s" (seconds, approximate), "language" (a BCP-47 tag such as "en", \
+"zh-Hans" or "zh-Hant"), "speaker_id" ("S1", "S2", ... consistent within this clip), \
+"verbatim_transcript" (exactly what is said, in the language and script spoken, not \
+translated), and "intelligibility" (one of "clear", "muffled", "garbled", \
+"unintelligible").
+- "overlaps": every interval where two voices speak at the same time, each as \
+{"start_s", "end_s"}; an empty list if there is none.
+- "overlap_count": the number of those intervals.
+- "notes": one short sentence on anything unusual, or an empty string.
+"""
+
+INTELLIGIBILITY = ("clear", "muffled", "garbled", "unintelligible")
+# The only variables a spawned agent receives. Credentials are not among them.
+ENVIRONMENT_ALLOW = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "TERM", "SHELL")
+MAX_CLIP_BYTES = 15 * 1024 * 1024
+EXIT_USAGE, EXIT_BACKEND, EXIT_SHAPE = 2, 3, 4
+
+
+class BackendError(RuntimeError):
+    """The backend could not give an answer."""
+
+
+def allowed_environment(source: dict[str, str] | None = None) -> dict[str, str]:
+    """The environment a spawned agent gets: the allow-listed names that are set."""
+    source = os.environ if source is None else source
+    return {name: source[name] for name in ENVIRONMENT_ALLOW if name in source}
+
+
+def extract_json(text: str) -> Any:
+    """The first JSON object in text, tolerating a fence or a sentence around it."""
+    start = text.find("{")
+    end = text.rfind("}")
+    if start < 0 or end < start:
+        raise ValueError("no JSON object in the answer")
+    return json.loads(text[start : end + 1])
+
+
+def _number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def validate(answer: Any) -> tuple[dict[str, Any], list[str]]:
+    """The answer in the shape the comparator reads, and the problems found with it."""
+    problems: list[str] = []
+    if not isinstance(answer, dict):
+        return {}, ["the answer is not a JSON object"]
+    has_speech = answer.get("has_speech")
+    if not isinstance(has_speech, bool):
+        problems.append("has_speech is not true or false")
+    utterances = answer.get("utterances")
+    if not isinstance(utterances, list):
+        problems.append("utterances is not a list")
+        utterances = []
+    cleaned = []
+    for index, item in enumerate(utterances):
+        if not isinstance(item, dict):
+            problems.append(f"utterances[{index}] is not an object")
+            continue
+        language = item.get("language")
+        text = item.get("verbatim_transcript")
+        if not isinstance(language, str) or not language:
+            problems.append(f"utterances[{index}] has no language")
+        if not isinstance(text, str):
+            problems.append(f"utterances[{index}] has no verbatim_transcript")
+        for key in ("start_s", "end_s"):
+            if key in item and not _number(item[key]):
+                problems.append(f"utterances[{index}].{key} is not a number")
+        cleaned.append(
+            {
+                "start_s": item.get("start_s"),
+                "end_s": item.get("end_s"),
+                "language": language if isinstance(language, str) else "",
+                "speaker_id": str(item.get("speaker_id", "")),
+                "verbatim_transcript": text if isinstance(text, str) else "",
+                "intelligibility": item.get("intelligibility"),
+            }
+        )
+        if cleaned[-1]["intelligibility"] not in INTELLIGIBILITY:
+            problems.append(f"utterances[{index}].intelligibility is not one of {INTELLIGIBILITY}")
+    overlaps = answer.get("overlaps", [])
+    if not isinstance(overlaps, list):
+        problems.append("overlaps is not a list")
+        overlaps = []
+    count = answer.get("overlap_count", len(overlaps))
+    if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+        problems.append("overlap_count is not a count")
+        count = 0
+    notes = answer.get("notes", "")
+    normalized = {
+        "has_speech": has_speech is True,
+        "utterances": cleaned,
+        "overlaps": overlaps,
+        "overlap_count": count,
+        "notes": notes if isinstance(notes, str) else "",
+    }
+    return normalized, problems
+
+
+class RpcSession:
+    """One `codex app-server` process spoken to over newline-delimited JSON-RPC."""
+
+    def __init__(self, argv: list[str], workdir: str, events: Path | None) -> None:
+        self.refused = 0
+        self.items: dict[str, int] = {}
+        self.final = ""
+        self.turn_status: str | None = None
+        self.turn_error = ""
+        self._turn_id = ""
+        self._next = 0
+        self._lines: queue.Queue[dict | None] = queue.Queue()
+        self._events = events.open("w", encoding="utf-8") if events else None
+        self._proc = subprocess.Popen(
+            argv,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            bufsize=1,
+            cwd=workdir,
+            env=allowed_environment(),
+        )
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _log(self, line: str) -> None:
+        if self._events:
+            self._events.write(line[:2000] + "\n")
+            self._events.flush()
+
+    def _read(self) -> None:
+        assert self._proc.stdout is not None
+        for line in self._proc.stdout:
+            line = line.strip()
+            if not line:
+                continue
+            self._log("< " + line)
+            try:
+                self._lines.put(json.loads(line))
+            except ValueError:
+                continue
+        self._lines.put(None)
+
+    def _send(self, message: dict) -> None:
+        assert self._proc.stdin is not None
+        text = json.dumps(message)
+        self._log("> " + text)
+        self._proc.stdin.write(text + "\n")
+        self._proc.stdin.flush()
+
+    def notify(self, method: str, params: dict | None = None) -> None:
+        self._send({"method": method, **({"params": params} if params is not None else {})})
+
+    def _handle(self, message: dict) -> None:
+        """Take in a notification, or refuse a request the server makes of the client."""
+        method = message.get("method", "")
+        params = message.get("params") or {}
+        if method and "id" in message:
+            self.refused += 1
+            error = {"code": -32601, "message": "not supported by the judge"}
+            self._send({"id": message["id"], "error": error})
+        elif method == "item/completed":
+            item = params.get("item") or {}
+            kind = str(item.get("type"))
+            self.items[kind] = self.items.get(kind, 0) + 1
+            if kind == "agentMessage":
+                self.final = item.get("text") or self.final
+        elif method == "turn/completed":
+            turn = params.get("turn") or {}
+            if turn.get("id") == self._turn_id:
+                self.turn_status = str(turn.get("status"))
+                self.turn_error = json.dumps(turn.get("error"))[:300] if turn.get("error") else ""
+                for item in turn.get("items") or []:
+                    if item.get("type") == "agentMessage" and item.get("text"):
+                        self.final = item["text"]
+
+    def call(self, method: str, params: dict, deadline: float) -> dict:
+        self._next += 1
+        wanted = self._next
+        self._send({"id": wanted, "method": method, "params": params})
+        while True:
+            message = self._next_message(deadline, method)
+            if message.get("id") == wanted and "method" not in message:
+                if "error" in message:
+                    raise BackendError(f"{method}: {json.dumps(message['error'])[:300]}")
+                return message.get("result") or {}
+            self._handle(message)
+
+    def _next_message(self, deadline: float, what: str) -> dict:
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise BackendError(f"no answer to {what} before the deadline")
+            try:
+                message = self._lines.get(timeout=min(left, 0.5))
+            except queue.Empty:
+                continue
+            if message is None:
+                raise BackendError("the server closed its output")
+            return message
+
+    def run_turn(self, thread_id: str, params: dict, deadline: float) -> None:
+        """Start a turn and process the server's messages until it completes."""
+        started = self.call("turn/start", {"threadId": thread_id, **params}, deadline)
+        self._turn_id = (started.get("turn") or {}).get("id", "")
+        try:
+            while self.turn_status is None:
+                self._handle(self._next_message(deadline, "the turn"))
+        except BackendError:
+            self.notify("turn/interrupt", {"threadId": thread_id, "turnId": self._turn_id})
+            raise
+
+    def close(self, grace_s: float = 5.0) -> None:
+        """End the server: close its input, give it `grace_s` to leave, then kill it."""
+        try:
+            assert self._proc.stdin is not None
+            self._proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            self._proc.wait(timeout=grace_s)
+        except subprocess.TimeoutExpired:
+            self._proc.kill()
+            self._proc.wait()
+        if self._events:
+            self._events.close()
+
+
+APPSERVER_CONFIG = ("model", "effort", "service_tier")
+
+
+def ask_appserver(
+    argv: list[str],
+    clip: Path,
+    configs: list[tuple[str, str]],
+    timeout_s: float,
+    events: Path | None,
+) -> tuple[str, dict[str, Any]]:
+    """Send the prompt and the clip to `codex app-server`; return its text and what the run did."""
+    options = dict(configs)
+    unknown = sorted(set(options) - set(APPSERVER_CONFIG))
+    if unknown:
+        raise BackendError(f"no such appserver option: {', '.join(unknown)}")
+    if clip.stat().st_size > MAX_CLIP_BYTES:
+        raise BackendError(f"the clip is over {MAX_CLIP_BYTES} bytes")
+    started = time.monotonic()
+    deadline = started + timeout_s
+    with tempfile.TemporaryDirectory(prefix="ear-judge-") as scratch:
+        workdir = os.path.realpath(scratch)
+        # The model sees an anonymous name in an otherwise empty folder.
+        handed = os.path.join(workdir, "clip.wav")
+        shutil.copyfile(clip, handed)
+        command = [part.replace("{workdir}", workdir) for part in argv]
+        session = RpcSession(command, workdir, events)
+        failed = True
+        try:
+            session.call(
+                "initialize",
+                {"clientInfo": {"name": "ear-judge", "title": "ear judge", "version": "1"}},
+                deadline,
+            )
+            session.notify("initialized")
+            thread_params: dict[str, Any] = {
+                "cwd": workdir,
+                "approvalPolicy": "never",
+                "ephemeral": True,
+            }
+            if "model" in options:
+                thread_params["model"] = options["model"]
+            if "service_tier" in options:
+                thread_params["serviceTier"] = options["service_tier"]
+            thread_id = session.call("thread/start", thread_params, deadline)["thread"]["id"]
+            turn_params: dict[str, Any] = {
+                "input": [
+                    {"type": "text", "text": PROMPT},
+                    {"type": "localAudio", "path": handed},
+                ]
+            }
+            if "effort" in options:
+                turn_params["effort"] = options["effort"]
+            session.run_turn(thread_id, turn_params, deadline)
+            if session.turn_status != "completed":
+                raise BackendError(f"the turn ended {session.turn_status}: {session.turn_error}")
+            tools = sum(
+                n
+                for kind, n in session.items.items()
+                if kind not in ("userMessage", "agentMessage", "reasoning")
+            )
+            meta = {
+                "turn_status": session.turn_status,
+                "tool_calls": tools,
+                "requests_refused": session.refused,
+            }
+            text = session.final
+            failed = False
+        finally:
+            session.close(0.0 if failed else 5.0)
+    meta["seconds"] = round(time.monotonic() - started, 1)
+    return text, meta
+
+
+def ask_command(argv: list[str], clip: Path, timeout_s: float) -> tuple[str, dict[str, Any]]:
+    """Run a wrapper program with the clip's path; its stdout is the answer."""
+    command = [part.replace("{clip}", str(clip)) for part in argv]
+    started = time.monotonic()
+    try:
+        done = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            env=allowed_environment(),
+            stdin=subprocess.DEVNULL,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise BackendError(f"{argv[0]}: {error}") from error
+    if done.returncode != 0:
+        raise BackendError(f"{argv[0]} ended with status {done.returncode}")
+    return done.stdout, {"seconds": round(time.monotonic() - started, 1)}
+
+
+def run_backend(options: argparse.Namespace, clip: Path) -> tuple[str, dict[str, Any]]:
+    configs = [tuple(item.split("=", 1)) for item in options.config]
+    if options.backend == "appserver":
+        return ask_appserver(
+            shlex.split(options.appserver_command), clip, configs, options.timeout, options.events
+        )
+    return ask_command(shlex.split(options.command), clip, options.timeout)
+
+
+BACKENDS = ("appserver", "command")
+
+
+def parse_arguments(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--clip", required=True, type=Path, help="the WAV clip to judge")
+    parser.add_argument("--backend", required=True, choices=BACKENDS)
+    parser.add_argument(
+        "--appserver-command",
+        default=os.environ.get("EAR_JUDGE_APPSERVER_COMMAND"),
+        help="the server's whole command line, transport arguments included; {workdir} stands "
+        "for its empty scratch folder (default: $EAR_JUDGE_APPSERVER_COMMAND)",
+    )
+    parser.add_argument(
+        "--command",
+        default=os.environ.get("EAR_JUDGE_COMMAND"),
+        help="a wrapper's command line; {clip} stands for the clip (default: $EAR_JUDGE_COMMAND)",
+    )
+    parser.add_argument(
+        "--config",
+        action="append",
+        default=[],
+        metavar="NAME=VALUE",
+        help=f"an option of the appserver backend: {', '.join(APPSERVER_CONFIG)}",
+    )
+    parser.add_argument("--timeout", type=float, default=300.0, help="seconds for the whole ask")
+    parser.add_argument("--events", type=Path, help="write the server's protocol lines here")
+    parser.add_argument("--raw", type=Path, help="also write the model's raw answer text here")
+    options = parser.parse_args(argv)
+    if options.backend == "appserver" and not options.appserver_command:
+        parser.error(
+            "--backend appserver needs --appserver-command or $EAR_JUDGE_APPSERVER_COMMAND"
+        )
+    if options.backend == "command" and not options.command:
+        parser.error("--backend command needs --command or $EAR_JUDGE_COMMAND")
+    for item in options.config:
+        if "=" not in item:
+            parser.error(f"--config {item!r} is not NAME=VALUE")
+    return options
+
+
+def main(argv: list[str]) -> int:
+    options = parse_arguments(argv)
+    if not options.clip.is_file():
+        print(f"ear_judge: no clip {options.clip}", file=sys.stderr)
+        return EXIT_USAGE
+    try:
+        text, meta = run_backend(options, options.clip)
+    except BackendError as error:
+        print(f"ear_judge: {error}", file=sys.stderr)
+        return EXIT_BACKEND
+    if options.raw:
+        options.raw.write_text(text, encoding="utf-8")
+    try:
+        answer = extract_json(text)
+    except ValueError as error:
+        print(f"ear_judge: {error}: {text[:300]!r}", file=sys.stderr)
+        return EXIT_SHAPE
+    judgement, problems = validate(answer)
+    if problems:
+        print("ear_judge: the answer has the wrong shape: " + "; ".join(problems), file=sys.stderr)
+        return EXIT_SHAPE
+    judgement["meta"] = {"backend": options.backend, **meta}
+    print(json.dumps(judgement, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
