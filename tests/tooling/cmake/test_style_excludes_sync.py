@@ -14,6 +14,9 @@ import tempfile
 import tomllib
 import unittest
 
+sys.path.append(str(Path(__file__).resolve().parents[1] / "kernarium"))
+import automation_shards  # noqa: E402
+
 MANIFEST = "tools/style/excludes.tsv"
 ANDROID = "android/lineage-24/support/release/input-paths.tsv"
 STEAM = "tools/rootfs/steam-x86_64/metadata/input-paths.tsv"
@@ -634,11 +637,11 @@ if __name__ == "__main__":
     parser.add_argument("--sync", required=True, type=Path)
     parser.add_argument("--source-root", required=True, type=Path)
     parser.add_argument("--scratch", required=True, type=Path)
-    OPTIONS = parser.parse_args()
+    OPTIONS, rest = parser.parse_known_args()
     OPTIONS.sync = OPTIONS.sync.absolute()
     OPTIONS.scratch.mkdir(parents=True, exist_ok=True)
     verification = run(OPTIONS.source_root, sys.executable, "-B", str(OPTIONS.sync), "--verify")
     if verification.returncode:
         sys.exit(verification.stderr)
     print(verification.stdout, end="", flush=True)
-    unittest.main(argv=[sys.argv[0]])
+    automation_shards.main(argv=rest)

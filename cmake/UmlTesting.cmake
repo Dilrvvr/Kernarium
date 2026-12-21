@@ -347,6 +347,31 @@ function(uml_add_integration_test)
     _uml_add_suite_test(integration ${ARGN})
 endfunction()
 
+# Registers COUNT tooling tests, NAME-shard1 to NAME-shardCOUNT, that together
+# run one Python test module as `SCRIPT --shard INDEX/COUNT [ARGS]`. A module
+# whose tests start many processes or wait in real time runs its shards side by
+# side. The module's main is tests/tooling/kernarium/automation_shards.py, or
+# it takes the same option itself: every test runs in exactly one shard, and a
+# test added to the module joins a shard on its own. LABELS and TIMEOUT apply
+# to each shard.
+function(uml_add_tooling_shards)
+    cmake_parse_arguments(SHARDS "" "NAME;SCRIPT;COUNT;TIMEOUT" "ARGS;LABELS" ${ARGN})
+    if(NOT SHARDS_NAME OR NOT SHARDS_SCRIPT OR NOT SHARDS_COUNT OR NOT SHARDS_TIMEOUT)
+        message(FATAL_ERROR "uml_add_tooling_shards requires NAME, SCRIPT, COUNT and TIMEOUT")
+    endif()
+    math(EXPR _last "${SHARDS_COUNT} - 1")
+    foreach(_index RANGE ${_last})
+        math(EXPR _number "${_index} + 1")
+        uml_add_tooling_test(
+            NAME ${SHARDS_NAME}-shard${_number}
+            COMMAND ${Python3_EXECUTABLE} -B ${SHARDS_SCRIPT}
+                --shard ${_index}/${SHARDS_COUNT} ${SHARDS_ARGS}
+            LABELS ${SHARDS_LABELS}
+            TIMEOUT ${SHARDS_TIMEOUT}
+        )
+    endforeach()
+endfunction()
+
 # The tests that open hardware video encoder or decoder sessions. The system
 # limits those sessions across every process, so these tests run one at a
 # time: within one CTest run by a resource lock, and across the runs of every

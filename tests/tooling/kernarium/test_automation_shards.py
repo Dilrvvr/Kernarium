@@ -21,6 +21,34 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 
 
+def two_class_module_text() -> str:
+    """Two test classes: First holds three tests and Second two."""
+    return (
+        f"import sys\nsys.dont_write_bytecode = True\nsys.path.insert(0, {str(HERE)!r})\n"
+        "import unittest\nimport automation_shards\n\n\n"
+        "class First(unittest.TestCase):\n"
+        + "".join(f"    def test_1{number}(self):\n        pass\n" for number in range(3))
+        + "\n\nclass Second(unittest.TestCase):\n"
+        + "".join(f"    def test_2{number}(self):\n        pass\n" for number in range(2))
+        + '\n\nif __name__ == "__main__":\n    automation_shards.main()\n'
+    )
+
+
+def options_module_text() -> str:
+    """Three tests, and an option of the module's own that comes before the shard's."""
+    return (
+        f"import sys\nsys.dont_write_bytecode = True\nsys.path.insert(0, {str(HERE)!r})\n"
+        "import argparse\nimport unittest\nimport automation_shards\n\n\n"
+        "class Cases(unittest.TestCase):\n"
+        + "".join(f"    def test_{number}(self):\n        pass\n" for number in range(3))
+        + '\n\nif __name__ == "__main__":\n'
+        "    parser = argparse.ArgumentParser()\n"
+        '    parser.add_argument("--own", required=True)\n'
+        "    own, rest = parser.parse_known_args()\n"
+        "    automation_shards.main(argv=rest)\n"
+    )
+
+
 def module_text(tests: int, failing: bool = False) -> str:
     cases = (
         "".join(
@@ -65,6 +93,34 @@ class AutomationShards(unittest.TestCase):
             self.assertEqual(
                 sorted(ran), [f"test_{number}" for number in range(5)], f"{count} shards"
             )
+
+    def test_the_shards_of_the_named_classes_run_each_of_their_tests_once(self) -> None:
+        text = two_class_module_text()
+        names = ["test_10", "test_11", "test_12", "test_20", "test_21"]
+        every = self.run_module(text)
+        self.assertEqual((every[0], sorted(every[1])), (0, names))
+        for classes, expected in (("Second", names[3:]), ("First", names[:3])):
+            ran: list[str] = []
+            for index in range(2):
+                status, shard, error = self.run_module(text, "--shard", f"{index}/2", classes, "-v")
+                self.assertEqual(status, 0, error)
+                ran += shard
+            self.assertEqual(sorted(ran), expected, classes)
+        # A shard of the named classes that selects no test is an error as well.
+        status, ran, error = self.run_module(text, "--shard", "2/3", "Second")
+        self.assertNotEqual(status, 0, error)
+        self.assertIn("shard 2/3 selects none of the 2 tests of Second", error)
+
+    def test_a_module_with_options_of_its_own_passes_the_rest(self) -> None:
+        text = options_module_text()
+        whole = self.run_module(text, "--own", "x")
+        self.assertEqual((whole[0], whole[1]), (0, ["test_0", "test_1", "test_2"]), whole[2])
+        ran: list[str] = []
+        for index in range(2):
+            status, shard, error = self.run_module(text, "--own", "x", "--shard", f"{index}/2")
+            self.assertEqual(status, 0, error)
+            ran += shard
+        self.assertEqual(sorted(ran), ["test_0", "test_1", "test_2"])
 
     def test_a_shard_that_selects_no_test_is_an_error(self) -> None:
         for tests, argument in ((1, "1/2"), (5, "5/7"), (5, "6/7"), (0, "0/1"), (0, "0/3")):
