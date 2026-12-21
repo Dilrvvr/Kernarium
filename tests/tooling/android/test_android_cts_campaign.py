@@ -18,6 +18,7 @@ import pathlib
 import re
 import shlex
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -3296,18 +3297,39 @@ touch {state}/asked
         self.assertIsNotNone(process.poll())
 
     def test_a_network_relay_whose_child_listens_is_not_the_tunnels(self):
-        # The relay's child holds the port, as a launcher's would, and ends by
-        # itself: the tunnel does not own the port, and a guest is not given a
-        # port another process holds.
+        # The relay's child holds the port, as a launcher's would, until this
+        # test ends it by its exact pid: the tunnel does not own the port, and
+        # a guest is not given a port another process holds.
+        pidfile = self.state / "relay-child.pid"
         listen = (
-            "import socket, sys, time; "
+            "import os, pathlib, socket, sys, time; "
             's = socket.create_server(("127.0.0.1", int(sys.argv[1]))); '
-            "time.sleep(3)"
+            "pathlib.Path(sys.argv[2]).write_text(str(os.getpid())); "
+            "time.sleep(300)"
         )
         self.script(
             "relay",
-            f'{shlex.quote(sys.executable)} -c {shlex.quote(listen)} "$2" &\nwait',
+            f"{shlex.quote(sys.executable)} -c {shlex.quote(listen)} "
+            f'"$2" {shlex.quote(str(pidfile))} &\nwait',
         )
+
+        def stop_child():
+            if not pidfile.exists():
+                return
+            child_pid = int(pidfile.read_text().strip())
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(child_pid, signal.SIGTERM)
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                try:
+                    os.kill(child_pid, 0)
+                except ProcessLookupError:
+                    return
+                time.sleep(0.05)
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(child_pid, signal.SIGKILL)
+
+        self.addCleanup(stop_child)
         patcher = unittest.mock.patch.object(cts_device.Tunnel, "LISTEN_SECONDS", 0.5, create=True)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -3315,6 +3337,42 @@ touch {state}/asked
             with self.relay_tunnel(self.state / "relay", free_port()):
                 pass
         self.assertIn("network relay did not listen", str(raised.exception))
+        # The child must still be alive until stop_child() ends it by exact pid.
+        self.assertTrue(pidfile.exists(), "relay child did not record its pid")
+        child_pid = int(pidfile.read_text().strip())
+        os.kill(child_pid, 0)
+
+    def test_a_slow_owns_check_past_the_deadline_reports_did_not_listen(self):
+        # Reproduces the load-flake mechanism deterministically without loading
+        # the host: owns() returns False after LISTEN_SECONDS has elapsed and
+        # the relay process has already exited.
+        self.script("relay", "sleep 0.08\nexit 0")
+        calls = []
+        seen_timeouts = []
+
+        def fake_open(port):
+            calls.append(port)
+            return len(calls) > 1
+
+        def slow_owns(tunnel_self):
+            seen_timeouts.append(getattr(tunnel_self, "_owns_timeout", None))
+            end = time.monotonic() + 2.0
+            while tunnel_self.process.poll() is None and time.monotonic() < end:
+                time.sleep(0.01)
+            return False
+
+        self.patch(cts_device.Tunnel, "open", staticmethod(fake_open))
+        self.patch(cts_device.Tunnel, "owns", slow_owns)
+        patcher = unittest.mock.patch.object(cts_device.Tunnel, "LISTEN_SECONDS", 0.05, create=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        with self.assertRaises(cts_guest.GuestError) as raised:
+            with self.relay_tunnel(self.state / "relay", free_port()):
+                pass
+        self.assertIn("network relay did not listen", str(raised.exception))
+        self.assertTrue(seen_timeouts)
+        self.assertIsNotNone(seen_timeouts[0])
+        self.assertLessEqual(seen_timeouts[0], 0.05)
 
     def test_a_network_relay_that_ended_is_named_as_one(self):
         self.script("relay", "exit 3")

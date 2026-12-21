@@ -1431,10 +1431,11 @@ def add_mutant_test(position: int, what: str) -> None:
     setattr(MutantTests, f"test_mutant_{position:02d}", test)
 
 
-for _position, _case in enumerate(CASES, 1):
-    add_case_test(_position, _case)
-for _position, (_what, _) in enumerate(script_mutants(SCRIPT.read_text())):
-    add_mutant_test(_position, _what)
+if __name__ != "__main__" or not (len(sys.argv) > 2 and sys.argv[1] == "--script"):
+    for _position, _case in enumerate(CASES, 1):
+        add_case_test(_position, _case)
+    for _position, (_what, _) in enumerate(script_mutants(SCRIPT.read_text())):
+        add_mutant_test(_position, _what)
 
 
 class WifiNetworkScript(unittest.TestCase):
@@ -1444,6 +1445,48 @@ class WifiNetworkScript(unittest.TestCase):
         # Leave a child running with the shell's output descriptors.
         done = run_shell(["/bin/sh", "-c", "/bin/sleep 30 & exit 7"], timeout=30)
         self.assertEqual(done.returncode, 7, done)
+
+    def test_script_option_works_when_tracked_script_lacks_mutant_anchors(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="wifi-script-option-") as scratch:
+            fake_repo = Path(scratch)
+            (fake_repo / "android/lineage-24/overlay/tools").mkdir(parents=True)
+            (fake_repo / "android/lineage-24/overlay/tools/kernarium_wifi_network.sh").write_text(
+                "exit 0\n"
+            )
+            (fake_repo / "tests/tooling/android").mkdir(parents=True)
+            (fake_repo / "tests/tooling/kernarium").mkdir(parents=True)
+            here = Path(__file__).resolve().parent
+            for destination, source in (
+                (
+                    "tests/tooling/android/test_wifi_network_script.py",
+                    here / "test_wifi_network_script.py",
+                ),
+                ("tests/tooling/android/wifi_dump_fixtures.py", here / "wifi_dump_fixtures.py"),
+                (
+                    "tests/tooling/kernarium/automation_shards.py",
+                    here.parent / "kernarium/automation_shards.py",
+                ),
+            ):
+                (fake_repo / destination).write_bytes(source.read_bytes())
+            candidate = fake_repo / "candidate.sh"
+            candidate.write_text("exit 0\n")
+            done = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(fake_repo / "tests/tooling/android/test_wifi_network_script.py"),
+                    "--script",
+                    str(candidate),
+                ],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(done.returncode, 1, done.stderr)
+            self.assertNotIn("mutation target", done.stderr)
+            self.assertNotIn("Traceback", done.stderr)
+            self.assertTrue(done.stdout.strip(), done.stderr)
 
     def test_a_stub_that_cannot_use_the_service_fails_and_prints_nothing_old(self) -> None:
         """A stub ends non-zero when its request is not written, no acknowledgement comes, or the reply

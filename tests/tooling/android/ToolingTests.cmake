@@ -22,6 +22,16 @@ uml_add_tooling_shards(
     TIMEOUT 300
 )
 
+# Checks that target-files shard deduplication is stable across 2 s ZIP time
+# boundaries and that preliminary parser checks run only on the first shard.
+uml_add_tooling_test(
+    NAME lineage24-target-files-shard-stability
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_builder_lane_shards.py
+    LABELS android;audit
+    TIMEOUT 60
+)
+
 # The script that starts a new guest in the host's language: its guards, run with stub
 # tools against the golden tags the host's tests read, and mutants of it.
 uml_add_tooling_test(

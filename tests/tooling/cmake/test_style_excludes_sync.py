@@ -640,8 +640,10 @@ if __name__ == "__main__":
     OPTIONS, rest = parser.parse_known_args()
     OPTIONS.sync = OPTIONS.sync.absolute()
     OPTIONS.scratch.mkdir(parents=True, exist_ok=True)
-    verification = run(OPTIONS.source_root, sys.executable, "-B", str(OPTIONS.sync), "--verify")
-    if verification.returncode:
-        sys.exit(verification.stderr)
-    print(verification.stdout, end="", flush=True)
+    first_shard = rest[:1] != ["--shard"] or (len(rest) >= 2 and rest[1].startswith("0/"))
+    if first_shard:
+        verification = run(OPTIONS.source_root, sys.executable, "-B", str(OPTIONS.sync), "--verify")
+        if verification.returncode:
+            sys.exit(verification.stderr)
+        print(verification.stdout, end="", flush=True)
     automation_shards.main(argv=rest)

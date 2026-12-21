@@ -560,12 +560,14 @@ awk -F '\t' -v OFS='\t' '$1 == "fex" { $5 = "0000000" } { print }' \
 	>"$CASE/share/uml-dependencies/manifest.tsv"
 check_diagnostic "manifest rows do not match" verify "$CASE" ios
 CASE="$TEST_ROOT/other-product-row"
-copy_fixture "$CASE"
-awk -F '\t' -v OFS='\t' '$1 == "libslirp" { $5 = "0000000" } { print }' \
-	"$ROOT_DIR/dependencies/manifest.tsv" \
-	>"$CASE/share/uml-dependencies/manifest.tsv"
-verify "$CASE" ios >/dev/null ||
-	fail "a changed row of another product invalidated the prefix"
+if mine; then
+	copy_fixture "$CASE"
+	awk -F '\t' -v OFS='\t' '$1 == "libslirp" { $5 = "0000000" } { print }' \
+		"$ROOT_DIR/dependencies/manifest.tsv" \
+		>"$CASE/share/uml-dependencies/manifest.tsv"
+	verify "$CASE" ios >/dev/null ||
+		fail "a changed row of another product invalidated the prefix"
+fi
 
 # The Simulator prefix builds from the FEX source alone: a changed pin of fmt,
 # xxHash or unordered_dense leaves it current, and the device prefix, which is
@@ -580,8 +582,10 @@ for source in fmt xxhash unordered-dense; do
 	cmp -s "$ROOT_DIR/dependencies/manifest.tsv" \
 		"$PINNED/dependencies/manifest.tsv" &&
 		fail "the $source pin edit changed nothing"
-	verify "$SIMULATOR" ios-simulator "$PINNED" >/dev/null ||
-		fail "a changed $source pin invalidated the Simulator prefix"
+	if mine; then
+		verify "$SIMULATOR" ios-simulator "$PINNED" >/dev/null ||
+			fail "a changed $source pin invalidated the Simulator prefix"
+	fi
 	check_diagnostic "manifest rows do not match" \
 		verify "$DEVICE" ios "$PINNED"
 done

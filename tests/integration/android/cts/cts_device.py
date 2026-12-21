@@ -367,7 +367,11 @@ class Tunnel:
         looked at."""
         assert self.process is not None
         pid = str(self.process.pid)
-        found = run([LSOF, "-nP", "-a", "-p", pid, f"-iTCP:{self.port}", "-sTCP:LISTEN", "-t"], 20)
+        timeout = getattr(self, "_owns_timeout", 20.0)
+        found = run(
+            [LSOF, "-nP", "-a", "-p", pid, f"-iTCP:{self.port}", "-sTCP:LISTEN", "-t"],
+            timeout,
+        )
         return pid in found.stdout.split()
 
     def running(self) -> bool:
@@ -381,14 +385,40 @@ class Tunnel:
         try:
             self.process = self.capture.start(self.command)
             deadline = time.monotonic() + self.LISTEN_SECONDS
-            while not (self.open(self.port) and self.owns()):
+            while True:
                 if self.process.poll() is not None:
                     raise cts_guest.GuestError(
                         f"{self.kind} ended with status {self.process.returncode}"
                     )
-                if time.monotonic() >= deadline:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
                     raise cts_guest.GuestError(f"{self.kind} did not listen on port {self.port}")
-                time.sleep(0.1)
+                if self.open(self.port):
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise cts_guest.GuestError(
+                            f"{self.kind} did not listen on port {self.port}"
+                        )
+                    self._owns_timeout = min(20.0, remaining)
+                    try:
+                        owned = self.owns()
+                    finally:
+                        self._owns_timeout = 20.0
+                    if owned:
+                        break
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise cts_guest.GuestError(
+                            f"{self.kind} did not listen on port {self.port}"
+                        )
+                    if self.process.poll() is not None:
+                        raise cts_guest.GuestError(
+                            f"{self.kind} ended with status {self.process.returncode}"
+                        )
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise cts_guest.GuestError(f"{self.kind} did not listen on port {self.port}")
+                time.sleep(min(0.1, remaining))
         except BaseException:
             self.__exit__()
             raise

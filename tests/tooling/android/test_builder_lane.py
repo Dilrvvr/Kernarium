@@ -2219,6 +2219,50 @@ def corrupt_archive_member(path: Path, name: str) -> None:
     path.write_bytes(bytes(data))
 
 
+def canonical_rejection_key(value: object) -> str:
+    """Stable key for target-files rejection options across 2 s ZIP time boundaries.
+
+    ZipFile.writestr stamps local time at two-second resolution into archive bytes,
+    so deduplicating by raw bytes splits identical synthetic APKs/APEXes when a
+    shard crosses a boundary and shifts later shard indices.
+    """
+    if isinstance(value, dict):
+        return (
+            "{"
+            + ",".join(
+                f"{key!r}:{canonical_rejection_key(item)}" for key, item in sorted(value.items())
+            )
+            + "}"
+        )
+    if isinstance(value, (list, tuple)):
+        return (
+            f"{type(value).__name__}("
+            + ",".join(canonical_rejection_key(item) for item in value)
+            + ")"
+        )
+    if isinstance(value, bytes) and value[:4] in (b"PK\x03\x04", b"PK\x05\x06"):
+        try:
+            with zipfile.ZipFile(io.BytesIO(value)) as archive:
+                entries = [
+                    (
+                        info.filename,
+                        info.compress_type,
+                        info.external_attr,
+                        info.internal_attr,
+                        info.flag_bits,
+                        info.create_system,
+                        info.extra,
+                        info.comment,
+                        archive.read(info),
+                    )
+                    for info in archive.infolist()
+                ]
+            return f"zip:{entries!r}"
+        except zipfile.BadZipFile:
+            pass
+    return repr(value)
+
+
 def verify_target_files_fixtures(verifier: Path, shard: tuple[int, int] = (0, 1)) -> None:
     """Verify the target-files verifier against its fixtures.
 
@@ -2234,411 +2278,428 @@ def verify_target_files_fixtures(verifier: Path, shard: tuple[int, int] = (0, 1)
     import camera_layouts
 
     tool = load_tool(verifier)
-    # Init's tokens: what the motion-property guard compares, and what it must not mistake for a command.
-    for text, commands in (
-        (
-            "on boot\n    setprop ro.boot.kernarium.compass 1  # a host\n",
-            [["on", "boot"], ["setprop", "ro.boot.kernarium.compass", "1"]],
-        ),
-        (
-            'setprop "ro.boot.kernarium.compass" 1\n',
-            [["setprop", "ro.boot.kernarium.compass", "1"]],
-        ),
-        (
-            '"setprop" ro.boot.kernarium.orientation 1\n',
-            [["setprop", "ro.boot.kernarium.orientation", "1"]],
-        ),
-        (
-            "setprop \\\n    ro.boot.kernarium.compass \\\n 1\n",
-            [["setprop", "ro.boot.kernarium.compass", "1"]],
-        ),
-        ("# setprop ro.boot.kernarium.compass 1\n", []),
-        ('setprop persist.x "a b" #c\n', [["setprop", "persist.x", "a b"]]),
-        ('setprop "$marker" 1\n', [["setprop", "$marker", "1"]]),
-        ("setprop\r\n  ro.x 1\r\n", [["setprop"], ["ro.x", "1"]]),
-    ):
-        if tool.init_commands(text) != commands:
-            fail(f"init_commands({text!r}) is {tool.init_commands(text)}, not {commands}")
-    # The scan of a policy's CIL rules decodes nothing (a query decodes the names it compares, when it
-    # compares them, so a rule it never reaches may hold any byte), and it takes the rule patterns of the
-    # file, neverallow and allow rules: three groups (source, target, permissions) or four (with an
-    # object class). A pattern of another count is refused, not mapped onto those.
-    scanned = tool.cil_rules(
-        b"(allow a b\xff (file (read \xff)))\n(allow c d (file (open)))\n", tool.CIL_FILE_ALLOW_RULE
-    )
-    if scanned != ((b"a", b"b\xff", b"", (b"read", b"\xff")), (b"c", b"d", b"", (b"open",))):
-        fail(f"the CIL rule scan of a file allow rule is {scanned}")
-    scanned = tool.cil_rules(
-        b"(neverallow a b (property_service (set \xff)))\n", tool.CIL_NEVERALLOW_RULE
-    )
-    if scanned != ((b"a", b"b", b"property_service", (b"set", b"\xff")),):
-        fail(f"the CIL rule scan of a neverallow rule is {scanned}")
-    for groups in (0, 1, 2, 5):
-        odd = re.compile(rb"".join(rb"(\S+) " for _ in range(groups)))
-        try:
-            tool.cil_rules(b"x y\n", odd)
-        except ValueError as refused:
-            if str(odd.pattern) not in str(refused) or f"has {groups}" not in str(refused):
+    if first_shard:
+        # Init's tokens: what the motion-property guard compares, and what it must not mistake for a command.
+        for text, commands in (
+            (
+                "on boot\n    setprop ro.boot.kernarium.compass 1  # a host\n",
+                [["on", "boot"], ["setprop", "ro.boot.kernarium.compass", "1"]],
+            ),
+            (
+                'setprop "ro.boot.kernarium.compass" 1\n',
+                [["setprop", "ro.boot.kernarium.compass", "1"]],
+            ),
+            (
+                '"setprop" ro.boot.kernarium.orientation 1\n',
+                [["setprop", "ro.boot.kernarium.orientation", "1"]],
+            ),
+            (
+                "setprop \\\n    ro.boot.kernarium.compass \\\n 1\n",
+                [["setprop", "ro.boot.kernarium.compass", "1"]],
+            ),
+            ("# setprop ro.boot.kernarium.compass 1\n", []),
+            ('setprop persist.x "a b" #c\n', [["setprop", "persist.x", "a b"]]),
+            ('setprop "$marker" 1\n', [["setprop", "$marker", "1"]]),
+            ("setprop\r\n  ro.x 1\r\n", [["setprop"], ["ro.x", "1"]]),
+        ):
+            if tool.init_commands(text) != commands:
+                fail(f"init_commands({text!r}) is {tool.init_commands(text)}, not {commands}")
+        # The scan of a policy's CIL rules decodes nothing (a query decodes the names it compares, when it
+        # compares them, so a rule it never reaches may hold any byte), and it takes the rule patterns of the
+        # file, neverallow and allow rules: three groups (source, target, permissions) or four (with an
+        # object class). A pattern of another count is refused, not mapped onto those.
+        scanned = tool.cil_rules(
+            b"(allow a b\xff (file (read \xff)))\n(allow c d (file (open)))\n",
+            tool.CIL_FILE_ALLOW_RULE,
+        )
+        if scanned != ((b"a", b"b\xff", b"", (b"read", b"\xff")), (b"c", b"d", b"", (b"open",))):
+            fail(f"the CIL rule scan of a file allow rule is {scanned}")
+        scanned = tool.cil_rules(
+            b"(neverallow a b (property_service (set \xff)))\n", tool.CIL_NEVERALLOW_RULE
+        )
+        if scanned != ((b"a", b"b", b"property_service", (b"set", b"\xff")),):
+            fail(f"the CIL rule scan of a neverallow rule is {scanned}")
+        for groups in (0, 1, 2, 5):
+            odd = re.compile(rb"".join(rb"(\S+) " for _ in range(groups)))
+            try:
+                tool.cil_rules(b"x y\n", odd)
+            except ValueError as refused:
+                if str(odd.pattern) not in str(refused) or f"has {groups}" not in str(refused):
+                    fail(
+                        f"the CIL rule scan refuses a pattern of {groups} groups without saying so: {refused}"
+                    )
+            else:
+                fail(f"the CIL rule scan takes a pattern of {groups} groups")
+        # The camera HAL's grant on the composer's file descriptors, in the forms the compiled vendor policy has (the
+        # attribute, and the six-digit version of a platform symbol) and in the near misses it must not accept.
+        camera_fence = b"(allow hal_camera_default hal_graphics_composer (fd (use)))"
+        for accepted, line in (
+            ("the rule", camera_fence),
+            ("more permissions", camera_fence.replace(b"(use)", b"(use getattr)")),
+            (
+                "versioned names",
+                b"(allow hal_camera_default_202604 hal_graphics_composer_202604 (fd (use)))",
+            ),
+        ):
+            if not tool.CAMERA_HAL_COMPOSER_FENCE.search(b"(type x)\n" + line + b"\n"):
+                fail(f"the camera fence check rejects {accepted}")
+        for rejected, line in (
+            (
+                "another numeric source symbol",
+                camera_fence.replace(b"hal_camera_default ", b"hal_camera_default_2 "),
+            ),
+            (
+                "another numeric target symbol",
+                camera_fence.replace(b"hal_graphics_composer ", b"hal_graphics_composer_2 "),
+            ),
+            (
+                "a five-digit source suffix",
+                camera_fence.replace(b"hal_camera_default ", b"hal_camera_default_20260 "),
+            ),
+            (
+                "a seven-digit target suffix",
+                camera_fence.replace(b"composer ", b"composer_2026040 "),
+            ),
+            (
+                "a named source suffix",
+                camera_fence.replace(b"hal_camera_default ", b"hal_camera_default_xx "),
+            ),
+            (
+                "the composer's type",
+                camera_fence.replace(b"hal_graphics_composer ", b"hal_graphics_composer_default "),
+            ),
+            ("the camera attribute", camera_fence.replace(b"hal_camera_default ", b"hal_camera ")),
+            ("another permission", camera_fence.replace(b"(use)", b"(getattr)")),
+            ("another class", camera_fence.replace(b"(fd (use))", b"(file (use))")),
+            ("a dontaudit", camera_fence.replace(b"(allow", b"(dontaudit")),
+            ("a neverallow", camera_fence.replace(b"(allow", b"(neverallow")),
+            ("a comment", b";;" + camera_fence),
+            ("two rules on a line", camera_fence + b" " + camera_fence),
+        ):
+            if tool.CAMERA_HAL_COMPOSER_FENCE.search(b"(type x)\n" + line + b"\n"):
+                fail(f"the camera fence check accepts {rejected}")
+        pinner_overlay_entry = tool.PINNER_OVERLAY
+        wifi_overlay_entry = tool.WIFI_OVERLAY
+        wifi_never = tool.WIFI_NEVER_DISABLED_THRESHOLD
+        wifi_permanent, wifi_temporary = tool.WIFI_NO_INTERNET_THRESHOLDS
+        statistics_apks = tool.STATISTICS_APKS
+        wifi_tracker_apks = tool.WIFI_TRACKER_APKS
+        # The Setup Wizard overlay's artwork, as the build would carry it: the raw animation unchanged and
+        # the compiled vector holding its path data as strings.
+        wizard_art_root = (
+            verifier.parents[1] / "overlay/overlay/packages/apps/SetupWizard/app/src/main/res"
+        )
+        wizard_paths = re.findall(
+            r'android:pathData="([^"]+)"',
+            (wizard_art_root / "drawable/logo.xml").read_text(encoding="utf-8"),
+        )
+        wizard_welcome = (wizard_art_root / "raw/lottie_welcome.json").read_bytes()
+        # The two wizard scripts the overlay carries, as raw files reach the overlay: unchanged.
+        wizard_scripts = {
+            name: (wizard_art_root / "raw" / name).read_bytes() for name in tool.SETUP_WIZARD_FLOWS
+        }
+        owner_name, user_name = wizard_scripts
+        launcher_apps = sorted(tool.LAUNCHER_APPS)
+        launcher_dock = tool.LAUNCHER_DOCK
+        launcher_grids = tool.LAUNCHER_GRIDS
+        launcher_overlay_entry = tool.LAUNCHER_OVERLAY
+        # The reader of compiled array resources sees the same items through either string pool.
+        tables = [
+            ("config_ntpServers", ["none"]),
+            ("config_autoTimeSourcesPriority", ["telephony", "external"]),
+            ("config_ntpServers", ["ntp://ntp.example", "x"]),
+            ("empty", []),
+        ]
+        expected_arrays = {
+            "config_ntpServers": [["none"], ["ntp://ntp.example", "x"]],
+            "config_autoTimeSourcesPriority": [["telephony", "external"]],
+            "empty": [[]],
+        }
+        for utf8 in (True, False):
+            if tool.resource_arrays(synthetic_resource_table(tables, utf8=utf8)) != expected_arrays:
                 fail(
-                    f"the CIL rule scan refuses a pattern of {groups} groups without saying so: {refused}"
+                    f"the resource array reader misreads a {'UTF-8' if utf8 else 'UTF-16'} string pool"
                 )
-        else:
-            fail(f"the CIL rule scan takes a pattern of {groups} groups")
-    # The camera HAL's grant on the composer's file descriptors, in the forms the compiled vendor policy has (the
-    # attribute, and the six-digit version of a platform symbol) and in the near misses it must not accept.
-    camera_fence = b"(allow hal_camera_default hal_graphics_composer (fd (use)))"
-    for accepted, line in (
-        ("the rule", camera_fence),
-        ("more permissions", camera_fence.replace(b"(use)", b"(use getattr)")),
-        (
-            "versioned names",
-            b"(allow hal_camera_default_202604 hal_graphics_composer_202604 (fd (use)))",
-        ),
-    ):
-        if not tool.CAMERA_HAL_COMPOSER_FENCE.search(b"(type x)\n" + line + b"\n"):
-            fail(f"the camera fence check rejects {accepted}")
-    for rejected, line in (
-        (
-            "another numeric source symbol",
-            camera_fence.replace(b"hal_camera_default ", b"hal_camera_default_2 "),
-        ),
-        (
-            "another numeric target symbol",
-            camera_fence.replace(b"hal_graphics_composer ", b"hal_graphics_composer_2 "),
-        ),
-        (
-            "a five-digit source suffix",
-            camera_fence.replace(b"hal_camera_default ", b"hal_camera_default_20260 "),
-        ),
-        ("a seven-digit target suffix", camera_fence.replace(b"composer ", b"composer_2026040 ")),
-        (
-            "a named source suffix",
-            camera_fence.replace(b"hal_camera_default ", b"hal_camera_default_xx "),
-        ),
-        (
-            "the composer's type",
-            camera_fence.replace(b"hal_graphics_composer ", b"hal_graphics_composer_default "),
-        ),
-        ("the camera attribute", camera_fence.replace(b"hal_camera_default ", b"hal_camera ")),
-        ("another permission", camera_fence.replace(b"(use)", b"(getattr)")),
-        ("another class", camera_fence.replace(b"(fd (use))", b"(file (use))")),
-        ("a dontaudit", camera_fence.replace(b"(allow", b"(dontaudit")),
-        ("a neverallow", camera_fence.replace(b"(allow", b"(neverallow")),
-        ("a comment", b";;" + camera_fence),
-        ("two rules on a line", camera_fence + b" " + camera_fence),
-    ):
-        if tool.CAMERA_HAL_COMPOSER_FENCE.search(b"(type x)\n" + line + b"\n"):
-            fail(f"the camera fence check accepts {rejected}")
-    pinner_overlay_entry = tool.PINNER_OVERLAY
-    wifi_overlay_entry = tool.WIFI_OVERLAY
-    wifi_never = tool.WIFI_NEVER_DISABLED_THRESHOLD
-    wifi_permanent, wifi_temporary = tool.WIFI_NO_INTERNET_THRESHOLDS
-    statistics_apks = tool.STATISTICS_APKS
-    wifi_tracker_apks = tool.WIFI_TRACKER_APKS
-    # The Setup Wizard overlay's artwork, as the build would carry it: the raw animation unchanged and
-    # the compiled vector holding its path data as strings.
-    wizard_art_root = (
-        verifier.parents[1] / "overlay/overlay/packages/apps/SetupWizard/app/src/main/res"
-    )
-    wizard_paths = re.findall(
-        r'android:pathData="([^"]+)"',
-        (wizard_art_root / "drawable/logo.xml").read_text(encoding="utf-8"),
-    )
-    wizard_welcome = (wizard_art_root / "raw/lottie_welcome.json").read_bytes()
-    # The two wizard scripts the overlay carries, as raw files reach the overlay: unchanged.
-    wizard_scripts = {
-        name: (wizard_art_root / "raw" / name).read_bytes() for name in tool.SETUP_WIZARD_FLOWS
-    }
-    owner_name, user_name = wizard_scripts
-    launcher_apps = sorted(tool.LAUNCHER_APPS)
-    launcher_dock = tool.LAUNCHER_DOCK
-    launcher_grids = tool.LAUNCHER_GRIDS
-    launcher_overlay_entry = tool.LAUNCHER_OVERLAY
-    # The reader of compiled array resources sees the same items through either string pool.
-    tables = [
-        ("config_ntpServers", ["none"]),
-        ("config_autoTimeSourcesPriority", ["telephony", "external"]),
-        ("config_ntpServers", ["ntp://ntp.example", "x"]),
-        ("empty", []),
-    ]
-    expected_arrays = {
-        "config_ntpServers": [["none"], ["ntp://ntp.example", "x"]],
-        "config_autoTimeSourcesPriority": [["telephony", "external"]],
-        "empty": [[]],
-    }
-    for utf8 in (True, False):
-        if tool.resource_arrays(synthetic_resource_table(tables, utf8=utf8)) != expected_arrays:
-            fail(
-                f"the resource array reader misreads a {'UTF-8' if utf8 else 'UTF-16'} string pool"
-            )
-    # ... and a bool resource, whether the table keeps it as a full or as a compact entry.
-    flags = [
-        ("config_flipToScreenOffEnabled", False),
-        ("other", True),
-        ("config_flipToScreenOffEnabled", True),
-    ]
-    for compact in (False, True):
-        table = synthetic_resource_table(tables, booleans=flags, compact=compact)
-        if tool.resource_booleans(table) != {
-            "config_flipToScreenOffEnabled": [False, True],
-            "other": [True],
-        }:
-            fail(f"the resource bool reader misreads {'compact' if compact else 'full'} entries")
-        if tool.resource_arrays(table) != expected_arrays:
-            fail(
-                f"the resource array reader misreads a table that also holds {'compact' if compact else 'full'} bools"
-            )
-    # ... and an integer resource, signed, in a table with or without bools, full or compact.
-    numbers = [
-        ("config_threshold", 2**31 - 1),
-        ("config_low", 1),
-        ("config_threshold", 0),
-        ("config_negative", -1),
-    ]
-    expected_integers = {
-        "config_threshold": [2**31 - 1, 0],
-        "config_low": [1],
-        "config_negative": [-1],
-    }
-    for compact in (False, True):
-        for typed_booleans in ([], flags):
-            table = synthetic_resource_table(
-                tables, booleans=typed_booleans, integers=numbers, compact=compact
-            )
-            if tool.resource_integers(table) != expected_integers:
+        # ... and a bool resource, whether the table keeps it as a full or as a compact entry.
+        flags = [
+            ("config_flipToScreenOffEnabled", False),
+            ("other", True),
+            ("config_flipToScreenOffEnabled", True),
+        ]
+        for compact in (False, True):
+            table = synthetic_resource_table(tables, booleans=flags, compact=compact)
+            if tool.resource_booleans(table) != {
+                "config_flipToScreenOffEnabled": [False, True],
+                "other": [True],
+            }:
                 fail(
-                    f"the resource integer reader misreads {'compact' if compact else 'full'} entries"
+                    f"the resource bool reader misreads {'compact' if compact else 'full'} entries"
                 )
             if tool.resource_arrays(table) != expected_arrays:
-                fail("the resource array reader misreads a table that also holds integers")
-    # ... and an <overlayable> section is seen in a table that holds the other resource types, however they are stored.
-    for compact in (False, True):
-        for declared in (False, True):
-            table = synthetic_resource_table(
-                tables, booleans=flags, integers=numbers, compact=compact, overlayable=declared
-            )
-            if tool.resource_table_defines_overlayable(table) != declared:
                 fail(
-                    f"the overlayable reader misreads a {'compact' if compact else 'full'} table "
-                    f"{'with' if declared else 'without'} the section"
+                    f"the resource array reader misreads a table that also holds {'compact' if compact else 'full'} bools"
                 )
-    # ... and which resources a table defines by default: the ones outside a resource configuration only.
-    for compact in (False, True):
-        table = synthetic_resource_table(
-            tables,
-            booleans=flags + [("only_portrait", True)],
-            integers=numbers,
-            compact=compact,
-            qualified=frozenset({"only_portrait", "config_threshold", "config_ntpServers"}),
+        # ... and an integer resource, signed, in a table with or without bools, full or compact.
+        numbers = [
+            ("config_threshold", 2**31 - 1),
+            ("config_low", 1),
+            ("config_threshold", 0),
+            ("config_negative", -1),
+        ]
+        expected_integers = {
+            "config_threshold": [2**31 - 1, 0],
+            "config_low": [1],
+            "config_negative": [-1],
+        }
+        for compact in (False, True):
+            for typed_booleans in ([], flags):
+                table = synthetic_resource_table(
+                    tables, booleans=typed_booleans, integers=numbers, compact=compact
+                )
+                if tool.resource_integers(table) != expected_integers:
+                    fail(
+                        f"the resource integer reader misreads {'compact' if compact else 'full'} entries"
+                    )
+                if tool.resource_arrays(table) != expected_arrays:
+                    fail("the resource array reader misreads a table that also holds integers")
+        # ... and an <overlayable> section is seen in a table that holds the other resource types, however they are stored.
+        for compact in (False, True):
+            for declared in (False, True):
+                table = synthetic_resource_table(
+                    tables, booleans=flags, integers=numbers, compact=compact, overlayable=declared
+                )
+                if tool.resource_table_defines_overlayable(table) != declared:
+                    fail(
+                        f"the overlayable reader misreads a {'compact' if compact else 'full'} table "
+                        f"{'with' if declared else 'without'} the section"
+                    )
+        # ... and which resources a table defines by default: the ones outside a resource configuration only.
+        for compact in (False, True):
+            table = synthetic_resource_table(
+                tables,
+                booleans=flags + [("only_portrait", True)],
+                integers=numbers,
+                compact=compact,
+                qualified=frozenset({"only_portrait", "config_threshold", "config_ntpServers"}),
+            )
+            if (
+                tool.resource_default_names(table, "bool"),
+                tool.resource_default_names(table, "integer"),
+                tool.resource_default_names(table, "array"),
+            ) != (
+                {"config_flipToScreenOffEnabled", "other"},
+                {"config_low", "config_negative"},
+                {"config_autoTimeSourcesPriority", "empty"},
+            ):
+                fail(
+                    f"the resource reader misreads which {'compact' if compact else 'full'} entries are in the default configuration"
+                )
+            if tool.resource_booleans(table)["only_portrait"] != [True]:
+                fail("the resource bool reader drops a definition under a resource configuration")
+        # A table that does not hold together is no table without the section: the header, the declared size and
+        # every chunk's bounds are checked.
+        good = synthetic_resource_table(tables, booleans=flags, overlayable=False)
+        package_at = (
+            struct.unpack_from("<H", good, 2)[0]
+            + struct.unpack_from("<I", good, struct.unpack_from("<H", good, 2)[0] + 4)[0]
         )
+        broken_tables = {
+            "empty": b"",
+            "text": b"not a resource table",
+            "wrong type": struct.pack("<H", 3) + good[2:],
+            "short header": struct.pack("<HHI", 2, 4, len(good)) + good[8:],
+            "declared size beyond the data": good[:-4],
+            "declared size below the header": good[:4] + struct.pack("<I", 8) + good[8:],
+            "chunk without a header": good[:12] + struct.pack("<HHI", 1, 4, 100) + good[20:],
+            "chunk past the table": good[:package_at]
+            + struct.pack("<HHI", 0x0200, 288, len(good))
+            + good[package_at + 8 :],
+        }
+        for label, broken in broken_tables.items():
+            try:
+                found = tool.resource_table_defines_overlayable(broken)
+            except ValueError:
+                continue
+            fail(
+                f"the overlayable reader reads a table with a {label} as one {'with' if found else 'without'} the section"
+            )
+        if tool.resource_table_defines_overlayable(good):
+            fail("the overlayable reader finds a section in the good table")
+        # The attributes of a compiled manifest's <overlay> element, through either string pool: a string, a boolean, or none.
+        for utf8 in (True, False):
+            for target, static in (
+                ("org.example.app", True),
+                ("org.example.app", False),
+                (None, True),
+                ("org.example.app", None),
+            ):
+                expected = {
+                    key: value
+                    for key, value in (("targetPackage", target), ("isStatic", static))
+                    if value is not None
+                }
+                found = tool.manifest_element_attributes(
+                    synthetic_overlay_manifest(target, static, utf8=utf8), "overlay"
+                )
+                if found != expected:
+                    fail(f"the overlay manifest reader reads {found} for {expected}")
         if (
-            tool.resource_default_names(table, "bool"),
-            tool.resource_default_names(table, "integer"),
-            tool.resource_default_names(table, "array"),
-        ) != (
-            {"config_flipToScreenOffEnabled", "other"},
-            {"config_low", "config_negative"},
-            {"config_autoTimeSourcesPriority", "empty"},
+            tool.manifest_element_attributes(synthetic_compiled_manifest(None), "overlay")
+            is not None
+        ):
+            fail("the overlay manifest reader finds an <overlay> element in a manifest without one")
+        # The icon renderer's check reads every element of a compiled manifest and asks the seapp_contexts which domain the
+        # platform gives the application's two processes.
+        with zipfile.ZipFile(
+            io.BytesIO(icons_fixture(verifier, None)["entries"][ICONS_APK_ENTRY])
+        ) as package:
+            icons_elements = tool.manifest_elements(package.read("AndroidManifest.xml"))
+        if [name for name, _ in icons_elements] != [
+            "manifest",
+            "uses-sdk",
+            "application",
+            "provider",
+            "service",
+        ]:
+            fail(f"the manifest reader finds the elements {[name for name, _ in icons_elements]}")
+        icons_attributes = dict(icons_elements)
+        if (
+            icons_attributes["manifest"].get("package") != "com.kernarium.icons"
+            or icons_attributes["uses-sdk"].get("targetSdkVersion") != 37
+            or icons_attributes["application"].get("usesNonSdkApi") is not True
+            or icons_attributes["application"].get("allowBackup") is not False
+            or icons_attributes["provider"].get("permission") != ICONS_PERMISSION
+            or icons_attributes["service"].get("isolatedProcess") is not True
+        ):
+            fail(f"the manifest reader reads {icons_attributes}")
+        try:
+            tool.manifest_elements(b"not a manifest")
+            fail("the manifest reader takes a file that is not compiled XML")
+        except ValueError:
+            pass
+        seapp = tool.parse_seapp_contexts(ICONS_SEAPP_PLAT)
+        for target, expected in (
+            (38, "untrusted_app"),
+            (37, "untrusted_app"),
+            (36, "untrusted_app_34"),
+            (34, "untrusted_app_34"),
+            (33, "untrusted_app_30"),
+            (30, "untrusted_app_30"),
+            (29, "untrusted_app_29"),
+            (28, "untrusted_app_25"),
+        ):
+            found = tool.seapp_app_domain(seapp, "default", "com.kernarium.icons", target)
+            if found != expected:
+                fail(
+                    f"the seapp_contexts lookup gives an application of target SDK {target} the domain {found}, not {expected}"
+                )
+        if tool.seapp_app_domain(seapp, "platform", "com.kernarium.icons", 37) != "platform_app_36":
+            fail("the seapp_contexts lookup does not follow the seinfo")
+        named = seapp + tool.parse_seapp_contexts(
+            "user=_app name=com.kernarium.icons domain=named type=app_data_file\n"
+            "user=_app name=com.vendor.* domain=prefixed type=app_data_file\n"
+        )
+        for package_name, expected in (
+            ("com.kernarium.icons", "named"),
+            ("com.kernarium.other", "untrusted_app"),
+            ("com.vendor.app", "prefixed"),
+            ("com.vendorx", "untrusted_app"),
+        ):
+            found = tool.seapp_app_domain(named, "default", package_name, 37)
+            if found != expected:
+                fail(
+                    f"the seapp_contexts lookup gives {package_name} the domain {found}, not {expected}"
+                )
+        if (
+            tool.seapp_app_domain(
+                tool.parse_seapp_contexts(
+                    "user=_app isPrivApp=true domain=priv_app\n"
+                    "user=_app isEphemeralApp=true domain=ephemeral_app\n"
+                    "user=_app fromRunAs=true domain=runas_app\n"
+                    "user=system domain=system_app\n"
+                ),
+                "default",
+                "x.y",
+                37,
+            )
+            is not None
         ):
             fail(
-                f"the resource reader misreads which {'compact' if compact else 'full'} entries are in the default configuration"
+                "the seapp_contexts lookup takes a line for privileged, ephemeral, run-as or system-user processes"
             )
-        if tool.resource_booleans(table)["only_portrait"] != [True]:
-            fail("the resource bool reader drops a definition under a resource configuration")
-    # A table that does not hold together is no table without the section: the header, the declared size and
-    # every chunk's bounds are checked.
-    good = synthetic_resource_table(tables, booleans=flags, overlayable=False)
-    package_at = (
-        struct.unpack_from("<H", good, 2)[0]
-        + struct.unpack_from("<I", good, struct.unpack_from("<H", good, 2)[0] + 4)[0]
-    )
-    broken_tables = {
-        "empty": b"",
-        "text": b"not a resource table",
-        "wrong type": struct.pack("<H", 3) + good[2:],
-        "short header": struct.pack("<HHI", 2, 4, len(good)) + good[8:],
-        "declared size beyond the data": good[:-4],
-        "declared size below the header": good[:4] + struct.pack("<I", 8) + good[8:],
-        "chunk without a header": good[:12] + struct.pack("<HHI", 1, 4, 100) + good[20:],
-        "chunk past the table": good[:package_at]
-        + struct.pack("<HHI", 0x0200, 288, len(good))
-        + good[package_at + 8 :],
-    }
-    for label, broken in broken_tables.items():
-        try:
-            found = tool.resource_table_defines_overlayable(broken)
-        except ValueError:
-            continue
-        fail(
-            f"the overlayable reader reads a table with a {label} as one {'with' if found else 'without'} the section"
-        )
-    if tool.resource_table_defines_overlayable(good):
-        fail("the overlayable reader finds a section in the good table")
-    # The attributes of a compiled manifest's <overlay> element, through either string pool: a string, a boolean, or none.
-    for utf8 in (True, False):
-        for target, static in (
-            ("org.example.app", True),
-            ("org.example.app", False),
-            (None, True),
-            ("org.example.app", None),
+        if (
+            tool.seapp_isolated_domain(seapp, "default", "com.kernarium.icons", 37)
+            != "isolated_app"
         ):
-            expected = {
-                key: value
-                for key, value in (("targetPackage", target), ("isStatic", static))
-                if value is not None
-            }
-            found = tool.manifest_element_attributes(
-                synthetic_overlay_manifest(target, static, utf8=utf8), "overlay"
+            fail("the seapp_contexts lookup does not give an isolated service isolated_app")
+        if (
+            tool.seapp_isolated_domain(
+                tool.parse_seapp_contexts(
+                    "user=_isolated isIsolatedComputeApp=true domain=isolated_compute_app\n"
+                ),
+                "default",
+                "x.y",
+                37,
+            )
+            is not None
+            or tool.seapp_isolated_domain([], "default", "x.y", 37) is not None
+        ):
+            fail(
+                "the seapp_contexts lookup takes a line for a shared isolated process, or invents one"
+            )
+        if (
+            tool.seapp_isolated_domain(
+                seapp + tool.parse_seapp_contexts("user=_isolated name=x.y domain=special\n"),
+                "default",
+                "x.y",
+                37,
+            )
+            != "special"
+        ):
+            fail("the seapp_contexts lookup does not prefer a line by name")
+        for lines, seinfo, target, expected in (
+            ("user=_isolated seinfo=platform domain=isolated_platform\n", "default", 37, None),
+            (
+                "user=_isolated seinfo=platform domain=isolated_platform\n",
+                "platform",
+                37,
+                "isolated_platform",
+            ),
+            ("user=_isolated minTargetSdkVersion=38 domain=newer\n", "default", 37, None),
+            ("user=_isolated maxTargetSdkVersion=36 domain=older\n", "default", 37, None),
+            (
+                "user=_isolated seinfo=platform domain=by_info\nuser=_isolated domain=plain\n",
+                "default",
+                37,
+                "plain",
+            ),
+            (
+                "user=_isolated domain=plain\nuser=_isolated seinfo=default domain=by_info\n",
+                "default",
+                37,
+                "by_info",
+            ),
+        ):
+            found = tool.seapp_isolated_domain(
+                tool.parse_seapp_contexts(lines), seinfo, "x.y", target
             )
             if found != expected:
-                fail(f"the overlay manifest reader reads {found} for {expected}")
-    if tool.manifest_element_attributes(synthetic_compiled_manifest(None), "overlay") is not None:
-        fail("the overlay manifest reader finds an <overlay> element in a manifest without one")
-    # The icon renderer's check reads every element of a compiled manifest and asks the seapp_contexts which domain the
-    # platform gives the application's two processes.
-    with zipfile.ZipFile(
-        io.BytesIO(icons_fixture(verifier, None)["entries"][ICONS_APK_ENTRY])
-    ) as package:
-        icons_elements = tool.manifest_elements(package.read("AndroidManifest.xml"))
-    if [name for name, _ in icons_elements] != [
-        "manifest",
-        "uses-sdk",
-        "application",
-        "provider",
-        "service",
-    ]:
-        fail(f"the manifest reader finds the elements {[name for name, _ in icons_elements]}")
-    icons_attributes = dict(icons_elements)
-    if (
-        icons_attributes["manifest"].get("package") != "com.kernarium.icons"
-        or icons_attributes["uses-sdk"].get("targetSdkVersion") != 37
-        or icons_attributes["application"].get("usesNonSdkApi") is not True
-        or icons_attributes["application"].get("allowBackup") is not False
-        or icons_attributes["provider"].get("permission") != ICONS_PERMISSION
-        or icons_attributes["service"].get("isolatedProcess") is not True
-    ):
-        fail(f"the manifest reader reads {icons_attributes}")
-    try:
-        tool.manifest_elements(b"not a manifest")
-        fail("the manifest reader takes a file that is not compiled XML")
-    except ValueError:
-        pass
-    seapp = tool.parse_seapp_contexts(ICONS_SEAPP_PLAT)
-    for target, expected in (
-        (38, "untrusted_app"),
-        (37, "untrusted_app"),
-        (36, "untrusted_app_34"),
-        (34, "untrusted_app_34"),
-        (33, "untrusted_app_30"),
-        (30, "untrusted_app_30"),
-        (29, "untrusted_app_29"),
-        (28, "untrusted_app_25"),
-    ):
-        found = tool.seapp_app_domain(seapp, "default", "com.kernarium.icons", target)
-        if found != expected:
-            fail(
-                f"the seapp_contexts lookup gives an application of target SDK {target} the domain {found}, not {expected}"
-            )
-    if tool.seapp_app_domain(seapp, "platform", "com.kernarium.icons", 37) != "platform_app_36":
-        fail("the seapp_contexts lookup does not follow the seinfo")
-    named = seapp + tool.parse_seapp_contexts(
-        "user=_app name=com.kernarium.icons domain=named type=app_data_file\n"
-        "user=_app name=com.vendor.* domain=prefixed type=app_data_file\n"
-    )
-    for package_name, expected in (
-        ("com.kernarium.icons", "named"),
-        ("com.kernarium.other", "untrusted_app"),
-        ("com.vendor.app", "prefixed"),
-        ("com.vendorx", "untrusted_app"),
-    ):
-        found = tool.seapp_app_domain(named, "default", package_name, 37)
-        if found != expected:
-            fail(
-                f"the seapp_contexts lookup gives {package_name} the domain {found}, not {expected}"
-            )
-    if (
-        tool.seapp_app_domain(
-            tool.parse_seapp_contexts(
-                "user=_app isPrivApp=true domain=priv_app\n"
-                "user=_app isEphemeralApp=true domain=ephemeral_app\n"
-                "user=_app fromRunAs=true domain=runas_app\n"
-                "user=system domain=system_app\n"
-            ),
-            "default",
-            "x.y",
-            37,
-        )
-        is not None
-    ):
-        fail(
-            "the seapp_contexts lookup takes a line for privileged, ephemeral, run-as or system-user processes"
-        )
-    if tool.seapp_isolated_domain(seapp, "default", "com.kernarium.icons", 37) != "isolated_app":
-        fail("the seapp_contexts lookup does not give an isolated service isolated_app")
-    if (
-        tool.seapp_isolated_domain(
-            tool.parse_seapp_contexts(
-                "user=_isolated isIsolatedComputeApp=true domain=isolated_compute_app\n"
-            ),
-            "default",
-            "x.y",
-            37,
-        )
-        is not None
-        or tool.seapp_isolated_domain([], "default", "x.y", 37) is not None
-    ):
-        fail("the seapp_contexts lookup takes a line for a shared isolated process, or invents one")
-    if (
-        tool.seapp_isolated_domain(
-            seapp + tool.parse_seapp_contexts("user=_isolated name=x.y domain=special\n"),
-            "default",
-            "x.y",
-            37,
-        )
-        != "special"
-    ):
-        fail("the seapp_contexts lookup does not prefer a line by name")
-    for lines, seinfo, target, expected in (
-        ("user=_isolated seinfo=platform domain=isolated_platform\n", "default", 37, None),
-        (
-            "user=_isolated seinfo=platform domain=isolated_platform\n",
-            "platform",
-            37,
-            "isolated_platform",
-        ),
-        ("user=_isolated minTargetSdkVersion=38 domain=newer\n", "default", 37, None),
-        ("user=_isolated maxTargetSdkVersion=36 domain=older\n", "default", 37, None),
-        (
-            "user=_isolated seinfo=platform domain=by_info\nuser=_isolated domain=plain\n",
-            "default",
-            37,
-            "plain",
-        ),
-        (
-            "user=_isolated domain=plain\nuser=_isolated seinfo=default domain=by_info\n",
-            "default",
-            37,
-            "by_info",
-        ),
-    ):
-        found = tool.seapp_isolated_domain(tool.parse_seapp_contexts(lines), seinfo, "x.y", target)
-        if found != expected:
-            fail(
-                f"the seapp_contexts lookup gives an isolated process of seinfo {seinfo} and target SDK {target} "
-                f"{found!r} for {lines!r}, not {expected!r}"
-            )
-    for package_name, name, expected in (
-        ("a.b", ".C", "a.b.C"),
-        ("a.b", "C", "a.b.C"),
-        ("a.b", "x.y.C", "x.y.C"),
-        ("a.b", "", None),
-        ("a.b", None, None),
-        ("a.b", 5, None),
-    ):
-        if tool.manifest_component_class(package_name, name) != expected:
-            fail(
-                f"the manifest's component class for {name!r} in {package_name} is not {expected!r}"
-            )
+                fail(
+                    f"the seapp_contexts lookup gives an isolated process of seinfo {seinfo} and target SDK {target} "
+                    f"{found!r} for {lines!r}, not {expected!r}"
+                )
+        for package_name, name, expected in (
+            ("a.b", ".C", "a.b.C"),
+            ("a.b", "C", "a.b.C"),
+            ("a.b", "x.y.C", "x.y.C"),
+            ("a.b", "", None),
+            ("a.b", None, None),
+            ("a.b", 5, None),
+        ):
+            if tool.manifest_component_class(package_name, name) != expected:
+                fail(
+                    f"the manifest's component class for {name!r} in {package_name} is not {expected!r}"
+                )
     release_manifest = synthetic_compiled_manifest(None, debuggable=False)
     release_apk = synthetic_apk(debuggable=False)
     preopt_apks = sorted(tool.REQUIRED_PREOPT_APKS)
@@ -6875,18 +6936,9 @@ def verify_target_files_fixtures(verifier: Path, shard: tuple[int, int] = (0, 1)
         # second).
         rejections: dict[str, dict[str, object]] = {}
 
-        def canonical(value: object) -> str:
-            if isinstance(value, dict):
-                return (
-                    "{"
-                    + ",".join(f"{key!r}:{canonical(item)}" for key, item in sorted(value.items()))
-                    + "}"
-                )
-            return repr(value)
-
         def reject(label: str, options: dict[str, object], reason: str | None = None) -> None:
             case = rejections.setdefault(
-                canonical(options),
+                canonical_rejection_key(options),
                 {"options": options, "labels": [], "reasons": [], "message": False},
             )
             case["labels"].append(label)
