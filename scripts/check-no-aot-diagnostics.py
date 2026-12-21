@@ -76,15 +76,16 @@ MEASUREMENT_MARKERS = (
     b"format_jit_measurement",
 )
 # Deckarium's session capture (Deckarium/Deckarium/Shared/Capture and
-# Live/Capture): the build's marker string, the switch's two keys, the one
-# command the capture types into the guest and the capture's own type names.
-# Each outlives a stripped symbol table in a binary that holds the capture, and
-# no stock binary holds any of them.
+# Live/Capture): the build's marker string, the switch's two keys, the opening
+# of the one command the capture types into the guest and the capture's own type
+# names. Each outlives a stripped symbol table and an optimized build (a literal
+# of 15 bytes or fewer would not: the compiler folds it into code), and no stock
+# binary holds any of them.
 CAPTURE_MARKERS = (
     b"DECKARIUM_SESSION_CAPTURE_BUILD",
     b"DECKARIUM_CAPTURE",
     b"deckarium.capture",
-    b"/dev/shm/.dkcap",
+    b"unset HISTFILE; bash -c '",
     b"CaptureGuestRoute",
     b"CaptureRecorder",
     b"CaptureConsoleTap",

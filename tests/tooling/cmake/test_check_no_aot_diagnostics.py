@@ -48,13 +48,13 @@ MEASURE_SYMBOL = b"__ZN3uml3cpu5arm6422register_jit_measurementEPKNS1_14JitMeasu
 MEASURE_STRING = b"JITMEAS %s wall=%llu\0" + bytes(16)
 # Deckarium's session capture build (Deckarium/Deckarium/Shared/Capture and
 # Live/Capture): the marker string its session start line writes, the switch's
-# keys, the command it types into the guest and its type names. The stock app
+# keys, the opening of the command it types into the guest and its type names. The stock app
 # holds none, and the check refuses each of them alone, with no option.
 CAPTURE_STRING = b"DECKARIUM_SESSION_CAPTURE_BUILD\0" + bytes(16)
 CAPTURE_PIECES = (
     b"DECKARIUM_CAPTURE_SCREEN",
     b"deckarium.capture.screen",
-    b"unset HISTFILE; bash -c ' ... /dev/shm/.dkcap ...'",
+    b"unset HISTFILE; bash -c 'x'",
     b"$s16DeckariumCore17CaptureGuestRouteO",
     b"$s16DeckariumCapture0A8RecorderC",
     b"CaptureRecorder",
