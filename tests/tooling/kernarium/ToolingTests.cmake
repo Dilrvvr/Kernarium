@@ -56,25 +56,47 @@ uml_add_tooling_test(
     TIMEOUT 120
 )
 
-# A device build of Andarium or Deckarium refuses a runtime packaged from other
-# inputs than the commit it builds: the record the packaging script writes into
-# each framework, the check that reads it back from the built application, the
-# list of inputs, and Andarium's build phase run from its own text. The record's
-# own packaging runs the real script over tiny frameworks, in a test of its own.
+# A device build of Andarium or Deckarium refuses a runtime that is not what the
+# inputs of the commit it builds make: the record the packaging script writes
+# into each framework, the check that reads it back from the built application,
+# the override, the list of inputs, and Andarium's build phase run from its own
+# text. The packaging script itself runs over tiny frameworks, with the phase run
+# from the application's folder below the checkout, in tests of their own.
+set(_packaged_runtime_tests ${PROJECT_SOURCE_DIR}/tests/tooling/kernarium/test_packaged_runtime.py)
+
 uml_add_tooling_test(
-    NAME kernarium-packaged-runtime
-    COMMAND ${Python3_EXECUTABLE} -B
-        ${PROJECT_SOURCE_DIR}/tests/tooling/kernarium/test_packaged_runtime.py
-        StampTests CheckTests OverrideTests InputListTests AndariumBuildPhaseTests SourceTests
+    NAME kernarium-packaged-runtime-record
+    COMMAND ${Python3_EXECUTABLE} -B ${_packaged_runtime_tests}
+        StampTests MachOTests InputListTests SourceTests
+    LABELS kernarium;package
+    TIMEOUT 240
+)
+
+uml_add_tooling_test(
+    NAME kernarium-packaged-runtime-check
+    COMMAND ${Python3_EXECUTABLE} -B ${_packaged_runtime_tests} CheckTests
+    LABELS kernarium;package
+    TIMEOUT 240
+)
+
+uml_add_tooling_test(
+    NAME kernarium-packaged-runtime-override
+    COMMAND ${Python3_EXECUTABLE} -B ${_packaged_runtime_tests}
+        OverrideTests SystemPythonTests AndariumBuildPhaseTests
     LABELS kernarium;package
     TIMEOUT 240
 )
 
 uml_add_tooling_test(
     NAME kernarium-package-runtime-record
-    COMMAND ${Python3_EXECUTABLE} -B
-        ${PROJECT_SOURCE_DIR}/tests/tooling/kernarium/test_packaged_runtime.py
-        PackagingRecordTests
+    COMMAND ${Python3_EXECUTABLE} -B ${_packaged_runtime_tests} PackagingRecordTests
+    LABELS kernarium;package
+    TIMEOUT 300
+)
+
+uml_add_tooling_test(
+    NAME kernarium-package-runtime-nested
+    COMMAND ${Python3_EXECUTABLE} -B ${_packaged_runtime_tests} AndariumNestedPathTests
     LABELS kernarium;package
     TIMEOUT 240
 )

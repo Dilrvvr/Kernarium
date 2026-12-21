@@ -48,6 +48,7 @@ COPIED = (
     "scripts/check-runtime-kernel-release.py",
     "scripts/check-software-renderer.py",
     "scripts/ios_runtime_framework.py",
+    "scripts/check-packaged-runtime.py",
     "scripts/packaged_runtime.py",
     "scripts/stamp-packaged-runtime.py",
     "Andarium/scripts/check-release-archive.py",
@@ -78,6 +79,11 @@ GL = ("MesaEGL", "MesaGallium")
 # The variable that makes the fixture's xcodebuild put a device slice of
 # Lavapipe into the stage, which no run of the script itself can make.
 PLANTED_SLICE = "PACKAGE_TEST_LAVAPIPE_DEVICE_SLICE"
+# The scripts a test names run inside a step of the packaging run: before the build of each runtime
+# tree, after each XCFramework is created, and instead of the step that signs a framework.
+BUILD_HOOK = "PACKAGE_TEST_BUILD_HOOK"
+CREATE_HOOK = "PACKAGE_TEST_CREATE_HOOK"
+SIGN_HOOK = "PACKAGE_TEST_SIGN_HOOK"
 MACH_O_MAGIC = 0xFEEDFACF
 LC_SEGMENT_64 = 0x19
 
@@ -195,6 +201,15 @@ class Fixture:
         runtime_header = self.checkout / "Kernarium/Runtime/KernariumRuntime.h"
         runtime_header.parent.mkdir(parents=True, exist_ok=True)
         runtime_header.write_text(f"#define KERNARIUM_RUNTIME_API_VERSION {API_VERSION}U\n")
+        # The record of a package is of the work tree it is made from: the checkout is a Git work tree
+        # whose build trees are not tracked, and the runtime trees' builds are no-ops that log.
+        (self.checkout / ".gitignore").write_text(".build/\n")
+        for arguments in (
+            ["init", "-q", "--template=", "."],
+            ["add", "-A"],
+            ["-c", "commit.gpgsign=false", "commit", "-q", "-m", "the fixture"],
+        ):
+            run_checked(["git", "-C", self.checkout, *arguments])
         # The GPU prefixes' verification and the encoder archive's build are other tools' work.
         # The stand-in records the prefix it was asked to verify.
         self.verified = root / "verified-prefixes"
@@ -203,14 +218,30 @@ class Fixture:
         verifier.chmod(0o755)
         self.bin = root / "bin"
         self.bin.mkdir()
+        # A build of a tree is logged and, when the test asks, does a thing of its own first.
+        self.builds = root / "builds.log"
         cmake = self.bin / "cmake"
         cmake.write_text(
-            f'#!/bin/sh\n[ "$1" = --build ] && exit 0\nexec "{shutil.which("cmake")}" "$@"\n'
+            "#!/bin/sh\n"
+            'if [ "$1" = --build ]; then\n'
+            f'\tprintf \'%s\\n\' "$*" >> "{self.builds}"\n'
+            f'\t[ -z "${{{BUILD_HOOK}:-}}" ] || "${BUILD_HOOK}" "$@" || exit $?\n'
+            "\texit 0\n"
+            "fi\n"
+            f'exec "{shutil.which("cmake")}" "$@"\n'
         )
         cmake.chmod(0o755)
+        # The one signature the script makes is the step that follows the record of the package.
+        codesign = self.bin / "codesign"
+        codesign.write_text(
+            f'#!/bin/sh\n[ -z "${{{SIGN_HOOK}:-}}" ] || "${SIGN_HOOK}" "$@" || exit $?\n'
+            f'exec "{shutil.which("codesign")}" "$@"\n'
+        )
+        codesign.chmod(0o755)
         xcodebuild = self.bin / "xcodebuild"
         xcodebuild.write_text(
             f'#!/bin/sh\n"{shutil.which("xcodebuild")}" "$@" || exit $?\n'
+            f'[ -z "${{{CREATE_HOOK}:-}}" ] || "${CREATE_HOOK}" "$@" || exit $?\n'
             f'[ -n "${{{PLANTED_SLICE}:-}}" ] || exit 0\n'
             "for argument; do output=$argument; done\n"
             'case "$output" in\n'
@@ -358,12 +389,13 @@ class Fixture:
         carries_kernel: bool = True,
         name: str = RUNTIME,
         tree_name: str | None = None,
+        source: str = "",
     ):
         """The runtime `name` of `sdk` in its tree (`tree_name`, the Android tree unless named),
         loading the named Vulkan driver frameworks, each of either SDK. It records its SDK's kernel
         release and, unless told not to, embeds that kernel's banner. A link of the build leaves
         the record of the GPU prefix the tree is configured with. Only the Android runtime links the
-        AOT framework."""
+        AOT framework. `source` is more C for the runtime to define."""
         links_aot = name == RUNTIME
         tree = self.checkout / ".build" / (tree_name or sdk.tree)
         runtime_directory = tree / "Kernarium/Runtime"
@@ -405,7 +437,7 @@ class Fixture:
             f"{declarations}"
             "__attribute__((used)) static int __uml_kernel_symbols = 1;\n"
             f'__attribute__((used)) const char runtime_api_stamp[] = "kernarium-runtime-api-version={API_VERSION}U";\n'
-            f"{setting}int runtime(void) {{ return {calls}; }}\n",
+            f"{setting}{source}int runtime(void) {{ return {calls}; }}\n",
             "-Wl,-rpath,@loader_path/..",
             "-x",
             "none",
@@ -424,9 +456,11 @@ class Fixture:
         planted_slice: Path | None = None,
         gpu_prefixes: dict[str, Path | str] | None = None,
         runtimes: str = "android",
+        hooks: dict[str, Path] | None = None,
     ):
         """A run of the script. The GPU prefixes are those of the runtime trees, unless a variable
-        of `gpu_prefixes` names one."""
+        of `gpu_prefixes` names one. `hooks` names scripts for the steps of BUILD_HOOK, CREATE_HOOK
+        and SIGN_HOOK."""
         environment = {
             **os.environ,
             "PATH": f"{self.bin}:{os.environ['PATH']}",
@@ -437,6 +471,7 @@ class Fixture:
         environment.update({name: str(prefix) for name, prefix in (gpu_prefixes or {}).items()})
         if planted_slice is not None:
             environment[PLANTED_SLICE] = str(planted_slice)
+        environment.update({name: str(script) for name, script in (hooks or {}).items()})
         selected = [part for sdk in sdks for part in ("--sdk", sdk.name)]
         return run(
             ["/bin/sh", self.checkout / SCRIPT, *selected, "--runtimes", runtimes],

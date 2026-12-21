@@ -65,12 +65,15 @@
 # hoc after the strip, so a build that embeds without code signing carries a
 # binary whose signature is intact.
 #
-# Every framework slice also carries PackagedFrom.json: the commit this run
-# packaged, the runtime inputs with uncommitted changes, and the inputs that
-# changed after the runtime was linked (scripts/packaged_runtime.py). A device
-# build of Andarium or Deckarium refuses frameworks packaged from other inputs
-# than the ones it builds (scripts/check-packaged-runtime.py), and the record
-# is the only link between this script and the application build.
+# Every framework slice also carries PackagedFrom.json: the identity of its
+# executable, the commit and a digest of the content of the runtime inputs this
+# run packaged (scripts/packaged_runtime.py). The run builds the runtime trees
+# it packages, so the build system judges whether each is current, and fails,
+# publishing nothing, when an input changed while it ran or a staged executable
+# is not the one its build tree holds (scripts/stamp-packaged-runtime.py). A
+# device build of Andarium or Deckarium refuses frameworks packaged from other
+# inputs than the ones it builds (scripts/check-packaged-runtime.py), and the
+# record is the only link between this script and the application build.
 #
 # KernariumTests also links HostBattery.xcframework: the Apple battery
 # provider's archive, as the Android runtime links it, with its header. The
@@ -172,6 +175,18 @@ find_tool STRIP strip
 find_tool PYTHON python3
 find_tool DSYMUTIL dsymutil
 find_tool CODESIGN codesign
+
+STAGE=
+INPUTS_RECORD=
+cleanup() {
+	if [ -n "${STAGE:-}" ] && [ -d "$STAGE" ]; then
+		"$CMAKE" -E remove_directory "$STAGE"
+	fi
+	if [ -n "${INPUTS_RECORD:-}" ]; then
+		rm -f -- "$INPUTS_RECORD"
+	fi
+}
+trap cleanup EXIT HUP INT TERM
 
 RUNTIME_4K="KRuntime_6_18_4K"
 
@@ -306,6 +321,20 @@ x86_64)
 	has_sdk simulator && SIMULATOR_GPU_TREES=$SIMULATOR_X86_64_TREE
 	;;
 esac
+# What a package holds is what its runtime trees build to, from the inputs as
+# they are before that build: the build system judges whether each runtime is
+# current (a change to any input it reads, a deleted header, one edited while
+# an earlier build ran), and the record of the inputs is taken first so that a
+# change meanwhile fails the run. A tree that is not configured is named below.
+INPUTS_RECORD=$(mktemp "${TMPDIR:-/tmp}/kernarium-package-inputs.XXXXXX")
+"$PYTHON" -B "$ROOT_DIR/scripts/stamp-packaged-runtime.py" begin \
+	--repository "$ROOT_DIR" --snapshot "$INPUTS_RECORD" ||
+	fail "the inputs of the runtimes cannot be recorded before they are built"
+for runtime_tree in $DEVICE_GPU_TREES $SIMULATOR_GPU_TREES; do
+	[ -f "$ROOT_DIR/.build/$runtime_tree/CMakeCache.txt" ] || continue
+	"$CMAKE" --build "$ROOT_DIR/.build/$runtime_tree" ||
+		fail "could not build the runtime tree .build/$runtime_tree"
+done
 # shellcheck disable=SC2086 # tree names hold no whitespace
 gpu_prefix DEVICE_GPU_PREFIX KERNARIUM_DEVICE_GPU_PREFIX \
 	"$ROOT_DIR/.build/dependencies/apple-gpu-vulkan-experiment/ios-device-arm64" \
@@ -401,8 +430,6 @@ if has_sdk simulator; then
 	*) set -- "$@" "$SIMULATOR_RUNTIME_4K" "$SIMULATOR_RUNTIME_ANDROID" ;;
 	esac
 fi
-# The runtime trees this run packages: the record compares them with their inputs.
-RUNTIME_BUILDS=$(printf '%s\n' "$@")
 "$PYTHON" -B "$ROOT_DIR/scripts/check-runtime-api-version.py" "$@" ||
 	fail "a runtime is not compiled for the runtime API version of KernariumRuntime.h"
 # Each runtime records the release of its kernel in its Info.plist, which the
@@ -449,17 +476,36 @@ if [ "$AOT_DEVICE" -eq 1 ] || [ "$AOT_SIMULATOR" -eq 1 ]; then
 	AOT_FRAMEWORKS=$AOT_FRAMEWORK
 fi
 
+# The live outputs the staged frameworks are copies of: each staged executable
+# must still be the one its build holds when the record is made and when the
+# package is published, or a build ran meanwhile and the record would describe
+# other bytes.
+LIVE_SOURCES=
+add_source() {
+	LIVE_SOURCES="$LIVE_SOURCES$1
+"
+}
+for live_runtime in "$@"; do
+	add_source "$live_runtime"
+done
+if [ "$AOT_DEVICE" -eq 1 ]; then add_source "$DEVICE_AOT"; fi
+if [ "$AOT_SIMULATOR" -eq 1 ]; then add_source "$SIMULATOR_AOT"; fi
+if has_sdk device; then
+	for live_framework in $GPU_FRAMEWORKS; do
+		add_source "$DEVICE_GPU/$live_framework.framework"
+	done
+fi
+if has_sdk simulator; then
+	for live_framework in $SIMULATOR_GPU_FRAMEWORKS; do
+		add_source "$SIMULATOR_GPU/$live_framework.framework"
+	done
+fi
+
 OUTPUT_PARENT=$(dirname -- "$OUTPUT")
 mkdir -p -- "$OUTPUT_PARENT"
 OUTPUT_PARENT=$(CDPATH= cd -- "$OUTPUT_PARENT" && pwd -P)
 OUTPUT="$OUTPUT_PARENT/$(basename -- "$OUTPUT")"
 STAGE=$(mktemp -d "$OUTPUT_PARENT/.kernarium-xcframeworks.XXXXXX")
-cleanup() {
-	if [ -n "${STAGE:-}" ] && [ -d "$STAGE" ]; then
-		"$CMAKE" -E remove_directory "$STAGE"
-	fi
-}
-trap cleanup EXIT HUP INT TERM
 
 # create_xcframework NAME DEVICE-FRAMEWORK SIMULATOR-FRAMEWORK DEVICE-DSYM SIMULATOR-DSYM:
 # each selected slice carries its original dSYM so Xcode copies it into an
@@ -602,12 +648,16 @@ for slice_platform in $PACKAGED_SLICES; do
 		fi
 	done
 done
+# Lavapipe has no device slice, whatever SDKs this run packages.
+[ ! -e "$STAGE/Lavapipe.xcframework/ios-arm64" ] ||
+	fail "Lavapipe has a device slice"
 # The record of what this run packaged goes into every slice, before the one
 # signature below that seals the bundle (a warning is printed for a package that
 # an application build will refuse).
-"$PYTHON" -B "$ROOT_DIR/scripts/stamp-packaged-runtime.py" --repository "$ROOT_DIR" \
-	--stage "$STAGE" --linked "$RUNTIME_BUILDS" --arguments "$PACKAGE_ARGUMENTS" ||
-	fail "could not record the commit the frameworks are packaged from"
+"$PYTHON" -B "$ROOT_DIR/scripts/stamp-packaged-runtime.py" stamp --repository "$ROOT_DIR" \
+	--snapshot "$INPUTS_RECORD" --stage "$STAGE" --sources "$LIVE_SOURCES" \
+	--arguments "$PACKAGE_ARGUMENTS" ||
+	fail "the frameworks cannot be recorded as packaged from the current inputs and builds"
 for framework in $RUNTIME_FRAMEWORKS; do
 	install_privacy_manifest "$framework" KRuntime
 done
@@ -738,9 +788,6 @@ if has_sdk simulator; then
 		fi
 	done
 fi
-# Lavapipe has no device slice, whatever SDKs this run packages.
-[ ! -e "$STAGE/Lavapipe.xcframework/ios-arm64" ] ||
-	fail "Lavapipe has a device slice"
 # The software renderer is the Simulator's alone: no device slice carries it,
 # and the Simulator's GL provider does.
 if has_sdk device; then
@@ -862,6 +909,11 @@ else
 	"$PYTHON" -B "$ROOT_DIR/scripts/check-no-aot-diagnostics.py" "$STAGE" ||
 		fail "a packaged iOS framework carries the AOT diagnostics build or the JIT measurement build (--jit-measurement packages the latter)"
 fi
+
+# The package is still what the builds hold, from the inputs it was made of.
+"$PYTHON" -B "$ROOT_DIR/scripts/stamp-packaged-runtime.py" verify --repository "$ROOT_DIR" \
+	--snapshot "$INPUTS_RECORD" --stage "$STAGE" --sources "$LIVE_SOURCES" ||
+	fail "the inputs or a build changed while packaging; package again"
 
 # Publish with one atomic rename, so the XCFrameworks are never absent and a
 # concurrent run is never moved below another's tree: the first publish is an

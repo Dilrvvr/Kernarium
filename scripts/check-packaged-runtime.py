@@ -6,25 +6,31 @@ Kernarium/scripts/package-ios-frameworks.sh is a separate step from the
 application build, and the build embeds whatever .build/kernarium-xcframeworks
 holds. A device build made days after the packaging then carries a runtime that
 lacks every change to the runtime's inputs since, and nothing says so. The
-packaging script records the commit and the state of the inputs in each
-framework it publishes (scripts/packaged_runtime.py); this reads that record
-back from the frameworks of the built application and compares it with the work
-tree. A framework fails when:
+packaging script records the content of the inputs and the identity of the
+executable in each framework it publishes (scripts/packaged_runtime.py); this
+reads that record back from the frameworks of the built application and
+compares it with the work tree. A framework fails when:
 
-  - it has no record (it was packaged before the record existed);
-  - its record names no commit, or a commit this checkout does not have;
-  - an input (scripts/packaged_runtime.py INPUTS) changed between that commit
-    and HEAD, or has uncommitted changes now;
-  - it was packaged with uncommitted changes in the inputs, or from a runtime
-    linked before an input last changed.
+  - it has no record (it was packaged before the record existed), or the
+    record is not that of the framework;
+  - its executable is not the one the record names;
+  - the inputs of its family (scripts/packaged_runtime.py INPUTS) hold other
+    content than they did when it was built, or have uncommitted changes now;
+  - it was packaged with uncommitted changes in the inputs.
 
 A device build of an application runs it (the "Check packaged runtime" build
 phase of Andarium and Deckarium; a Simulator or test build does not). The
-finding names what is stale and the command that packages it again. A build
-that is not an archive may go on with PACKAGED_RUNTIME_OVERRIDE set to the
-reason (a build setting or an environment value): the log then carries the
-finding as a warning with that reason. An archive never takes it: packaging the
-runtime again is the answer, not a decision.
+finding names what is stale and the command that packages it again, and gives
+an id. A build that is not an archive may go on with PACKAGED_RUNTIME_OVERRIDE
+set to that id and the reason (a build setting on the command line): the log
+then carries the finding as a warning. The id names these frameworks, so the
+setting does not excuse a package made later. An archive never takes it:
+packaging the runtime again is the answer, not a decision.
+
+The check does not prove that nobody replaced a framework by hand with another
+file that keeps its executable's UUID, nor that a dependency prefix is current
+beyond what packaging verified; it holds a package to the inputs and the
+executable that packaging recorded.
 """
 
 from __future__ import annotations
@@ -38,10 +44,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import packaged_runtime as record  # noqa: E402
 
 
-def emit(level: str, text: str, *details: str) -> None:
+def emit(level: str, text: str) -> None:
     print(f"{level}: {text}", file=sys.stderr)
-    for line in details:
-        print(f"    {line}", file=sys.stderr)
 
 
 def embedded_frameworks(app: Path) -> list[Path]:
@@ -55,30 +59,39 @@ def embedded_frameworks(app: Path) -> list[Path]:
     )
 
 
-def findings(repo: Path, frameworks: list[Path]) -> tuple[dict, list[str]]:
-    """Frameworks grouped by why they are stale (reasons -> [(name, arguments)]), and the
-    commits of those that are current."""
-    stale: dict[tuple[str, ...], list[tuple[str, str | None]]] = {}
+class Finding:
+    def __init__(self, name: str, uuid: str, reasons: list[str], arguments: str | None):
+        self.name = name
+        self.uuid = uuid
+        self.reasons = reasons
+        self.arguments = arguments
+
+
+def findings(repo: Path, frameworks: list[Path]) -> tuple[list[Finding], list[str]]:
+    """The stale frameworks, and the commits of those that are current."""
+    stale: list[Finding] = []
     current: list[str] = []
+    tree = record.Tree(repo)
     work_tree = record.is_work_tree(repo)
-    changes: dict[str, list[str]] = {}
-    now = record.uncommitted(repo) if work_tree else []
     for framework in frameworks:
         name = framework.name.removesuffix(".framework")
+        identity = record.macho_identity(record.runtime_binary(framework))
+        uuid = identity.uuid if identity else "-"
         try:
             stamp = record.read_stamp(framework)
         except record.RuntimeRecordError as error:
-            stale.setdefault((str(error),), []).append((name, None))
+            stale.append(Finding(name, uuid, [str(error)], None))
             continue
         if stamp is None:
-            reasons = [f"it has no {record.STAMP_NAME}: it was packaged before the record existed"]
+            reasons = record.stale_reasons(tree, framework, None)
         elif not work_tree:
-            reasons = ["this is not a Git work tree, so there is no commit to compare"]
+            reasons = [
+                "this is not the top level of a Git work tree, so there is no commit to compare"
+            ]
         else:
-            reasons = record.stale_reasons(repo, stamp, now, changes)
+            reasons = record.stale_reasons(tree, framework, stamp)
         if reasons:
-            arguments = stamp.get("arguments") if stamp else None
-            stale.setdefault(tuple(reasons), []).append((name, arguments or None))
+            stale.append(Finding(name, uuid, reasons, (stamp or {}).get("arguments") or None))
         else:
             current.append(str(stamp["commit"]))
     return stale, current
@@ -107,7 +120,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--override",
         default=None,
-        help=f"why this build may embed a stale runtime (default: ${record.OVERRIDE_ENV})",
+        help=f"the id and the reason of a build that goes on with a stale runtime "
+        f"(default: ${record.OVERRIDE_ENV})",
     )
     options = parser.parse_args(argv)
     repo = options.repository.resolve()
@@ -116,16 +130,16 @@ def main(argv: list[str] | None = None) -> int:
         options.override if options.override is not None else record.override_from_environment()
     )
     archive = options.action == "install"
-    overridden = record.override_is_set(override) and not archive
+    requested = override is not None and bool(override.strip())
 
     frameworks = embedded_frameworks(app)
     if not frameworks:
         emit(
             "error",
             f"{app.name} embeds no packaged runtime framework, so there is nothing to compare "
-            "with the commit being built",
-            f"looked for {record.PACKAGED_PREFIX}*, MesaEGL, MesaGallium, KosmicKrisp, Lavapipe "
-            f"and UmlArm64Aot in {app / 'Frameworks'}",
+            "with the commit being built "
+            f"(looked for {record.PACKAGED_PREFIX}*, MesaEGL, MesaGallium, KosmicKrisp, Lavapipe "
+            f"and UmlArm64Aot in {app / 'Frameworks'})",
         )
         return 1
     try:
@@ -140,33 +154,50 @@ def main(argv: list[str] | None = None) -> int:
             f"check-packaged-runtime: {len(frameworks)} frameworks in {app.name} were packaged at "
             f"{', '.join(commits)}; the runtime inputs have not changed since"
         )
-        if record.override_is_set(override):
+        if requested:
             print(
                 f"check-packaged-runtime: {record.OVERRIDE_ENV} is set but nothing is stale: "
                 "it changes nothing"
             )
         return 0
 
-    for reasons, members in sorted(stale.items()):
-        names = [name for name, _ in members]
-        command = record.repackage_command(names, next((a for _, a in members if a), None))
+    stale_id = record.stale_id([(item.name, item.uuid) for item in stale])
+    reason = None if archive else record.override_reason(override, stale_id)
+    overridden = reason is not None
+    groups: dict[tuple[str, ...], list[Finding]] = {}
+    for item in stale:
+        groups.setdefault(tuple(item.reasons), []).append(item)
+    for reasons, members in sorted(groups.items()):
+        names = [item.name for item in members]
+        command = record.repackage_command(names, next((m.arguments for m in members), None))
         text = (
             f"the packaged runtime in {app.name} is stale: {', '.join(names)}: "
-            f"{'; '.join(reasons)}. Build the runtime again and package it again: {command}"
+            f"{'; '.join(reasons)}. Package the runtime again (the script builds the runtime "
+            f"trees first): {command}"
         )
         if overridden:
-            emit("warning", f"{record.OVERRIDE_ENV}={override!r} lets this build embed it: {text}")
+            emit(
+                "warning",
+                f"{record.OVERRIDE_ENV} carries {stale_id}"
+                f"{f' ({reason})' if reason else ''} and lets this build embed it: {text}",
+            )
         else:
             emit("error", text)
     if overridden:
         return 0
-    if archive and record.override_is_set(override):
-        emit("error", f"{record.OVERRIDE_ENV} does not apply to an archive")
-    elif not archive:
+    if archive:
+        if requested:
+            emit("error", f"{record.OVERRIDE_ENV} does not apply to an archive")
+    elif requested:
         emit(
             "error",
-            f"a device build that must embed this runtime anyway sets {record.OVERRIDE_ENV}=<why>; "
-            "the build log then carries the finding",
+            f"{record.OVERRIDE_ENV} is set but does not carry {stale_id}, the id of this runtime",
+        )
+    else:
+        emit(
+            "error",
+            f"a device build that must embed this runtime anyway sets "
+            f"{record.OVERRIDE_ENV}='{stale_id} <why>'; the build log then carries the finding",
         )
     return 1
 
