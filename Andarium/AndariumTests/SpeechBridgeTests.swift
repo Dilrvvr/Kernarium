@@ -897,7 +897,10 @@ final class SpeechBridgeTests {
                 speech: 1, appVersion: "1"),
             capabilities: .device, createRequirementBytes: 1)
         model.launchApplied = true
-        let free = OSAllocatedUnfairLock(initialState: UInt64(41_000_000_000))
+        // The start found room (the model's own reading is roomy). For the space alert the runtime's reading is
+        // empty from the first: the watch begins with the boot, so its first reading opens the alert while Android
+        // is not up, and the boot's end finds it open.
+        let free = OSAllocatedUnfairLock(initialState: hold == .spaceAlert ? 0 : UInt64(41_000_000_000))
         let runtime = LiveRuntime(
             model: model, storage: storage, marker: PauseMarker(url: directory.appendingPathComponent("pause.json")),
             freeSpace: { free.withLock { $0 } })
@@ -935,9 +938,8 @@ final class SpeechBridgeTests {
                 #expect(sent == 0 && instance.speechDefaultPending)
                 runtime.pause.guestDidStart()
             case .spaceAlert:
-                free.withLock { $0 = 0 }
-                runtime.reached([], bootCompleted: true, recoveryStarted: false)
                 try await until { model.spacePause.map { $0.stage != .pausing } == true }
+                runtime.reached([], bootCompleted: true, recoveryStarted: false)
                 // Speech passes while the alert holds the guest: nothing is sent to it.
                 runtime.speechCheckPassedOverride = true
                 await runtime.applySpeechDefault(passed: true)
@@ -985,7 +987,9 @@ final class SpeechBridgeTests {
         }
     }
 
-    private func withOwedRun(_ body: @MainActor (Owed) async throws -> Void) async throws {
+    private func withOwedRun(
+        freeAtStart: UInt64 = 41_000_000_000, _ body: @MainActor (Owed) async throws -> Void
+    ) async throws {
         let system = try #require(Bundle.main.resourceURL).appendingPathComponent(SystemFolder.name)
         let release = try SystemFolder.release(in: system)
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -1003,7 +1007,7 @@ final class SpeechBridgeTests {
                 speech: 1, appVersion: "1"),
             capabilities: .device, createRequirementBytes: 1)
         model.launchApplied = true
-        let free = OSAllocatedUnfairLock(initialState: UInt64(41_000_000_000))
+        let free = OSAllocatedUnfairLock(initialState: freeAtStart)
         let elapsed = OSAllocatedUnfairLock(initialState: Duration.zero)
         let runtime = LiveRuntime(
             model: model, storage: storage, marker: PauseMarker(url: directory.appendingPathComponent("pause.json")),
@@ -1089,12 +1093,20 @@ final class SpeechBridgeTests {
     }
 
     @Test func aSpaceHoldWhileTheDefaultEngineConnectsLeavesItOwed() async throws {
-        try await withOwedRun { rig in
+        // The space watch begins with the boot, and its next reading comes after a time that the last one sets:
+        // 2 s, the shortest, where the space is just above the line the watch pauses below.
+        let nearlyFull = RunSpace.pauseBelowBytes + 100 * Bytes.mib
+        try await withOwedRun(freeAtStart: nearlyFull) { rig in
+            // A reading of the watch leaves its figure in the model: wait for one, so that the next follows in 2 s.
+            rig.model.host.freeStorageBytes = 1
+            try await until { rig.model.host.freeStorageBytes == nearlyFull }
             rig.guest.holdNext()
-            rig.free.withLock { $0 = 0 }
             rig.runtime.reached([], bootCompleted: true, recoveryStarted: false)
             let attempt = try #require(rig.runtime.speechDefaultWriteUnderWay)
-            try await until { rig.guest.isHeld && rig.model.spacePause.map { $0.stage != .pausing } == true }
+            try await until { rig.guest.isHeld }
+            // The disk fills while the command connects, and the watch finds it at its next reading.
+            rig.free.withLock { $0 = 0 }
+            try await until { rig.model.spacePause.map { $0.stage != .pausing } == true }
             rig.guest.release()
             await attempt.value
             #expect(rig.sent.isEmpty && rig.instance.speechDefaultPending)
