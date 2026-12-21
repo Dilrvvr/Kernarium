@@ -18,10 +18,16 @@ from __future__ import annotations
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
+import pathlib
 import struct
 from dataclasses import dataclass
 
 import gamepad_wire as wire
+
+REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
+XBOX_BLUETOOTH_FIXTURE_PATH = (
+    REPOSITORY / "tests" / "unit" / "andarium" / "fixtures" / "gamepad-xbox-bluetooth.txt"
+)
 
 # Android's key codes (android.view.KeyEvent) and axes (android.view.MotionEvent), by the names the probe reports.
 KEYCODES = {
@@ -38,6 +44,7 @@ KEYCODES = {
     "start": 108,
     "select": 109,
     "mode": 110,
+    "record": 130,
 }
 # A button the system itself may consume (the gamepad Home), so a runner treats its delivery as advisory.
 ADVISORY_BUTTONS = frozenset({"mode"})
@@ -670,3 +677,119 @@ def expected_state_axes(state: State) -> dict[str, float]:
         "hat_x": float(hat_x),
         "hat_y": float(hat_y),
     }
+
+
+# ---- Swift-generated XboxProfile (045e:0b13 Bluetooth 17-byte) fixture contract.
+
+XBOX_BLUETOOTH_BUTTONS = (
+    "a",
+    "b",
+    "x",
+    "y",
+    "l1",
+    "r1",
+    "l2",
+    "r2",
+    "select",
+    "start",
+    "mode",
+    "thumbl",
+    "thumbr",
+    "record",
+)
+# Linux evdev keys reported by `getevent -lp` for the 15 contiguous Button Page slots (3=BTN_C, 6=BTN_Z are unused
+# zero bits) plus Consumer Record (0x0c:0x00b2).
+XBOX_BLUETOOTH_EVDEV_KEYS = frozenset(
+    {
+        "KEY_RECORD",
+        "BTN_GAMEPAD",
+        "BTN_EAST",
+        "BTN_C",
+        "BTN_NORTH",
+        "BTN_WEST",
+        "BTN_Z",
+        "BTN_TL",
+        "BTN_TR",
+        "BTN_TL2",
+        "BTN_TR2",
+        "BTN_SELECT",
+        "BTN_START",
+        "BTN_MODE",
+        "BTN_THUMBL",
+        "BTN_THUMBR",
+    }
+)
+# Expected Android InputDevice motion ranges for the 16-bit stick (flat=4095/32767.5), 10-bit trigger (flat=63/1023)
+# and hat (-1..1, flat=0) axes.
+_STICK_RANGE = (-1.0, 1.0, 4095.0 / 32767.5, 255.0 / 32767.5)
+_TRIGGER_RANGE = (0.0, 1.0, 63.0 / 1023.0, 3.0 / 1023.0)
+_HAT_RANGE = (-1.0, 1.0, 0.0, 0.0)
+XBOX_BLUETOOTH_MOTION_RANGES: dict[str, tuple[float, float, float, float]] = {
+    "AXIS_X": _STICK_RANGE,
+    "AXIS_Y": _STICK_RANGE,
+    "AXIS_Z": _STICK_RANGE,
+    "AXIS_RZ": _STICK_RANGE,
+    "AXIS_LTRIGGER": _TRIGGER_RANGE,
+    "AXIS_RTRIGGER": _TRIGGER_RANGE,
+    "AXIS_BRAKE": _TRIGGER_RANGE,
+    "AXIS_GAS": _TRIGGER_RANGE,
+    "AXIS_HAT_X": _HAT_RANGE,
+    "AXIS_HAT_Y": _HAT_RANGE,
+}
+XBOX_BLUETOOTH_AXIS_CASES: tuple[tuple[str, dict[str, float]], ...] = (
+    ("left-x-low", {"x": -1.0, "y": 0.0}),
+    ("left-x-high", {"x": 1.0, "y": 0.0}),
+    ("left-y-low", {"x": 0.0, "y": -1.0}),
+    ("left-y-high", {"x": 0.0, "y": 1.0}),
+    ("left-diagonal", {"x": 0.5, "y": -0.5}),
+    ("right-x-low", {"z": -1.0, "rz": 0.0}),
+    ("right-x-high", {"z": 1.0, "rz": 0.0}),
+    ("right-y-low", {"z": 0.0, "rz": -1.0}),
+    ("right-y-high", {"z": 0.0, "rz": 1.0}),
+    ("ltrigger-half", {"ltrigger": 0.5005}),
+    ("ltrigger-full", {"ltrigger": 1.0}),
+    ("ltrigger-full-digital", {"ltrigger": 1.0}),
+    ("rtrigger-half", {"rtrigger": 0.5005}),
+    ("rtrigger-full", {"rtrigger": 1.0}),
+    ("rtrigger-full-digital", {"rtrigger": 1.0}),
+    ("hat-0", {"hat_x": 0.0, "hat_y": -1.0}),
+    ("hat-1", {"hat_x": 1.0, "hat_y": -1.0}),
+    ("hat-2", {"hat_x": 1.0, "hat_y": 0.0}),
+    ("hat-3", {"hat_x": 1.0, "hat_y": 1.0}),
+    ("hat-4", {"hat_x": 0.0, "hat_y": 1.0}),
+    ("hat-5", {"hat_x": -1.0, "hat_y": 1.0}),
+    ("hat-6", {"hat_x": -1.0, "hat_y": 0.0}),
+    ("hat-7", {"hat_x": -1.0, "hat_y": -1.0}),
+)
+
+
+@dataclass(frozen=True)
+class XboxBluetoothFixture:
+    identity: Identity
+    descriptor: bytes
+    reports: dict[str, bytes]
+
+
+def load_xbox_bluetooth_fixture(
+    path: pathlib.Path = XBOX_BLUETOOTH_FIXTURE_PATH,
+) -> XboxBluetoothFixture:
+    descriptor = b""
+    reports: dict[str, bytes] = {}
+    for line in path.read_text().splitlines():
+        trimmed = line.strip()
+        if not trimmed or trimmed.startswith("#"):
+            continue
+        name, _, rest = trimmed.partition(":")
+        name = name.strip()
+        data = bytes.fromhex(rest.replace(" ", ""))
+        if name == "descriptor":
+            descriptor = data
+        else:
+            reports[name] = data
+    if not descriptor or "neutral" not in reports:
+        raise ValueError(f"incomplete Xbox Bluetooth fixture: {path}")
+    return XboxBluetoothFixture(
+        identity=Identity(wire.BUS_BLUETOOTH, 0x045E, 0x0B13, 0x0100, "Xbox Wireless Controller"),
+        descriptor=descriptor,
+        reports=reports,
+    )

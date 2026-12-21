@@ -697,4 +697,75 @@ struct GamepadProfileTests {
                     == oldModel.value(page: spec.page, usage: spec.usage, in: oldAnalog))
         }
     }
+
+    @Test func theXboxBluetoothFixtureMatchesXboxProfile() throws {
+        var url = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { url.deleteLastPathComponent() }
+        url.append(path: "tests/unit/andarium/fixtures/gamepad-xbox-bluetooth.txt")
+        let text = try String(contentsOf: url, encoding: .utf8)
+        var entries: [String: [UInt8]] = [:]
+        for line in text.split(separator: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty, !trimmed.hasPrefix("#"), let colon = trimmed.firstIndex(of: ":") else {
+                continue
+            }
+            let name = String(trimmed[..<colon]).trimmingCharacters(in: .whitespaces)
+            let bytes = trimmed[trimmed.index(after: colon)...].split(separator: " ").map { UInt8($0, radix: 16)! }
+            entries[name] = bytes
+        }
+
+        let profile = XboxProfile()
+        let create = profile.create(slot: 0)
+        #expect(entries["descriptor"] == create.descriptor)
+
+        let states: [(String, GamepadState)] = [
+            ("neutral", .neutral),
+            ("btn-a", GamepadState(buttons: .south)),
+            ("btn-b", GamepadState(buttons: .east)),
+            ("btn-x", GamepadState(buttons: .west)),
+            ("btn-y", GamepadState(buttons: .north)),
+            ("btn-l1", GamepadState(buttons: .leftShoulder)),
+            ("btn-r1", GamepadState(buttons: .rightShoulder)),
+            ("btn-l2", GamepadState(buttons: .leftTrigger)),
+            ("btn-r2", GamepadState(buttons: .rightTrigger)),
+            ("btn-select", GamepadState(buttons: .select)),
+            ("btn-start", GamepadState(buttons: .start)),
+            ("btn-mode", GamepadState(buttons: .mode)),
+            ("btn-thumbl", GamepadState(buttons: .leftThumbstick)),
+            ("btn-thumbr", GamepadState(buttons: .rightThumbstick)),
+            ("btn-record", GamepadState(buttons: .record)),
+            ("btn-a-and-record", GamepadState(buttons: [.south, .record])),
+            ("btn-all", GamepadState(buttons: GamepadButtons.standard.union(.record))),
+            ("left-x-low", GamepadState(leftStick: GamepadStick(x: -1, y: 0))),
+            ("left-x-high", GamepadState(leftStick: GamepadStick(x: 1, y: 0))),
+            ("left-y-low", GamepadState(leftStick: GamepadStick(x: 0, y: 1))),
+            ("left-y-high", GamepadState(leftStick: GamepadStick(x: 0, y: -1))),
+            ("left-diagonal", GamepadState(leftStick: GamepadStick(x: 0.5, y: 0.5))),
+            ("right-x-low", GamepadState(rightStick: GamepadStick(x: -1, y: 0))),
+            ("right-x-high", GamepadState(rightStick: GamepadStick(x: 1, y: 0))),
+            ("right-y-low", GamepadState(rightStick: GamepadStick(x: 0, y: 1))),
+            ("right-y-high", GamepadState(rightStick: GamepadStick(x: 0, y: -1))),
+            ("ltrigger-half", GamepadState(leftTrigger: 0.5)),
+            ("ltrigger-full", GamepadState(leftTrigger: 1.0)),
+            ("ltrigger-full-digital", GamepadState(buttons: .leftTrigger, leftTrigger: 1.0)),
+            ("rtrigger-half", GamepadState(rightTrigger: 0.5)),
+            ("rtrigger-full", GamepadState(rightTrigger: 1.0)),
+            ("rtrigger-full-digital", GamepadState(buttons: .rightTrigger, rightTrigger: 1.0)),
+            ("hat-0", GamepadState(directions: .up)),
+            ("hat-1", GamepadState(directions: [.up, .right])),
+            ("hat-2", GamepadState(directions: .right)),
+            ("hat-3", GamepadState(directions: [.down, .right])),
+            ("hat-4", GamepadState(directions: .down)),
+            ("hat-5", GamepadState(directions: [.down, .left])),
+            ("hat-6", GamepadState(directions: .left)),
+            ("hat-7", GamepadState(directions: [.up, .left])),
+        ]
+        #expect(Set(entries.keys) == Set(["descriptor"]).union(states.map(\.0)))
+        for (name, state) in states {
+            var encoder = profile.makeEncoder()
+            let reports = encoder.reports(for: state, after: nil)
+            #expect(reports.count == 1, "\(name)")
+            #expect(entries[name] == reports[0], "\(name)")
+        }
+    }
 }
