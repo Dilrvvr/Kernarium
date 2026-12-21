@@ -48,8 +48,6 @@ from __future__ import annotations
 import json
 import os
 import pathlib
-import signal
-import socket
 import sys
 import time
 
@@ -254,6 +252,8 @@ def idevicecrashreport(arguments: list[str]) -> int:
 
 
 def launch(arguments: list[str]) -> int:
+    import signal  # only a launch handles signals; every other call is a process of its own
+
     environment = {
         name[len(CHILD) :]: value for name, value in os.environ.items() if name.startswith(CHILD)
     }
@@ -423,6 +423,8 @@ def terminate() -> None:
 
 
 def iproxy(arguments: list[str]) -> int:
+    import socket  # only the tunnel listens; every other call is a process of its own
+
     record("iproxy", arguments)
     if os.environ.get("FAKE_IPROXY") == "fail":
         print(os.environ.get("FAKE_DEVICE_DIAGNOSTIC", "no device found"), file=sys.stderr)
