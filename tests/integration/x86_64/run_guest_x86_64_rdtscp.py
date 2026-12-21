@@ -5,8 +5,9 @@
 Cross-builds the freestanding rdtscp_probe.cpp, boots an x86-64 image on an
 emulator built with the macos-x86_64 preset, and runs the probe. The probe
 reads the time-stamp counter with RDTSCP, with LFENCE then RDTSC, with CPUID
-then RDTSC and with RDTSC alone, and requires the counter to advance and never
-to go back, a read's value to lie between a plain read before and after it,
+then RDTSC and with RDTSC alone, and requires the counter to advance, each
+read to exceed the one before it, a read's value to lie between a plain read
+before and after it,
 RDTSCP's auxiliary value to be the same on every read and equal to RDPID's, and
 the four reads to come in order. The instructions run whatever CPUID reports;
 the probe's dispatcher takes RDTSCP only when CPUID does, and the kernel must

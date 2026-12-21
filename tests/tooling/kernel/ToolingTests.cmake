@@ -113,6 +113,13 @@ uml_add_tooling_test(
 )
 
 uml_add_tooling_test(
+    NAME kernel-darwin-idle-dispatch
+    COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/tooling/kernel/test_darwin_idle_dispatch.py
+    LABELS kernel
+    TIMEOUT 120
+)
+
+uml_add_tooling_test(
     NAME kernel-darwin-ipi-drain
     COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/tooling/kernel/test_darwin_ipi_drain.py
     LABELS kernel

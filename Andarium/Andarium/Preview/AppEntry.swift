@@ -118,6 +118,11 @@ struct AppEntry {
     /// Seconds after which Home's wait for StikDebug ends as a timeout
     /// ("-jitWaitEnds 2"), on the screen that waits (`home-jit-waiting`).
     var jitWaitEnds: Int?
+    /// Plays Andarium as another application's guest ("-jitHost LiveContainer"
+    /// names the host, "-jitHost unnamed" is a host whose name cannot be read), so Home's
+    /// JIT status words its steps as a hosted run does (`JitHosting`); absent,
+    /// an ordinary install.
+    var jitHost: String?
     /// An address the application would open elsewhere ("-recordOpenedAddress YES") is shown in an alert
     /// that names it instead, so a test reads where a button goes without the network.
     var recordOpenedAddress = false
@@ -167,6 +172,7 @@ struct AppEntry {
             setUpRefusal: defaults.string(forKey: "setUpRefusal").flatMap(Self.setUpRefusal(named:)),
             jitStart: defaults.string(forKey: "jitStart"),
             jitWaitEnds: defaults.string(forKey: "jitWaitEnds").flatMap { Int($0) },
+            jitHost: defaults.string(forKey: "jitHost"),
             recordOpenedAddress: defaults.bool(forKey: "recordOpenedAddress"),
             machines: defaults.string(forKey: "machines"),
             machineInUse: defaults.string(forKey: "machineInUse"),
@@ -750,6 +756,9 @@ struct AppEntry {
         }
         if let jitStart { model.playJitStart(jitStart) }
         if let jitWaitEnds { model.playJitWaitEnds(after: jitWaitEnds) }
+        #if !NO_JIT
+        if let jitHost { model.jitHosting = .hosted(name: jitHost == "unnamed" ? nil : jitHost) }
+        #endif
         HeatLimitPreview.apply(screen: screen, to: model)
         WideColourPreview.apply(screen: screen, to: model)
         WhatsNewPreview.apply(screen: screen, to: model)

@@ -597,6 +597,8 @@ often a fast path is taken before assuming its cost is the thing to reduce.
 | Enable high-resolution timers on the mainline kernels | Accepted; Android already had them. One-millisecond sleeps became twice as accurate with host CPU neutral; the 100 Hz tick policy, not timer resolution, bounds host wakeups. |
 | Skip the idle exit's IPI pipe drain when the wait found the pipe empty | Accepted in narrow form. Skipping the drain when the wait reports the pipe unreadable removes an unnecessary `poll()`, while keeping the drain when a pending vector exists avoids leaving a stale byte that immediately wakes the next wait. |
 | Wait for idle with one `kevent()` per virtual CPU | Accepted. Folding the critical one-shot deadline timer into the idle `kevent()` (with CPU0's notification wake moved to a user event) replaced multi-call `pselect()` setup/teardown while preserving non-coalesced wake deadlines. |
+| Spin through idle to shorten cross-CPU handoffs | Measured. Faster wakes had little effect on Android cold starts. Scroll frame times fell as host clock speed rose. Compare spin budgets at similar clock speeds and include idle power. |
+| Request immediate return for descriptor checks around idle | Accepted. CPU0 checks the dispatch queue on both sides of the idle wait. Using `KEVENT_FLAG_IMMEDIATE` with `kevent64()` made empty checks far cheaper. That shortened pinned cross-CPU pipe, futex and Binder round trips and roughly halved idle wake-ups on both engines; a pair of secondary CPUs, the control, did not move. One guard got worse: a `getppid` loop on the Android gadget engine read a few percent slower in two full campaigns. Its path runs the same instructions as before, and the changed code runs once per timer tick, not per call. Linux and the Android JIT engine did not get worse, and the same code placed differently moved the loop by up to 2 percent. Judge a syscall-loop guard by its instructions and a placement control before blaming the change. App starts and unpinned Binder calls were unchanged, so judge the change on pinned handoffs. A kqueue keeps the API flavour of its first use, so only the dispatch queue moved to `kevent64()`. |
 | Read the continuous Mach clock for the timer poll | Carried for the poll, the idle wait and IRQ dispatch only. The earlier form also served the guest's clocksource and scheduler clock; the guest has no NTP, so its time then ran at the host's unadjusted rate and drifted from the host's. A rate-unadjusted clock may drive only values the guest hands over as delays and compares with that same clock. At four vCPUs on both engines it made the syscall, signal, cross-process read and file rows 5 to 11 percent faster where it decided, no row slower, with timer latency inside the one-millisecond bound. The first measured loss, on a tight syscall loop, was G302's shared lifecycle lock; compare whole-workload latency on both engines, including the slowest vCPU, when changing a hot clock read. |
 | Skip timer-poll clock reads while a deadline is distant | Not carried. On top of the new clock it made the syscall-bound rows another 1 to 4 percent faster and the JIT's memory row 9 percent faster, no row slower, and timer latency under a compute-bound guest stayed inside the bound at four vCPUs on both engines; one vCPU on the gadget engine could not be measured, because the Android root setup there outlasts the harness. A count of skipped checkpoints still bounds no time: a dispatch of a product without a JIT runs tens of thousands of instructions between checkpoints, so the skips can pass a deadline by far more than the gate's millisecond, and the four-vCPU probe did not show it. A skip bounded by elapsed time is the form to try. Judge a skip by the time it can add, and measure compute-bound guests on both engines at one and several vCPUs. |
 
@@ -749,13 +751,22 @@ reads. The larger value comes from a subtraction and a mask: a compare and a
 select wrote the host flags, which a load that faulted before the guest's next
 flag write then saved in place of the guest's. A chain of back-to-back reads
 costs three fifths more than it did, the compare-and-select form having cost a
-fifth more; reads with work between them are level. Folding the mask into a
+fifth more; reads with work between them are level. Letting a read take the
+value the read before it computed in its translated block, in place of
+loading it again, gained nothing on a chain and ran up to 1.4 percent slower
+on a burst of eight reads, so it was dropped: the cost is the dependent steps
+from one value to the next, not the reload. Folding the mask into a
 shifted operand of the AND, to shorten the dependent steps from four to three,
 did not move the chain: the shifted operand seems to cost the cycle of the
 instruction it replaces. Only fewer dependent cycles would help, and the one
 instruction that gives the larger of two values exists only on newer hosts,
-so the code would differ by host. The gadget engine reads the same counter and
-repeats values as often; it has no per-thread state to hold the last one.
+so the code would differ by host. The gadget engine read the same counter and
+repeated values as often, so a program that compared back-to-back reads saw a
+counter that did not run. It keeps the last value in the vCPU's state, a
+compare and a select where the JIT needs none because its flags are the
+guest's. The new field also moves the C++ text after the gadget region, and one
+unrelated 128-bit carry-less row ran six percent slower; a build with the same
+layout and no extra work reproduces that row, so it is placement, not the read.
 
 ## AArch32 gadget engine
 

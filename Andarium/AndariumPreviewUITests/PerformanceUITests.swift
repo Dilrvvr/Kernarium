@@ -118,6 +118,44 @@ final class PerformanceUITests: XCTestCase {
         assertNoAotControl(in: app, "home-no-performance")
     }
 
+    /// The three steps that send the person to StikDebug read as the host of a hosted run is named
+    /// (`-jitHost LiveContainer`), as its name cannot be read (`-jitHost unnamed`), and as an ordinary install
+    /// has them (no host): the card's words, in the row VoiceOver reads, and the "Turn on JIT" button
+    /// under the first, which is offered where the status is off and StikDebug can be called.
+    @MainActor
+    func testTheThreeStepsAreWordedForTheHostOfAHostedRun() {
+        let off = "Tap Turn on JIT, then confirm in StikDebug."
+        let changed = "The CPU or memory changed."
+        let reopen = "Close and reopen LiveContainer, open Andarium inside it, then tap Turn on JIT."
+        let reopenUnnamed = "Close and reopen the app that runs Andarium, open Andarium inside it, then tap Turn on JIT."
+        // (screen, host argument, the step the status says, whether "Turn on JIT" is under it)
+        let cases: [(String, [String], String, Bool)] = [
+            ("home-jit-turn-on", ["-jitHost", "LiveContainer"], off, true),
+            ("home-jit-reopen", ["-jitHost", "LiveContainer"], "\(changed) \(reopen)", false),
+            ("home-jit-failed", ["-jitHost", "LiveContainer"], reopen, false),
+            ("home-jit-turn-on", ["-jitHost", "unnamed"], off, true),
+            ("home-jit-reopen", ["-jitHost", "unnamed"], "\(changed) \(reopenUnnamed)", false),
+            ("home-jit-failed", ["-jitHost", "unnamed"], reopenUnnamed, false),
+            // Where Home offers no "Turn on JIT" (the screen plays a device with no call to StikDebug), the
+            // hosted run reads the ordinary hint: no sentence names a button that is not there.
+            ("home-jit-off", ["-jitHost", "LiveContainer"], "To use JIT, open Andarium from StikDebug.", false),
+            ("home-jit-off", ["-jitHost", "unnamed"], "To use JIT, open Andarium from StikDebug.", false),
+            // An ordinary install: today's words, byte for byte.
+            ("home-jit-turn-on", [], "To use JIT, open Andarium from StikDebug.", true),
+            ("home-jit-reopen", [], "\(changed) Close Andarium, then open it from StikDebug.", false),
+            ("home-jit-failed", [], "Close Andarium, then open it from StikDebug with the universal script.", false),
+        ]
+        for (screen, host, step, control) in cases {
+            let name = "\(screen) \(host.joined(separator: " "))"
+            let app = launch(screen, host)
+            let status = app.descendants(matching: .any)["home-jit-status"].firstMatch
+            reveal(status, in: app)
+            XCTAssertEqual(status.label, "JIT is off, \(step)", name)
+            XCTAssertEqual(app.buttons["home-jit-turn-on"].exists, control, name)
+            app.terminate()
+        }
+    }
+
     /// The note under JIT is there in each of the states the status has, and
     /// is not a control.
     @MainActor
