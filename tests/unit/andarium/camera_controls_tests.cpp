@@ -1339,6 +1339,7 @@ struct AeStep {
     bool lock = false;
     std::uint8_t mode = av::ae_on;
     std::uint64_t frame_ns = 33'333'333;
+    std::int32_t compensation = 0;
 };
 
 // Whether Android's CONTROL_AE_STATE table (CaptureResult) has the step from the state of one result to the next result's
@@ -1346,13 +1347,14 @@ struct AeStep {
 // SEARCHING, CONVERGED, FLASH_REQUIRED, LOCKED) follow each other as the host's exposure goes; the rows of the table that
 // bind the HAL are these. PRECAPTURE follows any state but LOCKED (a trigger ignored when the AE is locked), and holds until
 // the sequence is done, with CONVERGED, FLASH_REQUIRED, or LOCKED when the lock is on; a cancel and a change of the mode
-// reset it to INACTIVE. A lock that is on and reached keeps LOCKED.
-bool ae_step_is_legal(std::uint32_t before, std::uint32_t after, const AeStep& step, bool mode_changed)
+// reset it to INACTIVE. A lock that is on and reached keeps LOCKED, unless the request changes the compensation, which the
+// device applies to a locked exposure.
+bool ae_step_is_legal(std::uint32_t before, std::uint32_t after, const AeStep& step, bool mode_changed, bool compensation_changed = false)
 {
     constexpr auto inactive = av::ae_state_inactive, searching = av::ae_state_searching, locked = av::ae_state_locked,
                    precapture = av::ae_state_precapture;
     if (step.mode == av::ae_off) return after == inactive;
-    if (before == locked && step.lock) return after == locked;
+    if (before == locked && step.lock && !compensation_changed) return after == locked;
     if (after == precapture) {
         if (before == precapture) return !mode_changed || step.trigger == av::ae_trigger_start;
         return step.trigger == av::ae_trigger_start && !(before == locked && step.lock);
@@ -1373,6 +1375,7 @@ struct AeRun {
     std::vector<std::uint32_t> reported;
     bool legal = true;
     std::optional<std::uint8_t> last_mode;
+    std::optional<std::int32_t> last_compensation;
 
     std::uint32_t next(const AeStep& step)
     {
@@ -1383,9 +1386,13 @@ struct AeRun {
         request.ae_mode = step.mode;
         request.ae_lock = step.lock;
         request.ae_precapture_trigger = step.trigger;
+        request.ae_compensation_steps = step.compensation;
         const auto state = result_of(meta, request, true, false, false, planner.ae_state_of(request, meta.ae_state, meta.frame_duration_ns)).ae_state;
-        if (!reported.empty() && !ae_step_is_legal(reported.back(), state, step, last_mode && *last_mode != step.mode)) legal = false;
+        if (!reported.empty() &&
+            !ae_step_is_legal(reported.back(), state, step, last_mode && *last_mode != step.mode, last_compensation && *last_compensation != step.compensation))
+            legal = false;
         last_mode = step.mode;
+        last_compensation = step.compensation;
         reported.push_back(state);
         return state;
     }
@@ -1443,6 +1450,30 @@ void check_the_ae_states_follow_the_table()
         require(run.run({{searching, cancel, true}, {searching, idle, false}}) ==
                     States({searching, locked, locked, locked, locked, locked, locked, searching}) && run.legal,
                 "a cancel while locked is ignored, and the unlock follows the host");
+    }
+    {
+        // A compensation changed under a lock that holds moves the locked exposure: the result of the change says what the host
+        // does (SEARCHING while it moves), the lock that stays is LOCKED again once the host's exposure is settled, and a
+        // compensation that does not change leaves the lock alone.
+        AeRun run;
+        require(run.run({{converged}, {locked, idle, true}, {searching, idle, true}, {locked, idle, true}}) ==
+                    States({converged, locked, locked, locked}) && run.legal,
+                "a lock that holds, with the same compensation, stays LOCKED");
+        AeRun moved;
+        require(moved.run({{converged}, {locked, idle, true}, {searching, idle, true, av::ae_on, 33'333'333, 3}, {searching, idle, true, av::ae_on, 33'333'333, 3},
+                           {locked, idle, true, av::ae_on, 33'333'333, 3}, {searching, idle, true, av::ae_on, 33'333'333, 3}}) ==
+                    States({converged, locked, searching, searching, locked, locked}) && moved.legal,
+                "a compensation changed under the lock is SEARCHING until the host's exposure is settled, then LOCKED, which stays");
+        AeRun again;
+        again.run({{converged}, {locked, idle, true}, {searching, idle, true, av::ae_on, 33'333'333, -3}, {locked, idle, true, av::ae_on, 33'333'333, -3}});
+        require(again.next({locked, idle, true, av::ae_on, 33'333'333, -3}) == locked && again.next({searching, idle, true, av::ae_on, 33'333'333, -6}) == searching &&
+                    again.legal,
+                "and so is the next change");
+        AeRun host_stale;
+        require(host_stale.run({{converged}, {locked, idle, true}, {locked, idle, true, av::ae_on, 33'333'333, 3}}) == States({converged, locked, locked}),
+                "a host that says LOCKED for the change is believed");
+        host_stale.planner.reset();
+        require(host_stale.next({searching, idle, true, av::ae_on, 33'333'333, 6}) == searching, "a reset forgets the compensation of before");
     }
     {
         // A lock that arrives during a sequence: the sequence is not left for SEARCHING; it ends with LOCKED.

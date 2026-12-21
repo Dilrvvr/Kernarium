@@ -326,6 +326,7 @@ public:
         precapture_ns_ = 0;
         precapture_results_ = 0;
         last_ae_mode_.reset();
+        last_ae_compensation_.reset();
         reported_ae_ = android_value::ae_state_inactive;
         last_af_mode_.reset();
     }
@@ -347,7 +348,9 @@ public:
     //    LOCKED when the request holds the lock; SEARCHING may follow CONVERGED.
     //  - A cancel (CANCEL) ends a sequence under way with INACTIVE, and a change of the AE mode ends it the same way (a change
     //    of the mode resets the state to INACTIVE). Neither does anything to a lock that holds.
-    //  - A lock that was reported (LOCKED) and is still asked for stays LOCKED, whatever the host's state says.
+    //  - A lock that was reported (LOCKED) and is still asked for stays LOCKED, whatever the host's state says, except for the
+    //    result of a request that changes the compensation: the device moves a locked exposure by it (CONTROL_AE_LOCK), and
+    //    the results say SEARCHING until the host's exposure has settled again.
     //  - An AE mode that is off has no state: INACTIVE.
     // `frame_duration_ns` is the time of the frame this result is of (0 when unknown).
     [[nodiscard]] std::uint32_t ae_state_of(const Request& request, std::uint32_t host_state, std::uint64_t frame_duration_ns) noexcept
@@ -356,6 +359,8 @@ public:
         const bool had_precapture = precapture_;
         const bool mode_changed = last_ae_mode_ && *last_ae_mode_ != request.ae_mode;
         last_ae_mode_ = request.ae_mode;
+        const bool compensation_changed = last_ae_compensation_ && *last_ae_compensation_ != request.ae_compensation_steps;
+        last_ae_compensation_ = request.ae_compensation_steps;
         if (request.ae_mode == ae_off) {
             precapture_ = false;
             return reported_ae_ = ae_state_inactive;
@@ -388,7 +393,7 @@ public:
             return reported_ae_ = ae_state_precapture;
         }
         if (ended) return reported_ae_ = ae_state_inactive;
-        if (request.ae_lock && reported_ae_ == ae_state_locked) return ae_state_locked;
+        if (request.ae_lock && reported_ae_ == ae_state_locked && !compensation_changed) return ae_state_locked;
         return reported_ae_ = host_state;
     }
     // A precapture sequence the host never settles ends after this long (the frames the results are of): applications wait a
@@ -490,6 +495,7 @@ private:
     std::uint64_t precapture_ns_ = 0;
     unsigned precapture_results_ = 0;
     std::optional<std::uint8_t> last_ae_mode_;
+    std::optional<std::int32_t> last_ae_compensation_;
     std::uint32_t reported_ae_ = android_value::ae_state_inactive;
 };
 
