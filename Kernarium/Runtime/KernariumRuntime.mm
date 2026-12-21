@@ -1893,6 +1893,9 @@ public:
 #else
         uml::runtime::set_session_boot_facts(false, restarts);
 #endif
+        /* An image guest's console names the programs it runs (game titles
+         * among them), so its record quotes none of it. */
+        uml::runtime::set_session_console_quoted(!request_.image.has_value());
         try {
             ignoreBrokenPipes();
 #if KERNARIUM_RUNTIME_ANDROID_GUEST

@@ -2096,6 +2096,82 @@ void test_a_stopped_restart_loop_replaces_the_restart()
 	unlink(path.c_str());
 }
 
+/* A host that must not keep what the console printed (an image guest's names
+ * the programs it runs) gets no line of it in any state, whatever ends the
+ * session; how it ended and the host's own words stay. */
+void test_a_console_the_record_does_not_quote()
+{
+	const char output[] = "[ 9.0] SecretTitle.exe[42]: segfault\n"
+		"Darwin UML panic: Attempted to kill SecretTitle.exe\n";
+	const std::string path = temporary_record();
+	const auto begin = [&path](bool reports_boot) {
+		uml::runtime::reset_session_record();
+		uml::runtime::set_session_boot_facts(reports_boot, 0);
+		uml::runtime::set_session_console_quoted(false);
+		require(uml::runtime::begin_session_record(path, {}));
+	};
+	const auto print = [](const char *text) {
+		(void)uml::runtime::kernel_write(STDERR_FILENO, text,
+			std::strlen(text));
+	};
+	const auto require_unquoted = [&path](const std::string &end) {
+		const std::string record = read_file(path);
+		require(has(record, "\nend " + end + "\n"),
+			"the end was lost: " + record);
+		require(!has(record, "SecretTitle") &&
+			!has(record, "kernel-output"),
+			"the console was quoted: " + record);
+		return record;
+	};
+
+	/* A panic keeps its kind and its signal, and none of its text. */
+	begin(false);
+	print(output);
+	pthread_t thread;
+	require(pthread_create(&thread, nullptr, crash_on_a_thread, nullptr) ==
+		0);
+	require(pthread_join(thread, nullptr) == 0);
+	require(!has(require_unquoted("guest-panic"), "message "));
+
+	/* The host's own message of a failed end stays. */
+	begin(false);
+	print(output);
+	uml::runtime::end_session_record(SessionEnd::failed, -5,
+		"the loader's reason");
+	require(has(require_unquoted("failed"),
+		"message the loader's reason\n"));
+
+	/* A host fault keeps the registers, which the host wrote. */
+	begin(false);
+	print(output);
+	uml::runtime::record_host_signal(SIGSEGV, 0x1a2b3c, 0x4);
+	require(has(require_unquoted("host-fault"), "message signal=11 pc="));
+
+	/* The stop of a restart loop, over the restart that came before. */
+	begin(false);
+	print(output);
+	uml::runtime::end_session_record(SessionEnd::restarted, 0);
+	uml::runtime::end_session_restart_loop(-100, "it kept restarting");
+	require(has(require_unquoted("restart-loop"),
+		"message it kept restarting\n"));
+
+	/* The checkpoint of a boot under way. */
+	begin(true);
+	print(output);
+	uml::runtime::checkpoint_session_memory();
+	require_unquoted("running");
+
+	/* A new session quotes again until it is told not to. */
+	uml::runtime::reset_session_record();
+	require(uml::runtime::begin_session_record(path, {}));
+	print(output);
+	uml::runtime::end_session_record(SessionEnd::failed, -5);
+	require(has(read_file(path), "SecretTitle.exe[42]: segfault"),
+		"the switch outlasted the session it was set for");
+	uml::runtime::reset_session_record();
+	unlink(path.c_str());
+}
+
 /* The loader's reason for a kernel it refused is kept for the end of the run
  * that was refused, and for no later one. */
 void test_the_loaders_reason_reaches_the_record()
@@ -3368,6 +3444,7 @@ int main(int argc, char **argv)
 		test_host_fault();
 		test_a_host_signal_ends_the_session();
 		test_a_stopped_restart_loop_replaces_the_restart();
+		test_a_console_the_record_does_not_quote();
 		test_the_loaders_reason_reaches_the_record();
 		test_size_bound_and_stall_slot();
 		test_unopenable_record();

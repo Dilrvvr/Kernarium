@@ -69,6 +69,9 @@ std::atomic<bool> boot_reported{false};
 std::atomic<std::uint32_t> boot_restarts{0};
 /* The ramdisk the boot that begins uses (set_session_boot_ramdisk). */
 std::atomic<BootRamdisk> boot_ramdisk{BootRamdisk::unreported};
+/* Whether a state may carry the guest's console text
+ * (set_session_console_quoted). */
+std::atomic<bool> console_quoted{true};
 std::atomic<int> console_descriptors[console_slots] = {-1, -1, -1, -1};
 
 std::atomic<int> record_descriptor{-1};
@@ -1634,7 +1637,8 @@ std::size_t format_state(char *buffer, char *scratch, SessionEnd end,
 		keep_masked(record, scratch, message, false);
 	}
 	record.text("\n");
-	tail = from_whole_line(tail);
+	tail = console_quoted.load(std::memory_order_relaxed) ?
+		from_whole_line(tail) : std::string_view{};
 	if (!tail.empty()) {
 		record.text("kernel-output\n");
 		keep_masked(record, scratch, tail, true);
@@ -2157,6 +2161,11 @@ void set_session_boot_ramdisk(BootRamdisk ramdisk) noexcept
 	boot_ramdisk.store(ramdisk, std::memory_order_relaxed);
 }
 
+void set_session_console_quoted(bool quoted) noexcept
+{
+	console_quoted.store(quoted, std::memory_order_relaxed);
+}
+
 void set_network_notice(NetworkNotice notice) noexcept
 {
 	const auto before =
@@ -2224,8 +2233,11 @@ void record_kernel_crash() noexcept
 		name_thread(message);
 	if (!session_open.exchange(false, std::memory_order_seq_cst))
 		return;
+	/* The panic's text is the guest's, like the output that holds it. */
 	write_record(message.empty() ? SessionEnd::kernel_abort :
-		SessionEnd::guest_panic, SIGABRT, message, tail);
+		SessionEnd::guest_panic, SIGABRT,
+		console_quoted.load(std::memory_order_relaxed) ?
+			message : std::string_view{}, tail);
 }
 
 void end_session_restart_loop(int status, std::string_view message) noexcept
@@ -2390,6 +2402,7 @@ void reset_session_record() noexcept
 	boot_reported.store(false, std::memory_order_relaxed);
 	boot_restarts.store(0, std::memory_order_relaxed);
 	boot_ramdisk.store(BootRamdisk::unreported, std::memory_order_relaxed);
+	console_quoted.store(true, std::memory_order_relaxed);
 	crash_recorded.store(false, std::memory_order_release);
 	crash_written.store(false, std::memory_order_release);
 	terminal_end.store(SessionEnd::running, std::memory_order_release);
