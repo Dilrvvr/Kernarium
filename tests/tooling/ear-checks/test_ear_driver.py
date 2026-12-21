@@ -318,7 +318,7 @@ class RecorderControlTests(unittest.TestCase):
         # `start` is answered once sound arrives: it gets its own, longer limit.
         thread, received, server = serve_once(self.path, b'{"ok": true}\n', delay_s=0.4)
         recorder = ear_driver.SocketRecorder(self.path, timeout_s=0.1)
-        with mock.patch.object(ear_driver, "RECORDER_START_TIMEOUT_S", 5.0):
+        with mock.patch.dict(ear_driver.RECORDER_SLOW_COMMAND_TIMEOUT_S, {"start": 5.0}):
             self.assertEqual(recorder.command({"cmd": "start", "dir": "x"}), {"ok": True})
         thread.join(10)
         server.close()
@@ -327,11 +327,22 @@ class RecorderControlTests(unittest.TestCase):
     def test_another_command_keeps_the_short_limit(self) -> None:
         thread, _, server = serve_once(self.path, b'{"ok": true}\n', delay_s=0.4)
         recorder = ear_driver.SocketRecorder(self.path, timeout_s=0.1)
-        with mock.patch.object(ear_driver, "RECORDER_START_TIMEOUT_S", 5.0):
+        with mock.patch.dict(ear_driver.RECORDER_SLOW_COMMAND_TIMEOUT_S, {"start": 5.0}):
             with self.assertRaises(OSError):
                 recorder.command({"cmd": "status"})
         thread.join(10)
         server.close()
+
+    def test_the_slow_commands_outlast_what_the_recorder_waits_for(self) -> None:
+        limits = ear_driver.RECORDER_SLOW_COMMAND_TIMEOUT_S
+        # The recorder waits up to 10 s for the first sound and 10 s for a movie to finish.
+        self.assertGreaterEqual(limits["start"], 20.0)
+        self.assertGreaterEqual(limits["stop"], 20.0)
+        # Two prompts, each answered within two minutes.
+        self.assertGreaterEqual(limits["authorize"], 240.0)
+        self.assertNotIn("status", limits)
+        self.assertNotIn("front", limits)
+        self.assertNotIn("mark", limits)
 
     def test_the_control_tool_builds_each_command(self) -> None:
         def message(*argv: str) -> dict:

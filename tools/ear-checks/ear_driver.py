@@ -56,8 +56,10 @@ GUEST_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 PLACEHOLDER_DEVICE = "00000000-0000000000000000"
 DRY_PUSH_S = 0.3
 STEP_TIMEOUT_S = 90.0
-# `start` is answered once sound is arriving, which takes longer than the rest.
-RECORDER_START_TIMEOUT_S = 30.0
+# Commands that wait for the device or for a person get a longer limit than the
+# rest: `start` is answered once sound is arriving, `stop` once the movies are
+# finished, `authorize` once someone has answered macOS's two prompts.
+RECORDER_SLOW_COMMAND_TIMEOUT_S = {"start": 30.0, "stop": 30.0, "quit": 30.0, "authorize": 300.0}
 
 KIT = "kit"
 PAD = "pad"
@@ -277,7 +279,9 @@ class SocketRecorder:
         self.timeout_s = timeout_s
 
     def command(self, message: dict) -> dict:
-        timeout_s = RECORDER_START_TIMEOUT_S if message.get("cmd") == "start" else self.timeout_s
+        timeout_s = max(
+            self.timeout_s, RECORDER_SLOW_COMMAND_TIMEOUT_S.get(str(message.get("cmd")), 0.0)
+        )
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
             channel.settimeout(timeout_s)
             channel.connect(self.path)

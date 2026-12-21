@@ -87,11 +87,11 @@ holds `ok` (and `error` when it is false):
 | --- | --- |
 | `status` | the permissions, whether it records, whether sound has arrived, who is in front, whether the video gate is open |
 | `authorize` | asks macOS for the Camera and Microphone permission; the only command that can raise a system prompt |
-| `start` (`dir`, `allow`, `ttl_s`, optional `device`) | records the wired device's screen and sound into `dir`; the answer comes once sound is arriving; refused, with no prompt, while a permission is missing |
+| `start` (`dir`, `allow`, `ttl_s`, optional `device`) | records the wired device's screen and sound into `dir`; without `device` exactly one wired device must be present; the answer comes once sound is arriving; refused, with no prompt, while a permission is missing |
 | `front` (`bundle`, `ttl_s`) | the application now in front; `bundle` null means none |
 | `mark` (`label`) | a labelled time stamp |
-| `stop` | ends the recording and closes its files |
-| `quit` | ends the application |
+| `stop` | ends the recording; the answer comes once its files are closed |
+| `quit` | stops a running recording, then ends the application |
 
 `dir` receives `audio.wav` (16-bit PCM at the device's rate), `video-N.mov`
 (one file per span of open gate) and `capture.jsonl`. Sound is kept from
