@@ -513,9 +513,13 @@ cannot hold has focused tests whose headers say what they check
   that was there (default, ignored, plain and information handlers, with
   `SA_RESTART`, masks and `errno`) for a trap of each class and for a sent
   signal; `arm64-aot-illegal-entries` injects the saved syndromes and stacks
-  the handler must refuse, and runs the active-entry table (many `CpuState`s
-  and threads, a full table); `arm64-aot-displaced-disposition` checks the
-  record of the displaced disposition against a fake signal API;
+  the handler must refuse, and runs the leased slots (many `CpuState`s, hand-over
+  between threads, a full table, a frame left held by a jump);
+  `arm64-aot-active-entries` checks the slot table itself (the nearest frame,
+  a nested entry, the lease and its release);
+  `arm64-aot-displaced-disposition` checks the record of the displaced
+  disposition against a fake signal API, from readers on one cache line and on
+  several;
   `arm64-aot-illegal-host` runs the product's runtime on the same words as
   they are, so that the host decides (handler only without FEAT_I8MM);
   `arm64-aot-native-sites` checks the native I8MM words the release's manifest

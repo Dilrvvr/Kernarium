@@ -357,19 +357,21 @@ executor's TLB and `StaticGuestMemory::fetch`.
   instruction, at one of those words, taken on the stack of an entry in
   progress, is the guest's illegal instruction at that guest address, for that
   vCPU thread alone, on both engines (`Reason::illegal`; the engine never steps
-  it). An entry claims a slot of a fixed table (256, one per entering vCPU
-  thread; a vCPU's `CpuState` lives with its carrier thread) and releases it
-  on return; the handler matches the saved stack against the active frames
-  before it reads anything through it. A full table declines the entry, and the
-  engine runs the code itself. The handler reads no thread-local data and
-  allocates nothing. Every other SIGILL goes to the disposition in place
+  it). An executor leases one slot of a fixed table at its first entry and
+  keeps it until its binder is destroyed, so the limit (256) is the live
+  executors that have entered, not the entries running at one time; with no
+  slot free, or inside an entry of the same executor, there is no AOT entry and
+  the engine runs the code itself. The handler matches the saved stack against
+  the frames of the slots in use before it reads anything through it, and marks
+  the nearest only. It reads no thread-local data and allocates nothing. Every other SIGILL goes to the disposition in place
   before, published once per install with its mask and flags (`SA_RESTART`
   included): a handler is called, a sent signal that was ignored stays ignored,
   and the default ends the process, as does an ignored trap of any
   instruction-trap class (which would otherwise run again for ever). The
   accepted residual is a signal sent from another thread that arrives by
-  interrupt on a core whose last trap was an undefined instruction while the
-  thread stands on one of those words: it is taken as the trap.
+  interrupt on a core whose last trap was an undefined instruction: on one of
+  those words it is taken as the trap, and elsewhere, under a default or
+  ignored disposition, it takes the path of a trap.
 - **Diagnostics isolation:** `UML_AOT_DIAGNOSTICS` (default off) compiles
   separate instrumented AOT and MMU targets; product targets carry none
   (enforced by `scripts/check-no-aot-diagnostics.py`), and vCPU threads never
