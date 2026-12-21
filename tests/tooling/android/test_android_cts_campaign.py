@@ -3424,9 +3424,7 @@ touch {state}/asked
             return subprocess.CompletedProcess(command, 1, "", "")
 
         with self.assertRaises(cts_guest.GuestError) as raised:
-            self._run_fake_tunnel(
-                open_fn=fake_open, run_fn=fake_run, clock=clock, process=process
-            )
+            self._run_fake_tunnel(open_fn=fake_open, run_fn=fake_run, clock=clock, process=process)
         self.assertIn("network relay did not listen", str(raised.exception))
         self.assertEqual(run_timeouts, [cts_device.Tunnel.VERIFY_SECONDS])
 
@@ -3437,7 +3435,9 @@ touch {state}/asked
                 lambda clock: (
                     lambda port, calls=[]: (
                         calls.append(clock.now[0]),
-                        False if len(calls) == 1 else (
+                        False
+                        if len(calls) == 1
+                        else (
                             clock.now.__setitem__(0, 14.95) or False
                             if len(calls) == 2
                             else clock.now[0] >= 14.97
@@ -3450,9 +3450,7 @@ touch {state}/asked
                 lambda clock: (
                     lambda port, calls=[]: (
                         calls.append(clock.now[0]),
-                        False
-                        if len(calls) == 1
-                        else (clock.now.__setitem__(0, 15.03) or True),
+                        False if len(calls) == 1 else (clock.now.__setitem__(0, 15.03) or True),
                     )[-1]
                 ),
             ),
@@ -3460,9 +3458,9 @@ touch {state}/asked
             with self.subTest(case):
                 clock = self._fake_clock()
 
-                def fake_run(command, timeout):
+                def fake_run(command, timeout, _clock=clock):
                     self.assertEqual(timeout, cts_device.Tunnel.VERIFY_SECONDS)
-                    clock.now[0] += 0.001
+                    _clock.now[0] += 0.001
                     return subprocess.CompletedProcess(command, 0, "42\n", "")
 
                 tunnel, _ = self._run_fake_tunnel(
@@ -3503,21 +3501,30 @@ touch {state}/asked
                 open_calls = []
                 run_calls = []
 
-                def inc_open(port):
-                    open_calls.append(clock.now[0])
-                    if len(open_calls) == 1:
+                def inc_open(port, _clock=clock, _calls=open_calls):
+                    _calls.append(_clock.now[0])
+                    if len(_calls) == 1:
                         return False
-                    clock.now[0] = 14.95
+                    _clock.now[0] = 14.95
                     return True
 
-                def inc_run(command, timeout):
-                    run_calls.append(timeout)
-                    clock.now[0] += timeout if returncode == 124 else 0.01
-                    return subprocess.CompletedProcess(command, returncode, stdout, "")
+                def inc_run(
+                    command,
+                    timeout,
+                    _clock=clock,
+                    _calls=run_calls,
+                    _rc=returncode,
+                    _out=stdout,
+                ):
+                    _calls.append(timeout)
+                    _clock.now[0] += timeout if _rc == 124 else 0.01
+                    return subprocess.CompletedProcess(command, _rc, _out, "")
 
                 with self.assertRaises(cts_guest.GuestError) as raised:
                     self._run_fake_tunnel(open_fn=inc_open, run_fn=inc_run, clock=clock)
-                self.assertIn("ownership of port 32000 could not be verified", str(raised.exception))
+                self.assertIn(
+                    "ownership of port 32000 could not be verified", str(raised.exception)
+                )
                 self.assertTrue(run_calls)
                 if returncode in (124, 127):
                     self.assertEqual(len(run_calls), 1)
@@ -3538,9 +3545,7 @@ touch {state}/asked
                 clock.now[0] += timeout
                 return subprocess.CompletedProcess(command, 124, "42\n", "")
 
-            tunnel, _ = self._run_fake_tunnel(
-                open_fn=partial_open, run_fn=partial_run, clock=clock
-            )
+            tunnel, _ = self._run_fake_tunnel(open_fn=partial_open, run_fn=partial_run, clock=clock)
             self.assertEqual(tunnel.process.pid, 42)
 
     def test_a_relay_whose_port_is_owned_by_another_process_is_refused(self):
@@ -3551,21 +3556,20 @@ touch {state}/asked
             with self.subTest(label):
                 clock = self._fake_clock()
                 open_calls = []
-                run_calls = 0
+                run_calls = [0]
 
-                def fake_open(port):
-                    open_calls.append(clock.now[0])
-                    return len(open_calls) > 1
+                def fake_open(port, _clock=clock, _calls=open_calls):
+                    _calls.append(_clock.now[0])
+                    return len(_calls) > 1
 
-                def fake_run(command, timeout):
-                    nonlocal run_calls
-                    run_calls += 1
-                    return subprocess.CompletedProcess(command, returncode, stdout, "")
+                def fake_run(command, timeout, _count=run_calls, _rc=returncode, _out=stdout):
+                    _count[0] += 1
+                    return subprocess.CompletedProcess(command, _rc, _out, "")
 
                 with self.assertRaises(cts_guest.GuestError) as raised:
                     self._run_fake_tunnel(open_fn=fake_open, run_fn=fake_run, clock=clock)
                 self.assertIn("network relay did not listen", str(raised.exception))
-                self.assertGreater(run_calls, 1)
+                self.assertGreater(run_calls[0], 1)
                 self.assertEqual(round(open_calls[-1], 4), 15.0)
 
     def test_a_relay_that_never_listens_reports_did_not_listen(self):
