@@ -3,10 +3,10 @@
 # The staging script stages the accepted release, and with --unsigned-proof a
 # developer build's proof image, whose staged manifest (a golden file that
 # AndariumCore's SystemInfo reads too) says it is a proof.
-uml_add_tooling_test(
+uml_add_tooling_shards(
     NAME andarium-stage-system-image
-    COMMAND ${Python3_EXECUTABLE} -B
-        ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_stage_system_image.py
+    SCRIPT ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_stage_system_image.py
+    COUNT 2
     LABELS andarium
     TIMEOUT 120
 )
@@ -32,10 +32,10 @@ uml_add_tooling_test(
 # Every device run starts with free diagnostic-report slots: the counting, the
 # move off the device, the refusals and, by source structure, that each device
 # runner makes the check before it installs or launches anything.
-uml_add_tooling_test(
+uml_add_tooling_shards(
     NAME ios-device-report-slots
-    COMMAND ${Python3_EXECUTABLE} -B
-        ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_device_report_slots.py
+    SCRIPT ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_device_report_slots.py
+    COUNT 3
     LABELS andarium;kernarium
     TIMEOUT 60
 )
@@ -64,10 +64,10 @@ uml_add_tooling_test(
     TIMEOUT 60
 )
 
-uml_add_tooling_test(
+uml_add_tooling_shards(
     NAME andarium-android-runner
-    COMMAND ${Python3_EXECUTABLE} -B
-        ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_android_runner.py
+    SCRIPT ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_android_runner.py
+    COUNT 6
     LABELS andarium;android
     TIMEOUT 300
 )
@@ -174,11 +174,11 @@ uml_add_tooling_test(
 # with a kernel carrying a banner and a configuration, and change one thing each.
 # An unsigned proof image, in the staged or the packaged system, stops the build
 # phase of an archive of Release or AltStore and no other build's.
-uml_add_tooling_test(
+uml_add_tooling_shards(
     NAME andarium-embedded-artifacts
-    COMMAND ${Python3_EXECUTABLE} -B
-        ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_check_embedded_artifacts.py
-        CheckTests PartitionRecordTests ConfigParityTests BuildPhaseTests
+    SCRIPT ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_check_embedded_artifacts.py
+    ARGS CheckTests PartitionRecordTests ConfigParityTests BuildPhaseTests
+    COUNT 3
     LABELS andarium;android;package
     TIMEOUT 240
 )

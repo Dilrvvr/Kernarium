@@ -131,7 +131,7 @@ tests run in `check-gpu`. Runtime behaviour is owned by
 [`../docs/graphics.md`](../docs/graphics.md#kosmickrisp-driver-contracts).
 KosmicKrisp's prebuilt device-kernel SPIR-V is regenerated on the pinned arm64
 Debian host via [`kosmickrisp-spirv/generate.py`](kosmickrisp-spirv/generate.py)
-and checked by `dependency-kosmickrisp-spirv`; amend regenerated blobs into the
+and checked by the `dependency-kosmickrisp-spirv` shards; amend regenerated blobs into the
 embed topic and re-export the series.
 
 ## Patch maintenance
