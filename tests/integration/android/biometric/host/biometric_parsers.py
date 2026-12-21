@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import re
 import xml.etree.ElementTree as xml_tree
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 SETTINGS_PACKAGE = "com.android.settings"
@@ -44,6 +45,23 @@ class Failure(RuntimeError):
 def sigill_lines(text: str) -> list[str]:
     """The lines of a log that report an illegal instruction (at most 240 characters each)."""
     return [line.strip()[:240] for line in text.splitlines() if SIGILL.search(line)]
+
+
+#: A line the guest kernel wrote to its console: printk's time stamp and, with CONFIG_PRINTK_CALLER, its caller.
+KERNEL_CONSOLE_LINE = re.compile(r"^\[\s*\d+\.\d+\](?:\[\s*[TC]\d+\])? ")
+#: The kernel's first line, which marks a console that was logged from the start.
+KERNEL_BANNER = re.compile(r"^\[\s*\d+\.\d+\](?:\[\s*[TC]\d+\])? Linux version ")
+
+
+def kernel_console(text: str) -> str | None:
+    """The kernel's own lines of a launcher's log: the guest console (`console=ttyS0`) goes to the launcher's output,
+    beside the launcher's own lines. This is how the runner reads the kernel on a user build, whose shell may read
+    neither `dmesg` nor a kernel buffer. None when the log holds no kernel banner: a console that was not logged, or
+    not from its start, says nothing of the kernel, so it is not read as an empty one."""
+    lines = [line for line in text.splitlines() if KERNEL_CONSOLE_LINE.match(line)]
+    if not any(KERNEL_BANNER.match(line) for line in lines):
+        return None
+    return "\n".join(lines)
 
 
 def normalize_log_line(line: str) -> str:
@@ -81,23 +99,80 @@ def log_lines_matching(text: str, pattern: re.Pattern[str]) -> list[str]:
 
 
 #: A line that names the probe application: its installation, its windows and its launch are the runner's own doing,
-#: whatever the image, and the pattern for the sensor's words matches its package name.
-PROBE_APP_LINE = re.compile(r"biometricprobe|BiometricActivity|CallerProbe")
+#: whatever the image, and the pattern for the sensor's words matches its package name and its label. The launcher logs
+#: the label of every application it lists once the home screen runs; the label counts as the probe's only in the
+#: launcher's own tags, so a platform or HAL service that quotes it is still a line to compare.
+PROBE_APP_LINE = re.compile(
+    r"biometricprobe|BiometricActivity|CallerProbe"
+    r"|^\d\d-\d\d \d\d:\d\d:\d\d\.\d+\s+\d+\s+\d+\s+[VDIWEF] "
+    r"(?:AlphabeticIndexCompat|AlphabeticalAppsList)\s*:.*Biometric Probe"
+)
+
+
+#: The platform's report that a service is not published (`SystemServiceRegistry`, for a system service that a manager
+#: wrapper asks for): the one report is logged as a warning by one release and as an error by the next, and then again as
+#: the exception's own line (class name first) and the frames of its stack, with the frames of whichever caller asked
+#: first in that boot.
+ABSENT_SERVICE_LINE = re.compile(
+    r"^[VDIWEF] SystemServiceRegistry: (?:android\.os\.ServiceManager\$ServiceNotFoundException: )?"
+    r"(No service published for: .*)$"
+)
+ABSENT_SERVICE_FRAME = re.compile(r"^[VDIWEF] SystemServiceRegistry:\s+at ")
+#: A logcat line (the threadtime format) with the process and thread it came from.
+THREADED_LOG_LINE = re.compile(r"^\d\d-\d\d \d\d:\d\d:\d\d\.\d+\s+(\d+)\s+(\d+)\s+[VDIWEF]\s")
+
+
+def without_absent_service_frames(text: str) -> list[str]:
+    """The lines of a log, apart from the frames of the stack of an absent-service report: the report's own line names
+    the service, and the frames name whichever caller asked first in that boot. A frame is the report's only when
+    it comes from the thread that logged the report, right after it; the frames of any other exception of the same tag
+    (one that could be a real regression) stay."""
+    reporting: set[tuple[str, str]] = set()
+    kept = []
+    for line in text.splitlines():
+        threaded = THREADED_LOG_LINE.match(line.strip())
+        if not threaded:
+            kept.append(line)
+            continue
+        thread = (threaded.group(1), threaded.group(2))
+        normalized = normalize_log_line(line)
+        if ABSENT_SERVICE_LINE.match(normalized):
+            reporting.add(thread)
+        elif thread in reporting and ABSENT_SERVICE_FRAME.match(normalized):
+            continue
+        else:
+            reporting.discard(thread)
+        kept.append(line)
+    return kept
+
+
+def canonical_log_line(normalized: str) -> str:
+    """A normalized line as two releases of the platform compare it: the report of an absent service without the level
+    or the exception's class name it was logged with."""
+    absent = ABSENT_SERVICE_LINE.match(normalized)
+    if absent:
+        return f"SystemServiceRegistry: {absent.group(1)}"
+    return normalized
+
+
+def canonical_log_lines(lines: Iterable[str]) -> set[str]:
+    return set(map(canonical_log_line, lines))
 
 
 def baseline_log_lines(text: str, pattern: re.Pattern[str]) -> set[str]:
     """The normalized lines of `text` that match `pattern`, apart from those of the probe application: what two boots of
     two images are compared by."""
-    return {
+    return canonical_log_lines(
         normalize_log_line(line)
-        for line in log_lines_matching(text, pattern)
+        for line in log_lines_matching("\n".join(without_absent_service_frames(text)), pattern)
         if not PROBE_APP_LINE.search(line)
-    }
+    )
 
 
 def new_log_lines(before: set[str], after_text: str, pattern: re.Pattern[str]) -> list[str]:
-    """The normalized lines of `after_text` that match `pattern` and are not in `before`."""
-    return sorted(baseline_log_lines(after_text, pattern) - before)
+    """The normalized lines of `after_text` that match `pattern` and are not in `before` (a baseline recorded before
+    the platform's reports were compared by `canonical_log_line` is read the same way)."""
+    return sorted(baseline_log_lines(after_text, pattern) - canonical_log_lines(before))
 
 
 #: The names the platform gives its native programs that hold a dot: the HAL services and the other daemons of the
