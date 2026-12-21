@@ -684,7 +684,10 @@ executable-memory region. The `engine-kind-link-audit` and
 `ios-products-carry-no-fexcore` and `ios-products-carry-no-x86-engine` enforce
 the corresponding binary boundaries for packaged runtimes and applications.
 `andarium-embedded-artifacts` also checks Deckarium's archive gate for the
-packaged x86-64 kernel.
+packaged x86-64 kernel. `deckarium-capture-timeline` and `deckarium-capture-build`
+check the [session capture](../Deckarium/docs/README.md#session-capture)'s
+reader and its compile-out; `packaged-products-carry-no-aot-diagnostics`
+refuses a product that holds the capture build's marker.
 
 The CPUID unit tests check both engines against an independent baseline
 snapshot. An isolated macOS unit build can select just the listed candidate
