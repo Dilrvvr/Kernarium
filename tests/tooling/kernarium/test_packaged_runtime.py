@@ -757,6 +757,16 @@ class CheckTests(RuntimeCase):
                         commit(self.fixture.repo, "move it back")
                     self.assertEqual(self.fixture.check().returncode, 0)
 
+    def test_inputs_that_match_the_package_but_are_not_committed_fail(self) -> None:
+        # The package is of the content the tree holds again, but a build of the tree is of what
+        # no commit holds.
+        original = (self.fixture.repo / INPUT_FILE).read_text()
+        self.edit_input("detour")
+        write(self.fixture.repo, INPUT_FILE, original)
+        result = self.fixture.check()
+        self.assert_stale(result, "1 runtime input files have uncommitted changes", INPUT_FILE)
+        self.assertNotIn("differ from those it was built from", result.stderr)
+
     def test_a_removal_that_is_committed_fails_until_the_file_is_back(self) -> None:
         git(self.fixture.repo, "rm", "-q", INPUT_FILE)
         commit(self.fixture.repo, "remove an input")
@@ -856,6 +866,7 @@ class CheckTests(RuntimeCase):
         for what, body in (
             ("another build", macho("another build", 2)),
             ("the simulator's", macho(f"{RUNTIME} simulator 1", 7)),
+            ("the same build for another platform", macho(f"{RUNTIME} device 1", 7)),
             ("not a Mach-O", b"replaced\n"),
         ):
             with self.subTest(what):
