@@ -21,11 +21,11 @@ between caches of one context is forwarded as before.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- src/venus/vkr_pipeline.c | 16 ++++++++++++++++
- 1 file changed, 16 insertions(+)
+ src/venus/vkr_pipeline.c | 25 ++++++++++++++++++++++++-
+ 1 file changed, 24 insertions(+), 1 deletion(-)
 
 diff --git a/src/venus/vkr_pipeline.c b/src/venus/vkr_pipeline.c
-index 070755ff2120f1a9b679c1551bc3d2486c5e7145..be13498bbf2b62116b4005591a403e9e5d37be24 100644
+index 070755ff2120f1a9b679c1551bc3d2486c5e7145..cecc1df12f55e4febf121bff95b21a459d43661e 100644
 --- a/src/venus/vkr_pipeline.c
 +++ b/src/venus/vkr_pipeline.c
 @@ -65,10 +65,26 @@ vkr_dispatch_vkDestroyPipelineLayout(struct vn_dispatch_context *dispatch,
@@ -55,3 +55,26 @@ index 070755ff2120f1a9b679c1551bc3d2486c5e7145..be13498bbf2b62116b4005591a403e9e
     vkr_pipeline_cache_create_and_add(dispatch->data, args);
  }
  
+@@ -79,14 +95,21 @@ vkr_dispatch_vkDestroyPipelineCache(struct vn_dispatch_context *dispatch,
+    vkr_pipeline_cache_destroy_and_remove(dispatch->data, args);
+ }
+ 
++/* The decoder yields a null handle for object id 0 and a null size for an
++ * absent one, and the driver would dereference either. */
+ static void
+-vkr_dispatch_vkGetPipelineCacheData(UNUSED struct vn_dispatch_context *dispatch,
++vkr_dispatch_vkGetPipelineCacheData(struct vn_dispatch_context *dispatch,
+                                     struct vn_command_vkGetPipelineCacheData *args)
+ {
+    TRACE_FUNC();
++   struct vkr_context *ctx = dispatch->data;
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
+ 
++   if (VKR_REFUSE_NULL_HANDLE(ctx, args->pipelineCache) ||
++       VKR_REFUSE_NULL_HANDLE(ctx, args->pDataSize))
++      return;
++
+    vn_replace_vkGetPipelineCacheData_args_handle(args);
+    args->ret = vk->GetPipelineCacheData(args->device, args->pipelineCache,
+                                         args->pDataSize, args->pData);

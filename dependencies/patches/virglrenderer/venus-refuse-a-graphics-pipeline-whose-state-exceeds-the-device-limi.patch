@@ -51,10 +51,10 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  3 files changed, 214 insertions(+)
 
 diff --git a/src/venus/vkr_pipeline.c b/src/venus/vkr_pipeline.c
-index 4650f4f172e3d3ed5c3536019095a2041f419026..6f5ed85f7b8fe28451c1544c6a0aaf387327159e 100644
+index 630ea9d885d8999c6d01f1369096a5b840dbe376..d1f910b32f2fc4691a4283852e8700e7c7f25e0a 100644
 --- a/src/venus/vkr_pipeline.c
 +++ b/src/venus/vkr_pipeline.c
-@@ -208,6 +208,8 @@ vkr_dispatch_vkCreateGraphicsPipelines(struct vn_dispatch_context *dispatch,
+@@ -215,6 +215,8 @@ vkr_dispatch_vkCreateGraphicsPipelines(struct vn_dispatch_context *dispatch,
           vkr_context_set_fatal(ctx);
           return;
        }

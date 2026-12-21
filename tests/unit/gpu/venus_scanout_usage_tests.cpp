@@ -14,8 +14,8 @@
 //
 //  - an exported image in each of the six formats, and the images that keep
 //    the guest's usage (another format, an array, a multisampled image, a
-//    transient attachment, a linear image that is not exported, an image with
-//    no colour attachment), are all created;
+//    volume, a transient attachment, a linear image that is not exported, an
+//    image with no colour attachment), are all created;
 //  - the memory requirements that vkGetDeviceImageMemoryRequirements gives for
 //    a create info are those of the image vkCreateImage makes from it, for each
 //    of them: the renderer adds the usage to both or to neither.
@@ -220,9 +220,10 @@ const std::vector<Row>& rows()
             {.format = VK_FORMAT_R8G8B8A8_SNORM},
             {.format = VK_FORMAT_R8_UNORM},
         }),
-        rowOf("an-array-and-a-multisampled-image", {
+        rowOf("an-array-a-multisampled-and-a-volume-image", {
             {.arrayLayers = 2},
             {.samples = VK_SAMPLE_COUNT_4_BIT},
+            {.type = VK_IMAGE_TYPE_3D},
         }),
         rowOf("a-transient-attachment", {
             {.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT},

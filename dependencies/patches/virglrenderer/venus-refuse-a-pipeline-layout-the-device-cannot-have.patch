@@ -31,7 +31,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  3 files changed, 72 insertions(+)
 
 diff --git a/src/venus/vkr_pipeline.c b/src/venus/vkr_pipeline.c
-index be13498bbf2b62116b4005591a403e9e5d37be24..4650f4f172e3d3ed5c3536019095a2041f419026 100644
+index cecc1df12f55e4febf121bff95b21a459d43661e..630ea9d885d8999c6d01f1369096a5b840dbe376 100644
 --- a/src/venus/vkr_pipeline.c
 +++ b/src/venus/vkr_pipeline.c
 @@ -55,6 +55,12 @@ static void

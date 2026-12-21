@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 11:51:12 +0900
+Subject: [PATCH] kosmickrisp: refuse a set layout of more dynamic buffers than
+ it holds
+
+A descriptor set layout numbers its dynamic buffers in eight bits and
+marks each dynamic uniform buffer in a bitset of KK_MAX_DYNAMIC_BUFFERS
+bits. kk_CreateDescriptorSetLayout summed the counts of its bindings in
+eight bits, so two bindings of 2^31 dynamic uniform buffers added up to
+none, and it marked 2^31 bits of the bitset from the first: the write
+ran far past the layout and the host process faulted.
+kk_GetDescriptorSetLayoutSupport summed in the same eight bits and
+reported such a layout supported.
+
+Both now count the dynamic buffers in 64 bits. The create call refuses a
+layout of more than KK_MAX_DYNAMIC_BUFFERS of them with
+VK_ERROR_OUT_OF_DEVICE_MEMORY before it makes anything, which is what
+the support query says of it.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/kosmickrisp/vulkan/kk_descriptor_set_layout.c | 15 ++++++++++++++-
+ 1 file changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/src/kosmickrisp/vulkan/kk_descriptor_set_layout.c b/src/kosmickrisp/vulkan/kk_descriptor_set_layout.c
+index ecb6e00b716e77dfb99cd294d94603f5792f63c2..84102551790ee18b829d443cd17e8792afcc8251 100644
+--- a/src/kosmickrisp/vulkan/kk_descriptor_set_layout.c
++++ b/src/kosmickrisp/vulkan/kk_descriptor_set_layout.c
+@@ -175,6 +175,7 @@ kk_CreateDescriptorSetLayout(VkDevice device,
+ 
+    uint32_t num_bindings = 0;
+    uint32_t immutable_sampler_count = 0;
++   uint64_t dynamic_buffer_total = 0;
+    bool has_acceleration_structure = false;
+    const VkMutableDescriptorTypeCreateInfoEXT *mutable_info =
+       vk_find_struct_const(pCreateInfo->pNext,
+@@ -184,6 +185,9 @@ kk_CreateDescriptorSetLayout(VkDevice device,
+    for (uint32_t j = 0; j < pCreateInfo->bindingCount; j++) {
+       const VkDescriptorSetLayoutBinding *binding = &pCreateInfo->pBindings[j];
+       num_bindings = MAX2(num_bindings, binding->binding + 1);
++      if (binding->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC ||
++          binding->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC)
++         dynamic_buffer_total += binding->descriptorCount;
+       has_acceleration_structure |=
+          binding->descriptorType ==
+             VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR ||
+@@ -205,6 +209,15 @@ kk_CreateDescriptorSetLayout(VkDevice device,
+          immutable_sampler_count += binding->descriptorCount;
+    }
+ 
++   /* The layout marks each dynamic uniform buffer in a bitset of
++    * KK_MAX_DYNAMIC_BUFFERS bits and numbers its dynamic buffers in eight
++    * bits, and vkGetDescriptorSetLayoutSupport reports a layout of more as
++    * unsupported.  A layout the call may not make is refused before any of
++    * it is: a count taken in a narrower sum wraps (two bindings of 2^31
++    * descriptors make none) and the bitset is written past its end. */
++   if (dynamic_buffer_total > KK_MAX_DYNAMIC_BUFFERS)
++      return vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++
+    /* A shader that reads a structure through a descriptor finds it by the
+     * table the device keeps, which must exist before the shader runs. */
+    if (has_acceleration_structure &&
+@@ -468,7 +481,7 @@ kk_GetDescriptorSetLayoutSupport(
+    uint64_t non_variable_size = 0;
+    uint32_t variable_stride = 0;
+    uint32_t variable_count = 0;
+-   uint8_t dynamic_buffer_count = 0;
++   uint64_t dynamic_buffer_count = 0;
+    bool variable_is_inline_uniform_block = false;
+ 
+    for (uint32_t i = 0; i < pCreateInfo->bindingCount; i++) {

@@ -3396,12 +3396,21 @@ std::pair<std::uint32_t, std::uint32_t> mostDynamicBuffers(const Limits& l)
 
 // Whether the rows that create a set layout of 2^31 dynamic descriptors in each of two bindings are asked for. The
 // layer holds a pipeline layout to the sum of its set layouts, which a 32-bit sum would wrap, so the rows send such
-// layouts; a set layout of that many dynamic uniform buffers faults the host's own descriptor set layout creation
-// (kk_CreateDescriptorSetLayout) on the real driver, so they run only where the environment asks for them.
+// layouts; the host's own driver refuses such a set layout (kk_CreateDescriptorSetLayout), so they run only where
+// the environment asks for them, on a driver that makes it.
 bool wideDynamicLayoutsAsked()
 {
     const char* asked = std::getenv("UML_TEST_VENUS_WIDE_DYNAMIC_LAYOUTS");
     return asked != nullptr && std::strcmp(asked, "1") == 0;
+}
+
+// The host driver refuses a set layout of more dynamic buffers than it holds, which no row of the layer can then
+// reach with such a layout, so the rows of the layer run on a driver that makes it (value 1) and the rows of the
+// refusal on one that refuses it (value refused).
+bool wideDynamicLayoutsRefused()
+{
+    const char* asked = std::getenv("UML_TEST_VENUS_WIDE_DYNAMIC_LAYOUTS");
+    return asked != nullptr && std::strcmp(asked, "refused") == 0;
 }
 
 std::vector<Check> pipelineLayoutMetadataChecks()
@@ -4261,9 +4270,49 @@ std::vector<Check> descriptorSetShapeChecks()
 
 // ---------------------------------------------------------------- lifetime of what the layer keeps
 
+// A set layout of more dynamic buffers than the host driver holds is refused by the driver and the context goes on
+// being served: the layer does not refuse it, the pipeline layouts that would name it are what it holds to the
+// device's limits.  The widest layout the limits allow is made before and after it.
+Row wideSetLayoutRow(const char* name, VkDescriptorType type)
+{
+    return Row {name, [type](Session& session) {
+        if (!wideDynamicLayoutsRefused())
+            skipRow("a set layout of 2^31 dynamic descriptors is sent only when UML_TEST_VENUS_WIDE_DYNAMIC_LAYOUTS=refused");
+        const Limits limits = learnLimits(session);
+        const auto most = mostDynamicBuffers(limits);
+
+        Stream widest;
+        encodeCreateDescriptorSetLayout(widest, deviceId, dynamicLayoutOf(most.first, most.second), setLayoutId, true);
+        requireAnswered(session.ask(widest), createDescriptorSetLayout, VK_SUCCESS,
+            "the widest set layout the limits allow was not made");
+
+        DescriptorSetLayoutSpec wide;
+        wide.bindings = {bindingAt(0, type, 0x80000000U), bindingAt(1, type, 0x80000000U)};
+        Stream bad;
+        encodeCreateDescriptorSetLayout(bad, deviceId, wide, dynamicSetLayoutId, true);
+        const Answer answer = session.ask(bad);
+        require(answer.submitted, "a set layout of 2^32 dynamic buffers ended the context");
+        require(answer.command == static_cast<std::int32_t>(createDescriptorSetLayout),
+            "the reply to the wide set layout names another command");
+        if (answer.result == VK_SUCCESS)
+            std::fprintf(stderr, "  the driver made a set layout of 2^32 dynamic buffers\n");
+        require(answer.result != VK_SUCCESS, "the driver made a set layout of 2^32 dynamic buffers");
+        require(refusalsLogged() == 0, "the layer refused the set layout, which the driver is to refuse");
+
+        Stream again;
+        encodeCreateDescriptorSetLayout(again, deviceId, dynamicLayoutOf(most.first, most.second), secondDynamicSetLayoutId, true);
+        requireAnswered(session.ask(again), createDescriptorSetLayout, VK_SUCCESS,
+            "the context did not serve a set layout after the wide one was refused");
+    }, false, setupOf(plainDevice())};
+}
+
 std::vector<Row> descriptorLifetimeRows()
 {
     std::vector<Row> rows;
+    rows.push_back(wideSetLayoutRow("set-layout-of-dynamic-uniform-buffers-whose-count-wraps-in-32-bits-is-refused",
+        VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC));
+    rows.push_back(wideSetLayoutRow("set-layout-of-dynamic-storage-buffers-whose-count-wraps-in-32-bits-is-refused",
+        VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC));
 
     // What a set and a pipeline layout keep of their set layout outlives the set layout.
     rows.push_back(Row {"descriptor-set-layout-destroyed-before-its-set-and-its-pipeline-layout", [](Session& session) {
