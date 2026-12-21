@@ -351,17 +351,25 @@ executor's TLB and `StaticGuestMemory::fetch`.
   shootdowns and stops are polled promptly; the JIT host refuses AOT while any
   vCPU holds a reservation. FP/SIMD runs under guest `FPCR`/`FPSR`.
 - **Illegal instruction:** The host runs the I8MM instructions of rewritten code
-  natively. Only a host without FEAT_I8MM installs a SIGILL handler (at a
-  boot's first entry); a host with it leaves SIGILL alone and its entries do
-  no extra work. There, a synchronous trap (the saved exception class says
-  undefined instruction; a sent SIGILL carries the same siginfo) at one of
-  those words, taken inside an entry of a vCPU, is the guest's illegal
-  instruction at that guest address, for that vCPU thread alone, on both
-  engines (`Reason::illegal`; the engine never steps it). The handler reads no
-  thread-local data and allocates nothing. Every other SIGILL goes to the
-  disposition in place before: a handler is called, a sent signal that was
-  ignored stays ignored, and the default ends the process (as does an ignored
-  trap, which would otherwise run again for ever).
+  natively. Only a host without FEAT_I8MM installs a SIGILL handler (decided at
+  a boot's first entry); a host with it leaves SIGILL alone and its entries do
+  no extra work. There, a trap whose saved syndrome is exactly the undefined
+  instruction, at one of those words, taken on the stack of an entry in
+  progress, is the guest's illegal instruction at that guest address, for that
+  vCPU thread alone, on both engines (`Reason::illegal`; the engine never steps
+  it). An entry claims a slot of a fixed table (256, one per entering vCPU
+  thread; a vCPU's `CpuState` lives with its carrier thread) and releases it
+  on return; the handler matches the saved stack against the active frames
+  before it reads anything through it. A full table declines the entry, and the
+  engine runs the code itself. The handler reads no thread-local data and
+  allocates nothing. Every other SIGILL goes to the disposition in place
+  before, published once per install with its mask and flags (`SA_RESTART`
+  included): a handler is called, a sent signal that was ignored stays ignored,
+  and the default ends the process, as does an ignored trap of any
+  instruction-trap class (which would otherwise run again for ever). The
+  accepted residual is a signal sent from another thread that arrives by
+  interrupt on a core whose last trap was an undefined instruction while the
+  thread stands on one of those words: it is taken as the trap.
 - **Diagnostics isolation:** `UML_AOT_DIAGNOSTICS` (default off) compiles
   separate instrumented AOT and MMU targets; product targets carry none
   (enforced by `scripts/check-no-aot-diagnostics.py`), and vCPU threads never

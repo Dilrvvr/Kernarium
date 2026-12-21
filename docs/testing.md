@@ -505,13 +505,18 @@ cannot hold has focused tests whose headers say what they check
   `arm64-aot-illegal` runs the six I8MM forms of a stand-in rewritten library
   on both engines, on any host of that build, and checks the guest's illegal
   instruction and the hand-off of every other `SIGILL` to each disposition
-  that was there (default, ignored, plain and information handlers) for a
-  trap and for a sent signal; `arm64-aot-illegal-host` runs the product's
-  runtime on the same words as they are, so that the host decides (handler
-  only without FEAT_I8MM); `arm64-aot-native-sites` checks the
-  native I8MM words the release's manifest lists; and `aot-guest-illegal` and
-  `aot-guest-illegal-jit` run one of them in an Android guest, skipping on a
-  host that has FEAT_I8MM.
+  that was there (default, ignored, plain and information handlers, with
+  `SA_RESTART`, masks and `errno`) for a trap of each class and for a sent
+  signal; `arm64-aot-illegal-entries` injects the saved syndromes and stacks
+  the handler must refuse, and runs the active-entry table (many `CpuState`s
+  and threads, a full table); `arm64-aot-displaced-disposition` checks the
+  record of the displaced disposition against a fake signal API;
+  `arm64-aot-illegal-host` runs the product's runtime on the same words as
+  they are, so that the host decides (handler only without FEAT_I8MM);
+  `arm64-aot-native-sites` checks the native I8MM words the release's manifest
+  lists, and that a literal of the same bits inside another instruction's
+  expansion is not one; and `aot-guest-illegal` and `aot-guest-illegal-jit`
+  run one of them in an Android guest, skipping on a host that has FEAT_I8MM.
   Opt-in `aot-guest-workloads` and
   `aot-guest-workloads-jit` (`tests/integration/aot/run_aot_guest.py`) compare
   an Android guest with `DARWIN_UML_AOT=0` vs `1` across covered library
