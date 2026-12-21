@@ -11,8 +11,10 @@
  *   cpuid    CPUID then RDTSC, the oldest serialising read,
  *   rdtsc    RDTSC alone, and
  *
- * in two kernels: `chain`, 256 reads back to back whose values feed one
- * accumulator, and `bracket`, which reads the counter, runs 64 dependent
+ * in three kernels: `chain`, 256 reads whose values feed one accumulator,
+ * with one read in each pass of the loop; `burst`, the same 256 reads taken
+ * eight to a pass, so that a binary translator sees eight reads in one
+ * block; and `bracket`, which reads the counter, runs 64 dependent
  * multiplications and reads it again, the shape of a timed region.
  *
  *   rdtscp-probe check [rdtscp|lfence]
@@ -86,6 +88,24 @@ template <Read Which> u64 chain_kernel(u64 calls) {
     return accumulator;
 }
 
+/* Eight reads to a pass of the loop, with no branch between them. */
+template <Read Which> u64 burst_kernel(u64 calls) {
+    u64 accumulator = 0;
+    u32 aux = 0;
+    for (u64 call = 0; call < calls; ++call)
+        for (int i = 0; i < reads_per_call / 8; ++i) {
+            accumulator ^= read_counter<Which>(&aux) + aux;
+            accumulator ^= read_counter<Which>(&aux) + aux;
+            accumulator ^= read_counter<Which>(&aux) + aux;
+            accumulator ^= read_counter<Which>(&aux) + aux;
+            accumulator ^= read_counter<Which>(&aux) + aux;
+            accumulator ^= read_counter<Which>(&aux) + aux;
+            accumulator ^= read_counter<Which>(&aux) + aux;
+            accumulator ^= read_counter<Which>(&aux) + aux;
+        }
+    return accumulator;
+}
+
 template <Read Which> u64 bracket_kernel(u64 calls) {
     u64 accumulator = 0;
     u64 value = 0x9e3779b97f4a7c15UL;
@@ -102,16 +122,44 @@ template <Read Which> u64 bracket_kernel(u64 calls) {
     return accumulator;
 }
 
-u64 run(Read which, bool bracket, u64 calls) {
+enum class Shape { chain, burst, bracket };
+
+const char* shape_name(Shape shape) {
+    switch (shape) {
+    case Shape::chain:
+        return "chain-256";
+    case Shape::burst:
+        return "burst-8";
+    case Shape::bracket:
+        return "bracket-32";
+    }
+    return "";
+}
+
+constexpr Shape shapes[] = {Shape::chain, Shape::burst, Shape::bracket};
+
+template <Read Which> u64 run_kernel(Shape shape, u64 calls) {
+    switch (shape) {
+    case Shape::chain:
+        return chain_kernel<Which>(calls);
+    case Shape::burst:
+        return burst_kernel<Which>(calls);
+    case Shape::bracket:
+        return bracket_kernel<Which>(calls);
+    }
+    return 0;
+}
+
+u64 run(Read which, Shape shape, u64 calls) {
     switch (which) {
     case Read::rdtscp:
-        return bracket ? bracket_kernel<Read::rdtscp>(calls) : chain_kernel<Read::rdtscp>(calls);
+        return run_kernel<Read::rdtscp>(shape, calls);
     case Read::lfence:
-        return bracket ? bracket_kernel<Read::lfence>(calls) : chain_kernel<Read::lfence>(calls);
+        return run_kernel<Read::lfence>(shape, calls);
     case Read::cpuid:
-        return bracket ? bracket_kernel<Read::cpuid>(calls) : chain_kernel<Read::cpuid>(calls);
+        return run_kernel<Read::cpuid>(shape, calls);
     case Read::rdtsc:
-        return bracket ? bracket_kernel<Read::rdtsc>(calls) : chain_kernel<Read::rdtsc>(calls);
+        return run_kernel<Read::rdtsc>(shape, calls);
     }
     return 0;
 }
@@ -208,10 +256,9 @@ int bench(const char* order, u64 rounds, u64 reps) {
     volatile u64 control_iterations = 2000000;
     u64 batch = 0;
     /* Warm every read once so translation is not in a batch. */
-    for (Read read : reads) {
-        sink = run(read, false, 1);
-        sink = run(read, true, 1);
-    }
+    for (Read read : reads)
+        for (Shape shape : shapes)
+            sink = run(read, shape, 1);
     sink = control_kernel(1000);
     u64 start = now_ns();
     sink = control_kernel(control_iterations);
@@ -222,11 +269,10 @@ int bench(const char* order, u64 rounds, u64 reps) {
                 : *letter == 'L'             ? Read::lfence
                 : *letter == 'C'             ? Read::cpuid
                                              : Read::rdtsc;
-            for (int shape = 0; shape < 2; ++shape) {
+            for (Shape shape : shapes) {
                 start = now_ns();
-                sink = run(read, shape == 1, reps);
-                row(shape == 1 ? "bracket-32" : "chain-256", read_name(read), batch,
-                    now_ns() - start, reps);
+                sink = run(read, shape, reps);
+                row(shape_name(shape), read_name(read), batch, now_ns() - start, reps);
             }
             ++batch;
         }
