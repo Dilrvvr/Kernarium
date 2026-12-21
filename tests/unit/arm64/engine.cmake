@@ -1041,11 +1041,11 @@ if(TARGET uml_arm64_aot_framework AND UML_AOT_DIAGNOSTICS)
     )
     uml_add_unit_test(NAME arm64-aot-i8mm
             COMMAND uml_arm64_aot_differential_tests
-                --rows i8mm_fixture_is_native,i8mm_runs_without_steps,i8mm_without_the_extension_is_illegal,i8mm_incomplete_trace_is_refused
+                --rows i8mm_fixture_is_native,i8mm_runs_without_steps,i8mm_first_entry_of_a_boot_is_made,i8mm_without_the_extension_is_illegal,i8mm_incomplete_trace_is_refused
     )
     uml_add_unit_test(NAME arm64-aot-i8mm-jit
             COMMAND uml_arm64_aot_differential_tests --executor jit
-                --rows i8mm_fixture_is_native,i8mm_runs_without_steps,i8mm_without_the_extension_is_illegal,i8mm_incomplete_trace_is_refused
+                --rows i8mm_fixture_is_native,i8mm_runs_without_steps,i8mm_first_entry_of_a_boot_is_made,i8mm_without_the_extension_is_illegal,i8mm_incomplete_trace_is_refused
     )
     # The diagnostics runtime's reporter thread, and a process that ends
     # through exit() while it runs.

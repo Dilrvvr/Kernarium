@@ -2,6 +2,7 @@
 #pragma once
 
 #include "cpu/aot_selection.hpp"
+#include "cpu/arm64/aot/aot_active_entries.hpp"
 #include "cpu/arm64/cpu_state.hpp"
 #include "memory/static_guest_memory.hpp"
 #include "memory/tlb.hpp"
@@ -332,6 +333,12 @@ struct CrossTable final {
 	 * left in a slot cannot change an answer, and it learns a slot only
 	 * from the answer of the search that found it. */
 	mutable std::array<std::uint8_t, hint_slots> hint{};
+
+	/* The slot of the runtime's table of active entries that this table
+	 * leased at its first entry on a host that answers an illegal
+	 * instruction (aot_active_entries.hpp). A table that has entered is not
+	 * copied; the binder gives the slot back as it is destroyed. */
+	mutable EntrantLease entrant{};
 };
 static_assert(std::is_standard_layout_v<CrossTable>);
 /* The generated thunks read the first four members, and the entry the host
@@ -566,11 +573,15 @@ private:
  * that has the extension neither installs the handler nor keeps any state of
  * an entry.
  *
- * A host that answers the fault enters only while the entry has a slot of the
- * table of active entries (at most 256, where a guest has at most 64 vCPUs,
- * each in one entry at a time) and the handler stands: otherwise the call
- * returns nothing and the engine runs the code itself. */
-[[nodiscard]] std::optional<EnterResult> enter(CpuState &cpu,
+ * A host that answers the fault enters only while the handler stands and
+ * the table has a slot in the runtime's table of active entries: a table
+ * leases one slot at its first entry and keeps it until its binder is
+ * destroyed (at most 256 slots, where a guest has at most 64 vCPUs, one
+ * executor each). Otherwise, and while another entry of the same table is
+ * running, the call returns nothing and the engine runs the code itself.
+ * The function is never inlined: the handler finds the entry's frame at a
+ * distance from the frame of this function. */
+[[nodiscard, gnu::noinline]] std::optional<EnterResult> enter(CpuState &cpu,
 	::uml::memory::Tlb &tlb, const Hit &hit, std::uint64_t budget,
 	const CrossTable &table) noexcept;
 

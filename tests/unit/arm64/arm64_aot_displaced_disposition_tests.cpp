@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <new>
 #include <optional>
 #include <thread>
 #include <vector>
@@ -245,9 +246,9 @@ void a_ring_keeps_the_newest_record()
 /* Two records the same word twice: a copy that mixes two of them is torn. A
  * ring of two records is rewritten by every second publish, so that a reader
  * that is slow meets it at once. */
-void a_reader_never_sees_a_torn_record()
+template <class Ring>
+void no_reader_sees_a_torn_record(Ring &ring, std::uint64_t publishes)
 {
-	aot::DispositionRing<2> ring;
 	std::atomic<bool> stop{false};
 	std::atomic<unsigned> torn{0};
 	std::atomic<std::uint64_t> reads{0};
@@ -267,7 +268,7 @@ void a_reader_never_sees_a_torn_record()
 			}
 			reads.fetch_add(made);
 		});
-	for (std::uint64_t value = 1; value <= 400'000; ++value) {
+	for (std::uint64_t value = 1; value <= publishes; ++value) {
 		const std::uint64_t words[2] = {value, value};
 		struct sigaction action;
 		std::memcpy(&action, words, sizeof(action));
@@ -278,6 +279,28 @@ void a_reader_never_sees_a_torn_record()
 		reader.join();
 	require(reads.load() > 0);
 	require(torn.load() == 0, "a reader saw a record that was not published");
+}
+
+void a_reader_never_sees_a_torn_record()
+{
+	aot::DispositionRing<2> ring;
+	no_reader_sees_a_torn_record(ring, 400'000);
+}
+
+/* The same on rings that span cache lines (of 64 and of 128 bytes): the
+ * records of the small ring end where one line does and its count is alone on
+ * the next, and the large one's records fill two lines and its count is on a
+ * third. A record that is rewritten before the count that moved the ring on is
+ * visible, and a reader that is slow, copy two halves of two records there. */
+void a_reader_never_sees_a_torn_record_across_cache_lines()
+{
+	alignas(128) static unsigned char storage[2][512];
+	auto *small = new (storage[0] + 96) aot::DispositionRing<2>;
+	static_assert(sizeof(aot::DispositionRing<2>) == 40);
+	no_reader_sees_a_torn_record(*small, 1'500'000);
+	auto *large = new (storage[1]) aot::DispositionRing<16>;
+	static_assert(sizeof(aot::DispositionRing<16>) == 264);
+	no_reader_sees_a_torn_record(*large, 1'500'000);
 }
 
 } // namespace
@@ -295,5 +318,6 @@ int main()
 	a_failed_retry_keeps_the_state_it_had();
 	a_ring_keeps_the_newest_record();
 	a_reader_never_sees_a_torn_record();
+	a_reader_never_sees_a_torn_record_across_cache_lines();
 	return 0;
 }

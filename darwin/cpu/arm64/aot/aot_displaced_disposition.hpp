@@ -36,6 +36,10 @@ public:
 		std::memcpy(words, &disposition, sizeof(words));
 		const auto next = count_.load(std::memory_order_relaxed) + 1;
 		auto &record = records_[next % Records];
+		/* The count that moved the ring on is visible before the record
+		 * it frees is rewritten: a release store orders what came before
+		 * it, not what follows. */
+		std::atomic_thread_fence(std::memory_order_release);
 		record[0].store(words[0], std::memory_order_relaxed);
 		record[1].store(words[1], std::memory_order_relaxed);
 		count_.store(next, std::memory_order_release);

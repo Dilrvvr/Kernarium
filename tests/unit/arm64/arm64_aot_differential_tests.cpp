@@ -4950,6 +4950,20 @@ void i8mm_runs_without_steps(const LibraryImage &image)
 	std::fprintf(stderr, "I8MM fixture: six native words and two neighbour steps agreed\n");
 }
 
+/* The row above in a boot that has made no entry yet: on a host that has the
+ * extension the first entry decides that the boot never answers the fault, and
+ * is made as every later one. */
+void i8mm_first_entry_of_a_boot_is_made(const LibraryImage &image)
+{
+	if (!has_native_i8mm()) {
+		std::fprintf(stderr, "I8MM first-entry row needs FEAT_I8MM\n");
+		return;
+	}
+	aot_runtime::end_session();
+	i8mm_runs_without_steps(image);
+	std::fprintf(stderr, "I8MM fixture: the first entry of a boot is made\n");
+}
+
 /* The other half of the row above, for a host without the extension: the host
  * takes the illegal instruction at each of the six native words, and the entry
  * reports it as the guest's own, at the word, with the guest's state as it was
@@ -8344,6 +8358,7 @@ int main(int argc, char **argv)
 	                              const std::vector<Function> &functions) {
 		AOT_ROW(i8mm_fixture_is_native(full_image));
 		AOT_ROW(i8mm_runs_without_steps(full_image));
+		AOT_ROW(i8mm_first_entry_of_a_boot_is_made(full_image));
 		AOT_ROW(i8mm_without_the_extension_is_illegal(full_image));
 		AOT_ROW(i8mm_incomplete_trace_is_refused(full_image));
 		std::optional<LibraryImage> fixed;

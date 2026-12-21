@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "cpu/arm64/aot/aot_runtime.hpp"
+#include "cpu/arm64/aot/aot_active_entries.hpp"
 #include "cpu/arm64/aot/aot_cross_access.hpp"
 #include "cpu/arm64/aot/aot_displaced_disposition.hpp"
 #include "cpu/arm64/aot/aot_start_line.hpp"
@@ -2097,8 +2098,13 @@ Binder::Binder(Limits limits) noexcept
 #endif
 }
 
+namespace {
+void release_entrant_slot(const CrossTable &table) noexcept;
+} // namespace
+
 Binder::~Binder()
 {
+	release_entrant_slot(cross_);
 #if UML_AOT_DIAGNOSTICS
 	/* The page states the live instances held leave the count with them. */
 	std::size_t held = 0;
@@ -2823,10 +2829,14 @@ constexpr std::uint32_t class_fp_exception = 0x2c;
  * instruction and no syndrome bits. A zero syndrome (a core that has taken
  * nothing) is not. The syndrome is the one the core took last, so a SIGILL
  * sent from outside that arrives by interrupt on a core whose last trap was
- * an undefined instruction, at a thread that stands on one of the six words
- * of an entry, is answered as the guest's. That one case is accepted: telling
- * it apart takes a Mach exception port, which a debugger and the crash
- * reporter own, and a bigger mechanism than the case. */
+ * an undefined instruction is taken for a trap. Where the thread stands on
+ * one of the six words of an entry, that signal is answered as the guest's;
+ * anywhere else, under the default or an ignored disposition (the
+ * disposition of a process that has no handler of its own), it takes the
+ * path of a trap: the default is restored and the handler stands no more.
+ * Both cases are accepted: telling them apart takes a Mach exception port,
+ * which a debugger and the crash reporter own, and a bigger mechanism than
+ * the cases. */
 [[nodiscard]] bool is_undefined_instruction(std::uint32_t syndrome) noexcept
 {
 	return syndrome == syndrome_undefined_instruction;
@@ -2865,93 +2875,33 @@ constexpr std::uint32_t class_fp_exception = 0x2c;
 
 /* ---- The entries that are active. ----
  *
- * An entry on a host that answers the fault holds a slot of this table for as
- * long as it runs. `frame` is the address of the frame of the entry (never 0
- * for a held slot; its low bit is set by the handler when it redirected the
- * unit's exit for a trap) and `cpu` the CpuState the entry runs. The handler
- * takes the stack at the fault for an entry's only if it lies just below the
- * frame of a held slot, and reads that stack only then. An entry claims a slot
- * with one compare-and-swap, at the slot its CpuState hashes to or the next
- * free one, and gives it back when it returns: nothing else writes a slot, and
- * nothing clears the table. A jump out of a handler past the entry leaves its
- * slot held (nothing in the runtime does that).
+ * A table that enters on a host that answers the fault leases one slot of
+ * this table at its first entry and keeps it until its binder is destroyed.
+ * The table belongs to one executor, which one thread uses at a time (the
+ * pool that lends an executor orders the hand-over), so only that thread
+ * writes the slot, with plain stores (aot_active_entries.hpp: Entrant). The
+ * handler takes the stack at the fault for an entry's only if it lies just
+ * below the frame of a slot that holds one, and reads that stack only then.
  *
- * A guest has at most 64 vCPUs, one carrier thread each (a CpuState belongs
- * to a carrier, and Linux tasks migrate between carriers on their own stacks),
- * and a carrier is in one entry at a time: 256 slots serve four guests at
- * once. A call that finds no free slot does not enter. A slot has the 128
- * bytes of a cache line of the host to itself, so that carriers do not share
- * one. */
-struct alignas(128) Entrant final {
-	std::atomic<std::uintptr_t> frame{0};
-	std::atomic<const void *> cpu{nullptr};
-};
-static_assert(std::atomic<const void *>::is_always_lock_free);
-static_assert(std::atomic<std::uintptr_t>::is_always_lock_free);
-static_assert(sizeof(Entrant) == 128);
-constexpr std::uintptr_t entrant_caught = 1;
-/* The unit's frame (the 0x110 bytes ENTER pushes, 0x120 when it counts) lies
- * below the frame of the entry's own function, this far at least and this far
- * at most: the entry's locals and the registers it saves. */
-constexpr std::uintptr_t entry_frame_least = 0x110;
-constexpr std::uintptr_t entry_frame_reach = 0x800;
+ * The limit is the executors that have entered and are alive, one per vCPU
+ * (at most 64 for a guest, so 256 slots serve four guests at once), and not
+ * the entries that run at one time. A table that finds no slot free does not
+ * enter, and asks again once a slot has been given back; nor does a table
+ * that is in an entry already, and the engine runs the code. A jump out of a
+ * signal handler past an entry leaves its frame held, and its table without
+ * entries until its binder is destroyed (nothing in the runtime does that).
+ * Nothing clears a slot but the binder that holds it. */
 #ifndef UML_AOT_ENTRANT_BITS
 #define UML_AOT_ENTRANT_BITS 8
 #endif
 /* The table has 2^bits slots. A test build makes it small, to fill it. */
 constexpr unsigned entrant_bits = UML_AOT_ENTRANT_BITS;
-constexpr std::size_t entrant_slots = std::size_t{1} << entrant_bits;
-constinit Entrant g_entrants[entrant_slots]{};
+constinit EntrantTable<entrant_bits> g_entrants;
 
-[[nodiscard]] std::size_t entrant_home(const void *cpu) noexcept
+/* The binder is gone: the slot of its table is free for another. */
+void release_entrant_slot(const CrossTable &table) noexcept
 {
-	return static_cast<std::size_t>(
-		(reinterpret_cast<std::uintptr_t>(cpu) >> 4) * 0x9e37'79b9'7f4a'7c15ULL >>
-		(64 - entrant_bits));
-}
-
-[[nodiscard]] bool claim_slot(Entrant &slot, const void *cpu,
-	std::uintptr_t frame) noexcept
-{
-	std::uintptr_t free = 0;
-	if (!slot.frame.compare_exchange_strong(free, frame,
-		    std::memory_order_acquire, std::memory_order_relaxed))
-		return false;
-	slot.cpu.store(cpu, std::memory_order_relaxed);
-	return true;
-}
-
-/* The slot after the home one that is free, or null where the table is full. */
-[[gnu::noinline]] Entrant *claim_elsewhere(const void *cpu,
-	std::uintptr_t frame) noexcept
-{
-	auto index = entrant_home(cpu);
-	for (std::size_t probe = 1; probe < entrant_slots; ++probe) {
-		index = (index + 1) % entrant_slots;
-		auto &slot = g_entrants[index];
-		if (slot.frame.load(std::memory_order_relaxed) == 0 &&
-		    claim_slot(slot, cpu, frame))
-			return &slot;
-	}
-	return nullptr;
-}
-
-[[nodiscard]] Entrant *claim_entrant(const void *cpu,
-	std::uintptr_t frame) noexcept
-{
-	auto &home = g_entrants[entrant_home(cpu)];
-	if (claim_slot(home, cpu, frame)) [[likely]]
-		return &home;
-	return claim_elsewhere(cpu, frame);
-}
-
-/* The entry has returned: the slot is free again. Whether the handler sent the
- * unit's exit for a trap. */
-[[nodiscard]] bool release_entrant(Entrant &slot) noexcept
-{
-	const auto word = slot.frame.load(std::memory_order_relaxed);
-	slot.frame.store(0, std::memory_order_release);
-	return (word & entrant_caught) != 0;
+	g_entrants.release(table.entrant);
 }
 
 /* ---- The disposition SIGILL had. ---- */
@@ -3032,25 +2982,15 @@ void pass_on(int signal_number, siginfo_t *information, void *context,
 	const auto sp = static_cast<std::uintptr_t>(arm_thread_state64_get_sp(state));
 	if (sp < lowest_stack_address || (sp & 15U) != 0)
 		return false;
-	bool held = false;
-	for (auto &slot : g_entrants) {
-		const auto frame =
-			slot.frame.load(std::memory_order_acquire) & ~entrant_caught;
-		if (frame == 0 || sp >= frame || frame - sp < entry_frame_least ||
-		    frame - sp > entry_frame_reach)
-			continue;
-		/* The stack is the entry's: the unit's frame holds the CpuState the
-		 * entry runs. */
+	/* The stack is an entry's if it lies just below the frame of one: the
+	 * unit's frame holds the CpuState the entry runs. */
+	const bool held = g_entrants.mark(sp, [sp] {
 		std::uint64_t cpu_slot;
 		std::memcpy(&cpu_slot, reinterpret_cast<const void *>(sp + slot_cpu),
 			sizeof(cpu_slot));
-		if (reinterpret_cast<const void *>(
-			    static_cast<std::uintptr_t>(cpu_slot)) !=
-		    slot.cpu.load(std::memory_order_relaxed))
-			continue;
-		slot.frame.fetch_or(entrant_caught, std::memory_order_relaxed);
-		held = true;
-	}
+		return reinterpret_cast<const void *>(
+			static_cast<std::uintptr_t>(cpu_slot));
+	});
 	if (!held)
 		return false;
 	state.__x[t0_register] = site.guest_offset;
@@ -3165,6 +3105,24 @@ std::optional<EnterResult> enter(CpuState &cpu, ::uml::memory::Tlb &tlb,
 		std::abort();
 	const auto function = reinterpret_cast<Entry>(code_pointer(
 		uml_aot_blob + directory().enter));
+	/* A host that has FEAT_I8MM never takes the fault: one load is all it
+	 * does (the first entry of a boot decides that, and goes on). One that
+	 * does enters only with the handler in place and a slot for the entry;
+	 * where it has neither, the engine runs the code. */
+	Entrant *entrant = nullptr;
+	if (const int catching = g_catch.load(std::memory_order_acquire);
+	    catching != catch_off) [[unlikely]] {
+		const int state = catching_state(catching);
+		if (state != catch_off) {
+			if (state != catch_on)
+				return std::nullopt;
+			entrant = g_entrants.hold(table.entrant, &table, &cpu,
+				reinterpret_cast<std::uintptr_t>(
+					__builtin_frame_address(0)));
+			if (entrant == nullptr)
+				return std::nullopt;
+		}
+	}
 	UML_AOT_COUNT(enters, 1);
 	UML_AOT_SAMPLE_STACK();
 #if UML_AOT_DIAGNOSTICS
@@ -3182,25 +3140,12 @@ std::optional<EnterResult> enter(CpuState &cpu, ::uml::memory::Tlb &tlb,
 	const auto began = timed ?
 		clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) : 0;
 #endif
-	/* A host that has FEAT_I8MM never takes the fault: this is all it does.
-	 * One that does enters only with the handler in place and a slot for the
-	 * entry; where it has neither, the engine runs the code. */
-	Entrant *entrant = nullptr;
-	if (const auto catching = g_catch.load(std::memory_order_acquire);
-	    catching != catch_off) [[unlikely]] {
-		if (catching_state(catching) != catch_on)
-			return std::nullopt;
-		entrant = claim_entrant(&cpu, reinterpret_cast<std::uintptr_t>(
-			__builtin_frame_address(0)));
-		if (entrant == nullptr)
-			return std::nullopt;
-	}
 	std::atomic_signal_fence(std::memory_order_acq_rel);
 	auto result = function(&cpu, &tlb, hit.bias, hit.native, budget,
 		&table, hit.pages);
 	std::atomic_signal_fence(std::memory_order_acq_rel);
 	/* The handler left through the unit's exit for an engine step. */
-	if (entrant != nullptr && release_entrant(*entrant) &&
+	if (entrant != nullptr && EntrantTable<entrant_bits>::give_back(*entrant) &&
 	    result.reason == Reason::step) [[unlikely]]
 		result.reason = Reason::illegal;
 #if UML_AOT_DIAGNOSTICS

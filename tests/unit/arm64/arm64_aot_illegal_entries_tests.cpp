@@ -14,10 +14,12 @@
  * handler of the test, which the test edits (the syndrome, the PC and the SP)
  * before it calls the runtime's handler itself.
  *
- * The table: every entry gives its slot back, so that any number of CpuStates
- * enter one after the other, and an entry that finds the table full is not
- * made: the engine runs the code, and the guest is not given an illegal
- * instruction that the handler could not have caught.
+ * The table: an executor leases a slot at its first entry and gives it back
+ * with its binder, so that any number of executors follow one another, and
+ * any number of CpuStates enter through one; an entry that finds no slot is
+ * not made: the engine runs the code, and the guest is not given an illegal
+ * instruction that the handler could not have caught. A frame a jump out of
+ * an entry left is freed with the binder.
  *
  * argv[1] is the fixture library, argv[2] the list of its sites. */
 #include "arm64_aot_illegal_support.hpp"
@@ -38,6 +40,7 @@
 #include <cstdio>
 #include <functional>
 #include <mach/mach.h>
+#include <setjmp.h>
 #include <memory>
 #include <pthread.h>
 #include <signal.h>
@@ -449,7 +452,20 @@ void many_cpu_states(const Image &image, const uml::cpu::AotRelease &release)
 			failed_in_the_child("an entry was not given its illegal "
 					    "instruction");
 	}
-	/* And one after the other in a CpuState each of a thread. */
+	/* One executor, one thread after another (the pool lends an executor in
+	 * turn): its slot goes with it. */
+	for (unsigned thread = 0; thread < 3; ++thread) {
+		bool illegal = false;
+		std::thread carrier{[&] {
+			CpuState cpu{};
+			illegal = guest.illegal_at(thread % words, cpu);
+		}};
+		carrier.join();
+		if (!illegal)
+			failed_in_the_child("an executor lent to another thread was "
+					    "not entered");
+	}
+	/* And one executor after the other, each of a thread. */
 	for (unsigned thread = 0; thread < 3 * slots; ++thread) {
 		bool illegal = false;
 		std::thread carrier{[&] {
@@ -461,6 +477,69 @@ void many_cpu_states(const Image &image, const uml::cpu::AotRelease &release)
 		if (!illegal)
 			failed_in_the_child("a carrier's entry was not given its "
 					    "illegal instruction");
+	}
+}
+
+/* A jump out of an entry past the runtime leaves its frame held: the executor
+ * is not entered again, and the frame goes with its binder. */
+sigjmp_buf escape_to;
+std::atomic<bool> escaped{false};
+
+void escape(int, siginfo_t *, void *context)
+{
+	if (escaped.load() || !in_blob(pc_of(*static_cast<ucontext_t *>(context))))
+		return;
+	escaped.store(true);
+	siglongjmp(escape_to, 1);
+}
+
+void a_leaked_frame_goes_with_its_binder(const Image &image,
+	const uml::cpu::AotRelease &release)
+{
+	const uml::testing::RuntimeTestRoute route;
+	require(signal(SIGILL, SIG_DFL) != SIG_ERR);
+	require(aot::select(uml::cpu::AotSelection::on, &release));
+	struct sigaction arm {};
+	arm.sa_sigaction = escape;
+	arm.sa_flags = SA_SIGINFO | SA_NODEFER;
+	sigemptyset(&arm.sa_mask);
+	require(sigaction(SIGUSR2, &arm, nullptr) == 0);
+	{
+		Guest guest{EngineKind::gadgets, image};
+		CpuState cpu{};
+		fill(cpu, guest.generation);
+		cpu.registers[0] = std::uint64_t{1} << 44;
+		cpu.pc = bias + late_loop;
+		const pthread_t self = pthread_self();
+		std::atomic<bool> done{false};
+		std::thread sender{[&] {
+			while (!done.load() && !escaped.load()) {
+				(void)pthread_kill(self, SIGUSR2);
+				std::this_thread::sleep_for(std::chrono::milliseconds{2});
+			}
+		}};
+		if (sigsetjmp(escape_to, 1) == 0)
+			while (!escaped.load())
+				(void)cross::run(*guest.vcpu.engine, *guest.vcpu.memory,
+					guest.generation, cpu);
+		done.store(true);
+		sender.join();
+		require(escaped.load(), "the entry was never left by a jump");
+		/* Its executor is not entered again. */
+		CpuState again{};
+		if (guest.illegal_at(0, again))
+			failed_in_the_child("an executor whose entry was left by a "
+					    "jump was entered");
+	}
+	/* Every slot of the table is leased, by one executor each, and the one
+	 * the leaked frame was in gives no trouble. */
+	std::vector<std::unique_ptr<Guest>> guests;
+	std::vector<CpuState> states(slots);
+	for (unsigned index = 0; index < slots; ++index) {
+		guests.push_back(std::make_unique<Guest>(EngineKind::gadgets, image));
+		if (!guests.back()->illegal_at(index % words, states[index]))
+			failed_in_the_child("a slot that was left held was not "
+					    "freed with its binder");
 	}
 }
 
@@ -560,8 +639,14 @@ int main(int argc, char **argv)
 		off_a_site(image, sites, *release));
 	require(in_child_each("many CpuStates", 1,
 			[&](unsigned) { many_cpu_states(image, *release); }) == 1);
-	std::printf("%u CpuStates entered one after the other through %u slots\n",
-		6 * slots + 3 * slots, slots);
+	std::printf("%u CpuStates entered through one executor's slot, and %u "
+		    "executors one after the other through %u slots\n",
+		6 * slots + 3, 3 * slots, slots);
+	require(in_child_each("a leaked frame", 1,
+			[&](unsigned) {
+				a_leaked_frame_goes_with_its_binder(image, *release);
+			}) == 1);
+	std::puts("a frame left held by a jump goes with its binder");
 	require(in_child_each("a full table", 1,
 			[&](unsigned) { full_table(image, *release); }) == 1);
 	std::puts("a full table is not entered, and is again once it is free");
