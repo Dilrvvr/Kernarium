@@ -47,8 +47,9 @@ exclusions:
   LE` (A32, T16, in an IT block too) is a NOP, while `SETEND BE` stays
   UNDEFINED, as does `MSR` with the `x` field and bit 9 of its value set, since
   the guest has no PSTATE.E (an immediate form is refused at decode time, a
-  register form raises the exception when the register's bit 9 is set, and
-  both execute with it clear, the `x` field changing nothing); and `MRC` of
+  register form raises the exception when the register's bit 9 is set, at the
+  MSR itself with the flags and the IT block as they were, and both execute
+  with it clear, the `x` field changing nothing); and `MRC` of
   PMUSERENR (`p15, 0, <Rt>, c9, c14, 0`) and of the Jazelle ID register (`p14,
   7, <Rt>, c0, c0, 0`) read zero. A read of PMUSERENR, TPIDRURO, TPIDRURW or
   CNTFRQ into the PC changes nothing, and a read of JIDR into the PC clears

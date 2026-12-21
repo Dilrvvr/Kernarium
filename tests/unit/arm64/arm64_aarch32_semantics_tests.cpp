@@ -7,6 +7,7 @@
  * events, the library-exit counters and the coverage predicate.
  */
 #include "aarch32_conditional_undefined_words.hpp"
+#include "aarch32_msr_endian_trap.hpp"
 #include "cpu/arm64/aarch32/decode.hpp"
 #include "cpu/arm64/aarch32/guest_key.hpp"
 #include "cpu/arm64/aarch32/semantics.hpp"
@@ -30,6 +31,7 @@ using ::uml::testing::require;
 using namespace ::uml::cpu::arm64;
 using namespace ::uml::cpu::arm64::aarch32;
 namespace conditional = ::uml::emulator::tests::a32_conditional;
+namespace msr_trap = ::uml::emulator::tests::a32_msr_trap;
 
 constexpr std::uint32_t page = DARWIN_UML_GUEST_PAGE_SIZE;
 constexpr std::uint32_t code_base = 0x1000'0000;
@@ -315,6 +317,54 @@ void test_undefined_words_ignore_their_condition()
 		}
 	}
 	f.cpu.a32_itstate = 0;
+}
+
+/* The whole state of the undefined event that bit 9 of an MSR's x field
+ * takes, as the JIT and the gadget engine leave it at their exit: the PC at
+ * the MSR, the ITSTATE it sees, the instructions before it retired, and the
+ * flags and registers untouched (the one table and check:
+ * aarch32_msr_endian_trap.hpp). The library has no whole-program entry, so the
+ * rows run by single steps from the first instruction and from the MSR, and
+ * one that does not trap runs to its SVC. */
+void test_msr_endian_trap()
+{
+	for (const auto &row : msr_trap::rows) {
+		for (const auto run : {msr_trap::Run::whole, msr_trap::Run::at_the_msr}) {
+			if (run == msr_trap::Run::at_the_msr && !row.traps)
+				continue;
+			Fixture f;
+			for (std::uint32_t index = 0; index < row.count; ++index) {
+				if (row.thumb)
+					f.machine.put(code_base + 2 * index,
+						static_cast<std::uint16_t>(row.unit[index]));
+				else
+					f.machine.put(code_base + 4 * index, row.unit[index]);
+			}
+			if (row.thumb)
+				f.machine.put(code_base + msr_trap::size(row),
+					static_cast<std::uint16_t>(msr_trap::svc(row)));
+			else
+				f.machine.put(code_base + msr_trap::size(row), msr_trap::svc(row));
+			f.cpu = msr_trap::initial_state(row, run, code_base);
+			std::size_t retired = 0;
+			StepResult result;
+			for (unsigned steps = 0; steps < 16; ++steps) {
+				result = step_a32(f.cpu, f.machine, f.profile);
+				if (result.event != StepEvent::retired)
+					break;
+				++retired;
+			}
+			/* The engines count the SVC they exit at as retired. */
+			msr_trap::Outcome outcome{::uml::cpu::ExitReason::fatal, retired};
+			if (result.event == StepEvent::undefined)
+				outcome.reason = ::uml::cpu::ExitReason::illegal_instruction;
+			else if (result.event == StepEvent::supervisor_call)
+				outcome = {::uml::cpu::ExitReason::system_call, retired + 1};
+			require(msr_trap::run_ended_as_it_must(
+					row, run, outcome, f.cpu, code_base, "semantic library"),
+				"an MSR that traps on bit 9 leaves the whole fault state");
+		}
+	}
 }
 
 void test_it_state()
@@ -1382,6 +1432,7 @@ int main()
 	test_coverage();
 	test_events();
 	test_undefined_words_ignore_their_condition();
+	test_msr_endian_trap();
 	test_it_state();
 	test_load_multiple_writes_last();
 	test_store_multiple_partial();
