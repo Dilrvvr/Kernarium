@@ -54,6 +54,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import wifi_dump_fixtures
 
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "kernarium"))
+import automation_shards  # noqa: E402
+
 CLOCK_LIMIT = 600
 # What `dumpsys wifi` does: fails, says nothing for twelve seconds, says the caller may not, or prints its first
 # lines and then stalls (up to a configuration's header, or through its first Auto-connect line).
@@ -1240,15 +1243,16 @@ def judge(script: Path, case: Case) -> list[str]:
     return problems
 
 
-def problems_of(text: str, stop_at_first: bool = False) -> list[str]:
+def problems_of(text: str, stop_at_first: bool = False, first: str | None = None) -> list[str]:
     """What the script text gets wrong over all the cases (the cases run side by side), or, with
-    `stop_at_first`, over the cases up to the first that fails."""
+    `stop_at_first`, over the cases up to the first that fails, the case named `first` ahead of
+    the rest."""
     with tempfile.TemporaryDirectory(prefix="wifi-network-script-text-") as directory:
         script = Path(directory) / "kernarium_wifi_network.sh"
         script.write_text(text)
         found: list[str] = []
         if stop_at_first:
-            for case in CASES:
+            for case in sorted(CASES, key=lambda case: case.name != first):
                 found += judge(script, case)
                 if found:
                     break
@@ -1265,11 +1269,176 @@ def mutated(text: str, old: str, new: str) -> str:
     return text.replace(old, new)
 
 
-class WifiNetworkScript(unittest.TestCase):
+def script_mutants(text: str) -> tuple[tuple[str, str], ...]:
+    """The script with one rule broken at a time: what each mutant is, and its text."""
+    early = '[ "$current" = 2 ] && exit 0\n'
+    settled = 'if [ "$listed" = 1 ]; then\n        setprop "$marker" 2 && note "VirtWifi was stored'
+    removed = (
+        'if [ "$listed" = 1 ]; then\n            setprop "$marker" 2 && note "VirtWifi was removed'
+    )
+    return (
+        ("marker 1 is final", mutated(text, early, 'case "$current" in 1|2) exit 0 ;; esac\n')),
+        ("marker 2 asks the Wi-Fi service", mutated(text, early, "")),
+        (
+            "a join in a boot that saved sets 2",
+            mutated(text, settled, settled.replace('[ "$listed" = 1 ]', ":")),
+        ),
+        (
+            "an unanswered listing reads as absent",
+            mutated(
+                text,
+                'elif [ "$code" = 0 ]; then\n        state=absent',
+                "elif true; then\n        state=absent",
+            ),
+        ),
+        (
+            "a network removed during the boot is saved again",
+            mutated(text, removed, removed.replace('[ "$listed" = 1 ]', "false")),
+        ),
+        (
+            "the listing's time is read from the wall clock",
+            mutated(
+                mutated(
+                    text,
+                    'listing=$(timeout "$limit" cmd wifi list-networks 2>/dev/null)\n    code=$?\n',
+                    "began=$(date +%s)\n    listing=$(cmd wifi list-networks 2>/dev/null)\n    code=$?\n"
+                    "ended=$(date +%s)\n",
+                ),
+                'elif [ "$code" = 0 ]; then\n        state=absent',
+                'elif [ "$code" = 0 ] && [ $((ended - began)) -lt 4 ]; then\n        state=absent',
+            ),
+        ),
+        ("a limit above the Wi-Fi thread's four seconds", mutated(text, "limit=3", "limit=5")),
+        ("a limit that kills an answer of two seconds", mutated(text, "limit=3", "limit=1")),
+        ("a guard of two looks", mutated(text, "looks=3", "looks=2")),
+        ("a guard of one look", mutated(text, "looks=3", "looks=1")),
+        (
+            "the saved network is not saved again after the settle",
+            mutated(
+                text,
+                'cmd wifi add-network VirtWifi open >/dev/null 2>&1\nsaved_it\nnote "VirtWifi saved again',
+                'exit 0\nsaved_it\nnote "VirtWifi saved again',
+            ),
+        ),
+        (
+            "a join is not waited for",
+            mutated(text, 'if wait_joined "$settle"; then', "if :; then"),
+        ),
+        (
+            "Auto-connect is not looked at",
+            mutated(text, 'if [ "$autojoin" = off ]; then', "if false; then"),
+        ),
+        (
+            "an unreadable dump reads as off",
+            mutated(
+                text,
+                '[ "$off" = 1 ] && [ "$on" = 0 ] && autojoin=off',
+                '[ "$on" = 0 ] && autojoin=off',
+            ),
+        ),
+        (
+            "another configuration's Auto-connect counts",
+            mutated(
+                text,
+                'if [ "${rest%%[!0-9]*}" = "$netid" ]; then mine=1; else mine=0; fi',
+                "mine=1",
+            ),
+        ),
+        (
+            "a header's SSID text names the configuration",
+            mutated(
+                text,
+                'if [ "${rest%%[!0-9]*}" = "$netid" ]; then mine=1; else mine=0; fi',
+                """case "$line" in *'SSID: "VirtWifi"'*) mine=1 ;; *) mine=0 ;; esac""",
+            ),
+        ),
+        (
+            "a header must have a star",
+            mutated(text, "(^|=)(\\* )?ID: [0-9]+", "(^|=)\\* ID: [0-9]+"),
+        ),
+        (
+            "a line that holds the text of a header is a header",
+            mutated(text, "(^|=)(\\* )?ID: [0-9]+", "ID: [0-9]+"),
+        ),
+        (
+            "the dump has no time limit",
+            mutated(text, 'timeout "$dumplimit" dumpsys -t', "dumpsys -t"),
+        ),
+    )
+
+
+# The case that fails each mutant, tried first: a mutant that some case fails costs that case's run, where
+# the cases in their order cost up to sixty of them. A mutant with no entry here, or that its case no longer
+# fails, is tried against the rest of the cases in their order, so that this table only saves time.
+KILLERS = {
+    "marker 1 is final": "a first boot, then a boot",
+    "marker 2 asks the Wi-Fi service": "marker 2, an empty list (forgotten)",
+    "a join in a boot that saved sets 2": "a first boot, then a boot",
+    "an unanswered listing reads as absent": "R2: an unanswered listing at marker 1 with the network stored",
+    "a network removed during the boot is saved again": "R3: a network forgotten during the boot after it was listed",
+    "the listing's time is read from the wall clock": "R2: the final listing times out while the wall clock steps back 2 s",
+    "a limit above the Wi-Fi thread's four seconds": "R2: an unanswered listing at marker 1 with the network stored",
+    "a limit that kills an answer of two seconds": "R2: a listing that answers in two seconds is an answer",
+    "a guard of two looks": "the guard: the store read after the first looks",
+    "a guard of one look": "the guard: the store read after the first looks",
+    "the saved network is not saved again after the settle": "R2: an unanswered listing at marker 1 and an empty store",
+    "a join is not waited for": "R2: an unanswered listing, Wi-Fi off, marker 1, the network stored",
+    "Auto-connect is not looked at": "an earlier release's disabled network, repaired, then Auto-connect off for every boot",
+    "an unreadable dump reads as off": "marker 1, Auto-connect off and a dump cut before VirtWifi's value",
+    "another configuration's Auto-connect counts": "another network with Auto-connect on, VirtWifi with it off",
+    "a header's SSID text names the configuration": "another configuration (the same name) with Auto-connect on, VirtWifi with it off, in order IDs",
+    "a header must have a star": "an earlier release's disabled network, repaired, then Auto-connect off for every boot",
+    "a line that holds the text of a header is a header": "the dump synthetic-decoy-in-block: Auto-connect off",
+    "the dump has no time limit": "marker 1, Auto-connect off and a dump that comes after twelve seconds",
+}
+
+
+def judge_text(text: str, case: Case) -> list[str]:
+    """What the script text gets wrong in one case."""
+    with tempfile.TemporaryDirectory(prefix="wifi-network-script-text-") as directory:
+        script = Path(directory) / "kernarium_wifi_network.sh"
+        script.write_text(text)
+        return judge(script, case)
+
+
+class CaseTests(unittest.TestCase):
+    """The script against each case: one test each, so that CTest can run them as shards."""
+
     maxDiff = None
 
-    def test_the_script_does_what_the_cases_say(self) -> None:
-        self.assertEqual(problems_of(SCRIPT.read_text()), [])
+
+class MutantTests(unittest.TestCase):
+    """The script with one rule broken at a time must fail a case: one test each."""
+
+
+def add_case_test(position: int, case: Case) -> None:
+    def test(self: unittest.TestCase) -> None:
+        self.assertEqual(judge_text(SCRIPT.read_text(), case), [])
+
+    test.__doc__ = case.name
+    setattr(CaseTests, f"test_case_{position:02d}", test)
+
+
+def add_mutant_test(position: int, what: str) -> None:
+    def test(self: unittest.TestCase) -> None:
+        mutant_what, text = script_mutants(SCRIPT.read_text())[position]
+        self.assertEqual(mutant_what, what)
+        self.assertNotEqual(
+            problems_of(text, stop_at_first=True, first=KILLERS.get(what)), [], what
+        )
+
+    test.__doc__ = what
+    setattr(MutantTests, f"test_mutant_{position:02d}", test)
+
+
+for _position, _case in enumerate(CASES, 1):
+    add_case_test(_position, _case)
+for _position, (_what, _) in enumerate(script_mutants(SCRIPT.read_text())):
+    add_mutant_test(_position, _what)
+
+
+class WifiNetworkScript(unittest.TestCase):
+    maxDiff = None
 
     def test_shell_cleanup_ends_a_descendant_after_the_leader_exits(self) -> None:
         # Leave a child running with the shell's output descriptors.
@@ -1313,110 +1482,6 @@ class WifiNetworkScript(unittest.TestCase):
                     self.assertEqual(done.stdout, "", done)
                 self.assertNotIn("stale success", done.stderr, done)
 
-    def test_the_test_bites(self) -> None:
-        text = SCRIPT.read_text()
-        early = '[ "$current" = 2 ] && exit 0\n'
-        settled = (
-            'if [ "$listed" = 1 ]; then\n        setprop "$marker" 2 && note "VirtWifi was stored'
-        )
-        removed = 'if [ "$listed" = 1 ]; then\n            setprop "$marker" 2 && note "VirtWifi was removed'
-        mutants = (
-            ("marker 1 is final", mutated(text, early, 'case "$current" in 1|2) exit 0 ;; esac\n')),
-            ("marker 2 asks the Wi-Fi service", mutated(text, early, "")),
-            (
-                "a join in a boot that saved sets 2",
-                mutated(text, settled, settled.replace('[ "$listed" = 1 ]', ":")),
-            ),
-            (
-                "an unanswered listing reads as absent",
-                mutated(
-                    text,
-                    'elif [ "$code" = 0 ]; then\n        state=absent',
-                    "elif true; then\n        state=absent",
-                ),
-            ),
-            (
-                "a network removed during the boot is saved again",
-                mutated(text, removed, removed.replace('[ "$listed" = 1 ]', "false")),
-            ),
-            (
-                "the listing's time is read from the wall clock",
-                mutated(
-                    mutated(
-                        text,
-                        'listing=$(timeout "$limit" cmd wifi list-networks 2>/dev/null)\n    code=$?\n',
-                        "began=$(date +%s)\n    listing=$(cmd wifi list-networks 2>/dev/null)\n    code=$?\n"
-                        "ended=$(date +%s)\n",
-                    ),
-                    'elif [ "$code" = 0 ]; then\n        state=absent',
-                    'elif [ "$code" = 0 ] && [ $((ended - began)) -lt 4 ]; then\n        state=absent',
-                ),
-            ),
-            ("a limit above the Wi-Fi thread's four seconds", mutated(text, "limit=3", "limit=5")),
-            ("a limit that kills an answer of two seconds", mutated(text, "limit=3", "limit=1")),
-            ("a guard of two looks", mutated(text, "looks=3", "looks=2")),
-            ("a guard of one look", mutated(text, "looks=3", "looks=1")),
-            (
-                "the saved network is not saved again after the settle",
-                mutated(
-                    text,
-                    'cmd wifi add-network VirtWifi open >/dev/null 2>&1\nsaved_it\nnote "VirtWifi saved again',
-                    'exit 0\nsaved_it\nnote "VirtWifi saved again',
-                ),
-            ),
-            (
-                "a join is not waited for",
-                mutated(text, 'if wait_joined "$settle"; then', "if :; then"),
-            ),
-            (
-                "Auto-connect is not looked at",
-                mutated(text, 'if [ "$autojoin" = off ]; then', "if false; then"),
-            ),
-            (
-                "an unreadable dump reads as off",
-                mutated(
-                    text,
-                    '[ "$off" = 1 ] && [ "$on" = 0 ] && autojoin=off',
-                    '[ "$on" = 0 ] && autojoin=off',
-                ),
-            ),
-            (
-                "another configuration's Auto-connect counts",
-                mutated(
-                    text,
-                    'if [ "${rest%%[!0-9]*}" = "$netid" ]; then mine=1; else mine=0; fi',
-                    "mine=1",
-                ),
-            ),
-            (
-                "a header's SSID text names the configuration",
-                mutated(
-                    text,
-                    'if [ "${rest%%[!0-9]*}" = "$netid" ]; then mine=1; else mine=0; fi',
-                    """case "$line" in *'SSID: "VirtWifi"'*) mine=1 ;; *) mine=0 ;; esac""",
-                ),
-            ),
-            (
-                "a header must have a star",
-                mutated(text, "(^|=)(\\* )?ID: [0-9]+", "(^|=)\\* ID: [0-9]+"),
-            ),
-            (
-                "a line that holds the text of a header is a header",
-                mutated(text, "(^|=)(\\* )?ID: [0-9]+", "ID: [0-9]+"),
-            ),
-            (
-                "the dump has no time limit",
-                mutated(text, 'timeout "$dumplimit" dumpsys -t', "dumpsys -t"),
-            ),
-        )
-        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-            results = list(
-                pool.map(lambda mutant: problems_of(mutant[1], stop_at_first=True), mutants)
-            )
-        for (what, _), found in zip(mutants, results):
-            with self.subTest(what):
-                self.assertNotEqual(found, [], what)
-
 
 if __name__ == "__main__":
     for signum in (signal.SIGINT, signal.SIGTERM):
@@ -1425,4 +1490,4 @@ if __name__ == "__main__":
         found = problems_of(Path(sys.argv[2]).read_text())
         print("\n".join(found) if found else "no case fails")
         raise SystemExit(1 if found else 0)
-    unittest.main()
+    automation_shards.main()

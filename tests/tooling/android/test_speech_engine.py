@@ -2,13 +2,14 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Build the service against platform signatures and exercise its state machine on a JVM."""
 
+import concurrent.futures
 import os
-from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
 from jdk_requirement import require_jdk
 from speech_platform_stubs import write_stubs
@@ -710,13 +711,22 @@ def run(tools: dict[str, str], root: Path) -> None:
     session_entry = ["android.kernarium.speech.SpeechSessionTest", WIRE_FIXTURE]
     about_entry = ["android.kernarium.speech.SpeechAboutTest"]
     voice_data_entry = ["android.kernarium.speech.SpeechVoiceDataTest"]
-    subprocess.run([*java, classes, *entry], check=True, timeout=12)
-    subprocess.run([*java, classes, *language_entry], check=True, timeout=8)
-    subprocess.run([*java, classes, *checkpoint_entry], check=True, timeout=8)
-    subprocess.run([*java_wire, classes, *wire_entry], check=True, timeout=8)
-    subprocess.run([*java, classes, *session_entry], check=True, timeout=8)
-    subprocess.run([*java, classes, *about_entry], check=True, timeout=8)
-    subprocess.run([*java, classes, *voice_data_entry], check=True, timeout=8)
+    # The seven unmutated tests are independent JVM runs; four run at once.
+    runs = [
+        (java, entry, 12),
+        (java, language_entry, 8),
+        (java, checkpoint_entry, 8),
+        (java_wire, wire_entry, 8),
+        (java, session_entry, 8),
+        (java, about_entry, 8),
+        (java, voice_data_entry, 8),
+    ]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        for _ in pool.map(
+            lambda run: subprocess.run([*run[0], classes, *run[1]], check=True, timeout=run[2]),
+            runs,
+        ):
+            pass
     targets = {
         "SpeechCheckpoint.java": checkpoint_entry,
         "SpeechText.java": language_entry,
@@ -745,7 +755,9 @@ def run(tools: dict[str, str], root: Path) -> None:
         check=True,
         timeout=45,
     )
-    for label, mutant in mutants.items():
+
+    def reject(item: tuple[str, Path]) -> str:
+        label, mutant = item
         voice_ranking = label in (
             "drop exact voice priority",
             "drop voice script priority",
@@ -774,7 +786,12 @@ def run(tools: dict[str, str], root: Path) -> None:
             and "engine did not reach terminal boundary" not in result.stderr
         ):
             raise ValueError(f"mutant {label!r} failed before the stop barrier: {result.stderr}")
-        print(f"PASS rejected mutant: {label}", flush=True)
+        return label
+
+    # Each mutant runs in a JVM of its own and none depends on another, so four run at once.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        for label in pool.map(reject, mutants.items()):
+            print(f"PASS rejected mutant: {label}", flush=True)
 
 
 def main() -> int:

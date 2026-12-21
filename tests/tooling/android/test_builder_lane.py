@@ -2219,7 +2219,16 @@ def corrupt_archive_member(path: Path, name: str) -> None:
     path.write_bytes(bytes(data))
 
 
-def verify_target_files_fixtures(verifier: Path) -> None:
+def verify_target_files_fixtures(verifier: Path, shard: tuple[int, int] = (0, 1)) -> None:
+    """Verify the target-files verifier against its fixtures.
+
+    A shard (INDEX, COUNT) runs the rejection cases whose place is INDEX modulo COUNT; the first
+    shard also runs the accepted archives and the checks that state the command line, which
+    are a few dozen runs against more than a thousand rejections. The shards together run every
+    case once.
+    """
+    shard_index, shard_count = shard
+    first_shard = shard_index == 0
     sys.path.insert(0, str(verifier.parent))
     from release_common import BUILD_VARIANTS, configured_build_variant
     import camera_layouts
@@ -6576,218 +6585,178 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             if corrupt_member:
                 corrupt_archive_member(path, corrupt_member)
 
-        good = root / "good.zip"
-        write_fixture(good)
-        run_tool(verifier, "--target-files", good, *kernel_options, check=True)
-        compiled = root / "speech-compiled-neverallow.zip"
-        write_fixture(compiled, sms_policy_variant="speech-relay-compiled-neverallow")
-        run_tool(verifier, "--target-files", compiled, *kernel_options, check=True)
-        print("PASS speech relay neverallows with separate compiled source rules")
-        wildcard = root / "speech-vsock-wildcard.zip"
-        write_fixture(wildcard, sms_policy_variant="speech-relay-wildcard-neverallow")
-        run_tool(verifier, "--target-files", wildcard, *kernel_options, check=True)
-        legacy = root / "no-host-speech.zip"
-        write_fixture(legacy, speech_profile=False)
-        run_tool(verifier, "--target-files", legacy, *kernel_options, check=True)
-        inherited = root / "speech-inherited-rules.zip"
-        write_fixture(inherited, speech_policy_variant="inherited")
-        run_tool(verifier, "--target-files", inherited, *kernel_options, check=True)
-        overlay_root = verifier.parents[1] / "overlay"
-        # The files that the vibrator and the fingerprint sensor install, with their comments and layout, are
-        # what the verifier accepts: the texts above are minimal, and the cases below change them.
-        real_fingerprint = root / "real-fingerprint.zip"
-        write_fixture(
-            real_fingerprint,
-            entries={
-                vibrator_rc_path: (
-                    overlay_root / "vibrator/android.hardware.vibrator-service.andarium.rc"
-                ).read_bytes(),
-                "ODM/etc/vintf/manifest_haptics.xml": (
-                    overlay_root / "vibrator/manifest_haptics.xml"
-                ).read_bytes(),
-                biometric_manifest_path: (
-                    overlay_root / "biometric/manifest_biometric.xml"
-                ).read_bytes(),
-                fingerprint_rc_path: (
-                    overlay_root
-                    / "biometric/android.hardware.biometrics.fingerprint-service.andarium.rc"
-                ).read_bytes(),
-                fingerprint_settings_path: (
-                    overlay_root / "biometric/kernarium_biometric_settings.xml"
-                ).read_bytes(),
-                "META/vendor_filesystem_config.txt": filesystem_filler.encode(),
-            },
-        )
-        run_tool(verifier, "--target-files", real_fingerprint, *kernel_options, check=True)
-        # A recent aapt2 writes a resource that holds one value as a compact entry.
-        compact_good = root / "compact-good.zip"
-        write_fixture(
-            compact_good,
-            flip_variant="compact",
-            camera_variant="compact",
-            wifi_overlay_variant="compact",
-            speech_policy_variant="page-compact",
-        )
-        run_tool(verifier, "--target-files", compact_good, *kernel_options, check=True)
-        # Signed target files are checked with --signed: the release certificate alone is trusted,
-        # and only a user build is signed. The unsigned fixtures above hold the test certificate's
-        # member, which each variant's unsigned build writes.
-        signed_good = root / "signed-good.zip"
-        write_fixture(signed_good, signed=True)
-        run_tool(verifier, "--target-files", signed_good, "--signed", *kernel_options, check=True)
-        # A configuration that names a navigation mode overlay without enabling it enables nothing.
-        disabled_configuration = root / "navigation-configuration-disabled.zip"
-        write_fixture(disabled_configuration, navigation_variant="config-disables-gestural")
-        run_tool(verifier, "--target-files", disabled_configuration, *kernel_options, check=True)
-        # The framework's product list decides which application directory holds the easter egg.
-        egg_in_product = root / "easter-egg-in-product.zip"
-        write_fixture(egg_in_product, easter_egg_variant="product-partition")
-        run_tool(verifier, "--target-files", egg_in_product, *kernel_options, check=True)
-        # The overlay's string pools may be UTF-16, as the build packs them.
-        utf16_layouts = root / "launcher-layouts-utf16.zip"
-        write_fixture(utf16_layouts, launcher_variant="utf16-layout")
-        run_tool(verifier, "--target-files", utf16_layouts, *kernel_options, check=True)
-        for variant in BUILD_VARIANTS:
-            signed_fixture = root / f"{variant}-signed-check.zip"
-            write_fixture(signed_fixture, build_variant=variant, signed=True)
-            result = run_tool(
-                verifier,
-                "--target-files",
-                signed_fixture,
-                "--build-variant",
-                variant,
-                "--signed",
-                *kernel_options,
+        if first_shard:
+            good = root / "good.zip"
+            write_fixture(good)
+            run_tool(verifier, "--target-files", good, *kernel_options, check=True)
+            compiled = root / "speech-compiled-neverallow.zip"
+            write_fixture(compiled, sms_policy_variant="speech-relay-compiled-neverallow")
+            run_tool(verifier, "--target-files", compiled, *kernel_options, check=True)
+            print("PASS speech relay neverallows with separate compiled source rules")
+            wildcard = root / "speech-vsock-wildcard.zip"
+            write_fixture(wildcard, sms_policy_variant="speech-relay-wildcard-neverallow")
+            run_tool(verifier, "--target-files", wildcard, *kernel_options, check=True)
+            legacy = root / "no-host-speech.zip"
+            write_fixture(legacy, speech_profile=False)
+            run_tool(verifier, "--target-files", legacy, *kernel_options, check=True)
+            inherited = root / "speech-inherited-rules.zip"
+            write_fixture(inherited, speech_policy_variant="inherited")
+            run_tool(verifier, "--target-files", inherited, *kernel_options, check=True)
+            overlay_root = verifier.parents[1] / "overlay"
+            # The files that the vibrator and the fingerprint sensor install, with their comments and layout, are
+            # what the verifier accepts: the texts above are minimal, and the cases below change them.
+            real_fingerprint = root / "real-fingerprint.zip"
+            write_fixture(
+                real_fingerprint,
+                entries={
+                    vibrator_rc_path: (
+                        overlay_root / "vibrator/android.hardware.vibrator-service.andarium.rc"
+                    ).read_bytes(),
+                    "ODM/etc/vintf/manifest_haptics.xml": (
+                        overlay_root / "vibrator/manifest_haptics.xml"
+                    ).read_bytes(),
+                    biometric_manifest_path: (
+                        overlay_root / "biometric/manifest_biometric.xml"
+                    ).read_bytes(),
+                    fingerprint_rc_path: (
+                        overlay_root
+                        / "biometric/android.hardware.biometrics.fingerprint-service.andarium.rc"
+                    ).read_bytes(),
+                    fingerprint_settings_path: (
+                        overlay_root / "biometric/kernarium_biometric_settings.xml"
+                    ).read_bytes(),
+                    "META/vendor_filesystem_config.txt": filesystem_filler.encode(),
+                },
             )
-            if (result.returncode == 0) != (variant == "user") or (
-                variant != "user" and "is not signed with the release keys" not in result.stdout
-            ):
-                fail(
-                    f"a {variant} build verified as signed wrongly: {result.returncode} {result.stdout}"
-                )
-            result = run_tool(
-                verifier,
-                "--target-files",
-                signed_fixture,
-                "--build-variant",
-                variant,
-                *kernel_options,
+            run_tool(verifier, "--target-files", real_fingerprint, *kernel_options, check=True)
+            # A recent aapt2 writes a resource that holds one value as a compact entry.
+            compact_good = root / "compact-good.zip"
+            write_fixture(
+                compact_good,
+                flip_variant="compact",
+                camera_variant="compact",
+                wifi_overlay_variant="compact",
+                speech_policy_variant="page-compact",
             )
-            if result.returncode == 0 or "not an unsigned build" not in result.stdout:
-                fail(
-                    f"a signed {variant} archive verified as an unsigned build: {result.returncode} {result.stdout}"
-                )
-        # Every supported variant verifies as itself and is rejected as any
-        # other: the build-type properties follow the requested variant. These
-        # run as processes, like the good archive: they state the command line.
-        for variant in BUILD_VARIANTS:
-            for requested in BUILD_VARIANTS:
-                fixture = root / f"{variant}-as-{requested}.zip"
-                write_fixture(fixture, build_variant=variant)
+            run_tool(verifier, "--target-files", compact_good, *kernel_options, check=True)
+            # Signed target files are checked with --signed: the release certificate alone is trusted,
+            # and only a user build is signed. The unsigned fixtures above hold the test certificate's
+            # member, which each variant's unsigned build writes.
+            signed_good = root / "signed-good.zip"
+            write_fixture(signed_good, signed=True)
+            run_tool(
+                verifier, "--target-files", signed_good, "--signed", *kernel_options, check=True
+            )
+            # A configuration that names a navigation mode overlay without enabling it enables nothing.
+            disabled_configuration = root / "navigation-configuration-disabled.zip"
+            write_fixture(disabled_configuration, navigation_variant="config-disables-gestural")
+            run_tool(
+                verifier, "--target-files", disabled_configuration, *kernel_options, check=True
+            )
+            # The framework's product list decides which application directory holds the easter egg.
+            egg_in_product = root / "easter-egg-in-product.zip"
+            write_fixture(egg_in_product, easter_egg_variant="product-partition")
+            run_tool(verifier, "--target-files", egg_in_product, *kernel_options, check=True)
+            # The overlay's string pools may be UTF-16, as the build packs them.
+            utf16_layouts = root / "launcher-layouts-utf16.zip"
+            write_fixture(utf16_layouts, launcher_variant="utf16-layout")
+            run_tool(verifier, "--target-files", utf16_layouts, *kernel_options, check=True)
+            for variant in BUILD_VARIANTS:
+                signed_fixture = root / f"{variant}-signed-check.zip"
+                write_fixture(signed_fixture, build_variant=variant, signed=True)
                 result = run_tool(
                     verifier,
                     "--target-files",
-                    fixture,
+                    signed_fixture,
                     "--build-variant",
-                    requested,
+                    variant,
+                    "--signed",
                     *kernel_options,
                 )
-                if (result.returncode == 0) != (variant == requested):
+                if (result.returncode == 0) != (variant == "user") or (
+                    variant != "user" and "is not signed with the release keys" not in result.stdout
+                ):
                     fail(
-                        f"a {variant} build verified as {requested}: "
+                        f"a {variant} build verified as signed wrongly: {result.returncode} {result.stdout}"
+                    )
+                result = run_tool(
+                    verifier,
+                    "--target-files",
+                    signed_fixture,
+                    "--build-variant",
+                    variant,
+                    *kernel_options,
+                )
+                if result.returncode == 0 or "not an unsigned build" not in result.stdout:
+                    fail(
+                        f"a signed {variant} archive verified as an unsigned build: {result.returncode} {result.stdout}"
+                    )
+            # Every supported variant verifies as itself and is rejected as any
+            # other: the build-type properties follow the requested variant. These
+            # run as processes, like the good archive: they state the command line.
+            for variant in BUILD_VARIANTS:
+                for requested in BUILD_VARIANTS:
+                    fixture = root / f"{variant}-as-{requested}.zip"
+                    write_fixture(fixture, build_variant=variant)
+                    result = run_tool(
+                        verifier,
+                        "--target-files",
+                        fixture,
+                        "--build-variant",
+                        requested,
+                        *kernel_options,
+                    )
+                    if (result.returncode == 0) != (variant == requested):
+                        fail(
+                            f"a {variant} build verified as {requested}: "
+                            f"{result.returncode} {result.stdout}"
+                        )
+
+            # The root shell of a debuggable build is the platform's: it may be called through binder from every domain,
+            # the holder's and the waker's among them, with call and transfer, and with neither less nor more.
+            for sms_variant, reason in (
+                (
+                    "su-binder-widened",
+                    r"kernarium_sms_listener holds \['impersonate'\] on su of the binder class in effect",
+                ),
+                (
+                    "su-binder-removed",
+                    r"kernarium_sms_listener holds \[\] on su of the binder class in effect in a userdebug build",
+                ),
+                (
+                    "su-binder-call-only",
+                    r"kernarium_sms_listener holds \['call'\] on su of the binder class in effect in a userdebug build",
+                ),
+                (
+                    "su-binder-transfer-only",
+                    r"kernarium_sms_listener holds \['transfer'\] on su of the binder class in effect in a userdebug build",
+                ),
+            ):
+                su_fixture = root / f"userdebug-{sms_variant}.zip"
+                write_fixture(su_fixture, build_variant="userdebug", sms_policy_variant=sms_variant)
+                result = run_tool(
+                    verifier,
+                    "--target-files",
+                    su_fixture,
+                    "--build-variant",
+                    "userdebug",
+                    *kernel_options,
+                )
+                if result.returncode == 0 or not re.search(reason, result.stdout):
+                    fail(
+                        f"a userdebug build with the {sms_variant} policy verified or failed for another reason: "
                         f"{result.returncode} {result.stdout}"
                     )
 
-        # The root shell of a debuggable build is the platform's: it may be called through binder from every domain,
-        # the holder's and the waker's among them, with call and transfer, and with neither less nor more.
-        for sms_variant, reason in (
-            (
-                "su-binder-widened",
-                r"kernarium_sms_listener holds \['impersonate'\] on su of the binder class in effect",
-            ),
-            (
-                "su-binder-removed",
-                r"kernarium_sms_listener holds \[\] on su of the binder class in effect in a userdebug build",
-            ),
-            (
-                "su-binder-call-only",
-                r"kernarium_sms_listener holds \['call'\] on su of the binder class in effect in a userdebug build",
-            ),
-            (
-                "su-binder-transfer-only",
-                r"kernarium_sms_listener holds \['transfer'\] on su of the binder class in effect in a userdebug build",
-            ),
-        ):
-            su_fixture = root / f"userdebug-{sms_variant}.zip"
-            write_fixture(su_fixture, build_variant="userdebug", sms_policy_variant=sms_variant)
-            result = run_tool(
-                verifier,
-                "--target-files",
-                su_fixture,
-                "--build-variant",
-                "userdebug",
-                *kernel_options,
-            )
-            if result.returncode == 0 or not re.search(reason, result.stdout):
-                fail(
-                    f"a userdebug build with the {sms_variant} policy verified or failed for another reason: "
-                    f"{result.returncode} {result.stdout}"
+            # Only a user build refuses a debuggable application: the diagnostics
+            # variant is debuggable as a whole.
+            for variant in BUILD_VARIANTS:
+                fixture = root / f"{variant}-with-a-debuggable-application.zip"
+                write_fixture(
+                    fixture,
+                    build_variant=variant,
+                    entries={"PRODUCT/app/Fixture/Fixture.apk": synthetic_apk(debuggable=True)},
                 )
-
-        # Only a user build refuses a debuggable application: the diagnostics
-        # variant is debuggable as a whole.
-        for variant in BUILD_VARIANTS:
-            fixture = root / f"{variant}-with-a-debuggable-application.zip"
-            write_fixture(
-                fixture,
-                build_variant=variant,
-                entries={"PRODUCT/app/Fixture/Fixture.apk": synthetic_apk(debuggable=True)},
-            )
-            result = run_tool(
-                verifier,
-                "--target-files",
-                fixture,
-                "--build-variant",
-                variant,
-                *kernel_options,
-            )
-            if (result.returncode == 0) != (variant != "user"):
-                fail(
-                    f"a {variant} build with a debuggable application verified wrongly: "
-                    f"{result.returncode} {result.stdout}"
-                )
-
-        # Every variant refuses an application that requests the trade-in permission, and only a
-        # request: an application that declares it (framework-res.apk declares every platform
-        # permission) is not an application that can start the mode, and the shell package holds
-        # the permission for what a person types over adb.
-        trade_in_permission = "android.permission.ENTER_TRADE_IN_MODE"
-        for variant in BUILD_VARIANTS:
-            for slug, description, entry, apk, accepted in (
-                (
-                    "requests",
-                    "an application that requests the permission",
-                    "SYSTEM/priv-app/Fixture/Fixture.apk",
-                    synthetic_apk(permissions=(trade_in_permission,)),
-                    False,
-                ),
-                (
-                    "declares",
-                    "an application that declares the permission",
-                    "SYSTEM/priv-app/Fixture/Fixture.apk",
-                    synthetic_apk(declared=(trade_in_permission,)),
-                    True,
-                ),
-                (
-                    "shell",
-                    "the shell package requesting the permission",
-                    "SYSTEM/priv-app/Shell/Shell.apk",
-                    synthetic_apk(permissions=(trade_in_permission,)),
-                    True,
-                ),
-            ):
-                fixture = root / f"{variant}-with-trade-in-permission-{slug}.zip"
-                write_fixture(fixture, build_variant=variant, entries={entry: apk})
                 result = run_tool(
                     verifier,
                     "--target-files",
@@ -6796,63 +6765,108 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     variant,
                     *kernel_options,
                 )
-                if (result.returncode == 0) != accepted:
+                if (result.returncode == 0) != (variant != "user"):
                     fail(
-                        f"a {variant} build with {description} verified wrongly: "
+                        f"a {variant} build with a debuggable application verified wrongly: "
                         f"{result.returncode} {result.stdout}"
                     )
 
-        # TalkBack keeps the permissions of its other features, Bluetooth and location among them,
-        # and the guard of its unexported receivers, and an application that declares the network
-        # permission does not request it: every variant accepts both. None of the kept
-        # permissions is a network permission.
-        for variant in BUILD_VARIANTS:
-            fixture = root / f"{variant}-with-talkback-permissions-it-keeps.zip"
-            write_fixture(
-                fixture,
-                build_variant=variant,
-                entries={
-                    "PRODUCT/app/TalkBack/TalkBack.apk": synthetic_apk(
-                        permissions=tuple(
-                            f"android.permission.{name}"
-                            for name in (
-                                "USE_FINGERPRINT",
-                                "READ_PHONE_STATE",
-                                "VIBRATE",
-                                "WAKE_LOCK",
-                                "MODIFY_AUDIO_SETTINGS",
-                                "RECORD_AUDIO",
-                                "QUERY_ALL_PACKAGES",
-                                "RECEIVE_BOOT_COMPLETED",
-                                "FOREGROUND_SERVICE",
-                                "POST_NOTIFICATIONS",
-                                "ACCESS_FINE_LOCATION",
-                                "ACCESS_COARSE_LOCATION",
-                                "BLUETOOTH",
-                                "BLUETOOTH_ADMIN",
-                                "BLUETOOTH_CONNECT",
-                                "BLUETOOTH_SCAN",
-                            )
-                        )
-                        + (TALKBACK_GUARD_PERMISSION,),
-                        sdk23=("android.permission.WAKE_LOCK",),
-                        declared=("android.permission.INTERNET",),
+            # Every variant refuses an application that requests the trade-in permission, and only a
+            # request: an application that declares it (framework-res.apk declares every platform
+            # permission) is not an application that can start the mode, and the shell package holds
+            # the permission for what a person types over adb.
+            trade_in_permission = "android.permission.ENTER_TRADE_IN_MODE"
+            for variant in BUILD_VARIANTS:
+                for slug, description, entry, apk, accepted in (
+                    (
+                        "requests",
+                        "an application that requests the permission",
+                        "SYSTEM/priv-app/Fixture/Fixture.apk",
+                        synthetic_apk(permissions=(trade_in_permission,)),
+                        False,
+                    ),
+                    (
+                        "declares",
+                        "an application that declares the permission",
+                        "SYSTEM/priv-app/Fixture/Fixture.apk",
+                        synthetic_apk(declared=(trade_in_permission,)),
+                        True,
+                    ),
+                    (
+                        "shell",
+                        "the shell package requesting the permission",
+                        "SYSTEM/priv-app/Shell/Shell.apk",
+                        synthetic_apk(permissions=(trade_in_permission,)),
+                        True,
+                    ),
+                ):
+                    fixture = root / f"{variant}-with-trade-in-permission-{slug}.zip"
+                    write_fixture(fixture, build_variant=variant, entries={entry: apk})
+                    result = run_tool(
+                        verifier,
+                        "--target-files",
+                        fixture,
+                        "--build-variant",
+                        variant,
+                        *kernel_options,
                     )
-                },
-            )
-            result = run_tool(
-                verifier,
-                "--target-files",
-                fixture,
-                "--build-variant",
-                variant,
-                *kernel_options,
-            )
-            if result.returncode != 0:
-                fail(
-                    f"a {variant} build with TalkBack requesting only its other permissions "
-                    f"verified wrongly: {result.returncode} {result.stdout}"
+                    if (result.returncode == 0) != accepted:
+                        fail(
+                            f"a {variant} build with {description} verified wrongly: "
+                            f"{result.returncode} {result.stdout}"
+                        )
+
+            # TalkBack keeps the permissions of its other features, Bluetooth and location among them,
+            # and the guard of its unexported receivers, and an application that declares the network
+            # permission does not request it: every variant accepts both. None of the kept
+            # permissions is a network permission.
+            for variant in BUILD_VARIANTS:
+                fixture = root / f"{variant}-with-talkback-permissions-it-keeps.zip"
+                write_fixture(
+                    fixture,
+                    build_variant=variant,
+                    entries={
+                        "PRODUCT/app/TalkBack/TalkBack.apk": synthetic_apk(
+                            permissions=tuple(
+                                f"android.permission.{name}"
+                                for name in (
+                                    "USE_FINGERPRINT",
+                                    "READ_PHONE_STATE",
+                                    "VIBRATE",
+                                    "WAKE_LOCK",
+                                    "MODIFY_AUDIO_SETTINGS",
+                                    "RECORD_AUDIO",
+                                    "QUERY_ALL_PACKAGES",
+                                    "RECEIVE_BOOT_COMPLETED",
+                                    "FOREGROUND_SERVICE",
+                                    "POST_NOTIFICATIONS",
+                                    "ACCESS_FINE_LOCATION",
+                                    "ACCESS_COARSE_LOCATION",
+                                    "BLUETOOTH",
+                                    "BLUETOOTH_ADMIN",
+                                    "BLUETOOTH_CONNECT",
+                                    "BLUETOOTH_SCAN",
+                                )
+                            )
+                            + (TALKBACK_GUARD_PERMISSION,),
+                            sdk23=("android.permission.WAKE_LOCK",),
+                            declared=("android.permission.INTERNET",),
+                        )
+                    },
                 )
+                result = run_tool(
+                    verifier,
+                    "--target-files",
+                    fixture,
+                    "--build-variant",
+                    variant,
+                    *kernel_options,
+                )
+                if result.returncode != 0:
+                    fail(
+                        f"a {variant} build with TalkBack requesting only its other permissions "
+                        f"verified wrongly: {result.returncode} {result.stdout}"
+                    )
 
         # A rejection fixture is built and verified once however many tables
         # state it: the cases whose options are the same share one run, which
@@ -16574,73 +16588,82 @@ def verify_target_files_fixtures(verifier: Path) -> None:
         ):
             reject(label, options, reason)
 
-        # What the checks accept besides the baseline: the grant to every application domain by its
-        # own rule and not through the attribute, and the command's code preoptimized beside a jar
-        # that holds none.
-        system_ext_policy_entry = "SYSTEM_EXT/etc/selinux/system_ext_sepolicy.cil"
-        for label, options, appended in (
-            ("oldapp-per-domain-reads", {"oldswitch_variant": "per-domain-reads"}, b""),
-            # The order of a route's sources is no part of the route.
-            ("speaker-sources-reversed", {"audio_output_variant": "speaker-sources-reversed"}, b""),
-            ("oldapp-preoptimized-code", {"oldswitch_variant": "preopt-code"}, b""),
-            # The holder's right to listen on its own handoff socket, spelt with its own name as the target.
-            (
-                "sms-handoff-holder-listens-by-its-own-name",
-                {"sms_policy_variant": "handoff-holder-listens-by-its-own-name"},
-                b"",
-            ),
-            # The built text message application's manifest carries the <uses-sdk> the build injects, with the
-            # platform's levels as numbers (the baseline) or as codenames, and a maximum level.
-            ("sms-uses-sdk-codenames", {"sms_service_variant": "apk-uses-sdk-codenames"}, b""),
-            ("sms-uses-sdk-max", {"sms_service_variant": "apk-uses-sdk-max"}, b""),
-            # A byte that is no UTF-8 in a rule that no check looks at (a type of no check, a
-            # permission none compares) is no reason to refuse the policy: the checks decode what
-            # they compare, when they compare it.
-            (
-                "oldapp-unrelated-non-utf8-rule",
-                {},
-                b"(neverallow zz_unrelated foo (property_service (set \xff)))\n",
-            ),
-            # A swap is an LSE atomic by itself, and the boot images' segments may sit at other addresses than
-            # their file offsets, as ART's own do.
-            ("native-code-with-a-swap-only", {"native_words": (SWAP_WORD,)}, b""),
-            (
-                "boot-images-with-relocated-segments",
-                {
-                    "arm64_oat_options": {"relocation": 0x4000},
-                    "arm_oat_options": {"relocation": 0x2000},
-                },
-                b"",
-            ),
-            (
-                "odm-repeats-the-vendor-compiler-properties-with-blanks",
-                {
-                    "odm_properties": " dalvik.vm.isa.arm64.variant = cortex-a53 \n\tdalvik.vm.isa.arm64.features\t=\tlse,dotprod\n"
-                    "dalvik.vm.isa.arm.features =default\n"
-                },
-                b"",
-            ),
-            # Another partition may state the vendor's compiler properties with the vendor's own values.
-            (
-                "odm-repeats-the-vendor-compiler-properties",
-                {
-                    "odm_properties": "dalvik.vm.isa.arm64.variant=cortex-a53\ndalvik.vm.isa.arm64.features=lse,dotprod\n"
-                    "dalvik.vm.isa.arm.features=default\n"
-                },
-                b"",
-            ),
-        ):
-            fixture = root / f"good-{label}.zip"
-            write_fixture(fixture, **options)
-            if appended:
-                with zipfile.ZipFile(fixture) as written:
-                    policy = written.read(system_ext_policy_entry)
-                adjust_archive(fixture, {system_ext_policy_entry: policy + appended})
-            result = run_in_process(tool, "--target-files", fixture, *kernel_options)
-            if result.returncode != 0:
-                fail(f"target-files verifier rejected the {label} fixture: {result.stdout}")
+        if first_shard:
+            # What the checks accept besides the baseline: the grant to every application domain by its
+            # own rule and not through the attribute, and the command's code preoptimized beside a jar
+            # that holds none.
+            system_ext_policy_entry = "SYSTEM_EXT/etc/selinux/system_ext_sepolicy.cil"
+            for label, options, appended in (
+                ("oldapp-per-domain-reads", {"oldswitch_variant": "per-domain-reads"}, b""),
+                # The order of a route's sources is no part of the route.
+                (
+                    "speaker-sources-reversed",
+                    {"audio_output_variant": "speaker-sources-reversed"},
+                    b"",
+                ),
+                ("oldapp-preoptimized-code", {"oldswitch_variant": "preopt-code"}, b""),
+                # The holder's right to listen on its own handoff socket, spelt with its own name as the target.
+                (
+                    "sms-handoff-holder-listens-by-its-own-name",
+                    {"sms_policy_variant": "handoff-holder-listens-by-its-own-name"},
+                    b"",
+                ),
+                # The built text message application's manifest carries the <uses-sdk> the build injects, with the
+                # platform's levels as numbers (the baseline) or as codenames, and a maximum level.
+                ("sms-uses-sdk-codenames", {"sms_service_variant": "apk-uses-sdk-codenames"}, b""),
+                ("sms-uses-sdk-max", {"sms_service_variant": "apk-uses-sdk-max"}, b""),
+                # A byte that is no UTF-8 in a rule that no check looks at (a type of no check, a
+                # permission none compares) is no reason to refuse the policy: the checks decode what
+                # they compare, when they compare it.
+                (
+                    "oldapp-unrelated-non-utf8-rule",
+                    {},
+                    b"(neverallow zz_unrelated foo (property_service (set \xff)))\n",
+                ),
+                # A swap is an LSE atomic by itself, and the boot images' segments may sit at other addresses than
+                # their file offsets, as ART's own do.
+                ("native-code-with-a-swap-only", {"native_words": (SWAP_WORD,)}, b""),
+                (
+                    "boot-images-with-relocated-segments",
+                    {
+                        "arm64_oat_options": {"relocation": 0x4000},
+                        "arm_oat_options": {"relocation": 0x2000},
+                    },
+                    b"",
+                ),
+                (
+                    "odm-repeats-the-vendor-compiler-properties-with-blanks",
+                    {
+                        "odm_properties": " dalvik.vm.isa.arm64.variant = cortex-a53 \n\tdalvik.vm.isa.arm64.features\t=\tlse,dotprod\n"
+                        "dalvik.vm.isa.arm.features =default\n"
+                    },
+                    b"",
+                ),
+                # Another partition may state the vendor's compiler properties with the vendor's own values.
+                (
+                    "odm-repeats-the-vendor-compiler-properties",
+                    {
+                        "odm_properties": "dalvik.vm.isa.arm64.variant=cortex-a53\ndalvik.vm.isa.arm64.features=lse,dotprod\n"
+                        "dalvik.vm.isa.arm.features=default\n"
+                    },
+                    b"",
+                ),
+            ):
+                fixture = root / f"good-{label}.zip"
+                write_fixture(fixture, **options)
+                if appended:
+                    with zipfile.ZipFile(fixture) as written:
+                        policy = written.read(system_ext_policy_entry)
+                    adjust_archive(fixture, {system_ext_policy_entry: policy + appended})
+                result = run_in_process(tool, "--target-files", fixture, *kernel_options)
+                if result.returncode != 0:
+                    fail(f"target-files verifier rejected the {label} fixture: {result.stdout}")
 
+        chosen = 0
         for index, case in enumerate(rejections.values()):
+            if index % shard_count != shard_index:
+                continue
+            chosen += 1
             label = "/".join(case["labels"])
             fixture = root / f"bad-{case['labels'][0]}.zip"
             write_fixture(fixture, **case["options"])
@@ -16674,6 +16697,12 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     )
             if label.startswith("speech-relay-compiled-"):
                 print(f"PASS rejected mutant {label}: {result.stdout.strip()}")
+        if not chosen:
+            fail(f"shard {shard_index}/{shard_count} selects none of {len(rejections)} rejections")
+        print(
+            f"target-files fixtures, shard {shard_index}/{shard_count}: {chosen} of "
+            f"{len(rejections)} rejection cases"
+        )
 
 
 def verify_net_setup_tool(android_root: Path) -> None:
@@ -23274,106 +23303,143 @@ def main() -> None:
         default="all",
         help="run the target-files fixtures alone, everything else alone, or both",
     )
+    parser.add_argument(
+        "--shard",
+        default="0/1",
+        help="INDEX/COUNT: with --part target-files, run only the rejection cases whose place is "
+        "INDEX modulo COUNT (the first shard also runs the accepted archives); with --part verifiers, "
+        "run only the checks whose place is INDEX modulo COUNT",
+    )
     args = parser.parse_args()
+    try:
+        shard_index, shard_count = (int(part) for part in args.shard.split("/"))
+    except ValueError:
+        parser.error("--shard takes INDEX/COUNT")
+    if not 0 <= shard_index < shard_count:
+        parser.error("--shard takes INDEX/COUNT with 0 <= INDEX < COUNT")
+    if args.part == "all" and (shard_index, shard_count) != (0, 1):
+        parser.error("--shard applies to --part target-files and --part verifiers")
     root = args.source_root.resolve()
 
     android_root = root / "android/lineage-24"
     kernel_root = root / "kernel/mainline-6.18"
 
     if args.part == "target-files":
-        verify_target_files_fixtures(android_root / "tools/verify-target-files.py")
+        verify_target_files_fixtures(
+            android_root / "tools/verify-target-files.py", (shard_index, shard_count)
+        )
         print("Android 17 target-files verifier fixtures passed")
         return
 
-    subprocess.run(
-        [
-            str(android_root / "tools/verify-aosp-patches.py"),
-            "--android-root",
-            str(android_root),
-        ],
-        check=True,
-    )
-    verify_kernel_elf_fixtures(android_root / "build/verify-kernel-elf.py")
-    if args.part == "all":
-        verify_target_files_fixtures(android_root / "tools/verify-target-files.py")
-    verify_hal_selections(android_root)
-    verify_net_setup_tool(android_root)
-    verify_erofs_board(android_root)
-    verify_userdata_grow(android_root)
-    verify_zram_fstab(android_root)
-    verify_product_identity(android_root)
-    verify_hardware_identity(android_root)
-    verify_compiler_target(android_root)
-    verify_host_cpu_name(root, android_root)
-    verify_pinner_overlay(android_root)
-    verify_wifi_network(android_root)
-    verify_secondary_zygote_topic(android_root)
-    verify_on_demand_zygote_topics(android_root)
-    verify_decoder_output_delay_topic(android_root)
-    verify_secure_element_topic(android_root)
-    verify_reclaim_boot_apps(android_root)
-    verify_sms_holder(android_root)
-    verify_time_zone(android_root)
-    verify_keyboard_default(android_root)
-    verify_safe_mode(android_root)
-    verify_default_wallpaper(android_root)
-    verify_setup_wizard_flow(android_root)
-    verify_launcher_layouts(android_root)
-    verify_overlay_sepolicy(android_root)
-    verify_speech_policy_source(android_root)
-    verify_lmkd_gpu_reclaim(android_root)
-    verify_network_stack_topic(android_root)
-    verify_wifi_tracker_topic(android_root)
-    verify_camerax_denylist_assertion(android_root)
-    verify_stale_build_properties(android_root)
-    verify_media_codecs_overlay(android_root)
-    verify_package_assertions(android_root)
-    verify_debugging_defaults(android_root)
-    verify_adb_secure_and_lunch_topics(android_root)
-    verify_pin_manifest(android_root / "tools/render-pin-manifest.py")
-    verify_initramfs_fixtures(android_root / "tools/verify-initramfs.py")
-    verify_boot_image_fixtures(android_root / "tools/boot-image.py")
-    verify_lineage_recovery_fixtures(
-        android_root / "tools/verify-lineage-recovery.py", android_root
-    )
-    verify_ubd_disk_fixtures(
-        android_root / "tools/ubd-disk.py",
-        android_root / "support/image/disk-policy.json",
-    )
-
-    scripts = list((android_root / "build").rglob("*.sh"))
-    scripts += list((android_root / "tools").rglob("*.py"))
-    forbidden_commands = re.compile(
-        r"(^|[;&|()\s])(ssh|scp|sftp|rsync|rsh)([;&|()\s]|$)", re.MULTILINE
-    )
-    forbidden_endpoint = re.compile(
-        r"(BUILDER_(HOST|USER|PORT)|SSH_|CREDENTIAL|PRIVATE_KEY|REMOTE_URI)"
-    )
-    for script in scripts:
-        text = script.read_text()
-        if forbidden_commands.search(text):
-            fail(f"tracked producer contains a transport command: {script}")
-        if forbidden_endpoint.search(text):
-            fail(f"tracked producer contains endpoint or credential state: {script}")
-        if "/home/build/" in text:
-            fail(f"tracked producer stores a builder-specific path: {script}")
-
-    tracked_policy_text = "\n".join(
-        path.read_text(errors="surrogateescape")
-        for path in (
-            android_root / "README.md",
-            android_root / "metadata/lineage.env",
-            kernel_root / "README.md",
-            root / "kernel/common/config/darwin-uml.fragment",
-            kernel_root / "config/android.fragment",
-            kernel_root / "patches/metadata.env",
+    # The checks of the verifiers part, in the order they ran as one; shard INDEX/COUNT runs the
+    # checks whose place is INDEX modulo COUNT, so that together the shards run every check once.
+    def producer_policy_scans() -> None:
+        scripts = list((android_root / "build").rglob("*.sh"))
+        scripts += list((android_root / "tools").rglob("*.py"))
+        forbidden_commands = re.compile(
+            r"(^|[;&|()\s])(ssh|scp|sftp|rsync|rsh)([;&|()\s]|$)", re.MULTILINE
         )
-    )
-    for token in ("BUILDER_ALIAS", "/home/build/", "BUILDER_HOST", "PRIVATE_KEY"):
-        if token in tracked_policy_text:
-            fail(f"tracked Android policy stores operator state: {token}")
+        forbidden_endpoint = re.compile(
+            r"(BUILDER_(HOST|USER|PORT)|SSH_|CREDENTIAL|PRIVATE_KEY|REMOTE_URI)"
+        )
+        for script in scripts:
+            text = script.read_text()
+            if forbidden_commands.search(text):
+                fail(f"tracked producer contains a transport command: {script}")
+            if forbidden_endpoint.search(text):
+                fail(f"tracked producer contains endpoint or credential state: {script}")
+            if "/home/build/" in text:
+                fail(f"tracked producer stores a builder-specific path: {script}")
 
-    print("Android 17 builder lane verifiers passed")
+        tracked_policy_text = "\n".join(
+            path.read_text(errors="surrogateescape")
+            for path in (
+                android_root / "README.md",
+                android_root / "metadata/lineage.env",
+                kernel_root / "README.md",
+                root / "kernel/common/config/darwin-uml.fragment",
+                kernel_root / "config/android.fragment",
+                kernel_root / "patches/metadata.env",
+            )
+        )
+        for token in ("BUILDER_ALIAS", "/home/build/", "BUILDER_HOST", "PRIVATE_KEY"):
+            if token in tracked_policy_text:
+                fail(f"tracked Android policy stores operator state: {token}")
+
+    checks = [
+        lambda: subprocess.run(
+            [
+                str(android_root / "tools/verify-aosp-patches.py"),
+                "--android-root",
+                str(android_root),
+            ],
+            check=True,
+        ),
+        lambda: verify_kernel_elf_fixtures(android_root / "build/verify-kernel-elf.py"),
+        *(
+            [lambda: verify_target_files_fixtures(android_root / "tools/verify-target-files.py")]
+            if args.part == "all"
+            else []
+        ),
+        lambda: verify_hal_selections(android_root),
+        lambda: verify_net_setup_tool(android_root),
+        lambda: verify_erofs_board(android_root),
+        lambda: verify_userdata_grow(android_root),
+        lambda: verify_zram_fstab(android_root),
+        lambda: verify_product_identity(android_root),
+        lambda: verify_hardware_identity(android_root),
+        lambda: verify_compiler_target(android_root),
+        lambda: verify_host_cpu_name(root, android_root),
+        lambda: verify_pinner_overlay(android_root),
+        lambda: verify_wifi_network(android_root),
+        lambda: verify_secondary_zygote_topic(android_root),
+        lambda: verify_on_demand_zygote_topics(android_root),
+        lambda: verify_decoder_output_delay_topic(android_root),
+        lambda: verify_secure_element_topic(android_root),
+        lambda: verify_reclaim_boot_apps(android_root),
+        lambda: verify_sms_holder(android_root),
+        lambda: verify_time_zone(android_root),
+        lambda: verify_keyboard_default(android_root),
+        lambda: verify_safe_mode(android_root),
+        lambda: verify_default_wallpaper(android_root),
+        lambda: verify_setup_wizard_flow(android_root),
+        lambda: verify_launcher_layouts(android_root),
+        lambda: verify_overlay_sepolicy(android_root),
+        lambda: verify_speech_policy_source(android_root),
+        lambda: verify_lmkd_gpu_reclaim(android_root),
+        lambda: verify_network_stack_topic(android_root),
+        lambda: verify_wifi_tracker_topic(android_root),
+        lambda: verify_camerax_denylist_assertion(android_root),
+        lambda: verify_stale_build_properties(android_root),
+        lambda: verify_media_codecs_overlay(android_root),
+        lambda: verify_package_assertions(android_root),
+        lambda: verify_debugging_defaults(android_root),
+        lambda: verify_adb_secure_and_lunch_topics(android_root),
+        lambda: verify_pin_manifest(android_root / "tools/render-pin-manifest.py"),
+        lambda: verify_initramfs_fixtures(android_root / "tools/verify-initramfs.py"),
+        lambda: verify_boot_image_fixtures(android_root / "tools/boot-image.py"),
+        lambda: verify_lineage_recovery_fixtures(
+            android_root / "tools/verify-lineage-recovery.py", android_root
+        ),
+        lambda: verify_ubd_disk_fixtures(
+            android_root / "tools/ubd-disk.py", android_root / "support/image/disk-policy.json"
+        ),
+        producer_policy_scans,
+    ]
+    ran = 0
+    for place, check in enumerate(checks):
+        if place % shard_count == shard_index:
+            check()
+            ran += 1
+    if not ran:
+        fail(f"shard {shard_index}/{shard_count} selects none of the {len(checks)} checks")
+
+    suffix = (
+        f" (shard {shard_index}/{shard_count} ran {ran} of {len(checks)} checks)"
+        if shard_count > 1
+        else ""
+    )
+    print(f"Android 17 builder lane verifiers passed{suffix}")
 
 
 if __name__ == "__main__":

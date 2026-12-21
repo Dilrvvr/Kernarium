@@ -8,6 +8,7 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import argparse
+import concurrent.futures  # noqa: E402
 import json  # noqa: E402
 import plistlib  # noqa: E402
 import shutil
@@ -618,17 +619,24 @@ def main() -> int:
     parser.add_argument("--release-check", type=Path, required=True)
     arguments = parser.parse_args()
 
-    verify_accepted_artifact_cache(arguments.artifact_cmake)
-    verify_accepted_import(arguments.artifact_cmake)
-    verify_artifact_configure_inputs(arguments.artifact_cmake)
-    verify_recorded_release(arguments.artifact_cmake, arguments.info_plist)
-    verify_recorded_release_follows_the_linked_kernel(
-        arguments.artifact_cmake,
-        arguments.info_plist,
-        arguments.apple_toolchain,
-        arguments.release_check,
-    )
-    verify_carrier_tool(arguments.carrier_verifier)
+    # Each check works in a directory of its own and starts its own processes, so they run
+    # side by side.
+    checks = [
+        lambda: verify_accepted_artifact_cache(arguments.artifact_cmake),
+        lambda: verify_accepted_import(arguments.artifact_cmake),
+        lambda: verify_artifact_configure_inputs(arguments.artifact_cmake),
+        lambda: verify_recorded_release(arguments.artifact_cmake, arguments.info_plist),
+        lambda: verify_recorded_release_follows_the_linked_kernel(
+            arguments.artifact_cmake,
+            arguments.info_plist,
+            arguments.apple_toolchain,
+            arguments.release_check,
+        ),
+        lambda: verify_carrier_tool(arguments.carrier_verifier),
+    ]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(checks)) as pool:
+        for future in [pool.submit(check) for check in checks]:
+            future.result()
 
     print("Apple kernel carrier and artifact cache policy verified")
     return 0

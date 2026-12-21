@@ -39,6 +39,8 @@ REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 sys.path.insert(0, str(REPOSITORY / "tests" / "perf"))
+sys.path.append(str(REPOSITORY / "tests" / "tooling" / "kernarium"))
+import automation_shards  # noqa: E402
 import run_ios_device_android as runner  # noqa: E402
 
 DEVICE = "fake-device"
@@ -1963,4 +1965,4 @@ class FakeToolsEndWithTheirParent(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    automation_shards.main()

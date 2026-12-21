@@ -17,6 +17,12 @@ reporter that writes them (a phone measurement build). A path that holds the
 reporter fails the same way, unless the packaging names a measurement build
 with --allow-jit-measurement; the reporter's line tag and entry points are the
 markers.
+
+Deckarium's session capture (`DECKARIUM_CAPTURE`) is a build for a hands-on
+device test that records one session's diagnostics. It is installed from a
+development build and never archived, so a path that holds its build marker,
+its switch keys, its guest route or its types fails always: no option allows
+it.
 """
 
 from __future__ import annotations
@@ -69,6 +75,22 @@ MEASUREMENT_MARKERS = (
     b"register_jit_measurement",
     b"format_jit_measurement",
 )
+# Deckarium's session capture (Deckarium/Deckarium/Shared/Capture and
+# Live/Capture): the build's marker string, the switch's two keys, the opening
+# of the one command the capture types into the guest and the capture's own type
+# names. Each outlives a stripped symbol table and an optimized build (a literal
+# of 15 bytes or fewer would not: the compiler folds it into code), and no stock
+# binary holds any of them.
+CAPTURE_MARKERS = (
+    b"DECKARIUM_SESSION_CAPTURE_BUILD",
+    b"DECKARIUM_CAPTURE",
+    b"deckarium.capture",
+    b": deckarium capture reader; bash -c '",
+    b"CaptureGuestRoute",
+    b"CaptureRecorder",
+    b"CaptureConsoleTap",
+    b"DeckariumCapture",
+)
 
 
 def binaries(root: Path) -> list[Path]:
@@ -103,6 +125,11 @@ def problems(path: Path, allow_measurement: bool = False) -> list[str]:
             for marker in MEASUREMENT_MARKERS + X86_MEASUREMENT_MARKERS
             if marker in data
         )
+    found.extend(
+        f"{path}: holds Deckarium's session capture build ({marker.decode()})"
+        for marker in CAPTURE_MARKERS
+        if marker in data
+    )
     return found
 
 
