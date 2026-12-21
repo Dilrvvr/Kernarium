@@ -2,21 +2,30 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Verifies that CTest's registered shards cover every discovered test exactly once.
 
-For every script referenced by CTest with `--shard` or `--part`:
+For every script referenced by CTest with `--shard` or `--part K/N`:
 - Checks shard registration hygiene: one consistent COUNT per group, every
   INDEX from 0..COUNT-1 (or 1..COUNT for 1-based `--part K/N`) registered
   exactly once, and matching test names (`<group>-shard<INDEX+1>` or
   `<group>-<INDEX>`).
+- Strictly parses every command's arguments (for both sharded entries and
+  unsharded companions referencing a sharded script) and rejects any
+  unrecognized option or filter such as `-k...`, `-p`, `--pattern`, or
+  `--testNamePatterns`.
 - For Python unittest modules using `automation_shards.py`, compares full
   module discovery against the multiset selected by ALL CTest commands
-  referencing that script (sharded groups plus any unsharded companion tests),
-  so adding a new test class to a class-filtered module fails immediately.
+  referencing that script, running `ShardLoader` or `unittest.TestLoader` with
+  each command's actual arguments.
+- For custom Python unittest modules that implement `load_tests` with
+  `--part K/N` (such as `test_android_cts_campaign.py`), compares full module
+  discovery (`PART = None`) against the multiset emitted by the module's own
+  `load_tests` across all registered commands.
 """
 
 from __future__ import annotations
 
 import argparse
 import collections
+import dataclasses
 import importlib.util
 import json
 import re
@@ -31,6 +40,28 @@ sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "kernarium"))
 import automation_shards  # noqa: E402
+
+# Value-taking options accepted by sharded scripts in this repository.
+KNOWN_VALUE_OPTIONS = frozenset(
+    {
+        "--source-root",
+        "--sync",
+        "--scratch",
+        "--cmake",
+        "--audit",
+        "--ctest",
+        "--build-dir",
+        "--part",
+    }
+)
+
+
+@dataclasses.dataclass(frozen=True)
+class ParsedCommand:
+    shard: tuple[int, int] | None  # 0-based (index, count) for --shard
+    part: tuple[int, int] | None  # 1-based (index, count) for --part K/N
+    options: dict[str, str]  # known value options (excluding --shard and --part K/N)
+    selectors: tuple[str, ...]  # positional unittest class/name selectors
 
 
 def parse_fraction(token: str, *, one_based: bool) -> tuple[int, int]:
@@ -65,6 +96,10 @@ def command_script(command: list[str]) -> str | None:
     return None
 
 
+def script_index(command: list[str]) -> int:
+    return next(i for i, arg in enumerate(command) if arg.endswith((".py", ".sh")))
+
+
 def uses_automation_shards(script: Path) -> bool:
     try:
         text = script.read_text(encoding="utf-8")
@@ -73,34 +108,47 @@ def uses_automation_shards(script: Path) -> bool:
     return "automation_shards" in text
 
 
-def class_selector_args(command: list[str]) -> list[str]:
-    """Extracts positional unittest class/name selectors after the script/options."""
-    if "--shard" in command:
-        tail = command[command.index("--shard") + 2 :]
-    else:
-        script_idx = next(i for i, a in enumerate(command) if a.endswith(".py"))
-        tail = command[script_idx + 1 :]
+def parse_command_args(command: list[str]) -> ParsedCommand:
+    """Strictly parses arguments after the script path; rejects unknown flags/filters."""
+    args = command[script_index(command) + 1 :]
+    shard: tuple[int, int] | None = None
+    part: tuple[int, int] | None = None
+    options: dict[str, str] = {}
     selectors: list[str] = []
-    skip_next = False
-    for arg in tail:
-        if skip_next:
-            skip_next = False
+    pos = 0
+    while pos < len(args):
+        arg = args[pos]
+        if arg == "--shard":
+            if pos + 1 >= len(args):
+                raise ValueError("--shard requires INDEX/COUNT")
+            if shard is not None:
+                raise ValueError("duplicate --shard option")
+            shard = parse_fraction(args[pos + 1], one_based=False)
+            pos += 2
             continue
-        if arg in (
-            "--source-root",
-            "--sync",
-            "--scratch",
-            "--cmake",
-            "--audit",
-            "--ctest",
-            "--build-dir",
-        ):
-            skip_next = True
+        if arg == "--part":
+            if pos + 1 >= len(args):
+                raise ValueError("--part requires a value")
+            value = args[pos + 1]
+            if "/" in value:
+                if part is not None:
+                    raise ValueError("duplicate --part K/N option")
+                part = parse_fraction(value, one_based=True)
+            else:
+                options[arg] = value
+            pos += 2
+            continue
+        if arg in KNOWN_VALUE_OPTIONS:
+            if pos + 1 >= len(args):
+                raise ValueError(f"{arg} requires a value")
+            options[arg] = args[pos + 1]
+            pos += 2
             continue
         if arg.startswith("-"):
-            continue
+            raise ValueError(f"unsupported filter or option {arg!r}")
         selectors.append(arg)
-    return selectors
+        pos += 1
+    return ParsedCommand(shard=shard, part=part, options=options, selectors=tuple(selectors))
 
 
 def load_module_fresh(script: Path, argv: list[str]):
@@ -132,26 +180,93 @@ def suite_ids(suite: unittest.TestSuite) -> list[str]:
     return [test.id() for test in automation_shards.flatten(suite)]
 
 
-def check_shard_groups(tests: list[dict[str, object]]) -> list[str]:
-    """Validates shard counts/indices and automation_shards full discovery vs union."""
-    errors: list[str] = []
-    # Map script -> list of (test_name, command, group_key, kind, index, count)
-    groups: dict[tuple[str, str], list[tuple[str, str, int, int]]] = collections.defaultdict(list)
-    by_script: dict[str, list[tuple[str, list[str]]]] = collections.defaultdict(list)
+def _check_part_module(
+    script: Path,
+    parsed_entries: list[tuple[str, ParsedCommand]],
+    errors: list[str],
+) -> None:
+    """Validates a custom unittest module implementing `load_tests` with `PART`."""
+    import_argv: list[str] = []
+    source_root = parsed_entries[0][1].options.get("--source-root")
+    if source_root is not None:
+        import_argv.extend(["--source-root", source_root])
+    try:
+        module = load_module_fresh(script, import_argv)
+    except Exception as error:  # noqa: BLE001
+        errors.append(f"{script.name}: failed to import for discovery: {error}")
+        return
+    if not hasattr(module, "load_tests") or not hasattr(module, "PART"):
+        return
+    saved_part = module.PART
+    try:
+        module.PART = None
+        full_ids = suite_ids(unittest.TestLoader().loadTestsFromModule(module))
+        full_counter = collections.Counter(full_ids)
+        selected_counter: collections.Counter[str] = collections.Counter()
+        for name, parsed in parsed_entries:
+            if parsed.selectors:
+                errors.append(
+                    f"{name}: unexpected positional selectors for --part module: "
+                    f"{list(parsed.selectors)}"
+                )
+                continue
+            module.PART = parsed.part
+            try:
+                suite = unittest.TestLoader().loadTestsFromModule(module)
+            except SystemExit as error:
+                errors.append(f"{name}: {error}")
+                continue
+            selected_counter.update(suite_ids(suite))
+    finally:
+        module.PART = saved_part
+    missing = full_counter - selected_counter
+    extra = selected_counter - full_counter
+    if missing:
+        errors.append(
+            f"{script.name}: discovered tests not selected by any CTest command: "
+            f"{sorted(missing.elements())}"
+        )
+    if extra:
+        errors.append(
+            f"{script.name}: tests selected more than once or absent from discovery: "
+            f"{sorted(extra.elements())}"
+        )
 
-    for entry in tests:
+
+def check_shard_groups(tests: list[dict[str, object]]) -> list[str]:
+    """Validates shard counts/indices, strict args, and discovered vs selected IDs."""
+    errors: list[str] = []
+    groups: dict[tuple[str, str], list[tuple[str, str, int, int]]] = collections.defaultdict(list)
+    by_script: dict[str, list[tuple[str, ParsedCommand]]] = collections.defaultdict(list)
+
+    parsed_by_index: dict[int, ParsedCommand] = {}
+    sharded_scripts: set[str] = set()
+
+    for idx, entry in enumerate(tests):
         name = str(entry["name"])
         command = [str(x) for x in entry.get("command", [])]
         script = command_script(command)
         if script is None:
             continue
-        if "--shard" in command:
-            token = command[command.index("--shard") + 1]
-            try:
-                index, count = parse_fraction(token, one_based=False)
-            except ValueError as error:
-                errors.append(f"{name}: {error}")
-                continue
+        has_shard_flag = "--shard" in command
+        part_pos = command.index("--part") if "--part" in command else -1
+        has_part_fraction = (
+            part_pos >= 0 and part_pos + 1 < len(command) and "/" in command[part_pos + 1]
+        )
+        if not (has_shard_flag or has_part_fraction):
+            continue
+        sharded_scripts.add(script)
+        try:
+            parsed = parse_command_args(command)
+        except ValueError as error:
+            errors.append(f"{name}: {error}")
+            continue
+        parsed_by_index[idx] = parsed
+        if parsed.shard is not None and parsed.part is not None:
+            errors.append(f"{name}: specifies both --shard and --part K/N")
+            continue
+        if parsed.shard is not None:
+            index, count = parsed.shard
             match = re.fullmatch(r"(.+)-shard(\d+)", name)
             if not match:
                 errors.append(f"{name}: sharded test name does not end with -shard<N>")
@@ -160,14 +275,9 @@ def check_shard_groups(tests: list[dict[str, object]]) -> list[str]:
             if number != index + 1:
                 errors.append(f"{name}: runs shard index {index} instead of {number - 1}")
             groups[(script, base)].append((name, "0based", index, count))
-            by_script[script].append((name, command))
-        elif "--part" in command and "/" in command[command.index("--part") + 1]:
-            token = command[command.index("--part") + 1]
-            try:
-                index, count = parse_fraction(token, one_based=True)
-            except ValueError as error:
-                errors.append(f"{name}: {error}")
-                continue
+            by_script[script].append((name, parsed))
+        elif parsed.part is not None:
+            index, count = parsed.part
             match = re.fullmatch(r"(.+)-(\d+)", name)
             if not match:
                 errors.append(f"{name}: --part test name does not end with -<N>")
@@ -176,7 +286,7 @@ def check_shard_groups(tests: list[dict[str, object]]) -> list[str]:
             if number != index:
                 errors.append(f"{name}: runs part {index} instead of {number}")
             groups[(script, base)].append((name, "1based", index, count))
-            by_script[script].append((name, command))
+            by_script[script].append((name, parsed))
 
     for (script, base), items in sorted(groups.items()):
         counts = {count for _, _, _, count in items}
@@ -194,83 +304,108 @@ def check_shard_groups(tests: list[dict[str, object]]) -> list[str]:
                 f"{base} ({Path(script).name}): registered shards {seen}, expected {expected}"
             )
 
-    # Also gather unsharded companion commands referencing any sharded script.
-    for entry in tests:
+    # Gather unsharded companion commands referencing any sharded script.
+    for idx, entry in enumerate(tests):
+        if idx in parsed_by_index:
+            continue
         name = str(entry["name"])
         command = [str(x) for x in entry.get("command", [])]
         script = command_script(command)
-        if (
-            script in by_script
-            and "--shard" not in command
-            and not ("--part" in command and "/" in command[command.index("--part") + 1])
-        ):
-            by_script[script].append((name, command))
+        if script not in sharded_scripts:
+            continue
+        has_shard_flag = "--shard" in command
+        part_pos = command.index("--part") if "--part" in command else -1
+        has_part_fraction = (
+            part_pos >= 0 and part_pos + 1 < len(command) and "/" in command[part_pos + 1]
+        )
+        if has_shard_flag or has_part_fraction:
+            continue
+        try:
+            parsed = parse_command_args(command)
+        except ValueError as error:
+            errors.append(f"{name}: {error}")
+            continue
+        by_script[script].append((name, parsed))
 
     for script_str, entries in sorted(by_script.items()):
         script = Path(script_str)
-        if not script.suffix == ".py" or not uses_automation_shards(script):
+        if script.suffix != ".py":
+            for name, parsed in entries:
+                if parsed.selectors:
+                    errors.append(
+                        f"{name}: unexpected positional arguments for shell script: "
+                        f"{list(parsed.selectors)}"
+                    )
             continue
-        try:
-            module = load_module_fresh(script, [])
-        except Exception as error:  # noqa: BLE001
-            errors.append(f"{script.name}: failed to import for discovery: {error}")
-            continue
-        full_ids = suite_ids(unittest.TestLoader().loadTestsFromModule(module))
-        full_counter = collections.Counter(full_ids)
-        selected_counter: collections.Counter[str] = collections.Counter()
-        for name, command in entries:
-            selectors = class_selector_args(command)
-            if "--shard" in command:
-                index, count = parse_fraction(
-                    command[command.index("--shard") + 1], one_based=False
-                )
-                loader = automation_shards.ShardLoader(index, count)
-                try:
+        if uses_automation_shards(script):
+            try:
+                module = load_module_fresh(script, [])
+            except Exception as error:  # noqa: BLE001
+                errors.append(f"{script.name}: failed to import for discovery: {error}")
+                continue
+            full_ids = suite_ids(unittest.TestLoader().loadTestsFromModule(module))
+            full_counter = collections.Counter(full_ids)
+            selected_counter: collections.Counter[str] = collections.Counter()
+            for name, parsed in entries:
+                selectors = list(parsed.selectors)
+                if parsed.shard is not None:
+                    index, count = parsed.shard
+                    loader = automation_shards.ShardLoader(index, count)
+                    try:
+                        suite = (
+                            loader.loadTestsFromNames(selectors, module)
+                            if selectors
+                            else loader.loadTestsFromModule(module)
+                        )
+                    except SystemExit as error:
+                        errors.append(f"{name}: {error}")
+                        continue
+                else:
+                    loader = unittest.TestLoader()
                     suite = (
                         loader.loadTestsFromNames(selectors, module)
                         if selectors
                         else loader.loadTestsFromModule(module)
                     )
-                except SystemExit as error:
-                    errors.append(f"{name}: {error}")
-                    continue
-            else:
-                loader = unittest.TestLoader()
-                suite = (
-                    loader.loadTestsFromNames(selectors, module)
-                    if selectors
-                    else loader.loadTestsFromModule(module)
+                selected_counter.update(suite_ids(suite))
+            missing = full_counter - selected_counter
+            extra = selected_counter - full_counter
+            if missing:
+                errors.append(
+                    f"{script.name}: discovered tests not selected by any CTest command: "
+                    f"{sorted(missing.elements())}"
                 )
-            selected_counter.update(suite_ids(suite))
-        missing = full_counter - selected_counter
-        extra = selected_counter - full_counter
-        if missing:
-            errors.append(
-                f"{script.name}: discovered tests not selected by any CTest command: "
-                f"{sorted(missing.elements())}"
-            )
-        if extra:
-            errors.append(
-                f"{script.name}: tests selected more than once or absent from discovery: "
-                f"{sorted(extra.elements())}"
-            )
+            if extra:
+                errors.append(
+                    f"{script.name}: tests selected more than once or absent from discovery: "
+                    f"{sorted(extra.elements())}"
+                )
+        elif any(parsed.part is not None for _, parsed in entries):
+            _check_part_module(script, entries, errors)
     return errors
 
 
 class GuardSelfTests(unittest.TestCase):
+    def _write_automation_sample(self, scratch: str, filename: str, body: str) -> Path:
+        script = Path(scratch) / filename
+        script.write_text(
+            "import unittest\n"
+            f"import sys\nsys.path.insert(0, {str(HERE.parent / 'kernarium')!r})\n"
+            "import automation_shards\n" + body,
+            encoding="utf-8",
+        )
+        return script
+
     def test_catches_unpicked_class_in_class_filtered_shards(self) -> None:
         with tempfile.TemporaryDirectory(prefix="shard-guard-") as scratch:
-            script = Path(scratch) / "sample.py"
-            script.write_text(
-                "import unittest\n"
-                f"import sys\nsys.path.insert(0, {str(HERE.parent / 'kernarium')!r})\n"
-                "import automation_shards\n"
+            script = self._write_automation_sample(
+                scratch,
+                "sample.py",
                 "class First(unittest.TestCase):\n"
                 "    def test_a(self): pass\n"
                 "    def test_b(self): pass\n"
                 "class Unlisted(unittest.TestCase):\n"
                 "    def test_new(self): pass\n",
-                encoding="utf-8",
             )
             fake_ctest = [
                 {
@@ -297,15 +432,12 @@ class GuardSelfTests(unittest.TestCase):
 
     def test_catches_duplicate_selected_test_across_shards_and_companion(self) -> None:
         with tempfile.TemporaryDirectory(prefix="shard-guard-") as scratch:
-            script = Path(scratch) / "sample2.py"
-            script.write_text(
-                "import unittest\n"
-                f"import sys\nsys.path.insert(0, {str(HERE.parent / 'kernarium')!r})\n"
-                "import automation_shards\n"
+            script = self._write_automation_sample(
+                scratch,
+                "sample2.py",
                 "class Only(unittest.TestCase):\n"
                 "    def test_a(self): pass\n"
                 "    def test_b(self): pass\n",
-                encoding="utf-8",
             )
             fake_ctest = [
                 {
@@ -322,6 +454,100 @@ class GuardSelfTests(unittest.TestCase):
                 },
             ]
             errors = check_shard_groups(fake_ctest)
+            self.assertTrue(any("more than once" in e for e in errors), errors)
+
+    def test_rejects_k_filter_on_all_shards_or_one_shard(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="shard-guard-") as scratch:
+            script = self._write_automation_sample(
+                scratch,
+                "sample_k.py",
+                "class Only(unittest.TestCase):\n"
+                "    def test_alpha(self): pass\n"
+                "    def test_the_beta(self): pass\n",
+            )
+            all_filtered = [
+                {
+                    "name": "sample-shard1",
+                    "command": [
+                        sys.executable,
+                        "-B",
+                        str(script),
+                        "--shard",
+                        "0/2",
+                        "-ktest_a",
+                        "Only",
+                    ],
+                },
+                {
+                    "name": "sample-shard2",
+                    "command": [
+                        sys.executable,
+                        "-B",
+                        str(script),
+                        "--shard",
+                        "1/2",
+                        "-ktest_a",
+                        "Only",
+                    ],
+                },
+            ]
+            errors = check_shard_groups(all_filtered)
+            self.assertTrue(any("-ktest_a" in e for e in errors), errors)
+
+            one_filtered = [
+                {
+                    "name": "sample-shard1",
+                    "command": [
+                        sys.executable,
+                        "-B",
+                        str(script),
+                        "--shard",
+                        "0/2",
+                        "-ktest_the",
+                        "Only",
+                    ],
+                },
+                {
+                    "name": "sample-shard2",
+                    "command": [sys.executable, "-B", str(script), "--shard", "1/2", "Only"],
+                },
+            ]
+            errors = check_shard_groups(one_filtered)
+            self.assertTrue(any("-ktest_the" in e for e in errors), errors)
+
+    def test_catches_mutated_custom_part_selector(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="shard-guard-") as scratch:
+            script = Path(scratch) / "sample_part.py"
+            script.write_text(
+                "import unittest\n"
+                "PART = None\n"
+                "class Only(unittest.TestCase):\n"
+                "    def test_a(self): pass\n"
+                "    def test_b(self): pass\n"
+                "    def test_c(self): pass\n"
+                "def load_tests(loader, tests, pattern):\n"
+                "    if PART is None:\n"
+                "        return tests\n"
+                "    number, count = PART\n"
+                "    def flat(s):\n"
+                "        for item in s:\n"
+                "            if isinstance(item, unittest.TestSuite): yield from flat(item)\n"
+                "            else: yield item\n"
+                "    ordered = sorted(flat(tests), key=lambda t: t.id())\n"
+                "    return unittest.TestSuite(\n"
+                "        t for at, t in enumerate(ordered) if at % count == max(0, number - 2)\n"
+                "    )\n",
+                encoding="utf-8",
+            )
+            fake_ctest = [
+                {
+                    "name": f"sample-part-{i}",
+                    "command": [sys.executable, "-B", str(script), "--part", f"{i}/3"],
+                }
+                for i in (1, 2, 3)
+            ]
+            errors = check_shard_groups(fake_ctest)
+            self.assertTrue(any("not selected" in e for e in errors), errors)
             self.assertTrue(any("more than once" in e for e in errors), errors)
 
 

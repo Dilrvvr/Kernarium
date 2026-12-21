@@ -1918,14 +1918,22 @@ class FakeToolsEndWithTheirParent(unittest.TestCase):
             os.kill(pid, signal.SIGKILL)
 
     def test_reserve_port_skips_a_port_held_by_another_caller(self) -> None:
-        with mock.patch.object(random, "randrange", side_effect=[39123, 39123, 39124]):
-            with reserve_port() as first:
-                self.assertEqual(first, 39123)
-                with reserve_port() as second:
-                    self.assertEqual(second, 39124)
-        lock_dir = pathlib.Path(tempfile.gettempdir()) / "uml-andarium-runner-ports"
-        self.assertFalse((lock_dir / "39123.lock").exists())
-        self.assertFalse((lock_dir / "39124.lock").exists())
+        with tempfile.TemporaryDirectory(prefix="reserve-port-test-") as tmp:
+            fake_sock = mock.MagicMock()
+            fake_sock.__enter__.return_value = fake_sock
+            fake_sock.connect_ex.return_value = 1
+            with (
+                mock.patch.object(tempfile, "gettempdir", return_value=tmp),
+                mock.patch.object(socket, "socket", return_value=fake_sock),
+                mock.patch.object(random, "randrange", side_effect=[39123, 39123, 39124]),
+            ):
+                with reserve_port() as first:
+                    self.assertEqual(first, 39123)
+                    with reserve_port() as second:
+                        self.assertEqual(second, 39124)
+            lock_dir = pathlib.Path(tmp) / "uml-andarium-runner-ports"
+            self.assertFalse((lock_dir / "39123.lock").exists())
+            self.assertFalse((lock_dir / "39124.lock").exists())
 
     def test_a_tunnel_ends_when_its_parent_does(self) -> None:
         with reserve_port() as port:

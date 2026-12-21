@@ -1470,6 +1470,18 @@ class WifiNetworkScript(unittest.TestCase):
                 (fake_repo / destination).write_bytes(source.read_bytes())
             candidate = fake_repo / "candidate.sh"
             candidate.write_text("exit 0\n")
+            copied = fake_repo / "tests/tooling/android/test_wifi_network_script.py"
+            text = copied.read_text()
+            marker = '\nif __name__ == "__main__":\n    for signum'
+            self.assertEqual(text.count(marker), 1)
+            copied.write_text(
+                text.replace(
+                    marker,
+                    '\nCASES = [c for c in CASES if c.name == "a first boot, then a boot"]'
+                    + marker,
+                    1,
+                )
+            )
             done = subprocess.run(
                 [
                     sys.executable,

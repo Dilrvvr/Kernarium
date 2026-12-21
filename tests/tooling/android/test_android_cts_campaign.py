@@ -18,7 +18,6 @@ import pathlib
 import re
 import shlex
 import shutil
-import signal
 import socket
 import struct
 import subprocess
@@ -3297,82 +3296,297 @@ touch {state}/asked
         self.assertIsNotNone(process.poll())
 
     def test_a_network_relay_whose_child_listens_is_not_the_tunnels(self):
-        # The relay's child holds the port, as a launcher's would, until this
-        # test ends it by its exact pid: the tunnel does not own the port, and
-        # a guest is not given a port another process holds.
-        pidfile = self.state / "relay-child.pid"
+        # A separate listener child holds the port (redirected so it never keeps
+        # the relay's log pipe open): the tunnel does not own the port, and a
+        # guest is not given a port another process holds.
+        ready = self.state / "relay-child.ready"
         listen = (
-            "import os, pathlib, socket, sys, time; "
+            "import pathlib, socket, sys, time; "
             's = socket.create_server(("127.0.0.1", int(sys.argv[1]))); '
-            "pathlib.Path(sys.argv[2]).write_text(str(os.getpid())); "
+            'pathlib.Path(sys.argv[2]).write_text("ready"); '
             "time.sleep(300)"
         )
-        self.script(
-            "relay",
-            f"{shlex.quote(sys.executable)} -c {shlex.quote(listen)} "
-            f'"$2" {shlex.quote(str(pidfile))} &\nwait',
-        )
+        self.script("relay", "exec sleep 300")
+        port = free_port()
+        spawned: dict[str, subprocess.Popen[bytes]] = {}
+        observed: list[tuple[bool, bool, int | None]] = []
+        real_start = ios_device.DeviceLog.start
+        real_owns = cts_device.Tunnel.owns
 
-        def stop_child():
-            if not pidfile.exists():
-                return
-            child_pid = int(pidfile.read_text().strip())
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(child_pid, signal.SIGTERM)
-            deadline = time.monotonic() + 5
-            while time.monotonic() < deadline:
-                try:
-                    os.kill(child_pid, 0)
-                except ProcessLookupError:
-                    return
-                time.sleep(0.05)
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(child_pid, signal.SIGKILL)
+        def start_with_listener(log_self, command, *, env=None):
+            relay_proc = real_start(log_self, command, env=env)
+            spawned["relay"] = relay_proc
+            child = subprocess.Popen(
+                [sys.executable, "-c", listen, str(port), str(ready)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            spawned["child"] = child
+            wait_deadline = time.monotonic() + 5.0
+            while not ready.exists():
+                if child.poll() is not None:
+                    raise AssertionError(f"listener child exited early with {child.returncode}")
+                if time.monotonic() >= wait_deadline:
+                    raise AssertionError("listener child did not report ready")
+                time.sleep(0.01)
+            return relay_proc
 
-        self.addCleanup(stop_child)
-        patcher = unittest.mock.patch.object(cts_device.Tunnel, "LISTEN_SECONDS", 0.5, create=True)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        with self.assertRaises(cts_guest.GuestError) as raised:
-            with self.relay_tunnel(self.state / "relay", free_port()):
-                pass
-        self.assertIn("network relay did not listen", str(raised.exception))
-        # The child must still be alive until stop_child() ends it by exact pid.
-        self.assertTrue(pidfile.exists(), "relay child did not record its pid")
-        child_pid = int(pidfile.read_text().strip())
-        os.kill(child_pid, 0)
+        def spy_owns(tunnel_self):
+            owned = real_owns(tunnel_self)
+            child = spawned.get("child")
+            relay_pid = tunnel_self.process.pid if tunnel_self.process is not None else None
+            observed.append((owned, child is not None and child.poll() is None, relay_pid))
+            return owned
+
+        try:
+            with (
+                unittest.mock.patch.object(ios_device.DeviceLog, "start", start_with_listener),
+                unittest.mock.patch.object(cts_device.Tunnel, "owns", spy_owns),
+                unittest.mock.patch.object(cts_device.Tunnel, "LISTEN_SECONDS", 0.5, create=True),
+            ):
+                with self.assertRaises(cts_guest.GuestError) as raised:
+                    with self.relay_tunnel(self.state / "relay", port):
+                        pass
+            self.assertIn("network relay did not listen", str(raised.exception))
+            self.assertTrue(
+                any(owned is False and child_alive for owned, child_alive, _ in observed),
+                f"expected an observed ownership rejection while child listened, got {observed}",
+            )
+            child = spawned["child"]
+            self.assertIsNone(child.poll(), "listener child ended before test cleanup")
+            self.assertNotEqual(child.pid, spawned["relay"].pid)
+        finally:
+            for key in ("child", "relay"):
+                proc = spawned.get(key)
+                if proc is None:
+                    continue
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=5)
+                elif proc.returncode is None:
+                    proc.wait(timeout=5)
+
+    def _run_fake_tunnel(self, *, open_fn, run_fn, clock, process=None, listen_seconds=15):
+        if process is None:
+            process = unittest.mock.MagicMock(pid=42, returncode=None)
+            process.poll.return_value = None
+        capture = unittest.mock.MagicMock()
+        capture.start.return_value = process
+        tunnel = self.relay_tunnel(self.state / "relay", 32000)
+        with (
+            unittest.mock.patch.object(cts_device.Tunnel, "LISTEN_SECONDS", listen_seconds),
+            unittest.mock.patch.object(cts_device.Tunnel, "open", staticmethod(open_fn)),
+            unittest.mock.patch.object(cts_device, "run", run_fn),
+            unittest.mock.patch.object(cts_device.time, "monotonic", clock.monotonic),
+            unittest.mock.patch.object(cts_device.time, "sleep", clock.sleep),
+            unittest.mock.patch.object(ios_device, "DeviceLog", return_value=capture),
+        ):
+            with tunnel:
+                return tunnel, process
+
+    @staticmethod
+    def _fake_clock():
+        now = [0.0]
+
+        def monotonic():
+            return now[0]
+
+        def sleep(seconds):
+            now[0] += seconds
+
+        return types.SimpleNamespace(now=now, monotonic=monotonic, sleep=sleep)
 
     def test_a_slow_owns_check_past_the_deadline_reports_did_not_listen(self):
-        # Reproduces the load-flake mechanism deterministically without loading
-        # the host: owns() returns False after LISTEN_SECONDS has elapsed and
-        # the relay process has already exited.
-        self.script("relay", "sleep 0.08\nexit 0")
-        calls = []
-        seen_timeouts = []
+        # Controlled clock and process: owns() crosses LISTEN_SECONDS while
+        # the relay exits, with no wall-clock race against a shell sleep.
+        clock = self._fake_clock()
+        process = unittest.mock.MagicMock(pid=42, returncode=None)
+        process.poll.side_effect = lambda: process.returncode
+        open_calls = []
+        run_timeouts = []
 
         def fake_open(port):
-            calls.append(port)
-            return len(calls) > 1
+            open_calls.append(clock.now[0])
+            if len(open_calls) == 1:
+                return False
+            clock.now[0] = 14.95
+            return True
 
-        def slow_owns(tunnel_self):
-            seen_timeouts.append(getattr(tunnel_self, "_owns_timeout", None))
-            end = time.monotonic() + 2.0
-            while tunnel_self.process.poll() is None and time.monotonic() < end:
-                time.sleep(0.01)
+        def fake_run(command, timeout):
+            run_timeouts.append(timeout)
+            clock.now[0] += 0.135
+            process.returncode = 0
+            return subprocess.CompletedProcess(command, 1, "", "")
+
+        with self.assertRaises(cts_guest.GuestError) as raised:
+            self._run_fake_tunnel(
+                open_fn=fake_open, run_fn=fake_run, clock=clock, process=process
+            )
+        self.assertIn("network relay did not listen", str(raised.exception))
+        self.assertEqual(run_timeouts, [cts_device.Tunnel.VERIFY_SECONDS])
+
+    def test_a_tunnel_listener_that_appears_near_the_deadline_is_accepted(self):
+        for case, open_fn in (
+            (
+                "listener appears at 14.97s and is found by the final probe at 15.0s",
+                lambda clock: (
+                    lambda port, calls=[]: (
+                        calls.append(clock.now[0]),
+                        False if len(calls) == 1 else (
+                            clock.now.__setitem__(0, 14.95) or False
+                            if len(calls) == 2
+                            else clock.now[0] >= 14.97
+                        ),
+                    )[-1]
+                ),
+            ),
+            (
+                "probe started at 14.95s finishes at 15.03s with port open",
+                lambda clock: (
+                    lambda port, calls=[]: (
+                        calls.append(clock.now[0]),
+                        False
+                        if len(calls) == 1
+                        else (clock.now.__setitem__(0, 15.03) or True),
+                    )[-1]
+                ),
+            ),
+        ):
+            with self.subTest(case):
+                clock = self._fake_clock()
+
+                def fake_run(command, timeout):
+                    self.assertEqual(timeout, cts_device.Tunnel.VERIFY_SECONDS)
+                    clock.now[0] += 0.001
+                    return subprocess.CompletedProcess(command, 0, "42\n", "")
+
+                tunnel, _ = self._run_fake_tunnel(
+                    open_fn=open_fn(clock), run_fn=fake_run, clock=clock
+                )
+                self.assertEqual(tunnel.process.pid, 42)
+
+    def test_a_slow_ownership_query_with_little_retry_time_left_is_not_cut_short(self):
+        clock = self._fake_clock()
+        open_calls = []
+        run_timeouts = []
+
+        def fake_open(port):
+            open_calls.append(clock.now[0])
+            if len(open_calls) == 1:
+                return False
+            clock.now[0] = 14.95
+            return True
+
+        def fake_run(command, timeout):
+            run_timeouts.append(timeout)
+            self.assertGreaterEqual(timeout, 0.135)
+            clock.now[0] += 0.135
+            return subprocess.CompletedProcess(command, 0, "42\n", "")
+
+        tunnel, _ = self._run_fake_tunnel(open_fn=fake_open, run_fn=fake_run, clock=clock)
+        self.assertEqual(tunnel.process.pid, 42)
+        self.assertEqual(run_timeouts, [cts_device.Tunnel.VERIFY_SECONDS])
+
+        # Inconclusive ownership queries never attach on an open port alone.
+        for label, returncode, stdout in (
+            ("timeout with empty output", 124, ""),
+            ("exit 0 with empty output", 0, ""),
+            ("lsof missing", 127, ""),
+        ):
+            with self.subTest(label):
+                clock = self._fake_clock()
+                open_calls = []
+                run_calls = []
+
+                def inc_open(port):
+                    open_calls.append(clock.now[0])
+                    if len(open_calls) == 1:
+                        return False
+                    clock.now[0] = 14.95
+                    return True
+
+                def inc_run(command, timeout):
+                    run_calls.append(timeout)
+                    clock.now[0] += timeout if returncode == 124 else 0.01
+                    return subprocess.CompletedProcess(command, returncode, stdout, "")
+
+                with self.assertRaises(cts_guest.GuestError) as raised:
+                    self._run_fake_tunnel(open_fn=inc_open, run_fn=inc_run, clock=clock)
+                self.assertIn("ownership of port 32000 could not be verified", str(raised.exception))
+                self.assertTrue(run_calls)
+                if returncode in (124, 127):
+                    self.assertEqual(len(run_calls), 1)
+
+        # Partial output on timeout containing our pid still confirms ownership.
+        with self.subTest("timeout with partial pid output"):
+            clock = self._fake_clock()
+            open_calls = []
+
+            def partial_open(port):
+                open_calls.append(clock.now[0])
+                if len(open_calls) == 1:
+                    return False
+                clock.now[0] = 14.95
+                return True
+
+            def partial_run(command, timeout):
+                clock.now[0] += timeout
+                return subprocess.CompletedProcess(command, 124, "42\n", "")
+
+            tunnel, _ = self._run_fake_tunnel(
+                open_fn=partial_open, run_fn=partial_run, clock=clock
+            )
+            self.assertEqual(tunnel.process.pid, 42)
+
+    def test_a_relay_whose_port_is_owned_by_another_process_is_refused(self):
+        for label, returncode, stdout in (
+            ("lsof exit 1 no match", 1, ""),
+            ("lsof exit 0 another pid", 0, "99999\n"),
+        ):
+            with self.subTest(label):
+                clock = self._fake_clock()
+                open_calls = []
+                run_calls = 0
+
+                def fake_open(port):
+                    open_calls.append(clock.now[0])
+                    return len(open_calls) > 1
+
+                def fake_run(command, timeout):
+                    nonlocal run_calls
+                    run_calls += 1
+                    return subprocess.CompletedProcess(command, returncode, stdout, "")
+
+                with self.assertRaises(cts_guest.GuestError) as raised:
+                    self._run_fake_tunnel(open_fn=fake_open, run_fn=fake_run, clock=clock)
+                self.assertIn("network relay did not listen", str(raised.exception))
+                self.assertGreater(run_calls, 1)
+                self.assertEqual(round(open_calls[-1], 4), 15.0)
+
+    def test_a_relay_that_never_listens_reports_did_not_listen(self):
+        clock = self._fake_clock()
+        open_calls = []
+        run_calls = []
+
+        def fake_open(port):
+            open_calls.append(clock.now[0])
             return False
 
-        self.patch(cts_device.Tunnel, "open", staticmethod(fake_open))
-        self.patch(cts_device.Tunnel, "owns", slow_owns)
-        patcher = unittest.mock.patch.object(cts_device.Tunnel, "LISTEN_SECONDS", 0.05, create=True)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        def fake_run(command, timeout):
+            run_calls.append(timeout)
+            return subprocess.CompletedProcess(command, 0, "42\n", "")
+
         with self.assertRaises(cts_guest.GuestError) as raised:
-            with self.relay_tunnel(self.state / "relay", free_port()):
-                pass
+            self._run_fake_tunnel(open_fn=fake_open, run_fn=fake_run, clock=clock)
         self.assertIn("network relay did not listen", str(raised.exception))
-        self.assertTrue(seen_timeouts)
-        self.assertIsNotNone(seen_timeouts[0])
-        self.assertLessEqual(seen_timeouts[0], 0.05)
+        self.assertEqual(run_calls, [])
+        self.assertEqual(round(open_calls[-1], 4), 15.0)
+        self.assertEqual(sum(1 for t in open_calls if t >= 15.0), 1)
 
     def test_a_network_relay_that_ended_is_named_as_one(self):
         self.script("relay", "exit 3")
