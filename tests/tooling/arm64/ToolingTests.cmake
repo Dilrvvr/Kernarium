@@ -41,10 +41,10 @@ uml_add_tooling_test(
 
 # The AOT guest runner against scripted guests: it fails every incomplete or
 # failed run instead of reporting "identical".
-uml_add_tooling_test(
+uml_add_tooling_shards(
     NAME arm64-aot-guest-runner
-    COMMAND ${Python3_EXECUTABLE} -B
-        ${PROJECT_SOURCE_DIR}/tests/tooling/arm64/test_aot_guest_runner.py
+    SCRIPT ${PROJECT_SOURCE_DIR}/tests/tooling/arm64/test_aot_guest_runner.py
+    COUNT 3
     LABELS cpu
     TIMEOUT 240
 )
