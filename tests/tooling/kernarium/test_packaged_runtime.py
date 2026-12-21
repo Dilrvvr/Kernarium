@@ -861,6 +861,16 @@ class CheckTests(RuntimeCase):
                 stamp.write_text(text)
                 self.assert_stale(self.fixture.check(), "PackagedFrom.json is")
 
+    def test_a_record_of_another_format_fails_even_when_it_holds_every_field(self) -> None:
+        stamp = self.fixture.stamp_path()
+        data = json.loads(stamp.read_text())
+        for number in (record.STAMP_FORMAT - 1, record.STAMP_FORMAT + 1):
+            with self.subTest(number):
+                stamp.write_text(json.dumps({**data, "format": number}))
+                self.assert_stale(
+                    self.fixture.check(), f"is not a format {record.STAMP_FORMAT} record"
+                )
+
     def test_an_executable_that_is_not_the_packaged_one_fails(self) -> None:
         framework = self.fixture.app / "Frameworks" / f"{RUNTIME}.framework" / RUNTIME
         for what, body in (
@@ -1433,6 +1443,9 @@ class PackagingRecordTests(packaging.PackagingFixtureCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("runtime input files changed while packaging", result.stderr)
         self.assertIn("darwin/platform/host_battery.hpp", result.stderr)
+        # It stops where the record is made: the check before publishing is not the one that fails.
+        self.assertIn("the frameworks cannot be recorded as packaged", result.stderr)
+        self.assertNotIn("the inputs or a build changed while packaging", result.stderr)
         self.assertFalse(output.exists())
 
     def test_a_runtime_tree_that_fails_to_build_fails_packaging(self):
