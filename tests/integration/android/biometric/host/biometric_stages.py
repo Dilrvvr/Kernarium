@@ -2611,6 +2611,13 @@ def stage_users(session: guests.Session, checks: Checks) -> None:
 SAMPLE_SIGILL = (
     "F DEBUG   : Fatal signal 4 (SIGILL), code 1 (ILL_ILLOPC), fault addr 0x0 in tid 1 (sample)"
 )
+#: A launcher's log as the kernel reader sees it: the kernel's banner and a planted kernel line between host lines.
+SAMPLE_LAUNCHER_LOG = (
+    "Android: made the installation's identity\n"
+    "[    0.000000][    T0] Linux version 6.18 (sample)\n"
+    "Darwin host alarm: taken on a host thread which owns no virtual CPU\n"
+    "[   42.123456][  T512] sample[512]: unhandled exception: Illegal instruction at 0x1\n"
+)
 
 
 def stage_sigill(session: guests.Session, checks: Checks) -> None:
@@ -2619,6 +2626,16 @@ def stage_sigill(session: guests.Session, checks: Checks) -> None:
         bool(parsers.sigill_lines(SAMPLE_SIGILL)),
         "the scanner finds a SIGILL tombstone line",
         "the scanner misses a SIGILL tombstone line",
+        control=True,
+    )
+    console = parsers.kernel_console(SAMPLE_LAUNCHER_LOG)
+    checks.expect(
+        "kernel-scanner-control",
+        console is not None
+        and "Darwin host alarm" not in console
+        and len(parsers.sigill_lines(console)) == 1,
+        "the kernel reader finds a SIGILL line planted among a launcher's own lines",
+        "the kernel reader misses a planted SIGILL line or reads a host line as the kernel's",
         control=True,
     )
     if session.guest is not None:
@@ -2632,7 +2649,7 @@ def stage_sigill(session: guests.Session, checks: Checks) -> None:
     else:
         checks.ok(
             "guest-logs",
-            f"{session.log_scans} reads of the kernel and process logs, none with an illegal instruction",
+            f"{session.log_scans} reads of the process log and the kernel's console lines, none with an illegal instruction",
         )
     hits = session.scan_launcher_logs()
     if hits:

@@ -56,10 +56,14 @@ Cuttlefish hardware excluded in `overlay/lineage_andarium.mk`.
   `armeabi` via `zygote64_32`); daemons, HALs, recovery, ramdisks, and WebView
   renderers (`p0007`) stay 64-bit. The kernel runs 4 KiB pages for 4 KiB-aligned
   32-bit libraries, and `p0036` keeps 32-bit `getdents` (ARM 141) in the app
-  seccomp allowlist. The 32-bit zygote and the 32-bit WebView relro file start
-  only when a package needs the 32-bit ABI: `system_server` asks init by
-  property, waits without the zygote lock for a bounded time, preloads it before
-  its first connection is published, and gives it the settings it missed
+  seccomp allowlist. A 32-bit application's WebView runs in its own 32-bit
+  process against a 64-bit renderer, which dies when the browser purges
+  discardable memory (open;
+  [`android-webview-renderer`](../../docs/testing.md#release-candidate-qualification)
+  fails on the accepted release). The 32-bit zygote and the 32-bit WebView relro
+  file start only when a package needs the 32-bit ABI: `system_server` asks init
+  by property, waits without the zygote lock for a bounded time, preloads it
+  before its first connection is published, and gives it the settings it missed
   (`p0007`, `p0037`). While the 32-bit zygote first starts, other app starts
   wait for it.
 - **Compiler target.** The 64-bit native code and ART's compiler (boot image,

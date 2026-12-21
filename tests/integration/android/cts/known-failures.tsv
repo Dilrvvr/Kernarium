@@ -184,7 +184,7 @@ arm64-v8a	CtsMediaProviderTestCases	android.provider.cts.media.MediaStoreIntents
 arm64-v8a	CtsMediaProviderTestCases	android.provider.cts.media.MediaStoreIntentsTest#testViewImageDir[1]	accepted product deviation (userdebug build and its features)
 arm64-v8a	CtsMediaProviderTestCases	android.provider.cts.media.MediaStoreIntentsTest#testViewVideoDir[0]	accepted product deviation (userdebug build and its features)
 arm64-v8a	CtsMediaProviderTestCases	android.provider.cts.media.MediaStoreIntentsTest#testViewVideoDir[1]	accepted product deviation (userdebug build and its features)
-arm64-v8a	CtsMediaRecorderTestCases	android.media.recorder.cts.MediaRecorderTest#testProfileAvcBaselineLevel1	the encoder reports AVC level 4 for a level 1 profile
+arm64-v8a	CtsMediaRecorderTestCases	android.media.recorder.cts.MediaRecorderTest#testProfileAvcBaselineLevel1	the hardware encoder codes a 176x144 picture as 192x144, above the level 1 limits, so its stream states level 1.1 (the CTS prints the constant 4, AVCLevel11) for a level 1 profile
 arm64-v8a	CtsMediaV2TestCases	android.mediav2.cts.AdaptivePlaybackTest#testAdaptivePlayback[8_c2.v4l2.vp9.decoder_video/x-vnd.on2.vp9]	the adaptive playback times out
 arm64-v8a	CtsMediaV2TestCases	android.mediav2.cts.DecoderDynamicColorAspectTest#testDynamicColorAspect[5_c2.v4l2.vp9.decoder_video/x-vnd.on2.vp9]	the decoder output reports a mismatching color range in some runs
 arm64-v8a	CtsMediaV2TestCases	android.mediav2.cts.VideoTranscoderTest#testTranscode[87_c2.v4l2.hevc.encoder_video/hevc_c2.android.vp9.decoder_video/x-vnd.on2.vp9_512kbps_30fps_surfaceabgr2101010_tonemapno_surface]	a pending dequeue of an encoder output buffer is cancelled

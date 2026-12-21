@@ -551,16 +551,12 @@ class Guest:
         return self.try_shell("logcat -d -b all", timeout=180)
 
     def kernel_log(self) -> str | None:
-        """The guest kernel's log, from whichever of dmesg and the kernel buffer the shell may read, or None."""
-        for command in ("dmesg", "logcat -d -b kernel"):
-            result = self.adb_run("shell", command, timeout=120)
-            if (
-                result.returncode == 0
-                and result.stdout.strip()
-                and "denied" not in result.stdout[:200]
-            ):
-                return result.stdout
-        return None
+        """The guest kernel's lines, read on the host from the launcher's log (the guest console goes there), or None
+        when that log holds no kernel from its banner on. A user build's shell may read neither `dmesg` nor a kernel
+        buffer, so the guest is not asked."""
+        if self.log is None or not self.log.exists():
+            return None
+        return parsers.kernel_console(self.log.read_text(errors="replace"))
 
     def processes(self) -> set[str]:
         return parsers.process_names(self.try_shell("ps -A -o NAME", timeout=60))
