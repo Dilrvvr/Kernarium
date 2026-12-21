@@ -621,9 +621,9 @@ if(TARGET uml_gpu_service)
 
     # A guest chooses the data of a pipeline cache, which the host driver parses
     # as if its own serializer had written it, so the renderer makes every cache
-    # empty and answers a read of one with the blob of an empty cache. The
-    # faults lie past the end of a heap block or at address zero, so the test
-    # runs each row in a child under Guard Malloc.
+    # empty and answers a read of one with the driver's data for it, which holds
+    # no byte the guest sent. The faults lie past the end of a heap block or at
+    # address zero, so the test runs each row in a child under Guard Malloc.
     uml_add_gpu_unit_test(
         gpu-venus-pipeline-cache-bytes
         uml_gpu_venus_pipeline_cache_bytes_tests
@@ -634,6 +634,21 @@ if(TARGET uml_gpu_service)
         TIMEOUT 600
     )
     set_tests_properties(gpu-venus-pipeline-cache-bytes PROPERTIES SKIP_RETURN_CODE 77)
+
+    # The renderer adds the sampled usage to a scanout-format image it exports
+    # as a Metal texture; a guest sees an image of each kind created and the
+    # requirements of its create info equal to the image's own. Each row runs
+    # in a child under Guard Malloc.
+    uml_add_gpu_unit_test(
+        gpu-venus-scanout-usage
+        uml_gpu_venus_scanout_usage_tests
+        venus_scanout_usage_tests.cpp
+        LIBRARIES ${_uml_host_gl_libraries}
+        VULKAN
+        UNIT_DIRECTORY
+        TIMEOUT 600
+    )
+    set_tests_properties(gpu-venus-scanout-usage PROPERTIES SKIP_RETURN_CODE 77)
 
     # A guest chooses the first, the count and the index of the commands that
     # fill the fixed-size arrays of a command buffer's state (transform

@@ -3,13 +3,13 @@ From: Yi Xie <imxieyi@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 05:03:23 +0900
 Subject: [PATCH] venus: complete a record before the table holds it
 
-A descriptor pool, an image, an image view, a pipeline cache and a device
-memory were added to the device's table by the call that made them and filled
-in afterwards. Each is now made, filled in, and only then added, so a command
-of another ring finds the object whole or does not find it. The pool's flags
-and its list of sets, the image's format, extent and levels, the view's
-image, the cache's blob and the memory's size, file descriptors and
-accounting are all in place when the table first holds the object.
+A descriptor pool, an image, an image view and a device memory were added to
+the device's table by the call that made them and filled in afterwards. Each
+is now made, filled in, and only then added, so a command of another ring
+finds the object whole or does not find it. The pool's flags and its list of
+sets, the image's format, extent and levels, the view's image and the memory's
+size, file descriptors and accounting are all in place when the table first
+holds the object.
 
 The helper that adds a device's object links it into the device's list first
 and enters it in the context's table last, the order that the lists of pool
@@ -21,8 +21,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  src/venus/vkr_device.h         |  5 +++--
  src/venus/vkr_device_memory.c  | 21 +++++++++---------
  src/venus/vkr_image.c          | 40 ++++++++++++++++++++--------------
- src/venus/vkr_pipeline.c       |  4 +++-
- 5 files changed, 46 insertions(+), 32 deletions(-)
+ 4 files changed, 43 insertions(+), 31 deletions(-)
 
 diff --git a/src/venus/vkr_descriptor_set.c b/src/venus/vkr_descriptor_set.c
 index ea56c163a7c87bd32a2f63774ac1b2f08712daef..1bf6fb0f7fccd658570edcafdb3d8c67ca6088a6 100644
@@ -125,10 +124,10 @@ index 4f42d1937d392c0fe950a45ecec003952834bca2..c78977cbfaaa98c7f92a42bc78fa82b6
  
  /* A new allocation has to fit the device memory the host granted the guest.
 diff --git a/src/venus/vkr_image.c b/src/venus/vkr_image.c
-index 524bf17bd44c743a87a83b96477d8e263e7edcc9..225a516468dd1c96d84df0ee1f4118999c4de9d4 100644
+index 6a61ee266302ee91258edaef270c1df1e7400fd2..b26b8fad8a83299f6a04fc74bfb1bf95144053de 100644
 --- a/src/venus/vkr_image.c
 +++ b/src/venus/vkr_image.c
-@@ -156,17 +156,21 @@ vkr_dispatch_vkCreateImage(struct vn_dispatch_context *dispatch,
+@@ -200,17 +200,21 @@ vkr_dispatch_vkCreateImage(struct vn_dispatch_context *dispatch,
     const VkImageCreateFlags flags = args->pCreateInfo->flags;
     const uint32_t mip_levels = args->pCreateInfo->mipLevels;
     const uint32_t array_layers = args->pCreateInfo->arrayLayers;
@@ -161,7 +160,7 @@ index 524bf17bd44c743a87a83b96477d8e263e7edcc9..225a516468dd1c96d84df0ee1f411899
  }
  
  static void
-@@ -416,11 +420,15 @@ vkr_dispatch_vkCreateImageView(struct vn_dispatch_context *dispatch,
+@@ -460,11 +464,15 @@ vkr_dispatch_vkCreateImageView(struct vn_dispatch_context *dispatch,
     if (!vkr_validate_image_view_create_info(ctx, image, args->pCreateInfo))
        return;
  
@@ -179,28 +178,6 @@ index 524bf17bd44c743a87a83b96477d8e263e7edcc9..225a516468dd1c96d84df0ee1f411899
 +   view->image_handle = image->base.handle.u64;
 +
 +   vkr_device_add_object(ctx, dev, &view->base);
- }
- 
- static void
-diff --git a/src/venus/vkr_pipeline.c b/src/venus/vkr_pipeline.c
-index 92b6f3577a04f099818377c7c036fd5300a3d3df..766c67477740c0191299ec251c1bbb12f030d801 100644
---- a/src/venus/vkr_pipeline.c
-+++ b/src/venus/vkr_pipeline.c
-@@ -144,7 +144,7 @@ vkr_dispatch_vkCreatePipelineCache(struct vn_dispatch_context *dispatch,
-       info->pInitialData = NULL;
-    }
- 
--   struct vkr_pipeline_cache *cache = vkr_pipeline_cache_create_and_add(ctx, args);
-+   struct vkr_pipeline_cache *cache = vkr_pipeline_cache_create(ctx, args);
-    if (!cache)
-       return;
- 
-@@ -158,6 +158,8 @@ vkr_dispatch_vkCreatePipelineCache(struct vn_dispatch_context *dispatch,
-        size <= sizeof(cache->blob) &&
-        vk->GetPipelineCacheData(device, handle, &size, cache->blob) == VK_SUCCESS)
-       cache->blob_size = (uint32_t)size;
-+
-+   vkr_device_add_object(ctx, dev, &cache->base);
  }
  
  static void

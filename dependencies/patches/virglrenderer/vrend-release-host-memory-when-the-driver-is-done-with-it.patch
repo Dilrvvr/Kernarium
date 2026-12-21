@@ -483,7 +483,7 @@ index 3a7fe6b41e26b8fd6360ed0e89f2b108bdabfcc8..ffc98679e188178baa9d5514edb938f3
   * geom is the image's width in texels, the picture's luma height, and for a
   * planar chroma plane the byte offset of the plane and the bytes of one of its
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index 0963f838ac05f47181da989a6cf5a141b155e02c..c584ebe2094826e45811727ce13438e1561b3be7 100644
+index bf8315b5459ca070df4f91b30a5ae72cd093b8c0..1557644c73d85ffbaa63cd9449d676c924e21f3e 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
 @@ -7711,6 +7711,7 @@ static bool do_wait(struct vrend_fence *fence, bool can_block)
@@ -564,7 +564,7 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..c584ebe2094826e45811727ce13438e1
        return pbo;
  
     glDeleteBuffers(1, &pbo);
-@@ -8152,7 +8201,9 @@ static bool vrend_resource_export_shm(struct vrend_resource *gr)
+@@ -8159,7 +8208,9 @@ static bool vrend_resource_export_shm(struct vrend_resource *gr)
     gr->shm_import_offset = 0;
     gr->shm_import_format = format;
     gr->shm_import_borrowed = true;
@@ -575,7 +575,7 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..c584ebe2094826e45811727ce13438e1
  
     /* The importer's first read must see what this texture already holds,
      * and it may read before any later fence. A refused read-back leaves the
-@@ -8496,88 +8547,186 @@ fail:
+@@ -8503,88 +8554,186 @@ fail:
     return EINVAL;
  }
  
@@ -827,7 +827,7 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..c584ebe2094826e45811727ce13438e1
  }
  
  void
-@@ -8601,11 +8750,6 @@ vrend_renderer_fini(void)
+@@ -8608,11 +8757,6 @@ vrend_renderer_fini(void)
  
     vrend_destroy_context(vrend_state.ctx0);
  
@@ -839,7 +839,7 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..c584ebe2094826e45811727ce13438e1
     vrend_state.current_ctx = NULL;
     vrend_state.current_hw_ctx = NULL;
  
-@@ -9251,13 +9395,30 @@ static bool vrend_create_pinned_buffer_storage(struct vrend_resource *gr,
+@@ -9258,13 +9402,30 @@ static bool vrend_create_pinned_buffer_storage(struct vrend_resource *gr,
     if (!has_feature(feat_amd_pinned_memory) || vrend_state.use_external_blob)
        return false;
  
@@ -872,7 +872,7 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..c584ebe2094826e45811727ce13438e1
        virgl_host_shm_free(shm);
        return false;
     }
-@@ -9349,7 +9510,8 @@ static int vrend_create_buffer(struct vrend_resource *gr, uint32_t width, uint32
+@@ -9356,7 +9517,8 @@ static int vrend_create_buffer(struct vrend_resource *gr, uint32_t width, uint32
        gr->size = 0;
        gr->buffer_storage_flags = 0;
        if (gr->host_shm) {
@@ -882,7 +882,7 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..c584ebe2094826e45811727ce13438e1
           gr->host_shm = NULL;
        }
        gr->storage_bits &= ~(VREND_STORAGE_GL_BUFFER | VREND_STORAGE_GL_IMMUTABLE |
-@@ -10362,36 +10524,58 @@ static uint32_t vrend_shm_import_fourcc(enum virgl_formats format)
+@@ -10369,36 +10531,58 @@ static uint32_t vrend_shm_import_fourcc(enum virgl_formats format)
  /* Try to give this resource a texture that reads the exporter's pages in
   * place. Returns NULL when anything about the segment - its format, its
   * alignment, its pitch - is not something the driver can lay a texture over,
@@ -952,7 +952,7 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..c584ebe2094826e45811727ce13438e1
     const uint32_t blocksize = util_format_get_blocksize(format);
     if (!stride)
        stride = gr->base.width0 * blocksize;
-@@ -10407,8 +10591,7 @@ static int vrend_resource_attach_mapping(struct vrend_resource *gr,
+@@ -10414,8 +10598,7 @@ static int vrend_resource_attach_mapping(struct vrend_resource *gr,
     /* Aliasing is the whole point: a texture over the exporter's own pages
      * needs no refresh at all, so the presenting X server reads the guest's
      * frame where the guest wrote it. */
@@ -962,7 +962,7 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..c584ebe2094826e45811727ce13438e1
  
     int ret = vrend_resource_alloc_texture(gr, format, image);
     if (ret) {
-@@ -10421,6 +10604,7 @@ static int vrend_resource_attach_mapping(struct vrend_resource *gr,
+@@ -10428,6 +10611,7 @@ static int vrend_resource_attach_mapping(struct vrend_resource *gr,
        virgl_info("%s: aliasing the exporter's %ux%u segment in place\n",
                   __func__, gr->base.width0, gr->base.height0);
        gr->shm_import_image = image;
@@ -970,7 +970,7 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..c584ebe2094826e45811727ce13438e1
        gr->shm_import_map = map;
        gr->shm_import_size = size;
        gr->shm_import_stride = stride;
-@@ -10439,8 +10623,11 @@ static int vrend_resource_attach_mapping(struct vrend_resource *gr,
+@@ -10446,8 +10630,11 @@ static int vrend_resource_attach_mapping(struct vrend_resource *gr,
     /* Pinning the exporter's segment turns the refresh into a GPU-side copy of
      * its own pages; an unpinnable segment falls back to a client-memory
      * upload. This is the same pinning the export direction uses. */
@@ -983,7 +983,7 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..c584ebe2094826e45811727ce13438e1
     gr->shm_import_map = map;
     gr->shm_import_size = size;
     gr->shm_import_stride = stride;
-@@ -10467,10 +10654,16 @@ static int vrend_resource_import_shm(struct vrend_resource *gr,
+@@ -10474,10 +10661,16 @@ static int vrend_resource_import_shm(struct vrend_resource *gr,
        return EINVAL;
     }
  
@@ -1003,7 +1003,7 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..c584ebe2094826e45811727ce13438e1
     return ret;
  }
  
-@@ -10493,14 +10686,24 @@ static int vrend_resource_import_native_texture(struct vrend_resource *gr,
+@@ -10500,14 +10693,24 @@ static int vrend_resource_import_native_texture(struct vrend_resource *gr,
     if (map == MAP_FAILED)
        return ENOMEM;
  
@@ -1030,7 +1030,7 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..c584ebe2094826e45811727ce13438e1
     gr->shm_import_map = map;
     gr->shm_import_size = size;
     gr->shm_import_stride = stride;
-@@ -10531,13 +10734,13 @@ static int vrend_resource_import_native(struct vrend_resource *gr,
+@@ -10538,13 +10741,13 @@ static int vrend_resource_import_native(struct vrend_resource *gr,
        return ENOTSUP;
     }
  
@@ -1045,7 +1045,7 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..c584ebe2094826e45811727ce13438e1
        if (virgl_metal_texture_texel_size(texture) !=
            util_format_get_blocksize(format)) {
           virgl_error("%s: format %u cannot view a Metal texture of pixel "
-@@ -10547,31 +10750,42 @@ static int vrend_resource_import_native(struct vrend_resource *gr,
+@@ -10554,31 +10757,42 @@ static int vrend_resource_import_native(struct vrend_resource *gr,
        } else {
           ret = vrend_resource_import_native_texture(gr, texture, format);
        }
@@ -1107,7 +1107,7 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..c584ebe2094826e45811727ce13438e1
  }
  #endif
  
-@@ -10642,15 +10856,11 @@ void vrend_renderer_resource_destroy(struct vrend_resource *res)
+@@ -10649,15 +10863,11 @@ void vrend_renderer_resource_destroy(struct vrend_resource *res)
  #endif
     if (res->shm_export_dirty)
        list_del(&res->shm_export_head);
@@ -1127,7 +1127,7 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..c584ebe2094826e45811727ce13438e1
     if (res->native_import_texture)
        virgl_metal_release_object(res->native_import_texture);
     virgl_resource_native_release(res->native_import_id);
-@@ -10674,8 +10884,10 @@ void vrend_renderer_resource_destroy(struct vrend_resource *res)
+@@ -10681,8 +10891,10 @@ void vrend_renderer_resource_destroy(struct vrend_resource *res)
        glDeleteMemoryObjectsEXT(1, &res->memobj);
     }
  
@@ -1140,7 +1140,7 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..c584ebe2094826e45811727ce13438e1
  
  #ifdef ENABLE_GBM
     if (res->egl_image) {
-@@ -13829,6 +14041,21 @@ void vrend_renderer_context_trim(struct vrend_context *ctx)
+@@ -13836,6 +14048,21 @@ void vrend_renderer_context_trim(struct vrend_context *ctx)
  void vrend_renderer_host_context_trim(void)
  {
     vrend_renderer_context_trim(vrend_state.ctx0);
@@ -1162,7 +1162,7 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..c584ebe2094826e45811727ce13438e1
  }
  
  /* How long a reclaim that did not help rules out another, if no resource has
-@@ -13844,10 +14071,16 @@ static uint64_t vrend_monotonic_ns(void)
+@@ -13851,10 +14078,16 @@ static uint64_t vrend_monotonic_ns(void)
  
  /* Runs `fn` once for each GL context of every vrend context, with that GL
   * context current, and leaves current what was current when it was called.
@@ -1181,7 +1181,7 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..c584ebe2094826e45811727ce13438e1
  
     list_for_each_entry(struct vrend_context, ctx, &vrend_state.contexts, all_head) {
        if (!ctx->sub || (ctx->ctx_id != 0 && ctx->in_error))
-@@ -13855,14 +14088,51 @@ static void vrend_for_each_gl_context(void (*fn)(void))
+@@ -13862,14 +14095,51 @@ static void vrend_for_each_gl_context(void (*fn)(void))
  
        struct vrend_sub_context *selected = ctx->sub;
        list_for_each_entry(struct vrend_sub_context, sub, &ctx->sub_ctxs, head) {
@@ -1233,7 +1233,7 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..c584ebe2094826e45811727ce13438e1
  }
  
  static void vrend_reclaim_flush(void)
-@@ -13890,8 +14160,7 @@ static void vrend_reclaim_trim(void)
+@@ -13897,8 +14167,7 @@ static void vrend_reclaim_trim(void)
   * glthread and the threaded context still queue (the deletes of resources the
   * guest has released among it) reaches the driver, waits for the GPU to
   * finish that work, trims every context so the driver drops the references
@@ -1243,7 +1243,7 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..c584ebe2094826e45811727ce13438e1
   * then asks the host drivers to free what they cache for reuse: the buffers
   * they cache at any age, since taking one again allocates through the budget,
   * and their command storage only once it has gone unused for a while, since a
-@@ -13911,7 +14180,6 @@ static bool vrend_reclaim_host_memory(void)
+@@ -13918,7 +14187,6 @@ static bool vrend_reclaim_host_memory(void)
     vrend_for_each_gl_context(vrend_reclaim_flush);
     vrend_for_each_gl_context(vrend_reclaim_finish);
     vrend_for_each_gl_context(vrend_reclaim_trim);
@@ -1251,7 +1251,7 @@ index 0963f838ac05f47181da989a6cf5a141b155e02c..c584ebe2094826e45811727ce13438e1
  #ifdef HAVE_EPOXY_EGL_H
     virgl_egl_release_cached_memory(egl);
  #endif
-@@ -15554,8 +15822,18 @@ vrend_renderer_resource_metal_texture(struct pipe_resource *pres, void **texture
+@@ -15561,8 +15829,18 @@ vrend_renderer_resource_metal_texture(struct pipe_resource *pres, void **texture
        glFinish();
     }
  

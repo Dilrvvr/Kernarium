@@ -135,7 +135,10 @@ as float (the formats `MetalReadback` lists). Any other texture is
 scanout is read back from the renderer and shown from those pixels. A Venus
 scanout whose texture is a Metal heap image has no pixels on the CPU (its
 blob names the host allocation and holds none): it shows black, and the device
-logs that once.
+logs that once. A single-sample 2D image of one layer in one of those formats,
+which the Venus renderer exports as a Metal texture, is created with the
+sampled usage added to the guest's, because Metal lets a shader read only a
+texture made with shader-read usage.
 
 ## Leaving the process
 

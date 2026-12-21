@@ -16,15 +16,20 @@
 //
 // A biplanar picture keeps its pixels only in its plane textures. A transfer
 // of any box of it, from any byte, writes or reads the planes and none of the
-// padding of the rows, and every other use of the image (a copy, a surface)
-// first gives it the R8 storage of a plain image back, with the planes' pixels.
+// padding of the rows, and every other use of the image (a copy, a surface, a
+// shared export) first gives it the R8 storage of a plain image back, with the
+// planes' pixels. The segment that an export hands to an importer holds those
+// pixels, not the texel a placeholder image keeps.
 
 #include "host_gl_stream_support.hpp"
 #include "host_gl_test_support.hpp"
 
 #include <virgl_hw.h>
 
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/uio.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <array>
@@ -421,6 +426,59 @@ void checkMaterialized(
         "plain read after a write");
 }
 
+// The segment that a biplanar picture is exported through holds its pixels:
+// each byte the planes keep, at its place in the rows the segment is laid out
+// in (the image's width, to a whole number of 16 byte groups), and zeros for the
+// padding. An importer reads this segment as the picture. Returns false on a
+// host that does not export an image through a segment.
+[[nodiscard]] bool checkExported(VirglRenderer& renderer, Picture picture)
+{
+    constexpr std::uint32_t imageId = 5;
+    const std::uint32_t stride = picture.stride();
+    const std::uint32_t rows = picture.rows();
+    const std::size_t size = static_cast<std::size_t>(stride) * rows;
+    Image image(renderer, imageId, pipeTexture2d, virglFormatR8Unorm,
+        virglBindSamplerView, stride, rows, picture.flags(), size);
+    fill(image.bytes(), 41);
+    image.write(stride, 0, rows);
+
+    std::uint32_t type = 0;
+    int descriptor = -1;
+    if (renderer.exportResourceBlob(imageId, type, descriptor) != 0 ||
+        descriptor < 0)
+        return false;
+    struct stat info {};
+    require(::fstat(descriptor, &info) == 0, "the segment has no size");
+    const auto segmentSize = static_cast<std::size_t>(info.st_size);
+    void* mapping = ::mmap(
+        nullptr, segmentSize, PROT_READ, MAP_SHARED, descriptor, 0);
+    ::close(descriptor);
+    require(mapping != MAP_FAILED, "the segment could not be mapped");
+    const std::uint32_t segmentStride = alignUp(stride, 16U);
+    require(segmentSize >= static_cast<std::size_t>(segmentStride) * rows,
+        "the segment is shorter than the picture");
+    const auto* bytes = static_cast<const std::uint8_t*>(mapping);
+    std::uint32_t bad = 0;
+    for (std::uint32_t y = 0; y < rows; ++y) {
+        for (std::uint32_t x = 0; x < stride; ++x) {
+            const std::uint8_t expected = picture.padding(x, y)
+                ? 0
+                : image.bytes()[static_cast<std::size_t>(y) * stride + x];
+            const std::uint8_t got =
+                bytes[static_cast<std::size_t>(y) * segmentStride + x];
+            if (got != expected && bad++ < 4) {
+                std::fprintf(stderr,
+                    "export %ux%u byte (%u,%u): got %u wanted %u\n",
+                    picture.width, picture.height, x, y, got, expected);
+            }
+        }
+    }
+    ::munmap(mapping, segmentSize);
+    require(bad == 0, "the segment of an exported packed image did not hold "
+                      "its pixels");
+    return true;
+}
+
 // A resource created without a layout is the plain texture it always was, and
 // a plane number on a view of it selects nothing.
 void checkPlainImage(VirglRenderer& renderer, Pipeline& pipeline)
@@ -530,6 +588,16 @@ int main()
         checkBoxes(*renderer, pipeline, picture);
         checkMaterialized(*renderer, pipeline, picture, Use::copy);
         checkMaterialized(*renderer, pipeline, picture, Use::surface);
+    }
+
+    // An importer maps the segment an export makes, and sees the picture.
+    for (const Picture& picture : {Picture {true, 10, 6}, Picture {true, 9, 5},
+             Picture {true, 33, 17}, Picture {true, 9, 5, 19}}) {
+        if (!checkExported(*renderer, picture)) {
+            std::fputs("this host does not export an image through a segment; "
+                       "skipping the export rows\n", stderr);
+            break;
+        }
     }
 
     std::fputs("Packed YUV planes: ok\n", stderr);

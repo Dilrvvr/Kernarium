@@ -894,7 +894,7 @@ index a9c919d094a8c7f14b218a78222816dec10123ec..8b149b9de5f7e1b68f1135c44b147656
     VkExtensionProperties *extensions;
     uint32_t extension_count;
 diff --git a/src/venus/vkr_pipeline.c b/src/venus/vkr_pipeline.c
-index fee068880b6d04357128883ccb6765ed9f15420a..92b6f3577a04f099818377c7c036fd5300a3d3df 100644
+index b4e5824f8e8e9c534a8def98c36c23df1a88b52c..6b95a20420d6814d867d932a3fad0d10644ff97e 100644
 --- a/src/venus/vkr_pipeline.c
 +++ b/src/venus/vkr_pipeline.c
 @@ -5,6 +5,7 @@
@@ -972,7 +972,7 @@ index fee068880b6d04357128883ccb6765ed9f15420a..92b6f3577a04f099818377c7c036fd53
  
  static void
 diff --git a/src/venus/vkr_pipeline.h b/src/venus/vkr_pipeline.h
-index 9dbebf93ac4b7a1f691ba3de916dc731b8094ea9..cd4b6c4e62c54a70520223d70ff40be91259ad54 100644
+index a356ebfc6dc9ce5cd01b8eb790026b12da5fc1e3..68381ee0191366e6642e7f1e0e88e8719428777b 100644
 --- a/src/venus/vkr_pipeline.h
 +++ b/src/venus/vkr_pipeline.h
 @@ -8,13 +8,28 @@
@@ -1004,7 +1004,7 @@ index 9dbebf93ac4b7a1f691ba3de916dc731b8094ea9..cd4b6c4e62c54a70520223d70ff40be9
  };
  VKR_DEFINE_OBJECT_CAST(pipeline_layout, VK_OBJECT_TYPE_PIPELINE_LAYOUT, VkPipelineLayout)
  
-@@ -36,6 +51,10 @@ struct vkr_pipeline {
+@@ -28,6 +43,10 @@ struct vkr_pipeline {
  };
  VKR_DEFINE_OBJECT_CAST(pipeline, VK_OBJECT_TYPE_PIPELINE, VkPipeline)
  

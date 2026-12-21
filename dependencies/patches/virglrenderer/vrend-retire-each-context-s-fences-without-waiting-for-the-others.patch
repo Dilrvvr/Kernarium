@@ -40,7 +40,7 @@ index 67939c7dd35b8410ec418045e248e56bdbfb3ff3..3a7fe6b41e26b8fd6360ed0e89f2b108
                                       struct vrend_resource *dst,
                                       enum vrend_yuv_extract mode,
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index ead8286a8499f2333c44453106f4ba21943ae4b3..0963f838ac05f47181da989a6cf5a141b155e02c 100644
+index ef09f1db4e89747da5ddf00d0e29345788c09d82..bf8315b5459ca070df4f91b30a5ae72cd093b8c0 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
 @@ -103,6 +103,14 @@ static const uint32_t fake_occlusion_query_samples_passed_default = 1024;
@@ -221,7 +221,7 @@ index ead8286a8499f2333c44453106f4ba21943ae4b3..0963f838ac05f47181da989a6cf5a141
  static void vrend_renderer_check_queries(void);
  
  void vrend_renderer_poll(void) {
-@@ -8688,6 +8775,8 @@ void vrend_destroy_context(struct vrend_context *ctx)
+@@ -8695,6 +8782,8 @@ void vrend_destroy_context(struct vrend_context *ctx)
        vrend_renderer_force_ctx_0();
  
     vrend_free_fences_for_context(ctx);
@@ -230,7 +230,7 @@ index ead8286a8499f2333c44453106f4ba21943ae4b3..0963f838ac05f47181da989a6cf5a141
  
  #ifdef ENABLE_VIDEO
     vrend_video_destroy_context(ctx->video);
-@@ -10211,7 +10300,7 @@ static void vrend_packed_yuv_refresh(struct vrend_context *ctx,
+@@ -10218,7 +10307,7 @@ static void vrend_packed_yuv_refresh(struct vrend_context *ctx,
     }
  
     if (drawn)
@@ -239,7 +239,7 @@ index ead8286a8499f2333c44453106f4ba21943ae4b3..0963f838ac05f47181da989a6cf5a141
  }
  
  /* The texture a view of plane `plane` of a packed YUV image reads, made along
-@@ -13199,7 +13288,7 @@ static void vrend_renderer_blit_int(struct vrend_context *ctx,
+@@ -13206,7 +13295,7 @@ static void vrend_renderer_blit_int(struct vrend_context *ctx,
  
        VREND_DEBUG(dbg_blit, ctx, "BLIT_INT: use GL fallback\n");
        vrend_renderer_blit_gl(ctx, src_res, dst_res, &blit_info);
@@ -248,7 +248,7 @@ index ead8286a8499f2333c44453106f4ba21943ae4b3..0963f838ac05f47181da989a6cf5a141
     }
  
     if (blit_info.src_view != src_res->gl_id)
-@@ -13403,11 +13492,19 @@ int vrend_renderer_create_fence(struct vrend_context *ctx,
+@@ -13410,11 +13499,19 @@ int vrend_renderer_create_fence(struct vrend_context *ctx,
     {
        fence->glsyncobj = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
     }
@@ -268,7 +268,7 @@ index ead8286a8499f2333c44453106f4ba21943ae4b3..0963f838ac05f47181da989a6cf5a141
  #ifdef HAVE_EPOXY_EGL_H
     if (vrend_state.use_egl_fence) {
        int fence_fd = -1;
-@@ -13488,13 +13585,22 @@ void vrend_renderer_check_fences(void)
+@@ -13495,13 +13592,22 @@ void vrend_renderer_check_fences(void)
     } else {
        vrend_renderer_force_ctx_0();
  
@@ -293,7 +293,7 @@ index ead8286a8499f2333c44453106f4ba21943ae4b3..0963f838ac05f47181da989a6cf5a141
           }
        }
  
-@@ -13504,18 +13610,23 @@ void vrend_renderer_check_fences(void)
+@@ -13511,18 +13617,23 @@ void vrend_renderer_check_fences(void)
        }
     }
  
@@ -328,7 +328,7 @@ index ead8286a8499f2333c44453106f4ba21943ae4b3..0963f838ac05f47181da989a6cf5a141
  
     list_for_each_entry_safe(struct vrend_fence, fence, &retired_fences, fences) {
        struct vrend_context *ctx = fence->ctx;
-@@ -13523,6 +13634,9 @@ void vrend_renderer_check_fences(void)
+@@ -13530,6 +13641,9 @@ void vrend_renderer_check_fences(void)
  
        free_fence_locked(fence);
     }
@@ -338,7 +338,7 @@ index ead8286a8499f2333c44453106f4ba21943ae4b3..0963f838ac05f47181da989a6cf5a141
  }
  
  static bool vrend_get_one_query_result(GLuint query_id, bool use_64, uint64_t *result)
-@@ -13638,9 +13752,13 @@ static bool vrend_hw_switch_context_with_sub(struct vrend_context *ctx, int sub_
+@@ -13645,9 +13759,13 @@ static bool vrend_hw_switch_context_with_sub(struct vrend_context *ctx, int sub_
     return true;
  }
  
@@ -353,7 +353,7 @@ index ead8286a8499f2333c44453106f4ba21943ae4b3..0963f838ac05f47181da989a6cf5a141
        if (!vrend_hw_switch_context_with_sub(query->ctx, query->sub_ctx_id)) {
           virgl_warn("Failed to switch to context (%d) with sub (%d) for query %u\n",
                        query->ctx->ctx_id, query->sub_ctx_id, query->id);
-@@ -13656,6 +13774,11 @@ static void vrend_renderer_check_queries(void)
+@@ -13663,6 +13781,11 @@ static void vrend_renderer_check_queries(void)
                  !list_is_empty(&vrend_state.waiting_query_list));
  }
  

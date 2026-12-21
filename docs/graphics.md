@@ -336,9 +336,11 @@ inheritance info of a primary command buffer, of one that continues no render
 pass, or of one that names a render pass. A valid call pays integer compares on
 values its handler already reads; the limits are the physical device's, copied
 when the device is created.
-`vkCreatePipelineCache` ignores guest data and `vkGetPipelineCacheData` returns
-an empty cache so guests cannot feed serialized pipelines to the host driver
-(guest SPIR-V still enters SPIR-V-to-NIR).
+`vkCreatePipelineCache` ignores guest data, so guests cannot feed serialized
+pipelines to the host driver (guest SPIR-V still enters SPIR-V-to-NIR), and
+`vkGetPipelineCacheData` returns the host driver's data for the cache: only
+what the host's own compiles put there, growing as pipelines are compiled
+through it, so a guest that stores the blob has something new to store.
 
 ### Host-visible memory is bounded by the blob aperture
 

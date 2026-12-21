@@ -71,10 +71,10 @@ index c695f2f76a4c090a4e1f93d26b7bafee1ea01a16..e2c07157d4e418e6a9562f0d90b38bba
  VIRGL_EXPORT int virgl_renderer_resource_get_info_ext(int res_handle,
                                                        struct virgl_renderer_resource_info_ext *info);
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index c584ebe2094826e45811727ce13438e1561b3be7..0b2f52efabb8de715ce7aac2430ad7f92a754903 100644
+index 1557644c73d85ffbaa63cd9449d676c924e21f3e..7ee356aa5b0b6ea4263f988bbbebcc97a22ca731 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
-@@ -15788,7 +15788,8 @@ vrend_renderer_resource_d3d11_texture2d(struct pipe_resource *pres, void **d3d_t
+@@ -15795,7 +15795,8 @@ vrend_renderer_resource_d3d11_texture2d(struct pipe_resource *pres, void **d3d_t
  }
  
  int
@@ -84,7 +84,7 @@ index c584ebe2094826e45811727ce13438e1561b3be7..0b2f52efabb8de715ce7aac2430ad7f9
  {
  #ifdef ENABLE_METAL
     struct vrend_resource *res = (struct vrend_resource *)pres;
-@@ -15823,7 +15824,7 @@ vrend_renderer_resource_metal_texture(struct pipe_resource *pres, void **texture
+@@ -15830,7 +15831,7 @@ vrend_renderer_resource_metal_texture(struct pipe_resource *pres, void **texture
     }
  
     const int ret = virgl_egl_texture_metal_object(egl, res->target, res->gl_id,
@@ -93,7 +93,7 @@ index c584ebe2094826e45811727ce13438e1561b3be7..0b2f52efabb8de715ce7aac2430ad7f9
  
     /* A presenter keeps the texture after the resource is gone, and a texture
      * over an exporter's pages reads them until it is released: it holds the
-@@ -15836,6 +15837,7 @@ vrend_renderer_resource_metal_texture(struct pipe_resource *pres, void **texture
+@@ -15843,6 +15844,7 @@ vrend_renderer_resource_metal_texture(struct pipe_resource *pres, void **texture
     return ret;
  #else
     (void)pres;

@@ -126,7 +126,7 @@ index adb8f10c99c58846f54d8a2301e4997b16f11ac0..4688497514405d3bef349855665e28fc
                                      (struct vrend_renderer_resource_info *)info);
  
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index 95ebb2e113b07e7d501d4eddf457db072a2cb34e..ead8286a8499f2333c44453106f4ba21943ae4b3 100644
+index a2439ddfabe8353e3495a30ad52094ed15db7fb6..ef09f1db4e89747da5ddf00d0e29345788c09d82 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
 @@ -367,6 +367,8 @@ struct global_renderer_state {
@@ -150,7 +150,7 @@ index 95ebb2e113b07e7d501d4eddf457db072a2cb34e..ead8286a8499f2333c44453106f4ba21
           if (!res || !res->gl_id) {
              vrend_resource_reference((struct vrend_resource **)&ctx->sub->ib.buffer, NULL);
              vrend_report_context_error(ctx, VIRGL_ERROR_CTX_ILLEGAL_RESOURCE, res_handle);
-@@ -8849,6 +8854,43 @@ static int vrend_packed_yuv_describe(const struct vrend_renderer_resource_create
+@@ -8856,6 +8861,43 @@ static int vrend_packed_yuv_describe(const struct vrend_renderer_resource_create
     return 0;
  }
  
@@ -194,7 +194,7 @@ index 95ebb2e113b07e7d501d4eddf457db072a2cb34e..ead8286a8499f2333c44453106f4ba21
  static int check_resource_valid(const struct vrend_renderer_resource_create_args *args,
                                  char errmsg[256])
  {
-@@ -9010,6 +9052,21 @@ static int check_resource_valid(const struct vrend_renderer_resource_create_args
+@@ -9017,6 +9059,21 @@ static int check_resource_valid(const struct vrend_renderer_resource_create_args
        }
  #endif
  
@@ -216,7 +216,7 @@ index 95ebb2e113b07e7d501d4eddf457db072a2cb34e..ead8286a8499f2333c44453106f4ba21
        if (args->target == PIPE_TEXTURE_2D ||
            args->target == PIPE_TEXTURE_RECT ||
            args->target == PIPE_TEXTURE_CUBE ||
-@@ -9748,6 +9805,7 @@ vrend_resource_create(const struct vrend_renderer_resource_create_args *args)
+@@ -9755,6 +9812,7 @@ vrend_resource_create(const struct vrend_renderer_resource_create_args *args)
  
     vrend_renderer_resource_copy_args(args, gr);
     gr->storage_bits = VREND_STORAGE_GUEST_MEMORY;
@@ -224,7 +224,7 @@ index 95ebb2e113b07e7d501d4eddf457db072a2cb34e..ead8286a8499f2333c44453106f4ba21
  
     if (args->flags & VIRGL_RESOURCE_Y_0_TOP)
        gr->y_0_top = true;
-@@ -9985,7 +10043,11 @@ vrend_renderer_resource_create_once(const struct vrend_renderer_resource_create_
+@@ -9992,7 +10050,11 @@ vrend_renderer_resource_create_once(const struct vrend_renderer_resource_create_
     if (gr->packed_yuv && gr->packed_yuv->biplanar && !image_oes)
        gr->packed_yuv->planes_only = true;
  
@@ -237,7 +237,7 @@ index 95ebb2e113b07e7d501d4eddf457db072a2cb34e..ead8286a8499f2333c44453106f4ba21
        ret = vrend_resource_alloc_buffer(gr, args->flags);
     } else if (gr->packed_yuv && gr->packed_yuv->planes_only) {
        ret = vrend_packed_yuv_alloc_name(gr);
-@@ -10476,6 +10538,8 @@ void vrend_resource_sync_shm_import(struct vrend_resource *res)
+@@ -10483,6 +10545,8 @@ void vrend_resource_sync_shm_import(struct vrend_resource *res)
  void vrend_renderer_resource_destroy(struct vrend_resource *res)
  {
     vrend_state.resources_destroyed++;
@@ -246,7 +246,7 @@ index 95ebb2e113b07e7d501d4eddf457db072a2cb34e..ead8286a8499f2333c44453106f4ba21
     if (res->packed_yuv) {
        for (unsigned i = 0; i < ARRAY_SIZE(res->packed_yuv->plane); i++)
           vrend_resource_reference(&res->packed_yuv->plane[i], NULL);
-@@ -11950,6 +12014,14 @@ static int vrend_renderer_transfer_internal(struct vrend_context *ctx,
+@@ -11957,6 +12021,14 @@ static int vrend_renderer_transfer_internal(struct vrend_context *ctx,
        return EINVAL;
     }
  
@@ -261,7 +261,7 @@ index 95ebb2e113b07e7d501d4eddf457db072a2cb34e..ead8286a8499f2333c44453106f4ba21
     switch (transfer_mode) {
     case VIRGL_TRANSFER_TO_HOST:
        return vrend_renderer_transfer_write_iov(ctx, res, iov, num_iovs, info);
-@@ -11969,7 +12041,7 @@ int vrend_renderer_transfer_iov(struct vrend_context *ctx,
+@@ -11976,7 +12048,7 @@ int vrend_renderer_transfer_iov(struct vrend_context *ctx,
  {
     struct vrend_resource *res;
  
@@ -270,7 +270,7 @@ index 95ebb2e113b07e7d501d4eddf457db072a2cb34e..ead8286a8499f2333c44453106f4ba21
     if (!res) {
        vrend_report_context_error(ctx, VIRGL_ERROR_CTX_ILLEGAL_RESOURCE, dst_handle);
        return EINVAL;
-@@ -15067,6 +15139,9 @@ void *vrend_renderer_get_cursor_contents(struct pipe_resource *pres,
+@@ -15074,6 +15146,9 @@ void *vrend_renderer_get_cursor_contents(struct pipe_resource *pres,
     int size;
     unsigned h;
  
@@ -280,7 +280,7 @@ index 95ebb2e113b07e7d501d4eddf457db072a2cb34e..ead8286a8499f2333c44453106f4ba21
     if (res->base.width0 > 128 || res->base.height0 > 128)
        return NULL;
  
-@@ -15219,7 +15294,18 @@ void vrend_renderer_detach_res_ctx(struct vrend_context *ctx,
+@@ -15226,7 +15301,18 @@ void vrend_renderer_detach_res_ctx(struct vrend_context *ctx,
     vrend_ctx_resource_remove(ctx->res_hash, res->res_id);
  }
  
@@ -299,7 +299,7 @@ index 95ebb2e113b07e7d501d4eddf457db072a2cb34e..ead8286a8499f2333c44453106f4ba21
  {
     return vrend_ctx_resource_lookup(ctx->res_hash, res_handle);
  }
-@@ -15233,6 +15319,11 @@ void vrend_context_set_debug_flags(struct vrend_context *ctx, const char *flagst
+@@ -15240,6 +15326,11 @@ void vrend_context_set_debug_flags(struct vrend_context *ctx, const char *flagst
     }
  }
  
@@ -311,7 +311,7 @@ index 95ebb2e113b07e7d501d4eddf457db072a2cb34e..ead8286a8499f2333c44453106f4ba21
  void vrend_renderer_resource_get_info(struct pipe_resource *pres,
                                        struct vrend_renderer_resource_info *info)
  {
-@@ -15253,6 +15344,9 @@ void vrend_renderer_resource_get_info(struct pipe_resource *pres,
+@@ -15260,6 +15351,9 @@ void vrend_renderer_resource_get_info(struct pipe_resource *pres,
  uint64_t
  vrend_renderer_resource_storage_size(struct pipe_resource *pres)
  {

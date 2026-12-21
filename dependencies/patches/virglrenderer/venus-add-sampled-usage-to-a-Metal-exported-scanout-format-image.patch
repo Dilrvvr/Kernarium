@@ -1,0 +1,111 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 04:46:27 +0900
+Subject: [PATCH] venus: add sampled usage to a Metal-exported scanout-format
+ image
+
+The renderer presents a scanout by sampling the Metal texture of its
+image, and Metal lets a shader read a texture only when it was created
+with shader-read usage. The driver gives an image that usage when its
+Vulkan usage has a sampled, transfer-source, input-attachment or
+storage bit.
+
+An image the renderer exports as a Metal texture is now also created
+with VK_IMAGE_USAGE_SAMPLED_BIT when it is a single-sample, one-layer
+2D image in one of the formats the host's scanout pass reads as float
+(B8G8R8A8 and R8G8B8A8 in UNORM and SRGB, A2B10G10R10 and A2R10G10B10
+in UNORM_PACK32) and is not a transient attachment. Every other image
+keeps the usage the guest gave it. The memory requirements that
+vkGetDeviceImageMemoryRequirements reports for such a create info are
+those of the image vkCreateImage makes.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/venus/vkr_image.c | 60 +++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 60 insertions(+)
+
+diff --git a/src/venus/vkr_image.c b/src/venus/vkr_image.c
+index 524bf17bd44c743a87a83b96477d8e263e7edcc9..6a61ee266302ee91258edaef270c1df1e7400fd2 100644
+--- a/src/venus/vkr_image.c
++++ b/src/venus/vkr_image.c
+@@ -43,6 +43,49 @@ vkr_image_should_export_metal_texture(
+           (external_info && external_info->handleTypes);
+ }
+ 
++/* The formats the host's scanout pass reads as float: the unsigned-normalised
++ * 8-bit and 10-bit ones, which Metal names BGRA8Unorm, BGRA8Unorm_sRGB,
++ * RGBA8Unorm, RGBA8Unorm_sRGB, RGB10A2Unorm and BGR10A2Unorm.
++ */
++static bool
++vkr_image_format_is_scanout_readable(VkFormat format)
++{
++   switch (format) {
++   case VK_FORMAT_B8G8R8A8_UNORM:
++   case VK_FORMAT_B8G8R8A8_SRGB:
++   case VK_FORMAT_R8G8B8A8_UNORM:
++   case VK_FORMAT_R8G8B8A8_SRGB:
++   case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
++   case VK_FORMAT_A2R10G10B10_UNORM_PACK32:
++      return true;
++   default:
++      return false;
++   }
++}
++
++/* The usage an image that is exported as a Metal texture gains.  The host
++ * presents a scanout by sampling its Metal texture, and Metal lets a shader
++ * read a texture only if it was created with shader-read usage.  The driver
++ * gives an image that usage when its Vulkan usage has a sampled,
++ * transfer-source, input-attachment or storage bit, and an image created for
++ * scanout may have a colour attachment alone.  A single-sample, one-layer 2D
++ * image in a format the scanout pass reads is therefore also created sampled
++ * (a transient attachment takes no usage besides attachments, and is never a
++ * scanout).
++ */
++static VkImageUsageFlags
++vkr_image_metal_export_usage(const VkImageCreateInfo *create_info)
++{
++   if (create_info->imageType != VK_IMAGE_TYPE_2D ||
++       create_info->samples != VK_SAMPLE_COUNT_1_BIT ||
++       create_info->arrayLayers != 1 ||
++       !vkr_image_format_is_scanout_readable(create_info->format) ||
++       (create_info->usage & VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT))
++      return 0;
++
++   return VK_IMAGE_USAGE_SAMPLED_BIT;
++}
++
+ /* A bind that cannot publish its native texture repeats as often as the guest
+  * binds one, and the renderer's stderr shares the guest console with whatever
+  * the guest is writing.  Each device therefore reports the first publication
+@@ -122,6 +165,7 @@ vkr_dispatch_vkCreateImage(struct vn_dispatch_context *dispatch,
+    VkExportMetalObjectCreateInfoEXT local_export_info;
+    if (export_metal_texture) {
+       local_create_info = *args->pCreateInfo;
++      local_create_info.usage |= vkr_image_metal_export_usage(args->pCreateInfo);
+       local_export_info = (VkExportMetalObjectCreateInfoEXT) {
+          .sType = VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECT_CREATE_INFO_EXT,
+          .pNext = local_create_info.pNext,
+@@ -470,6 +514,22 @@ vkr_dispatch_vkGetDeviceImageMemoryRequirements(
+    const bool linear =
+       args->pInfo->pCreateInfo->tiling == VK_IMAGE_TILING_LINEAR;
+ 
++   /* The requirements of the image vkCreateImage makes: one that is exported
++    * as a Metal texture has the usage vkr_image_metal_export_usage adds. */
++   VkDeviceImageMemoryRequirements local_info;
++   VkImageCreateInfo local_create_info;
++   if (vkr_image_should_export_metal_texture(dev, args->pInfo->pCreateInfo)) {
++      const VkImageUsageFlags usage =
++         vkr_image_metal_export_usage(args->pInfo->pCreateInfo);
++      if (usage & ~args->pInfo->pCreateInfo->usage) {
++         local_create_info = *args->pInfo->pCreateInfo;
++         local_create_info.usage |= usage;
++         local_info = *args->pInfo;
++         local_info.pCreateInfo = &local_create_info;
++         args->pInfo = &local_info;
++      }
++   }
++
+    vn_replace_vkGetDeviceImageMemoryRequirements_args_handle(args);
+    vk->GetDeviceImageMemoryRequirements(args->device, args->pInfo,
+                                         args->pMemoryRequirements);

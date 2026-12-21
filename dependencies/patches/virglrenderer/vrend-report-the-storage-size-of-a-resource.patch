@@ -63,10 +63,10 @@ index 05a5be041e4867fbdbf5c211e82dd7d6d71ab6e4..4f87119a0a1d47384f8130a85fedf745
  
  /* reset the rendererer - destroy all contexts and resource */
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index b857eae057000834aa7257e0d7ddeb5709552e53..d455f151c2e8304ccd711760d0f5d833a8a3021e 100644
+index 8304760e60212758aaf93ffdb4e2e6288dc57282..dcfe5bff9e17381659b5d6e11d5f20635db4144b 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
-@@ -15247,6 +15247,37 @@ void vrend_renderer_resource_get_info(struct pipe_resource *pres,
+@@ -15254,6 +15254,37 @@ void vrend_renderer_resource_get_info(struct pipe_resource *pres,
     info->stride = util_format_get_nblocksx(res->base.format, u_minify(res->base.width0, 0)) * elsize;
  }
  
