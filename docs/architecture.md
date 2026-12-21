@@ -350,6 +350,28 @@ executor's TLB and `StaticGuestMemory::fetch`.
   entries and instructions (`cpu/arm64/aot/aot_entry_loop.hpp`) so interrupts,
   shootdowns and stops are polled promptly; the JIT host refuses AOT while any
   vCPU holds a reservation. FP/SIMD runs under guest `FPCR`/`FPSR`.
+- **Illegal instruction:** The host runs the I8MM instructions of rewritten code
+  natively. Only a host without FEAT_I8MM installs a SIGILL handler (decided at
+  a boot's first entry); a host with it leaves SIGILL alone and its entries do
+  no extra work. There, a trap whose saved syndrome is exactly the undefined
+  instruction, at one of those words, taken on the stack of an entry in
+  progress, is the guest's illegal instruction at that guest address, for that
+  vCPU thread alone, on both engines (`Reason::illegal`; the engine never steps
+  it). An executor leases one slot of a fixed table at its first entry and
+  keeps it until its binder is destroyed, so the limit (256) is the live
+  executors that have entered, not the entries running at one time; with no
+  slot free, or inside an entry of the same executor, there is no AOT entry and
+  the engine runs the code itself. The handler matches the saved stack against
+  the frames of the slots in use before it reads anything through it, and marks
+  the nearest only. It reads no thread-local data and allocates nothing. Every other SIGILL goes to the disposition in place
+  before, published once per install with its mask and flags (`SA_RESTART`
+  included): a handler is called, a sent signal that was ignored stays ignored,
+  and the default ends the process, as does an ignored trap of any
+  instruction-trap class (which would otherwise run again for ever). The
+  accepted residual is a signal sent from another thread that arrives by
+  interrupt on a core whose last trap was an undefined instruction: on one of
+  those words it is taken as the trap, and elsewhere, under a default or
+  ignored disposition, it takes the path of a trap.
 - **Diagnostics isolation:** `UML_AOT_DIAGNOSTICS` (default off) compiles
   separate instrumented AOT and MMU targets; product targets carry none
   (enforced by `scripts/check-no-aot-diagnostics.py`), and vCPU threads never
