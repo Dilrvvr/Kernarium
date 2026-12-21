@@ -4070,6 +4070,10 @@ class SessionLauncher(unittest.TestCase):
     VULKAN_SETTINGS_FILE = OVERLAY / "etc/vulkan/loader_settings.d/vk_loader_settings.json"
     VULKAN_SETTINGS_TEXT = VULKAN_SETTINGS_FILE.read_text()
 
+    # The SHA-256 of each text the settings file has had, oldest first; the last is the tracked file's.
+    # A new text adds a line and keeps the earlier ones, which a person's folder may still hold.
+    VULKAN_SETTINGS_DIGESTS = ("f1d1475fd478ebb3fb5e2775f615f153246336eb4cc9f005bd536ce177bf120f",)
+
     def vulkan_settings(self) -> Path:
         source = self.directory / "image/vk_loader_settings.json"
         write(source, self.VULKAN_SETTINGS_TEXT)
@@ -4078,10 +4082,14 @@ class SessionLauncher(unittest.TestCase):
 
     def test_vulkan_loader_settings_disable_gamescope_wsi_for_steam_ui_only(self) -> None:
         config = json.loads(self.VULKAN_SETTINGS_TEXT)
-        self.assertNotIn("settings", config)
+        # No global "settings", which every other program would read.
+        self.assertEqual(sorted(config), ["file_format_version", "settings_array"])
+        # The loader ignores a whole file without the version.
+        self.assertEqual(config["file_format_version"], "1.0.1")
         entries = config["settings_array"]
         self.assertEqual(len(entries), 1)
         entry = entries[0]
+        self.assertEqual(sorted(entry), ["app_keys", "layers"])
         self.assertEqual(
             entry["app_keys"],
             [
@@ -4094,8 +4102,8 @@ class SessionLauncher(unittest.TestCase):
             entry["layers"],
             [
                 {
-                    "name": "VK_LAYER_FROG_gamescope_wsi_x86_64",
-                    "path": "/usr/share/vulkan/implicit_layer.d/VkLayer_FROG_gamescope_wsi.x86_64.json",
+                    "name": WSI_LAYER,
+                    "path": "/" + WSI_MANIFEST,
                     "treat_as_implicit_manifest": True,
                     "control": "off",
                 },
@@ -4134,6 +4142,88 @@ class SessionLauncher(unittest.TestCase):
         installed.symlink_to(self.directory / "theirs.json")
         self.assertFalse(session_launcher.install_vulkan_loader_settings(self.directory))
         self.assertTrue(installed.is_symlink())
+
+    def test_each_start_of_the_client_finds_the_vulkan_loader_settings_in_place(self) -> None:
+        installed = self.vulkan_settings()
+        self.signed_in()
+        found: list[bool] = []
+        start = session_launcher.start
+
+        def starting(argv, **options):
+            found.append(installed.is_file() and installed.read_text() == self.VULKAN_SETTINGS_TEXT)
+            installed.unlink(missing_ok=True)  # the next start must place it again
+            return start(argv, **options)
+
+        self.runs = [{"visible_after": 1, "polls": 4, "code": 42}, {"visible_after": 1}]
+        with mock.patch.object(session_launcher, "start", starting):
+            self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(found, [True, True])
+
+    @unittest.skipIf(os.geteuid() == 0, "root writes into a folder without write permission")
+    def test_a_vulkan_settings_folder_that_cannot_be_written_does_not_hold_the_client_back(
+        self,
+    ) -> None:
+        installed = self.vulkan_settings()
+        self.signed_in()
+        installed.parent.mkdir(parents=True)
+        installed.parent.chmod(0o555)
+        self.addCleanup(installed.parent.chmod, 0o755)
+        self.runs = [{"visible_after": 1}]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(len(self.commands), 1)
+        self.assertFalse(installed.exists())
+
+    def test_a_vulkan_settings_file_of_the_person_under_that_name_is_left_as_it_is(self) -> None:
+        installed = self.vulkan_settings()
+        installed.parent.mkdir(parents=True)
+        earlier = self.VULKAN_SETTINGS_TEXT.replace('"1.0.1"', '"1.0.0"')
+        digest = hashlib.sha256(earlier.encode()).hexdigest()
+        for name, make in (
+            ("a file of their own", lambda: installed.write_text("{}\n")),
+            (
+                "the shipped text, edited",
+                lambda: installed.write_text(earlier.replace("off", "on")),
+            ),
+            ("an earlier text, edited", lambda: installed.write_text(earlier + " ")),
+            ("a link", lambda: installed.symlink_to(self.directory / "theirs.json")),
+            ("a folder", lambda: installed.mkdir()),
+        ):
+            with (
+                self.subTest(name),
+                mock.patch.object(
+                    session_launcher, "EARLIER_VULKAN_LOADER_SETTINGS", frozenset({digest})
+                ),
+            ):
+                make()
+                before = tree_entry(installed)
+                self.assertFalse(session_launcher.install_vulkan_loader_settings(self.directory))
+                self.assertEqual(tree_entry(installed), before)
+                installed.rmdir() if before[0] == "dir" else installed.unlink()
+
+    def test_no_image_file_places_no_vulkan_settings(self) -> None:
+        installed = self.vulkan_settings()
+        session_launcher.VULKAN_LOADER_SETTINGS.unlink()
+        self.assertFalse(session_launcher.install_vulkan_loader_settings(self.directory))
+        self.assertFalse(installed.parent.exists())
+
+    def test_a_changed_vulkan_settings_file_lists_the_texts_it_replaces(self) -> None:
+        current = hashlib.sha256(self.VULKAN_SETTINGS_FILE.read_bytes()).hexdigest()
+        self.assertEqual(
+            self.VULKAN_SETTINGS_DIGESTS[-1],
+            current,
+            "the settings file changed: add its digest to VULKAN_SETTINGS_DIGESTS, keep the earlier"
+            " ones, and list the one it replaces in EARLIER_VULKAN_LOADER_SETTINGS"
+            " (kernarium-steam.py)",
+        )
+        replaced = frozenset(self.VULKAN_SETTINGS_DIGESTS[:-1])
+        self.assertLessEqual(
+            replaced - {current},
+            session_launcher.EARLIER_VULKAN_LOADER_SETTINGS,
+            "a copy of an earlier text in a person's folder would shadow the image's file",
+        )
+        self.assertLessEqual(session_launcher.EARLIER_VULKAN_LOADER_SETTINGS, replaced)
+        for digest in self.VULKAN_SETTINGS_DIGESTS:
+            self.assertRegex(digest, r"^[0-9a-f]{64}$")
 
     REGISTRY = (
         '"Registry"\n{\n\t"HKCU"\n\t{\n\t\t"Software"\n\t\t{\n\t\t\t"Valve"\n\t\t\t{\n\t\t\t\t"Steam"\n'
