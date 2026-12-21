@@ -83,6 +83,12 @@ FONT_RULE_MARK = "Managed by kernarium-steam"
 # the digest of its old text here, so that the copies of the earlier image are replaced; every other copy under
 # the name is the person's, edited or not.
 EARLIER_FONT_RULES: frozenset[str] = frozenset()
+# The Vulkan Loader settings that turn Gamescope's WSI layer off for Steam's own UI processes alone,
+# leaving ENABLE_GAMESCOPE_WSI=1 intact for launched games. Steam's runtime shares the user's ~/.config
+# directory, not the host's /etc/vulkan.
+VULKAN_LOADER_SETTINGS = Path("/etc/vulkan/loader_settings.d/vk_loader_settings.json")
+USER_VULKAN_LOADER_SETTINGS = ".config/vulkan/loader_settings.d"
+EARLIER_VULKAN_LOADER_SETTINGS: frozenset[str] = frozenset()
 # Where the language the person chose is kept for the next boot.
 SYSTEM_STATE = system.STATE
 ZONEINFO = system.ZONEINFO
@@ -710,6 +716,32 @@ def install_font_rule(home: Path, rule: Path | None = None) -> bool:
         return False
 
 
+def install_vulkan_loader_settings(home: Path, settings: Path | None = None) -> bool:
+    """Place the image's Vulkan Loader settings where Steam's runtime reads them.
+
+    A copy is replaced only when its text is one that an image shipped (this image's own, or one of
+    EARLIER_VULKAN_LOADER_SETTINGS): a file under that name that the person made or edited, and a link,
+    all stay. A file that cannot be read or written does not hold up Steam's start.
+    """
+    settings = VULKAN_LOADER_SETTINGS if settings is None else settings
+    try:
+        text = system.read_file(settings.parent, settings.name)
+        if text is None:
+            return False
+        directory = home / USER_VULKAN_LOADER_SETTINGS
+        directory.mkdir(parents=True, exist_ok=True)
+        if os.path.lexists(directory / settings.name):
+            present = system.read_file(directory, settings.name)
+            if present is None or (
+                present != text
+                and hashlib.sha256(present.encode()).hexdigest() not in EARLIER_VULKAN_LOADER_SETTINGS
+            ):
+                return False
+        return system.write_state(directory, settings.name, text)
+    except OSError:
+        return False
+
+
 def record_first_start(home: Path) -> None:
     record = home / FIRST_START_RECORD
     record.parent.mkdir(parents=True, exist_ok=True)
@@ -913,6 +945,7 @@ def run_session() -> int:
             keep_marker |= not marker_absent(marker)
             options = launch_options(home, vaapi, pages_complete)
             install_font_rule(home)
+            install_vulkan_loader_settings(home)
             first_start = TEST_OOBE in options
             pages = LogReader(steam / OOBE_LOG) if first_start else None
             try:

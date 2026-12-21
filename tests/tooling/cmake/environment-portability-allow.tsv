@@ -25,3 +25,5 @@ R2	tests/tooling/network/slirp_dns_probe.cpp	uml-dns-probe-(?:alias|v4only|v6onl
 R7	dependencies/patches/talkback/*.patch	^From:	outside contributor's own patch
 R7	dependencies/patches/espeak-ng/*.patch	^From:	outside contributor's own patch
 R7	android/lineage-24/patches/projects/p0034/series/*.patch	^From:	outside contributor's own patch
+R1	tools/rootfs/steam-x86_64/overlay/etc/vulkan/loader_settings.d/vk_loader_settings.json	/home/deck/\.local/share/Steam/(?:steamrt64/(?:steam|steamwebhelper)|ubuntu12_64/gldriverquery)	guest-image path
+R1	tests/tooling/rootfs/test_steam_x86_64_image.py	/home/deck/\.local/share/Steam/(?:steamrt64/(?:steam|steamwebhelper)|ubuntu12_64/gldriverquery)	guest-image path
