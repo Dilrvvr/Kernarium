@@ -70,8 +70,8 @@ struct GamepadGenericLayout: Equatable, Sendable {
         }
     }
 
-    /// The descriptor, with the Record button's report of its own when `record`.
-    func descriptor(record: Bool) -> [UInt8] {
+    /// The descriptor of report 1.
+    func descriptor() -> [UInt8] {
         var d = HIDDescriptor()
         d.usagePage(0x01)
         d.usage(0x05)
@@ -110,26 +110,8 @@ struct GamepadGenericLayout: Equatable, Sendable {
             }
         }
         d.endCollection()
-        if record {
-            // The Record button, as the Consumer page's own usage in a report
-            // of its own, which hid-input turns into KEY_RECORD.
-            d.usagePage(0x0c)
-            d.usage(0x01)
-            d.beginApplication()
-            d.reportID(Int(GamepadGenericLayout.recordReportID))
-            d.logicalMinimum(0)
-            d.logicalMaximum(1)
-            d.usage(0xb2)
-            d.reportSize(1)
-            d.reportCount(1)
-            d.input(.value)
-            d.paddingInput(bits: 7)
-            d.endCollection()
-        }
         return d.bytes
     }
-
-    static let recordReportID: UInt8 = 2
 
     private func axis(_ d: inout HIDDescriptor, usage: Int) {
         d.usagePage(0x01)
@@ -194,18 +176,234 @@ struct GamepadGenericLayout: Equatable, Sendable {
     }
 }
 
-/// The input reports of a plain HID gamepad: its one report, and for an
-/// Xbox controller the Record button's, sent when that button changes.
+/// The input report of a plain HID gamepad.
 struct GamepadGenericEncoder: GamepadReportEncoder {
     var layout: GamepadGenericLayout
-    var record: Bool
 
     mutating func reports(for state: GamepadState, after previous: GamepadState?) -> [[UInt8]] {
-        var reports = [layout.report(for: state)]
-        if record, previous == nil || previous!.buttons.contains(.record) != state.buttons.contains(.record) {
-            reports.append([GamepadGenericLayout.recordReportID, state.buttons.contains(.record) ? 1 : 0])
+        [layout.report(for: state)]
+    }
+}
+
+/// The Bluetooth Xbox Wireless Controller (Model 1914, `045e:0b13`) HID report
+/// descriptor and 17-byte input report (ID 1), plus force feedback output
+/// report (ID 3).
+///
+/// The descriptor is built from the documented HID layout rather than copied
+/// as raw bytes:
+///
+/// - sticks `0x01:0x30`, `0x31`, `0x32`, `0x35`: 16 bits each, 0 through
+///   65535, centered at 32768, y down (bytes 1...8);
+/// - triggers `0x02:0xc5` (Brake) and `0x02:0xc4` (Accelerator): 10 bits,
+///   0 through 1023, padded to 16 bits each (bytes 9...12);
+/// - hat `0x01:0x39`: 4 bits, 1 through 8 clockwise from up (0 neutral),
+///   padded to 8 bits (byte 13);
+/// - buttons `0x09:0x01...0x0f`: 15 contiguous 1-bit slots plus 1 padding bit
+///   (bytes 14...15). Usages 3 and 6 stay 0. Usages 9 and 10 carry the digital
+///   left/right trigger buttons for Android's `Generic.kl` (`BTN_TL2` /
+///   `BTN_TR2`); SDL's `button_map_15` and 17-byte Bluetooth fallback both
+///   ignore them;
+/// - Share/Record `0x0c:0xb2`: 1 bit plus 7 padding bits in byte 16;
+/// - output report 3 (PID `0x0f:0x21`): 9 bytes matching `hid-microsoft.c`'s
+///   `xb1s_ff_report`.
+///
+/// Keeping all 15 button slots contiguous lets SDL3's Xbox One HIDAPI driver
+/// accept the descriptor (`button_count == 15`) and lets both its descriptor
+/// parser (`button_map_15`) and its 17-byte Bluetooth fallback
+/// (`HandleButtons`) read every button, including Guide (`byte 15 & 0x10`)
+/// and Share (`byte 16 & 0x01`).
+struct XboxBluetoothLayout: Equatable, Sendable {
+    static let inputReportID: UInt8 = 1
+    static let outputReportID: UInt8 = 3
+    static let reportSize = 17
+
+    /// Zero-based bit index inside the 15-bit Button Page field (bytes 14...15).
+    static let buttonBits: [(button: GamepadButtons, bit: Int)] = [
+        (.south, 0),  // usage 1:  byte 14 0x01 (A)
+        (.east, 1),  // usage 2:  byte 14 0x02 (B)
+        (.west, 3),  // usage 4:  byte 14 0x08 (X)
+        (.north, 4),  // usage 5:  byte 14 0x10 (Y)
+        (.leftShoulder, 6),  // usage 7:  byte 14 0x40 (LB)
+        (.rightShoulder, 7),  // usage 8:  byte 14 0x80 (RB)
+        (.leftTrigger, 8),  // usage 9:  byte 15 0x01 (LT digital; Android BTN_TL2)
+        (.rightTrigger, 9),  // usage 10: byte 15 0x02 (RT digital; Android BTN_TR2)
+        (.select, 10),  // usage 11: byte 15 0x04 (View / Back)
+        (.start, 11),  // usage 12: byte 15 0x08 (Menu / Start)
+        (.mode, 12),  // usage 13: byte 15 0x10 (Guide / Xbox)
+        (.leftThumbstick, 13),  // usage 14: byte 15 0x20 (L3)
+        (.rightThumbstick, 14),  // usage 15: byte 15 0x40 (R3)
+    ]
+
+    static func descriptor() -> [UInt8] {
+        var d = HIDDescriptor()
+        d.usagePage(0x01)
+        d.usage(0x05)
+        d.beginApplication()
+        d.reportID(Int(inputReportID))
+
+        // Left stick (X, Y)
+        d.usage(0x01)
+        d.beginPhysical()
+        d.usage(0x30)
+        d.usage(0x31)
+        d.logicalMinimum(0)
+        d.logicalMaximum(65535)
+        d.reportCount(2)
+        d.reportSize(16)
+        d.input(.value)
+        d.endCollection()
+
+        // Right stick (Z, Rz)
+        d.usage(0x01)
+        d.beginPhysical()
+        d.usage(0x32)
+        d.usage(0x35)
+        d.logicalMinimum(0)
+        d.logicalMaximum(65535)
+        d.reportCount(2)
+        d.reportSize(16)
+        d.input(.value)
+        d.endCollection()
+
+        // Triggers: Brake (left) and Accelerator (right), 10 bits in 16 bits.
+        for usage in [0xc5, 0xc4] {
+            d.usagePage(0x02)
+            d.usage(usage)
+            d.logicalMinimum(0)
+            d.logicalMaximum(1023)
+            d.reportCount(1)
+            d.reportSize(10)
+            d.input(.value)
+            d.logicalMinimum(0)
+            d.logicalMaximum(0)
+            d.paddingInput(bits: 6)
         }
-        return reports
+
+        // Hat switch (1...8 clockwise from up, 0 neutral / null state).
+        d.usagePage(0x01)
+        d.usage(0x39)
+        d.logicalMinimum(1)
+        d.logicalMaximum(8)
+        d.physicalMinimum(0)
+        d.physicalMaximum(315)
+        d.unit(0x14)
+        d.reportSize(4)
+        d.reportCount(1)
+        d.input([.value, .nullState])
+        d.logicalMinimum(0)
+        d.logicalMaximum(0)
+        d.physicalMinimum(0)
+        d.physicalMaximum(0)
+        d.unit(0)
+        d.paddingInput(bits: 4)
+
+        // 15 contiguous button slots (usages 1...15) + 1 padding bit.
+        d.usagePage(0x09)
+        d.usageRange(1, 15)
+        d.logicalMinimum(0)
+        d.logicalMaximum(1)
+        d.reportSize(1)
+        d.reportCount(15)
+        d.input(.value)
+        d.logicalMinimum(0)
+        d.logicalMaximum(0)
+        d.paddingInput(bits: 1)
+
+        // Share / Record button (Consumer Record, 0x0c:0x00b2) + 7 padding bits.
+        d.usagePage(0x0c)
+        d.usage(0xb2)
+        d.logicalMinimum(0)
+        d.logicalMaximum(1)
+        d.reportCount(1)
+        d.reportSize(1)
+        d.input(.value)
+        d.logicalMinimum(0)
+        d.logicalMaximum(0)
+        d.paddingInput(bits: 7)
+
+        // Output report 3: force feedback (hid-microsoft.c xb1s_ff_report).
+        d.usagePage(0x0f)
+        d.usage(0x21)
+        d.reportID(Int(outputReportID))
+        d.beginLogical()
+        d.usage(0x97)
+        d.logicalMinimum(0)
+        d.logicalMaximum(1)
+        d.reportSize(4)
+        d.reportCount(1)
+        d.output(.value)
+        d.logicalMinimum(0)
+        d.logicalMaximum(0)
+        d.paddingOutput(bits: 4)
+        d.usage(0x70)
+        d.logicalMinimum(0)
+        d.logicalMaximum(100)
+        d.reportSize(8)
+        d.reportCount(4)
+        d.output(.value)
+        d.usage(0x50)
+        d.unit(0x1001)
+        d.unitExponent(0x0e)
+        d.logicalMinimum(0)
+        d.logicalMaximum(255)
+        d.reportSize(8)
+        d.reportCount(1)
+        d.output(.value)
+        d.usage(0xa7)
+        d.logicalMinimum(0)
+        d.logicalMaximum(255)
+        d.reportSize(8)
+        d.reportCount(1)
+        d.output(.value)
+        d.unit(0)
+        d.unitExponent(0)
+        d.usage(0x7c)
+        d.logicalMinimum(0)
+        d.logicalMaximum(255)
+        d.reportSize(8)
+        d.reportCount(1)
+        d.output(.value)
+        d.endCollection()
+
+        d.endCollection()
+        return d.bytes
+    }
+
+    static func report(for state: GamepadState) -> [UInt8] {
+        var report = [UInt8](repeating: 0, count: reportSize)
+        report[0] = inputReportID
+        writeAxis(state.leftStick.x, to: &report, at: 1)
+        writeAxis(-state.leftStick.y, to: &report, at: 3)
+        writeAxis(state.rightStick.x, to: &report, at: 5)
+        writeAxis(-state.rightStick.y, to: &report, at: 7)
+        writeTrigger(state.leftTrigger, to: &report, at: 9)
+        writeTrigger(state.rightTrigger, to: &report, at: 11)
+        report[13] = state.directions.hat
+        for (button, bit) in buttonBits where state.buttons.contains(button) {
+            report[14 + bit / 8] |= 1 << UInt8(bit % 8)
+        }
+        if state.buttons.contains(.record) {
+            report[16] = 0x01
+        }
+        return report
+    }
+
+    private static func writeAxis(_ value: Float, to report: inout [UInt8], at offset: Int) {
+        let scaled = UInt16(((value + 1) / 2 * 65535).rounded())
+        report[offset] = UInt8(scaled & 0xff)
+        report[offset + 1] = UInt8(scaled >> 8)
+    }
+
+    private static func writeTrigger(_ value: Float, to report: inout [UInt8], at offset: Int) {
+        let scaled = UInt16((value * 1023).rounded())
+        report[offset] = UInt8(scaled & 0xff)
+        report[offset + 1] = UInt8(scaled >> 8)
+    }
+}
+
+struct XboxBluetoothEncoder: GamepadReportEncoder {
+    mutating func reports(for state: GamepadState, after previous: GamepadState?) -> [[UInt8]] {
+        [XboxBluetoothLayout.report(for: state)]
     }
 }
 
@@ -229,13 +427,13 @@ public struct GenericProfile: GamepadProfile {
     public func create(slot: Int) -> GamepadCreate {
         GamepadCreate(
             slot: slot, bus: 3, vendor: 0, product: 0, version: 0, name: GamepadNames.deviceName(name),
-            uniq: "kernarium-gamepad-\(slot)", descriptor: layout.descriptor(record: false))
+            uniq: "kernarium-gamepad-\(slot)", descriptor: layout.descriptor())
     }
 
     public func featureReport(number: UInt8, slot: Int) -> [UInt8]? { nil }
 
     public func makeEncoder() -> any GamepadReportEncoder {
-        GamepadGenericEncoder(layout: layout, record: false)
+        GamepadGenericEncoder(layout: layout)
     }
 
     public func decodeOutput(_ report: [UInt8]) -> GamepadOutputEffects { GamepadOutputEffects() }
@@ -243,8 +441,10 @@ public struct GenericProfile: GamepadProfile {
 
 /// An Xbox Wireless Controller (Model 1914) on Bluetooth, which the guest's
 /// hid-microsoft binds: it adds force feedback to what hid-input maps from
-/// the descriptor, so Android sees the stock mapping, with Share as Record
-/// and rumble in the guest.
+/// the descriptor, so Android sees the stock mapping (with Share as Record)
+/// and SDL/Steam's raw hidraw Xbox One HIDAPI driver sees the real 17-byte
+/// report with 15 contiguous button bits, Guide at byte 15 `0x10`, and Share
+/// at byte 16 `0x01`.
 ///
 /// The force feedback report is transcribed from the Linux kernel's
 /// drivers/hid/hid-microsoft.c (GPL-2.0-or-later), whose driver sends it: one
@@ -256,21 +456,19 @@ public struct XboxProfile: GamepadProfile {
 
     public var family: GamepadFamily { .xbox }
 
-    private var layout: GamepadGenericLayout { GamepadGenericLayout(elements: .extended) }
-
     public func create(slot: Int) -> GamepadCreate {
         // The Bluetooth bus and the product hid-microsoft lists. The uniq is
         // text that is no Bluetooth address, so that Android never looks the
         // device up in a Bluetooth stack the image does not have.
         GamepadCreate(
             slot: slot, bus: 5, vendor: 0x045e, product: 0x0b13, version: 0x0100, name: "Xbox Wireless Controller",
-            uniq: "kernarium-gamepad-\(slot)", descriptor: layout.descriptor(record: true))
+            uniq: "kernarium-gamepad-\(slot)", descriptor: XboxBluetoothLayout.descriptor())
     }
 
     public func featureReport(number: UInt8, slot: Int) -> [UInt8]? { nil }
 
     public func makeEncoder() -> any GamepadReportEncoder {
-        GamepadGenericEncoder(layout: layout, record: true)
+        XboxBluetoothEncoder()
     }
 
     public func decodeOutput(_ report: [UInt8]) -> GamepadOutputEffects {

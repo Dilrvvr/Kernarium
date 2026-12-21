@@ -139,6 +139,12 @@ team IDs.
   guest HID relay. `GuestHapticsPlayer.swift` turns the core's haptic shapes
   into Core Haptics patterns for playback. The application supplies the run
   and foreground state and chooses whether to take system gestures.
+  `XboxProfile` emits the real Bluetooth Xbox Wireless Controller
+  (`045e:0b13`) 17-byte input report with 15 contiguous Button Page slots
+  (`0x09:0x01`–`0x0f`, keeping unused `BTN_C` and `BTN_Z` slots 3 and 6 as
+  `Data, Variable` zero bits so SDL's HIDAPI parser accepts the descriptor
+  and matches real hardware), digital L2/R2 on slots 9 and 10, Consumer
+  Record (`0x0c:0x00b2`) in byte 16, and Output Report 3 for rumble.
 - **Hosting controller.** `GuestHostingController` backs the guest display in
   black and applies the application's pointer lock and edge deferral to its
   scene. The application owns orientation and when those preferences apply.
