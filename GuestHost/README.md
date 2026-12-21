@@ -39,7 +39,8 @@ runtime or creating views. The cache lives below the application's cache
 directory and Mesa bounds it. Metal's cache has a separate index limit.
 
 The core package also owns the shared Linux key codes, pointer capture and
-session gesture policy, and the gamepad relay and haptics model.
+session gesture policy, the gamepad relay and haptics model, and the masking
+of identifying values in diagnostic text (`GuestLogMasking`).
 `GuestHostCoreTestSupport` supplies JIT fakes and gamepad relay and haptics
 fixtures to package and hosted tests. In a hosted run the test-support
 framework uses the application's `GuestHostCore` framework. Shared xcconfigs
