@@ -169,17 +169,17 @@ const CrossTable &Binder::cross(unsigned long, std::uint64_t) noexcept
 	return cross_;
 }
 
-EnterResult enter(CpuState &cpu, ::uml::memory::Tlb &, const Hit &,
-	std::uint64_t, const CrossTable &) noexcept
+std::optional<EnterResult> enter(CpuState &cpu, ::uml::memory::Tlb &,
+	const Hit &, std::uint64_t, const CrossTable &) noexcept
 {
 	if (cpu.pc == ic_pc) {
 		++ic_entries;
-		return {Reason::step, 0};
+		return EnterResult{Reason::step, 0};
 	}
 	++tail_entries;
 	cpu.registers[0] = marker;
 	cpu.pc = cpu.registers[2];
-	return {Reason::branch, 2};
+	return EnterResult{Reason::branch, 2};
 }
 
 } // namespace uml::cpu::arm64::aot
