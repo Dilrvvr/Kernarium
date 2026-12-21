@@ -539,7 +539,8 @@ int main(int argc, char **argv)
 	memory.load(rdtscp, {0x0f, 0x01, 0xf9, 0xf4}); // RDTSCP; HLT
 	/* Reads that follow each other in one block, by the instructions they are
 	 * made of, and the blocks a branch makes of the reads around it: each
-	 * block is one translated unit that starts at `unit`. */
+	 * block is one translated unit that starts at `unit`. The code stands
+	 * above the gadget rows' programs, which take the addresses from 2048. */
 	struct Unit {
 		const char *name;
 		unsigned address;
@@ -550,26 +551,26 @@ int main(int argc, char **argv)
 		std::vector<std::uint8_t> bytes;
 	};
 	const std::vector<Unit> units{
-		{"three RDTSC", 2048, 3},
-		{"RDTSC RDTSCP RDTSC", 2112, 3},
-		{"RDTSCP RDTSCP", 2176, 2},
-		{"RDTSC between moves", 2240, 3},
+		{"three RDTSC", 2560, 3},
+		{"RDTSC RDTSCP RDTSC", 2624, 3},
+		{"RDTSCP RDTSCP", 2688, 2},
+		{"RDTSC between moves", 2752, 3},
 		/* test ebx, ebx; jz skip; rdtsc; skip: rdtsc; syscall: the fall-through
 		 * block holds two reads, the branch target one. */
-		{"RDTSC RDTSC behind a branch", 2308, 2},
-		{"RDTSC at a branch target", 2310, 1},
+		{"RDTSC RDTSC behind a branch", 2820, 2},
+		{"RDTSC at a branch target", 2822, 1},
 		/* rdtsc; test ebx, ebx; jz next; next: rdtsc; syscall */
-		{"RDTSC before a branch", 2368, 1},
-		{"RDTSC after a branch", 2374, 1},
+		{"RDTSC before a branch", 2880, 1},
+		{"RDTSC after a branch", 2886, 1},
 	};
 	const std::vector<Code> codes{
-		{2048, {0x0f, 0x31, 0x0f, 0x31, 0x0f, 0x31, 0x0f, 0x05}},
-		{2112, {0x0f, 0x31, 0x0f, 0x01, 0xf9, 0x0f, 0x31, 0x0f, 0x05}},
-		{2176, {0x0f, 0x01, 0xf9, 0x0f, 0x01, 0xf9, 0x0f, 0x05}},
+		{2560, {0x0f, 0x31, 0x0f, 0x31, 0x0f, 0x31, 0x0f, 0x05}},
+		{2624, {0x0f, 0x31, 0x0f, 0x01, 0xf9, 0x0f, 0x31, 0x0f, 0x05}},
+		{2688, {0x0f, 0x01, 0xf9, 0x0f, 0x01, 0xf9, 0x0f, 0x05}},
 		/* rdtsc; mov r8, rax; rdtsc; mov r9, rax; rdtsc; syscall */
-		{2240, {0x0f, 0x31, 0x49, 0x89, 0xc0, 0x0f, 0x31, 0x49, 0x89, 0xc1, 0x0f, 0x31, 0x0f, 0x05}},
-		{2304, {0x85, 0xdb, 0x74, 0x02, 0x0f, 0x31, 0x0f, 0x31, 0x0f, 0x05}},
-		{2368, {0x0f, 0x31, 0x85, 0xdb, 0x74, 0x00, 0x0f, 0x31, 0x0f, 0x05}},
+		{2752, {0x0f, 0x31, 0x49, 0x89, 0xc0, 0x0f, 0x31, 0x49, 0x89, 0xc1, 0x0f, 0x31, 0x0f, 0x05}},
+		{2816, {0x85, 0xdb, 0x74, 0x02, 0x0f, 0x31, 0x0f, 0x31, 0x0f, 0x05}},
+		{2880, {0x0f, 0x31, 0x85, 0xdb, 0x74, 0x00, 0x0f, 0x31, 0x0f, 0x05}},
 	};
 	for (const auto &code : codes)
 		for (std::size_t index = 0; index < code.bytes.size(); ++index)
@@ -618,7 +619,7 @@ int main(int argc, char **argv)
 		} else if (rip == rdtscp) {
 			count_counter_reads(words, reached, rdtscp_reads);
 			rdtscp_words.assign(words, words + reached.size());
-		} else if (rip >= 2048U && rip < 4096U) {
+		} else if (rip >= 2560U && rip < 4096U) {
 			block_words[rip].assign(words, words + reached.size());
 		}
 	});
