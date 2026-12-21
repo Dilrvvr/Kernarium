@@ -962,6 +962,265 @@ void aPhotoNeverTakesTheValuesOfAnOlderTargetOnceANewerOneWasWrittenBeforeIt()
 }
 
 // HM1 of the review: a time over a second agrees only within a percent, so that 2 s is not 1 s of a frame.
+// An automatic exposure settled at 20 ms and ISO 400, and a write that locks it and moves it by `stops` (the lock and the bias
+// are two calls of one target; the lock applies from `sync`, the bias at the first frame the device gives).
+struct BiasedLock {
+    ExposureTracker tracker;
+    std::uint64_t at {start};
+    ExposureReading settled {20'000'000, 400};
+    std::uint64_t written {};
+
+    // The preview has settled before the write: three frames of `settled` at the automatic mode.
+    BiasedLock()
+    {
+        const auto ticket = write(tracker, automatic, start - 2 * second);
+        tracker.reached(ticket, start - 2 * second + 10 * millisecond);
+        for (int step = 0; step < 6; ++step) (void)tracker.resolveFrame(frame(start - second + std::uint64_t(step) * 33 * millisecond, settled, automatic));
+    }
+
+    void lock(double stops, std::uint64_t syncAfter = 100 * millisecond)
+    {
+        written = start;
+        tracker.begin(locked, written);
+        const auto mode = tracker.call(), bias = tracker.call();
+        tracker.movesBy(stops);
+        tracker.reached(mode, written + 10 * millisecond);
+        tracker.reached(bias, written + syncAfter);
+        at = written + syncAfter;
+    }
+
+    ExposureDecision next(ExposureReading reading)
+    {
+        const auto shown = tracker.resolveFrame(frame(at, reading, locked));
+        at += 33 * millisecond;
+        return shown;
+    }
+};
+
+// A lock that comes with a bias is not latched at the exposure the preview had: the frames from the sync time on are still
+// of it for a few frames, and the three that agree there are not a lock at the exposure the bias moves to.
+void aLockWithABiasIsNotLatchedBeforeTheExposureHasMoved()
+{
+    BiasedLock lockedByBias;
+    lockedByBias.lock(-1.0);
+    for (int step = 0; step < 5; ++step)
+        require(lockedByBias.next(lockedByBias.settled).ae == CameraControlState::searching, "frames still at the old exposure latch nothing");
+    // The exposure goes down to half of it (one stop), as the device ramps; the ramp is not latched on its way.
+    const std::uint32_t ramp[] = {380, 340, 300, 270, 240, 220};
+    for (const auto iso : ramp)
+        require(lockedByBias.next({20'000'000, iso}).ae == CameraControlState::searching, "a ramp on its way is searching");
+    require(lockedByBias.next({20'000'000, 205}).ae == CameraControlState::searching, "the first frame at the exposure asked");
+    require(lockedByBias.next({20'000'000, 202}).ae == CameraControlState::searching, "the second");
+    const auto held = lockedByBias.next({20'000'000, 201});
+    require(held.ae == CameraControlState::locked && held.reading.iso == 201, "the third latches the exposure the bias moved it to");
+    require(lockedByBias.next({20'000'000, 400}).reading.iso == 201, "and the lock holds it");
+}
+
+// The device's own limits can leave the exposure short of where the bias moves it: the lock is latched at the end of the wait.
+void aLockWhoseBiasTheDeviceCannotReachIsLatchedAtTheBound()
+{
+    BiasedLock lockedByBias;
+    // +2 stops of 20 ms and ISO 400, with a time and a sensitivity that stop at 33 ms and ISO 640 (1.07 stops).
+    lockedByBias.lock(2.0);
+    const ExposureReading limit {33'333'333, 640};
+    for (int step = 0; step < 6; ++step)
+        require(lockedByBias.next(limit).ae == CameraControlState::searching, "at the device's limit, short of the exposure asked");
+    const std::uint64_t wait = ExposureTracker::waitBound(0, 33'333'333);
+    require(lockedByBias.tracker.resolveFrame(frame(lockedByBias.written + wait, limit, locked)).ae == CameraControlState::searching, "within the wait");
+    const auto held = lockedByBias.tracker.resolveFrame(frame(lockedByBias.written + wait + 1, limit, locked));
+    require(held.ae == CameraControlState::locked && held.reading.iso == 640, "the wait ends it, at what the device holds");
+}
+
+// What the bias moves from is the exposure of the last frames before the sync time, where the preview had not settled before
+// the write, and none where nothing was seen: the lock is then latched as before.
+void theExposureABiasMovesFromIsTheOneOfTheFramesBeforeTheSyncTime()
+{
+    ExposureTracker tracker;
+    tracker.begin(locked, start);
+    const auto ticket = tracker.call();
+    tracker.movesBy(-1.0);
+    tracker.reached(ticket, start + 200 * millisecond);
+    // The frames of the preview from before the sync time: the exposure that moves.
+    for (int step = 0; step < 4; ++step)
+        require(tracker.resolveFrame(frame(start + std::uint64_t(step) * 40 * millisecond, {10'000'000, 800}, locked)).ae == CameraControlState::searching,
+                "before the sync time");
+    std::uint64_t at = start + 200 * millisecond;
+    for (int step = 0; step < 3; ++step, at += 33 * millisecond)
+        require(tracker.resolveFrame(frame(at, {10'000'000, 800}, locked)).ae == CameraControlState::searching, "at the exposure it moves from");
+    for (int step = 0; step < 2; ++step, at += 33 * millisecond)
+        require(tracker.resolveFrame(frame(at, {10'000'000, 400}, locked)).ae == CameraControlState::searching, "one stop on, two frames");
+    const auto held = tracker.resolveFrame(frame(at, {10'000'000, 400}, locked));
+    require(held.ae == CameraControlState::locked && held.reading.iso == 400, "three there");
+    // A bias with nothing seen before it has nothing to move from.
+    ExposureTracker blind;
+    blind.begin(locked, start);
+    const auto call = blind.call();
+    blind.movesBy(-1.0);
+    blind.reached(call, start + 100 * millisecond);
+    std::uint64_t later = start + 100 * millisecond;
+    for (unsigned count = 1; count < ExposureTracker::stableFrames; ++count, later += 33 * millisecond)
+        require(blind.resolveFrame(frame(later, {10'000'000, 800}, locked)).ae == CameraControlState::searching, "counting");
+    require(blind.resolveFrame(frame(later, {10'000'000, 800}, locked)).ae == CameraControlState::locked, "latched as a lock with no bias is");
+}
+
+// A bias too small to move the exposure, and a lock with none, wait for nothing but the frames.
+void aBiasThatMovesNothingIsNotWaitedFor()
+{
+    BiasedLock small;
+    small.lock(0.05);
+    for (unsigned count = 1; count < ExposureTracker::stableFrames; ++count)
+        require(small.next(small.settled).ae == CameraControlState::searching, "counting");
+    require(small.next(small.settled).ae == CameraControlState::locked, "latched by three frames at the exposure that was");
+    BiasedLock plain;
+    plain.lock(0.0);
+    for (unsigned count = 1; count < ExposureTracker::stableFrames; ++count)
+        require(plain.next(plain.settled).ae == CameraControlState::searching, "counting");
+    require(plain.next(plain.settled).ae == CameraControlState::locked, "a lock without a bias is latched as it was");
+    // Nor does the next lock of a bias that was written alone wait on the one before it.
+    BiasedLock again;
+    again.lock(-1.0);
+    for (unsigned count = 0; count < 8; ++count) (void)again.next({20'000'000, 200});
+    again.tracker.begin(locked, again.at);
+    const auto ticket = again.tracker.call();
+    again.tracker.reached(ticket, again.at + 10 * millisecond);
+    again.at += 10 * millisecond;
+    for (unsigned count = 1; count < ExposureTracker::stableFrames; ++count)
+        require(again.next({20'000'000, 200}).ae == CameraControlState::searching, "counting");
+    require(again.next({20'000'000, 200}).ae == CameraControlState::locked, "a lock with no bias of its own is not held back by the earlier one");
+}
+
+// An automatic exposure that a bias moves is waited for by the device's own flag that it adjusts, as before: the readings
+// that stay put for three frames settle it.
+void aBiasOfAnAutomaticExposureIsLeftToTheDevicesFlag()
+{
+    BiasedLock tracked;
+    tracked.written = start;
+    tracked.tracker.begin(automatic, start);
+    const auto ticket = tracked.tracker.call();
+    tracked.tracker.movesBy(-1.0);
+    tracked.tracker.reached(ticket, start + 50 * millisecond);
+    std::uint64_t at = start + 50 * millisecond;
+    ExposureDecision shown;
+    for (unsigned count = 0; count < ExposureTracker::stableFrames; ++count, at += 33 * millisecond)
+        shown = tracked.tracker.resolveFrame(frame(at, tracked.settled, automatic));
+    require(shown.ae == CameraControlState::converged, "three frames at rest settle it, as the device's flag stays out");
+}
+
+// The still of the compensation test is taken while the preview ramps: the lock is latched from frames taken after it, and a
+// photo from before the latch that states another exposure is not stated as the held one.
+void aPhotoTakenBeforeTheLockWasLatchedStatesItsOwnExposure()
+{
+    ExposureTracker tracker;
+    const auto ticket = write(tracker, locked, start);
+    tracker.reached(ticket, start + 100 * millisecond);
+    const ExposureReading held {8'333'333, 100};
+    for (unsigned count = 0; count < ExposureTracker::stableFrames; ++count)
+        (void)tracker.resolveFrame(frame(start + 100 * millisecond + count * 33 * millisecond, held, locked));
+    const std::uint64_t latchedAt = start + 100 * millisecond + 2 * 33 * millisecond;
+    // Taken after the sync time, before the latch, with an exposure that is not the held one.
+    ExposureFrameInput photo = frame(start + 120 * millisecond, {8'333'333, 300}, locked);
+    auto shown = tracker.resolvePhoto(photo);
+    require(shown.ae == CameraControlState::searching && shown.reading.iso == 300 && shown.reading.nanoseconds == 8'333'333,
+            "a photo from before the latch states its own exposure, searching");
+    // The same photo whose own file states the exposure that is held: the held exposure, as the device states it.
+    photo = frame(start + 120 * millisecond, {8'333'333, 103}, locked);
+    photo.attachment = {8'333'333, 100};
+    shown = tracker.resolvePhoto(photo);
+    require(shown.ae == CameraControlState::locked && shown.reading.iso == 100, "where its own file agrees with it, it is the lock's");
+    photo = frame(start + 120 * millisecond, {8'333'333, 100}, locked);
+    photo.attachment = {8'333'333, 0};
+    require(tracker.resolvePhoto(photo).ae == CameraControlState::locked, "a part the file does not state is not held against it");
+    // Taken at the frame that latched it, or after it: the lock's, as the exposure the device holds.
+    shown = tracker.resolvePhoto(frame(latchedAt, {8'333'333, 300}, locked));
+    require(shown.ae == CameraControlState::locked && shown.reading.iso == 100, "a photo from the frame that latched it is the lock's");
+    shown = tracker.resolvePhoto(frame(latchedAt + 33 * millisecond, {8'333'333, 300}, locked));
+    require(shown.ae == CameraControlState::locked && shown.reading.iso == 100, "and so is one after it");
+    // A photo from before the sync time is no part of it, as before.
+    require(tracker.resolvePhoto(frame(start + 50 * millisecond, {8'333'333, 300}, locked)).ae != CameraControlState::locked, "one from before the sync time");
+}
+
+// A device that goes on saying it adjusts its exposure while nothing moves: searching to the end of the wait from where the
+// run began, converged after it where the readings are at rest, and searching again where they are not.
+void anExposureTheDeviceKeepsAdjustingSettlesAtTheBoundWhereTheReadingsAreAtRest()
+{
+    ExposureTracker tracker;
+    const auto ticket = write(tracker, automatic, start);
+    tracker.reached(ticket, start + 10 * millisecond);
+    const std::uint64_t wait = ExposureTracker::waitBound(0, 33'333'333);
+    std::uint64_t at = start + 20 * millisecond;
+    const ExposureReading reading {20'000'000, 100};
+    for (; at <= start + 20 * millisecond + wait; at += 33 * millisecond)
+        require(tracker.resolveFrame(frame(at, reading, automatic, true)).ae == CameraControlState::searching, "adjusting within the wait");
+    ExposureDecision shown;
+    for (unsigned count = 0; count < ExposureTracker::stableFrames; ++count, at += 33 * millisecond)
+        shown = tracker.resolveFrame(frame(at, reading, automatic, true));
+    require(shown.ae == CameraControlState::converged, "past it, with the readings at rest for three frames");
+    require(tracker.resolveFrame(frame(at, reading, automatic, true)).ae == CameraControlState::converged, "and so it stays");
+    // A reading that moves is searching, whatever the wait.
+    require(tracker.resolveFrame(frame(at + 33 * millisecond, {20'000'000, 160}, automatic, true)).ae == CameraControlState::searching, "a move");
+    // The device ends its adjusting, and the next write's wait is counted from the write.
+    require(tracker.resolveFrame(frame(at + 66 * millisecond, {20'000'000, 160}, automatic)).ae != CameraControlState::inactive, "the end of the run");
+    ExposureTracker flicker;
+    const auto next = write(flicker, automatic, start);
+    flicker.reached(next, start);
+    for (std::uint64_t when = start + 33 * millisecond; when < start + 3 * second; when += 33 * millisecond)
+        require(flicker.resolveFrame(frame(when, {20'000'000, (when / (33 * millisecond)) % 2 ? 100u : 130u}, automatic, true)).ae == CameraControlState::searching,
+                "a reading that never rests is searching for as long as the device adjusts");
+}
+
+// The run is the device's, counted from the first frame it said it adjusts: an exposure written long ago is not converged the
+// moment the scene changes.
+void aDeviceThatAdjustsLongAfterTheWriteIsSearchingForTheWait()
+{
+    ExposureTracker tracker;
+    const auto ticket = write(tracker, automatic, start);
+    tracker.reached(ticket, start + 10 * millisecond);
+    const ExposureReading reading {20'000'000, 100};
+    std::uint64_t at = start + 20 * millisecond;
+    for (int step = 0; step < 4; ++step, at += 33 * millisecond) (void)tracker.resolveFrame(frame(at, reading, automatic));
+    at = start + 20 * second;
+    for (int step = 0; step < 6; ++step, at += 33 * millisecond)
+        require(tracker.resolveFrame(frame(at, reading, automatic, true)).ae == CameraControlState::searching, "adjusting again, long after the write");
+    // The same with no write at all: the device's flag is waited for to the bound, and no longer.
+    ExposureTracker bare;
+    std::uint64_t now = start;
+    for (; now < start + ExposureTracker::waitBound(0, 33'333'333); now += 33 * millisecond)
+        require(bare.resolveFrame(frame(now, reading, automatic, true)).ae == CameraControlState::searching, "no write: the device's flag");
+    ExposureDecision shown;
+    for (unsigned count = 0; count < ExposureTracker::stableFrames; ++count, now += 33 * millisecond)
+        shown = bare.resolveFrame(frame(now, reading, automatic, true));
+    require(shown.ae == CameraControlState::converged, "and no longer than the bound");
+    require(bare.resolveFrame(frame(now, reading, automatic)).ae == CameraControlState::converged, "and the end of the flag");
+}
+
+// The white balance the device reports follows the same rule: its flag is waited for to the bound, and it has converged
+// past it where its gains stay put; a lock is a lock.
+void aWhiteBalanceTheDeviceKeepsAdjustingSettlesAtTheBoundWhereTheGainsAreAtRest()
+{
+    WhiteBalanceWatch watch;
+    const std::array<float, 3> gains {1.8f, 1.0f, 1.5f};
+    constexpr std::uint64_t frameTime = 33'333'333;
+    const std::uint64_t wait = ExposureTracker::waitBound(0, frameTime);
+    require(watch.resolve(false, false, gains, start, frameTime) == CameraControlState::converged, "not adjusting");
+    require(watch.resolve(false, true, gains, start, frameTime) == CameraControlState::locked, "a lock");
+    std::uint64_t at = start;
+    for (; at <= start + wait; at += 33 * millisecond)
+        require(watch.resolve(true, false, gains, at, frameTime) == CameraControlState::searching, "adjusting within the wait");
+    CameraControlState shown = CameraControlState::searching;
+    for (unsigned count = 0; count < AdjustmentRun::stableFrames; ++count, at += 33 * millisecond)
+        shown = watch.resolve(true, false, gains, at, frameTime);
+    require(shown == CameraControlState::converged, "past it, with the gains at rest for three frames");
+    require(watch.resolve(true, false, {2.4f, 1.0f, 1.2f}, at, frameTime) == CameraControlState::searching, "gains that move are searching");
+    require(watch.resolve(true, true, {2.4f, 1.0f, 1.2f}, at + 33 * millisecond, frameTime) == CameraControlState::searching, "and a lock does not hide it");
+    for (unsigned count = 0; count < AdjustmentRun::stableFrames; ++count) shown = watch.resolve(true, true, {2.4f, 1.0f, 1.2f}, at + 66 * millisecond, frameTime);
+    require(shown == CameraControlState::locked, "a locked white balance at rest past the bound is locked");
+    // The flag going out ends the run: the next one is waited for again from where it begins.
+    require(watch.resolve(false, false, gains, at + second, frameTime) == CameraControlState::converged, "the flag goes out");
+    require(watch.resolve(true, false, gains, at + 2 * second, frameTime) == CameraControlState::searching, "and a new run is searching");
+    watch.reset();
+    require(watch.resolve(true, false, gains, at + 10 * second, frameTime) == CameraControlState::searching, "as is one after a reset");
+}
+
 void aTimeOverASecondAgreesWithAFrameOnlyWithinAPercent()
 {
     require(!exposureTimeAgrees(2'000'000'000, second) && !exposureTimeAgrees(1'990'000'000, second) && !exposureTimeAgrees(1'500'000'000, second),
@@ -1053,6 +1312,15 @@ int main()
     aLockDoesNotLatchAFrameFromBeforeItsSyncTimeAtAnyAge();
     aWaitThatEndsWithoutAnAnswerStatesNothingAsAsked();
     aPhotoNeverTakesTheValuesOfAnOlderTargetOnceANewerOneWasWrittenBeforeIt();
+    aLockWithABiasIsNotLatchedBeforeTheExposureHasMoved();
+    aLockWhoseBiasTheDeviceCannotReachIsLatchedAtTheBound();
+    theExposureABiasMovesFromIsTheOneOfTheFramesBeforeTheSyncTime();
+    aBiasThatMovesNothingIsNotWaitedFor();
+    aBiasOfAnAutomaticExposureIsLeftToTheDevicesFlag();
+    aPhotoTakenBeforeTheLockWasLatchedStatesItsOwnExposure();
+    anExposureTheDeviceKeepsAdjustingSettlesAtTheBoundWhereTheReadingsAreAtRest();
+    aDeviceThatAdjustsLongAfterTheWriteIsSearchingForTheWait();
+    aWhiteBalanceTheDeviceKeepsAdjustingSettlesAtTheBoundWhereTheGainsAreAtRest();
     aTimeOverASecondAgreesWithAFrameOnlyWithinAPercent();
     aDurationNoCountOfNanosecondsHoldsIsTheLargestCount();
     aSensitivityTheDeviceStatesBecomesAWholeNumberOfTheCamera();

@@ -265,6 +265,8 @@ struct Entry {
     // written by the session's queue and the device's handlers, read by the frames' callback and the photos'. A session
     // makes its own, so that nothing of an earlier one (a handler that never came) holds the exposure of a later one.
     std::shared_ptr<ExposureTracker> exposureTracker {std::make_shared<ExposureTracker>()};
+    // The white balance's state, which a device that never stops adjusting it does not hold at searching (exposure_control.hpp).
+    std::shared_ptr<WhiteBalanceWatch> whiteBalanceWatch {std::make_shared<WhiteBalanceWatch>()};
 };
 
 [[maybe_unused]] BayerOrder bayerOrderOf(OSType format)
@@ -1048,7 +1050,10 @@ public:
         : entries_(entries), delegate_(delegate), state_(std::make_shared<SessionState>())
     {
         state_->session = this;
-        for (Entry& entry : entries_) entry.exposureTracker = std::make_shared<ExposureTracker>();
+        for (Entry& entry : entries_) {
+            entry.exposureTracker = std::make_shared<ExposureTracker>();
+            entry.whiteBalanceWatch = std::make_shared<WhiteBalanceWatch>();
+        }
 #if TARGET_OS_IOS
         if (AVCaptureMultiCamSession.multiCamSupported) {
             session_ = [[AVCaptureMultiCamSession alloc] init];
@@ -1413,7 +1418,11 @@ public:
             }
             if (biasChanges && settings.exposureMode != CameraExposureMode::manual) {
                 const float bias = std::clamp(settings.exposureBiasStops, device.minExposureTargetBias, device.maxExposureTargetBias);
+                // The bias moves the exposure the device holds, a locked one too, which a locked device does not call an
+                // adjustment: the tracker waits for the frames to reach it (exposure_control.hpp).
+                const double moves = double(bias) - double(device.exposureTargetBias);
                 expect(std::nullopt, [&](ExposureTracker::Ticket ticket) {
+                    tracker->movesBy(moves);
                     [device setExposureTargetBias:bias completionHandler:settledBy(ticket)];
                 });
             }
@@ -1953,6 +1962,18 @@ public:
         return exposure;
     }
 
+#if TARGET_OS_IOS
+    // The white balance a frame or a photo states: the device's flag that it adjusts, which a device that never clears it
+    // does not hold at searching for ever (WhiteBalanceWatch), and whether it holds the white balance locked.
+    CameraControlState whiteBalanceStateOf(std::size_t camera, const CameraExposure& exposure) const
+    {
+        AVCaptureDevice* device = entries_[camera].device;
+        return entries_[camera].whiteBalanceWatch->resolve(device.adjustingWhiteBalance,
+                                                           device.whiteBalanceMode == AVCaptureWhiteBalanceModeLocked,
+                                                           exposure.whiteBalanceGains, settleNow(), exposure.frameDurationNanoseconds);
+    }
+#endif
+
     // The exposure of a photo as the guest sees it (stillStatedBy): the target in force when it was captured states it, and
     // nothing of the target is changed. `exposure` is what the photo's own metadata states, with the device's state
     // (deviceExposureOf); `photoAt` is the photo's own timestamp on the capture's clock; `state` the device's exposure state,
@@ -1961,7 +1982,9 @@ public:
                                    const DeviceExposureState& state) const
     {
 #if TARGET_OS_IOS
-        return stillStatedBy(*entries_[camera].exposureTracker, exposure, photoAt, settleNow(), state.reading, state.mode, state.adjusting);
+        CameraExposure stated = stillStatedBy(*entries_[camera].exposureTracker, exposure, photoAt, settleNow(), state.reading, state.mode, state.adjusting);
+        stated.awb = whiteBalanceStateOf(camera, stated);
+        return stated;
 #else
         (void)camera;
         (void)photoAt;
@@ -2005,6 +2028,7 @@ public:
         exposure.iso = decision.reading.iso;
         exposure.ae = decision.ae;
         exposure.frameDurationNanoseconds = decision.frameDurationNanoseconds;
+        exposure.awb = whiteBalanceStateOf(camera, exposure);
 #else
         exposure.exposureNanoseconds = attachment.nanoseconds;
         exposure.iso = attachment.iso;
@@ -2422,6 +2446,7 @@ private:
     {
         forgetRatio(camera);
         entries_[camera].exposureTracker->reset();
+        entries_[camera].whiteBalanceWatch->reset();
     }
 
 #if TARGET_OS_IOS
