@@ -12,11 +12,16 @@ private final class FakeLink: BiometricSensorLink, @unchecked Sendable {
     private(set) var closes = 0
     private(set) var pauses: [Bool] = []
     private(set) var sent: [BiometricFrame] = []
+    var onOpen: (@MainActor (Int) -> Void)?
     var onSend: (@MainActor (BiometricFrame) -> Void)?
     /// What the run gave `makeLink` to report events to.
     var handler: (@Sendable (BiometricStream.Event) -> Void)?
 
-    func open() { opens += 1 }
+    func open() {
+        opens += 1
+        let count = opens
+        MainActor.assumeIsolated { onOpen?(count) }
+    }
     func close() { closes += 1 }
     func send(_ frame: BiometricFrame) {
         sent.append(frame)
@@ -466,12 +471,66 @@ struct BiometricLinkRunTests {
     }
 
     @Test(.aheadOfTheBurst) func aSensorThatDoesNotAnswerIsAskedAgainAfterHalfASecond() async {
-        let rig = Rig(clock: BiometricLinkRun.systemClock)
+        let clock = ManualClock()
+        let rig = Rig(clock: { clock.now })
         rig.run.guestWillStart()
         rig.run.guestDidBoot()
+        let booted = clock.now
         #expect(rig.link.opens == 1)
-        rig.run.linkEvent(.attemptFailed)
-        #expect(await rig.eventually { rig.link.opens == 2 })
+
+        var scheduledAt: Int64 = 0
+        var retryOpenedAt: Int64?
+        let reopened = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            var settled = false
+            var hangGuard: Task<Void, Never>?
+            func finish(_ value: Bool) {
+                guard !settled else { return }
+                settled = true
+                hangGuard?.cancel()
+                rig.link.onOpen = nil
+                continuation.resume(returning: value)
+            }
+            rig.link.onOpen = { opens in
+                guard opens >= 2 else { return }
+                if retryOpenedAt == nil { retryOpenedAt = BiometricLinkRun.systemClock() }
+                finish(true)
+            }
+            scheduledAt = BiometricLinkRun.systemClock()
+            rig.run.linkEvent(.attemptFailed)
+            let retryWake = booted + BiometricHost.retryMilliseconds
+            guard rig.run.host.nextWake == retryWake else {
+                Issue.record(
+                    "retry timer was not armed for \(retryWake), got \(String(describing: rig.run.host.nextWake))")
+                finish(false)
+                return
+            }
+            // Move the machine's clock to the retry deadline while keeping it inside the
+            // 5-second connect window. `rearm()` already armed a real 500 ms timer against
+            // the system clock, so a stall on `.main` cannot expire `connectMilliseconds`
+            // before that timer fires.
+            clock.now = retryWake
+            hangGuard = Task { @MainActor in
+                // Generous bound only to guard against a hang such as a broken timer.
+                do {
+                    try await Task.sleep(for: .seconds(120))
+                } catch {
+                    return
+                }
+                finish(false)
+            }
+        }
+        guard reopened else {
+            Issue.record("real retry timer never opened the link a second time")
+            return
+        }
+        // Catch a retry that was not cleared or was armed more than once.
+        #expect(rig.run.host.nextWake == booted + BiometricHost.connectMilliseconds)
+        // Give a duplicate timer scheduled for the same deadline a turn on the main queue.
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(rig.link.opens == 2)
+        if let retryOpenedAt {
+            #expect(retryOpenedAt - scheduledAt >= BiometricHost.retryMilliseconds - 50)
+        }
     }
 
     @Test func pausingTheGuestPausesTheConnectionAndTheMachine() {
