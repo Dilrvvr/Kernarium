@@ -2263,7 +2263,12 @@ def canonical_rejection_key(value: object) -> str:
     return repr(value)
 
 
-def verify_target_files_fixtures(verifier: Path, shard: tuple[int, int] = (0, 1)) -> None:
+def verify_target_files_fixtures(
+    verifier: Path,
+    shard: tuple[int, int] = (0, 1),
+    *,
+    list_only: bool = False,
+) -> None:
     """Verify the target-files verifier against its fixtures.
 
     A shard (INDEX, COUNT) runs the rejection cases whose place is INDEX modulo COUNT; the first
@@ -2278,7 +2283,7 @@ def verify_target_files_fixtures(verifier: Path, shard: tuple[int, int] = (0, 1)
     import camera_layouts
 
     tool = load_tool(verifier)
-    if first_shard:
+    if first_shard and not list_only:
         # Init's tokens: what the motion-property guard compares, and what it must not mistake for a command.
         for text, commands in (
             (
@@ -2404,7 +2409,7 @@ def verify_target_files_fixtures(verifier: Path, shard: tuple[int, int] = (0, 1)
     launcher_grids = tool.LAUNCHER_GRIDS
     launcher_overlay_entry = tool.LAUNCHER_OVERLAY
 
-    if first_shard:
+    if first_shard and not list_only:
         tables = [
             ("config_ntpServers", ["none"]),
             ("config_autoTimeSourcesPriority", ["telephony", "external"]),
@@ -6647,7 +6652,7 @@ def verify_target_files_fixtures(verifier: Path, shard: tuple[int, int] = (0, 1)
             if corrupt_member:
                 corrupt_archive_member(path, corrupt_member)
 
-        if first_shard:
+        if first_shard and not list_only:
             good = root / "good.zip"
             write_fixture(good)
             run_tool(verifier, "--target-files", good, *kernel_options, check=True)
@@ -16641,7 +16646,7 @@ def verify_target_files_fixtures(verifier: Path, shard: tuple[int, int] = (0, 1)
         ):
             reject(label, options, reason)
 
-        if first_shard:
+        if first_shard and not list_only:
             # What the checks accept besides the baseline: the grant to every application domain by its
             # own rule and not through the attribute, and the command's code preoptimized beside a jar
             # that holds none.
@@ -16718,6 +16723,9 @@ def verify_target_files_fixtures(verifier: Path, shard: tuple[int, int] = (0, 1)
                 continue
             chosen += 1
             label = "/".join(case["labels"])
+            if list_only:
+                print(f"target-files:{label}")
+                continue
             fixture = root / f"bad-{case['labels'][0]}.zip"
             write_fixture(fixture, **case["options"])
             signed_option = ("--signed",) if case["options"].get("signed") else ()
@@ -16752,6 +16760,8 @@ def verify_target_files_fixtures(verifier: Path, shard: tuple[int, int] = (0, 1)
                 print(f"PASS rejected mutant {label}: {result.stdout.strip()}")
         if not chosen:
             fail(f"shard {shard_index}/{shard_count} selects none of {len(rejections)} rejections")
+        if list_only:
+            return
         print(
             f"target-files fixtures, shard {shard_index}/{shard_count}: {chosen} of "
             f"{len(rejections)} rejection cases"
@@ -23363,6 +23373,11 @@ def main() -> None:
         "INDEX modulo COUNT (the first shard also runs the accepted archives); with --part verifiers, "
         "run only the checks whose place is INDEX modulo COUNT",
     )
+    parser.add_argument(
+        "--list",
+        action="store_true",
+        help="print the selected check and case ids without running them",
+    )
     args = parser.parse_args()
     try:
         shard_index, shard_count = (int(part) for part in args.shard.split("/"))
@@ -23379,9 +23394,12 @@ def main() -> None:
 
     if args.part == "target-files":
         verify_target_files_fixtures(
-            android_root / "tools/verify-target-files.py", (shard_index, shard_count)
+            android_root / "tools/verify-target-files.py",
+            (shard_index, shard_count),
+            list_only=args.list,
         )
-        print("Android 17 target-files verifier fixtures passed")
+        if not args.list:
+            print("Android 17 target-files verifier fixtures passed")
         return
 
     # The checks of the verifiers part, in the order they ran as one; shard INDEX/COUNT runs the
@@ -23431,7 +23449,7 @@ def main() -> None:
         lambda: verify_kernel_elf_fixtures(android_root / "build/verify-kernel-elf.py"),
         *(
             [lambda: verify_target_files_fixtures(android_root / "tools/verify-target-files.py")]
-            if args.part == "all"
+            if args.part == "all" and not args.list
             else []
         ),
         lambda: verify_hal_selections(android_root),
@@ -23482,10 +23500,27 @@ def main() -> None:
     ran = 0
     for place, check in enumerate(checks):
         if place % shard_count == shard_index:
-            check()
+            if args.list:
+                name = getattr(check, "__name__", "")
+                label = (
+                    f"verifiers:{place}:{name}"
+                    if name and name != "<lambda>"
+                    else f"verifiers:{place}"
+                )
+                print(label)
+            else:
+                check()
             ran += 1
     if not ran:
         fail(f"shard {shard_index}/{shard_count} selects none of the {len(checks)} checks")
+    if args.list:
+        if args.part == "all":
+            verify_target_files_fixtures(
+                android_root / "tools/verify-target-files.py",
+                (0, 1),
+                list_only=True,
+            )
+        return
 
     suffix = (
         f" (shard {shard_index}/{shard_count} ran {ran} of {len(checks)} checks)"

@@ -19,6 +19,11 @@ For every script referenced by CTest with `--shard` or `--part K/N`:
   `--part K/N` (such as `test_android_cts_campaign.py`), compares full module
   discovery (`PART = None`) against the multiset emitted by the module's own
   `load_tests` across all registered commands.
+- For custom listable runners (`test_builder_lane.py`,
+  `test_engine_kind_link_audit.py`, and `test_verify_ios_x86_prefix.sh`),
+  runs the full listing (`--shard 0/1 --list`, and `--part all` for
+  `test_builder_lane.py`) and compares it against the multiset emitted by each
+  registered shard command with `--list`.
 """
 
 from __future__ import annotations
@@ -41,6 +46,15 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "kernarium"))
 import automation_shards  # noqa: E402
 
+# Custom sharded runners that support `--list` to print selected ids without
+# executing checks or external build tools.
+LISTABLE_RUNNERS = frozenset(
+    {
+        "test_builder_lane.py",
+        "test_engine_kind_link_audit.py",
+        "test_verify_ios_x86_prefix.sh",
+    }
+)
 # Value-taking options accepted by sharded scripts in this repository.
 KNOWN_VALUE_OPTIONS = frozenset(
     {
@@ -233,11 +247,90 @@ def _check_part_module(
         )
 
 
+def _full_list_command(command: list[str], script: Path) -> list[str]:
+    """Builds the `--shard 0/1 --list` full-listing command from one shard command."""
+    idx = script_index(command)
+    head = command[: idx + 1]
+    tail = command[idx + 1 :]
+    full_args: list[str] = []
+    pos = 0
+    while pos < len(tail):
+        arg = tail[pos]
+        if arg == "--shard":
+            pos += 2
+            continue
+        if arg == "--part" and script.name == "test_builder_lane.py":
+            pos += 2
+            continue
+        full_args.append(arg)
+        pos += 1
+    if script.name == "test_builder_lane.py":
+        full_args.extend(["--part", "all"])
+    full_args.extend(["--shard", "0/1", "--list"])
+    return [*head, *full_args]
+
+
+def _run_list_command(command: list[str], label: str, errors: list[str]) -> list[str] | None:
+    try:
+        done = subprocess.run(
+            command,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        errors.append(f"{label}: failed to run --list: {error}")
+        return None
+    if done.returncode != 0:
+        detail = (done.stderr or done.stdout).strip().splitlines()
+        summary = detail[-1] if detail else f"exit {done.returncode}"
+        errors.append(f"{label}: --list exited {done.returncode}: {summary}")
+        return None
+    lines = [line.strip() for line in done.stdout.splitlines() if line.strip()]
+    if not lines:
+        errors.append(f"{label}: --list produced no entries")
+        return None
+    return lines
+
+
+def _check_listable_runner(
+    script: Path,
+    raw_commands: list[tuple[str, list[str]]],
+    errors: list[str],
+) -> None:
+    """Compares a custom runner's full `--list` output with all registered shards."""
+    full_command = _full_list_command(raw_commands[0][1], script)
+    full_lines = _run_list_command(full_command, f"{script.name} (full)", errors)
+    if full_lines is None:
+        return
+    full_counter = collections.Counter(full_lines)
+    selected_counter: collections.Counter[str] = collections.Counter()
+    for name, command in raw_commands:
+        shard_lines = _run_list_command([*command, "--list"], name, errors)
+        if shard_lines is None:
+            continue
+        selected_counter.update(shard_lines)
+    missing = full_counter - selected_counter
+    extra = selected_counter - full_counter
+    if missing:
+        errors.append(
+            f"{script.name}: listed entries not selected by any CTest command "
+            f"({sum(missing.values())} missing): {sorted(missing.elements())[:20]}"
+        )
+    if extra:
+        errors.append(
+            f"{script.name}: listed entries selected more than once or absent from full listing "
+            f"({sum(extra.values())} extra): {sorted(extra.elements())[:20]}"
+        )
+
+
 def check_shard_groups(tests: list[dict[str, object]]) -> list[str]:
     """Validates shard counts/indices, strict args, and discovered vs selected IDs."""
     errors: list[str] = []
     groups: dict[tuple[str, str], list[tuple[str, str, int, int]]] = collections.defaultdict(list)
     by_script: dict[str, list[tuple[str, ParsedCommand]]] = collections.defaultdict(list)
+    raw_by_script: dict[str, list[tuple[str, list[str]]]] = collections.defaultdict(list)
 
     parsed_by_index: dict[int, ParsedCommand] = {}
     sharded_scripts: set[str] = set()
@@ -276,6 +369,7 @@ def check_shard_groups(tests: list[dict[str, object]]) -> list[str]:
                 errors.append(f"{name}: runs shard index {index} instead of {number - 1}")
             groups[(script, base)].append((name, "0based", index, count))
             by_script[script].append((name, parsed))
+            raw_by_script[script].append((name, command))
         elif parsed.part is not None:
             index, count = parsed.part
             match = re.fullmatch(r"(.+)-(\d+)", name)
@@ -287,6 +381,7 @@ def check_shard_groups(tests: list[dict[str, object]]) -> list[str]:
                 errors.append(f"{name}: runs part {index} instead of {number}")
             groups[(script, base)].append((name, "1based", index, count))
             by_script[script].append((name, parsed))
+            raw_by_script[script].append((name, command))
 
     for (script, base), items in sorted(groups.items()):
         counts = {count for _, _, _, count in items}
@@ -326,6 +421,7 @@ def check_shard_groups(tests: list[dict[str, object]]) -> list[str]:
             errors.append(f"{name}: {error}")
             continue
         by_script[script].append((name, parsed))
+        raw_by_script[script].append((name, command))
 
     for script_str, entries in sorted(by_script.items()):
         script = Path(script_str)
@@ -336,6 +432,10 @@ def check_shard_groups(tests: list[dict[str, object]]) -> list[str]:
                         f"{name}: unexpected positional arguments for shell script: "
                         f"{list(parsed.selectors)}"
                     )
+        if script.name in LISTABLE_RUNNERS:
+            _check_listable_runner(script, raw_by_script[script_str], errors)
+            continue
+        if script.suffix != ".py":
             continue
         if uses_automation_shards(script):
             try:
@@ -549,6 +649,75 @@ class GuardSelfTests(unittest.TestCase):
             errors = check_shard_groups(fake_ctest)
             self.assertTrue(any("not selected" in e for e in errors), errors)
             self.assertTrue(any("more than once" in e for e in errors), errors)
+
+    def test_catches_mutated_builder_selector_and_missing_part(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="shard-guard-") as scratch:
+            script = Path(scratch) / "test_builder_lane.py"
+            script.write_text(
+                "import argparse\n"
+                "p = argparse.ArgumentParser()\n"
+                "p.add_argument('--part', default='all')\n"
+                "p.add_argument('--shard', default='0/1')\n"
+                "p.add_argument('--list', action='store_true')\n"
+                "a = p.parse_args()\n"
+                "idx, cnt = (int(x) for x in a.shard.split('/'))\n"
+                "if a.part in ('all', 'verifiers'):\n"
+                "    for i in range(6):\n"
+                "        if i % cnt == max(0, idx - 1):\n"
+                "            print(f'verifiers:{i}')\n"
+                "if a.part in ('all', 'target-files'):\n"
+                "    for i in range(4):\n"
+                "        if i % cnt == idx:\n"
+                "            print(f'target-files:{i}')\n",
+                encoding="utf-8",
+            )
+            mutated_selector = [
+                {
+                    "name": f"builder-shard{i + 1}",
+                    "command": [
+                        sys.executable,
+                        "-B",
+                        str(script),
+                        "--part",
+                        "verifiers",
+                        "--shard",
+                        f"{i}/3",
+                    ],
+                }
+                for i in range(3)
+            ] + [
+                {
+                    "name": f"tf-shard{i + 1}",
+                    "command": [
+                        sys.executable,
+                        "-B",
+                        str(script),
+                        "--part",
+                        "target-files",
+                        "--shard",
+                        f"{i}/2",
+                    ],
+                }
+                for i in range(2)
+            ]
+            errors = check_shard_groups(mutated_selector)
+            self.assertTrue(any("missing" in e for e in errors), errors)
+            self.assertTrue(any("extra" in e for e in errors), errors)
+
+            # Replacing every verifiers registration with target-files drops all verifiers.
+            all_target_files = [
+                {
+                    "name": entry["name"],
+                    "command": [
+                        "target-files" if token == "verifiers" else token
+                        for token in entry["command"]
+                    ],
+                }
+                for entry in mutated_selector
+            ]
+            errors = check_shard_groups(all_target_files)
+            self.assertTrue(any("verifiers:" in e and "missing" in e for e in errors), errors)
+            self.assertTrue(any("target-files:" in e and "extra" in e for e in errors), errors)
 
 
 def main() -> int:

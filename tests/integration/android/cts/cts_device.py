@@ -333,10 +333,6 @@ class Tunnel:
     network relay of a device that is not on this Mac's USB (`network`)."""
 
     LISTEN_SECONDS = 15
-    # Bounded ownership verification budget once a port is observed open; kept
-    # as large as lsof needs on a loaded Mac instead of clamping to leftover
-    # retry time.
-    VERIFY_SECONDS = 20.0
 
     def __init__(
         self,
@@ -371,21 +367,8 @@ class Tunnel:
         looked at."""
         assert self.process is not None
         pid = str(self.process.pid)
-        timeout = getattr(self, "_owns_timeout", self.VERIFY_SECONDS)
-        found = run(
-            [LSOF, "-nP", "-a", "-p", pid, f"-iTCP:{self.port}", "-sTCP:LISTEN", "-t"],
-            timeout,
-        )
-        owned = pid in found.stdout.split()
-        # lsof exits 0 with matching PIDs or 1 when no matching socket exists.
-        # Timeouts (124), launch errors (127), other statuses, and exit 0 with
-        # empty output are inconclusive, not proof that another process owns it.
-        conclusive_negative = found.returncode == 1 or (
-            found.returncode == 0 and bool(found.stdout.strip())
-        )
-        self._owns_inconclusive = not owned and not conclusive_negative
-        self._owns_returncode = found.returncode
-        return owned
+        found = run([LSOF, "-nP", "-a", "-p", pid, f"-iTCP:{self.port}", "-sTCP:LISTEN", "-t"], 20)
+        return pid in found.stdout.split()
 
     def running(self) -> bool:
         return self.process is not None and self.process.poll() is None
@@ -398,79 +381,14 @@ class Tunnel:
         try:
             self.process = self.capture.start(self.command)
             deadline = time.monotonic() + self.LISTEN_SECONDS
-            final_probe_done = False
-            while True:
+            while not (self.open(self.port) and self.owns()):
                 if self.process.poll() is not None:
                     raise cts_guest.GuestError(
                         f"{self.kind} ended with status {self.process.returncode}"
                     )
                 if time.monotonic() >= deadline:
-                    if final_probe_done:
-                        raise cts_guest.GuestError(
-                            f"{self.kind} did not listen on port {self.port}"
-                        )
-                    # Always take one final readiness probe at the deadline.
-                    final_probe_done = True
-                if self.open(self.port):
-                    # A probe begun before the deadline that finds the port open
-                    # is finished and counted, with its own bounded verification
-                    # budget (never attach on an open port alone).
-                    verify_deadline = time.monotonic() + self.VERIFY_SECONDS
-                    last_inconclusive = False
-                    last_returncode = 0
-                    while True:
-                        verify_remaining = verify_deadline - time.monotonic()
-                        if verify_remaining <= 0:
-                            break
-                        self._owns_timeout = min(self.VERIFY_SECONDS, verify_remaining)
-                        self._owns_inconclusive = False
-                        self._owns_returncode = 0
-                        try:
-                            owned = self.owns()
-                        finally:
-                            self._owns_timeout = self.VERIFY_SECONDS
-                        if owned:
-                            return self
-                        last_inconclusive = bool(getattr(self, "_owns_inconclusive", False))
-                        last_returncode = int(getattr(self, "_owns_returncode", 0))
-                        if not last_inconclusive:
-                            break
-                        if self.process.poll() is not None:
-                            if time.monotonic() >= deadline:
-                                raise cts_guest.GuestError(
-                                    f"{self.kind} did not listen on port {self.port}"
-                                )
-                            raise cts_guest.GuestError(
-                                f"{self.kind} ended with status {self.process.returncode}"
-                            )
-                        if last_returncode == 127:
-                            break
-                        verify_remaining = verify_deadline - time.monotonic()
-                        if verify_remaining <= 0:
-                            break
-                        time.sleep(min(0.1, verify_remaining))
-                    if last_inconclusive:
-                        raise cts_guest.GuestError(
-                            f"{self.kind} ownership of port {self.port} could not be verified"
-                        )
-                    if time.monotonic() >= deadline:
-                        raise cts_guest.GuestError(
-                            f"{self.kind} did not listen on port {self.port}"
-                        )
-                    if self.process.poll() is not None:
-                        raise cts_guest.GuestError(
-                            f"{self.kind} ended with status {self.process.returncode}"
-                        )
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    if final_probe_done:
-                        raise cts_guest.GuestError(
-                            f"{self.kind} did not listen on port {self.port}"
-                        )
-                    # A negative probe that began before the deadline already
-                    # finished past it.
                     raise cts_guest.GuestError(f"{self.kind} did not listen on port {self.port}")
-                time.sleep(min(0.1, remaining))
+                time.sleep(0.1)
         except BaseException:
             self.__exit__()
             raise

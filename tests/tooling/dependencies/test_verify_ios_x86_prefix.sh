@@ -12,19 +12,59 @@ TEST_NAME=test-verify-ios-x86-prefix.sh
 
 # --shard INDEX/COUNT runs every COUNTth check from INDEX: the shards together
 # run each check once. Each shard builds the fixtures its own checks use.
+# --list prints the selected check indices without running compilers or cmake.
 SHARD_INDEX=0
 SHARD_COUNT=1
-if [ "${1:-}" = --shard ]; then
-	SHARD_INDEX=${2%/*}
-	SHARD_COUNT=${2#*/}
-fi
+LIST_ONLY=0
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--shard)
+		SHARD_INDEX=${2%/*}
+		SHARD_COUNT=${2#*/}
+		shift 2
+		;;
+	--list)
+		LIST_ONLY=1
+		shift
+		;;
+	*)
+		fail "unexpected argument: $1"
+		;;
+	esac
+done
 CHECKS=0
 CHECKS_RUN=0
 mine() {
 	CHECKS=$((CHECKS + 1))
-	[ $(((CHECKS - 1) % SHARD_COUNT)) -eq "$SHARD_INDEX" ] || return 1
-	CHECKS_RUN=$((CHECKS_RUN + 1))
+	if [ $(((CHECKS - 1) % SHARD_COUNT)) -eq "$SHARD_INDEX" ]; then
+		CHECKS_RUN=$((CHECKS_RUN + 1))
+		if [ "$LIST_ONLY" -eq 1 ]; then
+			printf 'check:%s\n' "$CHECKS"
+			return 1
+		fi
+		return 0
+	fi
+	return 1
 }
+if [ "$LIST_ONLY" -eq 1 ]; then
+	xcrun() {
+		while [ $# -gt 0 ]; do
+			case "$1" in
+			-o)
+				: >"$2"
+				shift 2
+				;;
+			rcs)
+				: >"$2"
+				shift 2
+				;;
+			*)
+				shift
+				;;
+			esac
+		done
+	}
+fi
 check_diagnostic() {
 	if mine; then expect_cmake_diagnostic "$@"; fi
 }
@@ -131,8 +171,10 @@ make_prefix() {
 	done
 	cp "$ROOT_DIR/dependencies/platforms/$receipt" \
 		"$FIXTURE_ROOT/dependencies/platforms/$receipt"
-	"$ROOT_DIR/dependencies/bind-ios-x86-digests.sh" "$prefix" \
-		"$FIXTURE_ROOT/dependencies/platforms/$receipt"
+	if [ "$LIST_ONLY" -eq 0 ]; then
+		"$ROOT_DIR/dependencies/bind-ios-x86-digests.sh" "$prefix" \
+			"$FIXTURE_ROOT/dependencies/platforms/$receipt"
+	fi
 	cp "$ROOT_DIR/dependencies/manifest.tsv" \
 		"$prefix/share/uml-dependencies/manifest.tsv"
 	cp "$FIXTURE_ROOT/dependencies/platforms/$receipt" \
@@ -645,6 +687,9 @@ fi
 
 [ "$CHECKS_RUN" -gt 0 ] ||
 	fail "shard $SHARD_INDEX/$SHARD_COUNT selects none of the $CHECKS checks"
+if [ "$LIST_ONLY" -eq 1 ]; then
+	exit 0
+fi
 if [ "$SHARD_COUNT" -eq 1 ]; then
 	printf '%s\n' "iOS x86 prefix verifier tests passed"
 else
