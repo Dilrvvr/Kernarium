@@ -134,9 +134,12 @@ class BuilderLaneShardTests(unittest.TestCase):
             if isinstance(node, ast.If) and ast.unparse(node.test) == "first_shard"
         ]
         self.assertTrue(top_level_ifs, "expected preliminary parser checks under `if first_shard:`")
-        guarded_text = "\n".join(ast.unparse(stmt) for stmt in top_level_ifs[0].body)
+        guarded_text = "\n".join(
+            ast.unparse(stmt) for block in top_level_ifs for stmt in block.body
+        )
         for token in ("init_commands", "manifest_component_class"):
             self.assertIn(token, guarded_text)
+        self.assertNotIn("pinner_overlay_entry = tool.PINNER_OVERLAY", guarded_text)
 
 
 if __name__ == "__main__":

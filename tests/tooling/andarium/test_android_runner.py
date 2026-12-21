@@ -16,7 +16,6 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import contextlib
-import fcntl
 import io
 import json
 import os
@@ -75,6 +74,8 @@ def reserve_port() -> Iterator[int]:
     Two concurrent shards cannot both pick the same port before either fake
     iproxy binds it.
     """
+    import fcntl
+
     lock_dir = pathlib.Path(tempfile.gettempdir()) / "uml-andarium-runner-ports"
     lock_dir.mkdir(exist_ok=True)
     while True:

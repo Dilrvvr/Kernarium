@@ -2378,32 +2378,33 @@ def verify_target_files_fixtures(verifier: Path, shard: tuple[int, int] = (0, 1)
         ):
             if tool.CAMERA_HAL_COMPOSER_FENCE.search(b"(type x)\n" + line + b"\n"):
                 fail(f"the camera fence check accepts {rejected}")
-        pinner_overlay_entry = tool.PINNER_OVERLAY
-        wifi_overlay_entry = tool.WIFI_OVERLAY
-        wifi_never = tool.WIFI_NEVER_DISABLED_THRESHOLD
-        wifi_permanent, wifi_temporary = tool.WIFI_NO_INTERNET_THRESHOLDS
-        statistics_apks = tool.STATISTICS_APKS
-        wifi_tracker_apks = tool.WIFI_TRACKER_APKS
-        # The Setup Wizard overlay's artwork, as the build would carry it: the raw animation unchanged and
-        # the compiled vector holding its path data as strings.
-        wizard_art_root = (
-            verifier.parents[1] / "overlay/overlay/packages/apps/SetupWizard/app/src/main/res"
-        )
-        wizard_paths = re.findall(
-            r'android:pathData="([^"]+)"',
-            (wizard_art_root / "drawable/logo.xml").read_text(encoding="utf-8"),
-        )
-        wizard_welcome = (wizard_art_root / "raw/lottie_welcome.json").read_bytes()
-        # The two wizard scripts the overlay carries, as raw files reach the overlay: unchanged.
-        wizard_scripts = {
-            name: (wizard_art_root / "raw" / name).read_bytes() for name in tool.SETUP_WIZARD_FLOWS
-        }
-        owner_name, user_name = wizard_scripts
-        launcher_apps = sorted(tool.LAUNCHER_APPS)
-        launcher_dock = tool.LAUNCHER_DOCK
-        launcher_grids = tool.LAUNCHER_GRIDS
-        launcher_overlay_entry = tool.LAUNCHER_OVERLAY
-        # The reader of compiled array resources sees the same items through either string pool.
+    pinner_overlay_entry = tool.PINNER_OVERLAY
+    wifi_overlay_entry = tool.WIFI_OVERLAY
+    wifi_never = tool.WIFI_NEVER_DISABLED_THRESHOLD
+    wifi_permanent, wifi_temporary = tool.WIFI_NO_INTERNET_THRESHOLDS
+    statistics_apks = tool.STATISTICS_APKS
+    wifi_tracker_apks = tool.WIFI_TRACKER_APKS
+    # The Setup Wizard overlay's artwork, as the build would carry it: the raw animation unchanged and
+    # the compiled vector holding its path data as strings.
+    wizard_art_root = (
+        verifier.parents[1] / "overlay/overlay/packages/apps/SetupWizard/app/src/main/res"
+    )
+    wizard_paths = re.findall(
+        r'android:pathData="([^"]+)"',
+        (wizard_art_root / "drawable/logo.xml").read_text(encoding="utf-8"),
+    )
+    wizard_welcome = (wizard_art_root / "raw/lottie_welcome.json").read_bytes()
+    # The two wizard scripts the overlay carries, as raw files reach the overlay: unchanged.
+    wizard_scripts = {
+        name: (wizard_art_root / "raw" / name).read_bytes() for name in tool.SETUP_WIZARD_FLOWS
+    }
+    owner_name, user_name = wizard_scripts
+    launcher_apps = sorted(tool.LAUNCHER_APPS)
+    launcher_dock = tool.LAUNCHER_DOCK
+    launcher_grids = tool.LAUNCHER_GRIDS
+    launcher_overlay_entry = tool.LAUNCHER_OVERLAY
+
+    if first_shard:
         tables = [
             ("config_ntpServers", ["none"]),
             ("config_autoTimeSourcesPriority", ["telephony", "external"]),
