@@ -1,0 +1,1878 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 22:47:08 +0900
+Subject: [PATCH] venus: keep query pool and render pass metadata and check
+ queries and subpasses
+
+The renderer keeps the query count, type and result size of each query
+pool and the subpasses, and the views of each, of each render pass. A
+command buffer follows which render pass instance it records in. A
+command that names more than that metadata allows ends the context,
+before the driver sees it:
+
+- vkCreateQueryPool: a count of zero, a type the device's extensions do
+  not offer, and pipeline statistics that are none or beyond the
+  specification's (VUID-VkQueryPoolCreateInfo-queryCount-02763,
+  -queryType-parameter, -queryType-09534 and -00792);
+- vkGetQueryPoolResults: both availability and status flags, a range
+  past the pool, a stride of zero or off the word size for more than one
+  query, a stride too small for the availability word, and a data size
+  that does not hold the last query (VUID-vkGetQueryPoolResults-flags-
+  09443, -firstQuery-09437, -queryCount-09438, -12251 and -12252,
+  -stride-08993 and -dataSize-00817);
+- vkResetQueryPool and vkCmdResetQueryPool: a range past the pool
+  (VUID-vkResetQueryPool-firstQuery-09437 and the same rule of the
+  other);
+- vkCmdCopyQueryPoolResults: both availability and status flags, the
+  same range, a stride of zero or off the word size, and an offset off
+  the word size (VUID-vkCmdCopyQueryPoolResults-flags-09443,
+  -queryCount-09438, -12254 and -12255, -flags-00822 and -00823);
+- vkCmdCopyQueryPoolResultsToMemoryKHR: the flags, the range, a stride
+  of zero, an address or stride off the word size, and a range too
+  small for the results of the queries (VUID-
+  vkCmdCopyQueryPoolResultsToMemoryKHR-flags-09443, -firstQuery-09437,
+  -queryCount-09438, -flags-13077 and -13078, -pDstRange-13079);
+- vkCmdBeginQuery, vkCmdEndQuery, vkCmdBeginQueryIndexedEXT and
+  vkCmdEndQueryIndexedEXT: a query past the pool, or one whose views in
+  a multiview subpass reach past it, a pool of a type that cannot be
+  begun (a timestamp or the properties of an acceleration structure),
+  and a stream the type does not have (VUID-vkCmdBeginQuery-query-00802,
+  -00808, -queryType-02804, -04728 and -06741, VUID-vkCmdEndQuery-
+  query-00810 and -00812, the same rules of the indexed commands, and
+  VUID-vkCmdBeginQueryIndexedEXT-queryType-02339, -06690 and -06692,
+  VUID-vkCmdEndQueryIndexedEXT-queryType-06694 and -06695);
+- vkCmdWriteTimestamp, vkCmdWriteTimestamp2: a pool that is not a
+  timestamp pool and a query past the pool or its views (VUID-
+  vkCmdWriteTimestamp-queryPool-01416, -query-04904 and -00831, and
+  VUID-vkCmdWriteTimestamp2-queryPool-03861, -query-04903 and -03865);
+- vkCmdWriteAccelerationStructuresPropertiesKHR: a type that is not one
+  of the extension's, a pool of another type, and a range past the pool
+  (VUID-vkCmdWriteAccelerationStructuresPropertiesKHR-queryType-06742,
+  -queryPool-02493 and -query-04880);
+- vkCmdNextSubpass, vkCmdNextSubpass2, vkCmdEndRenderPass and
+  vkCmdEndRenderPass2: outside a render pass instance, in a secondary
+  command buffer, in an instance vkCmdBeginRendering began, past the
+  last subpass, or before it (VUID-vkCmdNextSubpass-renderpass,
+  -bufferlevel and -None-00909, VUID-vkCmdEndRenderPass-renderpass,
+  -bufferlevel, -None-06170 and -00910, and the rules of the two
+  commands of version 2);
+- vkCmdBeginRenderPass and vkCmdBeginRenderPass2: in a secondary command
+  buffer or inside an instance (VUID-vkCmdBeginRenderPass-bufferlevel
+  and -renderpass);
+- vkCmdBeginRendering, vkCmdEndRendering and vkCmdEndRendering2KHR:
+  inside an instance, and outside one the command began in this command
+  buffer (VUID-vkCmdBeginRendering-renderpass, VUID-vkCmdEndRendering-
+  renderpass, -commandBuffer-06162 and -None-06161, and VUID-
+  vkCmdEndRendering2KHR-renderpass, -commandBuffer-10611 and
+  -None-10610);
+- vkBeginCommandBuffer of a secondary command buffer without
+  inheritance info, and of one that continues a subpass the render pass
+  does not have, and vkCreateGraphicsPipelines with such a subpass
+  (VUID-vkBeginCommandBuffer-commandBuffer-00051,
+  VUID-VkCommandBufferBeginInfo-flags-06001 and
+  VUID-VkGraphicsPipelineCreateInfo-renderPass-06046).
+
+The render pass record is reference counted, because a command buffer
+that began a pass keeps it while the pass can be destroyed. A command
+buffer is outside of every render pass instance, and holds no pass,
+once it is begun, reset (itself or with its pool) or ended. The record
+of a render pass or a query pool is complete before the object is in
+the context's table, so no other ring finds one without it. Every
+object is freed through the one hook that drops what it holds. The
+streams of transform feedback and the query types of the device's
+extensions are read from its properties and extensions, once, when the
+physical device is made; a type or a stream the device does not have is
+not one a guest is offered.
+---
+ src/venus/vkr_command_buffer.c  | 432 ++++++++++++++++++++++++++++++--
+ src/venus/vkr_command_buffer.h  |  46 ++++
+ src/venus/vkr_common.h          |   5 +-
+ src/venus/vkr_context.c         |   6 +
+ src/venus/vkr_device.c          |   2 +-
+ src/venus/vkr_physical_device.c |  35 ++-
+ src/venus/vkr_physical_device.h |   2 +-
+ src/venus/vkr_query_pool.c      |  40 ++-
+ src/venus/vkr_query_pool.h      |   7 +
+ src/venus/vkr_render_pass.c     |  89 ++++++-
+ src/venus/vkr_render_pass.h     |  28 +++
+ src/venus/vkr_validate.c        | 339 ++++++++++++++++++++++++-
+ src/venus/vkr_validate.h        | 199 ++++++++++++++-
+ 13 files changed, 1164 insertions(+), 66 deletions(-)
+
+diff --git a/src/venus/vkr_command_buffer.c b/src/venus/vkr_command_buffer.c
+index 29fe4b83db45d88642a397dda70a1ccfb906ee97..8392479d041a6e5512634f7f24e46ebf572c1c17 100644
+--- a/src/venus/vkr_command_buffer.c
++++ b/src/venus/vkr_command_buffer.c
+@@ -33,11 +33,18 @@ static void
+ vkr_dispatch_vkCreateCommandPool(struct vn_dispatch_context *dispatch,
+                                  struct vn_command_vkCreateCommandPool *args)
+ {
+-   struct vkr_command_pool *pool = vkr_command_pool_create_and_add(dispatch->data, args);
++   struct vkr_context *ctx = dispatch->data;
++   struct vkr_device *dev = vkr_device_from_handle(args->device);
++
++   struct vkr_command_pool *pool = vkr_command_pool_create(ctx, args);
+    if (!pool)
+       return;
+ 
++   /* The list of the pool's command buffers is ready before the pool is in the
++    * context's table: vkResetCommandPool walks it, and no command of another
++    * ring may find a pool whose list is not. */
+    list_inithead(&pool->command_buffers);
++   vkr_device_add_object(ctx, dev, &pool->base);
+ }
+ 
+ static void
+@@ -55,11 +62,21 @@ vkr_dispatch_vkDestroyCommandPool(struct vn_dispatch_context *dispatch,
+ }
+ 
+ static void
+-vkr_dispatch_vkResetCommandPool(UNUSED struct vn_dispatch_context *dispatch,
++vkr_dispatch_vkResetCommandPool(struct vn_dispatch_context *dispatch,
+                                 struct vn_command_vkResetCommandPool *args)
+ {
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
++   struct vkr_command_pool *pool = vkr_command_pool_from_handle(args->commandPool);
++
++   if (VKR_REFUSE_NULL_HANDLE(dispatch->data, pool))
++      return;
++
++   /* The pool and the buffers allocated from it are externally synchronized
++    * for a reset (as for an allocation or a free, which edit this list). */
++   list_for_each_entry(struct vkr_command_buffer, cmd, &pool->command_buffers,
++                       base.track_head)
++      vkr_command_buffer_reset_scope(cmd);
+ 
+    vn_replace_vkResetCommandPool_args_handle(args);
+    args->ret = vk->ResetCommandPool(args->device, args->commandPool, args->flags);
+@@ -97,6 +114,7 @@ vkr_dispatch_vkAllocateCommandBuffers(struct vn_dispatch_context *dispatch,
+    for (uint32_t i = 0; i < arr.count; i++) {
+       struct vkr_command_buffer *cmd = arr.objects[i];
+       cmd->level = args->pAllocateInfo->level;
++      cmd->query_views = 1;
+    }
+ 
+    vkr_command_buffer_add_array(ctx, dev, pool, &arr);
+@@ -129,10 +147,44 @@ vkr_dispatch_vkResetCommandBuffer(UNUSED struct vn_dispatch_context *dispatch,
+    struct vkr_command_buffer *cmd = vkr_command_buffer_from_handle(args->commandBuffer);
+    struct vn_device_proc_table *vk = &cmd->device->proc_table;
+ 
++   vkr_command_buffer_reset_scope(cmd);
++
+    vn_replace_vkResetCommandBuffer_args_handle(args);
+    args->ret = vk->ResetCommandBuffer(args->commandBuffer, args->flags);
+ }
+ 
++/* A recording starts outside of every render pass instance, except that a
++ * secondary command buffer which continues one starts inside the instance of
++ * the subpass its inheritance info names.  A reset and the end of the
++ * recording put the buffer outside of every instance as well (and so drop the
++ * pass it holds), so the state of an earlier recording is never left behind. */
++static bool
++vkr_command_buffer_begin_scope(struct vkr_context *ctx,
++                               struct vkr_command_buffer *cmd,
++                               const VkCommandBufferBeginInfo *info,
++                               const VkCommandBufferInheritanceRenderingInfo *rendering)
++{
++   vkr_command_buffer_reset_scope(cmd);
++
++   const VkCommandBufferInheritanceInfo *inheritance = info->pInheritanceInfo;
++   if (likely(cmd->level != VK_COMMAND_BUFFER_LEVEL_SECONDARY ||
++              !(info->flags & VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT) ||
++              !inheritance))
++      return true;
++
++   cmd->scope = VKR_COMMAND_BUFFER_SCOPE_INHERITED;
++   const struct vkr_render_pass *pass = vkr_render_pass_from_handle(inheritance->renderPass);
++   if (pass) {
++      if (!VKR_VALIDATE(ctx, inheritance->subpass < pass->meta->subpass_count,
++                        "vkBeginCommandBuffer", "VUID-VkCommandBufferBeginInfo-flags-06001"))
++         return false;
++      cmd->query_views = pass->meta->query_views[inheritance->subpass];
++   } else if (rendering && rendering->viewMask) {
++      cmd->query_views = util_bitcount(rendering->viewMask);
++   }
++   return true;
++}
++
+ static void
+ vkr_dispatch_vkBeginCommandBuffer(struct vn_dispatch_context *dispatch,
+                                   struct vn_command_vkBeginCommandBuffer *args)
+@@ -141,8 +193,10 @@ vkr_dispatch_vkBeginCommandBuffer(struct vn_dispatch_context *dispatch,
+    struct vkr_command_buffer *cmd = vkr_command_buffer_from_handle(args->commandBuffer);
+    struct vn_device_proc_table *vk = &cmd->device->proc_table;
+ 
++   const VkCommandBufferInheritanceRenderingInfo *rendering;
+    if (!vkr_validate_command_buffer_begin_info(dispatch->data, &cmd->device->limits,
+-                                               cmd->level, args->pBeginInfo))
++                                               cmd->level, args->pBeginInfo, &rendering) ||
++       !vkr_command_buffer_begin_scope(dispatch->data, cmd, args->pBeginInfo, rendering))
+       return;
+ 
+    vn_replace_vkBeginCommandBuffer_args_handle(args);
+@@ -157,6 +211,8 @@ vkr_dispatch_vkEndCommandBuffer(UNUSED struct vn_dispatch_context *dispatch,
+    struct vkr_command_buffer *cmd = vkr_command_buffer_from_handle(args->commandBuffer);
+    struct vn_device_proc_table *vk = &cmd->device->proc_table;
+ 
++   vkr_command_buffer_reset_scope(cmd);
++
+    vn_replace_vkEndCommandBuffer_args_handle(args);
+    args->ret = vk->EndCommandBuffer(args->commandBuffer);
+ }
+@@ -511,40 +567,117 @@ vkr_dispatch_vkCmdPipelineBarrier(UNUSED struct vn_dispatch_context *dispatch,
+                 args->imageMemoryBarrierCount, args->pImageMemoryBarriers);
+ }
+ 
++/* The commands that name a query take the pool of it, and the number inside the
++ * pool must leave room for the views of the subpass the command is in. */
++
+ static void
+-vkr_dispatch_vkCmdBeginQuery(UNUSED struct vn_dispatch_context *dispatch,
++vkr_dispatch_vkCmdBeginQuery(struct vn_dispatch_context *dispatch,
+                              struct vn_command_vkCmdBeginQuery *args)
+ {
++   static const struct vkr_validate_query_rules rules = {
++      .command = "vkCmdBeginQuery",
++      .query = "VUID-vkCmdBeginQuery-query-00802",
++      .views = "VUID-vkCmdBeginQuery-query-00808",
++   };
++   struct vkr_context *ctx = dispatch->data;
++   const struct vkr_command_buffer *cmd =
++      vkr_command_buffer_from_handle(args->commandBuffer);
++   const struct vkr_query_pool *pool = vkr_query_pool_from_handle(args->queryPool);
++
++   if (VKR_REFUSE_NULL_HANDLE(ctx, args->queryPool) ||
++       !vkr_validate_query_slot(ctx, &rules, pool, args->query, cmd->query_views) ||
++       !vkr_validate_query_begin_type(ctx, pool, false))
++      return;
++
+    VKR_CMD_CALL(CmdBeginQuery, args, args->queryPool, args->query, args->flags);
+ }
+ 
+ static void
+-vkr_dispatch_vkCmdEndQuery(UNUSED struct vn_dispatch_context *dispatch,
++vkr_dispatch_vkCmdEndQuery(struct vn_dispatch_context *dispatch,
+                            struct vn_command_vkCmdEndQuery *args)
+ {
++   static const struct vkr_validate_query_rules rules = {
++      .command = "vkCmdEndQuery",
++      .query = "VUID-vkCmdEndQuery-query-00810",
++      .views = "VUID-vkCmdEndQuery-query-00812",
++   };
++   struct vkr_context *ctx = dispatch->data;
++   const struct vkr_command_buffer *cmd =
++      vkr_command_buffer_from_handle(args->commandBuffer);
++   const struct vkr_query_pool *pool = vkr_query_pool_from_handle(args->queryPool);
++
++   if (VKR_REFUSE_NULL_HANDLE(ctx, args->queryPool) ||
++       !vkr_validate_query_slot(ctx, &rules, pool, args->query, cmd->query_views))
++      return;
++
+    VKR_CMD_CALL(CmdEndQuery, args, args->queryPool, args->query);
+ }
+ 
+ static void
+-vkr_dispatch_vkCmdResetQueryPool(UNUSED struct vn_dispatch_context *dispatch,
++vkr_dispatch_vkCmdResetQueryPool(struct vn_dispatch_context *dispatch,
+                                  struct vn_command_vkCmdResetQueryPool *args)
+ {
++   static const struct vkr_validate_query_range_rules rules = {
++      .command = "vkCmdResetQueryPool",
++      .range = "VUID-vkCmdResetQueryPool-firstQuery-09437",
++   };
++   struct vkr_context *ctx = dispatch->data;
++   const struct vkr_query_pool *pool = vkr_query_pool_from_handle(args->queryPool);
++
++   if (VKR_REFUSE_NULL_HANDLE(ctx, args->queryPool) ||
++       !vkr_validate_query_range(ctx, &rules, pool, args->firstQuery, args->queryCount))
++      return;
++
+    VKR_CMD_CALL(CmdResetQueryPool, args, args->queryPool, args->firstQuery,
+                 args->queryCount);
+ }
+ 
+ static void
+-vkr_dispatch_vkCmdWriteTimestamp(UNUSED struct vn_dispatch_context *dispatch,
++vkr_dispatch_vkCmdWriteTimestamp(struct vn_dispatch_context *dispatch,
+                                  struct vn_command_vkCmdWriteTimestamp *args)
+ {
++   static const struct vkr_validate_query_rules rules = {
++      .command = "vkCmdWriteTimestamp",
++      .query = "VUID-vkCmdWriteTimestamp-query-04904",
++      .views = "VUID-vkCmdWriteTimestamp-query-00831",
++   };
++   struct vkr_context *ctx = dispatch->data;
++   const struct vkr_command_buffer *cmd =
++      vkr_command_buffer_from_handle(args->commandBuffer);
++   const struct vkr_query_pool *pool = vkr_query_pool_from_handle(args->queryPool);
++
++   if (VKR_REFUSE_NULL_HANDLE(ctx, args->queryPool) ||
++       !VKR_VALIDATE(ctx, pool->query_type == VK_QUERY_TYPE_TIMESTAMP, rules.command,
++                     "VUID-vkCmdWriteTimestamp-queryPool-01416") ||
++       !vkr_validate_query_slot(ctx, &rules, pool, args->query, cmd->query_views))
++      return;
++
+    VKR_CMD_CALL(CmdWriteTimestamp, args, args->pipelineStage, args->queryPool,
+                 args->query);
+ }
+ 
+ static void
+-vkr_dispatch_vkCmdCopyQueryPoolResults(UNUSED struct vn_dispatch_context *dispatch,
++vkr_dispatch_vkCmdCopyQueryPoolResults(struct vn_dispatch_context *dispatch,
+                                        struct vn_command_vkCmdCopyQueryPoolResults *args)
+ {
++   static const struct vkr_validate_query_range_rules rules = {
++      .command = "vkCmdCopyQueryPoolResults",
++      .range = "VUID-vkCmdCopyQueryPoolResults-firstQuery-09437",
++      .stride_zero = "VUID-vkCmdCopyQueryPoolResults-queryCount-09438",
++      .stride_multiple32 = "VUID-vkCmdCopyQueryPoolResults-queryCount-12254",
++      .stride_multiple64 = "VUID-vkCmdCopyQueryPoolResults-queryCount-12255",
++      .offset_multiple32 = "VUID-vkCmdCopyQueryPoolResults-flags-00822",
++      .offset_multiple64 = "VUID-vkCmdCopyQueryPoolResults-flags-00823",
++      .flags_status = "VUID-vkCmdCopyQueryPoolResults-flags-09443",
++   };
++   struct vkr_context *ctx = dispatch->data;
++   const struct vkr_query_pool *pool = vkr_query_pool_from_handle(args->queryPool);
++
++   if (VKR_REFUSE_NULL_HANDLE(ctx, args->queryPool) ||
++       !vkr_validate_query_copy(ctx, &rules, pool, args->firstQuery, args->queryCount,
++                                args->dstOffset, args->stride, args->flags))
++      return;
++
+    VKR_CMD_CALL(CmdCopyQueryPoolResults, args, args->queryPool, args->firstQuery,
+                 args->queryCount, args->dstBuffer, args->dstOffset, args->stride,
+                 args->flags);
+@@ -605,6 +738,94 @@ vkr_command_buffer_begin_render_pass_is_valid(struct vn_dispatch_context *dispat
+              ctx, command, pass->attachment_count, pass->subpass_count, slots[1].found);
+ }
+ 
++/* The statements of one command that moves a command buffer through the
++ * subpasses of a render pass it began. */
++struct vkr_command_buffer_pass_rules {
++   const char *command;
++   /* the command is recorded inside of a render pass instance */
++   const char *inside;
++   /* it is recorded in a primary command buffer */
++   const char *primary;
++   /* the instance is one that vkCmdBeginRenderPass began */
++   const char *render_pass;
++   /* the subpass is where the command can be */
++   const char *subpass;
++};
++
++/* A command that begins a render pass instance is recorded outside of one, and
++ * a begin of a render pass in a primary command buffer.  The command buffer
++ * holds the pass for the subpasses that follow. */
++static bool
++vkr_command_buffer_begin_render_pass(struct vkr_context *ctx,
++                                     struct vkr_command_buffer *cmd,
++                                     const char *command,
++                                     const char *primary,
++                                     const char *outside,
++                                     const struct vkr_render_pass *pass)
++{
++   if (!VKR_VALIDATE(ctx, cmd->level == VK_COMMAND_BUFFER_LEVEL_PRIMARY, command,
++                     primary) ||
++       !VKR_VALIDATE(ctx, cmd->scope == VKR_COMMAND_BUFFER_SCOPE_NONE, command, outside))
++      return false;
++
++   cmd->scope = VKR_COMMAND_BUFFER_SCOPE_RENDER_PASS;
++   cmd->pass = vkr_render_pass_meta_ref(pass->meta);
++   cmd->subpass = 0;
++   cmd->query_views = pass->meta->query_views[0];
++   return true;
++}
++
++/* A refusal of a command that needs the render pass instance of
++ * vkCmdBeginRenderPass: it says which statement the scope of the buffer
++ * breaks. */
++static bool
++vkr_command_buffer_refuse_scope(struct vkr_context *ctx,
++                                const struct vkr_command_buffer *cmd,
++                                const struct vkr_command_buffer_pass_rules *rules)
++{
++   switch (cmd->scope) {
++   case VKR_COMMAND_BUFFER_SCOPE_NONE:
++      return vkr_validate_refuse(ctx, rules->command, rules->inside);
++   case VKR_COMMAND_BUFFER_SCOPE_INHERITED:
++      return vkr_validate_refuse(ctx, rules->command, rules->primary);
++   default:
++      return vkr_validate_refuse(ctx, rules->command, rules->render_pass);
++   }
++}
++
++static bool
++vkr_command_buffer_next_subpass(struct vkr_context *ctx,
++                                struct vkr_command_buffer *cmd,
++                                const struct vkr_command_buffer_pass_rules *rules)
++{
++   if (!(likely(cmd->scope == VKR_COMMAND_BUFFER_SCOPE_RENDER_PASS) ||
++         vkr_command_buffer_refuse_scope(ctx, cmd, rules)) ||
++       !VKR_VALIDATE(ctx, cmd->subpass + 1 < cmd->pass->subpass_count, rules->command,
++                     rules->subpass))
++      return false;
++
++   cmd->subpass++;
++   cmd->query_views = cmd->pass->query_views[cmd->subpass];
++   return true;
++}
++
++static bool
++vkr_command_buffer_end_render_pass(struct vkr_context *ctx,
++                                   struct vkr_command_buffer *cmd,
++                                   const struct vkr_command_buffer_pass_rules *rules)
++{
++   if (!(likely(cmd->scope == VKR_COMMAND_BUFFER_SCOPE_RENDER_PASS) ||
++         vkr_command_buffer_refuse_scope(ctx, cmd, rules)) ||
++       !VKR_VALIDATE(ctx, cmd->subpass + 1 == cmd->pass->subpass_count, rules->command,
++                     rules->subpass))
++      return false;
++
++   vkr_command_buffer_release(cmd);
++   cmd->scope = VKR_COMMAND_BUFFER_SCOPE_NONE;
++   cmd->query_views = 1;
++   return true;
++}
++
+ static void
+ vkr_dispatch_vkCmdBeginRenderPass(struct vn_dispatch_context *dispatch,
+                                   struct vn_command_vkCmdBeginRenderPass *args)
+@@ -613,20 +834,52 @@ vkr_dispatch_vkCmdBeginRenderPass(struct vn_dispatch_context *dispatch,
+                                                       args->pRenderPassBegin))
+       return;
+ 
++   /* The pass exists: the check above found it. */
++   if (!vkr_command_buffer_begin_render_pass(
++          dispatch->data, vkr_command_buffer_from_handle(args->commandBuffer),
++          "vkCmdBeginRenderPass", "VUID-vkCmdBeginRenderPass-bufferlevel",
++          "VUID-vkCmdBeginRenderPass-renderpass",
++          vkr_render_pass_from_handle(args->pRenderPassBegin->renderPass)))
++      return;
++
+    VKR_CMD_CALL(CmdBeginRenderPass, args, args->pRenderPassBegin, args->contents);
+ }
+ 
+ static void
+-vkr_dispatch_vkCmdNextSubpass(UNUSED struct vn_dispatch_context *dispatch,
++vkr_dispatch_vkCmdNextSubpass(struct vn_dispatch_context *dispatch,
+                               struct vn_command_vkCmdNextSubpass *args)
+ {
++   static const struct vkr_command_buffer_pass_rules rules = {
++      .command = "vkCmdNextSubpass",
++      .inside = "VUID-vkCmdNextSubpass-renderpass",
++      .primary = "VUID-vkCmdNextSubpass-bufferlevel",
++      .render_pass = "VUID-vkCmdNextSubpass-None-00909",
++      .subpass = "VUID-vkCmdNextSubpass-None-00909",
++   };
++
++   if (!vkr_command_buffer_next_subpass(
++          dispatch->data, vkr_command_buffer_from_handle(args->commandBuffer), &rules))
++      return;
++
+    VKR_CMD_CALL(CmdNextSubpass, args, args->contents);
+ }
+ 
+ static void
+-vkr_dispatch_vkCmdEndRenderPass(UNUSED struct vn_dispatch_context *dispatch,
++vkr_dispatch_vkCmdEndRenderPass(struct vn_dispatch_context *dispatch,
+                                 struct vn_command_vkCmdEndRenderPass *args)
+ {
++   static const struct vkr_command_buffer_pass_rules rules = {
++      .command = "vkCmdEndRenderPass",
++      .inside = "VUID-vkCmdEndRenderPass-renderpass",
++      .primary = "VUID-vkCmdEndRenderPass-bufferlevel",
++      .render_pass = "VUID-vkCmdEndRenderPass-None-06170",
++      .subpass = "VUID-vkCmdEndRenderPass-None-00910",
++   };
++
++   if (!vkr_command_buffer_end_render_pass(
++          dispatch->data, vkr_command_buffer_from_handle(args->commandBuffer), &rules))
++      return;
++
+    VKR_CMD_CALL(CmdEndRenderPass, args);
+ }
+ 
+@@ -662,21 +915,53 @@ vkr_dispatch_vkCmdBeginRenderPass2(struct vn_dispatch_context *dispatch,
+                                                       args->pRenderPassBegin))
+       return;
+ 
++   /* The pass exists: the check above found it. */
++   if (!vkr_command_buffer_begin_render_pass(
++          dispatch->data, vkr_command_buffer_from_handle(args->commandBuffer),
++          "vkCmdBeginRenderPass2", "VUID-vkCmdBeginRenderPass2-bufferlevel",
++          "VUID-vkCmdBeginRenderPass2-renderpass",
++          vkr_render_pass_from_handle(args->pRenderPassBegin->renderPass)))
++      return;
++
+    VKR_CMD_CALL(CmdBeginRenderPass2, args, args->pRenderPassBegin,
+                 args->pSubpassBeginInfo);
+ }
+ 
+ static void
+-vkr_dispatch_vkCmdNextSubpass2(UNUSED struct vn_dispatch_context *dispatch,
++vkr_dispatch_vkCmdNextSubpass2(struct vn_dispatch_context *dispatch,
+                                struct vn_command_vkCmdNextSubpass2 *args)
+ {
++   static const struct vkr_command_buffer_pass_rules rules = {
++      .command = "vkCmdNextSubpass2",
++      .inside = "VUID-vkCmdNextSubpass2-renderpass",
++      .primary = "VUID-vkCmdNextSubpass2-bufferlevel",
++      .render_pass = "VUID-vkCmdNextSubpass2-None-03102",
++      .subpass = "VUID-vkCmdNextSubpass2-None-03102",
++   };
++
++   if (!vkr_command_buffer_next_subpass(
++          dispatch->data, vkr_command_buffer_from_handle(args->commandBuffer), &rules))
++      return;
++
+    VKR_CMD_CALL(CmdNextSubpass2, args, args->pSubpassBeginInfo, args->pSubpassEndInfo);
+ }
+ 
+ static void
+-vkr_dispatch_vkCmdEndRenderPass2(UNUSED struct vn_dispatch_context *dispatch,
++vkr_dispatch_vkCmdEndRenderPass2(struct vn_dispatch_context *dispatch,
+                                  struct vn_command_vkCmdEndRenderPass2 *args)
+ {
++   static const struct vkr_command_buffer_pass_rules rules = {
++      .command = "vkCmdEndRenderPass2",
++      .inside = "VUID-vkCmdEndRenderPass2-renderpass",
++      .primary = "VUID-vkCmdEndRenderPass2-bufferlevel",
++      .render_pass = "VUID-vkCmdEndRenderPass2-None-06171",
++      .subpass = "VUID-vkCmdEndRenderPass2-None-03103",
++   };
++
++   if (!vkr_command_buffer_end_render_pass(
++          dispatch->data, vkr_command_buffer_from_handle(args->commandBuffer), &rules))
++      return;
++
+    VKR_CMD_CALL(CmdEndRenderPass2, args, args->pSubpassEndInfo);
+ }
+ 
+@@ -736,17 +1021,48 @@ vkr_dispatch_vkCmdEndTransformFeedbackEXT(
+ }
+ 
+ static void
+-vkr_dispatch_vkCmdBeginQueryIndexedEXT(UNUSED struct vn_dispatch_context *dispatch,
++vkr_dispatch_vkCmdBeginQueryIndexedEXT(struct vn_dispatch_context *dispatch,
+                                        struct vn_command_vkCmdBeginQueryIndexedEXT *args)
+ {
++   static const struct vkr_validate_query_rules rules = {
++      .command = "vkCmdBeginQueryIndexedEXT",
++      .query = "VUID-vkCmdBeginQueryIndexedEXT-query-00802",
++      .views = "VUID-vkCmdBeginQueryIndexedEXT-query-00808",
++   };
++   struct vkr_context *ctx = dispatch->data;
++   const struct vkr_command_buffer *cmd =
++      vkr_command_buffer_from_handle(args->commandBuffer);
++   const struct vkr_query_pool *pool = vkr_query_pool_from_handle(args->queryPool);
++
++   if (VKR_REFUSE_NULL_HANDLE(ctx, args->queryPool) ||
++       !vkr_validate_query_slot(ctx, &rules, pool, args->query, cmd->query_views) ||
++       !vkr_validate_query_begin_type(ctx, pool, true) ||
++       !vkr_validate_query_stream(ctx, &cmd->device->limits, pool, args->index, false))
++      return;
++
+    VKR_CMD_CALL(CmdBeginQueryIndexedEXT, args, args->queryPool, args->query, args->flags,
+                 args->index);
+ }
+ 
+ static void
+-vkr_dispatch_vkCmdEndQueryIndexedEXT(UNUSED struct vn_dispatch_context *dispatch,
++vkr_dispatch_vkCmdEndQueryIndexedEXT(struct vn_dispatch_context *dispatch,
+                                      struct vn_command_vkCmdEndQueryIndexedEXT *args)
+ {
++   static const struct vkr_validate_query_rules rules = {
++      .command = "vkCmdEndQueryIndexedEXT",
++      .query = "VUID-vkCmdEndQueryIndexedEXT-query-02343",
++      .views = "VUID-vkCmdEndQueryIndexedEXT-query-02345",
++   };
++   struct vkr_context *ctx = dispatch->data;
++   const struct vkr_command_buffer *cmd =
++      vkr_command_buffer_from_handle(args->commandBuffer);
++   const struct vkr_query_pool *pool = vkr_query_pool_from_handle(args->queryPool);
++
++   if (VKR_REFUSE_NULL_HANDLE(ctx, args->queryPool) ||
++       !vkr_validate_query_slot(ctx, &rules, pool, args->query, cmd->query_views) ||
++       !vkr_validate_query_stream(ctx, &cmd->device->limits, pool, args->index, true))
++      return;
++
+    VKR_CMD_CALL(CmdEndQueryIndexedEXT, args, args->queryPool, args->query, args->index);
+ }
+ 
+@@ -942,8 +1258,7 @@ vkr_dispatch_vkCmdBeginRendering(struct vn_dispatch_context *dispatch,
+                                  struct vn_command_vkCmdBeginRendering *args)
+ {
+    struct vkr_context *ctx = dispatch->data;
+-   const struct vkr_command_buffer *cmd =
+-      vkr_command_buffer_from_handle(args->commandBuffer);
++   struct vkr_command_buffer *cmd = vkr_command_buffer_from_handle(args->commandBuffer);
+    const struct vkr_validate_limits *limits = &cmd->device->limits;
+    const VkRenderingInfo *info = args->pRenderingInfo;
+ 
+@@ -951,16 +1266,53 @@ vkr_dispatch_vkCmdBeginRendering(struct vn_dispatch_context *dispatch,
+                      "vkCmdBeginRendering",
+                      "VUID-VkRenderingInfo-colorAttachmentCount-06106") ||
+        !VKR_VALIDATE(ctx, info->layerCount <= limits->max_framebuffer_layers,
+-                     "vkCmdBeginRendering", "VUID-VkRenderingInfo-layerCount-07817"))
++                     "vkCmdBeginRendering", "VUID-VkRenderingInfo-layerCount-07817") ||
++       !VKR_VALIDATE(ctx, cmd->scope == VKR_COMMAND_BUFFER_SCOPE_NONE,
++                     "vkCmdBeginRendering", "VUID-vkCmdBeginRendering-renderpass"))
+       return;
+ 
++   cmd->scope = VKR_COMMAND_BUFFER_SCOPE_RENDERING;
++   cmd->query_views = info->viewMask ? util_bitcount(info->viewMask) : 1;
++
+    VKR_CMD_CALL(CmdBeginRendering, args, args->pRenderingInfo);
+ }
+ 
++/* The end of a rendering instance, of vkCmdEndRendering and of
++ * vkCmdEndRendering2KHR, which have the same three rules under their own
++ * names: the buffer is inside an instance (`outside`), that instance was
++ * begun in this buffer (`inherited`), and by vkCmdBeginRendering (`other`). */
++static bool
++vkr_command_buffer_end_rendering(struct vkr_context *ctx,
++                                 struct vkr_command_buffer *cmd,
++                                 const char *command,
++                                 const char *outside,
++                                 const char *inherited,
++                                 const char *other)
++{
++   if (!VKR_VALIDATE(ctx, cmd->scope != VKR_COMMAND_BUFFER_SCOPE_NONE, command, outside) ||
++       !VKR_VALIDATE(ctx, cmd->scope != VKR_COMMAND_BUFFER_SCOPE_INHERITED, command,
++                     inherited) ||
++       !VKR_VALIDATE(ctx, cmd->scope == VKR_COMMAND_BUFFER_SCOPE_RENDERING, command,
++                     other))
++      return false;
++
++   cmd->scope = VKR_COMMAND_BUFFER_SCOPE_NONE;
++   cmd->query_views = 1;
++   return true;
++}
++
+ static void
+-vkr_dispatch_vkCmdEndRendering(UNUSED struct vn_dispatch_context *ctx,
++vkr_dispatch_vkCmdEndRendering(struct vn_dispatch_context *dispatch,
+                                struct vn_command_vkCmdEndRendering *args)
+ {
++   struct vkr_command_buffer *cmd = vkr_command_buffer_from_handle(args->commandBuffer);
++
++   if (!vkr_command_buffer_end_rendering(dispatch->data, cmd, "vkCmdEndRendering",
++                                         "VUID-vkCmdEndRendering-renderpass",
++                                         "VUID-vkCmdEndRendering-commandBuffer-06162",
++                                         "VUID-vkCmdEndRendering-None-06161"))
++      return;
++
+    VKR_CMD_CALL(CmdEndRendering, args);
+ }
+ 
+@@ -994,9 +1346,25 @@ vkr_dispatch_vkCmdWaitEvents2(UNUSED struct vn_dispatch_context *ctx,
+ }
+ 
+ static void
+-vkr_dispatch_vkCmdWriteTimestamp2(UNUSED struct vn_dispatch_context *ctx,
++vkr_dispatch_vkCmdWriteTimestamp2(struct vn_dispatch_context *dispatch,
+                                   struct vn_command_vkCmdWriteTimestamp2 *args)
+ {
++   static const struct vkr_validate_query_rules rules = {
++      .command = "vkCmdWriteTimestamp2",
++      .query = "VUID-vkCmdWriteTimestamp2-query-04903",
++      .views = "VUID-vkCmdWriteTimestamp2-query-03865",
++   };
++   struct vkr_context *ctx = dispatch->data;
++   const struct vkr_command_buffer *cmd =
++      vkr_command_buffer_from_handle(args->commandBuffer);
++   const struct vkr_query_pool *pool = vkr_query_pool_from_handle(args->queryPool);
++
++   if (VKR_REFUSE_NULL_HANDLE(ctx, args->queryPool) ||
++       !VKR_VALIDATE(ctx, pool->query_type == VK_QUERY_TYPE_TIMESTAMP, rules.command,
++                     "VUID-vkCmdWriteTimestamp2-queryPool-03861") ||
++       !vkr_validate_query_slot(ctx, &rules, pool, args->query, cmd->query_views))
++      return;
++
+    VKR_CMD_CALL(CmdWriteTimestamp2, args, args->stage, args->queryPool, args->query);
+ }
+ 
+@@ -1497,6 +1865,10 @@ vkr_dispatch_vkCmdWriteAccelerationStructuresPropertiesKHR(
+       if (VKR_REFUSE_NULL_HANDLE(dispatch->data, args->pAccelerationStructures[i]))
+          return;
+    }
++   if (!vkr_validate_acceleration_structure_properties_queries(
++          dispatch->data, vkr_query_pool_from_handle(args->queryPool), args->queryType,
++          args->firstQuery, args->accelerationStructureCount))
++      return;
+ 
+    VKR_CMD_CALL(CmdWriteAccelerationStructuresPropertiesKHR, args,
+                 args->accelerationStructureCount, args->pAccelerationStructures,
+@@ -1609,10 +1981,17 @@ vkr_dispatch_vkCmdPushDataEXT(UNUSED struct vn_dispatch_context *dispatch,
+ }
+ 
+ static void
+-vkr_dispatch_vkCmdEndRendering2KHR(
+-   UNUSED struct vn_dispatch_context *dispatch,
+-   struct vn_command_vkCmdEndRendering2KHR *args)
++vkr_dispatch_vkCmdEndRendering2KHR(struct vn_dispatch_context *dispatch,
++                                   struct vn_command_vkCmdEndRendering2KHR *args)
+ {
++   struct vkr_command_buffer *cmd = vkr_command_buffer_from_handle(args->commandBuffer);
++
++   if (!vkr_command_buffer_end_rendering(dispatch->data, cmd, "vkCmdEndRendering2KHR",
++                                         "VUID-vkCmdEndRendering2KHR-renderpass",
++                                         "VUID-vkCmdEndRendering2KHR-commandBuffer-10611",
++                                         "VUID-vkCmdEndRendering2KHR-None-10610"))
++      return;
++
+    VKR_CMD_CALL(CmdEndRendering2KHR, args, args->pRenderingEndInfo);
+ }
+ 
+@@ -1730,7 +2109,11 @@ vkr_dispatch_vkCmdCopyQueryPoolResultsToMemoryKHR(
+    struct vn_dispatch_context *dispatch,
+    struct vn_command_vkCmdCopyQueryPoolResultsToMemoryKHR *args)
+ {
+-   if (VKR_REFUSE_NULL_HANDLE(dispatch->data, args->queryPool))
++   if (VKR_REFUSE_NULL_HANDLE(dispatch->data, args->queryPool) ||
++       !vkr_validate_query_copy_to_memory(dispatch->data,
++                                          vkr_query_pool_from_handle(args->queryPool),
++                                          args->firstQuery, args->queryCount,
++                                          args->pDstRange, args->queryResultFlags))
+       return;
+ 
+    VKR_CMD_CALL(CmdCopyQueryPoolResultsToMemoryKHR, args, args->queryPool,
+@@ -2129,9 +2512,6 @@ vkr_context_init_command_buffer_dispatch(struct vkr_context *ctx)
+    dispatch->dispatch_vkCmdBindResourceHeapEXT = vkr_dispatch_vkCmdBindResourceHeapEXT;
+    dispatch->dispatch_vkCmdPushDataEXT = vkr_dispatch_vkCmdPushDataEXT;
+ 
+-   /* VK_KHR_maintenance10 */
+-   dispatch->dispatch_vkCmdEndRendering2KHR = vkr_dispatch_vkCmdEndRendering2KHR;
+-
+    /* VK_EXT_primitive_restart_index */
+    dispatch->dispatch_vkCmdSetPrimitiveRestartIndexEXT =
+       vkr_dispatch_vkCmdSetPrimitiveRestartIndexEXT;
+diff --git a/src/venus/vkr_command_buffer.h b/src/venus/vkr_command_buffer.h
+index ca841902759773b1f853d8b549aeed192a14a70d..ab7c0777ebb90e52d7e8f141a1b40f76297195ab 100644
+--- a/src/venus/vkr_command_buffer.h
++++ b/src/venus/vkr_command_buffer.h
+@@ -9,6 +9,7 @@
+ #include "vkr_common.h"
+ 
+ #include "vkr_context.h"
++#include "vkr_render_pass.h"
+ 
+ struct vkr_command_pool {
+    struct vkr_object base;
+@@ -17,6 +18,19 @@ struct vkr_command_pool {
+ };
+ VKR_DEFINE_OBJECT_CAST(command_pool, VK_OBJECT_TYPE_COMMAND_POOL, VkCommandPool)
+ 
++/* Where a command buffer is in the render pass instances it records. */
++enum vkr_command_buffer_scope {
++   /* Outside of one. */
++   VKR_COMMAND_BUFFER_SCOPE_NONE,
++   /* Inside the instance of the primary command buffer that executes this
++    * secondary one, which continues it.  Its subpass is fixed. */
++   VKR_COMMAND_BUFFER_SCOPE_INHERITED,
++   /* Inside an instance that vkCmdBeginRenderPass(2) began. */
++   VKR_COMMAND_BUFFER_SCOPE_RENDER_PASS,
++   /* Inside an instance that vkCmdBeginRendering began. */
++   VKR_COMMAND_BUFFER_SCOPE_RENDERING,
++};
++
+ struct vkr_command_buffer {
+    struct vkr_object base;
+ 
+@@ -24,6 +38,19 @@ struct vkr_command_buffer {
+ 
+    /* The driver reads the inheritance info of a secondary command buffer only. */
+    VkCommandBufferLevel level;
++
++   /* The state of the render pass instances that the checks of the recording
++    * commands read.  vkBeginCommandBuffer sets it and the commands that begin
++    * or end an instance move it, as the specification moves the state of the
++    * command buffer; a buffer that is not recording has no use of it. */
++   enum vkr_command_buffer_scope scope;
++   /* The queries a command that names one occupies here: the views of the
++    * subpass or of the rendering, and 1 outside of an instance. */
++   uint32_t query_views;
++   /* In the scope of a render pass: the pass, which the buffer holds a reference
++    * of, and the subpass the instance is in.  Otherwise NULL. */
++   struct vkr_render_pass_meta *pass;
++   uint32_t subpass;
+ };
+ VKR_DEFINE_OBJECT_CAST(command_buffer, VK_OBJECT_TYPE_COMMAND_BUFFER, VkCommandBuffer)
+ 
+@@ -33,6 +60,25 @@ vkr_context_init_command_pool_dispatch(struct vkr_context *ctx);
+ void
+ vkr_context_init_command_buffer_dispatch(struct vkr_context *ctx);
+ 
++/* Drops what the buffer holds of the render pass it began. */
++static inline void
++vkr_command_buffer_release(struct vkr_command_buffer *cmd)
++{
++   vkr_render_pass_meta_unref(cmd->pass);
++   cmd->pass = NULL;
++}
++
++/* Puts the buffer outside of every render pass instance, as the driver does
++ * when the buffer is begun, reset or ended. */
++static inline void
++vkr_command_buffer_reset_scope(struct vkr_command_buffer *cmd)
++{
++   vkr_command_buffer_release(cmd);
++   cmd->scope = VKR_COMMAND_BUFFER_SCOPE_NONE;
++   cmd->subpass = 0;
++   cmd->query_views = 1;
++}
++
+ static inline void
+ vkr_command_pool_release(struct vkr_context *ctx, struct vkr_command_pool *pool)
+ {
+diff --git a/src/venus/vkr_common.h b/src/venus/vkr_common.h
+index 9fef77a63a80090ab059dba931ae762ab23b50bc..64b6f1afe9d840608f6e05adf4060d51908d05f5 100644
+--- a/src/venus/vkr_common.h
++++ b/src/venus/vkr_common.h
+@@ -328,8 +328,9 @@ vkr_object_alloc(size_t size, VkObjectType type, vkr_object_id id)
+ 
+ /* Frees an object that vkr_object_alloc made.  A few kinds hold references to
+  * records the checks of the Venus layer keep (a descriptor set layout's, a
+- * descriptor set's, a pipeline layout's), which are dropped here, so that the
+- * object is freed by this and by nothing else. */
++ * descriptor set's, a pipeline layout's, a render pass's, and the pass a
++ * command buffer began), which are dropped here, so that the object is freed
++ * by this and by nothing else. */
+ void
+ vkr_object_free(struct vkr_object *obj);
+ 
+diff --git a/src/venus/vkr_context.c b/src/venus/vkr_context.c
+index e838e04fb7b791e715d805a122e6d156a006f7a8..df5fd95dc10a91f24cd9d982d15e340b67e2c296 100644
+--- a/src/venus/vkr_context.c
++++ b/src/venus/vkr_context.c
+@@ -862,6 +862,12 @@ vkr_object_free(struct vkr_object *obj)
+    case VK_OBJECT_TYPE_PIPELINE_LAYOUT:
+       vkr_pipeline_layout_release((struct vkr_pipeline_layout *)obj);
+       break;
++   case VK_OBJECT_TYPE_RENDER_PASS:
++      vkr_render_pass_meta_unref(((struct vkr_render_pass *)obj)->meta);
++      break;
++   case VK_OBJECT_TYPE_COMMAND_BUFFER:
++      vkr_command_buffer_release((struct vkr_command_buffer *)obj);
++      break;
+    default:
+       break;
+    }
+diff --git a/src/venus/vkr_device.c b/src/venus/vkr_device.c
+index 006f9e828921ec1fb90fa77650b06a7ad35e6584..e83c074d82681e922ec6538c95957f20d103bde9 100644
+--- a/src/venus/vkr_device.c
++++ b/src/venus/vkr_device.c
+@@ -288,7 +288,7 @@ vkr_dispatch_vkCreateDevice(struct vn_dispatch_context *dispatch,
+ 
+    dev->physical_device = physical_dev;
+    vkr_validate_limits_init(&dev->limits, &physical_dev->properties.limits,
+-                            &physical_dev->descriptor_limits);
++                            &physical_dev->extended_limits);
+ 
+    for (const VkBaseInStructure *in = args->pCreateInfo->pNext; in; in = in->pNext) {
+       if (in->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR) {
+diff --git a/src/venus/vkr_physical_device.c b/src/venus/vkr_physical_device.c
+index e5a4652f074a8e1f8c2d3e0743864c78af695e5a..5109d788659b4be06026e267bcf6e977f46ff17f 100644
+--- a/src/venus/vkr_physical_device.c
++++ b/src/venus/vkr_physical_device.c
+@@ -593,15 +593,16 @@ vkr_physical_device_advertises(const struct vkr_physical_device *physical_dev,
+    return false;
+ }
+ 
+-/* The limits of the descriptor checks that VkPhysicalDeviceLimits does not hold.
++/* The limits of the checks that VkPhysicalDeviceLimits does not hold, and the
++ * query types the device's extensions add.
+  * A structure is chained only where the guest is offered what defines it,
+  * because the specification lets a device ignore one it does not know and a
+  * limit it does not state is not one the guest can reach.  Runs once the
+  * extensions the guest is offered are known. */
+ static void
+-vkr_physical_device_init_descriptor_limits(struct vkr_physical_device *physical_dev)
++vkr_physical_device_init_extended_limits(struct vkr_physical_device *physical_dev)
+ {
+-   struct vkr_validate_descriptor_limits *limits = &physical_dev->descriptor_limits;
++   struct vkr_validate_extended_limits *limits = &physical_dev->extended_limits;
+    const uint32_t api_version = physical_dev->api_version;
+ 
+    VkPhysicalDevicePushDescriptorProperties push = {
+@@ -622,6 +623,11 @@ vkr_physical_device_init_descriptor_limits(struct vkr_physical_device *physical_
+                                      VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME);
+    const bool has_maintenance7 =
+       vkr_physical_device_advertises(physical_dev, VK_KHR_MAINTENANCE_7_EXTENSION_NAME);
++   VkPhysicalDeviceTransformFeedbackPropertiesEXT xfb = {
++      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT,
++   };
++   const bool has_xfb = vkr_physical_device_advertises(
++      physical_dev, VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME);
+ 
+    void *chain = NULL;
+    if (has_push) {
+@@ -636,6 +642,10 @@ vkr_physical_device_init_descriptor_limits(struct vkr_physical_device *physical_
+       maintenance7.pNext = chain;
+       chain = &maintenance7;
+    }
++   if (has_xfb) {
++      xfb.pNext = chain;
++      chain = &xfb;
++   }
+ 
+    if (chain) {
+       VkPhysicalDeviceProperties2 props = {
+@@ -671,6 +681,23 @@ vkr_physical_device_init_descriptor_limits(struct vkr_physical_device *physical_
+          MAX2(maintenance7.maxDescriptorSetTotalBuffersDynamic,
+               maintenance7.maxDescriptorSetUpdateAfterBindTotalBuffersDynamic);
+    }
++
++   if (has_xfb) {
++      limits->max_transform_feedback_streams = xfb.maxTransformFeedbackStreams;
++      limits->query_transform_feedback_stream = true;
++   }
++   limits->query_primitives_generated = vkr_physical_device_advertises(
++      physical_dev, VK_EXT_PRIMITIVES_GENERATED_QUERY_EXTENSION_NAME);
++   limits->query_mesh_primitives_generated =
++      vkr_physical_device_advertises(physical_dev, VK_EXT_MESH_SHADER_EXTENSION_NAME);
++   limits->query_acceleration_structure = vkr_physical_device_advertises(
++      physical_dev, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
++   /* the size and bottom level pointer queries are those of the extension that
++    * adds to the acceleration structure one */
++   limits->query_acceleration_structure_size =
++      limits->query_acceleration_structure &&
++      vkr_physical_device_advertises(physical_dev,
++                                     VK_KHR_RAY_TRACING_MAINTENANCE_1_EXTENSION_NAME);
+ }
+ 
+ /* Runs once the extensions the guest is offered are known. */
+@@ -771,7 +798,7 @@ vkr_dispatch_vkEnumeratePhysicalDevices(struct vn_dispatch_context *dispatch,
+          MIN2(physical_dev->properties.apiVersion, instance->api_version);
+       vkr_physical_device_init_extensions(physical_dev);
+       vkr_physical_device_hide_unoffered_procs(physical_dev);
+-      vkr_physical_device_init_descriptor_limits(physical_dev);
++      vkr_physical_device_init_extended_limits(physical_dev);
+       vkr_physical_device_init_external_host_properties(physical_dev);
+       vkr_physical_device_init_memory_properties(physical_dev);
+       vkr_physical_device_init_id_properties(physical_dev);
+diff --git a/src/venus/vkr_physical_device.h b/src/venus/vkr_physical_device.h
+index 8b149b9de5f7e1b68f1135c44b1476561371cb17..3df9b2484df2a80020b1cb93c75f3d52812de776 100644
+--- a/src/venus/vkr_physical_device.h
++++ b/src/venus/vkr_physical_device.h
+@@ -19,7 +19,7 @@ struct vkr_physical_device {
+    VkPhysicalDeviceProperties properties;
+    uint32_t api_version;
+    /* what the checks of a descriptor command read besides `properties` */
+-   struct vkr_validate_descriptor_limits descriptor_limits;
++   struct vkr_validate_extended_limits extended_limits;
+ 
+    VkExtensionProperties *extensions;
+    uint32_t extension_count;
+diff --git a/src/venus/vkr_query_pool.c b/src/venus/vkr_query_pool.c
+index eb77fe4d723a21616c476931842ad0faaf374b6d..3f7a9c2ad4ac46317299f6c14a4b296c6dc6b38b 100644
+--- a/src/venus/vkr_query_pool.c
++++ b/src/venus/vkr_query_pool.c
+@@ -11,7 +11,24 @@ static void
+ vkr_dispatch_vkCreateQueryPool(struct vn_dispatch_context *dispatch,
+                                struct vn_command_vkCreateQueryPool *args)
+ {
+-   vkr_query_pool_create_and_add(dispatch->data, args);
++   struct vkr_context *ctx = dispatch->data;
++   struct vkr_device *dev = vkr_device_from_handle(args->device);
++   uint32_t result_words;
++
++   if (!vkr_validate_query_pool_create_info(ctx, &dev->limits, args->pCreateInfo,
++                                            &result_words))
++      return;
++
++   struct vkr_query_pool *pool = vkr_query_pool_create(ctx, args);
++   if (!pool)
++      return;
++
++   /* The record is in place before the object is in the context's table, so
++    * that no command of another ring finds a query pool without one. */
++   pool->query_count = args->pCreateInfo->queryCount;
++   pool->query_type = args->pCreateInfo->queryType;
++   pool->result_words = result_words;
++   vkr_device_add_object(ctx, dev, &pool->base);
+ }
+ 
+ static void
+@@ -22,11 +39,18 @@ vkr_dispatch_vkDestroyQueryPool(struct vn_dispatch_context *dispatch,
+ }
+ 
+ static void
+-vkr_dispatch_vkGetQueryPoolResults(UNUSED struct vn_dispatch_context *dispatch,
++vkr_dispatch_vkGetQueryPoolResults(struct vn_dispatch_context *dispatch,
+                                    struct vn_command_vkGetQueryPoolResults *args)
+ {
++   struct vkr_context *ctx = dispatch->data;
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
++   const struct vkr_query_pool *pool = vkr_query_pool_from_handle(args->queryPool);
++
++   if (VKR_REFUSE_NULL_HANDLE(ctx, pool) ||
++       !vkr_validate_query_pool_results(ctx, pool, args->firstQuery, args->queryCount,
++                                        args->dataSize, args->stride, args->flags))
++      return;
+ 
+    vn_replace_vkGetQueryPoolResults_args_handle(args);
+    args->ret = vk->GetQueryPoolResults(args->device, args->queryPool, args->firstQuery,
+@@ -35,11 +59,21 @@ vkr_dispatch_vkGetQueryPoolResults(UNUSED struct vn_dispatch_context *dispatch,
+ }
+ 
+ static void
+-vkr_dispatch_vkResetQueryPool(UNUSED struct vn_dispatch_context *dispatch,
++vkr_dispatch_vkResetQueryPool(struct vn_dispatch_context *dispatch,
+                               struct vn_command_vkResetQueryPool *args)
+ {
++   static const struct vkr_validate_query_range_rules rules = {
++      .command = "vkResetQueryPool",
++      .range = "VUID-vkResetQueryPool-firstQuery-09437",
++   };
++   struct vkr_context *ctx = dispatch->data;
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
++   const struct vkr_query_pool *pool = vkr_query_pool_from_handle(args->queryPool);
++
++   if (VKR_REFUSE_NULL_HANDLE(ctx, pool) ||
++       !vkr_validate_query_range(ctx, &rules, pool, args->firstQuery, args->queryCount))
++      return;
+ 
+    vn_replace_vkResetQueryPool_args_handle(args);
+    vk->ResetQueryPool(args->device, args->queryPool, args->firstQuery, args->queryCount);
+diff --git a/src/venus/vkr_query_pool.h b/src/venus/vkr_query_pool.h
+index 6bee13d70425947784d0c9ad9078c85db81c3ae3..42f4cba8a07f092cffe0210612dc9fb723c5ce3a 100644
+--- a/src/venus/vkr_query_pool.h
++++ b/src/venus/vkr_query_pool.h
+@@ -10,6 +10,13 @@
+ 
+ struct vkr_query_pool {
+    struct vkr_object base;
++
++   /* What the guest's create info said, for the commands that name a query. */
++   uint32_t query_count;
++   VkQueryType query_type;
++   /* The values one query yields, before the availability or status value that
++    * the flags of a result ask for. */
++   uint32_t result_words;
+ };
+ VKR_DEFINE_OBJECT_CAST(query_pool, VK_OBJECT_TYPE_QUERY_POOL, VkQueryPool)
+ 
+diff --git a/src/venus/vkr_render_pass.c b/src/venus/vkr_render_pass.c
+index a12c089d7876806efb4227d2f2a9aa59e6f49036..0c4a4f1c8892dd43ab73459a7b162eb542fa9600 100644
+--- a/src/venus/vkr_render_pass.c
++++ b/src/venus/vkr_render_pass.c
+@@ -9,21 +9,81 @@
+ 
+ #include "vkr_image.h"
+ 
++void
++vkr_render_pass_meta_unref(struct vkr_render_pass_meta *meta)
++{
++   if (meta && atomic_fetch_sub_explicit(&meta->refcount, 1, memory_order_acq_rel) == 1)
++      free(meta);
++}
++
++/* The record of a pass of `subpass_count` subpasses, whose views are all one;
++ * NULL after the context was ended because the host is out of memory. */
++static struct vkr_render_pass_meta *
++vkr_render_pass_meta_create(struct vkr_context *ctx,
++                            const char *command,
++                            uint32_t subpass_count)
++{
++   struct vkr_render_pass_meta *meta =
++      malloc(sizeof(*meta) + (size_t)subpass_count * sizeof(meta->query_views[0]));
++   if (!meta) {
++      vkr_log("%s: out of memory", command);
++      vkr_context_set_fatal(ctx);
++      return NULL;
++   }
++
++   atomic_init(&meta->refcount, 1);
++   meta->subpass_count = subpass_count;
++   memset(meta->query_views, 1, subpass_count);
++   return meta;
++}
++
++/* A view mask of 32 bits names 32 views, which fits the byte. */
++static inline uint8_t
++vkr_render_pass_query_views(uint32_t view_mask)
++{
++   return view_mask ? util_bitcount(view_mask) : 1;
++}
++
+ static void
+ vkr_dispatch_vkCreateRenderPass(struct vn_dispatch_context *dispatch,
+                                 struct vn_command_vkCreateRenderPass *args)
+ {
+-   const struct vkr_device *dev = vkr_device_from_handle(args->device);
++   struct vkr_context *ctx = dispatch->data;
++   struct vkr_device *dev = vkr_device_from_handle(args->device);
++   const VkRenderPassCreateInfo *info = args->pCreateInfo;
++
++   if (!vkr_validate_render_pass_create_info(ctx, &dev->limits, info))
++      return;
+ 
+-   if (!vkr_validate_render_pass_create_info(dispatch->data, &dev->limits,
+-                                             args->pCreateInfo))
++   /* The view masks are in the chain, by subpass; the validation has seen that
++    * the chain holds one for each subpass or none, and the decoder that the
++    * array holds as many masks as the chain counts. */
++   struct vkr_render_pass_meta *meta =
++      vkr_render_pass_meta_create(ctx, "vkCreateRenderPass", info->subpassCount);
++   if (!meta)
+       return;
++   for (const VkBaseInStructure *in = info->pNext; in; in = in->pNext) {
++      if (in->sType == VK_STRUCTURE_TYPE_RENDER_PASS_MULTIVIEW_CREATE_INFO) {
++         const VkRenderPassMultiviewCreateInfo *multiview =
++            (const VkRenderPassMultiviewCreateInfo *)in;
++         for (uint32_t i = 0; i < multiview->subpassCount; i++)
++            meta->query_views[i] = vkr_render_pass_query_views(multiview->pViewMasks[i]);
++         break;
++      }
++   }
+ 
+-   struct vkr_render_pass *pass = vkr_render_pass_create_and_add(dispatch->data, args);
+-   if (pass) {
+-      pass->attachment_count = args->pCreateInfo->attachmentCount;
+-      pass->subpass_count = args->pCreateInfo->subpassCount;
++   struct vkr_render_pass *pass = vkr_render_pass_create(ctx, args);
++   if (!pass) {
++      vkr_render_pass_meta_unref(meta);
++      return;
+    }
++
++   /* The record is in place before the object is in the context's table, so
++    * that no command of another ring finds a render pass without one. */
++   pass->attachment_count = info->attachmentCount;
++   pass->subpass_count = info->subpassCount;
++   pass->meta = meta;
++   vkr_device_add_object(ctx, dev, &pass->base);
+ }
+ 
+ static void
+@@ -37,9 +97,18 @@ vkr_dispatch_vkCreateRenderPass2(struct vn_dispatch_context *dispatch,
+    if (!vkr_validate_render_pass_create_info2(ctx, &dev->limits, args->pCreateInfo))
+       return;
+ 
++   const VkRenderPassCreateInfo2 *info = args->pCreateInfo;
++   struct vkr_render_pass_meta *meta =
++      vkr_render_pass_meta_create(ctx, "vkCreateRenderPass2", info->subpassCount);
++   if (!meta)
++      return;
++   for (uint32_t i = 0; i < info->subpassCount; i++)
++      meta->query_views[i] = vkr_render_pass_query_views(info->pSubpasses[i].viewMask);
++
+    struct vkr_render_pass *pass = vkr_context_alloc_object(
+       ctx, sizeof(*pass), VK_OBJECT_TYPE_RENDER_PASS, args->pRenderPass);
+    if (!pass) {
++      vkr_render_pass_meta_unref(meta);
+       args->ret = VK_ERROR_OUT_OF_HOST_MEMORY;
+       return;
+    }
+@@ -48,12 +117,14 @@ vkr_dispatch_vkCreateRenderPass2(struct vn_dispatch_context *dispatch,
+    args->ret = vk->CreateRenderPass2(args->device, args->pCreateInfo, NULL,
+                                      &pass->base.handle.render_pass);
+    if (args->ret != VK_SUCCESS) {
++      vkr_render_pass_meta_unref(meta);
+       free(pass);
+       return;
+    }
+ 
+-   pass->attachment_count = args->pCreateInfo->attachmentCount;
+-   pass->subpass_count = args->pCreateInfo->subpassCount;
++   pass->attachment_count = info->attachmentCount;
++   pass->subpass_count = info->subpassCount;
++   pass->meta = meta;
+    vkr_device_add_object(ctx, dev, &pass->base);
+ }
+ 
+diff --git a/src/venus/vkr_render_pass.h b/src/venus/vkr_render_pass.h
+index c0b635ea4ccc67a895280b2c7f5a2fb0507ffcfc..757c8ebbd37a8f3a3b30457f36255dc0c264c99a 100644
+--- a/src/venus/vkr_render_pass.h
++++ b/src/venus/vkr_render_pass.h
+@@ -8,15 +8,43 @@
+ 
+ #include "vkr_common.h"
+ 
++/* What a command buffer needs of the render pass it began: the subpasses, and
++ * how many queries a command that names one occupies inside each.  A render
++ * pass can be destroyed while a command buffer that began it records, so the
++ * command buffer holds a reference.  The record never changes after it is made;
++ * its reference count is the one thing that does, and the contexts' rings can
++ * drop references from different threads. */
++struct vkr_render_pass_meta {
++   atomic_uint refcount;
++   uint32_t subpass_count;
++   /* The views of each subpass, which are the set bits of its view mask and at
++    * least one: a render pass without multiview renders its one view. */
++   uint8_t query_views[];
++};
++
+ struct vkr_render_pass {
+    struct vkr_object base;
+    /* How many views a render pass begin hands the driver, and how many
+     * subpasses its sample locations may name. */
+    uint32_t attachment_count;
+    uint32_t subpass_count;
++
++   struct vkr_render_pass_meta *meta;
+ };
+ VKR_DEFINE_OBJECT_CAST(render_pass, VK_OBJECT_TYPE_RENDER_PASS, VkRenderPass)
+ 
++static inline struct vkr_render_pass_meta *
++vkr_render_pass_meta_ref(struct vkr_render_pass_meta *meta)
++{
++   if (meta)
++      atomic_fetch_add_explicit(&meta->refcount, 1, memory_order_relaxed);
++   return meta;
++}
++
++/* Drops a reference, and the record with the last one.  NULL is no record. */
++void
++vkr_render_pass_meta_unref(struct vkr_render_pass_meta *meta);
++
+ /* A view a framebuffer was made with, as it was then. The driver keeps only
+  * the view's handle, so a guest that destroys the view leaves the
+  * framebuffer naming freed memory. */
+diff --git a/src/venus/vkr_validate.c b/src/venus/vkr_validate.c
+index 003beb74c285006e62774d12d901e3d12f04e883..84df2cfe3ef177532f8fcbdd2dc8b669f1ced93f 100644
+--- a/src/venus/vkr_validate.c
++++ b/src/venus/vkr_validate.c
+@@ -10,11 +10,12 @@
+ #include "vkr_host_copy.h"
+ #include "vkr_image.h"
+ #include "vkr_pipeline.h"
++#include "vkr_render_pass.h"
+ 
+ void
+ vkr_validate_limits_init(struct vkr_validate_limits *limits,
+                          const VkPhysicalDeviceLimits *device_limits,
+-                         const struct vkr_validate_descriptor_limits *descriptor_limits)
++                         const struct vkr_validate_extended_limits *extended_limits)
+ {
+    limits->max_bound_descriptor_sets = device_limits->maxBoundDescriptorSets;
+    limits->max_push_constants_size = device_limits->maxPushConstantsSize;
+@@ -28,14 +29,22 @@ vkr_validate_limits_init(struct vkr_validate_limits *limits,
+    limits->max_framebuffer_layers = device_limits->maxFramebufferLayers;
+    limits->max_per_stage_descriptor_input_attachments =
+       device_limits->maxPerStageDescriptorInputAttachments;
+-   limits->max_push_descriptors = descriptor_limits->max_push_descriptors;
++   limits->max_push_descriptors = extended_limits->max_push_descriptors;
+    limits->max_dynamic_uniform_buffers =
+       MAX2(device_limits->maxDescriptorSetUniformBuffersDynamic,
+-           descriptor_limits->max_dynamic_uniform_buffers);
++           extended_limits->max_dynamic_uniform_buffers);
+    limits->max_dynamic_storage_buffers =
+       MAX2(device_limits->maxDescriptorSetStorageBuffersDynamic,
+-           descriptor_limits->max_dynamic_storage_buffers);
+-   limits->max_dynamic_buffers = descriptor_limits->max_dynamic_buffers;
++           extended_limits->max_dynamic_storage_buffers);
++   limits->max_dynamic_buffers = extended_limits->max_dynamic_buffers;
++   limits->max_transform_feedback_streams = extended_limits->max_transform_feedback_streams;
++   limits->query_transform_feedback_stream = extended_limits->query_transform_feedback_stream;
++   limits->query_primitives_generated = extended_limits->query_primitives_generated;
++   limits->query_mesh_primitives_generated =
++      extended_limits->query_mesh_primitives_generated;
++   limits->query_acceleration_structure = extended_limits->query_acceleration_structure;
++   limits->query_acceleration_structure_size =
++      extended_limits->query_acceleration_structure_size;
+ }
+ 
+ void
+@@ -202,13 +211,24 @@ vkr_validate_render_pass_begin_sample_locations(
+ }
+ 
+ bool
+-vkr_validate_command_buffer_begin_info(struct vkr_context *ctx,
+-                                       const struct vkr_validate_limits *limits,
+-                                       VkCommandBufferLevel level,
+-                                       const VkCommandBufferBeginInfo *info)
++vkr_validate_command_buffer_begin_info(
++   struct vkr_context *ctx,
++   const struct vkr_validate_limits *limits,
++   VkCommandBufferLevel level,
++   const VkCommandBufferBeginInfo *info,
++   const VkCommandBufferInheritanceRenderingInfo **rendering_out)
+ {
+    static const char command[] = "vkBeginCommandBuffer";
+ 
++   *rendering_out = NULL;
++
++   /* A secondary command buffer names what it inherits; the driver reads it
++    * without a test. */
++   if (!VKR_VALIDATE(ctx,
++                     level != VK_COMMAND_BUFFER_LEVEL_SECONDARY || info->pInheritanceInfo,
++                     command, "VUID-vkBeginCommandBuffer-commandBuffer-00051"))
++      return false;
++
+    /* The inheritance info is ignored by a primary command buffer, without the
+     * render-pass-continue bit, and when it names a render pass. */
+    const VkCommandBufferInheritanceInfo *inheritance = info->pInheritanceInfo;
+@@ -232,6 +252,7 @@ vkr_validate_command_buffer_begin_info(struct vkr_context *ctx,
+     * (vkCmdExecuteCommands-colorAttachmentCount-06027), which is at most
+     * maxColorAttachments. */
+    const VkCommandBufferInheritanceRenderingInfo *rendering = slots[0].found;
++   *rendering_out = rendering;
+    if (rendering &&
+        !VKR_VALIDATE(ctx, rendering->colorAttachmentCount <= limits->max_color_attachments,
+                      command,
+@@ -643,6 +664,13 @@ vkr_validate_graphics_pipeline_create_info(struct vkr_context *ctx,
+           "VUID-VkPipelineRenderingCreateInfo-colorAttachmentCount-09533"))
+       return false;
+ 
++   /* The subpass is one of the pass's. */
++   const struct vkr_render_pass *pass = vkr_render_pass_from_handle(info->renderPass);
++   if (pass &&
++       !VKR_VALIDATE(ctx, info->subpass < pass->subpass_count, command,
++                     "VUID-VkGraphicsPipelineCreateInfo-renderPass-06046"))
++      return false;
++
+    if (slots[SLOT_LOCATIONS].found &&
+        !vkr_validate_rendering_attachment_locations(ctx, limits, command,
+                                                     slots[SLOT_LOCATIONS].found))
+@@ -1601,3 +1629,296 @@ vkr_validate_update_descriptor_sets(struct vkr_context *ctx,
+ 
+    return true;
+ }
++
++/* Queries */
++
++/* A pool of a type the device's extensions offer.  The three types of Vulkan 1.0
++ * are always there. */
++static bool
++vkr_validate_query_type_is_offered(const struct vkr_validate_limits *limits,
++                                   VkQueryType type)
++{
++   switch ((int32_t)type) {
++   case VK_QUERY_TYPE_OCCLUSION:
++   case VK_QUERY_TYPE_PIPELINE_STATISTICS:
++   case VK_QUERY_TYPE_TIMESTAMP:
++      return true;
++   case VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT:
++      return limits->query_transform_feedback_stream;
++   case VK_QUERY_TYPE_PRIMITIVES_GENERATED_EXT:
++      return limits->query_primitives_generated;
++   case VK_QUERY_TYPE_MESH_PRIMITIVES_GENERATED_EXT:
++      return limits->query_mesh_primitives_generated;
++   case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR:
++   case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SERIALIZATION_SIZE_KHR:
++      return limits->query_acceleration_structure;
++   case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SIZE_KHR:
++   case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SERIALIZATION_BOTTOM_LEVEL_POINTERS_KHR:
++      return limits->query_acceleration_structure_size;
++   default:
++      /* The types that name a structure in the chain of the create info are
++       * here: the protocol carries no chain on a query pool, and a device that
++       * gains one has to check what the structure says. */
++      return false;
++   }
++}
++
++/* The values of VkQueryPipelineStatisticFlagBits, through the mesh and task
++ * shader invocations. */
++#define VKR_VALIDATE_PIPELINE_STATISTICS_MASK 0x1fffu
++
++bool
++vkr_validate_query_pool_create_info(struct vkr_context *ctx,
++                                    const struct vkr_validate_limits *limits,
++                                    const VkQueryPoolCreateInfo *info,
++                                    uint32_t *result_words)
++{
++   static const char command[] = "vkCreateQueryPool";
++
++   if (!VKR_VALIDATE(ctx, info->queryCount > 0, command,
++                     "VUID-VkQueryPoolCreateInfo-queryCount-02763") ||
++       !VKR_VALIDATE(ctx, vkr_validate_query_type_is_offered(limits, info->queryType),
++                     command, "VUID-VkQueryPoolCreateInfo-queryType-parameter"))
++      return false;
++
++   switch ((int32_t)info->queryType) {
++   case VK_QUERY_TYPE_PIPELINE_STATISTICS:
++      if (!VKR_VALIDATE(ctx, info->pipelineStatistics != 0, command,
++                        "VUID-VkQueryPoolCreateInfo-queryType-09534") ||
++          !VKR_VALIDATE(ctx,
++                        !(info->pipelineStatistics & ~VKR_VALIDATE_PIPELINE_STATISTICS_MASK),
++                        command, "VUID-VkQueryPoolCreateInfo-queryType-00792"))
++         return false;
++      *result_words = util_bitcount(info->pipelineStatistics);
++      break;
++   case VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT:
++      /* the primitives written and the primitives needed */
++      *result_words = 2;
++      break;
++   default:
++      *result_words = 1;
++      break;
++   }
++   return true;
++}
++
++bool
++vkr_validate_query_slot_refuse(struct vkr_context *ctx,
++                               const struct vkr_validate_query_rules *rules,
++                               const struct vkr_query_pool *pool,
++                               uint32_t query)
++{
++   /* The number alone is outside the pool, or it is inside and the views of the
++    * subpass reach past the end. */
++   return vkr_validate_refuse(
++      ctx, rules->command, query >= pool->query_count ? rules->query : rules->views);
++}
++
++bool
++vkr_validate_query_range(struct vkr_context *ctx,
++                         const struct vkr_validate_query_range_rules *rules,
++                         const struct vkr_query_pool *pool,
++                         uint32_t first,
++                         uint32_t count)
++{
++   return VKR_VALIDATE(ctx, vkr_validate_range_fits(first, count, pool->query_count),
++                       rules->command, rules->range);
++}
++
++bool
++vkr_validate_query_copy(struct vkr_context *ctx,
++                        const struct vkr_validate_query_range_rules *rules,
++                        const struct vkr_query_pool *pool,
++                        uint32_t first,
++                        uint32_t count,
++                        VkDeviceSize offset,
++                        VkDeviceSize stride,
++                        VkQueryResultFlags flags)
++{
++   const bool wide = flags & VK_QUERY_RESULT_64_BIT;
++   const VkDeviceSize alignment = wide ? 8 : 4;
++
++   if (!VKR_VALIDATE(ctx,
++                     !((flags & VK_QUERY_RESULT_WITH_STATUS_BIT_KHR) &&
++                       (flags & VK_QUERY_RESULT_WITH_AVAILABILITY_BIT)),
++                     rules->command, rules->flags_status) ||
++       !vkr_validate_query_range(ctx, rules, pool, first, count) ||
++       !VKR_VALIDATE(ctx, count <= 1 || stride != 0, rules->command, rules->stride_zero) ||
++       !VKR_VALIDATE(ctx, count <= 1 || !(stride & (alignment - 1)), rules->command,
++                     wide ? rules->stride_multiple64 : rules->stride_multiple32) ||
++       !VKR_VALIDATE(ctx, !(offset & (alignment - 1)), rules->command,
++                     wide ? rules->offset_multiple64 : rules->offset_multiple32))
++      return false;
++
++   return true;
++}
++
++/* The results of `count` queries, `stride` apart, are within `size` bytes.  A
++ * query's own results are its values and the availability or status that
++ * follows them.  The last query ends within the size when its start does, which
++ * is the stride times the queries before it; the 64-bit division keeps that
++ * from wrapping. */
++static bool
++vkr_validate_query_results_fit(const struct vkr_query_pool *pool,
++                               uint32_t count,
++                               VkDeviceSize size,
++                               VkDeviceSize stride,
++                               VkQueryResultFlags flags)
++{
++   const VkDeviceSize word = (flags & VK_QUERY_RESULT_64_BIT) ? 8 : 4;
++   const bool extra = flags & (VK_QUERY_RESULT_WITH_AVAILABILITY_BIT |
++                               VK_QUERY_RESULT_WITH_STATUS_BIT_KHR);
++   const VkDeviceSize each = (pool->result_words + (extra ? 1 : 0)) * word;
++
++   return !count ||
++          (each <= size && (count == 1 || (count - 1) <= (size - each) / stride));
++}
++
++bool
++vkr_validate_query_copy_to_memory(struct vkr_context *ctx,
++                                  const struct vkr_query_pool *pool,
++                                  uint32_t first,
++                                  uint32_t count,
++                                  const VkStridedDeviceAddressRangeKHR *range,
++                                  VkQueryResultFlags flags)
++{
++   static const char command[] = "vkCmdCopyQueryPoolResultsToMemoryKHR";
++   const bool wide = flags & VK_QUERY_RESULT_64_BIT;
++   const VkDeviceSize word = wide ? 8 : 4;
++
++   return VKR_VALIDATE(ctx,
++                       !((flags & VK_QUERY_RESULT_WITH_STATUS_BIT_KHR) &&
++                         (flags & VK_QUERY_RESULT_WITH_AVAILABILITY_BIT)),
++                       command, "VUID-vkCmdCopyQueryPoolResultsToMemoryKHR-flags-09443") &&
++          VKR_VALIDATE(ctx, vkr_validate_range_fits(first, count, pool->query_count),
++                       command, "VUID-vkCmdCopyQueryPoolResultsToMemoryKHR-firstQuery-09437") &&
++          VKR_VALIDATE(ctx, count <= 1 || range->stride != 0, command,
++                       "VUID-vkCmdCopyQueryPoolResultsToMemoryKHR-queryCount-09438") &&
++          VKR_VALIDATE(ctx, !(range->address & (word - 1)), command,
++                       wide ? "VUID-vkCmdCopyQueryPoolResultsToMemoryKHR-flags-13078"
++                            : "VUID-vkCmdCopyQueryPoolResultsToMemoryKHR-flags-13077") &&
++          /* A stride is read between queries: a copy of one has none. */
++          VKR_VALIDATE(ctx, count <= 1 || !(range->stride & (word - 1)), command,
++                       wide ? "VUID-vkCmdCopyQueryPoolResultsToMemoryKHR-flags-13078"
++                            : "VUID-vkCmdCopyQueryPoolResultsToMemoryKHR-flags-13077") &&
++          VKR_VALIDATE(ctx, vkr_validate_query_results_fit(pool, count, range->size,
++                                                           range->stride, flags),
++                       command, "VUID-vkCmdCopyQueryPoolResultsToMemoryKHR-pDstRange-13079");
++}
++
++bool
++vkr_validate_query_begin_type_refuse(struct vkr_context *ctx,
++                                     const struct vkr_query_pool *pool,
++                                     bool indexed)
++{
++   const char *command = indexed ? "vkCmdBeginQueryIndexedEXT" : "vkCmdBeginQuery";
++
++   switch ((int32_t)pool->query_type) {
++   case VK_QUERY_TYPE_TIMESTAMP:
++      return vkr_validate_refuse(ctx, command,
++                                 indexed ? "VUID-vkCmdBeginQueryIndexedEXT-queryType-02804"
++                                         : "VUID-vkCmdBeginQuery-queryType-02804");
++   case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR:
++   case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SERIALIZATION_SIZE_KHR:
++      return vkr_validate_refuse(ctx, command,
++                                 indexed ? "VUID-vkCmdBeginQueryIndexedEXT-queryType-04728"
++                                         : "VUID-vkCmdBeginQuery-queryType-04728");
++   default:
++      return vkr_validate_refuse(ctx, command,
++                                 indexed ? "VUID-vkCmdBeginQueryIndexedEXT-queryType-06741"
++                                         : "VUID-vkCmdBeginQuery-queryType-06741");
++   }
++}
++
++bool
++vkr_validate_query_pool_results(struct vkr_context *ctx,
++                                const struct vkr_query_pool *pool,
++                                uint32_t first,
++                                uint32_t count,
++                                size_t data_size,
++                                VkDeviceSize stride,
++                                VkQueryResultFlags flags)
++{
++   static const char command[] = "vkGetQueryPoolResults";
++   const bool wide = flags & VK_QUERY_RESULT_64_BIT;
++   const VkDeviceSize word = wide ? 8 : 4;
++
++   if (!VKR_VALIDATE(ctx,
++                     !((flags & VK_QUERY_RESULT_WITH_STATUS_BIT_KHR) &&
++                       (flags & VK_QUERY_RESULT_WITH_AVAILABILITY_BIT)),
++                     command, "VUID-vkGetQueryPoolResults-flags-09443") ||
++       !VKR_VALIDATE(ctx, vkr_validate_range_fits(first, count, pool->query_count),
++                     command, "VUID-vkGetQueryPoolResults-firstQuery-09437") ||
++       !VKR_VALIDATE(ctx, count <= 1 || stride != 0, command,
++                     "VUID-vkGetQueryPoolResults-queryCount-09438") ||
++       !VKR_VALIDATE(ctx, count <= 1 || !(stride & (word - 1)), command,
++                     wide ? "VUID-vkGetQueryPoolResults-queryCount-12252"
++                          : "VUID-vkGetQueryPoolResults-queryCount-12251"))
++      return false;
++
++   /* The values of a query, and the availability or status that follows them. */
++   const bool extra = flags & (VK_QUERY_RESULT_WITH_AVAILABILITY_BIT |
++                               VK_QUERY_RESULT_WITH_STATUS_BIT_KHR);
++   const VkDeviceSize size = (pool->result_words + (extra ? 1 : 0)) * word;
++
++   if (!VKR_VALIDATE(ctx,
++                     count <= 1 || !(flags & VK_QUERY_RESULT_WITH_AVAILABILITY_BIT) ||
++                        stride >= size,
++                     command, "VUID-vkGetQueryPoolResults-stride-08993"))
++      return false;
++
++   return VKR_VALIDATE(ctx, vkr_validate_query_results_fit(pool, count, data_size, stride, flags),
++                       command, "VUID-vkGetQueryPoolResults-dataSize-00817");
++}
++
++bool
++vkr_validate_query_stream_refuse(struct vkr_context *ctx,
++                                 const struct vkr_validate_limits *limits,
++                                 const struct vkr_query_pool *pool,
++                                 uint32_t index,
++                                 bool end)
++{
++   const char *command = end ? "vkCmdEndQueryIndexedEXT" : "vkCmdBeginQueryIndexedEXT";
++
++   switch ((int32_t)pool->query_type) {
++   case VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT:
++      return VKR_VALIDATE(ctx, index < limits->max_transform_feedback_streams, command,
++                          end ? "VUID-vkCmdEndQueryIndexedEXT-queryType-06694"
++                              : "VUID-vkCmdBeginQueryIndexedEXT-queryType-02339");
++   case VK_QUERY_TYPE_PRIMITIVES_GENERATED_EXT:
++      return VKR_VALIDATE(ctx, index < limits->max_transform_feedback_streams, command,
++                          end ? "VUID-vkCmdEndQueryIndexedEXT-queryType-06694"
++                              : "VUID-vkCmdBeginQueryIndexedEXT-queryType-06690");
++   default:
++      return vkr_validate_refuse(ctx, command,
++                                 end ? "VUID-vkCmdEndQueryIndexedEXT-queryType-06695"
++                                     : "VUID-vkCmdBeginQueryIndexedEXT-queryType-06692");
++   }
++}
++
++bool
++vkr_validate_acceleration_structure_properties_queries(struct vkr_context *ctx,
++                                                       const struct vkr_query_pool *pool,
++                                                       VkQueryType query_type,
++                                                       uint32_t first,
++                                                       uint32_t count)
++{
++   static const char command[] = "vkCmdWriteAccelerationStructuresPropertiesKHR";
++
++   switch ((int32_t)query_type) {
++   case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR:
++   case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SERIALIZATION_SIZE_KHR:
++   case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SIZE_KHR:
++   case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SERIALIZATION_BOTTOM_LEVEL_POINTERS_KHR:
++      break;
++   default:
++      return vkr_validate_refuse(
++         ctx, command, "VUID-vkCmdWriteAccelerationStructuresPropertiesKHR-queryType-06742");
++   }
++
++   return VKR_VALIDATE(ctx, pool->query_type == query_type, command,
++                       "VUID-vkCmdWriteAccelerationStructuresPropertiesKHR-queryPool-02493") &&
++          VKR_VALIDATE(ctx, vkr_validate_range_fits(first, count, pool->query_count),
++                       command,
++                       "VUID-vkCmdWriteAccelerationStructuresPropertiesKHR-query-04880");
++}
+diff --git a/src/venus/vkr_validate.h b/src/venus/vkr_validate.h
+index f72907215c56719d580cfae1704ed376bff97d48..9afe6d4770b4d7235b7348960f8f341f79f1cb3a 100644
+--- a/src/venus/vkr_validate.h
++++ b/src/venus/vkr_validate.h
+@@ -8,6 +8,8 @@
+ 
+ #include "vkr_common.h"
+ 
++#include "vkr_query_pool.h"
++
+ struct vkr_context;
+ struct vkr_image;
+ struct vkr_dsl_meta;
+@@ -58,23 +60,42 @@ struct vkr_validate_limits {
+    uint32_t max_dynamic_storage_buffers;
+    /* 0 when the device states no bound on both kinds together. */
+    uint32_t max_dynamic_buffers;
++   /* The streams a transform feedback or primitives generated query can name;
++    * 0 on a device without VK_EXT_transform_feedback. */
++   uint32_t max_transform_feedback_streams;
++   /* The query types beyond the three of Vulkan 1.0 that a pool can have: those
++    * of an extension the device offers.  The specification gives a type of an
++    * extension that is not enabled no meaning, and the layer does not know which
++    * the guest enabled, so it takes those the device could. */
++   bool query_transform_feedback_stream;
++   bool query_primitives_generated;
++   bool query_mesh_primitives_generated;
++   bool query_acceleration_structure;
++   bool query_acceleration_structure_size;
+ };
+ 
+-/* The limits of the physical device that are not in VkPhysicalDeviceLimits.
+- * They are read once from the device's properties when the physical device is
+- * made; one the device does not state is 0 (and the dynamic ones are then the
+- * ones of VkPhysicalDeviceLimits). */
+-struct vkr_validate_descriptor_limits {
++/* The limits of the physical device that are not in VkPhysicalDeviceLimits,
++ * and what its extensions add to the types a query pool can have.  They are
++ * read once from the device's properties when the physical device is made;
++ * one the device does not state is 0 (and the dynamic ones are then the ones
++ * of VkPhysicalDeviceLimits). */
++struct vkr_validate_extended_limits {
+    uint32_t max_push_descriptors;
+    uint32_t max_dynamic_uniform_buffers;
+    uint32_t max_dynamic_storage_buffers;
+    uint32_t max_dynamic_buffers;
++   uint32_t max_transform_feedback_streams;
++   bool query_transform_feedback_stream;
++   bool query_primitives_generated;
++   bool query_mesh_primitives_generated;
++   bool query_acceleration_structure;
++   bool query_acceleration_structure_size;
+ };
+ 
+ void
+ vkr_validate_limits_init(struct vkr_validate_limits *limits,
+                          const VkPhysicalDeviceLimits *device_limits,
+-                         const struct vkr_validate_descriptor_limits *descriptor_limits);
++                         const struct vkr_validate_extended_limits *extended_limits);
+ 
+ /* Ends the context, after saying once which command and which rule did it.
+  * `command` and `rule` are fixed strings: nothing the guest sent is logged.
+@@ -181,12 +202,15 @@ vkr_validate_render_pass_begin_sample_locations(
+ 
+ /* The colour attachment count, the attachment locations and the input
+  * attachment indices that the inheritance info of a secondary command buffer
+- * continuing a render pass chains. */
++ * continuing a render pass chains.  `*rendering` is the rendering inheritance
++ * the chain holds, or NULL where the chain is not read. */
+ bool
+-vkr_validate_command_buffer_begin_info(struct vkr_context *ctx,
+-                                       const struct vkr_validate_limits *limits,
+-                                       VkCommandBufferLevel level,
+-                                       const VkCommandBufferBeginInfo *info);
++vkr_validate_command_buffer_begin_info(
++   struct vkr_context *ctx,
++   const struct vkr_validate_limits *limits,
++   VkCommandBufferLevel level,
++   const VkCommandBufferBeginInfo *info,
++   const VkCommandBufferInheritanceRenderingInfo **rendering);
+ 
+ bool
+ vkr_validate_vertex_input(struct vkr_context *ctx,
+@@ -196,6 +220,151 @@ vkr_validate_vertex_input(struct vkr_context *ctx,
+                           uint32_t attribute_count,
+                           const VkVertexInputAttributeDescription2EXT *attributes);
+ 
++/* The queries.  A query is named by its pool, which holds the count and the type
++ * its create info said. */
++
++/* The statements one command makes of the query it names: where the number
++ * must lie, and where it must lie inside a render pass whose subpass renders
++ * more than one view. */
++struct vkr_validate_query_rules {
++   const char *command;
++   const char *query;
++   const char *views;
++};
++
++/* A query, and the views of the subpass the command is recorded in (1 outside
++ * a render pass), occupy as many queries of the pool as there are views. */
++bool
++vkr_validate_query_slot_refuse(struct vkr_context *ctx,
++                               const struct vkr_validate_query_rules *rules,
++                               const struct vkr_query_pool *pool,
++                               uint32_t query);
++
++static inline bool
++vkr_validate_query_slot(struct vkr_context *ctx,
++                        const struct vkr_validate_query_rules *rules,
++                        const struct vkr_query_pool *pool,
++                        uint32_t query,
++                        uint32_t views)
++{
++   return likely((uint64_t)query + views <= pool->query_count) ||
++          vkr_validate_query_slot_refuse(ctx, rules, pool, query);
++}
++
++/* The statements of one command that names the queries of a pool by a first
++ * and a count. */
++struct vkr_validate_query_range_rules {
++   const char *command;
++   const char *range;
++   const char *stride_zero;
++   const char *stride_multiple32;
++   const char *stride_multiple64;
++   const char *offset_multiple32;
++   const char *offset_multiple64;
++   const char *flags_status;
++};
++
++/* The commands that take a range and no more: the reset of a pool, and the copy
++ * of the results to memory the guest names by address. */
++bool
++vkr_validate_query_range(struct vkr_context *ctx,
++                         const struct vkr_validate_query_range_rules *rules,
++                         const struct vkr_query_pool *pool,
++                         uint32_t first,
++                         uint32_t count);
++
++/* The copy of the results to a buffer: the range, the stride of the queries and
++ * the offset the results start at. */
++bool
++vkr_validate_query_copy(struct vkr_context *ctx,
++                        const struct vkr_validate_query_range_rules *rules,
++                        const struct vkr_query_pool *pool,
++                        uint32_t first,
++                        uint32_t count,
++                        VkDeviceSize offset,
++                        VkDeviceSize stride,
++                        VkQueryResultFlags flags);
++
++/* The copy of the results to the memory the guest names by address: the
++ * range, the flags, the address and stride, and the size of the range, which
++ * is what the buffer of the copy to a buffer has. */
++bool
++vkr_validate_query_copy_to_memory(struct vkr_context *ctx,
++                                  const struct vkr_query_pool *pool,
++                                  uint32_t first,
++                                  uint32_t count,
++                                  const VkStridedDeviceAddressRangeKHR *range,
++                                  VkQueryResultFlags flags);
++
++/* The begin of a query: the type of the pool is one that can be begun, which is
++ * not that of a timestamp or of the properties of an acceleration structure.
++ * `indexed` says which of the two commands that begin a query it is. */
++bool
++vkr_validate_query_begin_type_refuse(struct vkr_context *ctx,
++                                     const struct vkr_query_pool *pool,
++                                     bool indexed);
++
++static inline bool
++vkr_validate_query_begin_type(struct vkr_context *ctx,
++                              const struct vkr_query_pool *pool,
++                              bool indexed)
++{
++   /* The types that cannot be begun are a few of those a pool can have. */
++   switch ((int32_t)pool->query_type) {
++   case VK_QUERY_TYPE_TIMESTAMP:
++   case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR:
++   case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SERIALIZATION_SIZE_KHR:
++   case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SIZE_KHR:
++   case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SERIALIZATION_BOTTOM_LEVEL_POINTERS_KHR:
++      return vkr_validate_query_begin_type_refuse(ctx, pool, indexed);
++   default:
++      return true;
++   }
++}
++
++/* The read of the results into the memory the reply carries. */
++bool
++vkr_validate_query_pool_results(struct vkr_context *ctx,
++                                const struct vkr_query_pool *pool,
++                                uint32_t first,
++                                uint32_t count,
++                                size_t data_size,
++                                VkDeviceSize stride,
++                                VkQueryResultFlags flags);
++
++/* The stream of an indexed query: zero for a pool of any type, and below the
++ * device's streams for the types that have more than one.  `index` is the
++ * argument of vkCmdBeginQueryIndexedEXT and vkCmdEndQueryIndexedEXT. */
++bool
++vkr_validate_query_stream_refuse(struct vkr_context *ctx,
++                                 const struct vkr_validate_limits *limits,
++                                 const struct vkr_query_pool *pool,
++                                 uint32_t index,
++                                 bool end);
++
++static inline bool
++vkr_validate_query_stream(struct vkr_context *ctx,
++                          const struct vkr_validate_limits *limits,
++                          const struct vkr_query_pool *pool,
++                          uint32_t index,
++                          bool end)
++{
++   /* Stream 0 is valid for every type, and a pool of a type that has more
++    * streams is made only where the device has one. */
++   return likely(!index) ||
++          vkr_validate_query_stream_refuse(ctx, limits, pool, index, end);
++}
++
++/* The queries a write of acceleration structure properties fills: the type of
++ * the pool is the type the command asks for, which is of the four of the
++ * extension, and the count of structures fits from the first. */
++bool
++vkr_validate_acceleration_structure_properties_queries(struct vkr_context *ctx,
++                                                       const struct vkr_query_pool *pool,
++                                                       VkQueryType query_type,
++                                                       uint32_t first,
++                                                       uint32_t count);
++
+ /* Creation commands.  Each takes the decoded create info, before the driver
+  * sees it, and returns false after ending the context. */
+ 
+@@ -244,6 +413,14 @@ vkr_validate_render_pass_create_info2(struct vkr_context *ctx,
+                                       const struct vkr_validate_limits *limits,
+                                       const VkRenderPassCreateInfo2 *info);
+ 
++/* The count and the type of a query pool, and the values a query of it yields,
++ * which `*result_words` is on success. */
++bool
++vkr_validate_query_pool_create_info(struct vkr_context *ctx,
++                                    const struct vkr_validate_limits *limits,
++                                    const VkQueryPoolCreateInfo *info,
++                                    uint32_t *result_words);
++
+ /* A framebuffer has as many layers as the device renders to, and at least
+  * one. */
+ bool
