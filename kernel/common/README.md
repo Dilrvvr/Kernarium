@@ -169,6 +169,14 @@ named `guest-*` / `kernel-darwin-*` tests enforce them.
   online CPU takes over if CPU0 has not dispatched for two ticks
   (`guest-irq-takeover`). `uml-irq-notify` wakes idle CPUs without taking
   CPU-held locks.
+- The dispatch queue is registered and polled through `kevent64()` alone, and
+  the poll that CPU0 makes on both sides of an idle wait passes
+  `KEVENT_FLAG_IMMEDIATE`, so an empty question returns at once. A queue keeps
+  the call flavour of its first use, and the other queues stay on `kevent()`.
+  An event that is pending, arrives between the question and the wait, or
+  arrives during the wait is handled, and a timer that falls due in between is
+  not slept on (`kernel-darwin-irq-edge`, `kernel-darwin-idle-dispatch`). A
+  poll that fails is reported once; one that is interrupted is asked again.
 - Sleeping uaccess retries faults until refused or dying, and futex updates are
   atomic against native userspace on other vCPUs (`guest-futex-atomic`).
 

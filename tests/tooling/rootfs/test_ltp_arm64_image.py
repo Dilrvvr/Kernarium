@@ -30,6 +30,9 @@ from collections.abc import Iterator
 from unittest import mock
 
 ROOTFS = pathlib.Path(__file__).resolve().parents[3] / "tools/rootfs"
+sys.path.append(str(pathlib.Path(__file__).resolve().parents[1] / "kernarium"))
+import automation_shards  # noqa: E402
+
 PRODUCER = ROOTFS / "ltp-arm64"
 README = (PRODUCER / "README.md").read_text(encoding="utf-8")
 
@@ -844,4 +847,4 @@ class ExtractionTests(DerivationCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    automation_shards.main()

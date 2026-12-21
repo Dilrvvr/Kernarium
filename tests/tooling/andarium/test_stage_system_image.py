@@ -34,6 +34,8 @@ sys.path.insert(0, str(REPOSITORY / "tests/tooling/android"))
 sys.path.insert(0, str(REPOSITORY / "tests/tooling/arm64"))
 sys.path.insert(0, str(REPOSITORY / "tools/aot"))
 sys.path.insert(0, str(REPOSITORY / "Andarium/scripts"))
+sys.path.append(str(REPOSITORY / "tests/tooling/kernarium"))
+import automation_shards  # noqa: E402
 import magisk_fixture  # noqa: E402
 import release_artifact  # noqa: E402
 import runtime_release_identity  # noqa: E402
@@ -1827,4 +1829,4 @@ class PackageOptionTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    automation_shards.main()

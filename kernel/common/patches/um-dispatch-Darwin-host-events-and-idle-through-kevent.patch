@@ -11,15 +11,21 @@ Use a per-vCPU kqueue for the stop descriptor, IPI pipe and critical
 one-shot deadline timer. CPU0 also receives the notification thread's
 user event on its queue. Drain reported IPI bytes before taking the
 pending mask, and drain fully after a wait error.
+
+Poll the dispatch queue with kevent64() and KEVENT_FLAG_IMMEDIATE,
+which answers an empty queue without the scheduler round trip that a
+zero timeout makes; CPU0 asks on both sides of every idle wait. A
+kqueue keeps the call flavour of its first use, so the queue's
+registrations go through kevent64() too.
 ---
  arch/um/drivers/virtio_uml.c |  19 +-
  arch/um/os-Darwin/internal.h |   6 +
- arch/um/os-Darwin/irq.c      | 547 ++++++++++++++++++++++++++++++-----
+ arch/um/os-Darwin/irq.c      | 596 ++++++++++++++++++++++++++++++-----
  arch/um/os-Darwin/irq.h      |  25 +-
  arch/um/os-Darwin/signal.c   |   4 +-
- arch/um/os-Darwin/smp.c      | 114 +++++++-
- arch/um/os-Darwin/time.c     | 407 ++++++++++++++++----------
- 7 files changed, 862 insertions(+), 260 deletions(-)
+ arch/um/os-Darwin/smp.c      | 114 ++++++-
+ arch/um/os-Darwin/time.c     | 407 ++++++++++++++----------
+ 7 files changed, 902 insertions(+), 269 deletions(-)
 
 diff --git a/arch/um/drivers/virtio_uml.c b/arch/um/drivers/virtio_uml.c
 index a39d8414209cf92ddbeefe28c1de6c2c347bbc44..9bbbfed7ee3382a1ec84e0412a9c4d0f0bcd112d 100644
@@ -86,7 +92,7 @@ index 340e3e3f3341eb845b4554d1479be36e816c4d33..f8fd72858927cfb1baac0872a7787984
  	const unsigned int **sequence)
  {
 diff --git a/arch/um/os-Darwin/irq.c b/arch/um/os-Darwin/irq.c
-index 1b5be566dfdc4919e46b12a58b965ff77ef54329..f11c3e99a6858fe67ad0a5d637a4d4e316a10079 100644
+index 1b5be566dfdc4919e46b12a58b965ff77ef54329..640ab18fb052a9c16bf6b81b97bbd9f7d2de161c 100644
 --- a/arch/um/os-Darwin/irq.c
 +++ b/arch/um/os-Darwin/irq.c
 @@ -10,11 +10,13 @@
@@ -103,7 +109,7 @@ index 1b5be566dfdc4919e46b12a58b965ff77ef54329..f11c3e99a6858fe67ad0a5d637a4d4e3
  #define DARWIN_EVENT_READ 1
  #define DARWIN_EVENT_WRITE 2
  
-@@ -34,24 +36,218 @@ static int watched_count;
+@@ -34,24 +36,220 @@ static int watched_count;
  /* Orders the registry against callers that hold no kernel IRQ lock. */
  static pthread_mutex_t watched_lock = PTHREAD_MUTEX_INITIALIZER;
  static int notification_kqueue = -1;
@@ -146,7 +152,7 @@ index 1b5be566dfdc4919e46b12a58b965ff77ef54329..f11c3e99a6858fe67ad0a5d637a4d4e3
 + * taken skips its dispatch, and the edge stays in the dispatch queue for the
 + * holder to collect.
 + *
-+ * The holder collects with a loop that ends at a kevent() that returns
++ * The holder collects with a loop that ends at a poll that returns
 + * nothing, and releases the token a little later.  An edge that arrives in
 + * between, and a CPU0 that tried and found the token taken, would both be
 + * missed, so CPU0 leaves a note.  `dispatch_missed' and `dispatch_owner' are
@@ -160,11 +166,11 @@ index 1b5be566dfdc4919e46b12a58b965ff77ef54329..f11c3e99a6858fe67ad0a5d637a4d4e3
 + *	        (b) load dispatch_missed
 + *
 + * In the one total order either (2) precedes (b), so the holder sees the note,
-+ * clears it and dispatches again, and that kevent() follows (1) and so every
++ * clears it and dispatches again, and that poll follows (1) and so every
 + * edge CPU0 meant to collect; or (b) precedes (2), so (a) precedes (3), and
 + * CPU0 sees the token free or taken again.  Free, it takes the token and
 + * collects.  Taken again, by a CPU whose compare-and-swap follows (a) and so
-+ * (1), that CPU's collection covers the edge.  Either way a kevent() follows
++ * (1), that CPU's collection covers the edge.  Either way a poll follows
 + * every failed attempt of CPU0, and no timed poll is needed.  Another CPU
 + * leaves no note: its attempt is the takeover of a late CPU0, and the next
 + * follows within DARWIN_IRQ_TAKEOVER_NS.  The compare-and-swap is sequentially
@@ -178,6 +184,8 @@ index 1b5be566dfdc4919e46b12a58b965ff77ef54329..f11c3e99a6858fe67ad0a5d637a4d4e3
 + * cleared by the holder of the token around its own handlers.
 + */
 +static int dispatch_collected;
++/* The first failed poll of the dispatch queue has been reported. */
++static int dispatch_poll_failed;
  
  static void wake_signal_handler(int signal)
  {
@@ -327,7 +335,7 @@ index 1b5be566dfdc4919e46b12a58b965ff77ef54329..f11c3e99a6858fe67ad0a5d637a4d4e3
  
  	(void)unused;
  	os_set_thread_name("uml-irq-notify");
-@@ -63,13 +259,25 @@ static void *notification_thread(void *unused)
+@@ -63,13 +261,25 @@ static void *notification_thread(void *unused)
  	sigaddset(&blocked, SIGALRM);
  	(void)pthread_sigmask(SIG_BLOCK, &blocked, NULL);
  	for (;;) {
@@ -357,7 +365,7 @@ index 1b5be566dfdc4919e46b12a58b965ff77ef54329..f11c3e99a6858fe67ad0a5d637a4d4e3
  		if (count < 0) {
  			if (errno == EINTR)
  				continue;
-@@ -79,21 +287,105 @@ static void *notification_thread(void *unused)
+@@ -79,24 +289,127 @@ static void *notification_thread(void *unused)
  			if (events[index].filter == EVFILT_USER &&
  			    events[index].ident == DARWIN_NOTIFICATION_STOP_IDENT)
  				return NULL;
@@ -476,7 +484,42 @@ index 1b5be566dfdc4919e46b12a58b965ff77ef54329..f11c3e99a6858fe67ad0a5d637a4d4e3
  	}
  }
  
-@@ -120,8 +412,8 @@ static int update_filter(int queue, int fd, short filter, int add, void *data)
++/*
++ * The dispatch queue is called through kevent64() alone.  A kqueue keeps the
++ * flavour of the first call made on it and refuses the other with EINVAL, and
++ * only kevent64() has KEVENT_FLAG_IMMEDIATE, the poll that returns at once
++ * without the scheduler round trip a zero timeout makes even when nothing is
++ * pending.  CPU0 asks the queue twice in every idle cycle.  The other queues
++ * stay on kevent().
++ */
++static int queue_change(int queue, const struct kevent *change)
++{
++	struct kevent64_s wide;
++
++	if (queue != dispatch_kqueue)
++		return kevent(queue, change, 1, NULL, 0, NULL);
++	EV_SET64(&wide, change->ident, change->filter, change->flags,
++		 change->fflags, change->data, (uintptr_t)change->udata, 0, 0);
++	return kevent64(queue, &wide, 1, NULL, 0, 0, NULL);
++}
++
+ static int update_filter(int queue, int fd, short filter, int add, void *data)
+ {
+ 	struct kevent change;
+@@ -109,19 +422,19 @@ static int update_filter(int queue, int fd, short filter, int add, void *data)
+ 	 * nested IRQ dispatch must not spin on data its outer handler owns.
+ 	 */
+ 	EV_SET(&change, (uintptr_t)fd, filter, EV_DELETE, 0, 0, NULL);
+-	result = kevent(queue, &change, 1, NULL, 0, NULL);
++	result = queue_change(queue, &change);
+ 	if (result < 0 && errno != ENOENT)
+ 		return -errno;
+ 	if (!add)
+ 		return 0;
+ 	EV_SET(&change, (uintptr_t)fd, filter,
+ 	       EV_ADD | EV_ENABLE | EV_CLEAR, 0, 0, data);
+-	return kevent(queue, &change, 1, NULL, 0, NULL) < 0 ? -errno : 0;
++	return queue_change(queue, &change) < 0 ? -errno : 0;
  }
  
  /* The dispatch queue keeps every registered edge, so nothing that arrives
@@ -487,7 +530,7 @@ index 1b5be566dfdc4919e46b12a58b965ff77ef54329..f11c3e99a6858fe67ad0a5d637a4d4e3
   */
  static int update_registration(int fd, int events, void *data, int notify)
  {
-@@ -258,28 +550,107 @@ int os_irq_wake_pending(void)
+@@ -258,28 +571,107 @@ int os_irq_wake_pending(void)
  	return pending;
  }
  
@@ -613,7 +656,7 @@ index 1b5be566dfdc4919e46b12a58b965ff77ef54329..f11c3e99a6858fe67ad0a5d637a4d4e3
  }
  
  void *os_epoll_get_data_pointer(int index)
-@@ -297,20 +668,49 @@ int os_event_mask(enum um_irq_type type)
+@@ -297,20 +689,49 @@ int os_event_mask(enum um_irq_type type)
  	return type == IRQ_READ ? DARWIN_EVENT_READ : DARWIN_EVENT_WRITE;
  }
  
@@ -666,7 +709,7 @@ index 1b5be566dfdc4919e46b12a58b965ff77ef54329..f11c3e99a6858fe67ad0a5d637a4d4e3
  	 */
  	action.sa_flags = 0;
  	if (sigaction(SIGUSR2, &action, NULL) < 0)
-@@ -322,15 +722,28 @@ int os_setup_epoll(void)
+@@ -322,15 +743,28 @@ int os_setup_epoll(void)
  	       EV_ADD | EV_CLEAR, 0, 0, NULL);
  	if (kevent(notification_kqueue, &stop_event, 1, NULL, 0, NULL) < 0) {
  		error = -errno;
@@ -699,7 +742,7 @@ index 1b5be566dfdc4919e46b12a58b965ff77ef54329..f11c3e99a6858fe67ad0a5d637a4d4e3
  		return error;
  	}
  	/* Preserve registrations made before the common IRQ layer starts. */
-@@ -341,24 +754,15 @@ int os_setup_epoll(void)
+@@ -341,24 +775,15 @@ int os_setup_epoll(void)
  					    watched[index].notify);
  		if (error < 0) {
  			pthread_mutex_unlock(&watched_lock);
@@ -726,16 +769,50 @@ index 1b5be566dfdc4919e46b12a58b965ff77ef54329..f11c3e99a6858fe67ad0a5d637a4d4e3
  		return -error;
  	}
  	notification_worker_joinable = 1;
-@@ -378,6 +782,8 @@ int os_waiting_for_events_epoll(void)
- 		       DARWIN_MAX_EVENTS, &immediate);
- 	if (count < 0)
- 		return errno == EINTR ? 0 : -errno;
+@@ -367,23 +792,35 @@ int os_setup_epoll(void)
+ 
+ int os_waiting_for_events_epoll(void)
+ {
+-	struct kevent events[DARWIN_MAX_EVENTS];
+-	const struct timespec immediate = { 0, 0 };
++	struct kevent64_s events[DARWIN_MAX_EVENTS];
+ 	int count;
+ 	int index;
+ 
+ 	if (dispatch_kqueue < 0)
+ 		return 0;
+-	count = kevent(dispatch_kqueue, NULL, 0, events,
+-		       DARWIN_MAX_EVENTS, &immediate);
+-	if (count < 0)
+-		return errno == EINTR ? 0 : -errno;
++	/* What is pending now, and no wait; see queue_change(). */
++	count = kevent64(dispatch_kqueue, NULL, 0, events, DARWIN_MAX_EVENTS,
++			 KEVENT_FLAG_IMMEDIATE, NULL);
++	if (count < 0) {
++		int error = errno;
++
++		/* The caller stops asking on any error but EINTR, which it
++		 * retries, and a queue that cannot be asked leaves every device
++		 * without its interrupts: say so once.
++		 */
++		if (error != EINTR && !__atomic_exchange_n(&dispatch_poll_failed, 1,
++							   __ATOMIC_RELAXED))
++			os_warn("Darwin: dispatch queue poll failed: %d\n", error);
++		return -error;
++	}
 +	if (count > 0)
 +		__atomic_store_n(&dispatch_collected, 1, __ATOMIC_RELAXED);
  	for (index = 0; index < count; index++) {
  		triggered[index] = (struct watched_fd) {
  			.fd = (int)events[index].ident,
-@@ -473,14 +879,12 @@ void os_close_epoll_fd(void)
+ 			.events = events[index].filter == EVFILT_READ ?
+ 				DARWIN_EVENT_READ : DARWIN_EVENT_WRITE,
+-			.data = events[index].udata,
++			.data = (void *)(uintptr_t)events[index].udata,
+ 		};
+ 	}
+ 	return count;
+@@ -473,14 +910,12 @@ void os_close_epoll_fd(void)
  	watched_count = 0;
  	pthread_mutex_unlock(&watched_lock);
  	if (notification_worker_joinable) {
@@ -754,7 +831,7 @@ index 1b5be566dfdc4919e46b12a58b965ff77ef54329..f11c3e99a6858fe67ad0a5d637a4d4e3
  			panic("Darwin: unable to stop IRQ notification thread: %d",
  			      errno);
  		error = pthread_join(notification_worker, NULL);
-@@ -488,13 +892,8 @@ void os_close_epoll_fd(void)
+@@ -488,13 +923,8 @@ void os_close_epoll_fd(void)
  			panic("Darwin: unable to join IRQ notification thread: %d",
  			      error);
  		notification_worker_joinable = 0;

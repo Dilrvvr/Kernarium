@@ -177,6 +177,124 @@ struct HostedRunTests {
         #expect(HostedRun.identifier(infoPlist: Data()) == nil)
     }
 
+    // MARK: The host's name
+
+    private func infoPlist(_ plist: [String: Any], format: PropertyListSerialization.PropertyListFormat = .binary)
+        throws -> Data
+    {
+        try PropertyListSerialization.data(fromPropertyList: plist, format: format, options: 0)
+    }
+
+    /// The name a person sees under the host's icon is `CFBundleDisplayName`,
+    /// and `CFBundleName` where there is none; either form of list reads.
+    @Test func aHostsNameIsItsDisplayNameAndFailingThatItsBundleName() throws {
+        for format in [PropertyListSerialization.PropertyListFormat.binary, .xml] {
+            let both = try infoPlist(
+                ["CFBundleDisplayName": "Live Container", "CFBundleName": "LiveContainer"], format: format)
+            #expect(HostedRun.displayName(infoPlist: both) == "Live Container")
+            let nameOnly = try infoPlist(["CFBundleName": "LiveContainer"], format: format)
+            #expect(HostedRun.displayName(infoPlist: nameOnly) == "LiveContainer")
+        }
+        // A display name that holds no name leaves the bundle name to say it.
+        for empty in ["", "   ", "\u{200F}\u{2068}\u{2069}", "\n"] {
+            let data = try infoPlist(["CFBundleDisplayName": empty, "CFBundleName": "LiveContainer"])
+            #expect(HostedRun.displayName(infoPlist: data) == "LiveContainer", "\(empty.unicodeScalars.map(\.value))")
+        }
+    }
+
+    @Test func aNameIsOneRunOfWordsWhateverTheHostWrote() throws {
+        func name(_ raw: String) throws -> String? {
+            HostedRun.displayName(infoPlist: try infoPlist(["CFBundleDisplayName": raw]))
+        }
+        // Spaces around and inside are one space; a line break is a space.
+        #expect(try name("  Live \t Container \n") == "Live Container")
+        #expect(try name("Live\u{2028}Container\u{2029}App") == "Live Container App")
+        // Control marks and the isolates and marks of text direction are no part of a name, so a host
+        // cannot change how the sentence around it reads.
+        #expect(try name("\u{202E}Live\u{200F}Container\u{2066}\u{2069}\u{0007}") == "LiveContainer")
+        // Names in other scripts are names.
+        #expect(try name("コンテナ") == "コンテナ")
+        #expect(try name("حاوية") == "حاوية")
+        // A name of reasonable length is read whole; a longer one is no name.
+        let longest = String(repeating: "a", count: HostedRun.displayNameLimit)
+        #expect(try name(longest) == longest)
+        #expect(try name(longest + "a") == nil)
+    }
+
+    private func shown(_ raw: String) throws -> String? {
+        HostedRun.displayName(infoPlist: try infoPlist(["CFBundleDisplayName": raw]))
+    }
+
+    /// The zero-width non-joiner is part of Persian names (and of other scripts'): it stays, and a mark of
+    /// text direction beside it still goes.
+    @Test func aNameKeepsItsZeroWidthNonJoiner() throws {
+        let persian = "می\u{200C}خواهم"
+        #expect(try shown(persian) == persian)
+        #expect(try shown("\u{200F}\(persian)\u{2069}") == persian)
+        #expect(try shown("Café\u{200C}Lab") == "Café\u{200C}Lab")
+    }
+
+    /// The zero-width joiner is part of Indic names and of emoji sequences: it stays, with the same rule.
+    @Test func aNameKeepsItsZeroWidthJoiner() throws {
+        let indic = "क\u{200D}ष Lab"
+        #expect(try shown(indic) == indic)
+        let emoji = "👩\u{200D}💻 Lab"
+        #expect(try shown(emoji) == emoji)
+        #expect(try shown("\u{202E}\(emoji)\u{200F}") == emoji)
+    }
+
+    /// A joiner draws nothing by itself, so a name of joiners (with or without the other invisible
+    /// characters) is no name, and the bundle name says it instead.
+    @Test func aNameOfJoinersAloneIsNoName() throws {
+        for raw in ["\u{200C}", "\u{200D}", "\u{200C}\u{200D} \u{200F}", "\u{200D}\u{200B}"] {
+            #expect(try shown(raw) == nil, "\(raw.unicodeScalars.map(\.value))")
+            let data = try infoPlist(["CFBundleDisplayName": raw, "CFBundleName": "LiveContainer"])
+            #expect(HostedRun.displayName(infoPlist: data) == "LiveContainer")
+        }
+    }
+
+    @Test func aHostWithNoNameInItsInfoPlistHasNone() throws {
+        #expect(HostedRun.displayName(infoPlist: Data()) == nil)
+        #expect(HostedRun.displayName(infoPlist: Data("not a property list".utf8)) == nil)
+        let array = try PropertyListSerialization.data(fromPropertyList: ["a", "b"], format: .binary, options: 0)
+        #expect(HostedRun.displayName(infoPlist: array) == nil)
+        for plist: [String: Any] in [
+            ["CFBundleIdentifier": "com.example.host"], ["CFBundleDisplayName": 7, "CFBundleName": ["a"]],
+            ["CFBundleDisplayName": "", "CFBundleName": ""],
+            [
+                "CFBundleDisplayName": String(repeating: "a", count: 65),
+                "CFBundleName": String(repeating: "b", count: 65),
+            ],
+        ] {
+            #expect(HostedRun.displayName(infoPlist: try infoPlist(plist)) == nil, "\(plist)")
+        }
+    }
+
+    @Test func theHostsNameIsReadFromTheInfoPlistOfItsBundleAndOnlyThere() throws {
+        let directory = try scratch()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let executable = try makeHost(
+            in: directory,
+            plist: ["CFBundleIdentifier": "com.example.host.TEAM1", "CFBundleDisplayName": "Example Host"])
+        #expect(HostedRun.hostDisplayName(executablePath: executable) == "Example Host")
+        #expect(HostedRun.hostIdentifier(executablePath: executable) == "com.example.host.TEAM1")
+        let info = URL(fileURLWithPath: executable).deletingLastPathComponent().appendingPathComponent("Info.plist")
+        // A property list with an identifier and no name, one that is no list, a link in its place, and no file.
+        try infoPlist(["CFBundleIdentifier": "com.example.host"]).write(to: info)
+        #expect(HostedRun.hostDisplayName(executablePath: executable) == nil)
+        try Data("not a property list".utf8).write(to: info)
+        #expect(HostedRun.hostDisplayName(executablePath: executable) == nil)
+        let elsewhere = directory.appendingPathComponent("elsewhere.plist")
+        try infoPlist(["CFBundleDisplayName": "Elsewhere"]).write(to: elsewhere)
+        try FileManager.default.removeItem(at: info)
+        try FileManager.default.createSymbolicLink(at: info, withDestinationURL: elsewhere)
+        #expect(HostedRun.hostDisplayName(executablePath: executable) == nil)
+        try FileManager.default.removeItem(at: info)
+        #expect(HostedRun.hostDisplayName(executablePath: executable) == nil)
+        // An executable that is in no application.
+        #expect(HostedRun.hostDisplayName(executablePath: directory.appendingPathComponent("tool").path) == nil)
+    }
+
     // MARK: The kernel's path
 
     /// What `sysctl(KERN_PROCARGS2)` returns: the argument count, the path the

@@ -1,19 +1,23 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-uml_add_tooling_test(
+# Each shard runs every COUNTth check of the verifiers part; together they run every check once.
+uml_add_tooling_shards(
     NAME lineage24-builder-lane
-    COMMAND ${Python3_EXECUTABLE} -B
-        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_builder_lane.py
-        --source-root ${PROJECT_SOURCE_DIR} --part verifiers
+    SCRIPT ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_builder_lane.py
+    ARGS --source-root ${PROJECT_SOURCE_DIR} --part verifiers
+    COUNT 3
     LABELS android;audit
     TIMEOUT 180
 )
 
-uml_add_tooling_test(
+# The target-files verifier's fixtures: more than a thousand rejection cases, each a built archive and a
+# verifier run. A shard runs the cases whose place is its index modulo the count, and the first also runs
+# the accepted archives and the command-line checks; together the shards run every case once.
+uml_add_tooling_shards(
     NAME lineage24-target-files-fixtures
-    COMMAND ${Python3_EXECUTABLE} -B
-        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_builder_lane.py
-        --source-root ${PROJECT_SOURCE_DIR} --part target-files
+    SCRIPT ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_builder_lane.py
+    ARGS --source-root ${PROJECT_SOURCE_DIR} --part target-files
+    COUNT 5
     LABELS android;audit
     TIMEOUT 300
 )
@@ -160,11 +164,11 @@ uml_add_tooling_test(
 # The root files a release can carry beside its system disk: the pin of the
 # Magisk release they are made from, the patcher's orchestration, and the
 # verifier that checks the patched init_boot against its own stock image.
-uml_add_tooling_test(
+uml_add_tooling_shards(
     NAME lineage24-magisk-root
-    COMMAND ${Python3_EXECUTABLE} -B
-        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_magisk_root.py
-        --source-root ${PROJECT_SOURCE_DIR}
+    SCRIPT ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_magisk_root.py
+    ARGS --source-root ${PROJECT_SOURCE_DIR}
+    COUNT 2
     LABELS android;audit
     TIMEOUT 120
 )
@@ -271,10 +275,10 @@ uml_add_tooling_test(
 # traces: a shift past the bound is decided, and a wait for a CPU is not
 # charged to the timer.  The probe is also built for the host, to check its
 # handling of the spinners.
-uml_add_tooling_test(
+uml_add_tooling_shards(
     NAME android17-timer-latency
-    COMMAND ${Python3_EXECUTABLE} -B
-        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_timer_latency.py
+    SCRIPT ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_timer_latency.py
+    COUNT 2
     LABELS android
     TIMEOUT 120
 )
@@ -679,10 +683,10 @@ uml_add_tooling_test(
 # framework with a config store, a memory list and a persistent marker: a stop
 # before the store wrote the network, a save before the store is read, and every
 # marker-2 state; mutants of the script must fail a case.
-uml_add_tooling_test(
+uml_add_tooling_shards(
     NAME android17-wifi-network-script
-    COMMAND ${Python3_EXECUTABLE} -B
-        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_wifi_network_script.py
+    SCRIPT ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_wifi_network_script.py
+    COUNT 4
     LABELS android
     TIMEOUT 360
 )
@@ -898,8 +902,8 @@ uml_add_tooling_test(
 # The Android CTS campaign without a guest: its tracked module and known-failure lists, the
 # planner and shards, tradefed's arguments, the resume of a campaign folder, the followup jobs,
 # the verdict, the device worker against a stand-in device, and the aapt stand-in. The device
-# worker's waits are real, so the tests run in three shares that each take a third of the time.
-set(_uml_cts_campaign_shares 3)
+# worker's waits are real, so the tests run in six shares that each take a sixth of the time.
+set(_uml_cts_campaign_shares 6)
 foreach(_uml_cts_campaign_share RANGE 1 ${_uml_cts_campaign_shares})
     uml_add_tooling_test(
         NAME android17-cts-campaign-${_uml_cts_campaign_share}

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "cpu/aot_selection.hpp"
+#include "cpu/arm64/aot/aot_active_entries.hpp"
 #include "cpu/arm64/cpu_state.hpp"
 #include "memory/static_guest_memory.hpp"
 #include "memory/tlb.hpp"
@@ -44,6 +45,28 @@ namespace uml::cpu::arm64::aot {
  * at every start would read the whole table region. */
 [[nodiscard]] bool blob_layout_is_sound(const std::uint8_t *blob,
 	std::size_t size) noexcept;
+
+/* The six I8MM encodings (SUDOT and USDOT by element, USDOT, SMMLA, UMMLA and
+ * USMMLA) that rewritten code runs as the host's own word, where the unit was
+ * built to (tools/aot/rewrite.py: I8MM_FORMS). */
+[[nodiscard]] bool is_native_i8mm_word(std::uint32_t word) noexcept;
+
+/* Where rewritten code is when the host takes an illegal instruction
+ * `host_offset` bytes into `blob`: the word there is the one a unit runs as
+ * a guest instruction's own, the first it holds for it after what pays for the
+ * instruction (the charge, and the count where the layout counts), and
+ * `guest_offset` is that instruction's offset in its library (the PC less the
+ * load bias). `unit_offset` is where the unit begins, and the exit it leaves
+ * an instruction to the engine by is 16 bytes in. False for any other offset.
+ * The function reads only `blob`, inside `size`, and calls nothing: it runs
+ * in a signal handler. */
+struct NativeSite final {
+	std::uint64_t guest_offset;
+	std::uint32_t unit_offset;
+	std::uint32_t library;
+};
+[[nodiscard]] bool native_site(const std::uint8_t *blob, std::size_t size,
+	std::size_t host_offset, NativeSite &site) noexcept;
 
 /* Admission for both engines. Both formats require host FEAT_DotProd.
  * The format with native SHA-512 also requires host FEAT_SHA512. */
@@ -151,8 +174,10 @@ enum class Refusal : unsigned {
 	exclusive_monitor,
 	fp_environment,
 	short_entry,
-	/* The executor could not take the entry: the JIT's stores are tracked
-	 * while any vCPU holds a reservation, which rewritten code cannot do. */
+	/* The executor or the runtime could not take the entry: the JIT's stores
+	 * are tracked while any vCPU holds a reservation, which rewritten code
+	 * cannot do; and a host that answers an illegal instruction in rewritten
+	 * code enters only with a free slot for the entry (enter()). */
 	store_tracking,
 	count,
 };
@@ -170,13 +195,18 @@ void note_run_start() noexcept;
 [[nodiscard]] std::uint64_t step_begin() noexcept;
 void step_end(std::uint64_t began) noexcept;
 
-/* Why AOT code returned; the numbers are the generator's. */
+/* Why AOT code returned; the first four numbers are the generator's. */
 enum class Reason : std::uint64_t {
 	budget = 0,
 	branch = 1,
 	step = 2,
 	/* A system call: the PC is the next instruction. */
 	svc = 3,
+	/* The host took an illegal instruction at a guest instruction it runs as
+	 * its own word (an I8MM form, on a host without FEAT_I8MM): the PC is that
+	 * instruction, which did not run. It is the guest's illegal instruction,
+	 * and the engine must not run it: its own gadgets carry the forms out. */
+	illegal = 4,
 };
 
 /* `retired` is the budget the entry used up. In the product layout charge
@@ -303,6 +333,12 @@ struct CrossTable final {
 	 * left in a slot cannot change an answer, and it learns a slot only
 	 * from the answer of the search that found it. */
 	mutable std::array<std::uint8_t, hint_slots> hint{};
+
+	/* The slot of the runtime's table of active entries that this table
+	 * leased at its first entry on a host that answers an illegal
+	 * instruction (aot_active_entries.hpp). A table that has entered is not
+	 * copied; the binder gives the slot back as it is destroyed. */
+	mutable EntrantLease entrant{};
 };
 static_assert(std::is_standard_layout_v<CrossTable>);
 /* The generated thunks read the first four members, and the entry the host
@@ -526,8 +562,27 @@ private:
 
 /* Run rewritten code from `hit` until it leaves. `budget` bounds the
  * instructions it may retire before it returns. The guest registers, vectors
- * and flags are committed in `cpu` on every return. */
-[[nodiscard]] EnterResult enter(CpuState &cpu, ::uml::memory::Tlb &tlb,
-	const Hit &hit, std::uint64_t budget, const CrossTable &table) noexcept;
+ * and flags are committed in `cpu` on every return.
+ *
+ * A host without FEAT_I8MM takes an illegal instruction at an I8MM form the
+ * unit carries as its own word. The runtime answers that one fault, a
+ * synchronous trap of an undefined instruction on the thread that took it and
+ * nowhere else: it returns Reason::illegal with the PC at the guest
+ * instruction and everything else as it was before it. Any other SIGILL goes
+ * on to the disposition it had before the first entry of the boot, and a host
+ * that has the extension neither installs the handler nor keeps any state of
+ * an entry.
+ *
+ * A host that answers the fault enters only while the handler stands and
+ * the table has a slot in the runtime's table of active entries: a table
+ * leases one slot at its first entry and keeps it until its binder is
+ * destroyed (at most 256 slots, where a guest has at most 64 vCPUs, one
+ * executor each). Otherwise, and while another entry of the same table is
+ * running, the call returns nothing and the engine runs the code itself.
+ * The function is never inlined: the handler finds the entry's frame at a
+ * distance from the frame of this function. */
+[[nodiscard, gnu::noinline]] std::optional<EnterResult> enter(CpuState &cpu,
+	::uml::memory::Tlb &tlb, const Hit &hit, std::uint64_t budget,
+	const CrossTable &table) noexcept;
 
 } // namespace uml::cpu::arm64::aot

@@ -24,6 +24,8 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.append(str(Path(__file__).resolve().parents[1] / "kernarium"))
+import automation_shards  # noqa: E402
 import steam_release_fixture as fx  # noqa: E402
 from steam_release_fixture import image_release  # noqa: E402
 
@@ -2485,4 +2487,4 @@ class Stage(ReleaseCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    automation_shards.main()

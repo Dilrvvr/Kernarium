@@ -10,7 +10,7 @@ Adding eligible source or files covered solely by an existing tree row needs
 no exclusion refresh. After adding an independently excluded generated output
 or a digest record pinning source, or renaming or deleting a listed file, run
 `python3 tools/style/sync-excludes.py --write`. The
-`repository-style-excludes-sync` tooling test checks the manifest and tool
+`repository-style-excludes-sync` tooling shards check the manifest and tool
 projections. The static root EditorConfig supplies editing hints.
 
 `sync-excludes.py --verify-commit <revision>` checks a commit for changes to
