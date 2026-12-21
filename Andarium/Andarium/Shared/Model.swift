@@ -941,11 +941,25 @@ final class AppModel {
         runOnJit = jitAvailable ? engine == .jit : nil
     }
     #if !NO_JIT
+    /// Whether this process runs in its own installation or inside another
+    /// application, and the name that application shows for itself; Home's
+    /// status words the steps that send the person to StikDebug by it
+    /// (`JitStatus.State.look(hosting:)`). The application reads it once at
+    /// launch (`HostedRun`); the preview and a test state it.
+    var jitHosting = JitHosting.installed
     /// The row's look for that state, where a runtime that cannot prepare
-    /// JIT memory says so (it has nothing to be mended by).
+    /// JIT memory says so (it has nothing to be mended by). A hosted run's
+    /// words for the off state start at the button "Turn on JIT", so they are
+    /// used only where Home offers it (`jitTurnOnOffered`); where it does not
+    /// (a launch that keeps the gadgets, a build that counts no attached
+    /// debugger) the state reads as an ordinary install's does, and no
+    /// sentence names a button that is not there. The steps of the needs-reopen
+    /// and failed states keep their hosted words wherever they are drawn.
     var jitLook: JitStatusLook {
         let state = jitStatus.state
-        return state == .failed && jitCoordinator.preparationUnsupported ? .unsupported : state.look
+        if state == .failed && jitCoordinator.preparationUnsupported { return .unsupported }
+        let hosting = state == .off && !jitTurnOnOffered ? JitHosting.installed : jitHosting
+        return state.look(hosting: hosting)
     }
     #endif
     /// Reads whether a debugger that serves the request is attached now. The
