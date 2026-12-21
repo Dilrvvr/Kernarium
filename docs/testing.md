@@ -692,7 +692,7 @@ the corresponding binary boundaries for packaged runtimes and applications.
 packaged x86-64 kernel. `deckarium-capture-timeline` and `deckarium-capture-build`
 check the [session capture](../Deckarium/docs/README.md#session-capture)'s
 reader and its compile-out; `packaged-products-carry-no-aot-diagnostics`
-refuses a product that holds the capture build's marker.
+refuses, with no option, a product that holds any of the capture's names.
 
 The CPUID unit tests check both engines against an independent baseline
 snapshot. An isolated macOS unit build can select just the listed candidate

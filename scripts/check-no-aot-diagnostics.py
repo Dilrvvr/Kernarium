@@ -19,9 +19,10 @@ with --allow-jit-measurement; the reporter's line tag and entry points are the
 markers.
 
 Deckarium's session capture (`DECKARIUM_CAPTURE`) is a build for a hands-on
-device test that records one session's guest log lines and screen. Its code
-carries a build marker, and a path that holds it fails, unless the packaging
-names a capture build with --allow-session-capture.
+device test that records one session's diagnostics. It is installed from a
+development build and never archived, so a path that holds its build marker,
+its switch keys, its guest route or its types fails always: no option allows
+it.
 """
 
 from __future__ import annotations
@@ -74,9 +75,21 @@ MEASUREMENT_MARKERS = (
     b"register_jit_measurement",
     b"format_jit_measurement",
 )
-# Deckarium's session capture (Deckarium/Deckarium/Live/Capture): the build's
-# marker string, which the capture's session start line also writes.
-CAPTURE_MARKERS = (b"DECKARIUM_SESSION_CAPTURE_BUILD",)
+# Deckarium's session capture (Deckarium/Deckarium/Shared/Capture and
+# Live/Capture): the build's marker string, the switch's two keys, the one
+# command the capture types into the guest and the capture's own type names.
+# Each outlives a stripped symbol table in a binary that holds the capture, and
+# no stock binary holds any of them.
+CAPTURE_MARKERS = (
+    b"DECKARIUM_SESSION_CAPTURE_BUILD",
+    b"DECKARIUM_CAPTURE",
+    b"deckarium.capture",
+    b"/dev/shm/.dkcap",
+    b"CaptureGuestRoute",
+    b"CaptureRecorder",
+    b"CaptureConsoleTap",
+    b"DeckariumCapture",
+)
 
 
 def binaries(root: Path) -> list[Path]:
@@ -92,7 +105,7 @@ def binaries(root: Path) -> list[Path]:
     return found
 
 
-def problems(path: Path, allow_measurement: bool = False, allow_capture: bool = False) -> list[str]:
+def problems(path: Path, allow_measurement: bool = False) -> list[str]:
     data = path.read_bytes()
     found = [
         f"{path}: holds the AOT diagnostics build's {marker.decode()}"
@@ -111,12 +124,11 @@ def problems(path: Path, allow_measurement: bool = False, allow_capture: bool = 
             for marker in MEASUREMENT_MARKERS + X86_MEASUREMENT_MARKERS
             if marker in data
         )
-    if not allow_capture:
-        found.extend(
-            f"{path}: holds Deckarium's session capture build ({marker.decode()})"
-            for marker in CAPTURE_MARKERS
-            if marker in data
-        )
+    found.extend(
+        f"{path}: holds Deckarium's session capture build ({marker.decode()})"
+        for marker in CAPTURE_MARKERS
+        if marker in data
+    )
     return found
 
 
@@ -127,11 +139,6 @@ def main() -> int:
         "--allow-jit-measurement",
         action="store_true",
         help="the paths are a phone measurement build: its reporter is not a failure",
-    )
-    parser.add_argument(
-        "--allow-session-capture",
-        action="store_true",
-        help="the paths are a Deckarium capture build for a hands-on test: its marker is not a failure",
     )
     parser.add_argument(
         "--require-x86-store-measurement",
@@ -153,7 +160,7 @@ def main() -> int:
         saw_observer = False
         for path in found:
             checked += 1
-            failures.extend(problems(path, allow_measurement, arguments.allow_session_capture))
+            failures.extend(problems(path, allow_measurement))
             if arguments.require_x86_store_measurement:
                 data = path.read_bytes()
                 saw_observer |= all(marker in data for marker in X86_MEASUREMENT_MARKERS)

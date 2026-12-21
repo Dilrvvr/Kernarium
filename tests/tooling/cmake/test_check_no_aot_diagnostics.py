@@ -46,9 +46,21 @@ MEASURE_SYMBOL = b"__ZN3uml3cpu5arm6422register_jit_measurementEPKNS1_14JitMeasu
     16
 )
 MEASURE_STRING = b"JITMEAS %s wall=%llu\0" + bytes(16)
-# Deckarium's session capture build (Deckarium/Deckarium/Live/Capture): the
-# marker string its session start line writes. The stock app holds none.
+# Deckarium's session capture build (Deckarium/Deckarium/Shared/Capture and
+# Live/Capture): the marker string its session start line writes, the switch's
+# keys, the command it types into the guest and its type names. The stock app
+# holds none, and the check refuses each of them alone, with no option.
 CAPTURE_STRING = b"DECKARIUM_SESSION_CAPTURE_BUILD\0" + bytes(16)
+CAPTURE_PIECES = (
+    b"DECKARIUM_CAPTURE_SCREEN",
+    b"deckarium.capture.screen",
+    b"unset HISTFILE; bash -c ' ... /dev/shm/.dkcap ...'",
+    b"$s16DeckariumCore17CaptureGuestRouteO",
+    b"$s16DeckariumCapture0A8RecorderC",
+    b"CaptureRecorder",
+    b"13CaptureConsoleTap",
+    b"15DeckariumCapture",
+)
 # The executor's own names, which the measurement build adds to and the
 # product holds as they are.
 EXECUTOR = b"__ZN3uml3cpu5arm6410JitExecutor9run_blockEv" + bytes(16)
@@ -118,6 +130,11 @@ def main() -> int:
         capture_app = root / "Capture.app" / "Capture"
         capture_app.parent.mkdir()
         capture_app.write_bytes(MACHO + CLEAN + CAPTURE_STRING)
+        capture_pieces = []
+        for number, piece in enumerate(CAPTURE_PIECES):
+            capture_piece = root / f"capture-piece-{number}.o"
+            capture_piece.write_bytes(MACHO + CLEAN + piece + bytes(16))
+            capture_pieces.append(capture_piece)
         both = root / "both.o"
         both.write_bytes(MACHO + SYMBOL + MEASURE_STRING)
         audit_objects = []
@@ -245,18 +262,22 @@ def main() -> int:
                 "session capture build",
                 ("--allow-jit-measurement",),
             ),
-            (
-                "session capture named by the packaging",
-                [capture, root / "Capture.app"],
-                0,
-                "no AOT diagnostics or JIT measurement build in 2",
-                ("--allow-session-capture",),
+            *(
+                (f"session capture piece {number}", [piece], 1, "session capture build")
+                for number, piece in enumerate(capture_pieces)
             ),
             (
-                "the capture allowance does not cover the diagnostics build",
-                [symbol],
+                "session capture is refused even in a measurement build",
+                [capture, root / "Capture.app"],
                 1,
-                "3aot11diagnostics",
+                "session capture build",
+                ("--allow-jit-measurement",),
+            ),
+            (
+                "no option names a capture build",
+                [capture],
+                2,
+                "unrecognized arguments: --allow-session-capture",
                 ("--allow-session-capture",),
             ),
             ("the AOT diagnostics build has its own failure", [both], 1, "3aot11diagnostics"),
