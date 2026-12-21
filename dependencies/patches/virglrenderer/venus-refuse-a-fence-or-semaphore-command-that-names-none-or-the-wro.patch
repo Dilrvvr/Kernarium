@@ -1,0 +1,180 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 16:02:35 +0900
+Subject: [PATCH] venus: refuse a fence or semaphore command that names none or
+ the wrong kind
+
+A fence or semaphore command that names the null handle where the
+specification needs a handle ends the context, as an import already does.
+The semaphore records the type it was created with, and a counter value
+is read, waited for or signaled only on a timeline semaphore. A creation
+of a type that is neither binary nor timeline ends the context.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/venus/vkr_queue.c | 84 ++++++++++++++++++++++++++++++++++++++++---
+ src/venus/vkr_queue.h |  4 +++
+ 2 files changed, 84 insertions(+), 4 deletions(-)
+
+diff --git a/src/venus/vkr_queue.c b/src/venus/vkr_queue.c
+index de1cba0c605262c8b2e22b1300dae5fb10e28937..1a45cb64ceeff944e6d09e367206bb1843bd1614 100644
+--- a/src/venus/vkr_queue.c
++++ b/src/venus/vkr_queue.c
+@@ -481,6 +481,9 @@ vkr_dispatch_vkResetFenceResourceMESA(struct vn_dispatch_context *dispatch,
+    struct vn_device_proc_table *vk = &dev->proc_table;
+    int fd = -1;
+ 
++   if (VKR_REFUSE_NULL_HANDLE(ctx, args->fence))
++      return;
++
+    vn_replace_vkResetFenceResourceMESA_args_handle(args);
+ 
+    const VkFenceGetFdInfoKHR info = {
+@@ -498,11 +501,55 @@ vkr_dispatch_vkResetFenceResourceMESA(struct vn_dispatch_context *dispatch,
+       close(fd);
+ }
+ 
++/* The counter value of a semaphore is read, waited for and signaled only on a
++ * timeline one; the driver has no such operation for a binary semaphore.  A
++ * semaphore that is not a timeline one ends the context. */
++static bool
++vkr_refuse_binary_semaphore(struct vkr_context *ctx,
++                            VkSemaphore handle,
++                            const char *command)
++{
++   const struct vkr_semaphore *sem = vkr_semaphore_from_handle(handle);
++   if (sem->type == VK_SEMAPHORE_TYPE_TIMELINE)
++      return false;
++
++   vkr_log("%s: the semaphore is not a timeline semaphore", command);
++   vkr_context_set_fatal(ctx);
++   return true;
++}
++
+ static void
+ vkr_dispatch_vkCreateSemaphore(struct vn_dispatch_context *dispatch,
+                                struct vn_command_vkCreateSemaphore *args)
+ {
+-   vkr_semaphore_create_and_add(dispatch->data, args);
++   struct vkr_context *ctx = dispatch->data;
++
++   if (VKR_REFUSE_NULL_HANDLE(ctx, args->pCreateInfo))
++      return;
++
++   VkSemaphoreType type = VK_SEMAPHORE_TYPE_BINARY;
++   const VkSemaphoreTypeCreateInfo *type_info = vkr_find_struct(
++      args->pCreateInfo->pNext, VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO);
++   if (type_info)
++      type = type_info->semaphoreType;
++
++   if (type != VK_SEMAPHORE_TYPE_BINARY && type != VK_SEMAPHORE_TYPE_TIMELINE) {
++      vkr_log("vkr_dispatch_vkCreateSemaphore: semaphore type %d is neither "
++              "binary nor timeline",
++              (int)type);
++      vkr_context_set_fatal(ctx);
++      return;
++   }
++
++   /* The creation replaces the handles in the arguments. */
++   struct vkr_device *dev = vkr_device_from_handle(args->device);
++   struct vkr_semaphore *sem = vkr_semaphore_create(ctx, args);
++   if (!sem)
++      return;
++
++   /* The type is set before the context can find the semaphore by its id. */
++   sem->type = type;
++   vkr_device_add_object(ctx, dev, &sem->base);
+ }
+ 
+ static void
+@@ -513,36 +560,62 @@ vkr_dispatch_vkDestroySemaphore(struct vn_dispatch_context *dispatch,
+ }
+ 
+ static void
+-vkr_dispatch_vkGetSemaphoreCounterValue(UNUSED struct vn_dispatch_context *dispatch,
++vkr_dispatch_vkGetSemaphoreCounterValue(struct vn_dispatch_context *dispatch,
+                                         struct vn_command_vkGetSemaphoreCounterValue *args)
+ {
++   struct vkr_context *ctx = dispatch->data;
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
+ 
++   if (VKR_REFUSE_NULL_HANDLE(ctx, args->semaphore) ||
++       vkr_refuse_binary_semaphore(ctx, args->semaphore, __func__))
++      return;
++
+    vn_replace_vkGetSemaphoreCounterValue_args_handle(args);
+    args->ret = vk->GetSemaphoreCounterValue(args->device, args->semaphore, args->pValue);
+ }
+ 
+ static void
+-vkr_dispatch_vkWaitSemaphores(UNUSED struct vn_dispatch_context *dispatch,
++vkr_dispatch_vkWaitSemaphores(struct vn_dispatch_context *dispatch,
+                               struct vn_command_vkWaitSemaphores *args)
+ {
+    TRACE_FUNC();
++   struct vkr_context *ctx = dispatch->data;
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
+ 
++   if (VKR_REFUSE_NULL_HANDLE(ctx, args->pWaitInfo))
++      return;
++
++   const VkSemaphoreWaitInfo *wait_info = args->pWaitInfo;
++   if (wait_info->semaphoreCount &&
++       (VKR_REFUSE_NULL_HANDLE(ctx, wait_info->pSemaphores) ||
++        VKR_REFUSE_NULL_HANDLE(ctx, wait_info->pValues)))
++      return;
++   for (uint32_t i = 0; i < wait_info->semaphoreCount; i++) {
++      if (VKR_REFUSE_NULL_HANDLE(ctx, wait_info->pSemaphores[i]) ||
++          vkr_refuse_binary_semaphore(ctx, wait_info->pSemaphores[i], __func__))
++         return;
++   }
++
+    vn_replace_vkWaitSemaphores_args_handle(args);
+    args->ret = vk->WaitSemaphores(args->device, args->pWaitInfo, args->timeout);
+ }
+ 
+ static void
+-vkr_dispatch_vkSignalSemaphore(UNUSED struct vn_dispatch_context *dispatch,
++vkr_dispatch_vkSignalSemaphore(struct vn_dispatch_context *dispatch,
+                                struct vn_command_vkSignalSemaphore *args)
+ {
+    TRACE_FUNC();
++   struct vkr_context *ctx = dispatch->data;
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
+ 
++   if (VKR_REFUSE_NULL_HANDLE(ctx, args->pSignalInfo) ||
++       VKR_REFUSE_NULL_HANDLE(ctx, args->pSignalInfo->semaphore) ||
++       vkr_refuse_binary_semaphore(ctx, args->pSignalInfo->semaphore, __func__))
++      return;
++
+    vn_replace_vkSignalSemaphore_args_handle(args);
+    args->ret = vk->SignalSemaphore(args->device, args->pSignalInfo);
+ }
+@@ -558,6 +631,9 @@ vkr_dispatch_vkWaitSemaphoreResourceMESA(
+    struct vn_device_proc_table *vk = &dev->proc_table;
+    int fd = -1;
+ 
++   if (VKR_REFUSE_NULL_HANDLE(ctx, args->semaphore))
++      return;
++
+    vn_replace_vkWaitSemaphoreResourceMESA_args_handle(args);
+ 
+    const VkSemaphoreGetFdInfoKHR info = {
+diff --git a/src/venus/vkr_queue.h b/src/venus/vkr_queue.h
+index 6a3a909e7eca41e3fefd97a432d25eab9577e32b..8cf9e9538c150101e1d224745718ae778db7dbc6 100644
+--- a/src/venus/vkr_queue.h
++++ b/src/venus/vkr_queue.h
+@@ -58,6 +58,10 @@ VKR_DEFINE_OBJECT_CAST(fence, VK_OBJECT_TYPE_FENCE, VkFence)
+ 
+ struct vkr_semaphore {
+    struct vkr_object base;
++
++   /* The type the semaphore was created with: the counter commands are for a
++    * timeline semaphore alone. */
++   VkSemaphoreType type;
+ };
+ VKR_DEFINE_OBJECT_CAST(semaphore, VK_OBJECT_TYPE_SEMAPHORE, VkSemaphore)
+ 
