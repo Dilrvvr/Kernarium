@@ -48,6 +48,8 @@ COPIED = (
     "scripts/check-runtime-kernel-release.py",
     "scripts/check-software-renderer.py",
     "scripts/ios_runtime_framework.py",
+    "scripts/packaged_runtime.py",
+    "scripts/stamp-packaged-runtime.py",
     "Andarium/scripts/check-release-archive.py",
 )
 HEADERS = (

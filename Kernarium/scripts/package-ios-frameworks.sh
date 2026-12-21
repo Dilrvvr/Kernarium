@@ -65,6 +65,13 @@
 # hoc after the strip, so a build that embeds without code signing carries a
 # binary whose signature is intact.
 #
+# Every framework slice also carries PackagedFrom.json: the commit this run
+# packaged, the runtime inputs with uncommitted changes, and the inputs that
+# changed after the runtime was linked (scripts/packaged_runtime.py). A device
+# build of Andarium or Deckarium refuses frameworks packaged from other inputs
+# than the ones it builds (scripts/check-packaged-runtime.py), and the record
+# is the only link between this script and the application build.
+#
 # KernariumTests also links HostBattery.xcframework: the Apple battery
 # provider's archive, as the Android runtime links it, with its header. The
 # application neither links nor embeds it, and the test bundle loads no second
@@ -140,6 +147,16 @@ find_tool() {
 }
 
 [ -n "$SDKS" ] || SDKS=device
+# This run's own arguments, as the record in each framework gives them for the
+# command that packages again.
+PACKAGE_ARGUMENTS="--runtimes $RUNTIMES"
+for sdk in $SDKS; do
+	PACKAGE_ARGUMENTS="$PACKAGE_ARGUMENTS --sdk $sdk"
+done
+[ "$AUTOMATION" -eq 0 ] || PACKAGE_ARGUMENTS="$PACKAGE_ARGUMENTS --automation"
+[ "$ANDROID_AUTOMATION" -eq 0 ] ||
+	PACKAGE_ARGUMENTS="$PACKAGE_ARGUMENTS --android-automation"
+[ "$JIT_MEASUREMENT" -eq 0 ] || PACKAGE_ARGUMENTS="$PACKAGE_ARGUMENTS --jit-measurement"
 has_sdk() {
 	case " $SDKS " in
 	*" $1 "*) return 0 ;;
@@ -384,6 +401,8 @@ if has_sdk simulator; then
 	*) set -- "$@" "$SIMULATOR_RUNTIME_4K" "$SIMULATOR_RUNTIME_ANDROID" ;;
 	esac
 fi
+# The runtime trees this run packages: the record compares them with their inputs.
+RUNTIME_BUILDS=$(printf '%s\n' "$@")
 "$PYTHON" -B "$ROOT_DIR/scripts/check-runtime-api-version.py" "$@" ||
 	fail "a runtime is not compiled for the runtime API version of KernariumRuntime.h"
 # Each runtime records the release of its kernel in its Info.plist, which the
@@ -583,6 +602,12 @@ for slice_platform in $PACKAGED_SLICES; do
 		fi
 	done
 done
+# The record of what this run packaged goes into every slice, before the one
+# signature below that seals the bundle (a warning is printed for a package that
+# an application build will refuse).
+"$PYTHON" -B "$ROOT_DIR/scripts/stamp-packaged-runtime.py" --repository "$ROOT_DIR" \
+	--stage "$STAGE" --linked "$RUNTIME_BUILDS" --arguments "$PACKAGE_ARGUMENTS" ||
+	fail "could not record the commit the frameworks are packaged from"
 for framework in $RUNTIME_FRAMEWORKS; do
 	install_privacy_manifest "$framework" KRuntime
 done

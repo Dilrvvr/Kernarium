@@ -48,6 +48,18 @@ dSYM in its XCFramework (enriched with kernel ELF symbols by
 `strip -S` so build-host debug-map paths do not ship while keeping the matching
 UUID.
 
+Packaging also writes `PackagedFrom.json` into every framework slice it
+publishes: the commit, the runtime inputs with uncommitted changes, and the
+inputs that changed after the runtime was linked (`scripts/packaged_runtime.py`
+lists the inputs). A device build of Andarium or Deckarium, an archive included,
+runs `scripts/check-packaged-runtime.py` on the frameworks it embeds (the "Check
+packaged runtime" build phase). It fails on a framework packaged from other
+inputs than the commit builds, packaged from a dirty tree, or packaged without a
+record, and names the command that packages again. A build that is not an
+archive may go on with `PACKAGED_RUNTIME_OVERRIDE=<reason>`, which the build log
+carries; an archive never does. Simulator and test builds are not checked, and
+neither are Kernarium's own.
+
 Kernarium executes one run per launch on the `uml-launcher` thread, leaving the
 main thread to UIKit and MetalKit. Guest-initiated restarts reboot inside the
 same run (`set_restart_callback` re-applies kernel settings such as page-cache

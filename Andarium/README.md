@@ -188,6 +188,9 @@ Frameworks write to `.build/kernarium-xcframeworks` (shared with Kernarium).
 `UmlArm64Aot.xcframework` is packaged for Simulator runtimes from the accepted
 AOT artifact and for device runtimes when `accepted-aot.env` accepts it for
 archives (or via `-DUML_AOT_ARTIFACT=DIR` for measurement builds).
+A device build refuses frameworks packaged from other runtime inputs than the
+commit it builds ([`scripts/check-packaged-runtime.py`](../scripts/check-packaged-runtime.py);
+the [Kernarium README](../Kernarium/README.md) describes the record and the override).
 `stage-system-image.py` verifies the accepted release manifest, layout and any
 Magisk `root/` files (`verify-magisk-boot.py`) into `.build/andarium-system`.
 Developer builds may stage an unsigned proof image (`--release DIR

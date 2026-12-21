@@ -56,6 +56,29 @@ uml_add_tooling_test(
     TIMEOUT 120
 )
 
+# A device build of Andarium or Deckarium refuses a runtime packaged from other
+# inputs than the commit it builds: the record the packaging script writes into
+# each framework, the check that reads it back from the built application, the
+# list of inputs, and Andarium's build phase run from its own text. The record's
+# own packaging runs the real script over tiny frameworks, in a test of its own.
+uml_add_tooling_test(
+    NAME kernarium-packaged-runtime
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/kernarium/test_packaged_runtime.py
+        StampTests CheckTests OverrideTests InputListTests AndariumBuildPhaseTests SourceTests
+    LABELS kernarium;package
+    TIMEOUT 240
+)
+
+uml_add_tooling_test(
+    NAME kernarium-package-runtime-record
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/kernarium/test_packaged_runtime.py
+        PackagingRecordTests
+    LABELS kernarium;package
+    TIMEOUT 240
+)
+
 uml_add_tooling_test(
     NAME kernarium-ipad-automation-keys
     COMMAND ${Python3_EXECUTABLE}
