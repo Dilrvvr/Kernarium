@@ -30,6 +30,8 @@ import unittest.mock
 RUNNER_DIRECTORY = pathlib.Path(__file__).resolve().parents[2] / "integration" / "aot"
 sys.path.insert(0, str(RUNNER_DIRECTORY))
 sys.path.insert(0, str(RUNNER_DIRECTORY.parent / "support"))
+sys.path.append(str(pathlib.Path(__file__).resolve().parents[1] / "kernarium"))
+import automation_shards  # noqa: E402
 import run_aot_guest as runner  # noqa: E402
 import share_rows  # noqa: E402
 
@@ -1347,4 +1349,4 @@ class MediaRowsTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    automation_shards.main(verbosity=2)

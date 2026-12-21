@@ -68,6 +68,24 @@ if(_uml_aot_release AND TARGET uml_arm64_aot_framework AND TARGET uml-darwin-and
     add_custom_target(uml-aot-guest-share DEPENDS ${_uml_aot_share})
     add_dependencies(integration-test-binaries uml-aot-guest-share)
 
+    # The illegal-instruction program is built the same way, against libc.so.
+    set(_uml_aot_illegal ${CMAKE_CURRENT_BINARY_DIR}/libaotillegal.so)
+    add_custom_command(
+        OUTPUT ${_uml_aot_illegal}
+        COMMAND
+            ${CMAKE_CXX_COMPILER} --target=aarch64-linux-android30 -std=c++20 -O1 -fPIC
+            -ffreestanding -fno-exceptions -fno-rtti -fno-builtin -nostdlib -nostdinc++ -fuse-ld=lld
+            -shared -Wall -Wextra -Werror -Wl,-soname,libaotillegal.so -Wl,--no-undefined
+            -Wl,-z,max-page-size=16384 ${CMAKE_CURRENT_SOURCE_DIR}/aot_guest_illegal.cpp
+            -L${_uml_aot_root}/system/lib64/bootstrap -L${_uml_aot_root}/system/lib64 -lc -ldl -o
+            ${_uml_aot_illegal}
+        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/aot_guest_illegal.cpp ${_uml_aot_image_inputs}
+        COMMENT "Building the AOT guest illegal-instruction program"
+        VERBATIM
+    )
+    add_custom_target(uml-aot-guest-illegal DEPENDS ${_uml_aot_illegal})
+    add_dependencies(integration-test-binaries uml-aot-guest-illegal)
+
     set(_uml_aot_media ${CMAKE_CURRENT_BINARY_DIR}/libaotmedia.so)
     add_custom_command(
         OUTPUT ${_uml_aot_media}
@@ -172,4 +190,38 @@ if(_uml_aot_release AND TARGET uml_arm64_aot_framework AND TARGET uml-darwin-and
         PROCESSORS 4
         RESOURCE_GROUPS cpus:4
     )
+    # An I8MM word of a rewritten library on a host without the extension is
+    # the guest's illegal instruction for the thread that ran it, on both
+    # engines. The tests skip (status 77) on a host that has the extension.
+    if(_uml_aot_artifact)
+        uml_add_integration_test(
+            NAME aot-guest-illegal
+            COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/run_aot_illegal.py
+                --release "${_uml_aot_release}"
+                --emulator $<TARGET_FILE:uml-darwin-android17>
+                --program ${_uml_aot_illegal}
+                --artifact "${_uml_aot_artifact}"
+                --engine gadgets
+            LABELS guest;boot;android;aot
+            TIMEOUT 1800
+            PROCESSORS 4
+            RESOURCE_GROUPS cpus:4
+        )
+        uml_add_integration_test(
+            NAME aot-guest-illegal-jit
+            COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/run_aot_illegal.py
+                --release "${_uml_aot_release}"
+                --emulator $<TARGET_FILE:uml-darwin-android17>
+                --program ${_uml_aot_illegal}
+                --artifact "${_uml_aot_artifact}"
+                --engine jit
+            LABELS guest;boot;android;aot
+            TIMEOUT 1800
+            PROCESSORS 4
+            RESOURCE_GROUPS cpus:4
+        )
+        set_tests_properties(aot-guest-illegal aot-guest-illegal-jit PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
 endif()

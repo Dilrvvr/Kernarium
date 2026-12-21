@@ -35,10 +35,10 @@ uml_add_tooling_test(
 )
 
 # The arm64 LTP derivation checks its source, its pins and its result.
-uml_add_tooling_test(
+uml_add_tooling_shards(
     NAME rootfs-ltp-arm64-image
-    COMMAND ${Python3_EXECUTABLE} -B
-        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_ltp_arm64_image.py
+    SCRIPT ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_ltp_arm64_image.py
+    COUNT 2
     LABELS rootfs;audit
     TIMEOUT 30
 )
@@ -153,10 +153,10 @@ uml_add_tooling_test(
 
 # prepare-base.sh against stub tools: the builder root's resolver, the reuse of
 # the base root and the base's required commands.
-uml_add_tooling_test(
+uml_add_tooling_shards(
     NAME rootfs-steam-x86-64-prepare-base
-    COMMAND ${Python3_EXECUTABLE} -B
-        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_prepare_base.py
+    SCRIPT ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_prepare_base.py
+    COUNT 4
     LABELS rootfs;steam;x86_64;audit
     TIMEOUT 240
 )
@@ -164,10 +164,10 @@ uml_add_tooling_test(
 # prepare-base.sh against the same stubs: the keyring package's signature, the
 # Debian packages it unpacks, the keyring agents' cleanup and an unfinished
 # publication of the roots.
-uml_add_tooling_test(
+uml_add_tooling_shards(
     NAME rootfs-steam-x86-64-prepare-base-trust
-    COMMAND ${Python3_EXECUTABLE} -B
-        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_prepare_base_trust.py
+    SCRIPT ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_prepare_base_trust.py
+    COUNT 3
     LABELS rootfs;steam;x86_64;audit
     TIMEOUT 240
 )
@@ -202,10 +202,10 @@ uml_add_tooling_test(
 
 # The image release: manifest and schema, the input list, publish, verify,
 # accept and stage, on a synthetic repository and build output.
-uml_add_tooling_test(
+uml_add_tooling_shards(
     NAME rootfs-steam-x86-64-release
-    COMMAND ${Python3_EXECUTABLE} -B
-        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_release.py
+    SCRIPT ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_release.py
+    COUNT 3
     LABELS rootfs;steam;x86_64;audit
     TIMEOUT 240
 )

@@ -285,13 +285,13 @@ uml_add_tooling_test(
     TIMEOUT 180
 )
 
-uml_add_tooling_test(
+uml_add_tooling_shards(
     NAME repository-style-excludes-sync
-    COMMAND ${Python3_EXECUTABLE} -B
-        ${PROJECT_SOURCE_DIR}/tests/tooling/cmake/test_style_excludes_sync.py
-        --sync ${PROJECT_SOURCE_DIR}/tools/style/sync-excludes.py
+    SCRIPT ${PROJECT_SOURCE_DIR}/tests/tooling/cmake/test_style_excludes_sync.py
+    ARGS --sync ${PROJECT_SOURCE_DIR}/tools/style/sync-excludes.py
         --source-root ${PROJECT_SOURCE_DIR}
         --scratch ${CMAKE_CURRENT_BINARY_DIR}/style-excludes-fixtures
+    COUNT 2
     LABELS audit
     TIMEOUT 90
 )
@@ -327,12 +327,12 @@ uml_add_tooling_test(
     TIMEOUT 120
 )
 
-uml_add_tooling_test(
+uml_add_tooling_shards(
     NAME engine-kind-link-audit
-    COMMAND ${Python3_EXECUTABLE}
-        ${PROJECT_SOURCE_DIR}/tests/tooling/cmake/test_engine_kind_link_audit.py
-        --cmake ${CMAKE_COMMAND}
+    SCRIPT ${PROJECT_SOURCE_DIR}/tests/tooling/cmake/test_engine_kind_link_audit.py
+    ARGS --cmake ${CMAKE_COMMAND}
         --audit ${PROJECT_SOURCE_DIR}/scripts/audit-cmake-file-api.cmake
+    COUNT 3
     LABELS audit;cpu
     TIMEOUT 240
 )
