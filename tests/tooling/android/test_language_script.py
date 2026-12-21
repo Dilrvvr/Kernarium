@@ -12,6 +12,7 @@ Then it breaks the script in ways each guard guards against, and demands that th
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import importlib.util
 import re
 import subprocess
@@ -31,6 +32,7 @@ DATABASES = (DATABASE, BACKUP, RESERVE)
 STARTED = "log -t kernarium_language -p i a new guest starts in the host's language"
 REFUSED = "log -t kernarium_language -p i could not store the host's language"
 ABSENT = "No such file or directory"
+MUTANT_WORKERS = 4
 
 
 class Outcome:
@@ -124,10 +126,28 @@ def golden(path: Path) -> list[tuple[bool, str]]:
     return vectors
 
 
-def problems(script: Path, vectors: list[tuple[bool, str]]) -> list[str]:
-    """Everything the script does wrong, as one line each; none for the right script."""
-    found: list[str] = []
+class Noticed(Exception):
+    """The first thing a script does wrong, when only that is asked."""
 
+
+class FirstOnly(list):
+    def append(self, item: str) -> None:
+        super().append(item)
+        raise Noticed
+
+
+def problems(script: Path, vectors: list[tuple[bool, str]], first_only: bool = False) -> list[str]:
+    """Everything the script does wrong, as one line each; none for the right script. With
+    `first_only` the checks stop at the first thing wrong: a mutant is noticed by one."""
+    found: list[str] = FirstOnly() if first_only else []
+    try:
+        check(script, vectors, found)
+    except Noticed:
+        pass
+    return found
+
+
+def check(script: Path, vectors: list[tuple[bool, str]], found: list[str]) -> None:
     def expect(condition: bool, text: str) -> None:
         if not condition:
             found.append(text)
@@ -241,7 +261,6 @@ def problems(script: Path, vectors: list[tuple[bool, str]]) -> list[str]:
             run(script, tag, store=False).notes() == [REFUSED],
             f"{tag!r}: the refusal changes with the tag",
         )
-    return found
 
 
 # Each mutant breaks one guard; the checks above must notice every one.
@@ -443,16 +462,23 @@ def main() -> None:
         fail("the script is wrong: " + "; ".join(found[:5]))
 
     original = script.read_text()
-    checked = 0
+    broken_scripts = mutants(original)
     with tempfile.TemporaryDirectory(prefix="language-mutants-") as temporary:
-        broken = Path(temporary) / "kernarium_language.sh"
-        for title, text in mutants(original):
+        paths = []
+        for number, (title, text) in enumerate(broken_scripts):
             if text == original:
                 fail(f"the mutation '{title}' changed nothing")
-            broken.write_text(text)
-            if not problems(broken, vectors):
-                fail(f"the checks did not notice the mutation '{title}'")
-            checked += 1
+            path = Path(temporary) / f"{number}.sh"
+            path.write_text(text)
+            paths.append(path)
+        # Each mutant is its own script run by its own shells: the checks of different mutants
+        # share nothing, and one problem is enough to notice one.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=MUTANT_WORKERS) as pool:
+            noticed = list(pool.map(lambda path: problems(path, vectors, first_only=True), paths))
+    for (title, _), found_by_mutant in zip(broken_scripts, noticed, strict=True):
+        if not found_by_mutant:
+            fail(f"the checks did not notice the mutation '{title}'")
+    checked = len(broken_scripts)
     print(
         f"language script: {len(vectors)} golden tags and the guards held; {checked} mutants noticed"
     )

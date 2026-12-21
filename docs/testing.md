@@ -21,7 +21,10 @@ Rules every test follows:
 
 - Every test has a hard `TIMEOUT` (unit default 600 s; tooling sized for gate
   concurrency on a loaded host). Internal waits are bounded below the test's
-  `TIMEOUT` and never retried or unbounded.
+  `TIMEOUT` and never retried or unbounded. A tooling test that needs more
+  than half its `TIMEOUT` on a loaded host is made cheaper (shared set-up, an
+  event where a poll or sleep stands, fewer process starts) or split into
+  `<test>-shard<N>` with `uml_add_tooling_shards`; it keeps its `TIMEOUT`.
 - Remove temporary files on every exit path: Swift `ScratchDirectory` or
   `defer`, Java `finally`, Python `with` / `tempfile.TemporaryDirectory`
   (CTest sends `SIGINT` then `SIGKILL`, and `unittest` skips cleanup callbacks
@@ -713,8 +716,8 @@ executable-memory region. The `engine-kind-link-audit` and
 `x86-64-jit-configure-scope` tooling tests enforce the JIT's build scope.
 `ios-products-carry-no-fexcore` and `ios-products-carry-no-x86-engine` enforce
 the corresponding binary boundaries for packaged runtimes and applications.
-`andarium-embedded-artifacts` also checks Deckarium's archive gate for the
-packaged x86-64 kernel.
+The `andarium-embedded-artifacts` shards also check Deckarium's archive gate for
+the packaged x86-64 kernel.
 
 The CPUID unit tests check both engines against an independent baseline
 snapshot. An isolated macOS unit build can select just the listed candidate

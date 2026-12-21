@@ -366,8 +366,24 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--cmake", type=Path, required=True)
     parser.add_argument("--audit", type=Path, required=True)
+    parser.add_argument(
+        "--shard",
+        default="0/1",
+        help="INDEX/COUNT: configure every COUNTth graph from INDEX; the COUNT shards run each once",
+    )
     options = parser.parse_args()
     module = options.audit.parent.parent / "cmake" / "UmlArchitecture.cmake"
+    try:
+        index, count = (int(part) for part in options.shard.split("/"))
+    except ValueError:
+        index = count = 0
+    if not 0 <= index < count:
+        parser.error("--shard takes INDEX/COUNT with 0 <= INDEX < COUNT")
+    graphs_seen = itertools.count()
+
+    def mine() -> bool:
+        """Whether this process configures the next graph, in the one order every shard walks."""
+        return next(graphs_seen) % count == index
 
     failures: list[str] = []
     accepted = rejected = 0
@@ -375,21 +391,22 @@ def main() -> int:
         root = Path(directory)
 
         # A CPU target must declare its engine kind at configure time.
-        unclassified = configure(
-            options.cmake,
-            module,
-            root / "unclassified",
-            [
-                "add_library(unclassified_cpu_target INTERFACE)",
-                "uml_declare_architecture_target(unclassified_cpu_target cpu)",
-            ],
-        )
-        if unclassified.returncode == 0 or "requires an explicit engine kind" not in normalized(
-            unclassified.stdout
-        ):
-            failures.append(
-                f"CPU target without an engine kind was accepted:\n{unclassified.stdout}"
+        if mine():
+            unclassified = configure(
+                options.cmake,
+                module,
+                root / "unclassified",
+                [
+                    "add_library(unclassified_cpu_target INTERFACE)",
+                    "uml_declare_architecture_target(unclassified_cpu_target cpu)",
+                ],
             )
+            if unclassified.returncode == 0 or "requires an explicit engine kind" not in normalized(
+                unclassified.stdout
+            ):
+                failures.append(
+                    f"CPU target without an engine kind was accepted:\n{unclassified.stdout}"
+                )
 
         # One configured graph per kind pair: an engine may link its own kind
         # or shared code, shared code links only shared code, and only the
@@ -397,6 +414,8 @@ def main() -> int:
         for source_kind, destination_kind in itertools.product(ENGINE_KINDS, repeat=2):
             label = f"{source_kind} -> {destination_kind}"
             fixture = root / f"{source_kind}-{destination_kind}"
+            if not mine():
+                continue
             configured = configure(
                 options.cmake,
                 module,
@@ -471,6 +490,8 @@ def main() -> int:
             ),
         ):
             fixture = root / label
+            if not mine():
+                continue
             configured = configure(
                 options.cmake,
                 module,
@@ -502,6 +523,8 @@ def main() -> int:
         for source_layer, destination_layer in itertools.product(LAYER_EDGES, repeat=2):
             label = f"{source_layer} -> {destination_layer}"
             fixture = root / f"layer-{source_layer}-{destination_layer}"
+            if not mine():
+                continue
             configured = configure(
                 options.cmake,
                 module,
@@ -544,32 +567,33 @@ def main() -> int:
         # A dependency the manifest does not declare has no layer, and no layer
         # may link it. The configure step cannot write such a row, so the
         # manifest is written by hand.
-        fixture = root / "undeclared"
-        configured = configure(
-            options.cmake, module, fixture, ["uml_write_architecture_manifest()"]
-        )
-        if configured.returncode != 0:
-            failures.append(f"could not configure undeclared:\n{configured.stdout}")
-        else:
-            (fixture / "build" / "uml-architecture-targets.tsv").write_text(
-                "# target\tlayer\ttarget_kind\tengine_kind\tdependencies\n"
-                "declared\tmemory\tinterface\t-\tlink@undeclared\n",
-                encoding="utf-8",
+        if mine():
+            fixture = root / "undeclared"
+            configured = configure(
+                options.cmake, module, fixture, ["uml_write_architecture_manifest()"]
             )
-            audited = run(
-                [
-                    str(options.cmake),
-                    f"-DBUILD_ROOT={fixture / 'build'}",
-                    "-P",
-                    str(options.audit),
-                ]
-            )
-            rejected += 1
-            if audited.returncode == 0 or (
-                "Forbidden declared link architecture edge: "
-                "declared (memory) -> undeclared ()" not in normalized(audited.stdout)
-            ):
-                failures.append(f"accepted undeclared:\n{audited.stdout}")
+            if configured.returncode != 0:
+                failures.append(f"could not configure undeclared:\n{configured.stdout}")
+            else:
+                (fixture / "build" / "uml-architecture-targets.tsv").write_text(
+                    "# target\tlayer\ttarget_kind\tengine_kind\tdependencies\n"
+                    "declared\tmemory\tinterface\t-\tlink@undeclared\n",
+                    encoding="utf-8",
+                )
+                audited = run(
+                    [
+                        str(options.cmake),
+                        f"-DBUILD_ROOT={fixture / 'build'}",
+                        "-P",
+                        str(options.audit),
+                    ]
+                )
+                rejected += 1
+                if audited.returncode == 0 or (
+                    "Forbidden declared link architecture edge: "
+                    "declared (memory) -> undeclared ()" not in normalized(audited.stdout)
+                ):
+                    failures.append(f"accepted undeclared:\n{audited.stdout}")
 
         # The same audit rejects a declared cycle, a link against the layer
         # direction, a declared target the codemodel lacks, and a dependency
@@ -617,6 +641,8 @@ def main() -> int:
         }
         for label, (body, message) in graphs.items():
             fixture = root / label
+            if not mine():
+                continue
             configured = configure(
                 options.cmake,
                 module,
@@ -914,6 +940,8 @@ def main() -> int:
         }
         for label, (platform, cache, body, message) in jit_graphs.items():
             fixture = root / label
+            if not mine():
+                continue
             configured = configure(
                 options.cmake,
                 module,
@@ -1232,6 +1260,8 @@ def main() -> int:
         ] + [(PROVIDER_PREFIX, label, row) for label, row in provider_graphs.items()]
         for prefix, label, (platform, body, cache, message) in software_rows:
             fixture = root / label
+            if not mine():
+                continue
             configured = configure(
                 options.cmake,
                 module,
@@ -1456,6 +1486,8 @@ def main() -> int:
         }
         for label, (platform, body, cache, prefix, message) in x86_graphs.items():
             fixture = root / label
+            if not mine():
+                continue
             configured = configure(
                 options.cmake,
                 module,
@@ -1489,7 +1521,12 @@ def main() -> int:
 
     if failures:
         raise SystemExit("\n".join(failures))
-    print(f"architecture audit accepted {accepted} and rejected {rejected} configured graphs")
+    if accepted + rejected == 0:
+        raise SystemExit(f"shard {options.shard} configured none of the {next(graphs_seen)} graphs")
+    print(
+        f"architecture audit accepted {accepted} and rejected {rejected} configured graphs"
+        + (f" (shard {options.shard} of {next(graphs_seen)})" if count > 1 else "")
+    )
     return 0
 
 

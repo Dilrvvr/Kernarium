@@ -1077,7 +1077,11 @@ class ProbeServer:
         self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.httpd.daemon_threads = True
         self.port = self.httpd.server_address[1]
-        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        # shutdown() waits for the serving loop's next look at its flag, which is half the poll interval on
+        # average: the default 0.5 s made every close of a server cost that long.
+        self.thread = threading.Thread(
+            target=lambda: self.httpd.serve_forever(poll_interval=0.02), daemon=True
+        )
         self.thread.start()
 
     @staticmethod
