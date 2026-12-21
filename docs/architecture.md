@@ -499,7 +499,8 @@ the record as `host-fault` before the signal is re-raised, a restart loop the
 guard stopped as `restart-loop`, and a returned kernel keeps its status and the
 loader's reason. Quoted console
 output strips installation identifiers (`androidboot.serialno`, `adb_key`,
-`timezone`, MAC addresses). State checkpoints finish on their own file before
+`timezone`, MAC addresses). An image guest's record quotes no console output
+and no panic text, which name the programs it runs. State checkpoints finish on their own file before
 the runtime reuses its descriptor for the next session. Fixed slots carry
 periodic memory/run-figures checkpoints, storage settle counts, camera
 presentation/still failures,
