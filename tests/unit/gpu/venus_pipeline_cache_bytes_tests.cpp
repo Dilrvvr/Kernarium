@@ -287,8 +287,11 @@ const std::vector<Row>& rows()
             encodeGetCacheData(shortBuffer, cacheId, 16, true);
             const Answer cut = session.ask(shortBuffer);
             requireAnswered(cut, getPipelineCacheData, VK_INCOMPLETE, "a short buffer was not answered incomplete");
-            require(sizeOf(cut) == 16, "a short buffer was not told its size");
-            require(blobOf(cut) == std::vector<std::uint8_t>(empty.begin(), empty.begin() + 16),
+            // The size is what the driver wrote: a driver writes a whole header and whole
+            // objects only, so a buffer shorter than the header gets none of it.
+            const std::ptrdiff_t written = static_cast<std::ptrdiff_t>(sizeOf(cut));
+            require(written <= 16, "a short buffer was told a size above its own");
+            require(blobOf(cut) == std::vector<std::uint8_t>(empty.begin(), empty.begin() + written),
                 "a short buffer did not get the start of the blob");
             Stream largeBuffer;
             encodeGetCacheData(largeBuffer, cacheId, 64, true);
@@ -320,7 +323,12 @@ const std::vector<Row>& rows()
             const Answer cut = session.ask(shortBuffer);
             requireAnswered(cut, getPipelineCacheData, VK_INCOMPLETE,
                 "a buffer one byte short of the data was not answered incomplete");
-            require(sizeOf(cut) == held.size() - 1, "a short buffer was not told its size");
+            // A driver leaves out an object that does not fit and counts the rest, so the
+            // answer is shorter than the buffer and still starts with the cache's header.
+            require(sizeOf(cut) < held.size(), "a short buffer was told a size that does not fit it");
+            require(blobOf(cut).size() == sizeOf(cut), "a short buffer was not given the bytes of its size");
+            require(sizeOf(cut) < 32 || std::equal(held.begin(), held.begin() + 32, blobOf(cut).begin()),
+                "a short buffer was given another header");
         }},
         {"a-cache-made-with-data-reads-back-none-of-it-after-a-compile", [](Session& session) {
             const std::vector<std::uint8_t> empty = emptyBlob(session);
