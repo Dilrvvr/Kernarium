@@ -72,6 +72,7 @@ enum Id : std::uint64_t {
     poolId = 40, commandBufferId = 41, moduleId = 50, layoutId = 51,
     pipelineId = 60, otherPipelineId = 61,
     otherImageId = 11, otherImageMemoryId = 32, probeImageId = 90,
+    semaphoreId = 70,
 };
 constexpr std::uint32_t extent = 16;
 constexpr std::uint64_t memorySize = 64 * 1024;
@@ -121,6 +122,14 @@ DeviceExtras semaphoreFdDevice()
     DeviceExtras extras;
     extras.extensions = {VK_KHR_EXTERNAL_SEMAPHORE_EXTENSION_NAME,
         VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME};
+    return extras;
+}
+
+DeviceExtras fenceFdDevice()
+{
+    DeviceExtras extras;
+    extras.extensions = {VK_KHR_EXTERNAL_FENCE_EXTENSION_NAME,
+        VK_KHR_EXTERNAL_FENCE_FD_EXTENSION_NAME};
     return extras;
 }
 
@@ -423,6 +432,65 @@ void encodeImportSemaphore(Stream& s, std::uint64_t semaphore)
     s.u64(semaphore); s.u32(0);
 }
 
+// A semaphore of the given type, or one that names no type.
+void encodeSemaphore(Stream& s, std::uint64_t id, std::int32_t type = -1)
+{
+    s.command(createSemaphore);
+    s.u64(deviceId);
+    s.ptr(true);
+    s.u32(VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO);
+    if (type >= 0) {
+        s.ptr(true); s.u32(VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO);
+    }
+    s.ptr(false);
+    if (type >= 0) {
+        s.u32(static_cast<std::uint32_t>(type)); s.u64(0);
+    }
+    s.u32(0);
+    s.ptr(false);
+    s.ptr(true); s.u64(id);
+}
+
+void encodeGetSemaphoreCounterValue(Stream& s, std::uint64_t semaphore)
+{
+    s.command(getSemaphoreCounterValue);
+    s.u64(deviceId); s.u64(semaphore);
+    s.ptr(true); s.u64(0);
+}
+
+void encodeWaitSemaphores(Stream& s, std::uint64_t semaphore)
+{
+    s.command(waitSemaphores);
+    s.u64(deviceId);
+    s.ptr(true);
+    s.u32(VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO); s.ptr(false);
+    s.u32(0); s.u32(1);
+    s.arraySize(1); s.u64(semaphore);
+    s.arraySize(1); s.u64(0);
+    s.u64(0);
+}
+
+void encodeSignalSemaphore(Stream& s, std::uint64_t semaphore)
+{
+    s.command(signalSemaphore);
+    s.u64(deviceId);
+    s.ptr(true);
+    s.u32(VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO); s.ptr(false);
+    s.u64(semaphore); s.u64(1);
+}
+
+void encodeResetFenceResource(Stream& s, std::uint64_t fence)
+{
+    s.command(resetFenceResource);
+    s.u64(deviceId); s.u64(fence);
+}
+
+void encodeWaitSemaphoreResource(Stream& s, std::uint64_t semaphore)
+{
+    s.command(waitSemaphoreResource);
+    s.u64(deviceId); s.u64(semaphore);
+}
+
 // A pipeline from one of the compute creation forms the rows name.
 void encodeComputePipeline(Stream& s, std::uint64_t pipeline, const StageSource& source,
     const PipelineChain& chain = {}, std::uint64_t layout = 0, bool reply = true)
@@ -627,6 +695,24 @@ std::function<void(Session&)> recordingCommandBuffer()
         encodePool(s, poolId);
         encodeRecordingCommandBuffer(s, poolId, commandBufferId);
     });
+}
+
+// A command that needs a timeline semaphore and is given a binary one, or a
+// semaphore of a type that is neither, ends the context and the renderer says
+// which command it was.
+Row semaphoreKindRow(const char* name, const char* handler, const char* line,
+    std::function<void(Session&)> fixture, std::function<void(Stream&)> command)
+{
+    return {name, [=](Session& session) {
+        if (fixture)
+            fixture(session);
+        Stream s;
+        command(s);
+        require(!session.send(s), "a semaphore of the wrong kind was served");
+        require(rendererSaid((std::string(handler) + ": ").c_str()) && rendererSaid(line),
+            "the renderer did not refuse the semaphore itself");
+        requireFreshContextServed(plainDevice());
+    }, false, setupOf(plainDevice())};
 }
 
 // A shader stage that names no shader: the creation ends the context and the
@@ -957,6 +1043,38 @@ const std::vector<Row>& declaredRows()
         nullHandleRow("import-semaphore-resource-of-the-null-semaphore", semaphoreFdDevice(),
             "vkr_dispatch_vkImportSemaphoreResourceMESA", nullptr,
             [](Stream& s) { encodeImportSemaphore(s, 0); }),
+
+        // The fence and semaphore commands.
+        nullHandleRow("reset-fence-resource-of-the-null-fence", fenceFdDevice(),
+            "vkr_dispatch_vkResetFenceResourceMESA", nullptr,
+            [](Stream& s) { encodeResetFenceResource(s, 0); }),
+        nullHandleRow("wait-semaphore-resource-of-the-null-semaphore", semaphoreFdDevice(),
+            "vkr_dispatch_vkWaitSemaphoreResourceMESA", nullptr,
+            [](Stream& s) { encodeWaitSemaphoreResource(s, 0); }),
+        nullHandleRow("get-semaphore-counter-value-of-the-null-semaphore", plainDevice(),
+            "vkr_dispatch_vkGetSemaphoreCounterValue", nullptr,
+            [](Stream& s) { encodeGetSemaphoreCounterValue(s, 0); }),
+        nullHandleRow("wait-semaphores-for-the-null-semaphore", plainDevice(),
+            "vkr_dispatch_vkWaitSemaphores", nullptr,
+            [](Stream& s) { encodeWaitSemaphores(s, 0); }),
+        nullHandleRow("signal-semaphore-of-the-null-semaphore", plainDevice(),
+            "vkr_dispatch_vkSignalSemaphore", nullptr,
+            [](Stream& s) { encodeSignalSemaphore(s, 0); }),
+        semaphoreKindRow("get-semaphore-counter-value-of-a-binary-semaphore",
+            "vkr_dispatch_vkGetSemaphoreCounterValue", "is not a timeline semaphore",
+            makes([](Stream& s) { encodeSemaphore(s, semaphoreId); }),
+            [](Stream& s) { encodeGetSemaphoreCounterValue(s, semaphoreId); }),
+        semaphoreKindRow("wait-semaphores-for-a-binary-semaphore",
+            "vkr_dispatch_vkWaitSemaphores", "is not a timeline semaphore",
+            makes([](Stream& s) { encodeSemaphore(s, semaphoreId, VK_SEMAPHORE_TYPE_BINARY); }),
+            [](Stream& s) { encodeWaitSemaphores(s, semaphoreId); }),
+        semaphoreKindRow("signal-semaphore-of-a-binary-semaphore",
+            "vkr_dispatch_vkSignalSemaphore", "is not a timeline semaphore",
+            makes([](Stream& s) { encodeSemaphore(s, semaphoreId); }),
+            [](Stream& s) { encodeSignalSemaphore(s, semaphoreId); }),
+        semaphoreKindRow("create-semaphore-of-a-type-that-is-neither-binary-nor-timeline",
+            "vkr_dispatch_vkCreateSemaphore", "is neither binary nor timeline", nullptr,
+            [](Stream& s) { encodeSemaphore(s, semaphoreId, 2); }),
 
         // The commands that copy to and from device memory.
         nullHandleRow("copy-query-pool-results-to-memory-of-the-null-pool", addressCommandsDevice(),

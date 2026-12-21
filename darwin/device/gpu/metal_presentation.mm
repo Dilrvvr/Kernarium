@@ -552,7 +552,7 @@ struct MetalPresentationState final :
                     CFRelease(cvTexture);
                     return;
                 }
-                if (source != nil && sampling && scanoutPassSamples(source)) {
+                if (source != nil && sampling && scanoutPassBinds(source)) {
                     encodeScanoutPass(
                         encoder,
                         pipelines.forTexture(source),
@@ -999,7 +999,7 @@ struct MetalPresentationState final :
              * the target and the file. */
             std::vector<std::uint8_t>().swap(cpuFrame.pixels);
         }
-        if (!blank && (source == nil || !scanoutPassSamples(source))) {
+        if (!blank && (source == nil || !scanoutPassBinds(source))) {
             finishCapture(serial, CaptureStatus::failed, {});
             return;
         }
@@ -1315,7 +1315,12 @@ struct MetalPresentationState final :
                 return PresentOutcome::unsupported;
             }
             id<MTLTexture> texture = (__bridge id<MTLTexture>)scanout.texture;
-            if (!scanoutPassSamples(texture) || texture.device != device ||
+            /* Every draw of the newest frame (the view's, the mirror's, a
+             * presented capture's) takes its texture from here: for one the
+             * pass cannot bind the device reads the scanout on the CPU
+             * (a Venus Metal heap image has no pixels there: it shows
+             * black). */
+            if (!scanoutPassBinds(texture) || texture.device != device ||
                 texture.width < scanout.sourceWidth ||
                 texture.height < scanout.sourceHeight) {
                 return PresentOutcome::unsupported;

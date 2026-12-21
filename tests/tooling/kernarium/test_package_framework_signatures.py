@@ -33,6 +33,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import automation_shards  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = "Kernarium/scripts/package-ios-frameworks.sh"
 # What the script reads from its own checkout besides the build trees.
@@ -977,4 +979,4 @@ class RuntimeGpuPrefixRecordPackagingTests(PackagingFixtureCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    automation_shards.main()

@@ -36,7 +36,9 @@ sys.dont_write_bytecode = True
 INTEGRATION = Path(__file__).resolve().parents[2] / "integration/android"
 sys.path.insert(0, str(INTEGRATION))
 sys.path.insert(0, str(INTEGRATION.parent / "support"))
+sys.path.append(str(Path(__file__).resolve().parents[1] / "kernarium"))
 
+import automation_shards  # noqa: E402
 import run_android_timer_latency as runner  # noqa: E402
 import timer_latency as judge  # noqa: E402
 
@@ -2036,4 +2038,4 @@ class RunnerTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    automation_shards.main()

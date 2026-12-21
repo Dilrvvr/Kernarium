@@ -26,22 +26,22 @@ uml_add_tooling_test(
 
 # The packaged frameworks keep a valid signature through the strip: the
 # fixture is a checkout of tiny iOS frameworks that the real script packages.
-uml_add_tooling_test(
+uml_add_tooling_shards(
     NAME kernarium-package-framework-signatures
-    COMMAND ${Python3_EXECUTABLE} -B
-        ${PROJECT_SOURCE_DIR}/tests/tooling/kernarium/test_package_framework_signatures.py
-        PackageFrameworkSignatureTests
+    SCRIPT ${PROJECT_SOURCE_DIR}/tests/tooling/kernarium/test_package_framework_signatures.py
+    ARGS PackageFrameworkSignatureTests
+    COUNT 4
     LABELS kernarium;package
     TIMEOUT 240
 )
 
 # Packaging refuses a runtime that was not linked with the selected GPU prefix,
 # from the record the runtime's build left; the same fixture, in a test of its own.
-uml_add_tooling_test(
+uml_add_tooling_shards(
     NAME kernarium-package-linked-gpu-prefix
-    COMMAND ${Python3_EXECUTABLE} -B
-        ${PROJECT_SOURCE_DIR}/tests/tooling/kernarium/test_package_framework_signatures.py
-        RuntimeGpuPrefixRecordPackagingTests
+    SCRIPT ${PROJECT_SOURCE_DIR}/tests/tooling/kernarium/test_package_framework_signatures.py
+    ARGS RuntimeGpuPrefixRecordPackagingTests
+    COUNT 4
     LABELS kernarium;package
     TIMEOUT 240
 )

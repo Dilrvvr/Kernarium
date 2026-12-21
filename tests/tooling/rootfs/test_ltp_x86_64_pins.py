@@ -5,7 +5,9 @@
 The tests run `build.sh` itself, from a copy whose `PATH` line and index digest
 are the only edits, against fake `debootstrap`, `git`, `chroot`, `unshare`,
 `mount`, `mountpoint`, `umount`, `mkfs.erofs` and `sudo` first on `PATH`, and
-assert the exit status, the messages and the order of the tools' calls.
+assert the exit status, the messages and the order of the tools' calls. The
+clean build runs once for the tests that read different parts of it; every
+other scenario builds again.
 """
 
 from __future__ import annotations
@@ -29,15 +31,59 @@ RELEASE = (ROOTFS / "ltp-release.env").read_text(encoding="utf-8")
 INDEX = "-----BEGIN PGP SIGNED MESSAGE-----\nfixture index\n"
 SNAPSHOT_MIRROR = re.compile(r"^https://snapshot\.debian\.org/archive/debian/[0-9]{8}T[0-9]{6}Z$")
 
-# One script serves every fake tool: it acts on the name it is called by and on
-# the scenario in state.json beside it, and it logs each call and whether it ran
-# in a new network namespace.
+# Two scripts serve the fake tools; each acts on the name it is called by and logs
+# each call (the tool, whether it ran in a new network namespace, and its
+# arguments, one field each, joined by SEPARATOR and ended by RECORD, which no
+# argument holds: a script is passed to chroot whole). The tools that
+# need no scenario are a bash script: the build starts a few hundred of them,
+# and a process each should not spend its time starting Python. The others read
+# the scenario in state.json beside them.
+SEPARATOR = "\x1f"
+RECORD = "\x1e"
+FAKE_PLAIN = r"""#!/bin/bash
+tool=${0##*/}
+here=${0%/*}
+offline=0
+[ "${FAKE_OFFLINE:-}" = 1 ] && offline=1
+line=$tool$'\x1f'$offline
+for argument in "$@"; do line+=$'\x1f'$argument; done
+printf '%s\036' "$line" >> "$here/log"
+marks=$here/mounted
+[ -d "$marks" ] || mkdir "$marks"
+last=${!#}
+case $tool in
+uname)
+	case ${1:-} in
+	-s) echo Linux ;;
+	-m) echo x86_64 ;;
+	*) exit 1 ;;
+	esac
+	;;
+sudo)
+	[ "${1:-}" = -n ] && shift
+	exec "$@"
+	;;
+unshare)
+	[ "${1:-}" = --net ] || { echo "unshare without a new network namespace" >&2; exit 1; }
+	shift
+	export FAKE_OFFLINE=1
+	exec "$@"
+	;;
+mv)
+	[ "${1:-} ${2:-} ${3:-}" = "-T -n --" ] || { echo "mv must not replace" >&2; exit 1; }
+	[ -e "$5" ] || [ -L "$5" ] || /bin/mv "$4" "$5"
+	;;
+mount) : > "$marks/${last//\//_}" ;;
+umount) /bin/rm -f "$marks/${last//\//_}" ;;
+mountpoint) [ -e "$marks/${last//\//_}" ] ;;
+*) echo "unexpected tool $tool" >&2; exit 1 ;;
+esac
+"""
+
 FAKE = r"""#!{python}
 import json
 import os
-import shutil
 import sys
-import tarfile
 from pathlib import Path
 
 here = Path(__file__).resolve().parent
@@ -46,7 +92,7 @@ args = sys.argv[1:]
 state = json.loads((here / "state.json").read_text())
 offline = os.environ.get("FAKE_OFFLINE") == "1"
 with (here / "log").open("a") as log:
-    log.write(json.dumps([tool, args, offline]) + "\n")
+    log.write("\x1f".join([tool, "1" if offline else "0", *args]) + "\x1e")
 marks = here / "mounted"
 marks.mkdir(exist_ok=True)
 
@@ -66,29 +112,7 @@ def check_build_root(root):
         sys.exit("the release source is not in the chroot")
 
 
-if tool == "uname":
-    print({"-s": "Linux", "-m": "x86_64"}[args[0]])
-elif tool == "sudo":
-    if args[:1] == ["-n"]:
-        args = args[1:]
-    os.execvp(args[0], args)
-elif tool == "unshare":
-    if args[0] != "--net":
-        sys.exit("unshare without a new network namespace")
-    os.environ["FAKE_OFFLINE"] = "1"
-    os.execvp(args[1], args[1:])
-elif tool == "mv":
-    if args[:3] != ["-T", "-n", "--"]:
-        sys.exit("mv must not replace")
-    if not os.path.lexists(args[4]):
-        shutil.move(args[3], args[4])
-elif tool == "mount":
-    mark(args[-1]).write_text("")
-elif tool == "umount":
-    mark(args[-1]).unlink(missing_ok=True)
-elif tool == "mountpoint":
-    sys.exit(0 if mark(args[-1]).exists() else 1)
-elif tool == "git":
+if tool == "git":
     if args[0] == "clone":
         destination = Path(args[-1])
         destination.mkdir()
@@ -97,6 +121,9 @@ elif tool == "git":
     else:
         print(state.get("commit", state["pinned_commit"]))
 elif tool == "debootstrap":
+    import shutil
+    import tarfile
+
     options = {a.split("=", 1)[0]: a.split("=", 1)[1] for a in args if a.startswith("--") and "=" in a}
     target = Path(args[-2])
     if "--make-tarball" in options:
@@ -151,19 +178,8 @@ else:
     sys.exit("unexpected tool " + tool)
 """
 
-TOOLS = (
-    "uname",
-    "sudo",
-    "unshare",
-    "mv",
-    "mount",
-    "umount",
-    "mountpoint",
-    "git",
-    "debootstrap",
-    "chroot",
-    "mkfs.erofs",
-)
+PLAIN_TOOLS = ("uname", "sudo", "unshare", "mv", "mount", "umount", "mountpoint")
+SCENARIO_TOOLS = ("git", "debootstrap", "chroot", "mkfs.erofs")
 
 
 def release_value(text: str, name: str) -> str:
@@ -172,19 +188,24 @@ def release_value(text: str, name: str) -> str:
     return match.group(1)
 
 
-@unittest.skipIf(os.geteuid() == 0, "the producer refuses to run as root")
-class ProducerCase(unittest.TestCase):
-    def setUp(self) -> None:
+class Producer:
+    """The producer, copied beside the fakes, and the scenario the next build runs in."""
+
+    def __init__(self) -> None:
         self.directory = tempfile.TemporaryDirectory()
-        self.addCleanup(self.directory.cleanup)
         self.path = pathlib.Path(self.directory.name).resolve()
         self.fakes = self.path / "fakes"
         self.fakes.mkdir()
+        plain = self.fakes / "fake.sh"
+        plain.write_text(FAKE_PLAIN, encoding="utf-8")
+        plain.chmod(0o755)
         script = self.fakes / "fake.py"
         text = FAKE.replace("{python}", sys.executable).replace("{index!r}", repr(INDEX))
         script.write_text(text, encoding="utf-8")
         script.chmod(0o755)
-        for tool in TOOLS:
+        for tool in PLAIN_TOOLS:
+            os.symlink("fake.sh", self.fakes / tool)
+        for tool in SCENARIO_TOOLS:
             os.symlink("fake.py", self.fakes / tool)
         os.symlink(sys.executable, self.fakes / "python3")
         self.state: dict = {"pinned_commit": release_value(RELEASE, "LTP_COMMIT")}
@@ -192,6 +213,9 @@ class ProducerCase(unittest.TestCase):
         self.out = self.path / "out"
         self.output = self.out / "ltp.erofs"
         self.work = self.path / "work"
+
+    def close(self) -> None:
+        self.directory.cleanup()
 
     def install(self, release: str) -> None:
         """Copy the producer beside the files it reads, with its PATH and index digest edited."""
@@ -204,8 +228,8 @@ class ProducerCase(unittest.TestCase):
         (tree / "ltp-release.env").write_text(release, encoding="utf-8")
         path_line = re.compile(r"^PATH=\S+$", re.MULTILINE)
         pin_line = re.compile(r"^DEBIAN_INRELEASE_SHA256=[0-9a-f]{64}$", re.MULTILINE)
-        self.assertEqual(len(path_line.findall(SCRIPT)), 1)
-        self.assertEqual(len(pin_line.findall(SCRIPT)), 1)
+        assert len(path_line.findall(SCRIPT)) == 1
+        assert len(pin_line.findall(SCRIPT)) == 1
         search = f"PATH={self.fakes}:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
         digest = hashlib.sha256(INDEX.encode()).hexdigest()
         edited = path_line.sub(search, SCRIPT)
@@ -232,7 +256,8 @@ class ProducerCase(unittest.TestCase):
         log = self.fakes / "log"
         if not log.exists():
             return []
-        return [tuple(json.loads(line)) for line in log.read_text().splitlines()]
+        rows = [record.split(SEPARATOR) for record in log.read_text().split(RECORD)[:-1]]
+        return [(row[0], row[2:], row[1] == "1") for row in rows]
 
     def positions(self, tool: str, needle: str) -> list[int]:
         return [
@@ -246,51 +271,60 @@ class ProducerCase(unittest.TestCase):
             sorted(os.listdir(self.fakes / "mounted")) if (self.fakes / "mounted").exists() else []
         )
 
+
+@unittest.skipIf(os.geteuid() == 0, "the producer refuses to run as root")
+class ProducerCase(unittest.TestCase):
+    """A producer of the test's own; a test that changes the scenario builds it again."""
+
+    def setUp(self) -> None:
+        self.producer = Producer()
+        self.addCleanup(self.producer.close)
+
     def assertNothingPublished(self, result: subprocess.CompletedProcess, message: str) -> None:
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn(message, result.stderr)
-        self.assertEqual(sorted(path.name for path in self.out.iterdir()), [])
+        self.assertEqual(sorted(path.name for path in self.producer.out.iterdir()), [])
 
 
-class ProducerFlowTests(ProducerCase):
+@unittest.skipIf(os.geteuid() == 0, "the producer refuses to run as root")
+class CleanBuildTests(unittest.TestCase):
+    """One clean build, run once; each test reads one thing it did."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.producer = Producer()
+        cls.addClassCleanup(cls.producer.close)
+        cls.result = cls.producer.build()
+
     def test_a_clean_build_publishes_the_image_and_its_sidecars(self) -> None:
-        result = self.build()
-        self.assertEqual(result.returncode, 0, result.stderr)
+        p = self.producer
+        self.assertEqual(self.result.returncode, 0, self.result.stderr)
         self.assertEqual(
-            sorted(path.name for path in self.out.iterdir()),
+            sorted(path.name for path in p.out.iterdir()),
             ["ltp.erofs", "ltp.erofs.elf.tsv", "ltp.erofs.packages.tsv", "ltp.erofs.sha256"],
         )
-        digest = hashlib.sha256(self.output.read_bytes()).hexdigest()
-        self.assertEqual((self.out / "ltp.erofs.sha256").read_text(), f"{digest}  ltp.erofs\n")
+        digest = hashlib.sha256(p.output.read_bytes()).hexdigest()
+        self.assertEqual((p.out / "ltp.erofs.sha256").read_text(), f"{digest}  ltp.erofs\n")
         self.assertEqual(
-            (self.out / "ltp.erofs.packages.tsv").read_text(), "bash\t5.2\ncoreutils\t9.7\n"
+            (p.out / "ltp.erofs.packages.tsv").read_text(), "bash\t5.2\ncoreutils\t9.7\n"
         )
-        self.assertEqual(self.mounts_left(), [])
+        self.assertEqual(p.mounts_left(), [])
 
     def test_the_release_comes_from_the_shared_pin_file(self) -> None:
-        self.assertEqual(self.build().returncode, 0)
-        (position,) = self.positions("git", "clone")
-        clone = self.calls()[position][1]
+        self.assertEqual(self.result.returncode, 0)
+        (position,) = self.producer.positions("git", "clone")
+        clone = self.producer.calls()[position][1]
         self.assertEqual(clone[clone.index("--branch") + 1], release_value(RELEASE, "LTP_TAG"))
         self.assertEqual(clone[-2], release_value(RELEASE, "LTP_REPOSITORY"))
 
-    def test_another_pin_file_changes_the_tag_the_commit_and_the_version_checked(self) -> None:
-        other = RELEASE.replace(release_value(RELEASE, "LTP_TAG"), "20270101")
-        other = other.replace(release_value(RELEASE, "LTP_COMMIT"), "d" * 40)
-        self.install(other)
-        self.state["pinned_commit"] = "d" * 40
-        result = self.build()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual((self.fakes / "cloned-tag").read_text(), "20270101")
-        self.assertTrue(self.output.is_file())
-
     def test_everything_fetched_comes_first_and_the_rest_has_no_network(self) -> None:
-        self.assertEqual(self.build().returncode, 0)
-        calls = self.calls()
-        (download,) = self.positions("debootstrap", "--make-tarball=")
-        (clone,) = self.positions("git", "clone")
-        (unpack,) = self.positions("debootstrap", "--unpack-tarball=")
-        (build,) = self.positions("chroot", "/bin/bash")
+        p = self.producer
+        self.assertEqual(self.result.returncode, 0)
+        calls = p.calls()
+        (download,) = p.positions("debootstrap", "--make-tarball=")
+        (clone,) = p.positions("git", "clone")
+        (unpack,) = p.positions("debootstrap", "--unpack-tarball=")
+        (build,) = p.positions("chroot", "/bin/bash")
         self.assertLess(max(download, clone), unpack)
         self.assertLess(unpack, build)
         online = [
@@ -309,60 +343,76 @@ class ProducerFlowTests(ProducerCase):
 
     def test_proc_sys_and_dev_are_mounted_for_the_build_and_unmounted_after(self) -> None:
         # The fake chroot refuses a build without the mount table link or a mount.
-        self.assertEqual(self.build().returncode, 0)
-        mounts = [args[-1] for name, args, _ in self.calls() if name == "mount"]
+        self.assertEqual(self.result.returncode, 0)
+        calls = self.producer.calls()
+        mounts = [args[-1] for name, args, _ in calls if name == "mount"]
         self.assertEqual([path.rsplit("/", 1)[1] for path in mounts], ["proc", "sys", "dev"])
-        unmounts = [args[-1] for name, args, _ in self.calls() if name == "umount"]
+        unmounts = [args[-1] for name, args, _ in calls if name == "umount"]
         self.assertEqual(
             sorted(path.rsplit("/", 1)[1] for path in unmounts), ["dev", "proc", "sys"]
         )
 
+
+class ProducerFlowTests(ProducerCase):
+    def test_another_pin_file_changes_the_tag_the_commit_and_the_version_checked(self) -> None:
+        p = self.producer
+        other = RELEASE.replace(release_value(RELEASE, "LTP_TAG"), "20270101")
+        other = other.replace(release_value(RELEASE, "LTP_COMMIT"), "d" * 40)
+        p.install(other)
+        p.state["pinned_commit"] = "d" * 40
+        result = p.build()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((p.fakes / "cloned-tag").read_text(), "20270101")
+        self.assertTrue(p.output.is_file())
+
     def test_an_index_other_than_the_pinned_one_stops_the_build_before_anything_is_unpacked(
         self,
     ) -> None:
-        result = self.build(index="tampered index\n")
+        result = self.producer.build(index="tampered index\n")
         self.assertNothingPublished(result, "InRelease has digest")
-        self.assertEqual(self.positions("git", "clone"), [])
-        self.assertEqual(self.positions("debootstrap", "--unpack-tarball="), [])
+        self.assertEqual(self.producer.positions("git", "clone"), [])
+        self.assertEqual(self.producer.positions("debootstrap", "--unpack-tarball="), [])
 
     def test_a_tag_that_is_not_the_pinned_commit_stops_the_build_before_unpacking(self) -> None:
-        result = self.build(commit="b" * 40)
+        result = self.producer.build(commit="b" * 40)
         self.assertNothingPublished(result, f"is not commit {release_value(RELEASE, 'LTP_COMMIT')}")
-        self.assertEqual(self.positions("debootstrap", "--unpack-tarball="), [])
+        self.assertEqual(self.producer.positions("debootstrap", "--unpack-tarball="), [])
 
     def test_a_wrong_installed_version_fails_and_nothing_stays_mounted(self) -> None:
-        result = self.build(installed="20260529")
+        result = self.producer.build(installed="20260529")
         self.assertNothingPublished(result, "does not report version")
-        self.assertEqual(self.mounts_left(), [])
+        self.assertEqual(self.producer.mounts_left(), [])
 
     def test_a_build_that_fails_unmounts_through_the_exit_hook(self) -> None:
-        result = self.build(build_fails=True)
+        p = self.producer
+        result = p.build(build_fails=True)
         self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertEqual(sorted(path.name for path in self.out.iterdir()), [])
-        self.assertEqual(self.mounts_left(), [])
-        unmounts = [args[-1] for name, args, _ in self.calls() if name == "umount"]
+        self.assertEqual(sorted(path.name for path in p.out.iterdir()), [])
+        self.assertEqual(p.mounts_left(), [])
+        unmounts = [args[-1] for name, args, _ in p.calls() if name == "umount"]
         self.assertEqual(
             sorted(path.rsplit("/", 1)[1] for path in unmounts), ["dev", "proc", "sys"]
         )
 
     def test_an_incomplete_package_state_fails_before_the_image_is_built(self) -> None:
-        result = self.build(audit="bash: half-installed\n")
+        result = self.producer.build(audit="bash: half-installed\n")
         self.assertNothingPublished(result, "dpkg --audit reported incomplete packages")
-        self.assertEqual(self.positions("mkfs.erofs", ""), [])
+        self.assertEqual(self.producer.positions("mkfs.erofs", ""), [])
 
     def test_a_payload_for_another_architecture_fails_before_the_image_is_built(self) -> None:
-        result = self.build(elf_machine=183)
+        result = self.producer.build(elf_machine=183)
         self.assertNothingPublished(result, "non-x86 ELF payload")
-        self.assertEqual(self.positions("mkfs.erofs", ""), [])
+        self.assertEqual(self.producer.positions("mkfs.erofs", ""), [])
 
     def test_an_existing_output_is_refused_before_anything_runs(self) -> None:
-        self.out.mkdir()
-        self.output.write_text("earlier")
-        result = self.build()
+        p = self.producer
+        p.out.mkdir()
+        p.output.write_text("earlier")
+        result = p.build()
         self.assertEqual(result.returncode, 1)
         self.assertIn("refusing to replace", result.stderr)
-        self.assertEqual(self.output.read_text(), "earlier")
-        self.assertEqual(self.calls(), [])
+        self.assertEqual(p.output.read_text(), "earlier")
+        self.assertEqual(p.calls(), [])
 
 
 class ProducerPinTests(unittest.TestCase):

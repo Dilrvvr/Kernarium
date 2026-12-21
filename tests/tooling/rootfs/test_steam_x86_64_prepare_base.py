@@ -16,6 +16,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -24,6 +25,9 @@ from pathlib import Path
 __import__("sys").dont_write_bytecode = True
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.append(str(ROOT / "tests/tooling/kernarium"))
+import automation_shards  # noqa: E402
+
 SCRIPT = ROOT / "tools/rootfs/steam-x86_64/prepare-base.sh"
 POLICY = "a" * 64
 MASTER_KEYS = [f"{number:040X}" for number in range(1, 6)]
@@ -989,4 +993,4 @@ class PrepareBase(PrepareBaseHarness):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    automation_shards.main()

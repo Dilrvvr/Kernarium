@@ -16,11 +16,13 @@
 //    ignored, and what the guest reads back of it is the blob of an empty
 //    cache, so no planted byte is in it. A size that the data does not hold
 //    is refused by the codec, which ends the context.
-//  - what the guest reads back: the blob of an empty cache whatever the cache
-//    has compiled since, a header the guest can store and pass back, and the
-//    two-call size idiom: no buffer asks the size, a short buffer gets its
-//    prefix and VK_INCOMPLETE, a larger one gets the whole blob and
-//    VK_SUCCESS.
+//  - what the guest reads back: the data the driver holds for the cache now,
+//    which grows with the pipelines compiled through it, so that a guest that
+//    stores the blob after a compile sees something new to store; the header
+//    a guest can store and pass back; and the two-call size idiom: no buffer
+//    asks the size, a short buffer gets its prefix and VK_INCOMPLETE, a
+//    larger one gets the whole blob and VK_SUCCESS. No byte of what the guest
+//    sent is in it, before or after a compile.
 //  - vkMergePipelineCaches between caches of one context is served.
 //
 // The test drives the real vkr renderer in-process against the real host
@@ -62,6 +64,8 @@ struct CacheData {
     std::uint64_t declared = 0;
     bool useDeclared = false;
     bool noData = false;
+    // The creation flags of the cache.
+    std::uint32_t flags = 0;
 };
 
 void encodeCreateCache(Stream& s, std::uint64_t cache, const CacheData& data = {})
@@ -70,7 +74,7 @@ void encodeCreateCache(Stream& s, std::uint64_t cache, const CacheData& data = {
     s.u64(deviceId);
     s.ptr(true);
     s.u32(VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO); s.ptr(false);
-    s.u32(0);                                   // flags
+    s.u32(data.flags);
     s.u64(data.useDeclared ? data.declared : data.bytes.size());
     if (!data.noData && !data.bytes.empty()) {
         s.arraySize(data.bytes.size());
@@ -216,6 +220,41 @@ void put32(std::vector<std::uint8_t>& blob, std::uint32_t value)
     std::memcpy(blob.data() + at, &value, 4);
 }
 
+// True when the blob has a run of this many of one byte, as the key or data
+// of plantedObject would leave in it.
+bool hasRun(const std::vector<std::uint8_t>& blob, std::uint8_t value, std::size_t length)
+{
+    std::size_t run = 0;
+    for (const std::uint8_t byte : blob) {
+        run = byte == value ? run + 1 : 0;
+        if (run >= length)
+            return true;
+    }
+    return false;
+}
+
+// Nothing of plantedObject is in this blob.
+bool carriesNoPlantedObject(const std::vector<std::uint8_t>& blob)
+{
+    return !hasRun(blob, 0xa5, 32) && !hasRun(blob, 0x5a, 24);
+}
+
+// The data the cache of this id holds now: its size, asked first, and the
+// bytes of a buffer that large.
+std::vector<std::uint8_t> blobHeldBy(Session& session, std::uint64_t cache)
+{
+    Stream size;
+    encodeGetCacheData(size, cache, 0, false);
+    const Answer asked = session.ask(size);
+    requireAnswered(asked, getPipelineCacheData, VK_SUCCESS, "the size of the cache was refused");
+    Stream data;
+    encodeGetCacheData(data, cache, sizeOf(asked), true);
+    const Answer got = session.ask(data);
+    requireAnswered(got, getPipelineCacheData, VK_SUCCESS, "the data of the cache was refused");
+    require(sizeOf(got) == sizeOf(asked), "the cache read back a size other than the one it gave");
+    return blobOf(got);
+}
+
 // The header of the host's own empty cache, then one object of a type of the
 // guest's choice, under a key and with data it chose: the blob a guest can
 // build from what it was given.
@@ -250,8 +289,11 @@ const std::vector<Row>& rows()
             encodeGetCacheData(shortBuffer, cacheId, 16, true);
             const Answer cut = session.ask(shortBuffer);
             requireAnswered(cut, getPipelineCacheData, VK_INCOMPLETE, "a short buffer was not answered incomplete");
-            require(sizeOf(cut) == 16, "a short buffer was not told its size");
-            require(blobOf(cut) == std::vector<std::uint8_t>(empty.begin(), empty.begin() + 16),
+            // The size is what the driver wrote: a driver writes a whole header and whole
+            // objects only, so a buffer shorter than the header gets none of it.
+            const std::ptrdiff_t written = static_cast<std::ptrdiff_t>(sizeOf(cut));
+            require(written <= 16, "a short buffer was told a size above its own");
+            require(blobOf(cut) == std::vector<std::uint8_t>(empty.begin(), empty.begin() + written),
                 "a short buffer did not get the start of the blob");
             Stream largeBuffer;
             encodeGetCacheData(largeBuffer, cacheId, 64, true);
@@ -260,8 +302,9 @@ const std::vector<Row>& rows()
             require(sizeOf(whole) == empty.size() && blobOf(whole) == empty,
                 "a large buffer did not get the whole blob and its size");
         }},
-        // What a cache that has compiled a pipeline reads back is no larger.
-        {"a-cache-that-compiled-a-pipeline-reads-back-no-more", [](Session& session) {
+        // What a cache that has compiled a pipeline reads back is what the
+        // driver holds for it: the header of the empty cache, and more.
+        {"a-cache-that-compiled-a-pipeline-reads-back-what-it-holds", [](Session& session) {
             const std::vector<std::uint8_t> empty = emptyBlob(session);
             Stream layout;
             encodeLayout(layout, layoutId);
@@ -270,12 +313,48 @@ const std::vector<Row>& rows()
             encodePipelineThrough(pipeline, cacheId, pipelineId);
             requireAnswered(session.ask(pipeline), createComputePipelines, VK_SUCCESS,
                 "a pipeline through the cache was refused");
-            Stream size;
-            encodeGetCacheData(size, cacheId, 0, false);
-            const Answer asked = session.ask(size);
-            requireAnswered(asked, getPipelineCacheData, VK_SUCCESS, "the size of the cache was refused");
-            require(sizeOf(asked) == empty.size(),
-                "a cache that compiled a pipeline reads back more than a header");
+            const std::vector<std::uint8_t> held = blobHeldBy(session, cacheId);
+            require(held.size() > empty.size(),
+                "a cache that compiled a pipeline reads back no more than an empty one");
+            require(std::equal(empty.begin(), empty.begin() + 32, held.begin()),
+                "a cache that compiled a pipeline reads back another header");
+            require(blobHeldBy(session, cacheId) == held, "the data of a cache changed with nothing compiled");
+
+            Stream shortBuffer;
+            encodeGetCacheData(shortBuffer, cacheId, held.size() - 1, true);
+            const Answer cut = session.ask(shortBuffer);
+            requireAnswered(cut, getPipelineCacheData, VK_INCOMPLETE,
+                "a buffer one byte short of the data was not answered incomplete");
+            // A driver leaves out an object that does not fit and counts the rest, so the
+            // answer is shorter than the buffer and still starts with the cache's header.
+            require(sizeOf(cut) < held.size(), "a short buffer was told a size that does not fit it");
+            require(blobOf(cut).size() == sizeOf(cut), "a short buffer was not given the bytes of its size");
+            require(sizeOf(cut) < 32 || std::equal(held.begin(), held.begin() + 32, blobOf(cut).begin()),
+                "a short buffer was given another header");
+        }},
+        {"a-cache-made-with-data-reads-back-none-of-it-after-a-compile", [](Session& session) {
+            const std::vector<std::uint8_t> empty = emptyBlob(session);
+            Stream other;
+            encodeCreateCache(other, otherCacheId, {.bytes = plantedObject(empty)});
+            requireAnswered(session.ask(other), createPipelineCache, VK_SUCCESS,
+                "a cache made with the guest's data was refused");
+            Stream layout;
+            encodeLayout(layout, layoutId);
+            require(session.send(layout), "the pipeline layout was refused");
+            Stream pipeline;
+            encodePipelineThrough(pipeline, otherCacheId, pipelineId);
+            requireAnswered(session.ask(pipeline), createComputePipelines, VK_SUCCESS,
+                "a pipeline through the cache was refused");
+            const std::vector<std::uint8_t> held = blobHeldBy(session, otherCacheId);
+            require(held.size() > empty.size(), "a cache that compiled a pipeline reads back no more than an empty one");
+            require(carriesNoPlantedObject(held), "the cache reads back a byte the guest sent");
+        }},
+
+        // The flag that makes the caller answerable for the synchronization of the cache.
+        {"a-cache-made-with-the-externally-synchronized-flag-is-served", [](Session& session) {
+            const std::vector<std::uint8_t> empty = emptyBlob(session);
+            requireCacheIgnoresData(session, empty,
+                {.flags = VK_PIPELINE_CACHE_CREATE_EXTERNALLY_SYNCHRONIZED_BIT});
         }},
 
         // Data the guest sends with a cache.
@@ -342,11 +421,9 @@ const std::vector<Row>& rows()
             encodePipelineThrough(again, cacheId, otherPipelineId);
             requireAnswered(session.ask(again), createComputePipelines, VK_SUCCESS,
                 "a pipeline through the merged cache was refused");
-            Stream size;
-            encodeGetCacheData(size, cacheId, 0, false);
-            const Answer asked = session.ask(size);
-            requireAnswered(asked, getPipelineCacheData, VK_SUCCESS, "the size of the merged cache was refused");
-            require(sizeOf(asked) == empty.size(), "the merged cache reads back as more than an empty one");
+            const std::vector<std::uint8_t> held = blobHeldBy(session, cacheId);
+            require(held.size() > empty.size(), "the merged cache reads back no pipeline");
+            require(carriesNoPlantedObject(held), "the merged cache reads back a byte the guest sent");
         }},
 
         // The commands that name a cache.
@@ -354,6 +431,16 @@ const std::vector<Row>& rows()
             Stream s;
             encodeGetCacheData(s, 0, 0, false);
             require(!session.ask(s).submitted, "the data of the null cache was answered");
+        }},
+        {"data-of-a-cache-with-no-size", [](Session& session) {
+            emptyBlob(session);
+            Stream s;
+            s.command(getPipelineCacheData, true);
+            s.u64(deviceId);
+            s.u64(cacheId);
+            s.ptr(false);
+            s.arraySize(0);
+            require(!session.ask(s).submitted, "the data of a cache with no size was answered");
         }},
         {"data-of-a-cache-never-made", [](Session& session) {
             Stream s;

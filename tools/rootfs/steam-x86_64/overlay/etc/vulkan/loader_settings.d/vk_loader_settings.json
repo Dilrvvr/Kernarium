@@ -1,0 +1,23 @@
+{
+  "file_format_version": "1.0.1",
+  "settings_array": [
+    {
+      "app_keys": [
+        "/home/deck/.local/share/Steam/steamrt64/steam",
+        "/home/deck/.local/share/Steam/steamrt64/steamwebhelper",
+        "/home/deck/.local/share/Steam/ubuntu12_64/gldriverquery"
+      ],
+      "layers": [
+        {
+          "name": "VK_LAYER_FROG_gamescope_wsi_x86_64",
+          "path": "/usr/share/vulkan/implicit_layer.d/VkLayer_FROG_gamescope_wsi.x86_64.json",
+          "treat_as_implicit_manifest": true,
+          "control": "off"
+        },
+        {
+          "control": "unordered_layer_location"
+        }
+      ]
+    }
+  ]
+}
