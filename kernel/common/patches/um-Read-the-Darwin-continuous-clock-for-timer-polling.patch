@@ -36,10 +36,10 @@ index f8fd72858927cfb1baac0872a7787984f1b414fc..dfae37b270ab613e21ae709c47c8bed7
  int darwin_reserve_embedded_thread(void);
  void darwin_release_embedded_thread(void);
 diff --git a/arch/um/os-Darwin/irq.c b/arch/um/os-Darwin/irq.c
-index f11c3e99a6858fe67ad0a5d637a4d4e316a10079..9a845f106fd4c6015791e1c01c1d0f9dcda70383 100644
+index 640ab18fb052a9c16bf6b81b97bbd9f7d2de161c..69f51a5da9cd3d8d2633d50db21838abe8a90739 100644
 --- a/arch/um/os-Darwin/irq.c
 +++ b/arch/um/os-Darwin/irq.c
-@@ -272,7 +272,7 @@ static void *notification_thread(void *unused)
+@@ -274,7 +274,7 @@ static void *notification_thread(void *unused)
  			timeout = &wait;
  		} else if (unserved) {
  			wait = relative_time(late_at,
@@ -48,7 +48,7 @@ index f11c3e99a6858fe67ad0a5d637a4d4e316a10079..9a845f106fd4c6015791e1c01c1d0f9d
  			timeout = &wait;
  		}
  		count = kevent(parked ? park_kqueue : notification_kqueue,
-@@ -287,7 +287,7 @@ static void *notification_thread(void *unused)
+@@ -289,7 +289,7 @@ static void *notification_thread(void *unused)
  			if (events[index].filter == EVFILT_USER &&
  			    events[index].ident == DARWIN_NOTIFICATION_STOP_IDENT)
  				return NULL;

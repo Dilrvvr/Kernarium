@@ -2,6 +2,7 @@
 #include <poll.h>
 void panic(const char *, ...) __attribute__((noreturn));
 void os_set_thread_name(const char *name);
+void os_warn(const char *, ...);
 #define UM_NSEC_PER_SEC 1000000000ULL
 long long os_nsecs(void);
 unsigned long long darwin_poll_nsecs(void);
