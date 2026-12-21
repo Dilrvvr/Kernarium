@@ -16,6 +16,11 @@
  *   set), the Armv8 acquire and release forms, the compare-and-swap helpers
  *   of the kernel's user-helper page, the CP15 and counter reads and the
  *   system forms;
+ * - the undefined-instruction exit of an MSR whose x field meets a set bit 9:
+ *   the PC at the MSR, its ITSTATE, the instructions before it retired and
+ *   the flags and registers untouched, whole, stepped and entered at the MSR
+ *   (aarch32_msr_endian_trap.hpp, the table the JIT's test and the semantic
+ *   library's run too);
  * - LDM, STM and LDRD across a page boundary, mapped and not, and the
  *   memory gadgets' TLB probe hitting inside a page and not across one, and
  *   in the set the TLB's own fill path chose;
@@ -53,6 +58,7 @@
  * Everything runs the production loop (run_translated_aarch32_blocks)
  * over the gadget executor. */
 #include "aarch32_conditional_undefined_words.hpp"
+#include "aarch32_msr_endian_trap.hpp"
 #include "arm64_gadget_a32_test_support.hpp"
 #include "runtime_test_route.hpp"
 
@@ -76,6 +82,7 @@ namespace {
 
 using namespace ::uml::emulator::tests::a32;
 namespace conditional = ::uml::emulator::tests::a32_conditional;
+namespace msr_trap = ::uml::emulator::tests::a32_msr_trap;
 
 /* The encodings the programs use, by instruction. */
 namespace a {
@@ -1458,6 +1465,37 @@ void the_x_field_of_msr_checks_bit_9() {
         const auto result = guest.run(cpu);
         require(result.reason ==
                 (z ? ExitReason::illegal_instruction : ExitReason::system_call));
+    }
+}
+
+/* The whole state of the undefined-instruction exit that bit 9 of an MSR's
+ * x field takes, as the JIT and the semantic library leave it: the PC at the
+ * MSR, the ITSTATE it sees, the instructions before it retired, and the
+ * flags and registers untouched. The table is
+ * aarch32_msr_endian_trap.hpp's; an MSR that does not trap runs to its SVC
+ * with the flags it writes. */
+void a_trapping_msr_leaves_the_whole_fault_state() {
+    unsigned long generation = 7300;
+    for (const auto& row : msr_trap::rows) {
+        for (const auto run :
+            {msr_trap::Run::whole, msr_trap::Run::stepped, msr_trap::Run::at_the_msr}) {
+            if (run == msr_trap::Run::at_the_msr && !row.traps)
+                continue;
+            Guest guest{generation++};
+            for (std::uint32_t index = 0; index < row.count; ++index) {
+                if (row.thumb)
+                    guest.t32(2 * index, {static_cast<std::uint16_t>(row.unit[index])});
+                else
+                    guest.a32(4 * index, {row.unit[index]});
+            }
+            if (row.thumb)
+                guest.t32(msr_trap::size(row), {static_cast<std::uint16_t>(msr_trap::svc(row))});
+            else
+                guest.a32(msr_trap::size(row), {msr_trap::svc(row)});
+            auto cpu = msr_trap::initial_state(row, run, code_base);
+            const auto outcome = msr_trap::execute(guest, run, cpu);
+            require(msr_trap::run_ended_as_it_must(row, run, outcome, cpu, code_base, "gadgets"));
+        }
     }
 }
 
@@ -3900,6 +3938,7 @@ int main() {
     the_counter_does_not_run_backwards();
     cp15_barriers_follow_the_enable();
     the_x_field_of_msr_checks_bit_9();
+    a_trapping_msr_leaves_the_whole_fault_state();
     reads_into_the_pc_leave_the_flags();
     reading_the_status_register_gives_flags_q_ge_and_user_mode();
     block_transfers_cross_a_page_boundary();

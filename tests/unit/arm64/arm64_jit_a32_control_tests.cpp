@@ -19,6 +19,7 @@
  * hosts lacking one are compared: the form is UNDEFINED, A32 and T32, and
  * nothing else changes. */
 #include "aarch32_conditional_undefined_words.hpp"
+#include "aarch32_msr_endian_trap.hpp"
 #include "arm64_jit_a32_test_support.hpp"
 #include "runtime_test_route.hpp"
 
@@ -847,6 +848,7 @@ void extensions_decode_only_where_the_host_has_them() {
 // exit at the word on all of them, as the gadget engine and the semantic
 // library do (the one table: aarch32_conditional_undefined_words.hpp).
 namespace conditional = ::uml::emulator::tests::a32_conditional;
+namespace msr_trap = ::uml::emulator::tests::a32_msr_trap;
 
 Extension lacking_extension(conditional::Lacks lacks) {
   switch (lacks) {
@@ -959,6 +961,39 @@ void the_x_field_of_msr_checks_bit_9() {
     const auto result = fixture.run(cpu);
     require(result.reason ==
             (z ? ExitReason::illegal_instruction : ExitReason::system_call));
+  }
+}
+
+// The whole state of the undefined-instruction exit that bit 9 of an MSR's
+// x field takes, as the gadget engine and the semantic library leave it: the PC
+// at the MSR, the ITSTATE it sees, the instructions before it retired, and the
+// flags and registers untouched. The table is aarch32_msr_endian_trap.hpp's; an
+// MSR that does not trap runs to its SVC with the flags it writes.
+void a_trapping_msr_leaves_the_whole_fault_state() {
+  unsigned long generation = 0x1a32'1000;
+  for (const auto &row : msr_trap::rows) {
+    for (const auto run : {msr_trap::Run::whole, msr_trap::Run::stepped,
+                           msr_trap::Run::at_the_msr}) {
+      if (run == msr_trap::Run::at_the_msr && !row.traps)
+        continue;
+      Fixture fixture{generation++};
+      for (std::uint32_t index = 0; index < row.count; ++index) {
+        if (row.thumb)
+          fixture.code16(2 * index,
+                         {static_cast<std::uint16_t>(row.unit[index])});
+        else
+          fixture.code32(4 * index, {row.unit[index]});
+      }
+      if (row.thumb)
+        fixture.code16(msr_trap::size(row),
+                       {static_cast<std::uint16_t>(msr_trap::svc(row))});
+      else
+        fixture.code32(msr_trap::size(row), {msr_trap::svc(row)});
+      auto cpu = msr_trap::initial_state(row, run, code_base);
+      const auto outcome = msr_trap::execute(fixture, run, cpu);
+      require(msr_trap::run_ended_as_it_must(row, run, outcome, cpu, code_base,
+                                             "JIT"));
+    }
   }
 }
 
@@ -1919,6 +1954,7 @@ int main() {
   extensions_decode_only_where_the_host_has_them();
   an_undefined_word_faults_whatever_its_condition();
   the_x_field_of_msr_checks_bit_9();
+  a_trapping_msr_leaves_the_whole_fault_state();
   reads_into_the_pc_leave_the_flags();
   std::puts("arm64-jit-a32-control: ok");
   return 0;
