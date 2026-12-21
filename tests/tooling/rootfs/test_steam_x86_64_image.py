@@ -4019,6 +4019,74 @@ class SessionLauncher(unittest.TestCase):
         self.assertFalse(session_launcher.install_font_rule(self.directory))
         self.assertFalse(installed.parent.exists())
 
+    VULKAN_SETTINGS_FILE = OVERLAY / "etc/vulkan/loader_settings.d/vk_loader_settings.json"
+    VULKAN_SETTINGS_TEXT = VULKAN_SETTINGS_FILE.read_text()
+
+    def vulkan_settings(self) -> Path:
+        source = self.directory / "image/vk_loader_settings.json"
+        write(source, self.VULKAN_SETTINGS_TEXT)
+        self.enterContext(mock.patch.object(session_launcher, "VULKAN_LOADER_SETTINGS", source))
+        return self.directory / session_launcher.USER_VULKAN_LOADER_SETTINGS / source.name
+
+    def test_vulkan_loader_settings_disable_gamescope_wsi_for_steam_ui_only(self) -> None:
+        config = json.loads(self.VULKAN_SETTINGS_TEXT)
+        self.assertNotIn("settings", config)
+        entries = config["settings_array"]
+        self.assertEqual(len(entries), 1)
+        entry = entries[0]
+        self.assertEqual(
+            entry["app_keys"],
+            [
+                "/home/deck/.local/share/Steam/steamrt64/steam",
+                "/home/deck/.local/share/Steam/steamrt64/steamwebhelper",
+                "/home/deck/.local/share/Steam/ubuntu12_64/gldriverquery",
+            ],
+        )
+        self.assertEqual(
+            entry["layers"],
+            [
+                {
+                    "name": "VK_LAYER_FROG_gamescope_wsi_x86_64",
+                    "path": "/usr/share/vulkan/implicit_layer.d/VkLayer_FROG_gamescope_wsi.x86_64.json",
+                    "treat_as_implicit_manifest": True,
+                    "control": "off",
+                },
+                {"control": "unordered_layer_location"},
+            ],
+        )
+        session = (OVERLAY / "usr/local/bin/steam-gaming-session").read_text()
+        self.assertNotIn("DISABLE_GAMESCOPE_WSI", session)
+        self.assertEqual(
+            session_launcher.VULKAN_LOADER_SETTINGS,
+            Path("/etc/vulkan/loader_settings.d/vk_loader_settings.json"),
+        )
+        self.assertEqual(
+            session_launcher.USER_VULKAN_LOADER_SETTINGS,
+            ".config/vulkan/loader_settings.d",
+        )
+
+    def test_vulkan_loader_settings_copy_replace_and_preserve_user_edits(self) -> None:
+        installed = self.vulkan_settings()
+        self.assertTrue(session_launcher.install_vulkan_loader_settings(self.directory))
+        self.assertEqual(installed.read_text(), self.VULKAN_SETTINGS_TEXT)
+        self.assertFalse(
+            session_launcher.install_vulkan_loader_settings(self.directory), "already there"
+        )
+        edited = self.VULKAN_SETTINGS_TEXT + "\n"
+        installed.write_text(edited)
+        self.assertFalse(session_launcher.install_vulkan_loader_settings(self.directory))
+        self.assertEqual(installed.read_text(), edited)
+        digest = hashlib.sha256(edited.encode()).hexdigest()
+        with mock.patch.object(
+            session_launcher, "EARLIER_VULKAN_LOADER_SETTINGS", frozenset({digest})
+        ):
+            self.assertTrue(session_launcher.install_vulkan_loader_settings(self.directory))
+        self.assertEqual(installed.read_text(), self.VULKAN_SETTINGS_TEXT)
+        installed.unlink()
+        installed.symlink_to(self.directory / "theirs.json")
+        self.assertFalse(session_launcher.install_vulkan_loader_settings(self.directory))
+        self.assertTrue(installed.is_symlink())
+
     REGISTRY = (
         '"Registry"\n{\n\t"HKCU"\n\t{\n\t\t"Software"\n\t\t{\n\t\t\t"Valve"\n\t\t\t{\n\t\t\t\t"Steam"\n'
         '\t\t\t\t{\n\t\t\t\t\t"language"\t\t"%s"\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n}\n'
