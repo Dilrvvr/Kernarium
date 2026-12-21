@@ -1234,7 +1234,7 @@ index c0b635ea4ccc67a895280b2c7f5a2fb0507ffcfc..757c8ebbd37a8f3a3b30457f36255dc0
   * the view's handle, so a guest that destroys the view leaves the
   * framebuffer naming freed memory. */
 diff --git a/src/venus/vkr_validate.c b/src/venus/vkr_validate.c
-index 497429f00f82633e6d7ce2cc255d24bb17c6c4eb..0ac7fe35383c76fcfd041d92765e1a85db5238e3 100644
+index 003beb74c285006e62774d12d901e3d12f04e883..84df2cfe3ef177532f8fcbdd2dc8b669f1ced93f 100644
 --- a/src/venus/vkr_validate.c
 +++ b/src/venus/vkr_validate.c
 @@ -10,11 +10,12 @@
@@ -1329,7 +1329,7 @@ index 497429f00f82633e6d7ce2cc255d24bb17c6c4eb..0ac7fe35383c76fcfd041d92765e1a85
     if (slots[SLOT_LOCATIONS].found &&
         !vkr_validate_rendering_attachment_locations(ctx, limits, command,
                                                      slots[SLOT_LOCATIONS].found))
-@@ -1557,3 +1585,296 @@ vkr_validate_update_descriptor_sets(struct vkr_context *ctx,
+@@ -1601,3 +1629,296 @@ vkr_validate_update_descriptor_sets(struct vkr_context *ctx,
  
     return true;
  }

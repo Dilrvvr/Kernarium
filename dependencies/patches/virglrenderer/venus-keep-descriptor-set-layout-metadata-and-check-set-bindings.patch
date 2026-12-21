@@ -63,16 +63,16 @@ refused.
  src/venus/vkr_common.h          |   7 +
  src/venus/vkr_context.c         |  25 +-
  src/venus/vkr_context.h         |   2 +-
- src/venus/vkr_descriptor_set.c  | 206 ++++++++++++-
+ src/venus/vkr_descriptor_set.c  | 206 +++++++++++-
  src/venus/vkr_descriptor_set.h  | 159 +++++++++-
  src/venus/vkr_device.c          |   3 +-
- src/venus/vkr_physical_device.c |  81 ++++++
+ src/venus/vkr_physical_device.c |  81 +++++
  src/venus/vkr_physical_device.h |   3 +
  src/venus/vkr_pipeline.c        |  57 +++-
  src/venus/vkr_pipeline.h        |  19 ++
- src/venus/vkr_validate.c        | 500 +++++++++++++++++++++++++++++++-
- src/venus/vkr_validate.h        |  82 +++++-
- 14 files changed, 1175 insertions(+), 61 deletions(-)
+ src/venus/vkr_validate.c        | 544 +++++++++++++++++++++++++++++++-
+ src/venus/vkr_validate.h        |  82 ++++-
+ 14 files changed, 1219 insertions(+), 61 deletions(-)
 
 diff --git a/src/venus/vkr_command_buffer.c b/src/venus/vkr_command_buffer.c
 index 80f98e9d0f22166f4b4b775925fa2d447b2fd452..29fe4b83db45d88642a397dda70a1ccfb906ee97 100644
@@ -1016,7 +1016,7 @@ index 9dbebf93ac4b7a1f691ba3de916dc731b8094ea9..cd4b6c4e62c54a70520223d70ff40be9
  vkr_context_init_shader_module_dispatch(struct vkr_context *ctx);
  
 diff --git a/src/venus/vkr_validate.c b/src/venus/vkr_validate.c
-index ab32d22771dbe3c5b23bc76e14663220399485e0..497429f00f82633e6d7ce2cc255d24bb17c6c4eb 100644
+index ab32d22771dbe3c5b23bc76e14663220399485e0..003beb74c285006e62774d12d901e3d12f04e883 100644
 --- a/src/venus/vkr_validate.c
 +++ b/src/venus/vkr_validate.c
 @@ -6,12 +6,15 @@
@@ -1199,7 +1199,7 @@ index ab32d22771dbe3c5b23bc76e14663220399485e0..497429f00f82633e6d7ce2cc255d24bb
  }
  
  bool
-@@ -1073,3 +1192,368 @@ vkr_validate_vertex_input(struct vkr_context *ctx,
+@@ -1073,3 +1192,412 @@ vkr_validate_vertex_input(struct vkr_context *ctx,
  
     return true;
  }
@@ -1316,16 +1316,67 @@ index ab32d22771dbe3c5b23bc76e14663220399485e0..497429f00f82633e6d7ce2cc255d24bb
 +          type == VK_DESCRIPTOR_TYPE_BLOCK_MATCH_IMAGE_QCOM;
 +}
 +
-+/* One write of descriptors to a set of the layout described by `meta`, whose
-+ * set holds `variable_count` descriptors in the variable binding.  The
-+ * descriptors a write names are those of the array of its type, which the
-+ * codec yields as NULL when the guest left it out. */
++/* The bytes of an inline uniform block are those of the structure that comes
++ * with the write, and the driver reads as many as the write's own count. */
++static ATTRIBUTE_NOINLINE bool
++vkr_validate_inline_block_write(struct vkr_context *ctx,
++                                const char *command,
++                                const VkWriteDescriptorSet *write)
++{
++   struct vkr_validate_pnext_slot slots[] = {
++      { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_INLINE_UNIFORM_BLOCK, NULL },
++   };
++   if (!vkr_validate_pnext(ctx, command, "VUID-VkWriteDescriptorSet-sType-unique",
++                           write->pNext, slots, ARRAY_SIZE(slots)))
++      return false;
++
++   const VkWriteDescriptorSetInlineUniformBlock *block = slots[0].found;
++   return VKR_VALIDATE(ctx, block && block->pData && block->dataSize == write->descriptorCount,
++                       command, "VUID-VkWriteDescriptorSet-descriptorType-02221");
++}
++
++/* What a write carries once its binding and range are right: the descriptors
++ * of the array of its type, which the codec yields as NULL when the guest left
++ * it out. */
 +static bool
-+vkr_validate_write(struct vkr_context *ctx,
-+                   const struct vkr_validate_descriptor_rules *rules,
-+                   const struct vkr_dsl_meta *meta,
-+                   uint32_t variable_count,
-+                   const VkWriteDescriptorSet *write)
++vkr_validate_write_descriptors(struct vkr_context *ctx,
++                               const struct vkr_validate_descriptor_rules *rules,
++                               const VkWriteDescriptorSet *write)
++{
++   if (!write->descriptorCount)
++      return true;
++
++   const VkDescriptorType type = write->descriptorType;
++   if (vkr_validate_is_image_descriptor(type))
++      return VKR_VALIDATE(ctx, write->pImageInfo != NULL, rules->command, rules->writes);
++
++   switch (type) {
++   case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
++   case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
++   case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC:
++   case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC:
++      return VKR_VALIDATE(ctx, write->pBufferInfo != NULL, rules->command,
++                          "VUID-VkWriteDescriptorSet-descriptorType-00324");
++   case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
++   case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
++      return VKR_VALIDATE(ctx, write->pTexelBufferView != NULL, rules->command,
++                          "VUID-VkWriteDescriptorSet-descriptorType-02994");
++   case VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK:
++      return vkr_validate_inline_block_write(ctx, rules->command, write);
++   default:
++      return true;
++   }
++}
++
++/* A write that does not stay in one binding of its own type, or whose binding
++ * the layout does not number by its index: the binding is searched, and the
++ * range walks on into the bindings that follow it. */
++static ATTRIBUTE_NOINLINE bool
++vkr_validate_write_range(struct vkr_context *ctx,
++                         const struct vkr_validate_descriptor_rules *rules,
++                         const struct vkr_dsl_meta *meta,
++                         uint32_t variable_count,
++                         const VkWriteDescriptorSet *write)
 +{
 +   const char *command = rules->command;
 +
@@ -1353,42 +1404,35 @@ index ab32d22771dbe3c5b23bc76e14663220399485e0..497429f00f82633e6d7ce2cc255d24bb
 +                     "VUID-VkWriteDescriptorSet-dstSet-04611"))
 +      return false;
 +
-+   if (!write->descriptorCount)
-+      return true;
++   return vkr_validate_write_descriptors(ctx, rules, write);
++}
 +
-+   const VkDescriptorType type = write->descriptorType;
-+   if (vkr_validate_is_image_descriptor(type))
-+      return VKR_VALIDATE(ctx, write->pImageInfo != NULL, command, rules->writes);
-+
-+   switch (type) {
-+   case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
-+   case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
-+   case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC:
-+   case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC:
-+      return VKR_VALIDATE(ctx, write->pBufferInfo != NULL, command,
-+                          "VUID-VkWriteDescriptorSet-descriptorType-00324");
-+   case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
-+   case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
-+      return VKR_VALIDATE(ctx, write->pTexelBufferView != NULL, command,
-+                          "VUID-VkWriteDescriptorSet-descriptorType-02994");
-+   case VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK: {
-+      /* The bytes are those of the structure that comes with the write, and
-+       * the driver reads as many as the write's own count. */
-+      struct vkr_validate_pnext_slot slots[] = {
-+         { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_INLINE_UNIFORM_BLOCK, NULL },
-+      };
-+      if (!vkr_validate_pnext(ctx, command, "VUID-VkWriteDescriptorSet-sType-unique",
-+                              write->pNext, slots, ARRAY_SIZE(slots)))
-+         return false;
-+
-+      const VkWriteDescriptorSetInlineUniformBlock *block = slots[0].found;
-+      return VKR_VALIDATE(ctx,
-+                          block && block->pData && block->dataSize == write->descriptorCount,
-+                          command, "VUID-VkWriteDescriptorSet-descriptorType-02221");
++/* One write of descriptors to a set of the layout described by `meta`, whose
++ * set holds `variable_count` descriptors in the variable binding.
++ *
++ * The write that nearly every call is stays inside one binding of its own type,
++ * and the table numbers its bindings by their index.  That write has the
++ * binding at once, the type and the range pass with the compares below (the
++ * ones the search and the walk of `vkr_validate_write_range` make for it), and
++ * only the descriptors it carries are left to look at.  Every other write goes
++ * the long way, and meets the same checks in the same order. */
++static bool
++vkr_validate_write(struct vkr_context *ctx,
++                   const struct vkr_validate_descriptor_rules *rules,
++                   const struct vkr_dsl_meta *meta,
++                   uint32_t variable_count,
++                   const VkWriteDescriptorSet *write)
++{
++   if (likely(meta->dense && write->dstBinding < meta->binding_count)) {
++      const struct vkr_dsl_binding *binding = &meta->bindings[write->dstBinding];
++      if (likely(binding->type == write->descriptorType &&
++                 binding->type != VK_DESCRIPTOR_TYPE_MUTABLE_EXT &&
++                 (uint64_t)write->dstArrayElement + write->descriptorCount <=
++                    vkr_validate_binding_capacity(meta, variable_count, binding)))
++         return vkr_validate_write_descriptors(ctx, rules, write);
 +   }
-+   default:
-+      return true;
-+   }
++
++   return vkr_validate_write_range(ctx, rules, meta, variable_count, write);
 +}
 +
 +bool
