@@ -39,7 +39,11 @@ nonisolated enum VirtualMachineWords {
 
     /// What separates the parts VoiceOver reads of one element.
     static func joint(_ locale: Locale = .current) -> String {
-        ["ja", "zh"].contains(locale.language.languageCode?.identifier) ? "\u{3001}" : ", "
+        switch locale.language.languageCode?.identifier {
+        case "ja", "zh": "\u{3001}"
+        case "ar": "\u{060C} "
+        default: ", "
+        }
     }
 
     /// What a failed step says besides its title: the reason where there is one of ours, and

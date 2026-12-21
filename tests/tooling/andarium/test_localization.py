@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Andarium/scripts/localization.py checks the String Catalogs and syncs them with the code.
 
-Andarium has four languages besides English (ja, zh-Hans, zh-Hant, es); the fixture's entries carry all four.
+Andarium has five languages besides English (ja, zh-Hans, zh-Hant, es, ar); the fixture's entries carry all five.
 The real tree must pass its own check. A small fixture tree (one catalog of
 each kind, the project's permission text, one What's New note in each track) passes it, and
 each defect the script's header lists is made in the fixture alone and must
@@ -30,13 +30,33 @@ BOUND_SECONDS = 120
 
 NOTE = "Browse the virtual machine’s storage."
 JIT_NOTE = "Start with JIT from StikDebug."
+BACKGROUND_NOTE = "Pause Android while you are away."
 PERMISSION = "Andarium records from the microphone only when you turn on Microphone."
-LANGS = ("ja", "zh-Hans", "zh-Hant", "es")
+LANGS = ("ja", "zh-Hans", "zh-Hant", "es", "ar")
+# The languages whose plural has "other" alone; Spanish has "one" and "other", Arabic all six.
+OTHER_ONLY = ("ja", "zh-Hans", "zh-Hant")
+ARABIC_CATEGORIES = ("zero", "one", "two", "few", "many", "other")
+# What keeps an Arabic line right to left: RIGHT-TO-LEFT MARK before a line that begins with Latin text or a
+# placeholder, FIRST STRONG ISOLATE and POP DIRECTIONAL ISOLATE around an argument.
+RLM, FSI, PDI = "\u200f", "\u2068", "\u2069"
+ISOLATED_PAIR = f"{RLM}{FSI}%1$@{PDI} من {FSI}%2$@{PDI}"
 PHRASE = "Open ${target} in ${applicationName}"
 APP = "Andarium"
 # A word of the fixture's permission texts, in each language.
-WORD = {"ja": "麦克风", "zh-Hans": "麦克风", "zh-Hant": "麥克風", "es": "micrófono"}
-WORD_CONTACTS = {"ja": "連絡先", "zh-Hans": "联系人", "zh-Hant": "聯絡人", "es": "contactos"}
+WORD = {
+    "ja": "麦克风",
+    "zh-Hans": "麦克风",
+    "zh-Hant": "麥克風",
+    "es": "micrófono",
+    "ar": "الميكروفون",
+}
+WORD_CONTACTS = {
+    "ja": "連絡先",
+    "zh-Hans": "联系人",
+    "zh-Hant": "聯絡人",
+    "es": "contactos",
+    "ar": "جهات الاتصال",
+}
 # The feedback line "That's on purpose. Why": its first words and the table's own "Why", in every language.
 CUE = "That\u2019s on purpose. Why"
 CUE_FIRST = "That\u2019s on purpose."
@@ -46,7 +66,10 @@ CUE_WORDS = {
     "zh-Hans": ("这是有意为之。", "原因"),
     "zh-Hant": ("這是刻意的。", "原因"),
     "es": ("Eso es a propósito.", "¿Por qué?"),
+    "ar": ("هذا مقصود.", "لماذا"),
 }
+# The languages that write a space between words, and a word to add after the feedback line's last one.
+CUE_EXTRA = {"es": "más", "ar": "أيضًا"}
 FEEDBACK_KEYS = ("Send feedback", CUE, CUE_FIRST, CUE_WHY)
 
 
@@ -60,6 +83,18 @@ def load_script():
 
 def unit(value: str, state: str = "translated") -> dict:
     return {"stringUnit": {"state": state, "value": value}}
+
+
+def tagged(language: str, word: str) -> str:
+    """A permission text of the fixture in a language: its tag and a word of the text. Arabic puts its word first,
+    so that the line runs right to left."""
+    return f"{word} ({language})" if language == "ar" else f"{language}: {word}"
+
+
+def arabic_plural(text: str = "%lld\u00a0X", **forms: str) -> dict:
+    """An Arabic plural: its six categories, each `text` but the forms given."""
+    cases = {case: unit(forms.get(case, text)) for case in ARABIC_CATEGORIES}
+    return {"variations": {"plural": cases}}
 
 
 def phrases(*values: str, state: str = "translated") -> dict:
@@ -98,13 +133,18 @@ class Tree:
             "Localizable": catalog(
                 {
                     "Virtual machine": entry(
-                        ja="仮想マシン", zh_Hans="虚拟机", zh_Hant="虛擬機器", es="Máquina virtual"
+                        ja="仮想マシン",
+                        zh_Hans="虚拟机",
+                        zh_Hant="虛擬機器",
+                        es="Máquina virtual",
+                        ar="الجهاز الافتراضي",
                     ),
                     "%@ of %@": entry(
                         ja="%1$@ / %2$@",
                         zh_Hans="%1$@ / %2$@",
                         zh_Hant="%1$@ / %2$@",
                         es="%1$@ de %2$@",
+                        ar=ISOLATED_PAIR,
                     ),
                     "storage.of": {
                         "localizations": {
@@ -113,6 +153,7 @@ class Tree:
                             "zh-Hans": unit("%2$@中的%1$@"),
                             "zh-Hant": unit("%2$@中的%1$@"),
                             "es": unit("%1$@ de %2$@"),
+                            "ar": unit(ISOLATED_PAIR),
                         }
                     },
                     "%lld snapshots": {
@@ -127,17 +168,36 @@ class Tree:
                             },
                             **{
                                 lang: {"variations": {"plural": {"other": unit("%lld X")}}}
-                                for lang in LANGS
-                                if lang != "es"
+                                for lang in OTHER_ONLY
                             },
                             "es": {
                                 "variations": {
                                     "plural": {"one": unit("%lld X"), "other": unit("%lld Xs")}
                                 }
                             },
+                            # The forms for none, one and two say their number in words and leave the integer out.
+                            "ar": arabic_plural(
+                                zero="لا لقطات",
+                                one="لقطة واحدة",
+                                two="لقطتان",
+                                few=f"{RLM}%lld لقطات",
+                                many=f"{RLM}%lld لقطة",
+                                other=f"{RLM}%lld لقطة",
+                            ),
                         }
                     },
                     "Retina": {"shouldTranslate": False},
+                }
+            ),
+            "Background": catalog(
+                {
+                    "Pause Android": entry(
+                        ja="Androidを一時停止",
+                        zh_Hans="暂停Android",
+                        zh_Hant="暫停Android",
+                        es="Pausar Android",
+                        ar="إيقاف Android مؤقتًا",
+                    )
                 }
             ),
             "JIT": catalog(
@@ -147,6 +207,7 @@ class Tree:
                         zh_Hans="正在准备JIT",
                         zh_Hant="正在準備JIT",
                         es="Preparando JIT",
+                        ar="جارٍ تحضير JIT",
                     )
                 }
             ),
@@ -157,6 +218,7 @@ class Tree:
                         zh_Hans="发送反馈",
                         zh_Hant="傳送回饋",
                         es="Enviar comentarios",
+                        ar="إرسال ملاحظات",
                     ),
                     **cue_strings(),
                 }
@@ -168,6 +230,7 @@ class Tree:
                         zh_Hans="在%@上关注开发者",
                         zh_Hant="在%@上追蹤開發者",
                         es="Sigue al desarrollador en %@",
+                        ar=f"متابعة المطوّر على {FSI}%@{PDI}",
                     )
                 }
             ),
@@ -195,22 +258,42 @@ class Tree:
                                 "Abrir ${target} en ${applicationName}",
                                 "Abrir una app de Android en ${applicationName}",
                             ),
+                            "ar": phrases(
+                                "فتح ${target} في ${applicationName}",
+                                "فتح تطبيق Android في ${applicationName}",
+                            ),
                         }
                     }
                 }
             ),
             "AndariumCore": catalog(
-                {"Paused": entry(ja="一時停止", zh_Hans="已暂停", zh_Hant="已暫停", es="En pausa")}
+                {
+                    "Paused": entry(
+                        ja="一時停止",
+                        zh_Hans="已暂停",
+                        zh_Hant="已暫停",
+                        es="En pausa",
+                        ar="متوقف مؤقتًا",
+                    )
+                }
             ),
             "GuestHostCore": catalog(
-                {"Later": entry(ja="後で", zh_Hans="稍后", zh_Hant="稍後", es="Más tarde")}
+                {
+                    "Later": entry(
+                        ja="後で",
+                        zh_Hans="稍后",
+                        zh_Hant="稍後",
+                        es="Más tarde",
+                        ar="لاحقًا",
+                    )
+                }
             ),
             "InfoPlist": catalog(
                 {
                     "NSMicrophoneUsageDescription": {
                         "localizations": {
                             "en": unit(PERMISSION),
-                            **{lang: unit(f"{lang}: {WORD[lang]}") for lang in LANGS},
+                            **{lang: unit(tagged(lang, WORD[lang])) for lang in LANGS},
                         }
                     }
                 }
@@ -224,6 +307,21 @@ class Tree:
                             zh_Hans="浏览存储空间。",
                             zh_Hant="瀏覽儲存空間。",
                             es="Explora el almacenamiento de la máquina virtual.",
+                            ar="استعراض مساحة تخزين الجهاز الافتراضي.",
+                        ),
+                    },
+                }
+            ),
+            "WhatsNewBackground": catalog(
+                {
+                    BACKGROUND_NOTE: {
+                        "extractionState": "manual",
+                        **entry(
+                            ja="離れている間はAndroidを一時停止します。",
+                            zh_Hans="离开时暂停Android。",
+                            zh_Hant="離開時暫停Android。",
+                            es="Android se pausa mientras estás fuera.",
+                            ar="يتوقف Android مؤقتًا أثناء غيابك.",
                         ),
                     },
                 }
@@ -237,6 +335,7 @@ class Tree:
                             zh_Hans="可以使用JIT。",
                             zh_Hant="可以使用JIT。",
                             es="Puedes usar JIT.",
+                            ar="يمكنك استخدام JIT.",
                         ),
                     },
                 }
@@ -258,9 +357,10 @@ class Tree:
         }
         self.sources = {"Andarium/Andarium/Shared/Dev.swift": 'Text(verbatim: "JIT")\n'}
         self.whats_new = [{"entries": [{"text": NOTE}]}]
+        self.whats_new_background = [{"build": 1, "entries": [{"text": BACKGROUND_NOTE}]}]
         self.whats_new_jit = [{"build": 1, "entries": [{"text": JIT_NOTE}]}]
         self.project = (
-            '{ "localizations": { "development": "en", "supported": [ "Base", "es", "ja", "zh-Hans", "zh-Hant", ], },\n'
+            '{ "localizations": { "development": "en", "supported": [ "Base", "ar", "es", "ja", "zh-Hans", "zh-Hant", ], },\n'
             '  "targets": [ {\n  "name": "Andarium",\n  "id": "A1",\n  "settings": {\n'
             f'    "INFOPLIST_KEY_NSMicrophoneUsageDescription": "{PERMISSION}"\n  }} }},\n'
             '  { "name": "AndariumPreview",\n    "id": "A2", "settings": {} } ] }\n'
@@ -271,6 +371,10 @@ class Tree:
             self.put(relative, json.dumps(self.files[name], ensure_ascii=False, indent=2))
         self.put(self.script.ENGLISH_ONLY, json.dumps(self.english_only, indent=2))
         self.put(self.script.NOTE_FILES["WhatsNew"], json.dumps(self.whats_new, ensure_ascii=False))
+        self.put(
+            self.script.NOTE_FILES["WhatsNewBackground"],
+            json.dumps(self.whats_new_background, ensure_ascii=False),
+        )
         self.put(
             self.script.NOTE_FILES["WhatsNewJIT"],
             json.dumps(self.whats_new_jit, ensure_ascii=False),
@@ -326,12 +430,15 @@ class CheckTests(unittest.TestCase):
         del self.tree.string("Localizable", "Virtual machine")["localizations"]["ja"]
         self.assertFinds("has no ja translation")
 
-    def test_andarium_has_the_four_languages_and_the_check_asks_for_each(self) -> None:
-        self.assertEqual(self.script.ANDARIUM_LANGUAGES, ("ja", "zh-Hans", "zh-Hant", "es"))
+    def test_andarium_has_the_five_languages_and_the_check_asks_for_each(self) -> None:
+        self.assertEqual(self.script.ANDARIUM_LANGUAGES, ("ja", "zh-Hans", "zh-Hant", "es", "ar"))
         self.assertEqual(
             set(self.script.PLURAL_CATEGORIES), {"en", *self.script.ANDARIUM_LANGUAGES}
         )
         self.assertEqual(set(self.script.RETIRED_TERMS), set(self.script.ANDARIUM_LANGUAGES))
+        # Arabic has the six categories of CLDR; only the forms for none, one and two may leave the number out.
+        self.assertEqual(self.script.PLURAL_CATEGORIES["ar"], set(ARABIC_CATEGORIES))
+        self.assertEqual(self.script.NUMBER_IN_WORDS_CATEGORIES, {"ar": {"zero", "one", "two"}})
 
     def test_a_missing_spanish_translation_in_every_catalog(self) -> None:
         for name in self.tree.files:
@@ -346,8 +453,8 @@ class CheckTests(unittest.TestCase):
                 self.assertFinds("has no es translation")
 
     def test_a_catalog_of_another_application_keeps_its_own_languages(self) -> None:
-        """Deckarium's catalog has ja, zh-Hans and zh-Hant; asking it for es would fail it, and an es it carried
-        would be a language its application does not have."""
+        """Deckarium's catalog has ja, zh-Hans and zh-Hant; asking it for es or ar would fail it, and an es or ar
+        it carried would be a language its application does not have."""
         path = self.tree.root / "Other/Localizable.xcstrings"
         self.tree.put(
             "Other/Localizable.xcstrings",
@@ -373,8 +480,9 @@ class CheckTests(unittest.TestCase):
         self.script.check_catalog(
             "Localizable", path, {"identical": []}, problems, self.script.ANDARIUM_LANGUAGES
         )
-        self.assertEqual(len(problems.items), 1, problems.items)
+        self.assertEqual(len(problems.items), 2, problems.items)
         self.assertIn("has no es translation", problems.items[0])
+        self.assertIn("has no ar translation", problems.items[1])
 
     def test_a_spanish_value_not_marked_translated(self) -> None:
         self.tree.string("AndariumCore", "Paused")["localizations"]["es"] = unit(
@@ -400,7 +508,7 @@ class CheckTests(unittest.TestCase):
 
     def test_a_spanish_value_kept_in_english_is_fine_only_on_the_list(self) -> None:
         self.tree.files["Localizable"]["strings"]["Root"] = entry(
-            ja="ルート", zh_Hans="根", zh_Hant="根", es="Root"
+            ja="ルート", zh_Hans="根", zh_Hant="根", es="Root", ar="الجذر"
         )
         self.assertFinds("(es): is an English form of the key")
         self.tree.english_only["identical"].append(
@@ -421,19 +529,29 @@ class CheckTests(unittest.TestCase):
             {"catalog": "Localizable", "key": key, "term": term, "reason": "kept"}
         )
 
-    def put_root(self, es: str) -> None:
-        self.keep("Root", "Root", ja="Root", zh_Hans="Root", zh_Hant="Root", es=es)
+    def put_root(self, es: str, ar: str = "Root") -> None:
+        self.keep("Root", "Root", ja="Root", zh_Hans="Root", zh_Hant="Root", es=es, ar=ar)
         self.tree.english_only["identical"].append(
             {"catalog": "Localizable", "key": "Root", "reason": "a name"}
         )
 
-    def put_dpi(self, es: str) -> None:
-        self.keep("%lld dpi", "dpi", ja="%lld dpi", zh_Hans="%lld dpi", zh_Hant="%lld dpi", es=es)
+    def put_dpi(self, es: str, ar: str = "%lld\u00a0dpi") -> None:
+        self.keep(
+            "%lld dpi",
+            "dpi",
+            ja="%lld dpi",
+            zh_Hans="%lld dpi",
+            zh_Hant="%lld dpi",
+            es=es,
+            ar=ar,
+        )
         self.tree.english_only["identical"].append(
             {"catalog": "Localizable", "key": "%lld dpi", "reason": "a unit"}
         )
 
-    def put_capability_note(self, es: str) -> None:
+    def put_capability_note(
+        self, es: str, ar: str = "تنبيه عند غياب إمكانية Increased Memory Limit"
+    ) -> None:
         note = self.CAPABILITY_NOTE
         self.tree.files["WhatsNew"]["strings"][note] = {
             "extractionState": "manual",
@@ -442,6 +560,7 @@ class CheckTests(unittest.TestCase):
                 zh_Hans="缺少Increased Memory Limit功能时提示",
                 zh_Hant="缺少Increased Memory Limit功能時提示",
                 es=es,
+                ar=ar,
             ),
         }
         self.tree.whats_new[0]["entries"].append({"title": NOTE, "text": note})
@@ -451,12 +570,16 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(self.problems(), [])
         self.put_root("Raíz")
         self.assertFinds("(es): does not keep 'Root' as the English writes it")
+        self.put_root("Root", ar="الجذر")
+        self.assertFinds("(ar): does not keep 'Root' as the English writes it")
 
     def test_the_unit_dpi_is_required_in_every_language(self) -> None:
         self.put_dpi("%lld dpi")
         self.assertEqual(self.problems(), [])
         self.put_dpi("%lld ppp")
         self.assertFinds("(es): does not keep 'dpi' as the English writes it")
+        self.put_dpi("%lld dpi", ar="كثافة %lld نقطة")
+        self.assertFinds("(ar): does not keep 'dpi' as the English writes it")
 
     def test_a_capability_name_is_required_wherever_a_value_names_it(self) -> None:
         self.put_capability_note(
@@ -467,15 +590,27 @@ class CheckTests(unittest.TestCase):
             "Inicio avisa si Andarium se instaló sin la capacidad Límite de memoria ampliado"
         )
         self.assertFinds("(es): does not keep 'Increased Memory Limit' as the English writes it")
+        self.put_capability_note(
+            "Inicio avisa si Andarium se instaló sin la capacidad Increased Memory Limit",
+            ar="تنبيه عند غياب إمكانية الذاكرة الموسّعة",
+        )
+        self.assertFinds("(ar): does not keep 'Increased Memory Limit' as the English writes it")
         # The other name, in a key of another catalog.
         self.tree.files["AndariumCore"]["strings"]["Without Extended Virtual Addressing"] = entry(
             ja="Extended Virtual Addressingなし",
             zh_Hans="没有Extended Virtual Addressing",
             zh_Hant="沒有Extended Virtual Addressing",
             es="Sin direccionamiento virtual extendido",
+            ar="بدون Extended Virtual Addressing",
         )
         self.assertFinds(
             "(es): does not keep 'Extended Virtual Addressing' as the English writes it"
+        )
+        self.tree.string("AndariumCore", "Without Extended Virtual Addressing")["localizations"][
+            "ar"
+        ] = unit("بدون العنونة الافتراضية الموسّعة")
+        self.assertFinds(
+            "(ar): does not keep 'Extended Virtual Addressing' as the English writes it"
         )
         self.tree.string("AndariumCore", "Without Extended Virtual Addressing")["localizations"][
             "ja"
@@ -492,12 +627,17 @@ class CheckTests(unittest.TestCase):
             zh_Hans="使用Root启动未能完成。你可以在“Root”中重新开启。",
             zh_Hant="使用Root啟動未能完成。你可以在「Root」中重新開啟。",
             es="El inicio con acceso root quedó incompleto. Puedes volver a activarlo en Root.",
+            ar="تعذّر إكمال البدء بصلاحيات root. يمكنك تفعيله من جديد ضمن «Root».",
         )
         self.assertEqual(self.problems(), [])
         self.tree.string("Localizable", self.RESTART)["localizations"]["es"] = unit(
             "El inicio con acceso root quedó incompleto. Puedes volver a activarlo en Raíz."
         )
         self.assertFinds("(es): does not keep 'Root' as the English writes it")
+        self.tree.string("Localizable", self.RESTART)["localizations"]["ar"] = unit(
+            "تعذّر إكمال البدء بصلاحيات root. يمكنك تفعيله من جديد ضمن «الجذر»."
+        )
+        self.assertFinds("(ar): does not keep 'Root' as the English writes it")
 
     def test_acceso_root_in_a_spanish_sentence_stays_allowed(self) -> None:
         self.put_root("Root")
@@ -506,6 +646,7 @@ class CheckTests(unittest.TestCase):
             zh_Hans="Root已开启",
             zh_Hant="Root已開啟",
             es="El acceso root está activado",
+            ar="تم تفعيل root",
         )
         self.assertEqual(self.problems(), [])
 
@@ -562,6 +703,7 @@ class CheckTests(unittest.TestCase):
             zh_Hans="使用Root启动未能完成。你可以在“Root”中重新开启。",
             zh_Hant="使用Root啟動未能完成。你可以在「Root」中重新開啟。",
             es="Activa el acceso root en Root si el inicio con acceso root quedó incompleto.",
+            ar="فعّل صلاحيات root ضمن «Root» إن تعذّر إكمال البدء بها.",
         )
         self.assertEqual(self.problems(), [])
         self.tree.string("Localizable", self.RESTART)["localizations"]["es"] = unit(
@@ -586,6 +728,10 @@ class CheckTests(unittest.TestCase):
             "zh-Hans": (f"缺少{capability}功能时提示", "安装完成"),
             "zh-Hant": (f"缺少{capability}功能時提示", "安裝完成"),
             "es": (es_iphone, es_other),
+            "ar": (
+                f"تنبيه عند غياب إمكانية {capability}",
+                "اكتمل التثبيت",
+            ),
         }
         note = self.CAPABILITY_NOTE
         self.tree.files["WhatsNew"]["strings"][note] = {
@@ -647,6 +793,7 @@ class CheckTests(unittest.TestCase):
                 "zh-Hans": unit("安装完成"),
                 "zh-Hant": unit("安裝完成"),
                 "es": unit("Instalación completa"),
+                "ar": unit("اكتمل التثبيت"),
             }
         }
         self.assertEqual(self.problems(), [])
@@ -687,12 +834,15 @@ class CheckTests(unittest.TestCase):
                 ),
                 **{
                     lang: self.by_plural(other=unit(f"%lld X {self.CAPABILITY}"))
-                    for lang in LANGS
-                    if lang != "es"
+                    for lang in OTHER_ONLY
                 },
                 "es": self.by_device(
                     iphone=pair(f"%lld aplicaciones con {self.CAPABILITY}"),
                     ipad=pair(f"%lld aplicaciones con {self.CAPABILITY}"),
+                ),
+                "ar": self.by_device(
+                    iphone=arabic_plural(f"%lld\u00a0X {self.CAPABILITY}"),
+                    ipad=arabic_plural(f"%lld\u00a0X {self.CAPABILITY}"),
                 ),
             }
         }
@@ -703,6 +853,12 @@ class CheckTests(unittest.TestCase):
         self.assertFinds(
             "(es/device ipad/plural other): does not keep 'Increased Memory Limit' as the English writes it"
         )
+        self.tree.string("Localizable", "%lld apps")["localizations"]["ar"]["variations"]["device"][
+            "ipad"
+        ] = arabic_plural("%lld\u00a0X")
+        self.assertFinds(
+            "(ar/device ipad/plural other): does not keep 'Increased Memory Limit' as the English writes it"
+        )
 
     def test_a_plural_translation_of_a_plain_english_text_answers_to_that_text(self) -> None:
         # A named key: the English is one plain value that names the capability, the key does not, and the Spanish
@@ -710,11 +866,12 @@ class CheckTests(unittest.TestCase):
         self.tree.files["Localizable"]["strings"]["files.note"] = {
             "localizations": {
                 "en": unit(f"%lld files need the {self.CAPABILITY}"),
-                **{lang: unit(f"%lld X {self.CAPABILITY}") for lang in LANGS if lang != "es"},
+                **{lang: unit(f"%lld X {self.CAPABILITY}") for lang in OTHER_ONLY},
                 "es": self.by_plural(
                     one=unit(f"%lld archivo necesita {self.CAPABILITY}"),
                     other=unit(f"%lld archivos necesitan {self.CAPABILITY}"),
                 ),
+                "ar": arabic_plural(f"%lld\u00a0X {self.CAPABILITY}"),
             }
         }
         self.assertEqual(self.problems(), [])
@@ -723,6 +880,12 @@ class CheckTests(unittest.TestCase):
         ]["other"] = unit("%lld archivos necesitan memoria ampliada")
         self.assertFinds(
             "(es/plural other): does not keep 'Increased Memory Limit' as the English writes it"
+        )
+        self.tree.string("Localizable", "files.note")["localizations"]["ar"]["variations"][
+            "plural"
+        ]["few"] = unit("%lld\u00a0X")
+        self.assertFinds(
+            "(ar/plural few): does not keep 'Increased Memory Limit' as the English writes it"
         )
 
     def test_a_rule_with_a_malformed_term_or_place_is_reported_and_kept_out_of_the_matching(
@@ -857,6 +1020,7 @@ class CheckTests(unittest.TestCase):
             zh_Hans="最多快100%。",
             zh_Hant="最多快100%。",
             es="Hasta un 100% más rápido.",
+            ar="أسرع بنسبة تصل إلى 100%.",
         )
         self.assertEqual(self.problems(), [])
         self.put_percent_note(
@@ -864,6 +1028,7 @@ class CheckTests(unittest.TestCase):
             zh_Hans="最多快100%。",
             zh_Hant="最多快100%。",
             es="Hasta un 100%% más rápido.",
+            ar="أسرع بنسبة تصل إلى 100%.",
         )
         self.assertFinds("(es): has `%%` in a table that is shown as written")
 
@@ -933,10 +1098,12 @@ class CheckTests(unittest.TestCase):
         self.assertFinds("(en): has plural variations without 'one'")
 
     @staticmethod
-    def substituted(lead: str = "", name: str = "files", argument: int = 1, **cases: dict) -> dict:
+    def substituted(
+        lead: str = "", name: str = "files", argument: int = 1, prefix: str = "", **cases: dict
+    ) -> dict:
         """A localization whose count is a substitution (`%#@files@`), as Xcode writes a plural inside a sentence."""
         return {
-            "stringUnit": {"state": "translated", "value": f"%#@{name}@{lead}"},
+            "stringUnit": {"state": "translated", "value": f"{prefix}%#@{name}@{lead}"},
             "substitutions": {
                 name: {
                     "argNum": argument,
@@ -954,8 +1121,23 @@ class CheckTests(unittest.TestCase):
     def by_device(**branches: dict) -> dict:
         return {"variations": {"device": branches}}
 
-    def put_files(self, es: dict) -> None:
-        """A key whose count is a substitution in every language, Spanish as given."""
+    ARABIC_FILES = {
+        "zero": "لا ملفات",
+        "one": "ملف واحد",
+        "two": "ملفان",
+        "few": "ملفات",
+        "many": "ملفًا",
+        "other": "ملف",
+    }
+
+    def arabic_substituted(self, name: str = "files", **changes: dict) -> dict:
+        """The Arabic of `files.in`: a substitution of six cases, behind U+200F because `%#@` and the name begin it
+        with Latin letters."""
+        cases = {case: unit(text) for case, text in self.ARABIC_FILES.items()} | changes
+        return self.substituted(" في المجموع", name=name, prefix=RLM, **cases)
+
+    def put_files(self, es: dict, ar: dict | None = None) -> None:
+        """A key whose count is a substitution in every language, Spanish and Arabic as given."""
         self.tree.files["Localizable"]["strings"]["files.in"] = {
             "localizations": {
                 "en": self.substituted(one=unit("file"), other=unit("files")),
@@ -963,15 +1145,17 @@ class CheckTests(unittest.TestCase):
                 "zh-Hans": self.substituted("个", other=unit("文件")),
                 "zh-Hant": self.substituted("個", other=unit("檔案")),
                 "es": es,
+                "ar": ar if ar is not None else self.arabic_substituted(),
             }
         }
 
-    def put_selected(self, es: dict) -> None:
+    def put_selected(self, es: dict, ar: dict | None = None) -> None:
         """The `%lld selected` shape: no English variation of its own, a plural where the language has one."""
         self.tree.files["Localizable"]["strings"]["%lld selected"] = {
             "localizations": {
-                **{lang: self.by_plural(other=unit("%lld X")) for lang in LANGS if lang != "es"},
+                **{lang: self.by_plural(other=unit("%lld X")) for lang in OTHER_ONLY},
                 "es": es,
+                "ar": ar if ar is not None else arabic_plural(),
             }
         }
 
@@ -1141,6 +1325,7 @@ class CheckTests(unittest.TestCase):
             zh_Hans="%2$@中已有%1$lld个名称",
             zh_Hant="%2$@中已有%1$lld個名稱",
             es="%1$lld nombres ya están en %2$@",
+            ar=f"{RLM}%1$lld اسمًا مسبقًا في {FSI}%2$@{PDI}",
         )
         self.assertEqual(self.problems(), [])
         # A legal reorder of two arguments of different types passes...
@@ -1165,8 +1350,659 @@ class CheckTests(unittest.TestCase):
         )
         self.assertFinds("are in another order than the source's")
 
-    def test_a_project_that_does_not_list_a_language_of_andarium(self) -> None:
+    # Arabic (ar): the six plural categories, the retired words, and the marks that keep a line right to left.
+    def put_arabic(
+        self, text: str, key: str = "Virtual machine", catalog_name: str = "Localizable"
+    ) -> None:
+        self.tree.string(catalog_name, key)["localizations"]["ar"] = unit(text)
+
+    def arabic_cases(self) -> dict:
+        """The Arabic plural cases of the fixture's `%lld snapshots`."""
+        localization = self.tree.string("Localizable", "%lld snapshots")["localizations"]["ar"]
+        return localization["variations"]["plural"]
+
+    def test_a_missing_arabic_translation_in_every_catalog(self) -> None:
+        for name in self.tree.files:
+            with self.subTest(catalog=name):
+                self.setUp()
+                key = next(
+                    key
+                    for key, value in self.tree.files[name]["strings"].items()
+                    if "localizations" in value
+                )
+                del self.tree.string(name, key)["localizations"]["ar"]
+                self.assertFinds("has no ar translation")
+
+    def test_an_arabic_value_not_marked_translated(self) -> None:
+        self.tree.string("AndariumCore", "Paused")["localizations"]["ar"] = unit(
+            "متوقف مؤقتًا", "needs_review"
+        )
+        self.assertFinds("(ar): is in the state 'needs_review'")
+
+    def test_an_empty_arabic_value(self) -> None:
+        self.put_arabic(" ")
+        self.assertFinds("(ar): is empty")
+
+    def test_an_arabic_value_left_in_english(self) -> None:
+        self.put_arabic("Virtual machine")
+        self.assertFinds("(ar): is an English form of the key")
+
+    def test_an_arabic_value_that_differs_from_the_english_only_in_case(self) -> None:
+        self.put_arabic("Virtual Machine")
+        self.assertFinds("(ar): differs from the English text")
+
+    def test_an_arabic_value_kept_in_english_is_fine_only_on_the_list(self) -> None:
+        self.tree.files["Localizable"]["strings"]["Root"] = entry(
+            ja="ルート", zh_Hans="根", zh_Hant="根", es="Raíz", ar="Root"
+        )
+        self.assertFinds("(ar): is an English form of the key")
+        self.tree.english_only["identical"].append(
+            {"catalog": "Localizable", "key": "Root", "reason": "a name"}
+        )
+        self.assertEqual(self.problems(), [])
+
+    def test_an_arabic_placeholder_that_is_missing_or_wrong(self) -> None:
+        for text in (
+            f"{FSI}%1$@{PDI}",
+            f"{RLM}{FSI}%1$@{PDI} من {FSI}%2$d{PDI}",
+            f"من {FSI}%@{PDI}",
+        ):
+            with self.subTest(text=text):
+                self.setUp()
+                self.put_arabic(text, "%@ of %@")
+                self.assertFinds("(ar): its specifiers")
+        self.put_arabic(f"{FSI}%2$@{PDI}/{FSI}%@{PDI}", "%@ of %@")
+        self.assertFinds("mixes positional and plain")
+
+    def test_arabic_may_reorder_its_specifiers_with_positions(self) -> None:
+        self.put_arabic(f"{RLM}{FSI}%2$@{PDI} في {FSI}%1$@{PDI}", "%@ of %@")
+        self.assertEqual(self.problems(), [])
+
+    def test_an_arabic_reorder_that_swaps_the_types_of_the_arguments(self) -> None:
+        key = "%lld names are already in %@"
+        self.tree.files["Localizable"]["strings"][key] = entry(
+            ja="%2$@に%1$lld件の名前があります",
+            zh_Hans="%2$@中已有%1$lld个名称",
+            zh_Hant="%2$@中已有%1$lld個名稱",
+            es="%1$lld nombres ya están en %2$@",
+            ar=f"{RLM}%1$lld اسمًا مسبقًا في {FSI}%2$@{PDI}",
+        )
+        self.assertEqual(self.problems(), [])
+        # A legal reorder of two arguments of different types passes; the same text with the types swapped does not.
+        self.put_arabic(f"في {FSI}%2$@{PDI} توجد %1$lld اسمًا", key)
+        self.assertEqual(self.problems(), [])
+        self.put_arabic(f"في {FSI}%2$lld{PDI} توجد %1$@ اسمًا", key)
+        self.assertFinds(
+            "(ar): its specifiers ['@', 'lld'] (by position) are not those of the source ['lld', '@']"
+        )
+
+    def test_an_unescaped_percent_in_an_arabic_value(self) -> None:
+        self.tree.string("AndariumCore", "Paused")["localizations"]["ar"] = unit(
+            "متوقف مؤقتًا عند 100%."
+        )
+        self.assertFinds("(ar): has a `%` that is not a format specifier")
+
+    def test_an_arabic_percent_sign_in_a_whats_new_note_is_fine_and_a_doubled_one_is_not(
+        self,
+    ) -> None:
+        spanish_text = "Hasta un 100% más rápido."
+        chinese_and_japanese = dict(
+            ja="最大100%高速です。", zh_Hans="最多快100%。", zh_Hant="最多快100%。"
+        )
+        self.put_percent_note(**chinese_and_japanese, es=spanish_text, ar="أسرع بنسبة 100%.")
+        self.assertEqual(self.problems(), [])
+        self.put_percent_note(**chinese_and_japanese, es=spanish_text, ar="أسرع بنسبة 100%%.")
+        self.assertFinds("(ar): has `%%` in a table that is shown as written")
+
+    # The plural categories: Arabic has all six, and only the forms for none, one and two may leave the number out.
+    def test_an_arabic_plural_with_its_six_categories_passes(self) -> None:
+        self.assertEqual(set(self.arabic_cases()), set(ARABIC_CATEGORIES))
+        self.assertEqual(self.problems(), [])
+
+    def test_an_arabic_plural_without_a_category_is_refused(self) -> None:
+        for case in ARABIC_CATEGORIES:
+            with self.subTest(case=case):
+                self.setUp()
+                del self.arabic_cases()[case]
+                self.assertFinds(f"(ar): has plural variations without {case!r}")
+        # The two categories of Spanish are not enough.
+        self.setUp()
+        for case in ("zero", "two", "few", "many"):
+            del self.arabic_cases()[case]
+        self.assertFinds("(ar): has plural variations without 'few', 'many', 'two', 'zero'")
+
+    def test_an_empty_arabic_plural_object(self) -> None:
+        self.tree.string("Localizable", "%lld snapshots")["localizations"]["ar"] = {
+            "variations": {"plural": {}}
+        }
+        self.assertFinds(
+            "(ar): has plural variations without 'few', 'many', 'one', 'other', 'two', 'zero'"
+        )
+
+    def test_a_plain_arabic_string_where_the_english_has_one_and_other(self) -> None:
+        self.tree.string("Localizable", "%lld snapshots")["localizations"]["ar"] = unit(
+            f"{RLM}%lld لقطة"
+        )
+        self.assertFinds("(ar): has no plural variations, as the English has")
+
+    def test_an_arabic_plural_case_that_holds_no_string_is_refused(self) -> None:
+        for case in ARABIC_CATEGORIES:
+            with self.subTest(case=case):
+                self.setUp()
+                self.arabic_cases()[case] = {}
+                self.assertFinds(f"(ar): has the plural {case!r} with no string value")
+
+    def test_the_categories_zero_two_and_few_belong_to_arabic_alone(self) -> None:
         for language in ("es", "ja", "zh-Hans", "zh-Hant"):
+            for case in ("zero", "two", "few"):
+                with self.subTest(language=language, case=case):
+                    self.setUp()
+                    plural = self.tree.string("Localizable", "%lld snapshots")["localizations"][
+                        language
+                    ]["variations"]["plural"]
+                    plural[case] = unit("%lld X")
+                    self.assertFinds(f"plural category {case!r}, which {language} does not have")
+        self.setUp()
+        self.tree.string("Localizable", "%lld snapshots")["localizations"]["en"]["variations"][
+            "plural"
+        ]["two"] = unit("%lld snapshots")
+        self.assertFinds("English has the plural category 'two', which English does not use")
+
+    def test_the_arabic_forms_for_none_one_and_two_may_say_their_number_in_words(self) -> None:
+        for case in ("zero", "one", "two"):
+            self.assertNotIn("%lld", self.arabic_cases()[case]["stringUnit"]["value"])
+        self.assertEqual(self.problems(), [])
+        # Keeping the number is as good.
+        for case in ("zero", "one", "two"):
+            self.arabic_cases()[case] = unit(f"{RLM}%lld لقطة")
+        self.assertEqual(self.problems(), [])
+
+    def test_the_arabic_forms_for_few_many_and_other_keep_their_number(self) -> None:
+        for case in ("few", "many", "other"):
+            with self.subTest(case=case):
+                self.setUp()
+                self.arabic_cases()[case] = unit("لقطات كثيرة")
+                self.assertFinds(
+                    f"(ar/plural {case}): its specifiers [] are not those of the source ['lld']"
+                )
+
+    def test_an_arabic_form_may_leave_its_number_out_but_not_add_another(self) -> None:
+        for case in ("zero", "one", "two"):
+            with self.subTest(case=case):
+                self.setUp()
+                self.arabic_cases()[case] = unit("لقطة %lld %lld")
+                self.assertFinds(
+                    f"(ar/plural {case}): its specifiers ['lld', 'lld'] are not those of the source ['lld']"
+                )
+
+    def test_a_plain_arabic_value_may_not_leave_its_number_out(self) -> None:
+        # Only a form of a plural says its number in words: a string with no case has one text for every count.
+        self.tree.files["Localizable"]["strings"]["%lld items"] = entry(
+            ja="%lld件",
+            zh_Hans="%lld项",
+            zh_Hant="%lld項",
+            es="%lld elementos",
+            ar="لا عناصر",
+        )
+        self.assertFinds("(ar): its specifiers [] are not those of the source ['lld']")
+        self.put_arabic(f"{RLM}%lld عنصرًا", "%lld items")
+        self.assertEqual(self.problems(), [])
+
+    NAMES = "%lld names are already in %@"
+
+    def put_names(self, **arabic: str) -> None:
+        """The import-conflict alert as a plural in every language: a count and a folder name. Arabic's six forms
+        are the usual ones but for those given; the forms for none, one and two name the folder alone."""
+        folder = f"{FSI}%2$@{PDI}"
+        forms = {
+            "zero": f"لا أسماء مسبقًا في {folder}",
+            "one": f"يوجد اسم واحد مسبقًا في {folder}",
+            "two": f"يوجد اسمان مسبقًا في {folder}",
+            "few": f"توجد %1$lld أسماء مسبقًا في {folder}",
+            "many": f"توجد %1$lld اسمًا مسبقًا في {folder}",
+            "other": f"توجد %1$lld اسم مسبقًا في {folder}",
+        } | arabic
+        self.tree.files["Localizable"]["strings"][self.NAMES] = {
+            "localizations": {
+                "en": self.by_plural(
+                    one=unit("%lld name is already in %@"), other=unit(self.NAMES)
+                ),
+                "ja": self.by_plural(other=unit("%2$@に%1$lld件の名前があります")),
+                "zh-Hans": self.by_plural(other=unit("%2$@中已有%1$lld个名称")),
+                "zh-Hant": self.by_plural(other=unit("%2$@中已有%1$lld個名稱")),
+                "es": self.by_plural(
+                    one=unit("%1$lld nombre ya está en %2$@"),
+                    other=unit("%1$lld nombres ya están en %2$@"),
+                ),
+                "ar": self.by_plural(**{case: unit(text) for case, text in forms.items()}),
+            }
+        }
+
+    def test_a_two_argument_arabic_form_in_words_may_name_only_the_second_argument(self) -> None:
+        self.put_names()
+        self.assertEqual(self.problems(), [])
+        plural = self.tree.string("Localizable", self.NAMES)["localizations"]["ar"]["variations"][
+            "plural"
+        ]
+        for case in ("zero", "one", "two"):
+            self.assertNotIn("%1$", plural[case]["stringUnit"]["value"])
+            self.assertIn("%2$@", plural[case]["stringUnit"]["value"])
+
+    def test_a_two_argument_arabic_form_that_names_a_third_argument_is_refused(self) -> None:
+        for case in ("zero", "one", "two"):
+            with self.subTest(case=case):
+                self.setUp()
+                self.put_names(**{case: f"يوجد اسم مسبقًا في {FSI}%3$@{PDI}"})
+                self.assertFinds(f"(ar/plural {case}): its positions [3] are not 1 to 1")
+
+    def test_a_two_argument_arabic_form_may_leave_out_the_number_not_the_folder(self) -> None:
+        for case in ("zero", "one", "two"):
+            with self.subTest(case=case):
+                self.setUp()
+                self.put_names(**{case: "لا أسماء مسبقًا"})
+                self.assertFinds(
+                    f"(ar/plural {case}): its specifiers [] are not those of the source ['lld', '@']"
+                )
+
+    def test_a_form_may_not_put_the_folder_where_the_left_out_number_stood(self) -> None:
+        # `%1$@` and a plain `%@` name or read the first argument, which is the integer: that is a crash at run time.
+        source = "%lld names are already in %@"
+        problem = self.script.format_problem
+        self.assertIsNone(problem(source, f"يوجد اسم مسبقًا في {FSI}%2$@{PDI}", True))
+        for text in (f"يوجد اسم مسبقًا في {FSI}%1$@{PDI}", f"يوجد اسم مسبقًا في {FSI}%@{PDI}"):
+            with self.subTest(text=text):
+                self.assertIsNotNone(problem(source, text, True))
+        # The number may be left out where no argument follows it.
+        self.assertIsNone(problem("%@ has %lld", "%@ has", True))
+        self.assertIsNone(problem("%@ has %lld", "%1$@ has", True))
+
+    def test_a_two_argument_arabic_form_for_a_few_may_not_leave_the_number_out(self) -> None:
+        for case in ("few", "many", "other"):
+            with self.subTest(case=case):
+                self.setUp()
+                self.put_names(**{case: f"توجد أسماء مسبقًا في {FSI}%2$@{PDI}"})
+                self.assertFinds(f"(ar/plural {case}): its positions [2] are not 1 to 1")
+
+    # A plural in a substitution and in a device branch has the six categories too.
+    def put_files_everywhere(self) -> None:
+        self.put_files(self.substituted(" en total", one=unit("archivo"), other=unit("archivos")))
+
+    def test_an_arabic_plural_in_a_substitution_carries_the_six_categories(self) -> None:
+        self.put_files_everywhere()
+        self.assertEqual(self.problems(), [])
+        for case in ARABIC_CATEGORIES:
+            with self.subTest(case=case):
+                self.setUp()
+                self.put_files_everywhere()
+                localization = self.tree.string("Localizable", "files.in")["localizations"]["ar"]
+                del localization["substitutions"]["files"]["variations"]["plural"][case]
+                self.assertFinds(f"(ar/substitution files): has plural variations without {case!r}")
+        self.setUp()
+        self.put_files_everywhere()
+        self.tree.string("Localizable", "files.in")["localizations"]["ar"] = unit(
+            "ملفات في المجموع"
+        )
+        self.assertFinds("(ar/substitution files): has no plural variations, as the English has")
+
+    def test_an_arabic_substitution_renamed_with_its_reference_is_the_same_plural(self) -> None:
+        self.put_files(
+            self.substituted(
+                " en total", name="total", one=unit("archivo"), other=unit("archivos")
+            ),
+            self.arabic_substituted(name="total"),
+        )
+        self.assertEqual(self.problems(), [])
+        localization = self.tree.string("Localizable", "files.in")["localizations"]["ar"]
+        del localization["substitutions"]["total"]["variations"]["plural"]["few"]
+        self.assertFinds("(ar/substitution total): has plural variations without 'few'")
+
+    def test_an_arabic_plural_under_every_device_branch_carries_the_six_categories(self) -> None:
+        spanish = self.by_plural(one=unit("%lld X"), other=unit("%lld Xs"))
+
+        def everywhere() -> dict:
+            return self.by_device(
+                iphone=arabic_plural(), ipad=arabic_plural(), other=arabic_plural()
+            )
+
+        self.put_selected(spanish, everywhere())
+        self.assertEqual(self.problems(), [])
+        for branch in ("iphone", "ipad", "other"):
+            with self.subTest(branch=branch):
+                self.setUp()
+                self.put_selected(spanish, everywhere())
+                localization = self.tree.string("Localizable", "%lld selected")["localizations"]
+                branches = localization["ar"]["variations"]["device"]
+                del branches[branch]["variations"]["plural"]["few"]
+                self.assertFinds(f"(ar/device {branch}): has plural variations without 'few'")
+
+    # The glossary: the guest is the virtual machine, a profile is a بيئة, and the text is neutral, with no أنت.
+    def test_an_arabic_word_the_glossary_retired(self) -> None:
+        for word, term in (
+            ("ضيف", "ضيف"),
+            ("ضيوف", "ضيف"),
+            ("الضيف", "ضيف"),
+            ("للضيف", "ضيف"),
+            ("بالضيوف", "ضيف"),
+            ("والضيف", "ضيف"),
+            ("آلة افتراضية", "آلة افتراضية"),
+            ("آلات افتراضية", "آلة افتراضية"),
+            ("الآلة الافتراضية", "آلة افتراضية"),
+            ("ملف شخصي", "ملف شخصي"),
+            ("الملف الشخصي", "ملف شخصي"),
+            ("ملفات شخصية", "ملف شخصي"),
+            ("أنت", "أنت"),
+            ("أنتم", "أنت"),
+        ):
+            with self.subTest(word=word):
+                self.setUp()
+                self.put_arabic(f"شاشة {word} الحالية")
+                self.assertFinds(f"(ar): says {term}, which the glossary retired")
+
+    def test_an_arabic_retired_word_is_found_through_its_marks_and_at_either_end(self) -> None:
+        # Vowel marks and the tatweel are not part of the word; a value may begin or end with it.
+        for text, term in (
+            ("ضَيْف", "ضيف"),
+            ("ضيـف", "ضيف"),
+            ("أَنْتَ", "أنت"),
+            ("مِلَفّ شَخْصِيّ", "ملف شخصي"),
+            ("ضيف جديد", "ضيف"),
+            ("هذا الضيف", "ضيف"),
+        ):
+            with self.subTest(text=text):
+                self.setUp()
+                self.put_arabic(text)
+                self.assertFinds(f"(ar): says {term}, which the glossary retired")
+
+    def test_an_arabic_word_that_only_contains_the_letters_of_a_retired_one_is_fine(self) -> None:
+        for text in (
+            "ضيافة",
+            "الضيافة",
+            "مضيف",
+            "يضيف",
+            "الجهاز المضيف",
+            "أنتج",
+            "ملف",
+            "الملف الحالي",
+            "بيئة شخصية",
+            "الجهاز الافتراضي",
+        ):
+            with self.subTest(text=text):
+                self.setUp()
+                self.put_arabic(text)
+                self.assertEqual(self.problems(), [])
+
+    def test_a_retired_arabic_word_in_an_app_shortcut_phrase_is_found(self) -> None:
+        self.tree.string("AppShortcuts", PHRASE)["localizations"]["ar"] = phrases(
+            "فتح ${target} في ${applicationName}", "فتح تطبيق على ضيف في ${applicationName}"
+        )
+        self.assertFinds("(ar/phrase 2): says ضيف, which the glossary retired")
+
+    # Reading right to left: the line, the arguments, and Arabic's own digits and marks.
+    def test_an_arabic_value_that_begins_with_latin_text_or_a_placeholder_needs_the_mark(
+        self,
+    ) -> None:
+        begins = "(ar): begins with Latin text, a digit or a placeholder, so the line would run"
+        for text in ("JIT جاهز", "Android متصل", "10 · Android متاح"):
+            with self.subTest(text=text):
+                self.setUp()
+                self.put_arabic(text)
+                self.assertFinds(begins)
+                self.put_arabic(f"{RLM}{text}")
+                self.assertEqual(self.problems(), [])
+        # A placeholder is Latin to the line: `lld` begins it.
+        self.tree.files["Localizable"]["strings"]["%lld items"] = entry(
+            ja="%lld件",
+            zh_Hans="%lld项",
+            zh_Hant="%lld項",
+            es="%lld elementos",
+            ar="%lld عنصرًا",
+        )
+        self.assertFinds(begins)
+        self.put_arabic(f"{RLM}%lld عنصرًا", "%lld items")
+        self.assertEqual(self.problems(), [])
+        # Each form of a plural and a substitution is a line of its own.
+        self.arabic_cases()["few"] = unit("%lld لقطات")
+        self.assertFinds("(ar/plural few): begins with Latin text")
+        self.setUp()
+        self.put_files_everywhere()
+        value = self.tree.string("Localizable", "files.in")["localizations"]["ar"]["stringUnit"]
+        value["value"] = value["value"].removeprefix(RLM)
+        self.assertFinds(begins)
+
+    def test_an_argument_of_an_arabic_value_must_be_isolated(self) -> None:
+        not_isolated = "that is not isolated between U+2068 and U+2069"
+        for text in (
+            "متابعة المطوّر على %@",
+            f"متابعة المطوّر على {FSI}%@",
+            f"متابعة المطوّر على %@{PDI}",
+            f"{FSI}متابعة{PDI} المطوّر على %@",
+        ):
+            with self.subTest(text=text):
+                self.setUp()
+                self.put_arabic(text, "Follow developer on %@", "FollowX")
+                self.assertFinds("(ar): has %@", not_isolated)
+        # The second of two arguments is held to it as the first is.
+        self.setUp()
+        self.put_arabic(f"{RLM}{FSI}%1$@{PDI} من %2$@", "%@ of %@")
+        self.assertFinds("(ar): has %2$@", not_isolated)
+        self.setUp()
+        self.put_arabic(f"{RLM}{FSI}%1$@{PDI} من {FSI}%2$@{PDI}", "%@ of %@")
+        self.assertEqual(self.problems(), [])
+
+    def test_an_arabic_value_that_is_just_an_argument_passes(self) -> None:
+        for text in ("%@", "%1$@", f"{RLM}%@", f"{FSI}%@{PDI}", f"{RLM}{FSI}%@{PDI}"):
+            with self.subTest(text=text):
+                self.setUp()
+                self.put_arabic(text, "Follow developer on %@", "FollowX")
+                self.assertEqual(self.problems(), [])
+
+    def test_a_number_and_a_latin_unit_in_an_arabic_value_must_be_isolated(self) -> None:
+        unordered = (
+            "has a number and then a Latin unit that is not isolated between U+2068 and U+2069"
+        )
+        # After Arabic letters the line would show the unit before its number ("MiB 20").
+        for text in (
+            "الرسائل التي يتجاوز حجمها 20 MiB.",
+            "أكثر من 4GiB من الذاكرة",
+            f"{RLM}الحد 1.5 GiB أو أكثر",
+            f"{FSI}20{PDI} ثم 4 GiB",
+        ):
+            with self.subTest(text=text):
+                self.setUp()
+                self.put_arabic(text)
+                self.assertFinds("(ar): ", unordered)
+        for text in (
+            f"الرسائل التي يتجاوز حجمها {FSI}20\u00a0MiB{PDI}.",
+            "الحد 20 ميغابايت",
+            "نظام iOS 27 beta في الجهاز",
+            "الإصدار Android 17 GiB",
+            f"{FSI}20{PDI} ثم {FSI}4\u00a0GiB{PDI}",
+        ):
+            with self.subTest(text=text):
+                self.setUp()
+                self.put_arabic(text)
+                self.assertEqual(self.problems(), [])
+
+    def test_a_number_placeholder_and_a_latin_unit_in_an_arabic_value_must_be_isolated(
+        self,
+    ) -> None:
+        self.tree.string("Localizable", "%lld snapshots")["localizations"]["ar"]["variations"][
+            "plural"
+        ]["other"] = unit(f"{RLM}%lld GiB من لقطة")
+        self.assertFinds("(ar/plural other): has a number and then a Latin unit")
+        self.arabic_cases()["other"] = unit(f"{RLM}{FSI}%lld\u00a0GiB{PDI} من لقطة")
+        self.assertEqual(self.problems(), [])
+
+    def test_a_number_and_a_latin_unit_in_a_whats_new_note_are_held_to_it_too(self) -> None:
+        self.put_percent_note(
+            ja="最大100%高速です。",
+            zh_Hans="最多快100%。",
+            zh_Hant="最多快100%。",
+            es="Hasta un 100% más rápido.",
+            ar="يعمل بمعدل 120 Hz بسلاسة.",
+        )
+        self.assertFinds("(ar): has a number and then a Latin unit")
+        self.put_percent_note(
+            ja="最大100%高速です。",
+            zh_Hans="最多快100%。",
+            zh_Hant="最多快100%。",
+            es="Hasta un 100% más rápido.",
+            ar=f"يعمل بمعدل {FSI}120\u00a0Hz{PDI} بسلاسة.",
+        )
+        self.assertEqual(self.problems(), [])
+
+    def test_a_number_and_its_latin_unit_are_kept_together_by_a_no_break_space(self) -> None:
+        apart = "has a number and its Latin unit apart by a space that a line can break at"
+        # An ordinary space between a number and its unit lets a line end after the number, in an isolate or not,
+        # and in a value with no Arabic letter or with an argument for the number.
+        for text in (
+            f"الرسائل التي يتجاوز حجمها {FSI}20 MiB{PDI}.",
+            "100 MB",
+        ):
+            with self.subTest(text=text):
+                self.setUp()
+                self.put_arabic(text)
+                self.assertFinds("(ar): ", apart)
+        self.setUp()
+        self.arabic_cases()["other"] = unit(f"{RLM}{FSI}%lld GiB{PDI} من لقطة")
+        self.assertFinds("(ar/plural other): ", apart)
+        self.arabic_cases()["other"] = unit(f"{RLM}{FSI}%lld\u00a0GiB{PDI} من لقطة")
+        self.assertEqual(self.problems(), [])
+        for text in (
+            f"الرسائل التي يتجاوز حجمها {FSI}20\u00a0MiB{PDI}.",
+            "100\u00a0MB",
+            # A number that follows Latin text is part of it, as in "iOS 27 beta".
+            "نظام iOS 27 beta في الجهاز",
+            "الإصدار Android 17 GiB",
+            # A number and an Arabic word or a number alone need no mark.
+            "الحد 20 ميغابايت",
+            "100",
+        ):
+            with self.subTest(text=text):
+                self.setUp()
+                self.put_arabic(text)
+                self.assertEqual(self.problems(), [])
+
+    def test_a_latin_name_and_its_argument_are_one_isolated_piece(self) -> None:
+        # "iOS" and then an argument: the right-to-left line would show the version before the name, unless the
+        # two stand between one pair of isolates.
+        together = "has a Latin name and then an argument that are not isolated together"
+        for text in (
+            f"{RLM}iOS {FSI}%@{PDI} أو أحدث",
+            f"{RLM}iOS\u00a0{FSI}%@{PDI} أو أحدث",
+        ):
+            with self.subTest(text=text):
+                self.setUp()
+                self.put_arabic(text, "Follow developer on %@", "FollowX")
+                self.assertFinds("(ar): ", together)
+        for text in (
+            f"{RLM}{FSI}iOS\u00a0{FSI}%@{PDI}{PDI} أو أحدث",
+            f"{RLM}{FSI}iOS {FSI}%@{PDI}{PDI} أو أحدث",
+            f"متابعة المطوّر على {FSI}%@{PDI}",
+        ):
+            with self.subTest(text=text):
+                self.setUp()
+                self.put_arabic(text, "Follow developer on %@", "FollowX")
+                self.assertEqual(self.problems(), [])
+
+    def test_an_arabic_value_with_no_arabic_letter_is_left_as_it_is(self) -> None:
+        # A name or a unit kept as the English writes it: no mark, no isolate and no punctuation rule applies.
+        for text in ("Android", 'iOS "17"', "100\u00a0MB, 200\u00a0MB", "JIT; USB?"):
+            with self.subTest(text=text):
+                self.setUp()
+                self.put_arabic(text)
+                self.assertEqual(self.problems(), [])
+
+    def test_an_unbalanced_isolate_in_an_arabic_value_is_refused(self) -> None:
+        for text in (
+            f"الجهاز {FSI}Android",
+            f"الجهاز Android{PDI}",
+            f"{PDI}الجهاز {FSI}Android",
+        ):
+            with self.subTest(text=text):
+                self.setUp()
+                self.put_arabic(text)
+                self.assertFinds("(ar): has an isolate (U+2068) that is not closed by U+2069")
+        self.put_arabic(f"الجهاز {FSI}Android{PDI}")
+        self.assertEqual(self.problems(), [])
+
+    def test_the_legacy_bidi_controls_are_refused_in_an_arabic_value(self) -> None:
+        for control in ("‪", "‫", "‬", "‭", "‮", "⁦", "⁧"):
+            with self.subTest(control=hex(ord(control))):
+                self.setUp()
+                self.put_arabic(f"الجهاز {control}Android")
+                self.assertFinds("(ar): uses a bidi embedding or override")
+
+    def test_an_arabic_indic_digit_is_refused_and_a_western_one_is_fine(self) -> None:
+        for digit in ("٠", "٣", "٩", "۰", "۴", "۹"):
+            with self.subTest(digit=hex(ord(digit))):
+                self.setUp()
+                self.put_arabic(f"الجهاز {digit}")
+                self.assertFinds("(ar): has an Arabic-Indic digit")
+        self.put_arabic("الجهاز 3")
+        self.assertEqual(self.problems(), [])
+
+    def test_a_latin_quotation_mark_around_arabic_is_refused_and_guillemets_are_fine(self) -> None:
+        for quote in ('"', "“", "”", "‘", "’"):
+            with self.subTest(quote=hex(ord(quote))):
+                self.setUp()
+                self.put_arabic(f"الجهاز {quote}الافتراضي{quote}")
+                self.assertFinds("(ar): has a Latin quotation mark or apostrophe")
+        self.put_arabic("الجهاز «الافتراضي»")
+        self.assertEqual(self.problems(), [])
+
+    def test_a_half_width_comma_semicolon_or_question_mark_beside_arabic_is_refused(self) -> None:
+        for text in (
+            "الجهاز, الافتراضي",
+            "الجهاز;",
+            "هل الجهاز جاهز?",
+            "الجهاز Android, الافتراضي",
+            "الجهاز Android; الافتراضي",
+            "الجهاز Android ?الافتراضي",
+        ):
+            with self.subTest(text=text):
+                self.setUp()
+                self.put_arabic(text)
+                self.assertFinds("(ar): has a half-width , ; or ? beside Arabic text")
+        # Arabic's own marks, and an ASCII one between Latin words, are fine.
+        for text in (
+            "الجهاز، الافتراضي؛ هل هو جاهز؟",
+            "الجهاز Android, iOS",
+        ):
+            with self.subTest(text=text):
+                self.setUp()
+                self.put_arabic(text)
+                self.assertEqual(self.problems(), [])
+
+    # Google is not named in Arabic either; the notice that Android has no Google apps may write it in Latin letters.
+    def test_an_arabic_google_name_is_refused(self) -> None:
+        for name in ("جوجل", "غوغل", "يوتيوب", "جيميل", "جي ميل", "ليوتيوب"):
+            with self.subTest(name=name):
+                self.setUp()
+                self.put_arabic(f"تطبيقات {name}")
+                self.assertFinds("(ar): names a Google product")
+
+    def test_the_notice_keeps_google_in_latin_letters_in_arabic_too(self) -> None:
+        self.put_notice("Localizable")
+        self.assertEqual(self.problems(), [])
+        self.put_notice("Localizable", {"ar": "تطبيقات جوجل غير مضمّنة عمدًا"})
+        self.assertFinds("(ar): names a Google product")
+
+    def test_arabic_app_shortcut_phrases_are_checked_one_by_one(self) -> None:
+        self.tree.string("AppShortcuts", PHRASE)["localizations"]["ar"] = phrases(
+            "فتح ${target} في ${applicationName}", "Open an Android app in ${applicationName}"
+        )
+        self.assertFinds("(ar/phrase 2): is an English form of the key")
+        self.setUp()
+        self.tree.string("AppShortcuts", PHRASE)["localizations"]["ar"] = phrases(
+            "فتح ${target} في ${applicationName}",
+            "فتح تطبيق Android في ${applicationName}",
+            state="new",
+        )
+        self.assertFinds("(ar/phrase 1): is in the state 'new'")
+
+    def test_a_project_that_does_not_list_a_language_of_andarium(self) -> None:
+        for language in ("ar", "es", "ja", "zh-Hans", "zh-Hant"):
             with self.subTest(language=language):
                 self.setUp()
                 self.tree.project = self.tree.project.replace(f'"{language}", ', "")
@@ -1209,32 +2045,35 @@ class CheckTests(unittest.TestCase):
         }
         self.assertFinds("has a fr translation, which the application does not list")
 
-    def test_a_catalog_of_another_application_may_not_carry_spanish_either(self) -> None:
+    def test_a_catalog_of_another_application_may_not_carry_spanish_or_arabic_either(self) -> None:
         path = self.tree.root / "Other/Localizable.xcstrings"
-        self.tree.put(
-            "Other/Localizable.xcstrings",
-            json.dumps(
-                catalog(
-                    {
-                        "Virtual machine": {
-                            "localizations": {
-                                "ja": unit("仮想マシン"),
-                                "zh-Hans": unit("虚拟机"),
-                                "zh-Hant": unit("虛擬機器"),
-                                "es": unit("Máquina virtual"),
+        for language, text in (("es", "Máquina virtual"), ("ar", "الجهاز الافتراضي")):
+            with self.subTest(language=language):
+                self.tree.put(
+                    "Other/Localizable.xcstrings",
+                    json.dumps(
+                        catalog(
+                            {
+                                "Virtual machine": {
+                                    "localizations": {
+                                        "ja": unit("仮想マシン"),
+                                        "zh-Hans": unit("虚拟机"),
+                                        "zh-Hant": unit("虛擬機器"),
+                                        language: unit(text),
+                                    }
+                                }
                             }
-                        }
-                    }
-                ),
-                ensure_ascii=False,
-            ),
-        )
-        problems = self.script.Problems()
-        self.script.check_catalog("Localizable", path, {"identical": []}, problems)
-        self.assertEqual(len(problems.items), 1, problems.items)
-        self.assertIn(
-            "has a es translation, which the application does not list", problems.items[0]
-        )
+                        ),
+                        ensure_ascii=False,
+                    ),
+                )
+                problems = self.script.Problems()
+                self.script.check_catalog("Localizable", path, {"identical": []}, problems)
+                self.assertEqual(len(problems.items), 1, problems.items)
+                self.assertIn(
+                    f"has a {language} translation, which the application does not list",
+                    problems.items[0],
+                )
 
     def test_a_catalog_file_under_andarium_that_the_script_does_not_list(self) -> None:
         self.tree.put("Andarium/Localization/Extra.xcstrings", json.dumps(catalog({})))
@@ -1263,15 +2102,18 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(self.problems(), [])
 
     def test_a_localized_application_name_that_is_empty_or_not_the_name(self) -> None:
-        for text in ("", " ", "Andarium Móvil", "Andárium"):
-            with self.subTest(text=text):
+        for language, text in (
+            *(("es", text) for text in ("", " ", "Andarium Móvil", "Andárium")),
+            *(("ar", text) for text in ("", " ", "أندريوم", "Andarium الجوال")),
+        ):
+            with self.subTest(language=language, text=text):
                 self.setUp()
                 names = self.tree.files["InfoPlist"]["strings"]
                 names["CFBundleDisplayName"] = {
-                    "localizations": {"en": unit(APP), "es": unit(text)}
+                    "localizations": {"en": unit(APP), language: unit(text)}
                 }
                 self.assertFinds(
-                    "CFBundleDisplayName' (es): is " + repr(text) + ", not the name 'Andarium'"
+                    f"CFBundleDisplayName' ({language}): is {text!r}, not the name 'Andarium'"
                 )
         self.setUp()
         self.tree.files["InfoPlist"]["strings"]["CFBundleName"] = {
@@ -1280,23 +2122,24 @@ class CheckTests(unittest.TestCase):
         self.assertFinds("CFBundleName' (ja): is '', not the name 'Andarium'")
 
     def test_a_localized_application_name_is_compared_as_supplied(self) -> None:
-        for text in (" Andarium", "Andarium ", " Andarium ", "Andarium\n", "\tAndarium"):
-            with self.subTest(text=text):
-                self.setUp()
-                names = self.tree.files["InfoPlist"]["strings"]
-                names["CFBundleDisplayName"] = {
-                    "localizations": {"en": unit(APP), "es": unit(text)}
-                }
-                self.assertFinds(
-                    "CFBundleDisplayName' (es): is " + repr(text) + ", not the name 'Andarium'"
-                )
-                self.setUp()
-                self.tree.files["InfoPlist"]["strings"]["CFBundleName"] = {
-                    "localizations": {"es": unit(text)}
-                }
-                self.assertFinds(
-                    "CFBundleName' (es): is " + repr(text) + ", not the name 'Andarium'"
-                )
+        for language in ("es", "ar"):
+            for text in (" Andarium", "Andarium ", " Andarium ", "Andarium\n", "\tAndarium"):
+                with self.subTest(language=language, text=text):
+                    self.setUp()
+                    names = self.tree.files["InfoPlist"]["strings"]
+                    names["CFBundleDisplayName"] = {
+                        "localizations": {"en": unit(APP), language: unit(text)}
+                    }
+                    self.assertFinds(
+                        f"CFBundleDisplayName' ({language}): is {text!r}, not the name 'Andarium'"
+                    )
+                    self.setUp()
+                    self.tree.files["InfoPlist"]["strings"]["CFBundleName"] = {
+                        "localizations": {language: unit(text)}
+                    }
+                    self.assertFinds(
+                        f"CFBundleName' ({language}): is {text!r}, not the name 'Andarium'"
+                    )
 
     def test_a_localized_application_name_that_is_not_text_is_a_diagnostic(self) -> None:
         for value in (None, 5, True, ["Andarium"], {"name": "Andarium"}):
@@ -1360,6 +2203,7 @@ class CheckTests(unittest.TestCase):
     CUE_FIRST = CUE_FIRST
     CUE_WHY = CUE_WHY
     CUE_WORDS = CUE_WORDS
+    CUE_EXTRA = CUE_EXTRA
 
     def put_cue(self, **line: str) -> None:
         """The three strings of the line, as the Feedback table holds them, in every language."""
@@ -1377,8 +2221,8 @@ class CheckTests(unittest.TestCase):
                 self.setUp()
                 self.put_cue(
                     **{
-                        language.replace("-", "_"): f"{first} {why} más"
-                        if language == "es"
+                        language.replace("-", "_"): f"{first} {why} {self.CUE_EXTRA[language]}"
+                        if language in self.CUE_EXTRA
                         else f"{first}なぜ"
                     }
                 )
@@ -1391,7 +2235,7 @@ class CheckTests(unittest.TestCase):
                 self.put_cue(
                     **{
                         language.replace("-", "_"): f"{first} XXX {why}"
-                        if language == "es"
+                        if language in self.CUE_EXTRA
                         else f"{first}XXX{why}"
                     }
                 )
@@ -1405,7 +2249,7 @@ class CheckTests(unittest.TestCase):
                     self.setUp()
                     line = (
                         f"{first}{symbol}{why}"
-                        if language != "es"
+                        if language not in self.CUE_EXTRA
                         else f"{first} {symbol.strip()} {why}"
                     )
                     self.put_cue(**{language.replace("-", "_"): line})
@@ -1432,7 +2276,10 @@ class CheckTests(unittest.TestCase):
         ):
             with self.subTest(separator=separator):
                 self.setUp()
-                self.put_cue(es=f"Eso es a propósito.{separator}¿Por qué?")
+                self.put_cue(
+                    es=f"Eso es a propósito.{separator}¿Por qué?",
+                    ar=f"هذا مقصود.{separator}لماذا",
+                )
                 self.assertEqual(self.problems(), [])
 
     def test_the_english_line_is_held_to_the_same_rule_where_it_has_a_value_of_its_own(
@@ -1449,24 +2296,39 @@ class CheckTests(unittest.TestCase):
         self.assertFinds("Feedback.xcstrings): has no 'That\u2019s on purpose. Why' line")
 
     def test_a_feedback_line_that_is_only_its_why(self) -> None:
-        self.put_cue(es="¿Por qué?")
-        self.assertFinds("(es): is not its first words")
+        for language, line in (("es", "¿Por qué?"), ("ar", "لماذا")):
+            with self.subTest(language=language):
+                self.setUp()
+                self.put_cue(**{language: line})
+                self.assertFinds(f"({language}): is not its first words")
 
     def test_a_feedback_line_shorter_than_its_parts_where_they_overlap(self) -> None:
         # It starts with the first words and ends with the Why, yet is shorter than the two: they share its text.
-        self.put_cue(es="Eso es a propósito.")
-        self.tree.string("Feedback", self.CUE_WHY)["localizations"]["es"] = unit("propósito.")
-        self.assertFinds("(es): is not its first words")
+        for language, line, why in (
+            ("es", "Eso es a propósito.", "propósito."),
+            ("ar", "هذا مقصود.", "مقصود."),
+        ):
+            with self.subTest(language=language):
+                self.setUp()
+                self.put_cue(**{language: line})
+                self.tree.string("Feedback", self.CUE_WHY)["localizations"][language] = unit(why)
+                self.assertFinds(f"({language}): is not its first words")
 
     def test_a_feedback_line_that_does_not_start_with_its_first_words(self) -> None:
-        self.put_cue(es="Es a propósito. ¿Por qué?")
-        self.assertFinds("(es): is not its first words")
+        for language, line in (("es", "Es a propósito. ¿Por qué?"), ("ar", "إنه مقصود. لماذا")):
+            with self.subTest(language=language):
+                self.setUp()
+                self.put_cue(**{language: line})
+                self.assertFinds(f"({language}): is not its first words")
 
-    def test_spanish_why_that_is_not_the_one_the_line_ends_with(self) -> None:
+    def test_spanish_and_arabic_why_that_is_not_the_one_the_line_ends_with(self) -> None:
         # The word the code colours is the table's "Why"; a line ending in another form colours nothing.
-        self.put_cue()
-        self.tree.string("Feedback", self.CUE_WHY)["localizations"]["es"] = unit("¿Por qué es así?")
-        self.assertFinds("(es): is not its first words")
+        for language, why in (("es", "¿Por qué es así?"), ("ar", "لماذا حدث ذلك")):
+            with self.subTest(language=language):
+                self.setUp()
+                self.put_cue()
+                self.tree.string("Feedback", self.CUE_WHY)["localizations"][language] = unit(why)
+                self.assertFinds(f"({language}): is not its first words")
 
     def test_a_feedback_line_without_its_why_cannot_be_checked(self) -> None:
         self.put_cue()
@@ -1550,7 +2412,7 @@ class CheckTests(unittest.TestCase):
 
     def test_a_google_name_in_a_key(self) -> None:
         self.tree.files["Localizable"]["strings"]["Open Google Play"] = entry(
-            ja="開く", zh_Hans="打开", zh_Hant="開啟", es="Abrir"
+            ja="開く", zh_Hans="打开", zh_Hant="開啟", es="Abrir", ar="فتح"
         )
         self.assertFinds("names a Google product")
 
@@ -1563,6 +2425,7 @@ class CheckTests(unittest.TestCase):
             "zh_Hans": "有意不含Google应用",
             "zh_Hant": "刻意不內建Google應用程式",
             "es": "Las apps de Google no se incluyen a propósito",
+            "ar": "تطبيقات Google غير مضمّنة عمدًا",
         }
         values.update(translations or {})
         self.tree.files[catalog_name]["strings"][key] = entry(**values)
@@ -1579,6 +2442,7 @@ class CheckTests(unittest.TestCase):
             zh_Hans="Google仅向制造商授权其应用和Google Play服务。",
             zh_Hant="Google只向製造商授權其應用程式和Google Play服務。",
             es="Google solo concede licencia de sus apps y de Google Play services a fabricantes de dispositivos certificados.",
+            ar="تمنح Google ترخيص تطبيقاتها و Google Play services لمصنّعي الأجهزة المعتمدة فقط.",
         )
         self.assertEqual(self.problems(), [])
 
@@ -1626,14 +2490,14 @@ class CheckTests(unittest.TestCase):
     def test_another_key_may_not_name_google_beside_the_notice(self) -> None:
         self.put_notice("Localizable")
         self.tree.files["Localizable"]["strings"]["Open Google Play"] = entry(
-            ja="開く", zh_Hans="打开", zh_Hant="開啟", es="Abrir"
+            ja="開く", zh_Hans="打开", zh_Hant="開啟", es="Abrir", ar="فتح"
         )
         self.assertFinds("names a Google product")
 
     def test_another_key_may_not_name_google_beside_the_feedback_notice(self) -> None:
         self.put_notice("Feedback")
         self.tree.files["Feedback"]["strings"]["Open Google Play"] = entry(
-            ja="開く", zh_Hans="打开", zh_Hant="開啟", es="Abrir"
+            ja="開く", zh_Hans="打开", zh_Hant="開啟", es="Abrir", ar="فتح"
         )
         self.assertFinds("names a Google product")
 
@@ -1646,6 +2510,7 @@ class CheckTests(unittest.TestCase):
             zh_Hans="找不到Google应用？",
             zh_Hant="找不到Google應用程式？",
             es="¿No encuentras las apps de Google?",
+            ar="ألا تجد تطبيقات Google؟",
         )
         self.assertFinds("names a Google product")
 
@@ -1658,6 +2523,7 @@ class CheckTests(unittest.TestCase):
             zh_Hans="找不到Google应用？",
             zh_Hant="找不到Google應用程式？",
             es="¿No encuentras las apps de Google?",
+            ar="ألا تجد تطبيقات Google؟",
         )
         self.assertFinds("names a Google product")
 
@@ -1667,6 +2533,7 @@ class CheckTests(unittest.TestCase):
             zh_Hans="抹掉虚拟机",
             zh_Hant="清除虛擬機器",
             es="Borrar máquina virtual",
+            ar="مسح الجهاز الافتراضي",
         )
         self.assertFinds("is an English form of the key")
 
@@ -1712,7 +2579,11 @@ class CheckTests(unittest.TestCase):
 
     def test_an_unescaped_percent_in_a_key(self) -> None:
         self.tree.files["AndariumCore"]["strings"]["Up to 100%"] = entry(
-            ja="最大100%%", zh_Hans="最多100%%", zh_Hant="最多100%%", es="Hasta un 100%%"
+            ja="最大100%%",
+            zh_Hans="最多100%%",
+            zh_Hant="最多100%%",
+            es="Hasta un 100%%",
+            ar="حتى 100%%",
         )
         self.assertFinds("write `%%`")
 
@@ -1731,6 +2602,7 @@ class CheckTests(unittest.TestCase):
             zh_Hans="最多快100%。",
             zh_Hant="最多快100%。",
             es="Hasta un 100% más rápido.",
+            ar="أسرع بنسبة تصل إلى 100%.",
         )
         self.assertEqual(self.problems(), [])
 
@@ -1740,6 +2612,7 @@ class CheckTests(unittest.TestCase):
             zh_Hans="最多快100%。",
             zh_Hant="最多快100%。",
             es="Hasta un 100% más rápido.",
+            ar="أسرع بنسبة تصل إلى 100%.",
         )
         self.assertFinds("write `%`")
 
@@ -1797,6 +2670,17 @@ class CheckTests(unittest.TestCase):
             any("is missing" in problem for problem in self.script.check(self.tree.root))
         )
 
+    def test_a_missing_background_catalog(self) -> None:
+        self.tree.write()
+        (self.tree.root / self.script.CATALOGS["Background"]).unlink()
+        self.assertTrue(
+            any("is missing" in problem for problem in self.script.check(self.tree.root))
+        )
+
+    def test_a_background_string_without_a_language(self) -> None:
+        del self.tree.string("Background", "Pause Android")["localizations"]["es"]
+        self.assertFinds("has no es translation")
+
     def test_a_jit_string_without_a_language(self) -> None:
         del self.tree.string("JIT", "Preparing JIT")["localizations"]["zh-Hant"]
         self.assertFinds("has no zh-Hant translation")
@@ -1817,13 +2701,17 @@ class CheckTests(unittest.TestCase):
 
     def test_an_english_text_that_a_catalog_translates(self) -> None:
         self.tree.files["Localizable"]["strings"]["JIT"] = entry(
-            ja="JIT", zh_Hans="即时编译", zh_Hant="即時編譯", es="compilación JIT"
+            ja="JIT",
+            zh_Hans="即时编译",
+            zh_Hant="即時編譯",
+            es="compilación JIT",
+            ar="التجميع الفوري JIT",
         )
         self.assertFinds("a catalog translates it")
 
     def test_a_note_with_the_text_of_an_english_text_translates_nothing(self) -> None:
         self.tree.files["WhatsNew"]["strings"]["JIT"] = entry(
-            ja="JIT", zh_Hans="JIT", zh_Hant="JIT", es="JIT"
+            ja="JIT", zh_Hans="JIT", zh_Hant="JIT", es="JIT", ar="JIT"
         )
         self.tree.whats_new[0]["entries"].append({"title": "JIT", "text": NOTE})
         self.tree.english_only["identical"].append(
@@ -1863,7 +2751,7 @@ class CheckTests(unittest.TestCase):
             self.tree.files["InfoPlist"]["strings"]["NSContactsUsageDescription"] = {
                 "localizations": {
                     "en": unit(entry_text),
-                    **{lang: unit(f"{lang}: {WORD_CONTACTS[lang]}") for lang in LANGS},
+                    **{lang: unit(tagged(lang, WORD_CONTACTS[lang])) for lang in LANGS},
                 }
             }
 
@@ -1910,7 +2798,7 @@ class CheckTests(unittest.TestCase):
 
     def test_a_whats_new_entry_that_is_no_note(self) -> None:
         self.tree.files["WhatsNew"]["strings"]["Removed note"] = entry(
-            ja="a", zh_Hans="b", zh_Hant="c", es="d"
+            ja="a", zh_Hans="b", zh_Hant="c", es="d", ar="e"
         )
         self.assertFinds("is no note of")
 
@@ -1933,10 +2821,38 @@ class CheckTests(unittest.TestCase):
         self.assertFinds("WhatsNewJIT.xcstrings")
         self.assertFinds("has no entry for the note 'A new JIT point'")
 
+    def test_a_note_of_the_background_file_needs_an_entry_in_its_own_table(self) -> None:
+        self.tree.whats_new_background[0]["entries"].append(
+            {"title": "More", "points": ["A new background point"]}
+        )
+        self.assertFinds("WhatsNewBackground.xcstrings")
+        self.assertFinds("has no entry for the note 'A new background point'")
+
+    def test_a_background_note_in_the_table_of_the_jit_file_is_no_note_of_it(self) -> None:
+        self.tree.files["WhatsNewJIT"]["strings"][BACKGROUND_NOTE] = {
+            "extractionState": "manual",
+            **entry(ja="a", zh_Hans="b", zh_Hant="c", es="d", ar="e"),
+        }
+        self.assertFinds("is no note of")
+
+    def test_the_additions_are_set_in_the_order_the_application_sets_them(self) -> None:
+        # The background file comes first: an entry of the JIT's file may follow one of its.
+        self.assertEqual(self.script.ADDITION_TABLES, ("WhatsNewBackground", "WhatsNewJIT"))
+        self.tree.whats_new = [{"build": 1, "entries": [{"id": "speed", "text": NOTE}]}]
+        self.tree.whats_new_background[0].update(
+            after="speed", entries=[{"id": "away", "text": BACKGROUND_NOTE}]
+        )
+        self.tree.whats_new_jit[0]["after"] = "away"
+        self.assertEqual(self.problems(), [])
+        # The other way round the JIT's entry would follow one that does not exist yet.
+        self.tree.whats_new_jit[0].update(after="speed")
+        self.tree.whats_new_background[0].update(after="jit")
+        self.assertFinds("`after` names 'jit'", "build 1")
+
     def test_a_jit_note_in_the_table_of_the_other_file_is_no_note_of_it(self) -> None:
         self.tree.files["WhatsNew"]["strings"][JIT_NOTE] = {
             "extractionState": "manual",
-            **entry(ja="a", zh_Hans="b", zh_Hant="c", es="d"),
+            **entry(ja="a", zh_Hans="b", zh_Hant="c", es="d", ar="e"),
         }
         self.assertFinds("is no note of")
 
@@ -1957,7 +2873,7 @@ class CheckTests(unittest.TestCase):
         note = "JIT does 100%% of the work."
         self.tree.files["WhatsNewJIT"]["strings"][note] = {
             "extractionState": "manual",
-            **entry(ja="a", zh_Hans="b", zh_Hant="c", es="d"),
+            **entry(ja="a", zh_Hans="b", zh_Hant="c", es="d", ar="e"),
         }
         self.tree.whats_new_jit[0]["entries"].append({"title": "More", "text": note})
         self.assertFinds("has `%%` in a table that is shown as written")
@@ -1991,6 +2907,7 @@ class SyncTests(unittest.TestCase):
         self,
         *keys: str,
         jit: tuple[str, ...] = ("Preparing JIT",),
+        background: tuple[str, ...] = ("Pause Android",),
         feedback: tuple[str, ...] = FEEDBACK_KEYS,
         follow: tuple[str, ...] = ("Follow developer on %@",),
         shortcuts: tuple[str, ...] = (PHRASE,),
@@ -2008,6 +2925,7 @@ class SyncTests(unittest.TestCase):
             "tables": {
                 "Localizable": table(keys),
                 "JIT": table(jit),
+                "Background": table(background),
                 "Feedback": table(feedback),
                 "FollowX": table(follow),
                 "AppShortcuts": [

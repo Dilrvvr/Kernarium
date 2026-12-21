@@ -13,7 +13,9 @@ this file owns what the host guarantees. Only the macOS launcher
 The library also owns launcher-set display density, the hardware timeout
 multiplier (`android_boot.hpp`), safe-mode boot selection, and the display
 edges argument (`androidboot.kernarium.edges=`, `android_display_edges.hpp`,
-golden vectors in `tests/unit/andarium/fixtures/edges-golden.txt`). A release's
+golden vectors in `tests/unit/andarium/fixtures/edges-golden.txt`) and the
+language argument (`androidboot.kernarium.language=`, `android_language.hpp`,
+golden tags in `tests/unit/andarium/fixtures/language-tags.txt`). A release's
 command line may not carry those prefixes, except legacy
 `androidboot.hw_timeout_multiplier=5` and `androidboot.serialno=umlandroid17`,
 which `readKernelCommandLine` drops.

@@ -69,7 +69,7 @@ struct HomeMenuTests {
     }
 
     /// The words of the menu are in every language the application ships: Info and Send feedback.
-    @Test(arguments: ["ja", "zh-Hans", "zh-Hant", "es"])
+    @Test(arguments: ["ja", "zh-Hans", "zh-Hant", "es", "ar"])
     func theMenuSaysItsItemsInEachLanguage(language: String) {
         func text(_ key: String.LocalizationValue, table: String? = nil) -> String {
             String(localized: LocalizedStringResource(key, table: table, locale: Locale(identifier: language), bundle: .main))

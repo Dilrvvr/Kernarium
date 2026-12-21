@@ -20,8 +20,11 @@
  * end of the table; 63 adds port forwarding; 64 adds the image data layout
  * to the boot request; 65 adds the image data layout mismatch result;
  * 66 adds capture_guest_frame at the end of the table; 67 adds
- * KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC to the Android host options. */
-#define KERNARIUM_RUNTIME_API_VERSION 67U
+ * KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC to the Android host options; 68
+ * adds android_language at the end of the boot request; 69 adds
+ * KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR to the Android host options;
+ * 70 adds settle_for_termination at the end of the table. */
+#define KERNARIUM_RUNTIME_API_VERSION 70U
 
 #if defined(__OBJC__)
 @class MTKView;
@@ -121,6 +124,17 @@ enum {
      * states it (Android's recovery has no fingerprint sensor), and the normal
      * boot after it states it again. */
     KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC = 1u << 6,
+    /* The application asks for wide colour (runtime API 69): the run's display
+     * states the Display P3 gamut and offers the 10-bit scanout, and the
+     * guest then composes in Display P3 at ten bits. The runtime decides once
+     * at the start, against the boot view's own screen (a Display P3 gamut)
+     * and the host (never the iOS Simulator); refused, or without the bit,
+     * the display and the guest are what they have always been, and the run's
+     * log says why. The bit is the run's, and each boot's mark says whether
+     * that boot has it: every boot but a recovery one states it (Android's
+     * recovery draws none), as for the fingerprint sensor, so a run that
+     * starts in recovery has it once it reboots to Android. */
+    KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR = 1u << 7,
 };
 
 /* What the camera does for an Android guest this run (runtime API 37), the
@@ -317,6 +331,21 @@ enum {
  * value; set_android_display_edges gives the boots of a restart theirs. A
  * recovery boot carries none, and a Linux guest ignores the field.
  *
+ * android_language (runtime API 68) is the language a new Android guest's Setup
+ * Wizard starts in: the tag Android itself stores when a person chooses the
+ * language in the wizard (for example en-US, zh-Hans-CN, ja), or null for none.
+ * It is a language of two or three lowercase letters, optionally followed by a
+ * script of four letters, the first a capital, and a region of two capital
+ * letters or three digits, each after a hyphen, in at most 12 characters
+ * (android_language.hpp states the form). The runtime reads it only from a
+ * request whose struct_size covers it, passes a valid tag as
+ * androidboot.kernarium.language to every boot of the run but a recovery boot,
+ * and drops anything else with a line on stderr: a language never fails a boot.
+ * The caller gives it only for a guest that has not finished its first start,
+ * and the guest takes it only while it has never run Android and holds no
+ * language of its own (android/lineage-24/README.md, "Language"); an Android
+ * that has been set up is never changed by it. A Linux guest ignores it.
+ *
  * stylus (runtime API 58) asks for the guest's stylus, a direct tablet device
  * that send_stylus feeds (darwin/device/input/README.md): a nonzero value adds
  * the device after every other device of every boot of the run, in either guest
@@ -360,6 +389,7 @@ typedef struct kernarium_runtime_boot {
     uint32_t data_gib;
     const char* seed_path;
     uint32_t data_layout;
+    const char* android_language;
 } kernarium_runtime_boot;
 
 /* The value of kernarium_runtime_boot.use_jit. */
@@ -690,6 +720,18 @@ typedef int (*kernarium_runtime_hold_gpu_when_idle_function)(
     uint32_t quiet_ms,
     uint32_t limit_ms,
     kernarium_runtime_gpu_idle_hold* report);
+/* Settles the host's GPU and video work for a process the system is about to
+ * end (the application's termination notification), after the guest has been
+ * quiesced: the guest's Venus queues stop taking work and finish what they
+ * hold, the GPU service holds its requests, the presentation's frames leave
+ * the GPU and the video encoder discovery stops, all within `bound_ms` (limited
+ * to 100 to 5000 ms) as the process's other ends that unwind nothing do. It
+ * runs once for the process; a later call finds nothing to do.
+ *
+ * Returns 1 when every device settled within the bound, 0 when the bound ran
+ * out or a drain was already under way, and -1 when the drain's thread could
+ * not start (nothing was waited for). The call waits on the caller's thread. */
+typedef int (*kernarium_runtime_settle_for_termination_function)(int bound_ms);
 /* Whether the guest's display is on: 1 while it has its primary scanout, 0
  * while it has none, as an Android screen that is off has not, and -1 when no
  * guest is running or its GPU has not started. A request the guest sent behind
@@ -1840,6 +1882,7 @@ typedef struct kernarium_runtime_api {
     kernarium_runtime_port_forward_states_function port_forward_states;
     kernarium_runtime_check_port_forwards_function check_port_forwards;
     kernarium_runtime_capture_guest_frame_function capture_guest_frame;
+    kernarium_runtime_settle_for_termination_function settle_for_termination;
 } kernarium_runtime_api;
 
 #if defined(__GNUC__)

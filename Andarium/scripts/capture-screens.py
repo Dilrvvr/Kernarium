@@ -16,7 +16,7 @@ from each image.
     capture-screens.py --list
 
 `--language` runs the Preview in one of Andarium's languages (en, zh-Hans,
-zh-Hant, ja, es): the launch carries `-AppleLanguages` and `-AppleLocale`, the
+zh-Hant, ja, es, ar): the launch carries `-AppleLanguages` and `-AppleLocale`, the
 file names and the manifest name the language, and the Simulator's own
 language stays as it is. Without it the Simulator's language decides.
 
@@ -90,8 +90,16 @@ SETTLED_FRACTION = 0.003
 # How long the Preview has, after a launch, to report that it is the app in front.
 FRONT_SECONDS = 10
 STATE_FILE = "capture-state.json"
-# The languages of the application and the locale each is shown with.
-LANGUAGES = {"en": "en_US", "zh-Hans": "zh_CN", "zh-Hant": "zh_TW", "ja": "ja_JP", "es": "es_ES"}
+# The languages of the application and the locale each is shown with (Arabic with the locale whose numbers
+# are Western digits, as the catalog writes them).
+LANGUAGES = {
+    "en": "en_US",
+    "zh-Hans": "zh_CN",
+    "zh-Hant": "zh_TW",
+    "ja": "ja_JP",
+    "es": "es_ES",
+    "ar": "ar_AE",
+}
 LOCK_FILE = ".capture.lock"
 
 
@@ -729,6 +737,26 @@ SHOTS: list[Shot] = [
     ),
     s("storage-resize", "Sheets", "resize", "The Resize sheet for the guest's storage."),
     s(
+        "profiles",
+        "Sheets",
+        "profiles",
+        "The Profiles sheet: each profile's root on a line with its snapshots on ticks off it, the one in use marked.",
+        "-machines",
+        "Work,Games",
+        "-machineInUse",
+        "Default",
+    ),
+    s(
+        "profiles-many",
+        "Sheets",
+        "profiles-many",
+        "The Profiles sheet with a long list of snapshots under the profile in use, folded after the first few.",
+        "-machines",
+        "Work,Games,Music",
+        "-machineInUse",
+        "Default",
+    ),
+    s(
         "system-edit",
         "Sheets",
         "system-edit",
@@ -807,7 +835,7 @@ SHOTS: list[Shot] = [
         "display-sheet",
         "Sheets",
         "display-sheet",
-        "The Display sheet, opened from Change, on a release that carries the display edges helper: Screen area with a picture, name and line for Safe area, Extend to bottom and Whole screen (ticked, the default), Resolution with the pixels each choice gives for that area, and the footer that a change takes effect at the next start.",
+        "The Display sheet, opened from Change, on a release that carries the display edges helper: Screen area with a picture, name and line for Safe area, Extend to bottom and Whole screen (ticked, the default), Resolution with the pixels each choice gives for that area, Color with the Wide color switch on (the default, on a screen that shows Display P3 and a release that offers it), and the footer that a change takes effect at the next start.",
         "-displayEdges",
         "1",
         dark=True,
@@ -831,6 +859,39 @@ SHOTS: list[Shot] = [
         "1",
         "-displayScale",
         "1.5",
+    ),
+    s(
+        "display-sheet-wide-off",
+        "Sheets",
+        "display-sheet-wide-off",
+        "The Display sheet of someone who turned Wide color off: its section below the resolutions, with its one-line note and the switch off.",
+        "-displayEdges",
+        "1",
+        dark=True,
+    ),
+    s(
+        "display-sheet-wide-screen",
+        "Sheets",
+        "display-sheet-wide-screen",
+        "The Display sheet on a screen that shows standard colors only: the Wide color switch is dimmed, shows the choice that is kept (on), and says why in the note's place.",
+        "-displayEdges",
+        "1",
+    ),
+    s(
+        "display-sheet-wide-release",
+        "Sheets",
+        "display-sheet-wide-release",
+        "The Display sheet on a release made before Wide color: the switch is dimmed and gives the same reason as a release without Screen area, that it needs a newer Android version.",
+        "-displayEdges",
+        "1",
+    ),
+    s(
+        "display-sheet-wide-simulator",
+        "Sheets",
+        "display-sheet-wide-simulator",
+        "The Display sheet in the iOS Simulator: the switch is dimmed and says it is not available there (only developers see it).",
+        "-displayEdges",
+        "1",
     ),
     s(
         "display-sheet-120-ipad-13",

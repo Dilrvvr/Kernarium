@@ -303,7 +303,7 @@ def estimate_arch(
     repository: arch_repo.Repository, arch: dict, hosts: dict, packages: Path, report: Report
 ) -> dict:
     """The download of a build: both roots' packages and signatures, the lists, the keyring, the host packages."""
-    base = inputs.package_list("base", packages)
+    base = inputs.image_packages(packages)
     builder = inputs.package_list("builder", packages)
     base_selection = arch_repo.resolve(repository, base)
     selection = arch_repo.resolve(repository, base + builder)

@@ -83,43 +83,65 @@ extension AppModel {
     /// the focus, and the bar asks for it once the sheet is gone (`KeyBarFocusReturn`).
     func settingsClosing() {
         session.reader.focusReturn.closing(canAsk: settingsKeyMayTakeFocus)
+        endKeyBarAskTimerIfOver()
     }
 
-    /// Settings' sheet is gone: VoiceOver's focus is taken to its key.
+    /// Settings' sheet is gone: the bar is asked to take VoiceOver's focus to its Settings key, through its
+    /// focus state (`SideKeysBar` follows `KeyBarFocusReturn.asking`), and the request is given its time.
     func settingsDismissed() {
         guard session.reader.focusReturn.closed(canAsk: settingsKeyMayTakeFocus) == .ask else { return }
-        askForSettingsKeyFocus()
+        startKeyBarAskTimer()
+    }
+
+    /// Settings' row opens a page on Android's screen and the sheet goes with it, in either order: VoiceOver's
+    /// focus is for the page, which the display takes as it does where Settings had not closed, and the bar
+    /// does not ask for the Settings key (`KeyBarFocusReturn.openingOnDisplay`).
+    func settingsOpensPageOnDisplay() {
+        session.reader.focusReturn.openingOnDisplay()
+        endKeyBarAskTimerIfOver()
     }
 
     /// Something covers Android's screen, VoiceOver went off, or the run ended: nothing takes VoiceOver's
     /// focus to the Settings key, and the display takes it as it does where Settings had not closed.
     func displayCovered() {
         session.reader.focusReturn.ended()
+        endKeyBarAskTimerIfOver()
     }
 
     /// VoiceOver's own notice of where its focus landed (`UIAccessibility.elementFocusedNotification`, from
-    /// the bar). A landing on Settings' key is kept to ask for it again, one on the display is the system's
-    /// focus coming after the request, and any other is the person's.
+    /// the bar): the display is where the system's focus goes as the sheet goes, and any other landing is
+    /// the person's, the Settings key's included. The system also posts the notice with no element, as VoiceOver
+    /// lets go of the one it had and a few milliseconds before the notice of the next landing; that is no
+    /// landing and ends no request.
     func voiceOverLanded(on element: Any?) {
         let current = session
-        // Settings' own sheet has a title of the same name, which goes with the sheet.
-        if !sessionSettingsOpen, KeyBarFocus.isSettingsKey(element), let key = element as? NSObject {
-            current.keyBarSettingsKey = key
-        }
         current.keyBarFocusOnVolume = KeyBarFocus.isVolumeKey(element)
-        let landing: KeyBarFocusReturn.Landing = KeyBarFocus.isDisplay(element) ? .display : .elsewhere
-        if current.reader.focusReturn.landed(landing) == .ask { askForSettingsKeyFocus() }
+        guard element != nil else { return }
+        current.reader.focusReturn.landed(KeyBarFocus.isDisplay(element) ? .display : .elsewhere)
+        endKeyBarAskTimerIfOver()
     }
 
-    /// Asks VoiceOver to move its focus to the bar's Settings key: by the element the notice of the person's
-    /// own landing on it named, or, where there is none, by the bar's focus state (`SideKeysBar`).
-    private func askForSettingsKeyFocus() {
+    /// The request is given `keyBarAskLimit` from its ask, however VoiceOver answers: it then ends as a landing
+    /// would end it, and the bar's focus state no longer names the key.
+    private func startKeyBarAskTimer() {
         let current = session
-        if let key = current.keyBarSettingsKey {
-            settingsKeyFocuser(key)
-        } else {
-            current.keyBarSettingsFocusRequests += 1
+        current.keyBarAskTimer?.cancel()
+        let limit = keyBarAskLimit
+        let sleep = keyBarAskSleep
+        current.keyBarAskTimer = Task { @MainActor [weak current] in
+            do { try await sleep(limit) } catch { return }
+            guard !Task.isCancelled, let current else { return }
+            current.keyBarAskTimer = nil
+            current.reader.focusReturn.expired()
         }
+    }
+
+    /// A request that is over, by a landing, a cover or another close, has no time left to run.
+    private func endKeyBarAskTimerIfOver() {
+        let current = session
+        guard !current.reader.focusReturn.asking else { return }
+        current.keyBarAskTimer?.cancel()
+        current.keyBarAskTimer = nil
     }
 
     /// The guest's shell, as the key bar's keys use it.

@@ -36,6 +36,9 @@ def load_harness():
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
     spec.loader.exec_module(module)
+    # What the host holds is not under test: an emulator another run left in the
+    # kernel's exit would refuse every guest this test starts.
+    sys.modules["guest"].process_states = lambda: []
     return module
 
 

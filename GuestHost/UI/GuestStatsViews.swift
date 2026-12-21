@@ -111,6 +111,9 @@ struct Sparkline: View {
             }
             .frame(maxHeight: .infinity, alignment: .bottom)
         }
+        // Time runs from the left to the right in every language: the newest
+        // bar is on the right, as the documentation above says.
+        .environment(\.layoutDirection, .leftToRight)
         // The figure beside it says the reading.
         .accessibilityHidden(true)
     }

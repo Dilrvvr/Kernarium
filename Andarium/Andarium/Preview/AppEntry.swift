@@ -280,13 +280,15 @@ struct AppEntry {
         CaptureState.begin(screen: screen)
         applyColorScheme()
         let lowSpace = lowSpace || ["create-low-space", "start-low-space", "home-low-space", "add-home-wait-space"].contains(screen)
+            || FailedStartPreview.lowSpaceScreens.contains(screen)
         let host = WhatsNewPreview.host(for: screen) ?? SnapshotPreview.host(for: screen)
             ?? PreviewData.host(
                 lowSpace: lowSpace, device: device ?? Self.screenDevices[screen],
                 entitlements: entitlements ?? Self.screenEntitlements[screen])
         var guest: Guest? = PreviewData.sampleGuest(on: host)
         if let memoryMiB { guest?.memoryMiB = memoryMiB }
-        if ["welcome", "welcome-menu", "welcome-entitlements", "create", "create-low-space"].contains(screen) {
+        if ["welcome", "welcome-menu", "welcome-entitlements", "create", "create-low-space"].contains(screen)
+            || FailedStartPreview.welcomeScreens.contains(screen) {
             guest = nil
         }
         let model = AppModel(
@@ -563,7 +565,8 @@ struct AppEntry {
              "session-network-wifi", "session-camera-notice", "session-camera-off-notice", "session-thermal-alert",
              "session-thermal-off", "session-location-off", "session-location-not-allowed",
              "session-location-services-off", "session-location-on", "session-notices", "session-clipboard-offer":
-            model.session.showStats = screen == "session-stats"
+            // `-statsOn YES` puts the statistics capsule over any of these screens.
+            model.session.showStats = screen == "session-stats" || UserDefaults.standard.bool(forKey: "statsOn")
             model.session.sideKeysOpen = ["session-open", "session-off", "session-left", "session-volume"].contains(screen)
             model.sessionPreset = SessionPreset(
                 volumePanel: screen == "session-volume",
@@ -748,10 +751,13 @@ struct AppEntry {
         if let jitStart { model.playJitStart(jitStart) }
         if let jitWaitEnds { model.playJitWaitEnds(after: jitWaitEnds) }
         HeatLimitPreview.apply(screen: screen, to: model)
+        WideColourPreview.apply(screen: screen, to: model)
         WhatsNewPreview.apply(screen: screen, to: model)
         UpdatePreview.apply(screen: screen, to: model)
         RootPreview.apply(screen: screen, to: model, freeze: freeze)
         FaceIDPreview.apply(screen: screen, to: model)
+        FailedStartPreview.apply(screen: screen, to: model)
+        AndroidTurnPreview.apply(to: model)
         #if FEEDBACK_MAIL
         FeedbackPreview.configure(screen: screen, model: model)
         #endif
@@ -942,7 +948,7 @@ struct AppEntry {
             // keeps its Cancel, which the alert covers.
             return BusyState(
                 title: String(localized: "Installing app"),
-                detail: "\(file) \u{00B7} \(Formats.size(bytes: PreviewData.sampleApkSizeBytes))",
+                detail: MixedDirectionText.line([file, Formats.size(bytes: PreviewData.sampleApkSizeBytes)]),
                 progress: 0.8, cancel: cancel
             )
         case "install-done":
@@ -969,7 +975,7 @@ struct AppEntry {
         default:
             return BusyState(
                 title: String(localized: "Installing app"),
-                detail: "\(file) \u{00B7} \(Formats.size(bytes: PreviewData.sampleApkSizeBytes))",
+                detail: MixedDirectionText.line([file, Formats.size(bytes: PreviewData.sampleApkSizeBytes)]),
                 progress: 0.45, cancel: cancel
             )
         }
@@ -1080,6 +1086,8 @@ struct AppEntry {
             await model.refreshCameraReserve().value
             model.sheet = .system
         case "display-sheet", "display-sheet-120", "display-sheet-120-on":
+            model.sheet = .display
+        case let name where WideColourPreview.sheetScreens.contains(name):
             model.sheet = .display
         case "home-mic-alert":
             model.setMicrophone(true)

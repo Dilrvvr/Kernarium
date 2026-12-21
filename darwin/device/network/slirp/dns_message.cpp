@@ -344,4 +344,16 @@ std::optional<std::vector<std::uint8_t>> cname_target(
 	return name;
 }
 
+std::uint16_t sibling_query_type(const Query &query, unsigned int aliases,
+				 std::uint16_t rcode) noexcept
+{
+	if (aliases != 0 || rcode != rcode_noerror || query.klass != class_in)
+		return 0;
+	if (query.type == type_a)
+		return type_aaaa;
+	if (query.type == type_aaaa)
+		return type_a;
+	return 0;
+}
+
 } // namespace uml::network::dns

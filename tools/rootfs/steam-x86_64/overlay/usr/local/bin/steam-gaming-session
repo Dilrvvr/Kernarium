@@ -14,8 +14,10 @@ if [ -e /usr/lib/dri/uml_drv_video.so ] && [ -e /dev/video-dec0 ]; then
     export LIBVA_DRIVERS_PATH=/usr/lib/dri
     export KERNARIUM_CEF_VAAPI=1
 fi
+# The apps Flatpak installs list themselves for Steam's "Add a Non-Steam Game" through their exported launchers.
+export XDG_DATA_DIRS="$HOME/.local/share/flatpak/exports/share:/var/lib/flatpak/exports/share:/usr/local/share:/usr/share"
 export XDG_SESSION_TYPE=wayland
 export XDG_CURRENT_DESKTOP=gamescope
 export XDG_SESSION_DESKTOP=gamescope
 export STEAM_COMPAT_CLIENT_INSTALL_PATH="$HOME/.local/share/Steam"
-exec dbus-run-session -- /usr/bin/gamescope -e -- python3 -B /usr/local/libexec/kernarium-steam.py
+exec dbus-run-session --config-file=/etc/dbus-1/gaming-session.conf -- /usr/bin/gamescope -e -- python3 -B /usr/local/libexec/kernarium-steam.py

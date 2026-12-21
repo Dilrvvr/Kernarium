@@ -11,19 +11,14 @@ import SwiftUI
 /// Android stops asking.
 struct FaceIDPromptSlot: View {
     @Environment(AppModel.self) private var model
-    /// Drawn turned with Android's screen (`FaceIDOverlay`), not in the notices' column.
-    var turned = false
 
     /// Whether the slot draws anything in the notices' column, for it to make room.
     static func showing(_ model: AppModel) -> Bool {
-        model.faceID.turn == .upright
-            && (model.faceID.failure != nil || model.faceID.request != nil)
+        model.faceID.failure != nil || model.faceID.request != nil
     }
 
     var body: some View {
-        if model.faceID.turn != .upright && !turned {
-            EmptyView()
-        } else if let failure = model.faceID.failure {
+        if let failure = model.faceID.failure {
             FaceIDNotice(failure: failure)
                 .transition(.move(edge: .top).combined(with: .opacity))
         } else if let request = model.faceID.request {
@@ -33,33 +28,6 @@ struct FaceIDPromptSlot: View {
                 .id(request.id)
                 .transition(.move(edge: .top).combined(with: .opacity))
         }
-    }
-}
-
-/// The control outside the notices' column: turned with Android's screen on
-/// an iPhone held sideways.
-struct FaceIDOverlay: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        let turn = model.faceID.turn
-        if turn != .upright, model.faceID.failure != nil || model.faceID.request != nil {
-            GeometryReader { geo in
-                FaceIDPromptSlot(turned: true)
-                    .padding(.top, keysAtTop(turn) ? ClosedKeysPlacement.size.width + 8 : 12)
-                    .padding(.horizontal, 16)
-                    .frame(width: geo.size.height, height: geo.size.width, alignment: .top)
-                    .rotationEffect(turn.angle)
-                    .position(x: geo.size.width / 2, y: geo.size.height / 2)
-            }
-        }
-    }
-
-    /// The closed side keys are on the edge that is the person's top: the control keeps clear of their
-    /// touch frame, which is drawn over it and would take a tap meant for it.
-    private func keysAtTop(_ turn: FaceIDTurn) -> Bool {
-        guard model.session.keysOnAnEdge, !model.keyBarShown else { return false }
-        return model.session.keysSide == (turn == .left ? .right : .left)
     }
 }
 
@@ -184,6 +152,7 @@ struct FaceIDBanner: View {
             .padding(-8)
             .accessibilityLabel(FaceIDWords.notNow)
             .accessibilityIdentifier("faceid-close")
+            .turnedReadingOrder(TurnedReadingRank.close)
         }
         .padding(.vertical, 10)
         .padding(.horizontal, 14)
@@ -192,6 +161,7 @@ struct FaceIDBanner: View {
         .padding(.horizontal, 24)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("faceid-banner")
+        .turnedSlot(.faceID)
         .interfaceFeedback(.impact(weight: .light), trigger: request.id)
     }
 
@@ -289,6 +259,7 @@ struct FaceIDNotice: View {
             .padding(-8)
             .accessibilityLabel(AndroidAppsWords.dismiss)
             .accessibilityIdentifier("faceid-notice-close")
+            .turnedReadingOrder(TurnedReadingRank.close)
         }
         .padding(.vertical, 12)
         .padding(.horizontal, 14)
@@ -297,5 +268,6 @@ struct FaceIDNotice: View {
         .padding(.horizontal, 24)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("faceid-notice")
+        .turnedSlot(.faceID)
     }
 }

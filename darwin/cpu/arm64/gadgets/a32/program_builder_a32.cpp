@@ -786,7 +786,15 @@ Translator::Result Translator::emit_double(const Instruction &in,
 		mode = 9;
 		word |= std::uint64_t{address} << 32;
 	} else {
-		const std::uintptr_t rn = source(o.n, scratch0);
+		/* A T32 STRD with the PC as its base stores at the word-aligned
+		 * PC, and the decoder drops its writeback. */
+		std::uintptr_t rn;
+		if (thumb_ && !load && o.n == 15) {
+			set_scratch(scratch0, pc_aligned());
+			rn = scratch0;
+		} else {
+			rn = source(o.n, scratch0);
+		}
 		word |= rn << 16;
 		/* The register forms are the A32 encodings with bit 22 clear. */
 		const bool by_register = !thumb_ && (in.word & (1U << 22)) == 0;
@@ -1105,6 +1113,8 @@ Translator::Result Translator::emit_system(const Instruction &in,
 			synchronize_ = true;
 		} else if (plan.sub == 0)
 			push_external(data_barrier[in.word & 15U]);
+		else if (plan.sub == 3)
+			push_external(synchronization_barrier[15]);
 		else
 			push_external(synchronization_barrier[in.word & 15U]);
 		return {};
@@ -1118,12 +1128,23 @@ Translator::Result Translator::emit_system(const Instruction &in,
 	case Family::msr: {
 		const unsigned mask = thumb_ ? in.word >> 10 & 3U :
 					       in.word >> 18 & 3U;
+		const bool x_field = ((thumb_ ? in.word >> 9 : in.word >> 17) & 1U) != 0 &&
+				     in.form != Form::MSR_i_A1_AS;
 		std::uintptr_t rn;
 		if (in.form == Form::MSR_i_A1_AS) {
 			set_scratch(scratch0, static_cast<std::uint32_t>(o.imm32));
 			rn = scratch0;
 		} else {
 			rn = static_cast<std::uintptr_t>(o.n) * 8U;
+		}
+		if (mask == 0 && !x_field)
+			return {};
+		if (x_field) {
+			/* The x field writes PSTATE.E from bit 9 of the value, which is not
+			 * implemented: a set bit is an undefined instruction. */
+			push(G::msr_endian_check);
+			push(rn);
+			push(key_);
 		}
 		if (mask == 0)
 			return {};
@@ -1154,6 +1175,15 @@ Translator::Result Translator::emit_system(const Instruction &in,
 		case SysReg::cntvct:
 			push(G::read_cntvct);
 			push(t | static_cast<std::uint64_t>(o.t2) * 8U << 8);
+			return {};
+		case SysReg::read_zero:
+			/* MRC to the PC transfers the flags: zero clears them. */
+			if (o.t == 15) {
+				push(G::zero_flags);
+				return {false, true};
+			}
+			push(G::read_zero);
+			push(t);
 			return {};
 		case SysReg::cp15_dsb:
 			push(G::cp15_dsb);
@@ -1303,53 +1333,11 @@ BuildOutput Translator::run()
 		}
 		next_key_ = key_advance(key_, length);
 		const FormPlan plan = kFormPlans[static_cast<std::size_t>(in.form)];
-		/* A coprocessor access the profile does not accept, and a
-		 * coprocessor instruction of an extension the profile lacks, are
-		 * undefined only when their condition passes (the pseudocode
-		 * tests ConditionPassed first). Every other undefined word is
-		 * undefined whatever the condition: the profile leaves it out at
-		 * decode time, it is unallocated, or it is UNPREDICTABLE, and
-		 * so is a coprocessor word the full profile finds UNPREDICTABLE
-		 * (an encoding that is only valid under AL). The decoder
-		 * reports an undefined word's condition as 14, so a conditional
-		 * one takes the word's own field. */
-		if (in.status == Status::undefined) {
-			unsigned cond = 14;
-			const Profile full;
-			if (thumb_) {
-				if (in.in_it && (in.reason == Reason::profile ||
-						 in.reason == Reason::feature)) {
-					const auto whole = decode_thumb(raw, it_, full);
-					if (whole.status != Status::undefined ||
-					    whole.reason != Reason::unpredictable)
-						cond = in.cond;
-				}
-			} else {
-				const bool coprocessor = (raw >> 25 & 7U) == 6U ||
-							 (raw >> 24 & 15U) == 14U;
-				if (coprocessor && (raw >> 28) < 14U &&
-				    (in.reason == Reason::profile ||
-				     in.reason == Reason::feature ||
-				     in.reason == Reason::unallocated)) {
-					const auto whole = decode_a32(raw, full);
-					if (whole.status != Status::undefined ||
-					    whole.reason != Reason::unpredictable)
-						cond = raw >> 28;
-				}
-			}
-			if (cond < 14) {
-				begin_instruction(cond);
-				push_external(uml_arm64_gadget_illegal);
-				push(key_);
-				it_ = it_.advance();
-				unit_ += length;
-				units_ = unit_;
-				++compiled_;
-				if (input_.single)
-					break;
-				continue;
-			}
-		}
+		/* An undefined word is the illegal-instruction exit whatever its
+		 * condition, as on a Cortex-A72: the profile leaves it out at
+		 * decode time, it is unallocated or UNPREDICTABLE, or its
+		 * extension is absent, and none of these is hidden by a failing
+		 * condition or an IT block. */
 		if (in.status == Status::undefined ||
 		    plan.family == Family::none || plan.family == Family::udf) {
 			units_ = unit_ + length;

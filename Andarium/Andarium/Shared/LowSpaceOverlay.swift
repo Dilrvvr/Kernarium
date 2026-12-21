@@ -20,30 +20,32 @@ struct LowSpaceOverlay: View {
     var body: some View {
         ZStack {
             Color.black.opacity(0.32).ignoresSafeArea()
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.title3)
-                        .foregroundStyle(Color.orange)
-                        .accessibilityHidden(true)
-                    Text(SpacePauseWords.title(pause).keepingTogether)
-                        .font(.title3.weight(.bold))
-                        .accessibilityAddTraits(.isHeader)
+            TurnedLayer(alignment: .center) {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.title3)
+                            .foregroundStyle(Color.orange)
+                            .accessibilityHidden(true)
+                        Text(SpacePauseWords.title(pause).keepingTogether)
+                            .font(.title3.weight(.bold))
+                            .accessibilityAddTraits(.isHeader)
+                    }
+                    Text(SpacePauseWords.detail(pause).keepingTogether)
+                        .font(.subheadline)
+                        .noticeLineColor()
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("space-pause-detail")
+                    buttons
                 }
-                Text(SpacePauseWords.detail(pause).keepingTogether)
-                    .font(.subheadline)
-                    .noticeLineColor()
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("space-pause-detail")
-                buttons
+                .padding(20)
+                .frame(maxWidth: sizeClass == .regular ? 520 : 380)
+                // The card over the session, on the notices' opaque backing: glass
+                // would show whatever Android draws behind it.
+                .noticeBacking(.rect(cornerRadius: 26))
+                .padding(24)
+                .onCardHalf()
             }
-            .padding(20)
-            .frame(maxWidth: sizeClass == .regular ? 520 : 380)
-            // The card over the session, on the notices' opaque backing: glass
-            // would show whatever Android draws behind it.
-            .noticeBacking(.rect(cornerRadius: 26))
-            .padding(24)
-            .onCardHalf()
         }
         .transition(.opacity)
         .accessibilityElement(children: .contain)

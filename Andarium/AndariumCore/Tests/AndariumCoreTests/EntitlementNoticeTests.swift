@@ -10,7 +10,7 @@ private final class Anchor {}
 /// The card's words in each language, looked up by language so the result does
 /// not depend on the machine the tests run on.
 private enum Say {
-    static let languages = ["en", "ja", "zh-Hans", "zh-Hant", "es"]
+    static let languages = ["en", "ja", "zh-Hans", "zh-Hant", "es", "ar"]
 
     static let resources: URL = Bundle(for: Anchor.self).bundleURL
         .deletingLastPathComponent().appendingPathComponent("AndariumCore_AndariumCore.bundle")
@@ -107,7 +107,7 @@ struct EntitlementNoticeTests {
         }
     }
 
-    @Test(arguments: ["ja", "zh-Hans", "zh-Hant", "es"])
+    @Test(arguments: ["ja", "zh-Hans", "zh-Hant", "es", "ar"])
     func everyWordIsTranslated(language: String) {
         for notice in [EntitlementNotice.increasedMemoryLimit, .extendedVirtualAddressing] {
             #expect(Say.title(notice, in: language) != Say.title(notice, in: "en"), "\(notice) title in \(language)")
@@ -213,14 +213,21 @@ struct RefusedStartNoticeTests {
     /// the device nor a "guest".
     @Test(arguments: Say.languages)
     func theTextPointsAtTheButtonAndNeverBlamesTheDevice(language: String) {
-        let device = ["en": "device", "ja": "デバイス", "zh-Hans": "设备", "zh-Hant": "裝置", "es": "dispositivo"]
+        let device = [
+            "en": "device", "ja": "デバイス", "zh-Hans": "设备", "zh-Hant": "裝置", "es": "dispositivo", "ar": "جهاز",
+        ]
+        // Arabic names the virtual machine "الجهاز الافتراضي", which holds the word for a device: the name is not
+        // the device.
+        let machine = "الجهاز الافتراضي"
         for notice in [EntitlementNotice.increasedMemoryLimit, .extendedVirtualAddressing] {
             for canLower in [false, true] {
                 let text = notice.refusalText(refusedMiB: 2560, canLowerMemory: canLower)
                 #expect(text == Say.refusalText(canLowerMemory: canLower, in: "en"))
                 let said = Say.refusalText(canLowerMemory: canLower, in: language)
                 #expect(said.contains(Say.label(in: language)), "\(language) does not name \(Say.label(in: language)): \(said)")
-                #expect(!said.localizedCaseInsensitiveContains(device[language]!), "\(said)")
+                #expect(
+                    !said.replacingOccurrences(of: machine, with: "").localizedCaseInsensitiveContains(
+                        device[language]!), "\(said)")
                 if language != "en" {
                     #expect(said != Say.refusalText(canLowerMemory: canLower, in: "en"), "\(language) is not translated")
                 }

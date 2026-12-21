@@ -28,22 +28,31 @@ public struct ReleaseBootOptions: Equatable, Sendable {
     /// an image made before the sensor does not name it.
     public var biometric: Bool
 
+    /// The release's composer takes wide colour (`androidboot.kernarium.wide_colour=1`,
+    /// `KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR`, runtime API 69) and asks for a
+    /// 10-bit client target with it: the application offers wide colour only
+    /// then, and an image made before it does not name it.
+    public var wideColour: Bool
+
     /// The names in android.boot_options.
     public static let safeModeName = "safe_mode"
     public static let edgesName = "edges"
     public static let clipboardName = "clipboard"
     public static let biometricName = "biometric"
+    public static let wideColourName = "wide_colour"
 
     /// The most names a list holds.
     static let limit = 8
 
     public init(
-        safeMode: Bool = false, edges: Bool = false, clipboard: Bool = false, biometric: Bool = false
+        safeMode: Bool = false, edges: Bool = false, clipboard: Bool = false, biometric: Bool = false,
+        wideColour: Bool = false
     ) {
         self.safeMode = safeMode
         self.edges = edges
         self.clipboard = clipboard
         self.biometric = biometric
+        self.wideColour = wideColour
     }
 
     /// The options the manifest's `android.boot_options` names. A name this
@@ -69,6 +78,6 @@ public struct ReleaseBootOptions: Equatable, Sendable {
         self.init(
             safeMode: seen.contains(Self.safeModeName),
             edges: seen.contains(Self.edgesName), clipboard: seen.contains(Self.clipboardName),
-            biometric: seen.contains(Self.biometricName))
+            biometric: seen.contains(Self.biometricName), wideColour: seen.contains(Self.wideColourName))
     }
 }

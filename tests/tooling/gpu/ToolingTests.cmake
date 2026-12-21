@@ -132,3 +132,43 @@ uml_add_tooling_test(
     LABELS gpu
     TIMEOUT 60
 )
+
+uml_add_tooling_test(
+    NAME vulkan-clipped-count
+    COMMAND ${Python3_EXECUTABLE}
+        ${PROJECT_SOURCE_DIR}/tests/tooling/gpu/test_vk_clipped_count.py
+    LABELS gpu;vulkan
+    TIMEOUT 120
+)
+
+uml_add_tooling_test(
+    NAME vulkan-image-copy
+    COMMAND ${Python3_EXECUTABLE}
+        ${PROJECT_SOURCE_DIR}/tests/tooling/gpu/test_vk_image_copy.py
+    LABELS gpu;vulkan
+    TIMEOUT 180
+)
+
+uml_add_tooling_test(
+    NAME vulkan-accel-build
+    COMMAND ${Python3_EXECUTABLE}
+        ${PROJECT_SOURCE_DIR}/tests/tooling/gpu/test_vk_accel_build.py
+    LABELS gpu;vulkan
+    TIMEOUT 180
+)
+
+uml_add_tooling_test(
+    NAME vulkan-handle-memory
+    COMMAND ${Python3_EXECUTABLE}
+        ${PROJECT_SOURCE_DIR}/tests/tooling/gpu/test_vk_handle_memory.py
+    LABELS gpu;vulkan
+    TIMEOUT 120
+)
+
+uml_add_tooling_test(
+    NAME vulkan-image-range
+    COMMAND ${Python3_EXECUTABLE}
+        ${PROJECT_SOURCE_DIR}/tests/tooling/gpu/test_vk_image_range.py
+    LABELS gpu;vulkan
+    TIMEOUT 180
+)

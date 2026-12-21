@@ -404,12 +404,15 @@ class TranslatedLibrariesTests(unittest.TestCase):
         strings = json.loads(CATALOG.read_text(encoding="utf-8"))["strings"]
         for key in (APPROVED_PARAGRAPH, ROW_TITLE):
             entry = strings[key]
-            self.assertEqual(sorted(entry["localizations"]), ["es", "ja", "zh-Hans", "zh-Hant"])
+            self.assertEqual(
+                sorted(entry["localizations"]), ["ar", "es", "ja", "zh-Hans", "zh-Hant"]
+            )
             for language, localization in entry["localizations"].items():
                 self.assertEqual(localization["stringUnit"]["state"], "translated", language)
                 self.assertTrue(localization["stringUnit"]["value"].strip(), language)
         # The paragraph names the row below it by its title, in each language's own words. The English and the
-        # Spanish end with it and a full stop; the Chinese and Japanese sentences go on after the quoted title.
+        # Spanish end with it and a full stop, the Arabic with it in « » and a full stop; the Chinese and Japanese
+        # sentences go on after the quoted title.
         self.assertTrue(APPROVED_PARAGRAPH.endswith(f"{ROW_TITLE}."))
         for language, title in strings[ROW_TITLE]["localizations"].items():
             paragraph = strings[APPROVED_PARAGRAPH]["localizations"][language]["stringUnit"][
@@ -420,6 +423,12 @@ class TranslatedLibrariesTests(unittest.TestCase):
         self.assertTrue(
             strings[APPROVED_PARAGRAPH]["localizations"]["es"]["stringUnit"]["value"].endswith(
                 f"{spanish}."
+            )
+        )
+        arabic = strings[ROW_TITLE]["localizations"]["ar"]["stringUnit"]["value"]
+        self.assertTrue(
+            strings[APPROVED_PARAGRAPH]["localizations"]["ar"]["stringUnit"]["value"].endswith(
+                f"\u00ab{arabic}\u00bb."
             )
         )
 

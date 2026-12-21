@@ -72,6 +72,14 @@ inline constexpr Feature features[] = {
      * port 706 for every enrolment and scan. */
     {"biometric", KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC, skuPrefix,
      "biometric"},
+    /* The display is a wide-colour one at ten bits: the guest's composer turns
+     * its colour policy on, asks for a 10-bit client target and shows each
+     * frame in the Display P3 colour space only when
+     * ro.boot.kernarium.wide_colour is true, and the display tells it the
+     * gamut and offers it the formats. A run the host did not grant it has no
+     * such property and runs as it always has. */
+    {"wide-colour", KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR,
+     "androidboot.kernarium.wide_colour=", "1"},
 };
 
 [[nodiscard]] constexpr bool singleBit(std::uint32_t value) noexcept
@@ -156,29 +164,55 @@ static_assert(distinctRows(features),
     return arguments;
 }
 
-/* The bits a boot carries, of the bits the run requested. A run asks for the
- * sensor once and every boot of it is told the ramdisk it actually has:
- * Android's recovery has no fingerprint sensor, and the normal boot a person
- * reboots into from it has the one the run asked for. */
+/* The bits that mark a boot as having a feature of the run, which a recovery
+ * boot never has: Android's recovery has no fingerprint sensor and draws no
+ * wide colour. */
+inline constexpr std::uint32_t notInRecovery =
+    KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC |
+    KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR;
+
+/* The bits a boot carries, of the bits the run requested. A run asks for a
+ * feature once and every boot of it is told what that boot actually has: a
+ * recovery boot has neither the sensor nor wide colour, and the normal boot a
+ * person reboots into from it has what the run was granted. */
 [[nodiscard]] constexpr std::uint32_t forBoot(
     std::uint32_t requested, bool recovery) noexcept
 {
-    return recovery ? requested & ~KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC
-                    : requested;
+    return recovery ? requested & ~notInRecovery : requested;
 }
 
-/* The command line of a boot, for a launcher that forwards the SKU argument as
- * its run was given it (the macOS launcher): the SKU carries only the features
- * `forBoot` leaves the boot, so a recovery boot is never told the sensor
- * whatever the run's argument says. A SKU left with no value is no argument,
- * and a value that no row names stays. */
+/* The bits a run keeps once the display answered the request for wide colour:
+ * all of them when the display granted it (`NativeDisplay::grantedWideColour`)
+ * or the run did not ask, and without the wide-colour bit when it did not, so
+ * that no boot's command line carries a mark for a display the run did not
+ * get. */
+[[nodiscard]] constexpr std::uint32_t afterWideColourGrant(
+    std::uint32_t requested, bool granted) noexcept
+{
+    return granted ? requested
+                   : requested & ~KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR;
+}
+
+/* The command line of a boot, for a launcher that forwards the arguments as
+ * its run was given them (the macOS launcher): the SKU carries only the
+ * features `forBoot` leaves the boot, and an argument of a row `forBoot`
+ * takes from the boot is dropped, so a recovery boot is never told the sensor
+ * or wide colour whatever the run's arguments say. A SKU left with no value
+ * is no argument, and a value that no row names stays. */
 [[nodiscard]] inline std::vector<std::string> argumentsForBoot(
     std::vector<std::string> arguments, bool recovery, std::span<const Feature> table = features) {
     const std::uint32_t carried = forBoot(knownBits(table), recovery);
     std::vector<std::string> command;
     for (std::string& argument : arguments) {
         if (!argument.starts_with(skuPrefix)) {
-            command.push_back(std::move(argument));
+            bool leftOut = false;
+            for (const Feature& feature : table)
+                leftOut = leftOut ||
+                    (feature.argumentPrefix != skuPrefix &&
+                     (carried & feature.bit) == 0 &&
+                     argument.starts_with(feature.argumentPrefix));
+            if (!leftOut)
+                command.push_back(std::move(argument));
             continue;
         }
         std::string kept;

@@ -31,7 +31,7 @@ struct LocationNoticeBanner: View {
                 }
                 HStack(spacing: 8) {
                     Button(cause == .off ? LocationNoticeWords.turnOn : LocationNoticeWords.openSettings, action: fix)
-                        .noticePrimaryButton()
+                        .noticePrimaryButton(first: true)
                         .accessibilityHint(cause == .off ? LocationNoticeWords.turnOnHint : LocationNoticeWords.openSettingsHint)
                         .accessibilityIdentifier(cause == .off ? "location-notice-turn-on" : "location-notice-settings")
                     Button(action: notNow) { Text(LocationNoticeWords.notNow).noticeButtonWords() }
@@ -48,6 +48,7 @@ struct LocationNoticeBanner: View {
         .padding(.horizontal, 24)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("location-notice")
+        .turnedSlot(.location)
     }
 }
 
@@ -77,5 +78,6 @@ struct LocationOnBanner: View {
         .padding(.horizontal, 24)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("location-notice-on")
+        .turnedSlot(.locationOn)
     }
 }

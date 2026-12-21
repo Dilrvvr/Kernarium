@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// The person at the screen is the administrator of this system (sudoers gives the same without a
+// password), and nothing here could show a password prompt that anyone could answer: every
+// authorisation of a local, active session of the wheel group is granted. This covers the switch
+// between Steam and the desktop, NetworkManager, disks and Flatpak's installations. That is intended: one
+// user, no password, the person's own system.
+polkit.addRule(function(action, subject) {
+    if (subject["local"] && subject.active && subject.isInGroup("wheel")) {
+        return polkit.Result.YES;
+    }
+});
+
+// A Flatpak app runs in a scope of the user's service manager, outside the login session, so the store's
+// own installs, updates, removals and appstream updates are no session's. They alone are granted to the
+// image's account without a session; every other Flatpak action, and everything else, is not.
+var storeActions = {
+    "org.freedesktop.Flatpak.app-install": true,
+    "org.freedesktop.Flatpak.runtime-install": true,
+    "org.freedesktop.Flatpak.app-update": true,
+    "org.freedesktop.Flatpak.runtime-update": true,
+    "org.freedesktop.Flatpak.app-uninstall": true,
+    "org.freedesktop.Flatpak.runtime-uninstall": true,
+    "org.freedesktop.Flatpak.appstream-update": true,
+    "org.freedesktop.Flatpak.metadata-update": true
+};
+polkit.addRule(function(action, subject) {
+    if (storeActions[action.id] === true && subject.user === "deck" && subject.isInGroup("wheel")) {
+        return polkit.Result.YES;
+    }
+});

@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fcntl.h>
+#include <functional>
 #include <new>
 #include <optional>
 #include <source_location>
@@ -27,6 +28,7 @@
 #include <sys/event.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <thread>
 #include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
@@ -248,6 +250,10 @@ public:
             return static_cast<std::uint32_t>(entry.first >> 8U) == contextId;
         });
         ++destroyContextCount;
+        /* Only a request to the render server: the worker's own teardown
+         * runs on after this returns. */
+        if (holdTeardown)
+            ++heldWorkers;
     }
 
     [[nodiscard]] int submit(
@@ -470,6 +476,11 @@ public:
         texture = {};
         if (!nativeResourceAvailable)
             return ENOTSUP;
+        /* A driver thread that has not come to the resource's commands. */
+        if (nativeTextureBusy) {
+            ++nativeTextureBusyCount;
+            return EAGAIN;
+        }
         /* A blob reports the GL texture its Virgl context created, which
          * the test describes; a classic resource reports its own. */
         const auto native = nativeTextures.find(resourceId);
@@ -481,6 +492,23 @@ public:
         lastTextureResource = resourceId;
         ++resourceMetalTextureCount;
         return 0;
+    }
+
+    /* The export that waits for the work on the texture: the texture is
+     * there when it returns, whatever the context's driver thread was doing. */
+    int resourceMetalTextureWaiting(
+        std::uint32_t resourceId,
+        VirglRenderer::NativeTexture& texture) noexcept override
+    {
+        ++waitingTextureCount;
+        if (waitStaysBusy) {
+            texture = {};
+            return EAGAIN;
+        }
+        const bool wasBusy = std::exchange(nativeTextureBusy, false);
+        const int result = resourceMetalTexture(resourceId, texture);
+        nativeTextureBusy = wasBusy;
+        return result;
     }
 
     PresentOutcome presentMetal(
@@ -584,6 +612,72 @@ public:
     {
         resources.erase(resourceId);
         ++unrefResourceCount;
+    }
+
+    [[nodiscard]] int quiesce(
+        std::chrono::milliseconds timeout) noexcept override
+    {
+        ++quiesceCount;
+        quiesceTimeouts.push_back(timeout);
+        std::this_thread::sleep_for(quiesceDelay);
+        unrefsAtQuiesce = unrefResourceCount;
+        destroysAtQuiesce = destroyContextCount;
+        return quiesceResult;
+    }
+
+    [[nodiscard]] int quiesceVenus(
+        std::chrono::milliseconds timeout) noexcept override
+    {
+        ++quiesceVenusCount;
+        quiesceVenusTimeouts.push_back(timeout);
+        glQuiescesAtVenus = quiesceCount;
+        unrefsAtQuiesceVenus = unrefResourceCount;
+        destroysAtQuiesceVenus = destroyContextCount;
+        return quiesceVenusResult;
+    }
+
+    void setVenusTeardownDeadline(
+        std::chrono::milliseconds limit) noexcept override
+    {
+        if (limit > std::chrono::milliseconds::zero()) {
+            quiescesAtArming = quiesceCount + quiesceVenusCount;
+            teardownArmed = true;
+            teardownDeadline = std::chrono::steady_clock::now() + limit;
+        } else {
+            destroysAtDeadline = destroyContextCount;
+            waitsAtDisarm = teardownWaitCount;
+            teardownArmed = false;
+        }
+        teardownDeadlines.push_back(limit);
+    }
+
+    /* The render server's answer: the workers of the contexts destroyed end
+     * when the test lets them, and a worker that honours the deadline ends
+     * when the one that is armed passes, as a Venus device's teardown gives
+     * up its wait for its queues. */
+    [[nodiscard]] int waitContextTeardown(
+        std::chrono::milliseconds timeout) noexcept override
+    {
+        ++teardownWaitCount;
+        teardownWaitBudgets.push_back(timeout);
+        armedAtTeardownWait = teardownArmed;
+        destroysAtTeardownWait = destroyContextCount;
+        if (teardownWaitResult != 0)
+            return teardownWaitResult;
+        const auto end = std::chrono::steady_clock::now() + timeout;
+        while (heldWorkers != 0) {
+            const auto now = std::chrono::steady_clock::now();
+            if (workersReleased ||
+                (workersHonourDeadline && teardownArmed &&
+                    now >= teardownDeadline)) {
+                heldWorkers = 0;
+                break;
+            }
+            if (now >= end)
+                return ETIMEDOUT;
+            std::this_thread::sleep_for(std::chrono::milliseconds {1});
+        }
+        return 0;
     }
 
     [[nodiscard]] std::uint64_t resourceStorageBytes(
@@ -694,6 +788,45 @@ public:
     unsigned createContextCount {};
     std::uint32_t lastContextFlags {};
     unsigned destroyContextCount {};
+    /* The renderer's settling of the contexts' work: how often it was asked,
+     * for how long, what had been released by then, and its answer. */
+    unsigned quiesceCount {};
+    std::vector<std::chrono::milliseconds> quiesceTimeouts;
+    unsigned unrefsAtQuiesce {};
+    unsigned destroysAtQuiesce {};
+    int quiesceResult {};
+    std::chrono::milliseconds quiesceDelay {};
+    /* The same for the Venus contexts' fenced work, and how often the GL
+     * settling had been asked for by then. */
+    unsigned quiesceVenusCount {};
+    /* The teardown deadline of the Venus devices: each arming or disarming
+     * (zero), and what had been done by then. */
+    std::vector<std::chrono::milliseconds> teardownDeadlines;
+    unsigned destroysAtDeadline {};
+    /* The wait for the render server to have ended the destroyed contexts:
+     * how often, for how long, whether the deadline was armed and what had
+     * been destroyed by then, how many waits had been made when it was
+     * disarmed, and the answer when the test forces one. */
+    unsigned teardownWaitCount {};
+    std::vector<std::chrono::milliseconds> teardownWaitBudgets;
+    bool armedAtTeardownWait {};
+    unsigned destroysAtTeardownWait {};
+    unsigned waitsAtDisarm {};
+    int teardownWaitResult {};
+    /* Workers left by destroyed contexts (holdTeardown): they end when
+     * released, or, if they honour the deadline, when it passes. */
+    bool holdTeardown {};
+    bool workersHonourDeadline {};
+    bool workersReleased {};
+    unsigned heldWorkers {};
+    bool teardownArmed {};
+    std::chrono::steady_clock::time_point teardownDeadline {};
+    unsigned quiescesAtArming {};
+    std::vector<std::chrono::milliseconds> quiesceVenusTimeouts;
+    unsigned unrefsAtQuiesceVenus {};
+    unsigned destroysAtQuiesceVenus {};
+    unsigned glQuiescesAtVenus {};
+    int quiesceVenusResult {};
     unsigned submitCount {};
     unsigned createResourceCount {};
     unsigned transferCount {};
@@ -707,6 +840,11 @@ public:
     const std::uint8_t* lastReadDestination {};
     std::uint8_t readResourceTag {0x5aU};
     unsigned resourceMetalTextureCount {};
+    bool nativeTextureBusy {};
+    unsigned nativeTextureBusyCount {};
+    unsigned waitingTextureCount {};
+    /* The wait gives up after its bound with the work still on the GPU. */
+    bool waitStaysBusy {};
     unsigned directPresentationCount {};
     unsigned directPresentationDropCount {};
     unsigned cpuFallbackFrameCount {};
@@ -1636,6 +1774,55 @@ void blobCommandsAllocateBeforeCommitAndRetry()
     completeAction(device);
 }
 
+/* What the release of a resource would end beyond the resource, for the
+ * order of requests that wait (parkVerdict): the mapping of a blob in the
+ * host-visible aperture from the request that maps it until the one that
+ * unmaps it is done; nothing of a resource that is not mapped, or not made.
+ * Mutant: the effects stay empty, or follow the mapping state only once it
+ * is mapped. */
+void releaseEffectsNameWhatAReleaseWouldEnd()
+{
+    FakeGpuDependencies dependencies;
+    VirtioGpuDevice device {dependencies, noGuestReads, noGuestMappings};
+    const auto context = createContext(0x921, protocol::venusCapsetId);
+    requireOk(device, requestBytes(context));
+
+    auto create = newRequest<protocol::GpuResourceCreateBlob>(
+        GpuCommand::resourceCreateBlob);
+    create.header.contextId = context.header.contextId;
+    create.resourceId = 0x922;
+    create.memory = protocol::blobMemoryHost3d;
+    create.flags = protocol::blobFlagMappable;
+    create.size = protocol::hostVisibleSharedMemoryAlignment;
+    requireOk(device, requestBytes(create));
+    const auto aperture = [&] {
+        return device.releaseEffects(create.resourceId).aperture;
+    };
+    const auto scanout = [&] {
+        return device.releaseEffects(create.resourceId).scanout;
+    };
+    require(!aperture() && !scanout(), "a blob not mapped has effects to release");
+    require(!device.releaseEffects(0x923).aperture &&
+                !device.releaseEffects(0).scanout,
+            "a resource that is not made has effects to release");
+
+    auto map = newRequest<protocol::GpuResourceMapBlob>(
+        GpuCommand::resourceMapBlob);
+    map.resourceId = create.resourceId;
+    requireResponse(device, requestBytes(map), protocol::GpuResponse::okMapInfo);
+    require(aperture(), "a blob that is being mapped has no mapping to end");
+    completeAction(device);
+    require(aperture(), "a blob that is mapped has no mapping to end");
+
+    auto unmap = newRequest<protocol::GpuResourceUnmapBlob>(
+        GpuCommand::resourceUnmapBlob);
+    unmap.resourceId = create.resourceId;
+    requireOk(device, requestBytes(unmap));
+    require(aperture(), "a blob that is being unmapped has no mapping to end");
+    completeAction(device);
+    require(!aperture(), "a blob that was unmapped still has a mapping to end");
+}
+
 /* A blob the host had no memory to create is answered as out of memory, not
  * as a blob described wrongly, and counted for the application's notice;
  * nothing of it stays behind, and the same blob can be created once there is
@@ -2460,6 +2647,291 @@ void rendererExecutionFailuresPreserveDeviceState()
     require(dependencies.clearCount == clearsBeforeUnref + 1);
 }
 
+/* A flush of a Virgl scanout whose texture a context's driver thread has not
+ * finished (the renderer answers EAGAIN) neither waits nor reads the
+ * resource back: the display keeps the picture it has, the answer is
+ * success, and the device holds the flush as pending work that its poll
+ * shows once the texture is ready. Flushes that come meanwhile add their
+ * damage to it; a flush that finds the texture ready shows itself and ends
+ * it; a change of the scanout, a reset and the resource's removal drop it.
+ * The last picture is the newest one flushed, never an older one.
+ * Mutants: EAGAIN falls to the readback; the poll does not retry; the
+ * damage of a second flush replaces the first; a ready flush leaves the old
+ * flush pending, which a later poll then shows over it; a ready flush shows
+ * its own damage alone; a scanout change leaves it pending. */
+void aTextureNotYetReadyKeepsThePictureUntilItIs()
+{
+    FakeGpuDependencies dependencies;
+    VirtioGpuDevice device {dependencies, noGuestReads, noGuestMappings};
+    const auto resource = create3d(0x31, 16, 16);
+    requireOk(device, requestBytes(resource));
+    auto scanout = newRequest<protocol::GpuSetScanout>(GpuCommand::setScanout);
+    scanout.rectangle = {.x = 0, .y = 0, .width = 16, .height = 16};
+    scanout.scanoutId = protocol::primaryScanoutId;
+    scanout.resourceId = resource.resourceId;
+    requireOk(device, requestBytes(scanout));
+    dependencies.nativeResourceAvailable = true;
+    dependencies.directPresentationEnabled = true;
+
+    auto flush = newRequest<protocol::GpuResourceFlush>(
+        GpuCommand::resourceFlush);
+    flush.resourceId = resource.resourceId;
+    flush.rectangle = {.x = 0, .y = 0, .width = 8, .height = 8};
+
+    require(!device.hasPendingScanout());
+    device.pollPendingScanout();
+    require(dependencies.resourceMetalTextureCount == 0 &&
+        dependencies.nativeTextureBusyCount == 0,
+        "a poll with nothing pending asked the renderer");
+
+    /* Busy: success for the guest, and nothing for the display. */
+    dependencies.nativeTextureBusy = true;
+    requireOk(device, requestBytes(flush));
+    require(dependencies.nativeTextureBusyCount == 1);
+    require(dependencies.directPresentationCount == 0);
+    require(dependencies.readResourceCount == 0 &&
+        dependencies.displayUpdateCount == 0 &&
+        dependencies.cpuFallbackFrameCount == 0,
+        "a texture that was not ready was read back");
+    require(device.hasPendingScanout());
+    require(device.rendererHasPendingWork());
+
+    /* Still busy at the poll: still held, and still nothing shown. */
+    device.pollPendingScanout();
+    require(dependencies.nativeTextureBusyCount == 2);
+    require(device.hasPendingScanout());
+    require(dependencies.directPresentationCount == 0);
+
+    /* Another flush meanwhile adds its damage. */
+    flush.rectangle = {.x = 8, .y = 8, .width = 8, .height = 8};
+    requireOk(device, requestBytes(flush));
+    require(dependencies.nativeTextureBusyCount == 3);
+    require(dependencies.directPresentationCount == 0);
+
+    /* Ready: the poll shows the picture, with both flushes' damage. */
+    dependencies.nativeTextureBusy = false;
+    device.pollPendingScanout();
+    require(dependencies.directPresentationCount == 1);
+    require(dependencies.lastMetalScanout.damageX == 0 &&
+        dependencies.lastMetalScanout.damageY == 0 &&
+        dependencies.lastMetalScanout.damageWidth == 16 &&
+        dependencies.lastMetalScanout.damageHeight == 16,
+        "the pending flush lost the damage of a flush that came meanwhile");
+    require(dependencies.readResourceCount == 0);
+    require(!device.hasPendingScanout());
+    require(!device.rendererHasPendingWork());
+    device.pollPendingScanout();
+    require(dependencies.directPresentationCount == 1,
+        "a flush that was shown was shown again");
+
+    /* A flush that finds the texture ready shows itself at once, with the
+     * damage of the flush that was held, and ends what was pending: the older
+     * flush is not shown over it later, and what it changed is not lost. */
+    flush.rectangle = {.x = 0, .y = 0, .width = 4, .height = 4};
+    dependencies.nativeTextureBusy = true;
+    requireOk(device, requestBytes(flush));
+    require(device.hasPendingScanout());
+    dependencies.nativeTextureBusy = false;
+    flush.rectangle = {.x = 4, .y = 4, .width = 4, .height = 4};
+    requireOk(device, requestBytes(flush));
+    require(dependencies.directPresentationCount == 2);
+    require(dependencies.lastMetalScanout.damageX == 0 &&
+        dependencies.lastMetalScanout.damageY == 0 &&
+        dependencies.lastMetalScanout.damageWidth == 8 &&
+        dependencies.lastMetalScanout.damageHeight == 8,
+        "the flush that found the texture ready lost the damage of the flush "
+        "that was held");
+
+    require(!device.hasPendingScanout());
+    device.pollPendingScanout();
+    require(dependencies.directPresentationCount == 2,
+        "an older flush was shown over a newer one");
+
+    /* A new scanout, a cleared one and a reset each drop what is pending. */
+    dependencies.nativeTextureBusy = true;
+    requireOk(device, requestBytes(flush));
+    require(device.hasPendingScanout());
+    requireOk(device, requestBytes(scanout));
+    require(!device.hasPendingScanout(),
+        "a scanout change left the old flush pending");
+    requireOk(device, requestBytes(flush));
+    require(device.hasPendingScanout());
+    auto disable = scanout;
+    disable.resourceId = protocol::invalidResourceId;
+    requireOk(device, requestBytes(disable));
+    require(!device.hasPendingScanout());
+    requireOk(device, requestBytes(scanout));
+    requireOk(device, requestBytes(flush));
+    require(device.hasPendingScanout());
+    device.reset();
+    require(!device.hasPendingScanout());
+    dependencies.nativeTextureBusy = false;
+    const auto presentsBeforeEnd = dependencies.directPresentationCount;
+    device.pollPendingScanout();
+    require(dependencies.directPresentationCount == presentsBeforeEnd,
+        "a dropped flush was shown");
+
+    /* A resource that cannot be shown as a texture is read back when it is
+     * not busy: the busy answer does not change that path. */
+    FakeGpuDependencies readbackDependencies;
+    VirtioGpuDevice readbackDevice {
+        readbackDependencies, noGuestReads, noGuestMappings};
+    requireOk(readbackDevice, requestBytes(resource));
+    requireOk(readbackDevice, requestBytes(scanout));
+    flush.rectangle = {.x = 0, .y = 0, .width = 4, .height = 4};
+    requireOk(readbackDevice, requestBytes(flush));
+    require(readbackDependencies.readResourceCount == 1);
+    require(!readbackDevice.hasPendingScanout());
+}
+
+/* A guest that draws into the scanout it shows and flushes it again before
+ * the last picture was ready is never found idle by the poll, and would show
+ * nothing. Once the same picture has been held for 100 ms, the flush that
+ * finds it busy waits for the texture, once, and shows it. The poll never
+ * waits: it runs on the thread that serves every guest. The clock starts at
+ * the first flush that held the picture, not at the latest, and a picture that
+ * was shown starts it over.
+ * The picture that was waited for shows what the held flushes changed too.
+ * Mutants: the first flush waits; the wait comes from the poll; every flush
+ * that finds the picture held restarts the clock; a shown picture leaves the
+ * clock running for the next; the shown damage is the last flush's alone. */
+void aPictureHeldForTooLongIsWaitedFor()
+{
+    FakeGpuDependencies dependencies;
+    VirtioGpuDevice device {dependencies, noGuestReads, noGuestMappings};
+    const auto resource = create3d(0x31, 16, 16);
+    requireOk(device, requestBytes(resource));
+    auto scanout = newRequest<protocol::GpuSetScanout>(GpuCommand::setScanout);
+    scanout.rectangle = {.x = 0, .y = 0, .width = 16, .height = 16};
+    scanout.scanoutId = protocol::primaryScanoutId;
+    scanout.resourceId = resource.resourceId;
+    requireOk(device, requestBytes(scanout));
+    dependencies.nativeResourceAvailable = true;
+    dependencies.directPresentationEnabled = true;
+    auto flush = newRequest<protocol::GpuResourceFlush>(
+        GpuCommand::resourceFlush);
+    flush.resourceId = resource.resourceId;
+    flush.rectangle = {.x = 0, .y = 0, .width = 8, .height = 8};
+    const auto patience = std::chrono::milliseconds {150};
+
+    dependencies.nativeTextureBusy = true;
+    requireOk(device, requestBytes(flush));
+    requireOk(device, requestBytes(flush));
+    require(dependencies.nativeTextureBusyCount == 2 &&
+        dependencies.waitingTextureCount == 0,
+        "a flush waited for a picture that had only just been held");
+    require(device.hasPendingScanout());
+
+    std::this_thread::sleep_for(patience);
+    device.pollPendingScanout();
+    require(dependencies.waitingTextureCount == 0 &&
+        dependencies.directPresentationCount == 0,
+        "the poll waited for a picture, on the thread that serves every guest");
+    require(device.hasPendingScanout());
+    /* The poll holding it again did not restart the clock. The flush that
+     * waits changed another corner. */
+    flush.rectangle = {.x = 8, .y = 8, .width = 8, .height = 8};
+    requireOk(device, requestBytes(flush));
+    require(dependencies.waitingTextureCount == 1,
+        "a flush that found the picture held for too long did not wait for it");
+    require(dependencies.directPresentationCount == 1 &&
+        !device.hasPendingScanout(),
+        "the picture that was waited for was not shown");
+    require(dependencies.lastMetalScanout.damageX == 0 &&
+        dependencies.lastMetalScanout.damageY == 0 &&
+        dependencies.lastMetalScanout.damageWidth == 16 &&
+        dependencies.lastMetalScanout.damageHeight == 16,
+        "the picture that was waited for left out what the held flushes changed");
+    flush.rectangle = {.x = 0, .y = 0, .width = 8, .height = 8};
+
+    /* Shown: the next picture that is held starts a clock of its own. */
+    requireOk(device, requestBytes(flush));
+    requireOk(device, requestBytes(flush));
+    require(dependencies.waitingTextureCount == 1 &&
+        dependencies.directPresentationCount == 1,
+        "a flush waited for a picture that had only just been held");
+    require(device.hasPendingScanout());
+}
+
+/* The wait for a picture that is held too long is bounded, and a picture that
+ * the GPU has not finished by then stays held, as it was: nothing is shown,
+ * nothing is read back, and the damage of every flush is kept for the picture
+ * that is shown in the end. The next wait is a patience away, not the next
+ * flush: a guest that keeps its only picture busy and flushes all the time
+ * costs the thread that serves every guest one bounded wait in a patience,
+ * not one in each flush.
+ * Mutants: a wait that finds the picture busy is read back or shown; it drops
+ * the held damage or the flush; the clock is not started over, so the next
+ * flush waits again. */
+void aWaitThatFindsThePictureBusyLeavesItHeld()
+{
+    FakeGpuDependencies dependencies;
+    VirtioGpuDevice device {dependencies, noGuestReads, noGuestMappings};
+    const auto resource = create3d(0x31, 16, 16);
+    requireOk(device, requestBytes(resource));
+    auto scanout = newRequest<protocol::GpuSetScanout>(GpuCommand::setScanout);
+    scanout.rectangle = {.x = 0, .y = 0, .width = 16, .height = 16};
+    scanout.scanoutId = protocol::primaryScanoutId;
+    scanout.resourceId = resource.resourceId;
+    requireOk(device, requestBytes(scanout));
+    dependencies.nativeResourceAvailable = true;
+    dependencies.directPresentationEnabled = true;
+    auto flush = newRequest<protocol::GpuResourceFlush>(
+        GpuCommand::resourceFlush);
+    flush.resourceId = resource.resourceId;
+    const auto patience = std::chrono::milliseconds {150};
+
+    dependencies.nativeTextureBusy = true;
+    dependencies.waitStaysBusy = true;
+    flush.rectangle = {.x = 0, .y = 0, .width = 8, .height = 8};
+    requireOk(device, requestBytes(flush));
+    std::this_thread::sleep_for(patience);
+
+    /* The wait is made, finds the work still on the GPU, and the picture stays
+     * held with what this flush changed too. */
+    flush.rectangle = {.x = 8, .y = 0, .width = 8, .height = 8};
+    requireOk(device, requestBytes(flush));
+    require(dependencies.waitingTextureCount == 1,
+        "a flush that found the picture held for too long did not wait");
+    require(device.hasPendingScanout() &&
+        dependencies.directPresentationCount == 0 &&
+        dependencies.readResourceCount == 0 &&
+        dependencies.displayUpdateCount == 0 &&
+        dependencies.cpuFallbackFrameCount == 0,
+        "a wait that found the picture busy showed it or read it back");
+
+    /* The flushes that follow do not wait again for a patience. */
+    for (unsigned flushes = 0; flushes < 5; ++flushes) {
+        flush.rectangle = {.x = 0, .y = 8, .width = 8, .height = 8};
+        requireOk(device, requestBytes(flush));
+    }
+    require(dependencies.waitingTextureCount == 1,
+        "a guest that keeps its picture busy made every flush wait");
+    require(device.hasPendingScanout() && dependencies.directPresentationCount == 0);
+
+    /* A patience later it waits once more, and gives up the same way. */
+    std::this_thread::sleep_for(patience);
+    requireOk(device, requestBytes(flush));
+    require(dependencies.waitingTextureCount == 2,
+        "a picture held for another patience was not waited for again");
+    require(device.hasPendingScanout() && dependencies.directPresentationCount == 0);
+
+    /* The GPU is done: the poll shows the picture, with the damage of all of
+     * the flushes that were held, not only of the last one. */
+    dependencies.nativeTextureBusy = false;
+    dependencies.waitStaysBusy = false;
+    device.pollPendingScanout();
+    require(dependencies.directPresentationCount == 1 &&
+        !device.hasPendingScanout(),
+        "the picture was not shown once the GPU was done with it");
+    require(dependencies.lastMetalScanout.damageX == 0 &&
+        dependencies.lastMetalScanout.damageY == 0 &&
+        dependencies.lastMetalScanout.damageWidth == 16 &&
+        dependencies.lastMetalScanout.damageHeight == 16,
+        "the picture lost the damage of a flush that was held through the waits");
+    require(dependencies.readResourceCount == 0);
+}
+
 void softwareScanoutProgressesWhileRendererFenceIsPending()
 {
     const std::array<std::uint8_t, 4> pixel {11, 22, 33, 255};
@@ -2747,6 +3219,327 @@ void resetRetiresEachExternalOwnerExactlyOnce()
 
     requireOk(device, requestBytes(context));
     requireOk(device, requestBytes(first));
+}
+
+/* The renderer's contexts may still be reading what a resource keeps on the
+ * host (their driver threads run behind the guest's calls), and the reset
+ * releases the resources and then the contexts: it waits for that work first,
+ * for a bounded time, and goes on when the work does not finish.
+ * Mutant: the reset settles after the releases, or not at all, or waits
+ * without a bound. */
+void resetLetsTheContextsWorkFinishBeforeReleasingResources()
+{
+    std::array<std::uint8_t, 64> guestMemory {};
+    FakeGpuDependencies dependencies;
+    VirtioGpuDevice device {
+        dependencies, noGuestReads, guestMemoryAt0x1000(guestMemory)};
+    const auto context = createContext(811);
+    const auto first = create3d(812);
+    requireOk(device, requestBytes(context));
+    requireOk(device, requestBytes(first));
+
+    device.reset();
+    require(dependencies.quiesceCount == 1);
+    require(dependencies.unrefsAtQuiesce == 0 && dependencies.destroysAtQuiesce == 0,
+            "the reset released the contexts' resources before their work "
+            "was settled");
+    require(dependencies.unrefResourceCount == 1 &&
+                dependencies.destroyContextCount == 1);
+    require(dependencies.quiesceTimeouts.front() > std::chrono::seconds {1} &&
+                dependencies.quiesceTimeouts.front() <= std::chrono::seconds {60},
+            "the wait for the contexts' work has no sensible bound");
+
+    /* Work that does not finish does not keep the guest's resources: the
+     * reset goes on and says so. */
+    dependencies.quiesceResult = ETIMEDOUT;
+    requireOk(device, requestBytes(context));
+    requireOk(device, requestBytes(first));
+    device.reset();
+    require(dependencies.quiesceCount == 2);
+    require(dependencies.unrefResourceCount == 2 &&
+                dependencies.destroyContextCount == 2 &&
+                dependencies.resources.empty() && dependencies.contexts.empty(),
+            "a renderer that did not settle kept the reset from releasing");
+}
+
+/* A Venus context's queues are the host GPU's as much as a GL context's, and
+ * the reset waits for the guest's fenced work on them as it does for GL work,
+ * with what time is left of the bound, and before it releases a resource or
+ * destroys a context. A device with no Venus context asks the renderer
+ * nothing of the kind. Work that does not finish does not keep the guest's
+ * contexts: the reset goes on.
+ * Mutant: the reset does not settle the Venus contexts, or does it before the
+ * GL ones or after the releases, or asks when it has no Venus context, or
+ * gives the wait more than the time left, or takes the answer of only one of
+ * the two. */
+[[nodiscard]] std::string standardErrorOf(const std::function<void()>& body)
+{
+    int pipes[2];
+    require(::pipe(pipes) == 0, "no pipe to read the standard error from");
+    (void)std::fflush(stderr);
+    const int saved = ::dup(STDERR_FILENO);
+    require(saved >= 0 && ::dup2(pipes[1], STDERR_FILENO) >= 0,
+            "the standard error could not be redirected");
+    body();
+    (void)std::fflush(stderr);
+    require(::dup2(saved, STDERR_FILENO) >= 0, "the standard error was lost");
+    ::close(saved);
+    ::close(pipes[1]);
+    std::string text;
+    char buffer[512];
+    ssize_t count = 0;
+    while ((count = ::read(pipes[0], buffer, sizeof(buffer))) > 0)
+        text.append(buffer, static_cast<std::size_t>(count));
+    ::close(pipes[0]);
+    return text;
+}
+
+void resetLetsTheVenusContextsWorkFinishBeforeDestroyingThem()
+{
+    std::array<std::uint8_t, 64> guestMemory {};
+    FakeGpuDependencies dependencies;
+    VirtioGpuDevice device {
+        dependencies, noGuestReads, guestMemoryAt0x1000(guestMemory)};
+
+    /* No Venus context: nothing to ask. */
+    const auto plain = createContext(821);
+    requireOk(device, requestBytes(plain));
+    device.reset();
+    require(dependencies.quiesceCount == 1 && dependencies.quiesceVenusCount == 0,
+            "a reset with no Venus context asked the renderer to settle Venus");
+    require(dependencies.teardownWaitCount == 0,
+            "a reset with no Venus context waited for the render server");
+
+    const auto venus = createContext(822, protocol::venusCapsetId);
+    const auto first = create3d(823);
+    requireOk(device, requestBytes(venus));
+    requireOk(device, requestBytes(first));
+    const auto unrefsBefore = dependencies.unrefResourceCount;
+    const auto destroysBefore = dependencies.destroyContextCount;
+    const auto glBefore = dependencies.quiesceCount;
+    dependencies.quiesceDelay = std::chrono::milliseconds {40};
+    const auto settledText = standardErrorOf([&] { device.reset(); });
+    require(settledText.find("still had work") == std::string::npos,
+            "a reset that settled everything said it had not");
+    require(dependencies.quiesceVenusCount == 1,
+            "the reset did not settle the Venus contexts");
+    require(dependencies.glQuiescesAtVenus == glBefore + 1 &&
+                dependencies.quiesceCount == glBefore + 1,
+            "the Venus settling was not asked for beside the GL one");
+    require(dependencies.unrefsAtQuiesceVenus == unrefsBefore &&
+                dependencies.destroysAtQuiesceVenus == destroysBefore,
+            "the reset released resources or contexts before the Venus "
+            "contexts' work was settled");
+    require(dependencies.unrefResourceCount == unrefsBefore + 1 &&
+                dependencies.destroyContextCount == destroysBefore + 1,
+            "the reset did not go on to release after settling");
+    require(dependencies.quiesceVenusTimeouts.front() <=
+                    dependencies.quiesceTimeouts.back() -
+                        dependencies.quiesceDelay &&
+                dependencies.quiesceVenusTimeouts.front() > std::chrono::seconds {1},
+            "the Venus wait was not given what time the reset had left");
+    require(dependencies.contexts.empty() && dependencies.resources.empty());
+
+    /* One deadline covers the whole of the reset: armed before the settling,
+     * disarmed after the contexts are destroyed, the settling's own time
+     * inside it. */
+    require(dependencies.teardownDeadlines.size() == 4 &&
+                dependencies.teardownDeadlines[2] > std::chrono::seconds {10} &&
+                dependencies.teardownDeadlines[3] == std::chrono::milliseconds::zero(),
+            "a reset did not arm and then disarm the teardown deadline");
+    require(dependencies.quiescesAtArming == glBefore &&
+                dependencies.quiesceVenusCount == 1,
+            "the teardown deadline was armed after the settling began");
+    require(dependencies.destroysAtDeadline == destroysBefore + 1,
+            "the teardown deadline was disarmed before the contexts were "
+            "destroyed");
+
+    /* Destroying a context only asks the render server to end it, so the
+     * deadline stays armed until the server has said that the workers ended,
+     * for as long as the deadline has left and a moment more. */
+    require(dependencies.teardownWaitCount == 1 &&
+                dependencies.armedAtTeardownWait &&
+                dependencies.destroysAtTeardownWait == destroysBefore + 1,
+            "the reset did not wait for the render server to end the "
+            "destroyed contexts with the deadline armed");
+    require(dependencies.waitsAtDisarm == 1,
+            "the teardown deadline was disarmed before the render server "
+            "ended the destroyed contexts");
+    require(dependencies.teardownWaitBudgets.front() > std::chrono::seconds {18} &&
+                dependencies.teardownWaitBudgets.front() <=
+                    std::chrono::seconds {20},
+            "the wait for the render server was not what the deadline had left "
+            "and a grace more");
+
+    /* A Venus context that does not settle does not keep the guest's. */
+    dependencies.quiesceVenusResult = ETIMEDOUT;
+    requireOk(device, requestBytes(venus));
+    requireOk(device, requestBytes(first));
+    const auto unsettledText = standardErrorOf([&] { device.reset(); });
+    require(unsettledText.find("still had work") != std::string::npos,
+            "a reset whose Venus contexts did not settle did not say so");
+    require(dependencies.quiesceVenusCount == 2 &&
+                dependencies.contexts.empty() && dependencies.resources.empty(),
+            "a Venus context that did not settle kept the reset from releasing");
+
+    /* A render server that does not answer in time is said so, and the reset
+     * goes on and disarms the deadline. */
+    dependencies.quiesceVenusResult = 0;
+    dependencies.teardownWaitResult = ETIMEDOUT;
+    requireOk(device, requestBytes(venus));
+    requireOk(device, requestBytes(first));
+    const auto unendedText = standardErrorOf([&] { device.reset(); });
+    require(unendedText.find("teardown had not ended") != std::string::npos,
+            "a reset whose contexts did not end said nothing");
+    require(dependencies.contexts.empty() && dependencies.resources.empty() &&
+                dependencies.teardownDeadlines.back() ==
+                    std::chrono::milliseconds::zero(),
+            "a context that did not end kept the reset from going on");
+    dependencies.teardownWaitResult = 0;
+
+    /* The GL contexts that did not settle are not forgiven because the Venus
+     * ones did. */
+    dependencies.quiesceVenusResult = 0;
+    dependencies.quiesceResult = ETIMEDOUT;
+    requireOk(device, requestBytes(venus));
+    requireOk(device, requestBytes(first));
+    const auto glUnsettledText = standardErrorOf([&] { device.reset(); });
+    require(glUnsettledText.find("still had work") != std::string::npos,
+            "a reset whose GL contexts did not settle did not say so");
+    require(dependencies.quiesceVenusCount == 4,
+            "the Venus contexts were not settled after the GL ones timed out");
+}
+
+/* A guest with one Venus context whose teardown the render server has not
+ * finished when the context is destroyed. The bounds are short so that a held
+ * teardown can be waited out. */
+constexpr std::chrono::milliseconds heldLimit {300};
+constexpr std::chrono::milliseconds heldGrace {200};
+
+void createVenusContextFor(
+    VirtioGpuDevice& device, std::uint32_t contextId, std::uint32_t resourceId)
+{
+    const auto venus = createContext(contextId, protocol::venusCapsetId);
+    const auto first = create3d(resourceId);
+    requireOk(device, requestBytes(venus));
+    requireOk(device, requestBytes(first));
+}
+
+[[nodiscard]] std::chrono::milliseconds sinceOf(
+    std::chrono::steady_clock::time_point start)
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - start);
+}
+
+/* A teardown that ends at the deadline ends the reset at the deadline: the
+ * deadline has to still be armed when the worker's own teardown runs, which
+ * is after the contexts are destroyed. */
+void resetEndsWhenAHeldTeardownGivesUpAtTheDeadline()
+{
+    std::array<std::uint8_t, 64> guestMemory {};
+    FakeGpuDependencies dependencies;
+    dependencies.holdTeardown = true;
+    dependencies.workersHonourDeadline = true;
+    VirtioGpuDevice device {
+        dependencies, noGuestReads, guestMemoryAt0x1000(guestMemory)};
+    device.setTeardownBoundsForTesting(heldLimit, heldGrace);
+    createVenusContextFor(device, 831, 832);
+
+    const auto start = std::chrono::steady_clock::now();
+    const auto text = standardErrorOf([&] { device.reset(); });
+    const auto took = sinceOf(start);
+    require(dependencies.heldWorkers == 0,
+            "a reset ended before the destroyed context's teardown had");
+    require(text.find("teardown had not ended") == std::string::npos,
+            "a teardown that ended at the deadline was reported as not ended");
+    require(took >= heldLimit - std::chrono::milliseconds {20} &&
+                took < heldLimit + heldGrace,
+            "a reset did not end when the held teardown gave up at the "
+            "deadline");
+    require(dependencies.armedAtTeardownWait && dependencies.waitsAtDisarm == 1 &&
+                dependencies.teardownDeadlines.back() ==
+                    std::chrono::milliseconds::zero(),
+            "the deadline was not armed while the render server ended the "
+            "context, or was never disarmed");
+
+    /* The guest after it starts with the deadline disarmed, and is not
+     * refused for it. */
+    createVenusContextFor(device, 833, 834);
+    dependencies.holdTeardown = false;
+    device.reset();
+    require(dependencies.contexts.empty());
+}
+
+/* A teardown that does not end at all costs the deadline and a grace, and
+ * not more: the reset says so and goes on. */
+void resetEndsAtItsBoundWhenAHeldTeardownNeverEnds()
+{
+    std::array<std::uint8_t, 64> guestMemory {};
+    FakeGpuDependencies dependencies;
+    dependencies.holdTeardown = true;
+    VirtioGpuDevice device {
+        dependencies, noGuestReads, guestMemoryAt0x1000(guestMemory)};
+    device.setTeardownBoundsForTesting(heldLimit, heldGrace);
+    createVenusContextFor(device, 841, 842);
+
+    const auto start = std::chrono::steady_clock::now();
+    const auto text = standardErrorOf([&] { device.reset(); });
+    const auto took = sinceOf(start);
+    require(text.find("teardown had not ended") != std::string::npos,
+            "a reset whose held teardown never ended did not say so");
+    require(took >= heldLimit + heldGrace - std::chrono::milliseconds {20} &&
+                took < heldLimit + heldGrace + std::chrono::milliseconds {1500},
+            "a reset did not end at the deadline and its grace for a "
+            "teardown that never ends");
+    require(dependencies.contexts.empty() && dependencies.resources.empty() &&
+                dependencies.teardownDeadlines.back() ==
+                    std::chrono::milliseconds::zero(),
+            "a teardown that never ended kept the reset from going on");
+    dependencies.workersReleased = true;
+}
+
+/* The same when the device is destroyed with a guest's contexts: the
+ * destructor's reset waits for the render server before the renderer's own
+ * cleanup begins, and ends by the bound. */
+void destructionEndsWhenAHeldTeardownGivesUpOrNeverEnds()
+{
+    for (const bool honoursTheDeadline : {true, false}) {
+        std::array<std::uint8_t, 64> guestMemory {};
+        FakeGpuDependencies dependencies;
+        dependencies.holdTeardown = true;
+        dependencies.workersHonourDeadline = honoursTheDeadline;
+        std::chrono::steady_clock::time_point start;
+        const auto text = standardErrorOf([&] {
+            VirtioGpuDevice device {
+                dependencies, noGuestReads, guestMemoryAt0x1000(guestMemory)};
+            device.setTeardownBoundsForTesting(heldLimit, heldGrace);
+            createVenusContextFor(device, 851, 852);
+            start = std::chrono::steady_clock::now();
+        });
+        const auto took = sinceOf(start);
+        require((text.find("teardown had not ended") != std::string::npos) !=
+                    honoursTheDeadline,
+                "the destroyed device's report of a teardown that had not "
+                "ended was not what the teardown was");
+        require(dependencies.armedAtTeardownWait &&
+                    dependencies.teardownWaitCount == 1 &&
+                    dependencies.waitsAtDisarm == 1,
+                "the destroyed device did not wait for the render server with "
+                "the deadline armed");
+        if (honoursTheDeadline) {
+            require(dependencies.heldWorkers == 0 && took < heldLimit + heldGrace,
+                    "a device whose held teardown gave up at the deadline was "
+                    "not destroyed by it");
+        } else {
+            require(took >= heldLimit + heldGrace - std::chrono::milliseconds {20} &&
+                        took < heldLimit + heldGrace +
+                            std::chrono::milliseconds {1500},
+                    "a device whose held teardown never ended was not "
+                    "destroyed at its bound");
+        }
+        dependencies.workersReleased = true;
+    }
 }
 
 void resetIsPristineAndAllocationRetryIsAtomic()
@@ -4016,28 +4809,36 @@ void aDestroyedContextsHeldFencesComplete()
     }
     require(connectionKept);
 
-    /* Both of the destroyed context's commands complete, in order, with the
-     * fenced responses the guest is waiting for. */
+    /* The destroyed context's first command completes with the fenced
+     * response the guest is waiting for. Its second one is behind the
+     * surviving context's on the device's timeline, which answers in order,
+     * so it is answered after it. */
     DeferredFences::Completion completion;
-    for (const std::uint64_t requestId : {41U, 43U}) {
-        require(fences.takeCompletion(completion));
-        require(completion.requestId == requestId);
+    require(fences.takeCompletion(completion));
+    require(completion.requestId == 41);
+    {
         const auto reply = responseHeader(completion.response);
         require(reply.contextId == exiting.header.contextId);
-        require(reply.fenceId == requestId);
+        require(reply.fenceId == 41);
         require((reply.flags & protocol::gpuFlagFence) != 0);
     }
-    require(!fences.takeCompletion(completion));
+    require(!fences.takeCompletion(completion),
+        "a command of the destroyed context was answered ahead of an older one");
 
-    /* The surviving context's fence is still the renderer's to retire. */
+    /* The surviving context's fence is still the renderer's to retire, and
+     * the destroyed context's second command waits behind it. */
     require(!fences.empty());
-    require(fences.orderingRelaxed());
     dependencies.retireContextFence(surviving.header.contextId, 0, 42);
     fences.retire(now, status);
     require(fences.empty());
     require(!fences.orderingRelaxed());
-    require(fences.takeCompletion(completion));
-    require(completion.requestId == 42);
+    for (const std::uint64_t requestId : {42U, 43U}) {
+        require(fences.takeCompletion(completion));
+        require(completion.requestId == requestId);
+        const auto reply = responseHeader(completion.response);
+        require(reply.fenceId == requestId);
+        require((reply.flags & protocol::gpuFlagFence) != 0);
+    }
     require(!fences.takeCompletion(completion));
 
     /* A destroy the device refuses reports no context. */
@@ -4675,11 +5476,15 @@ int main()
     contextCreateIsRetryableAfterEachAllocationFailure();
     theDeviceSaysWhenRingThreadsMayHaveChanged();
     blobCommandsAllocateBeforeCommitAndRetry();
+    releaseEffectsNameWhatAReleaseWouldEnd();
     refusedBlobIsAnsweredAsOutOfMemory();
     refusedBlobsAreLoggedWithTheirReason();
     blobMapRefusesAFileShorterThanItsCharge();
     blobMapRefusesAFileThatCoversOnlyTheRequestedBytes();
     rendererExecutionFailuresPreserveDeviceState();
+    aTextureNotYetReadyKeepsThePictureUntilItIs();
+    aPictureHeldForTooLongIsWaitedFor();
+    aWaitThatFindsThePictureBusyLeavesItHeld();
     softwareScanoutProgressesWhileRendererFenceIsPending();
     deferredFencesUseHostTimelineAndMergedRetirement();
     ringFlaggedVirglFencesRetireByContext();
@@ -4695,6 +5500,11 @@ int main()
     deferredCommandsAllocateBeforeTheDeviceCommits();
     theFenceTimerKeepsItsKnote();
     resetRetiresEachExternalOwnerExactlyOnce();
+    resetLetsTheContextsWorkFinishBeforeReleasingResources();
+    resetLetsTheVenusContextsWorkFinishBeforeDestroyingThem();
+    resetEndsWhenAHeldTeardownGivesUpAtTheDeadline();
+    resetEndsAtItsBoundWhenAHeldTeardownNeverEnds();
+    destructionEndsWhenAHeldTeardownGivesUpOrNeverEnds();
     resetIsPristineAndAllocationRetryIsAtomic();
     rendererBackingAttachIsRetryableAfterAllocationFailure();
     backingRangesAndAttachStateAreValidated();

@@ -12,12 +12,16 @@ import SwiftUI
 /// frame here is only a place, and only the pieces themselves take touches.
 struct FoldSessionOverlay: View {
     @Environment(AppModel.self) private var model
+    /// The direction text reads in. The pieces are placed by the plan's
+    /// frames, which are the screen's own (`physicalSides()`); the text in
+    /// them keeps this.
+    @Environment(\.layoutDirection) private var readingDirection
     let plan: SessionPlan
     let mode: StartMode
     /// Whether the guest's screen is on, for Power's light.
     let lit: Bool
     let actions: SideKeyActions
-    /// The side keys start on the leading edge (the preview's preset).
+    /// The side keys start on the left edge (the preview's preset).
     var keysLeading = false
 
     private var memoryMiB: Int { model.guest?.memoryMiB ?? Limits.defaultMemoryRangeMiB.lowerBound }
@@ -34,6 +38,7 @@ struct FoldSessionOverlay: View {
                         clearance: plan.keysClearance,
                         tip: SideKeysTip(offersInstall: model.capabilities.offersApkInstall(in: mode)), actions: actions
                     )
+                    .readingDirection(readingDirection)
                     // The keys keep to the plan's frame for them: the session's
                     // safe area, whatever the guest takes, but on the cover
                     // under Whole screen, from the start of a run, the display's
@@ -42,6 +47,7 @@ struct FoldSessionOverlay: View {
                     .offset(x: plan.keysFrame.minX - origin.x, y: plan.keysFrame.minY - origin.y)
                     .transition(.opacity)
                     hud
+                        .readingDirection(readingDirection)
                         .frame(width: plan.hud.width, height: plan.hud.height, alignment: .top)
                         .offset(x: plan.hud.minX - origin.x, y: plan.hud.minY - origin.y)
                         // VoiceOver reads the statistics and the notices before
@@ -52,11 +58,16 @@ struct FoldSessionOverlay: View {
                     // The statistics are in the strip; the notices hang from
                     // the guest's top.
                     SessionNoticesOverlay()
+                        // A container, so that the cards' reading ranks order them among themselves and not against
+                        // the strip and the keys (`TurnedSlot`).
+                        .accessibilityElement(children: .contain)
+                        .readingDirection(readingDirection)
                         .frame(width: plan.hud.width, height: plan.hud.height, alignment: .top)
                         .offset(x: plan.hud.minX - origin.x, y: plan.hud.minY - origin.y)
                     VStack(spacing: 0) {
                         if model.session.showStats {
                             RailStats(memoryMiB: memoryMiB, recovery: mode == .recovery)
+                                .readingDirection(readingDirection)
                                 .transition(.opacity)
                         }
                         Spacer(minLength: 8)
@@ -69,6 +80,7 @@ struct FoldSessionOverlay: View {
                 case .deck(let deck):
                     VStack(spacing: 0) {
                         hud
+                            .readingDirection(readingDirection)
                         Spacer(minLength: 12)
                         KeyDeck(mode: mode, lit: lit, actions: actions)
                             .padding(.horizontal, 28)
@@ -80,6 +92,9 @@ struct FoldSessionOverlay: View {
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+            // The plan's frames are the screen's own, so the pieces are placed
+            // from its left; each piece above sets its text's direction again.
+            .physicalSides()
         }
         .ignoresSafeArea()
         .animation(.snappy, value: plan)
@@ -102,9 +117,13 @@ struct FoldSessionOverlay: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
                     .padding(.top, StatsPlacement.top)
                     .allowsHitTesting(false)
+                    .turnedSlot(.capsule)
             }
             SessionNoticesOverlay()
         }
+        // A container: the capsule's and the cards' reading ranks order them among themselves, the statistics first,
+        // and the container takes its own place among the keys.
+        .accessibilityElement(children: .contain)
     }
 }
 

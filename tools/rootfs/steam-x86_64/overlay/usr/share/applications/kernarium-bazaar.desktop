@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Desktop Entry]
+Type=Application
+Name=Bazaar
+Comment=Get apps from Flathub
+Comment[ja]=Flathubからアプリを入手
+Comment[zh_CN]=从Flathub获取应用
+Comment[zh_TW]=從Flathub取得應用程式
+Exec=kernarium-bazaar
+Icon=system-software-install
+Terminal=false
+Categories=System;

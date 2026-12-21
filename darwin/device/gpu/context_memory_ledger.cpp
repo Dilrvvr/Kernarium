@@ -361,6 +361,20 @@ std::uint32_t ContextMemoryLedger::processOf(
         : 0;
 }
 
+void ContextMemoryLedger::holdersOf(
+    std::uint32_t resourceId, std::vector<std::uint32_t>& holders) const
+{
+    std::lock_guard lock(mutex_);
+    const auto found = resources_.find(resourceId);
+    if (found == resources_.end() || !found->second.held())
+        return;
+    holders.push_back(found->second.firstHolder);
+    holders.insert(
+        holders.end(),
+        found->second.otherHolders.begin(),
+        found->second.otherHolders.end());
+}
+
 std::optional<ProcessIdentity> ContextMemoryLedger::processIdentityOf(
     std::uint32_t contextId) const noexcept
 {

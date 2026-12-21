@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 21:55:58 +0900
+Subject: [PATCH] egl: pass EGL_EXT_config_select_group through the allowlist
+
+libEGL gives an application only the display extensions of the vendor
+driver that its allowlist names. The guest's EGL driver sorts the
+configs it offers by EGL_CONFIG_SELECT_GROUP_EXT, so that the 8-bit
+configs come before the 10-bit and half-float ones, and it advertises
+the extension. The allowlist hid it, so an application could not tell
+that the sort key exists and expected the plain EGL 1.5 order, which
+disagrees with the driver's wherever both groups match a request.
+
+Add the extension to the allowlist. It has no entry points, only the
+attribute.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ opengl/libs/EGL/egl_platform_entries.cpp | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/opengl/libs/EGL/egl_platform_entries.cpp b/opengl/libs/EGL/egl_platform_entries.cpp
+index 65a28f9a72333d2109fab96327f908ee24e7d3aa..d63b82aa8f7a1958c3ff01bac89711973fc49d7a 100644
+--- a/opengl/libs/EGL/egl_platform_entries.cpp
++++ b/opengl/libs/EGL/egl_platform_entries.cpp
+@@ -101,6 +101,7 @@ const char* const gExtensionString  =
+         "EGL_ANDROID_native_fence_sync "        // strongly recommended
+         "EGL_ANDROID_recordable "               // mandatory
+         "EGL_EXT_buffer_age "                   // strongly recommended with partial_update
++        "EGL_EXT_config_select_group "
+         "EGL_EXT_create_context_robustness "
+         "EGL_EXT_image_gl_colorspace "
+         "EGL_EXT_pixel_format_float "

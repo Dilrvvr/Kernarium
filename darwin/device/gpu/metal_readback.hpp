@@ -6,6 +6,7 @@
 #include "frame_colour.hpp"
 #include "protocol.hpp"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -122,6 +123,10 @@ public:
      * release it. The request is not a guest frame. */
     void refresh(std::uint32_t generation) noexcept;
     void forget() noexcept;
+    /* Waits, for at most `limit`, until the system has scheduled the command
+     * buffer in flight (or it has finished): for a caller that must not give
+     * up the right to submit GPU work before then. */
+    void awaitScheduled(std::chrono::milliseconds limit) noexcept;
     /* Copy the damaged rectangle of the display's CPU image of the whole
      * guest mode, BGRA with rowBytes per row, into a host texture of that
      * mode, and return the texture as a scanout of the mode damaged by that
@@ -140,7 +145,20 @@ public:
     void releaseStaging() noexcept;
     [[nodiscard]] DisplayStatistics statistics() const noexcept;
     void recordCpuFallbackFrame() noexcept;
-    void shutdown() noexcept;
+    /* Waits, for at most `limit`, until no readback is on the host GPU or
+     * being published; whether none is. It stops nothing: the process's end
+     * that unwinds no destructor calls it so that the host's kernel has no
+     * readback's command buffer left to finish. */
+    [[nodiscard]] bool settle(std::chrono::milliseconds limit) noexcept;
+    /* Refuses every later request and waits for the readback in flight, for
+     * at most `limit`: a command buffer that the GPU never completes ends the
+     * wait, with a line on stderr, and a readback that completes later
+     * publishes nothing. */
+    void shutdown(
+        std::chrono::milliseconds limit = defaultShutdownBound) noexcept;
+    /* A readback is a few milliseconds of GPU work; the bound is for a GPU
+     * that has stopped answering. */
+    static constexpr std::chrono::milliseconds defaultShutdownBound {2000};
 #if UML_GPU_VNC_STARTUP_TESTING
     /* No readback is in flight or queued behind one. */
     [[nodiscard]] bool idleForTesting() const noexcept;

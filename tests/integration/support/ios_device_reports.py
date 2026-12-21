@@ -34,7 +34,8 @@ steps:
 
 The mover needs the hardware UDID, which ``devicectl`` resolves from whatever
 the caller named the device, and it is only needed when a kind is short and a
-move was asked for.
+move was asked for. It also reaches only a device on this Mac's USB cable, so a
+device reached over the network is refused before anything is copied.
 
 Reports are the device owner's data, so they live outside every checkout, in
 a per-user folder by default. Each run creates its own report directory: one
@@ -88,7 +89,7 @@ REPORT_CAP = 25
 FREE_SLOTS = 5
 # The exit status of every tool that refuses to run, or reports, because a kind
 # is short of free slots and nothing was moved. It is not 1 (a failure), 2
-# (argparse), 3-9 (ipad-automation.py's own), or a signal's.
+# (argparse), 3-9 and 11 (ipad-automation.py's own), or a signal's.
 EXIT_REPORTS_SHORT = 10
 JETSAM = "JetsamEvent"
 CRASH_LOG_DOMAIN = "systemCrashLogs"
@@ -415,6 +416,11 @@ def prepare_destination(path: pathlib.Path) -> ReportDirectory:
     return directory
 
 
+class ToolFailed(DeviceError):
+    """A tool did not run to its end (it timed out, or could not be started), as
+    against one that ran and said no."""
+
+
 def run_tool(command: Sequence[str], timeout: int, what: str) -> subprocess.CompletedProcess[bytes]:
     """Run a tool with its output captured and never repeated."""
     try:
@@ -425,9 +431,9 @@ def run_tool(command: Sequence[str], timeout: int, what: str) -> subprocess.Comp
             timeout=timeout,
         )
     except subprocess.TimeoutExpired:
-        raise DeviceError(f"{what} timed out after {timeout} seconds") from None
+        raise ToolFailed(f"{what} timed out after {timeout} seconds") from None
     except OSError:
-        raise DeviceError(f"{what} could not be started") from None
+        raise ToolFailed(f"{what} could not be started") from None
 
 
 def folded(path: str) -> str:
@@ -491,15 +497,15 @@ class DeviceStore:
             raise not_understood("not text") from None
         return parse_listing(text)
 
-    def resolve_udid(self) -> str:
-        """The device's hardware UDID, which the mover is given exactly."""
-        completed = self._run(
+    def details(self, device: str) -> subprocess.CompletedProcess[bytes]:
+        """What ``devicectl`` says of ``device``: its UDID and its transport."""
+        return self._run(
             ios_device.device_command(
                 "device",
                 "info",
                 "details",
                 "--device",
-                self.device,
+                device,
                 "--json-output",
                 "-",
                 "--quiet",
@@ -509,6 +515,13 @@ class DeviceStore:
             RESOLVE_TIMEOUT + 30,
             "resolving the device",
         )
+
+    def resolve_udid(self) -> str:
+        """The device's hardware UDID, which the mover is given exactly. A
+        device that is not on this Mac's USB cable is refused here, before
+        anything is copied: the mover is a libimobiledevice client and reaches
+        no other, so it would only time out after the copy."""
+        completed = self.details(self.device)
         found = None
         if completed.returncode == 0:
             try:
@@ -529,7 +542,31 @@ class DeviceStore:
                 "devicectl resolved the device to another UDID than the one "
                 "named, so no report was removed"
             )
+        ios_device.require_usb_cable(
+            self.device, MOVE_TOOL, transport=lambda _: ios_device.transport_of(completed.stdout)
+        )
         return found
+
+    def require_cable(self, udid: str) -> None:
+        """The mover's own device is still on this Mac's USB cable. The copy
+        takes time, in which the cable may have gone, so the transport is read
+        again for the UDID the mover is given, through the same lease-aware
+        ``_run``."""
+        try:
+            completed = self.details(udid)
+        except ToolFailed:
+            # A read that did not end says nothing of the cable: the mover is
+            # refused for it as for any transport that is not read.
+            completed = None
+        ios_device.require_usb_cable(
+            udid,
+            MOVE_TOOL,
+            transport=lambda _: (
+                ios_device.transport_of(completed.stdout)
+                if completed is not None and completed.returncode == 0
+                else None
+            ),
+        )
 
     def copy_verified(self, files: Sequence[ListedFile], directory: ReportDirectory) -> None:
         """Copy every listed file into ``directory.copy`` and check each copy
@@ -649,6 +686,11 @@ class ReportSlots:
     unparsed: int = 0
     # Two files that would share a path on this Mac, which no move can copy.
     collides: bool = False
+
+    @property
+    def moved(self) -> bool:
+        """Whether the store was moved, which is where the destination is set."""
+        return self.destination is not None
 
     @property
     def short_after(self) -> list[str]:
@@ -776,6 +818,8 @@ def ensure_report_slots(
         store.require_mover()
         with prepare_destination(destination) as directory:
             store.copy_verified(files, directory)
+            # The copy took time: the cable may be gone since the UDID was read.
+            store.require_cable(udid)
             # The tools still take path strings, so a swap can misplace
             # their output; the copy was checked through the handle, which
             # then fails, and this compares the strings with the handles once
@@ -864,6 +908,48 @@ def report_processes(
     return list(dict.fromkeys(names))
 
 
+ROUTE_SECONDS = 200
+
+
+def routed_preflight(
+    options: argparse.Namespace, route: str, emit: Callable[[str], None]
+) -> ReportSlots:
+    """The count for a device cabled to another Mac: the device route's own
+    ``report-slots`` makes it there, as the standalone count does, and only counts.
+    The mover is a libimobiledevice client of this Mac's cable, so asking for it
+    refuses before anything is counted."""
+    if getattr(options, "move_device_reports", False):
+        raise DeviceError(
+            f"--move-device-reports needs {MOVE_TOOL} on this Mac's USB cable, and the "
+            "device is reached through the device route: count with the default or "
+            "--leave-device-reports"
+        )
+    completed = run_tool(
+        [route, "report-slots", "--device", options.device],
+        ROUTE_SECONDS,
+        "the device route's report count",
+    )
+    for line in completed.stdout.decode("utf-8", errors="replace").splitlines():
+        if line.strip():
+            emit(line)
+    if completed.returncode == 0:
+        return ReportSlots(before={}, after={}, counted=True)
+    if completed.returncode != EXIT_REPORTS_SHORT:
+        raise DeviceError(
+            f"the device route's report count ended with status {completed.returncode}"
+        )
+    slots = ReportSlots(before={}, after={}, short=["(see the count above)"])
+    if options.leave_device_reports:
+        slots.left = True
+        return slots
+    slots.refused = True
+    raise ReportsShort(
+        "a kind of the device's reports has fewer than "
+        f"{FREE_SLOTS} free slots and nothing was moved",
+        slots,
+    )
+
+
 def preflight(
     options: argparse.Namespace,
     applications: Iterable[ios_device.Application],
@@ -877,7 +963,13 @@ def preflight(
 
     ``options`` carries ``device`` and the ``add_arguments`` options; a
     namespace built without ``move_device_reports`` counts only.
-    ``before_command`` is the store's."""
+    ``before_command`` is the store's. A device reached through the device route
+    (``ios_device.device_route``) is counted there."""
+    route = ios_device.device_route()
+    if route is not None:
+        if before_command is not None:
+            before_command()
+        return routed_preflight(options, route, emit)
     store = DeviceStore(options.device)
     store.before_command = before_command
     return ensure_report_slots(

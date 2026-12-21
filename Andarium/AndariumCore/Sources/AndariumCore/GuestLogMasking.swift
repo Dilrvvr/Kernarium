@@ -3,14 +3,15 @@
 import Foundation
 
 /// Masks identifying values and log shapes (serial numbers, ADB keys, hardware
-/// addresses, IPv6 addresses and interface identifiers, UUIDs, time zones, and
-/// host container paths) from guest diagnostic text.
+/// addresses, IPv6 addresses and interface identifiers, UUIDs, time zones, the
+/// language, and host container paths) from guest diagnostic text.
 public nonisolated enum GuestLogMasking {
     /// The kernel arguments whose value is taken out, and what stands in its
     /// place: the first line may be the end of one of them.
     private static let sensitiveArguments: [(name: String, short: String, placeholder: String)] = [
         ("androidboot.kernarium.adb_key", "adb_key", "<masked>"),
         ("androidboot.kernarium.timezone", "timezone", "<time zone>"),
+        ("androidboot.kernarium.language", "language", "<language>"),
     ]
 
     /// `text` with what could tell an installation apart taken out, as well as
@@ -24,6 +25,8 @@ public nonisolated enum GuestLogMasking {
     ///   for a text that did not come from it);
     /// - the value of `timezone=` and of the property `[...timezone]: [value]`,
     ///   which tells the region the person is in, as `<time zone>`;
+    /// - the value of `language=` and of the property `[...language]: [value]`,
+    ///   which tells what the person speaks, as `<language>`;
     /// - the value in init's `Init cannot set 'NAME' to 'VALUE'`, whichever
     ///   property it names (the properties come from the kernel's command line,
     ///   and the reason after it stays);
@@ -49,6 +52,8 @@ public nonisolated enum GuestLogMasking {
             (#"(serialno\]: \[)[^\]]*"#, "$1\(masked)"),
             (#"(timezone=)\S*"#, "$1<time zone>"),
             (#"(timezone\]: \[)[^\]]*"#, "$1<time zone>"),
+            (#"(language=)\S*"#, "$1<language>"),
+            (#"(language\]: \[)[^\]]*"#, "$1<language>"),
             (#"(Init cannot set '[^']*' to ')[^']*(')"#, "$1\(masked)$2"),
         ] {
             result = result.replacingOccurrences(of: pattern, with: template, options: .regularExpression)

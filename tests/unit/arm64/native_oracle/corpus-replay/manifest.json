@@ -1,0 +1,61 @@
+{
+ "cases": 114034,
+ "corpus_seed": "0xa64c0b055eed2026",
+ "differences_sha256": "4dbea353212c2de52ec73010f5e3b8495fab67d76f0c7227e517c292bcdcc94f",
+ "explained_by": {
+  "FEAT_CSSC or FEAT_MOPS, which the host lacks": 1686,
+  "FPCR or FPSR bits the host does not implement": 1267,
+  "FPSR bits 31:28, which the host keeps and the Apple hosts read as zero": 5,
+  "a faulting store's partial write is implementation defined": 76,
+  "a should-be-one field: UNDEFINED or ignored by choice": 178,
+  "a write-only page, which the host cannot map": 111,
+  "an atomic of the same PE leaves the exclusive monitor": 11,
+  "the fault address of DC ZVA is anywhere in the block": 4,
+  "the host always ignores the top byte": 132,
+  "the host reports the fault address without its tag": 74,
+  "the host's cache maintenance faults differ": 40,
+  "the oracle runs SVC #0 as BRK #7": 3,
+  "the oracle's code page is 16 KiB, the guest's 4 KiB": 32,
+  "the oracle's code page is writable": 2,
+  "the virtual CPU omits a feature the host implements": 1747
+ },
+ "host": {
+  "description": "an arm64 Linux host with SVE2 (Neoverse V2)",
+  "hwcap": "0xefffffff",
+  "hwcap2": "0x3f3ff",
+  "midr": "0x410fd4f1",
+  "vl": 16
+ },
+ "pack_cases": 160163,
+ "pack_sha256": "b4deea444238436cfb7464df00ca123f1b2e198c0432a2f56c2b25b8a4a9bbf4",
+ "request_bytes": 41378547,
+ "request_sha256": "d12e058b853884fd78629cb228ccb02d32b9c231b5f82ede40354d4a08119831",
+ "response_bytes": 8551123,
+ "response_sha256": "1d70273b739e0525aaaf13db97516812f3858e13de0304fc6a3e3f5f618d790a",
+ "runs": 2,
+ "schema": 1,
+ "script": "tools/arm64-tests/native-corpus-replay.py",
+ "skipped": {
+  "SME state": 32303,
+  "event breakpoint": 81,
+  "event floating-point-trap": 85,
+  "event instruction-budget": 145,
+  "event pc-alignment": 15,
+  "exclusive monitor armed by the harness": 8,
+  "feature the host lacks": 8295,
+  "initial pacga_key_low": 14,
+  "program outside the replay page": 2622,
+  "region the host cannot map": 171,
+  "system instruction": 2194,
+  "top-byte ignore off": 27,
+  "validator": 169
+ },
+ "totals": {
+  "explained": 5368,
+  "same": 108666
+ },
+ "unstable_cases": [
+  3736
+ ],
+ "unstable_reason": "a store-exclusive: the monitor can be lost between its instructions at any time"
+}

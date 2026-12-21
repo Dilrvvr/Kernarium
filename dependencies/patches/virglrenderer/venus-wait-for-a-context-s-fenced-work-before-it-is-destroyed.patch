@@ -1,0 +1,582 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 09:18:15 +0900
+Subject: [PATCH] venus: wait for a context's fenced work before it is
+ destroyed
+
+virgl_renderer_quiesce waits for GL only, so a host that stops its Venus
+contexts has no call that says their queues are idle: it destroys them,
+and each device is waited for inside its own teardown, with no bound.
+
+Add virgl_renderer_quiesce_venus(timeout_ms). It retires what has
+signalled, as virgl_renderer_poll does, and returns once no Venus
+context holds a fence that has not retired, or ETIMEDOUT at the
+deadline. A fence retires only after the work submitted before it on its
+queue has completed, so the caller learns that the work it asked to hear
+about is done. The call submits nothing, which makes it safe on a
+context whose queue is gone, where a fence would end the context. Work
+the caller never put a fence behind is not waited for by this call.
+
+A context type answers through a new optional virgl_context hook,
+has_pending_fences; the proxy context reports a non-empty busy mask.
+
+A process that ends without destroying its contexts must also hear about
+the work no fence names, and must stop a guest that keeps submitting.
+Add virgl_renderer_stop_venus(timeout_ms): it closes the Vulkan queues
+to new submissions for good, from the entry that every ring and socket
+submission goes through, and waits for the commits they already took,
+or returns ETIMEDOUT. Add virgl_renderer_set_venus_teardown_deadline for
+a host that stops a guest and carries on: past the deadline a device's
+teardown stops waiting for its queues and loses the device. Both reach
+the driver through new vkr_renderer hooks and do nothing on a build
+without them.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ server/render_client.c     | 13 +++++++
+ server/render_protocol.h   | 15 ++++++++
+ src/proxy/proxy_client.c   | 52 +++++++++++++++++++++++++
+ src/proxy/proxy_client.h   | 10 +++++
+ src/proxy/proxy_context.c  | 17 +++++++++
+ src/proxy/proxy_renderer.c |  8 ++++
+ src/proxy/proxy_renderer.h | 11 ++++++
+ src/proxy/proxy_socket.c   | 30 +++++++++++++++
+ src/proxy/proxy_socket.h   |  5 +++
+ src/venus/vkr_renderer.c   | 18 +++++++++
+ src/venus/vkr_renderer.h   | 17 +++++++++
+ src/virgl_context.h        |  5 +++
+ src/virglrenderer.c        | 77 ++++++++++++++++++++++++++++++++++++++
+ src/virglrenderer.h        | 38 +++++++++++++++++++
+ 14 files changed, 316 insertions(+)
+
+diff --git a/server/render_client.c b/server/render_client.c
+index 501d99eeae985ae2876e336c4acd12e0efdd3e21..605268d662ac20cdf45b798772f0afda3bc553bd 100644
+--- a/server/render_client.c
++++ b/server/render_client.c
+@@ -250,6 +250,18 @@ render_client_dispatch_init(struct render_client *client,
+    return true;
+ }
+ 
++static bool
++render_client_dispatch_sync(struct render_client *client,
++                            UNUSED const union render_client_op_request *req)
++{
++   /* the requests before this one, a context's destruction among them, ended
++    * its worker before this was read */
++   const struct render_client_op_sync_reply reply = {
++      .ok = true,
++   };
++   return render_socket_send_reply(&client->socket, &reply, sizeof(reply));
++}
++
+ static bool
+ render_client_dispatch_nop(UNUSED struct render_client *client,
+                            UNUSED const union render_client_op_request *req)
+@@ -274,6 +286,7 @@ static const struct render_client_dispatch_entry
+       RENDER_CLIENT_DISPATCH(RESET, reset),
+       RENDER_CLIENT_DISPATCH(CREATE_CONTEXT, create_context),
+       RENDER_CLIENT_DISPATCH(DESTROY_CONTEXT, destroy_context),
++      RENDER_CLIENT_DISPATCH(SYNC, sync),
+ #undef RENDER_CLIENT_DISPATCH
+    };
+ 
+diff --git a/server/render_protocol.h b/server/render_protocol.h
+index cae94a05f2eeb40d6db2a9c014f7336a9299e528..c166d736ce9afaf764dca1569e3c141864b4be1c 100644
+--- a/server/render_protocol.h
++++ b/server/render_protocol.h
+@@ -24,6 +24,7 @@ enum render_client_op {
+    RENDER_CLIENT_OP_RESET,
+    RENDER_CLIENT_OP_CREATE_CONTEXT,
+    RENDER_CLIENT_OP_DESTROY_CONTEXT,
++   RENDER_CLIENT_OP_SYNC,
+ 
+    RENDER_CLIENT_OP_COUNT,
+ };
+@@ -94,6 +95,19 @@ struct render_client_op_destroy_context_request {
+    uint32_t ctx_id;
+ };
+ 
++/* Answered once every request before it has been handled, so that the client
++ * knows the workers of the contexts it destroyed have ended.
++ *
++ * There is no corresponding virgl_renderer call.
++ */
++struct render_client_op_sync_request {
++   struct render_client_op_header header;
++};
++
++struct render_client_op_sync_reply {
++   bool ok;
++};
++
+ union render_client_op_request {
+    struct render_client_op_header header;
+    struct render_client_op_nop_request nop;
+@@ -101,6 +115,7 @@ union render_client_op_request {
+    struct render_client_op_reset_request reset;
+    struct render_client_op_create_context_request create_context;
+    struct render_client_op_destroy_context_request destroy_context;
++   struct render_client_op_sync_request sync;
+ };
+ 
+ struct render_context_op_header {
+diff --git a/src/proxy/proxy_client.c b/src/proxy/proxy_client.c
+index ad79be954a853095d5d7c07b963fba946fe4b6a8..b49947f6952aeee7eb6a694bbd38dd490013fb69 100644
+--- a/src/proxy/proxy_client.c
++++ b/src/proxy/proxy_client.c
+@@ -5,12 +5,59 @@
+ 
+ #include "proxy_client.h"
+ 
++#include <errno.h>
++#include <limits.h>
++#include <time.h>
+ #include <unistd.h>
+ 
+ #include "server/render_protocol.h"
+ 
+ #include "proxy_server.h"
+ 
++/* Reads the replies of earlier syncs, in order, which come before any other
++ * reply: until they are all read, or the time (forever when negative) has
++ * passed. */
++static int
++proxy_client_read_sync_replies(struct proxy_client *client, int timeout_ms)
++{
++   struct timespec start;
++   clock_gettime(CLOCK_MONOTONIC, &start);
++   while (client->pending_sync_replies) {
++      int left = timeout_ms;
++      if (timeout_ms > 0) {
++         struct timespec now;
++         clock_gettime(CLOCK_MONOTONIC, &now);
++         const long long used = ((long long)now.tv_sec - start.tv_sec) * 1000ll +
++                                (now.tv_nsec - start.tv_nsec) / 1000000ll;
++         left = used >= timeout_ms ? 0 : timeout_ms - (int)used;
++      }
++      if (!proxy_socket_wait_readable(&client->socket, left))
++         return ETIMEDOUT;
++
++      struct render_client_op_sync_reply reply;
++      if (!proxy_socket_receive_reply(&client->socket, &reply, sizeof(reply)))
++         return EIO;
++      client->pending_sync_replies--;
++      if (!reply.ok)
++         return EIO;
++   }
++   return 0;
++}
++
++int
++proxy_client_sync(struct proxy_client *client, unsigned timeout_ms)
++{
++   const struct render_client_op_sync_request req = {
++      .header.op = RENDER_CLIENT_OP_SYNC,
++   };
++   if (!proxy_socket_send_request(&client->socket, &req, sizeof(req)))
++      return EIO;
++   client->pending_sync_replies++;
++
++   return proxy_client_read_sync_replies(
++      client, timeout_ms > INT_MAX ? INT_MAX : (int)timeout_ms);
++}
++
+ bool
+ proxy_client_destroy_context(struct proxy_client *client, uint32_t ctx_id)
+ {
+@@ -40,6 +87,11 @@ proxy_client_create_context(struct proxy_client *client,
+    if (!proxy_socket_send_request(&client->socket, &req, sizeof(req)))
+       return false;
+ 
++   /* the reply to this request follows those of the syncs that were not
++    * waited for to the end */
++   if (proxy_client_read_sync_replies(client, -1))
++      return false;
++
+    struct render_client_op_create_context_reply reply;
+    int fd_count;
+    int ctx_fd;
+diff --git a/src/proxy/proxy_client.h b/src/proxy/proxy_client.h
+index d20af3119c1972d3632d5d04baf0bfe8ae0a929d..5a21b0c16896c6e6c751afd89456e6fe06d0b534 100644
+--- a/src/proxy/proxy_client.h
++++ b/src/proxy/proxy_client.h
+@@ -10,6 +10,10 @@
+ 
+ struct proxy_client {
+    struct proxy_socket socket;
++   /* replies to syncs that the server has been sent and the client has not
++    * read: a sync whose wait ended first leaves its reply on the socket, ahead
++    * of whatever the next request is answered with */
++   unsigned pending_sync_replies;
+ };
+ 
+ struct proxy_client *
+@@ -31,4 +35,10 @@ proxy_client_create_context(struct proxy_client *client,
+ bool
+ proxy_client_destroy_context(struct proxy_client *client, uint32_t ctx_id);
+ 
++/* Waits for the server to have handled every request sent before this one,
++ * the destruction of a context (and the end of its worker) among them: 0, or
++ * ETIMEDOUT after timeout_ms, or EIO when the server cannot be reached. */
++int
++proxy_client_sync(struct proxy_client *client, unsigned timeout_ms);
++
+ #endif /* PROXY_CLIENT_H */
+diff --git a/src/proxy/proxy_context.c b/src/proxy/proxy_context.c
+index 64f318d741670840cddc388cb88d257723323687..6363bb714135c7a49b34a26a28febb56d68f8237 100644
+--- a/src/proxy/proxy_context.c
++++ b/src/proxy/proxy_context.c
+@@ -248,6 +248,22 @@ proxy_context_submit_fence(struct virgl_context *base,
+    return -1;
+ }
+ 
++static bool
++proxy_context_has_pending_fences(struct virgl_context *base)
++{
++   struct proxy_context *ctx = (struct proxy_context *)base;
++
++   if (proxy_renderer.flags & VIRGL_RENDERER_ASYNC_FENCE_CB)
++      mtx_lock(&ctx->timeline_mutex);
++
++   const bool pending = ctx->timeline_busy_mask != 0;
++
++   if (proxy_renderer.flags & VIRGL_RENDERER_ASYNC_FENCE_CB)
++      mtx_unlock(&ctx->timeline_mutex);
++
++   return pending;
++}
++
+ static void
+ proxy_context_retire_fences(struct virgl_context *base)
+ {
+@@ -578,6 +594,7 @@ proxy_context_init_base(struct proxy_context *ctx)
+    ctx->base.get_fencing_fd = proxy_context_get_fencing_fd;
+    ctx->base.retire_fences = proxy_context_retire_fences;
+    ctx->base.submit_fence = proxy_context_submit_fence;
++   ctx->base.has_pending_fences = proxy_context_has_pending_fences;
+ }
+ 
+ static bool
+diff --git a/src/proxy/proxy_renderer.c b/src/proxy/proxy_renderer.c
+index b1232909696b98ece478b60258db12ceec42f793..07cd36b06a8678b4428901d902a9d9ec80a0dec8 100644
+--- a/src/proxy/proxy_renderer.c
++++ b/src/proxy/proxy_renderer.c
+@@ -54,6 +54,14 @@ proxy_renderer_reset(void)
+    proxy_client_reset(proxy_renderer.client);
+ }
+ 
++int
++proxy_renderer_sync(unsigned timeout_ms)
++{
++   if (!proxy_renderer.client)
++      return 0;
++   return proxy_client_sync(proxy_renderer.client, timeout_ms);
++}
++
+ size_t
+ proxy_get_capset(uint32_t set, void *caps)
+ {
+diff --git a/src/proxy/proxy_renderer.h b/src/proxy/proxy_renderer.h
+index 827bbcfd2cfe40d6c07a39ee5540a0b05fc2f188..b0c8203217e3ab1579cf13f74e205761187a417b 100644
+--- a/src/proxy/proxy_renderer.h
++++ b/src/proxy/proxy_renderer.h
+@@ -27,6 +27,11 @@ proxy_renderer_fini(void);
+ void
+ proxy_renderer_reset(void);
+ 
++/* 0 once the server has ended the workers of every context destroyed so far,
++ * ETIMEDOUT when timeout_ms passed first */
++int
++proxy_renderer_sync(unsigned timeout_ms);
++
+ size_t
+ proxy_get_capset(uint32_t set, void *caps);
+ 
+@@ -55,6 +60,12 @@ proxy_renderer_reset(void)
+ {
+ }
+ 
++static inline int
++proxy_renderer_sync(UNUSED unsigned timeout_ms)
++{
++   return 0;
++}
++
+ static inline size_t
+ proxy_get_capset(UNUSED uint32_t set, UNUSED void *caps)
+ {
+diff --git a/src/proxy/proxy_socket.c b/src/proxy/proxy_socket.c
+index dd30b112bc630d3de29433802eda1311915a4b6e..403d183269f87735bcd50a1a64b3274b3ce83456 100644
+--- a/src/proxy/proxy_socket.c
++++ b/src/proxy/proxy_socket.c
+@@ -6,7 +6,9 @@
+ #include "proxy_socket.h"
+ #include "server/render_protocol.h"
+ 
++#include <errno.h>
+ #include <poll.h>
++#include <time.h>
+ #include <sys/socket.h>
+ #include <sys/types.h>
+ #include <sys/uio.h>
+@@ -265,6 +267,34 @@ proxy_socket_receive_reply_internal(struct proxy_socket *socket,
+    return true;
+ }
+ 
++bool
++proxy_socket_wait_readable(struct proxy_socket *socket, int timeout_ms)
++{
++   struct timespec start;
++   clock_gettime(CLOCK_MONOTONIC, &start);
++   int left = timeout_ms;
++   for (;;) {
++      struct pollfd pfd = {
++         .fd = socket->fd,
++         .events = POLLIN,
++      };
++      const int s = poll(&pfd, 1, left);
++      if (s > 0)
++         return true;
++      if (s == 0)
++         return false;
++      if (errno != EINTR)
++         return true; /* the receive reports it */
++      if (timeout_ms >= 0) {
++         struct timespec now;
++         clock_gettime(CLOCK_MONOTONIC, &now);
++         const long long used = ((long long)now.tv_sec - start.tv_sec) * 1000ll +
++                                (now.tv_nsec - start.tv_nsec) / 1000000ll;
++         left = used >= timeout_ms ? 0 : timeout_ms - (int)used;
++      }
++   }
++}
++
+ bool
+ proxy_socket_receive_reply(struct proxy_socket *socket, void *data, size_t size)
+ {
+diff --git a/src/proxy/proxy_socket.h b/src/proxy/proxy_socket.h
+index 1e313cc892594469afd65b640871f9f69ae6cbf4..561c41134d59335358ded617978853903f1c368e 100644
+--- a/src/proxy/proxy_socket.h
++++ b/src/proxy/proxy_socket.h
+@@ -27,6 +27,11 @@ proxy_socket_fini(struct proxy_socket *socket);
+ bool
+ proxy_socket_is_connected(const struct proxy_socket *socket);
+ 
++/* Waits until the socket can be read or has closed, for at most timeout_ms
++ * (forever when negative); false when the time passed first. */
++bool
++proxy_socket_wait_readable(struct proxy_socket *socket, int timeout_ms);
++
+ bool
+ proxy_socket_receive_reply(struct proxy_socket *socket, void *data, size_t size);
+ 
+diff --git a/src/venus/vkr_renderer.c b/src/venus/vkr_renderer.c
+index 3d45d50b93faea406cbca8c91242e57650f3b6a3..b741e40591884f5d7693cc1610427b88c2d0a879 100644
+--- a/src/venus/vkr_renderer.c
++++ b/src/venus/vkr_renderer.c
+@@ -202,6 +202,24 @@ vkr_renderer_release_cached_memory(void)
+ #endif
+ }
+ 
++uint64_t
++vkr_renderer_stop_for_exit(UNUSED uint32_t timeout_ms)
++{
++#ifdef ENABLE_VENUS_KOSMICKRISP_HOOKS
++   return kk_stop_for_exit(timeout_ms);
++#else
++   return 0;
++#endif
++}
++
++void
++vkr_renderer_set_teardown_deadline(UNUSED uint32_t timeout_ms)
++{
++#ifdef ENABLE_VENUS_KOSMICKRISP_HOOKS
++   kk_set_teardown_deadline(timeout_ms);
++#endif
++}
++
+ uint32_t
+ vkr_renderer_get_ring_figures(struct virgl_venus_ring_figures *figures, uint32_t max)
+ {
+diff --git a/src/venus/vkr_renderer.h b/src/venus/vkr_renderer.h
+index 5e4c8a0f4ff76ca42a935eea4a2306238b105168..23ff5932f9887c5b208ad4b84b3594ba12cf4b6c 100644
+--- a/src/venus/vkr_renderer.h
++++ b/src/venus/vkr_renderer.h
+@@ -131,6 +131,23 @@ vkr_renderer_get_resident_heap_memory(void);
+ uint64_t
+ vkr_renderer_release_cached_memory(void);
+ 
++/* Closes the process's Vulkan queues to new submissions for good and waits up
++ * to timeout_ms for the commits they already handed to the GPU, whatever fence
++ * the guest put behind them or none: the work of every ring and every context
++ * goes through the queues. Returns how many were still not accounted for when
++ * it returned. A process that is ending is its only caller: there is no way
++ * back. Returns 0 on a build without the driver's hooks.
++ */
++uint64_t
++vkr_renderer_stop_for_exit(uint32_t timeout_ms);
++
++/* Arms, with a nonzero timeout_ms, a deadline that far from now after which
++ * the process's Vulkan devices stop waiting for their queues' work while they
++ * are torn down and lose the device instead, or disarms it with zero.
++ */
++void
++vkr_renderer_set_teardown_deadline(uint32_t timeout_ms);
++
+ /* Copies the figures of the live ring threads; see
+  * virgl_renderer_get_venus_ring_figures. Takes no lock.
+  */
+diff --git a/src/virgl_context.h b/src/virgl_context.h
+index 822917cc32d88d6b02c0c9d88d2495f3546e55ae..272e474c5ef42c71f5aa1fda315bc3dbae2dbd78 100644
+--- a/src/virgl_context.h
++++ b/src/virgl_context.h
+@@ -129,6 +129,11 @@ struct virgl_context {
+                        uint32_t ring_idx,
+                        uint64_t fence_id);
+ 
++   /* Optional.  Whether a fence submitted to the context has not retired, so
++    * the context still has work that its owner asked to hear about.  Never
++    * waits and retires nothing: retire_fences does that. */
++   bool (*has_pending_fences)(struct virgl_context *ctx);
++
+    /* Optional.  The host found the context idle: release what it holds for
+     * completed work.  Never waits for the GPU. */
+    void (*trim)(struct virgl_context *ctx);
+diff --git a/src/virglrenderer.c b/src/virglrenderer.c
+index f884f63d0fc104f1c88f2291603a32ad80f667b3..db7fe147457eac5531814e99082132016e5e6c56 100644
+--- a/src/virglrenderer.c
++++ b/src/virglrenderer.c
+@@ -936,6 +936,83 @@ int virgl_renderer_quiesce(unsigned timeout_ms)
+    return vrend_renderer_quiesce(timeout_ms);
+ }
+ 
++struct virgl_venus_quiesce {
++   bool pending;
++};
++
++/* Retires what has signalled, then notes whether a Venus context still has a
++ * fence that has not.  With an asynchronous fence callback the contexts' own
++ * threads retire, and this only reads. */
++static bool
++virgl_context_foreach_venus_pending(struct virgl_context *ctx, void *data)
++{
++   struct virgl_venus_quiesce *quiesce = data;
++
++   if (ctx->capset_id != VIRTGPU_DRM_CAPSET_VENUS || !ctx->has_pending_fences)
++      return true;
++
++   if (!(state.flags & VIRGL_RENDERER_ASYNC_FENCE_CB) && ctx->retire_fences)
++      ctx->retire_fences(ctx);
++   if (ctx->has_pending_fences(ctx))
++      quiesce->pending = true;
++   return true;
++}
++
++static uint64_t
++virgl_monotonic_ns(void)
++{
++   struct timespec now;
++   clock_gettime(CLOCK_MONOTONIC, &now);
++   return (uint64_t)now.tv_sec * 1000000000ull + (uint64_t)now.tv_nsec;
++}
++
++int virgl_renderer_quiesce_venus(unsigned timeout_ms)
++{
++   if (!state.context_initialized)
++      return 0;
++
++   const uint64_t deadline = virgl_monotonic_ns() + (uint64_t)timeout_ms * 1000000ull;
++   for (;;) {
++      struct virgl_venus_quiesce quiesce = {0};
++      struct virgl_context_foreach_args args;
++      args.callback = virgl_context_foreach_venus_pending;
++      args.data = &quiesce;
++      virgl_context_foreach(&args);
++      if (!quiesce.pending)
++         return 0;
++      if (virgl_monotonic_ns() >= deadline)
++         return ETIMEDOUT;
++      const struct timespec pause = {.tv_sec = 0, .tv_nsec = 500000};
++      nanosleep(&pause, NULL);
++   }
++}
++
++int virgl_renderer_stop_venus(unsigned timeout_ms)
++{
++#ifdef ENABLE_VENUS
++   return vkr_renderer_stop_for_exit(timeout_ms) ? ETIMEDOUT : 0;
++#else
++   (void)timeout_ms;
++   return 0;
++#endif
++}
++
++void virgl_renderer_set_venus_teardown_deadline(unsigned timeout_ms)
++{
++#ifdef ENABLE_VENUS
++   vkr_renderer_set_teardown_deadline(timeout_ms);
++#else
++   (void)timeout_ms;
++#endif
++}
++
++int virgl_renderer_wait_context_teardown(unsigned timeout_ms)
++{
++   if (!state.proxy_initialized)
++      return 0;
++   return proxy_renderer_sync(timeout_ms);
++}
++
+ void virgl_renderer_cleanup(UNUSED void *cookie)
+ {
+    TRACE_FUNC();
+diff --git a/src/virglrenderer.h b/src/virglrenderer.h
+index e2c07157d4e418e6a9562f0d90b38bba0d91c44f..43fc255dbdcf65b1f8f0d95732433141c2172a37 100644
+--- a/src/virglrenderer.h
++++ b/src/virglrenderer.h
+@@ -178,6 +178,44 @@ VIRGL_EXPORT void virgl_renderer_poll(void); /* force fences */
+  */
+ VIRGL_EXPORT bool virgl_renderer_has_pending_work(void);
+ 
++/* Waits up to timeout_ms for every Venus context's fenced work to have
++ * completed: each fence the caller submitted to a context has retired, which
++ * the queue it was submitted to does only when the work submitted before it
++ * has.  Returns 0 when nothing is left, and ETIMEDOUT when something is.  The
++ * caller submits nothing meanwhile.  The wait retires fences, and so calls the
++ * fence callback, as virgl_renderer_poll does; it starts no work of its own,
++ * and work the caller never put a fence behind is not waited for.
++ */
++VIRGL_EXPORT int virgl_renderer_quiesce_venus(unsigned timeout_ms);
++
++/* The process is ending and the host GPU's work from the Venus contexts is to
++ * be finished first: closes every Venus queue to new submissions for good,
++ * and waits up to timeout_ms for the commits the queues already took, which
++ * no fence of the caller names when a submission had none.  A submission made
++ * afterwards fails as work for a lost device, whichever ring or socket it
++ * comes from.  Returns 0 when nothing is left and ETIMEDOUT when something
++ * is.  Callable from any thread, with or without a renderer; there is no way
++ * back, so only a process that is ending calls it.
++ */
++VIRGL_EXPORT int virgl_renderer_stop_venus(unsigned timeout_ms);
++
++/* Arms, with a nonzero timeout_ms, a deadline that far from now after which
++ * the teardown of a Venus device stops waiting for its queues' work and loses
++ * the device instead, or disarms it with zero.  Nothing else changes, so a
++ * caller that stops a guest and carries on may use it around the teardown.
++ */
++VIRGL_EXPORT void virgl_renderer_set_venus_teardown_deadline(unsigned timeout_ms);
++
++/* Waits up to timeout_ms for the render server to have ended the workers of
++ * every context the caller has destroyed: destroying a context only asks the
++ * server to end it, and the worker's own teardown (a Venus device waits for
++ * its queues in it) runs after the call returns.  Returns 0 when they have
++ * ended, ETIMEDOUT when the time passed first, and EIO when the server cannot
++ * be reached.  Nothing waits, and 0 is returned, for a renderer that has no
++ * render server.  Callable on the thread that destroyed the contexts.
++ */
++VIRGL_EXPORT int virgl_renderer_wait_context_teardown(unsigned timeout_ms);
++
+ /* Waits up to timeout_ms for every context's GL work, including what a
+  * context's driver thread has queued and not yet submitted, to have completed.
+  * Returns 0 when nothing is left, and ETIMEDOUT when something is: the call

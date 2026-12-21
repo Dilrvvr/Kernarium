@@ -137,15 +137,12 @@ final class SessionState {
     @ObservationIgnored var keyBarVolume: KeyBarVolume?
     /// The navigation exchange under way for the bar.
     @ObservationIgnored var keyBarNavigationTask: Task<Void, Never>?
-    /// How many times the bar's focus state was asked to take VoiceOver's focus to its Settings key, as
-    /// Settings closed over it, where no element of the key was known to ask for (`AppModel.settingsDismissed`).
-    var keyBarSettingsFocusRequests = 0
+    /// The end in time of the bar's request for VoiceOver's focus on its Settings key, which starts with the
+    /// ask (`AppModel.settingsDismissed`).
+    @ObservationIgnored var keyBarAskTimer: Task<Void, Never>?
     /// The sentence that says what the keys are now, which the bar's coming up in this run owes the person,
     /// held while an alert is up (`AppModel.followVoiceOver`).
     @ObservationIgnored var keyBarSentenceWaiting: String?
-    /// The Settings key's element, as VoiceOver's notice of the person's landing on it named it, which the
-    /// request to take the focus back to it posts (`AppModel.voiceOverLanded`).
-    @ObservationIgnored weak var keyBarSettingsKey: AnyObject?
     /// VoiceOver's focus is on the Volume key, by its own notice of where it landed or by an adjustment
     /// made there: a level read as it landed is said only meanwhile.
     @ObservationIgnored var keyBarFocusOnVolume = false
@@ -213,13 +210,21 @@ final class AppModel {
     var system: SystemInfo
     /// Whether Android's media is passed through to iOS on this system
     /// (`MediaPassthrough`): the system's own answer, which a preview or a test
-    /// that plays another sets.
+    /// that plays another sets. A build without background modes
+    /// (`NO_BACKGROUND_MODES`) has no use for the passthrough: false.
     var mediaPassthroughOffered: Bool
+    #if NO_BACKGROUND_MODES
+    /// The AltStore configuration has no background mode: the modes that keep
+    /// Android running behind the screen are never offered, and nothing lets
+    /// the guest's stored choice reach the mode in force.
+    let backgroundModes = BackgroundModeAvailability.off
+    #else
     /// Whether the two modes that keep Android running behind the screen are
     /// offered (`BackgroundModeAvailability`): on, unless a test's launch turns
     /// them off. Off, nothing lets the guest's stored choice reach the mode in
     /// force or the section that offers it.
     var backgroundModes = BackgroundModeAvailability.on
+    #endif
     /// What the runtime behind the screens can do; a screen shows only the
     /// controls whose capability exists.
     var capabilities: Capabilities
@@ -260,7 +265,15 @@ final class AppModel {
             if oldValue == nil, sheet != nil, refusesSheets { sheet = nil }
         }
     }
+    /// This copy of the application carries no usable system, so no runtime was
+    /// made (`driver` stays nil) and nothing can run a guest: a start would
+    /// only act out a boot, as the preview app does, and end on a blank
+    /// session. Start and Set Up are off; the launch's alert says why.
+    var carriesNoSystem = false
     var startBlocked = false
+    /// The free space the refused start asked for, which the alert names: the
+    /// verdict's own figure, so the alert never says another one than refused it.
+    var startBlockedNeededBytes: UInt64 = Limits.startReserveBytes
     /// Erase guest is asking to be confirmed.
     var confirmingErase = false
     /// Set Up was refused over files that are already there (UI owed: the key
@@ -337,14 +350,20 @@ final class AppModel {
     var statedNativeScale: Double?
     var statedDisplayPoints: CGSize?
     var statedMaximumFramesPerSecond: Int?
+    var statedDisplayGamutIsP3: Bool?
     /// What the scene reads of the screen the window is on. A caller that
-    /// does not read the frame rate leaves it as it was.
-    func screenDidChange(nativeScale: Double, maximumFramesPerSecond: Int? = nil) {
+    /// does not read the frame rate or the gamut leaves it as it was.
+    func screenDidChange(
+        nativeScale: Double, maximumFramesPerSecond: Int? = nil, displayGamutIsP3: Bool? = nil
+    ) {
         let scale = statedNativeScale ?? nativeScale
         if screenNativeScale != scale { screenNativeScale = scale }
         if let rate = statedMaximumFramesPerSecond ?? maximumFramesPerSecond,
            screenMaximumFramesPerSecond != rate {
             screenMaximumFramesPerSecond = rate
+        }
+        if let gamut = statedDisplayGamutIsP3 ?? displayGamutIsP3, screenShowsDisplayP3 != gamut {
+            screenShowsDisplayP3 = gamut
         }
     }
     /// What Home reads of the window: the display's size as the guest will
@@ -366,6 +385,12 @@ final class AppModel {
     /// is held at rotation zero and its display follows the scene. The scene's
     /// root sets it (`SessionOrientationPolicy`). Never a saved guest setting.
     var hostDrivesGuestRotation = false
+    /// How Android has turned its screen, and which turn the views over its picture draw (`AppModel.androidTurn`).
+    /// Only the turn drawn is observed (`shownAndroidTurn`): a finger on one of Andarium's own views counts here and
+    /// redraws nothing.
+    @ObservationIgnored var turnPresenter = AndroidTurnPresenter()
+    /// The turn the views draw, as the presenter has it; written only where it changes.
+    var shownAndroidTurn = AndroidTurn.upright
     /// The guest follows the device's orientation, as iOS reports it: the device
     /// is an iPhone, whose interface stays portrait while the guest turns with
     /// the device, or the launch states it (a Mac test). Where the interface
@@ -1460,9 +1485,11 @@ final class AppModel {
     var adbWatchInterval = Duration.seconds(2)
     /// Whether VoiceOver is running; a test answers for it.
     @ObservationIgnored var voiceOverRunning: @MainActor () -> Bool = { UIAccessibility.isVoiceOverRunning }
-    /// Moves VoiceOver's focus to an element it has focused before; a test collects the asks.
-    @ObservationIgnored var settingsKeyFocuser: @MainActor (AnyObject) -> Void = {
-        UIAccessibility.post(notification: .layoutChanged, argument: $0)
+    /// How long the bar's request for VoiceOver's focus on its Settings key may stay open, and what waits it out;
+    /// a test makes the time its own.
+    @ObservationIgnored var keyBarAskLimit = KeyBarFocusReturn.bound
+    @ObservationIgnored var keyBarAskSleep: @MainActor @Sendable (Duration) async throws -> Void = {
+        try await Task.sleep(for: $0)
     }
     /// VoiceOver's state as the root last read it, which views and the guest's area
     /// observe (`followVoiceOver`); `voiceOverRunning` is not observed.
@@ -1588,11 +1615,18 @@ final class AppModel {
     /// the scene says (`screenDidChange`, on connection and on every move
     /// between screens), and then 120 on a ProMotion iPhone or iPad.
     private(set) var screenMaximumFramesPerSecond = 60
+    /// Whether the screen the window is on has a Display P3 gamut: standard
+    /// until the scene says (`screenDidChange`, on connection and on every move
+    /// between screens).
+    private(set) var screenShowsDisplayP3 = false
     /// The host can show the 120 Hz display: an iPhone or an iPad. An iPad app
     /// on a Mac or on a Vision Pro has none that the display link can pace, so
     /// nothing of the setting is offered or asked there (the gate the list of
     /// Android's apps uses).
-    var hostOffersHighRefresh: Bool {
+    var hostOffersHighRefresh: Bool { hostIsPhoneOrPad }
+    /// The host is an iPhone or an iPad and not an iPad app on a Mac or a Vision Pro: the question 120 Hz and
+    /// wide colour both ask of it.
+    private var hostIsPhoneOrPad: Bool {
         host.idiom != .mac && padAppHost.hasHomeScreen
     }
     /// Whether "120 Hz" is on offer: the screen shows at least 100 frames a
@@ -1653,6 +1687,68 @@ final class AppModel {
         rootBeforeStart = nil
     }
 
+    // MARK: Wide colour
+
+    /// The installed Android release names wide colour
+    /// (`ReleaseBootOptions.wideColour`): its composer takes the Display P3
+    /// gamut at ten bits. False for a release made before it, and while no
+    /// release is installed.
+    var releaseOffersWideColour = false
+    /// The host is the iOS Simulator, which has no wide colour to offer. The
+    /// build says so; a test or the preview states another host.
+    var wideColourHostIsSimulator = AppModel.builtForSimulator
+    private static var builtForSimulator: Bool {
+        #if targetEnvironment(simulator)
+        true
+        #else
+        false
+        #endif
+    }
+    /// Why the Display sheet's "Wide colour" cannot be changed, nil where it
+    /// can: the release, the screen the window is on and the host decide it.
+    /// The stored choice is never changed by it.
+    var wideColourUnavailable: WideColour.Unavailable? {
+        WideColour.unavailable(
+            releaseNamesIt: releaseOffersWideColour, screenShowsDisplayP3: screenShowsDisplayP3,
+            isSimulator: wideColourHostIsSimulator, isMacOrVision: !hostIsPhoneOrPad)
+    }
+    /// Whether the switch can be changed: Home's Display row opens the sheet
+    /// for it, as it does for the 120 Hz switch.
+    var wideColourOffered: Bool { wideColourUnavailable == nil }
+    /// The Display sheet's "Wide colour": whether the next Android start asks
+    /// for the Display P3 gamut at ten bits. On is the default, so a person
+    /// who never opens the sheet has it. Kept for the install
+    /// (`WideColourPreference`).
+    var wideColourOn = true
+    /// The launch decided it (automation): the value belongs to that run and
+    /// is not kept.
+    var wideColourDecidedByLaunch = false
+    /// What is kept of the setting across launches; nil where the launch
+    /// decided it.
+    var wideColourToKeep: Bool? { wideColourDecidedByLaunch ? nil : wideColourOn }
+    /// Whether a start asks for wide colour: the setting is on and the offer
+    /// holds, in whatever the run starts in; each boot's mark says whether that boot has it, and a
+    /// recovery boot never does. The runtime decides at the start against the display's own
+    /// view and the run has what it granted, for as long as it runs: a window
+    /// that moves to another screen needs nothing of the application.
+    func asksForWideColour() -> Bool {
+        WideColour.asksAtBoot(
+            isOn: wideColourOn, releaseNamesIt: releaseOffersWideColour,
+            screenShowsDisplayP3: screenShowsDisplayP3, isSimulator: wideColourHostIsSimulator,
+            isMacOrVision: !hostIsPhoneOrPad)
+    }
+    /// What the installed release names among its boot options is what the Display sheet offers
+    /// (`ReleaseBootOptions.wideColour`).
+    func adoptReleaseBootOptions(_ options: ReleaseBootOptions?) {
+        releaseOffersWideColour = options?.wideColour == true
+    }
+    /// The Display sheet's "Wide colour". It applies at the next start (the
+    /// sheet opens from Home, which shows only while no guest runs).
+    func setWideColour(_ on: Bool) {
+        guard on != wideColourOn else { return }
+        wideColourOn = on
+    }
+
     /// The thermal policy holds the device hot (iOS's critical state, the
     /// policy's hold after it included), whether or not Android is told.
     /// Settings' footnote reads it.
@@ -1686,7 +1782,11 @@ final class AppModel {
         lifecycle = Lifecycle(guest: guest)
         self.host = host
         self.system = system
+        #if NO_BACKGROUND_MODES
+        mediaPassthroughOffered = false
+        #else
         mediaPassthroughOffered = MediaPassthrough.isOffered(system: system)
+        #endif
         self.capabilities = capabilities
         self.createRequirementBytes = createRequirementBytes
         faceID.on = guest?.faceID ?? false
@@ -1755,9 +1855,13 @@ final class AppModel {
     /// Settings' section, the runtime's `effectiveBackgroundMode`): with the
     /// modes off it is Pause alone.
     var backgroundOffer: BackgroundModeOffer {
+        #if NO_BACKGROUND_MODES
+        BackgroundModeOffer(mediaPassthrough: false, pictureInPicture: false, availability: backgroundModes)
+        #else
         BackgroundModeOffer(
             mediaPassthrough: mediaPassthroughOffered, pictureInPicture: host.supportsPictureInPicture,
             availability: backgroundModes)
+        #endif
     }
 
     /// The choice in force for the guest, or nil without one.
@@ -1765,6 +1869,7 @@ final class AppModel {
         guest.map { backgroundOffer.effective($0.background) }
     }
 
+    #if !NO_BACKGROUND_MODES
     /// "When you leave", on Home and in the session's Settings: the choice is
     /// the guest's own, one stored value, and the next leave reads it. While
     /// Android runs, the runtime lets go of what stood on the old choice at
@@ -1780,6 +1885,7 @@ final class AppModel {
         guard let before, let after = backgroundModeInForce, before != after else { return }
         driver?.backgroundModeChanged()
     }
+    #endif
 
     var phase: Phase {
         get { lifecycle.phase }
@@ -1843,9 +1949,15 @@ final class AppModel {
     func refreshExistingStorage() {
         existingStorage = driver?.setUpRefusal()
     }
-    /// Less free space than Android's first start wants: Home says so before
-    /// a start would fail.
-    var lowSpace: Bool { !host.hasRoom(for: Limits.firstStartReserveBytes) }
+    /// The free space the next start needs, the figure the start verdict asks
+    /// for (`StartPlan.startReserveBytes`): Android's first start wants more
+    /// than a start of the data it has written. With no guest yet, the one Set
+    /// Up makes would start for the first time.
+    var nextStartReserveBytes: UInt64 { guest == nil ? Limits.firstStartReserveBytes : plan.startReserveBytes }
+
+    /// Less free space than the next start needs: Home says so before a start
+    /// would fail, with the figure the start would ask.
+    var lowSpace: Bool { !host.hasRoom(for: nextStartReserveBytes) }
 
     /// What a start of the guest would be, for the words on Start.
     func bootKind(_ mode: StartMode) -> BootKind {
@@ -1928,6 +2040,7 @@ final class AppModel {
     }
 
     func create(_ guest: Guest) {
+        guard !carriesNoSystem else { return }
         guard let driver else {
             #if ANDARIUM_PREVIEW
             if let refusal = previewSetUpRefusal {
@@ -2018,6 +2131,9 @@ final class AppModel {
     /// Erase guest: everything the guest stored is deleted, its choices
     /// included, and Andarium returns to the first-launch screen.
     func erase() {
+        // A copy with no usable system cannot delete what the guest stored: it would only forget the guest in
+        // memory and show the files again at the next launch.
+        guard !carriesNoSystem else { return }
         // A virtual machine whose settings are missing has files and no guest:
         // its erase deletes them like any other.
         guard let driver else {
@@ -2672,7 +2788,7 @@ final class AppModel {
             busy = ended(title: Self.installFailure, detail: refusal.message, failed: true)
             return
         }
-        let detail = size > 0 ? "\(name) \u{00B7} \(Formats.size(bytes: size))" : name
+        let detail = size > 0 ? MixedDirectionText.line([name, Formats.size(bytes: size)]) : name
         runOperation(
             BusyState(title: String(localized: "Installing app"), detail: detail, progress: 0),
             failure: Self.installFailure,
@@ -3074,6 +3190,7 @@ final class AppModel {
         // Home's call to StikDebug is waiting for a debugger: no start goes
         // while it does, and nothing is written for one (`startWaitsForStikDebug`).
         guard !jitCoordinator.startWaitsForStikDebug else { return }
+        guard !carriesNoSystem else { return }
         guard !snapshotActivity.holdsGuestFiles else { return }
         guard settleUnfinishedErase() else { return }
         // A pause of root decided from the previous session's record and not
@@ -3158,7 +3275,9 @@ final class AppModel {
                 edgesRunBegan(told: told)
                 driver.begin(guest: begun, mode: mode, kind: kind)
             }
-        case .lowSpace: startBlocked = true
+        case let .lowSpace(neededBytes, _):
+            startBlockedNeededBytes = neededBytes
+            startBlocked = true
         // The screens offer no start the plan refuses (`StartPlan.allowsStart`),
         // so one that arrives anyway, from a keyboard or a launch, is ignored
         // without a message: Home already says what the guest waits for.

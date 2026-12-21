@@ -160,7 +160,7 @@ struct ClipboardSwitchTests {
         #expect(ClipboardWords.title == "Clipboard")
         // The sentence that stood under the title is in no language's table.
         let gone = "\u{0}missing"
-        for language in ["en", "es", "ja", "zh-Hans", "zh-Hant"] {
+        for language in ["en", "es", "ja", "zh-Hans", "zh-Hant", "ar"] {
             let path = try #require(Bundle.main.path(forResource: language, ofType: "lproj"), "\(language)")
             let bundle = try #require(Bundle(path: path))
             let value = bundle.localizedString(

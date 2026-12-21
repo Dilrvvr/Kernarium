@@ -201,6 +201,22 @@ struct EdgesRuntimeTests {
         #expect(await until { model.hudLift > 0 })
     }
 
+    /// The housing is at the glass's top, which is the person's top only while Android is upright: turned, the views
+    /// hang from another edge and have nothing to clear.
+    @Test func theStatisticsClearTheHousingOnlyWhileAndroidIsUpright() async throws {
+        let guest = FakeShell()
+        let model = model(screen: ScreenFixtures.island())
+        let runtime = runtime(for: model, guest: guest)
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.hudLift > 0 })
+        #expect(model.hudLift(turn: .upright) == model.hudLift)
+        for turn in [AndroidTurn.left, .upsideDown, .right] {
+            #expect(
+                model.hudLift(turn: turn) == 0, "\(turn): the capsule hangs clear of a housing that is not at its top")
+        }
+    }
+
     @Test func onTheCoverBesideItsStripTheStatisticsKeepTheirMarginAndTheModelLiftsNothing() async throws {
         let guest = FakeShell()
         let model = model(screen: ScreenFixtures.cover())

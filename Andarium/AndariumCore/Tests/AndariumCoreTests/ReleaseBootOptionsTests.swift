@@ -80,6 +80,37 @@ struct ReleaseBootOptionsTests {
         #expect(ReleaseBootOptions().biometric == false)
     }
 
+    @Test func aReleaseThatNamesWideColourOffersItAndTheNamesAreIndependent() {
+        #expect(ReleaseBootOptions.wideColourName == "wide_colour")
+        #expect(ReleaseBootOptions(manifest: manifest(["wide_colour"])) == ReleaseBootOptions(wideColour: true))
+        #expect(
+            ReleaseBootOptions(manifest: manifest(["safe_mode", "clipboard", "biometric", "edges", "wide_colour"]))
+                == ReleaseBootOptions(
+                    safeMode: true, edges: true, clipboard: true, biometric: true, wideColour: true))
+        for other in ["safe_mode", "bluetooth", "edges", "clipboard", "biometric"] {
+            #expect(!ReleaseBootOptions(manifest: manifest([other])).wideColour, "option \(other)")
+        }
+        #expect(!ReleaseBootOptions(manifest: manifest(["wide_colour"])).edges)
+        for options in [["Wide_Colour"], ["wide_colour "], ["wide-colour"], ["wide_color"], ["widecolour"], ["hdr"]] {
+            #expect(!ReleaseBootOptions(manifest: manifest(options)).wideColour, "options \(options)")
+        }
+        // An image made before it, no list, no android section, no JSON, repeated names or another kind of list:
+        // no wide colour, which is what every release accepted before this one carries.
+        #expect(!ReleaseBootOptions(manifest: manifest(["safe_mode", "clipboard", "biometric", "edges"])).wideColour)
+        #expect(!ReleaseBootOptions(manifest: manifest(nil)).wideColour)
+        #expect(!ReleaseBootOptions(manifest: manifest(nil, android: false)).wideColour)
+        #expect(!ReleaseBootOptions(manifest: Data("not json".utf8)).wideColour)
+        #expect(!ReleaseBootOptions(manifest: manifest(["wide_colour", "wide_colour"])).wideColour)
+        #expect(!ReleaseBootOptions(manifest: manifest(["wide_colour", 7])).wideColour)
+        #expect(ReleaseBootOptions(manifest: manifest(["something_new", "wide_colour"])).wideColour)
+        #expect(ReleaseBootOptions().wideColour == false)
+        // The five names the publisher can derive fit in the list (the most is eight).
+        let all = [
+            "safe_mode", "clipboard", "biometric", "edges", "wide_colour", "later_one", "later_two", "later_three",
+        ]
+        #expect(ReleaseBootOptions(manifest: manifest(all)).wideColour)
+    }
+
     @Test func aReleaseThatNamesEdgesTakesTheScreensShapeAtBootAndTheNamesAreIndependent() {
         #expect(ReleaseBootOptions.edgesName == "edges")
         #expect(ReleaseBootOptions(manifest: manifest(["edges"])) == ReleaseBootOptions(edges: true))

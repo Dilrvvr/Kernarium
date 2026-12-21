@@ -97,31 +97,11 @@ struct FaceIDState: Equatable {
     /// the key or the button that answers too.
     var keyboard = false
     var controller = false
-    /// How Android has turned its screen on an iPhone held sideways: the
-    /// control turns with it, so that it reads upright.
-    var turn = FaceIDTurn.upright
     /// The connection to Android's sensor ended in this run.
     var linkLost = false
 
     var name: String { (biometry ?? .faceID).name }
     var symbol: String { (biometry ?? .faceID).symbol }
-}
-
-/// An iPhone's interface stays upright while Android turns its own screen.
-enum FaceIDTurn: Equatable {
-    case upright
-    /// The phone's top is on the left: the person's top is the screen's right edge.
-    case left
-    /// The phone's top is on the right.
-    case right
-
-    var angle: Angle {
-        switch self {
-        case .upright: .zero
-        case .left: .degrees(90)
-        case .right: .degrees(-90)
-        }
-    }
 }
 
 // MARK: The check

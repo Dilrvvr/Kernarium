@@ -18,6 +18,28 @@ uml_add_tooling_test(
     TIMEOUT 300
 )
 
+# The script that starts a new guest in the host's language: its guards, run with stub
+# tools against the golden tags the host's tests read, and mutants of it.
+uml_add_tooling_test(
+    NAME lineage24-language-script
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_language_script.py
+        --source-root ${PROJECT_SOURCE_DIR}
+    LABELS android;audit
+    TIMEOUT 180
+)
+
+# The tool that makes the table of languages a new guest can start in from a release's
+# framework and Setup Wizard, run on synthetic resource tables.
+uml_add_tooling_test(
+    NAME lineage24-guest-language-table
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_guest_language_table.py
+        --source-root ${PROJECT_SOURCE_DIR}
+    LABELS android;audit
+    TIMEOUT 120
+)
+
 uml_add_tooling_test(
     NAME lineage24-aosp-patch-regenerator
     COMMAND ${Python3_EXECUTABLE} -B
@@ -450,18 +472,35 @@ uml_add_tooling_test(
     TIMEOUT 300
 )
 
+# The two tests below compile and run a Java test on a copy of the sources for each Java mutant, on the rows
+# that mutant must fail and no others (the unmutated test runs them all), so about a minute of a process that
+# mostly waits, and each runs as two shards that CTest runs side by side (`--shard INDEX/COUNT`,
+# mutation_shards.py): together the shards run every mutant once, and the first also runs the checks of the
+# tracked files. A shard repeats the run of the unmutated test, which is about a third of its time; a bound
+# is several times the time of a shard among the other tests of a gate.
+# android17-mutation-shards holds that the registered shards cover every case, and android17-jdk-requirement
+# that each fails without a JDK.
+function(_uml_add_android_mutation_shards PREFIX SCRIPT COUNT SHARD_TIMEOUT)
+    math(EXPR _last "${COUNT} - 1")
+    foreach(_index RANGE ${_last})
+        math(EXPR _number "${_index} + 1")
+        uml_add_tooling_test(
+            NAME ${PREFIX}-shard${_number}
+            COMMAND ${Python3_EXECUTABLE} -B
+                ${PROJECT_SOURCE_DIR}/tests/tooling/android/${SCRIPT}
+                --shard ${_index}/${COUNT}
+            LABELS android
+            TIMEOUT ${SHARD_TIMEOUT}
+        )
+    endforeach()
+endfunction()
+
 # The icon renderer (android/lineage-24/overlay/app_icons, the app KernariumIcons): what it shares with
 # kernarium_apps (the shell user's uid, the shape of a request, a path's rules, the sizes and bounds) on a plain
 # JVM and again with one rule removed at a time, where the named rows must fail; and, as text with a mutant for
 # each rule, what its provider, worker, drawing and service must do and must not touch, with its manifest
 # (unprivileged, direct-boot aware, a guarded provider and an isolated service, nothing else) and build file.
-uml_add_tooling_test(
-    NAME android17-icon-renderer
-    COMMAND ${Python3_EXECUTABLE} -B
-        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_icon_renderer.py
-    LABELS android
-    TIMEOUT 600
-)
+_uml_add_android_mutation_shards(android17-icon-renderer test_icon_renderer.py 2 240)
 
 # The launcher-application shell command (android/lineage-24/overlay/app_shortcuts) on a plain JVM:
 # the component grammar, the labels' escaping and bounds, the listing's rule, digest and icon keys,
@@ -471,12 +510,18 @@ uml_add_tooling_test(
 # again with one rule removed at a time, where the named rows must fail. It also checks the image's
 # wiring of the command (product, build check, verifier list, no policy), that the sources write and
 # open nothing, and what the Android glue must not do (as text, each rule with a mutant).
+_uml_add_android_mutation_shards(android17-app-shortcuts-command test_app_shortcuts_command.py 2 240)
+
+# The shards above, as CTest registers them, run every case of the two whole tests once: one count, each index
+# once, nothing that runs a script whole beside them, and the cases of the shards together are the whole's.
 uml_add_tooling_test(
-    NAME android17-app-shortcuts-command
+    NAME android17-mutation-shards
     COMMAND ${Python3_EXECUTABLE} -B
-        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_app_shortcuts_command.py
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_mutation_shards.py
+        --ctest ${CMAKE_CTEST_COMMAND}
+        --build-dir ${CMAKE_BINARY_DIR}
     LABELS android
-    TIMEOUT 900
+    TIMEOUT 120
 )
 
 # The launcher-application runner without a guest: the probe packages (manifests read back, the bad icon and

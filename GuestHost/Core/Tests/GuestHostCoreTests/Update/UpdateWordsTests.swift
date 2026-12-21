@@ -16,7 +16,7 @@ private final class Anchor {}
 /// either name a language or launch with controlled language preferences,
 /// so the results do not depend on the machine's language.
 struct UpdateWordsTests {
-    private static let languages = ["ja", "zh-Hans", "zh-Hant", "es"]
+    private static let languages = ["ja", "zh-Hans", "zh-Hant", "es", "ar"]
 
     private static let resources: URL = Bundle(for: Anchor.self).bundleURL
         .deletingLastPathComponent().appendingPathComponent("GuestHostCore_GuestHostCore.bundle")
@@ -84,7 +84,7 @@ struct UpdateWordsTests {
         let titles = (["en"] + Self.languages).map { language in
             UpdateWords.$language.withValue(Locale(identifier: language)) { UpdateWords.cardTitle }
         }
-        #expect(Set(titles).count == 5)
+        #expect(Set(titles).count == 6)
     }
 
     #if os(macOS)
@@ -156,10 +156,11 @@ struct UpdateWordsTests {
     }
     #endif
 
-    @Test func spanishUpdateWordsRequireAnApplicationThatOffersSpanish() {
-        let preferences = ["es", "en"]
+    @Test(arguments: ["es", "ar"])
+    func updateWordsInALanguageRequireAnApplicationThatOffersIt(language: String) {
+        let preferences = [language, "en"]
         let deckarium = Bundle.preferredLocalizations(from: ["en", "ja", "zh-Hans", "zh-Hant"], forPreferences: preferences)
-        let andarium = Bundle.preferredLocalizations(from: deckarium + ["es"], forPreferences: preferences)
+        let andarium = Bundle.preferredLocalizations(from: deckarium + [language], forPreferences: preferences)
         let deckariumTitle = UpdateWords.$language.withValue(UpdateWords.applicationLocale(deckarium)) {
             UpdateWords.cardTitle
         }
@@ -167,7 +168,7 @@ struct UpdateWordsTests {
             UpdateWords.cardTitle
         }
         #expect(deckariumTitle == "Update available")
-        #expect(andariumTitle == text("Update available", in: "es"))
+        #expect(andariumTitle == text("Update available", in: language))
         #expect(andariumTitle != deckariumTitle)
         #expect(UpdateWords.applicationLocale([]).identifier == "en")
         #expect(UpdateWords.applicationLocale(["Base"]).identifier == "en")
@@ -213,16 +214,36 @@ struct UpdateWordsTests {
         #expect(line("zh-Hans") == "Andarium 1.1 (16)已推出。你当前的版本为1.0 (15)。")
         #expect(line("zh-Hant") == "Andarium 1.1 (16)已推出。你目前的版本為1.0 (15)。")
         #expect(line("es") == "Ya está disponible Andarium 1.1 (16). Tienes la versión 1.0 (15).")
+        // Arabic isolates each value, so that Latin text and digits keep their order inside a right-to-left line.
+        // Foundation isolates each argument of a string it formats for such a language too, so the value stands
+        // between two pairs of isolates, which read as one.
+        #expect(
+            isolatedOnce(line("ar"))
+                == "صدر \u{2068}Andarium\u{2069} \u{2068}1.1 (16)\u{2069}. الإصدار المثبت لديك هو \u{2068}1.0 (15)\u{2069}."
+        )
+    }
+
+    private func isolatedOnce(_ sentence: String) -> String {
+        sentence.replacingOccurrences(of: "\u{2068}\u{2068}", with: "\u{2068}")
+            .replacingOccurrences(of: "\u{2069}\u{2069}", with: "\u{2069}")
+    }
+
+    /// The text without the marks Arabic puts in a sentence (the right-to-left mark, and the isolates around each
+    /// value), so that a value is found as it was given.
+    private func withoutBidiMarks(_ sentence: String) -> String {
+        let marks: Set<Unicode.Scalar> = ["\u{200F}", "\u{2068}", "\u{2069}"]
+        return String(String.UnicodeScalarView(sentence.unicodeScalars.filter { !marks.contains($0) }))
     }
 
     @Test(arguments: UpdateWordsTests.languages)
     func theOtherSentencesKeepTheirValues(language: String) {
         let version = text("Version \("1.1 (16)")", in: language)
-        #expect(version.contains("1.1 (16)"))
+        #expect(withoutBidiMarks(version).contains("1.1 (16)"))
         let ios = text("iOS \("26.0") or later", in: language)
-        #expect(ios.contains("iOS 26.0"))
+        // Arabic keeps the name and the version on one line with a no-break space.
+        #expect(withoutBidiMarks(ios).contains(language == "ar" ? "iOS\u{00A0}26.0" : "iOS 26.0"))
         let tool = text("Update with \("AltStore")", in: language)
-        #expect(tool.contains("AltStore"))
+        #expect(withoutBidiMarks(tool).contains("AltStore"))
         let footnote = text("Checks once a day. Sends no account, identifier or usage data.", in: language)
         #expect(!footnote.contains("%@"))
         // Chinese and Japanese write no space between their text and a Latin name or a number.

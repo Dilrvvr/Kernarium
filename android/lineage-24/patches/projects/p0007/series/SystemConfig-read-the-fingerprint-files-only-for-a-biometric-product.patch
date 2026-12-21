@@ -9,8 +9,8 @@ fingerprint service, only when the host that boots the guest approves scans
 (androidboot.product.hardware.sku=biometric or haptics_biometric, which is
 ro.boot.product.hardware.sku in the guest). A guest booted with any other
 value declares no fingerprint feature and keeps the Settings fingerprint
-page disabled. As for Bluetooth, read one more permission directory of the
-vendor partition, kernarium_biometric, only for those two values. That
+page disabled. As for the compass, read one more permission directory of
+the vendor partition, kernarium_biometric, only for those two values. That
 directory declares the feature and carries the component override that
 enables the page; nothing else does either.
 
@@ -20,10 +20,10 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  1 file changed, 12 insertions(+)
 
 diff --git a/services/core/java/com/android/server/SystemConfig.java b/services/core/java/com/android/server/SystemConfig.java
-index 5a2306ce0cfc824c54f29e54c534bba974610b1b..d8821469c67bc6630f94bc86aa6bfbc285fc5965 100644
+index 6a95bf51daf3745c3e16bcf160e5c897b13fc61d..b4eab35c631adaa13862d74cf30d110996fe8154 100644
 --- a/services/core/java/com/android/server/SystemConfig.java
 +++ b/services/core/java/com/android/server/SystemConfig.java
-@@ -768,6 +768,18 @@ public class SystemConfig {
+@@ -757,6 +757,18 @@ public class SystemConfig {
                      vendorPermissionFlag);
          }
  

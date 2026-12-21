@@ -588,6 +588,7 @@ often a fast path is taken before assuming its cost is the thing to reduce.
 | Trim a guest GL context that has gone idle | Accepted, no cost to a submitting context. A Zink context keeps completed batch states and their resources until its next batch, and glthread keeps a deleted texture's last reference until the next fence, so an idle guest held up to five full-screen heaps. One second after the last command the renderer flushes and `eglTrimContextMESA` resets completed states: release idle state by explicit trim. |
 | Offer ETC and ASTC to the guest on a desktop GL host | Accepted. virglrenderer listed them only for a GLES host, so guest Mesa decoded every ETC or ASTC texture to RGBA8 at four or more times its size. Its ASTC sRGB entries also carried the linear formats' numbers. |
 | Bound the commands a layered compressed texture's zero fill queues | Rejected; not merged. Chunking and waiting between zero-fill batches did not shrink driver staging slabs and left more retained state, failing sequences the unbounded fill passed. Judge a bound against accepted sequences, not only the failure shape it targets. |
+| Skip the pipeline libraries on KosmicKrisp that no draw uses | Rejected; not merged. Leaving out Zink's graphics-pipeline-library precompile and the KosmicKrisp precompile's unused fragment outputs cut the Metal shader cache's index by 4 percent against a 35 percent aim and left the compile waits no better: most cache entries are stage functions that draws do compile, so a cache-size lever must target those variants, not dead libraries. |
 
 ## Guest timer policy
 
@@ -722,6 +723,41 @@ boundary, as FEXCore does outside embedding, was rejected: the upper halves
 of vector registers and the MMX registers stayed in the cache and were lost
 when an instruction faulted or exited, as at a floating-point mode change.
 The flush belongs at the start of every instruction.
+
+Carry-less products and AES rounds on 256-bit registers still stored the upper
+half of each result the moment it was written. Deferring the store of a
+register-only 256-bit instruction to the end of the block, and letting an AES
+round take its input in place, gave carry-less chains a couple of percent and
+left AES rounds level on a core whose AES units bound the loop. The 128-bit
+forms must not defer: their per-instruction zero store is cheaper than a vector
+zero followed by a paired store, and deferring them ran about a percent slower.
+Instructions with a memory operand still publish first, because a fault or an
+exit has to see the halves; deferring them needs those paths to publish. One
+row, a ghash step with its data and key in registers, ran about a percent
+slower with a shorter block and fewer stores; the cause is not found.
+Splitting the scaled time-stamp counter from the counter's own read ran a few
+percent faster for both reads. RDTSCP stays several times slower than
+LFENCE then RDTSC because the ordered read waits for the pipeline, which is
+the hardware's cost and not the lowering's.
+Two RDTSC reads in a row returned the same value, because the host counter
+ticks every few dozen nanoseconds and a guest reads it every few, so a program
+that compares one read with the next saw a counter that did not run. Keeping
+the last value in the frame of the vCPU's cached address space and returning
+the larger of the scaled counter and that value plus one makes each read
+through that frame exceed the one before it, and a repeat within a tick
+already reaches the next tick's value at a scale of zero. The price is a
+dependent store and load per read, paid in full by a chain of back-to-back
+reads. The larger value comes from a subtraction and a mask: a compare and a
+select wrote the host flags, which a load that faulted before the guest's next
+flag write then saved in place of the guest's. A chain of back-to-back reads
+costs three fifths more than it did, the compare-and-select form having cost a
+fifth more; reads with work between them are level. Folding the mask into a
+shifted operand of the AND, to shorten the dependent steps from four to three,
+did not move the chain: the shifted operand seems to cost the cycle of the
+instruction it replaces. Only fewer dependent cycles would help, and the one
+instruction that gives the larger of two values exists only on newer hosts,
+so the code would differ by host. The gadget engine reads the same counter and
+repeats values as often; it has no per-thread state to hold the last one.
 
 ## AArch32 gadget engine
 
@@ -888,6 +924,7 @@ not; a timed result is a separate run on a quiet host and on the phone.
 | Store a legacy block unlinked when a link table is full in a v2 executor, instead of recycling the whole cache | Accepted, as the contract the v2 geometry already stated and no executor kept. The geometry trims the legacy link tables because "a legacy block that finds the records full leaves unlinked", but the AArch32 entry and the legacy A64 entry recycled the cache at a full table, long before the arena was half full, and the AArch32 entry's diagnostics did not count the recycle at all. With a quarter of the legacy records a 32-bit application's cold launch recycled about half as often and took a fifth less time. The direct-link funding of a record for every 800 bytes of arena then kept an Android boot and nine application launches from reaching the table, so on that funding the change moved no boot count and stood as the guard against the table being the reason for a recycle. A record leaves only with the whole table, because generated code holds its address, so a block stored unlinked stayed so until the arena recycled the cache: superseded by the recycle after warm entries into such blocks (next row). Count a recycle by its cause on every path, or a table that recycles looks like an arena that was full. |
 | Recycle the AArch32 cache once warm entries into blocks that a full link table left unlinked come to a few million, instead of keeping it until the arena fills | Accepted. A table that fills in a long multi-vCPU run holds the records of code that has stopped running, while the code that runs now is stored unlinked and goes back to the dispatcher on every warm jump: single-core sub-scores of a 32-bit CPU benchmark fell several-fold inside a multi-vCPU run and not on one vCPU. A count of entries, not the first full table, keeps the gain of running unlinked for code that is soon done with. Entries into blocks that have records, and tables that hold none, count for nothing. A recycle costs translating the live code again, and a boot and a launch fill tables too, so size the count against that cost and not against how soon a long run reaches it. Measure a full table on a long run as well as on a launch: the trial that accepted unlinked blocks timed launches, which end before the steady cost shows. |
 | Hold more of the guest's registers in host registers across a unit: promote registers now kept in frame slots (guest x18 and x23-x29) | Stopped at the count, nothing built. A count over single-core Geekbench workloads and an Android boot found 11% to 14% of executed guest instructions touch a frame-held register, and frame accesses estimated at 2.6% to 4.5% of host instructions in the two compression workloads (derived from the access count and the host instructions per guest instruction of linked runs, not measured). Promoting each unit's own two hottest registers removes 74% to 80% of the accesses, but a fixed pair removes only 20% to 30%, because the hot register differs by workload; and a promotion pays an entry load and an exit store per unit entry, as much as the whole saving where dispatches average under two accesses (Clang, the Android boot). The ceiling is a few percent of host instructions, under the 10% bar for a design. No integer host register is free, so a promotion takes scratch or a pinned guest register or uses SIMD registers, which are free only in a unit that holds no vectors. Count the share of executed host instructions a design could remove before designing it. |
+| Share one memory check for each code slab among the straddles of its runs: a member of a run that crosses a page end calls the slab's entry for its direction and span, which probes the TLB and returns, instead of an inline probe and a stub word for each member | Accepted. The compiled code of a recorded game's units is about 6% smaller, the same units and sites as before, because the probe and its stub words were most of what a straddle added to a run. A first form that named the member's record by number, pushed two registers and left by an indirect branch to the member's label ran loops that cross a page end on every access about three times slower: the dependent loads for the record and the indirect branch, with one landing for every member of the slab, were the cost, not the probe words saved. Calling and returning with the guest's link register spilled to the frame, and finding the record only on a miss, by the word the call returned to, brought those loops to about 50% slower for the four instructions a member now adds, on about one such access in a thousand guest instructions, and loops that never cross are unchanged. Weigh the size of code against the crossing path, not only the average: a copy loop that crosses on each access decides it, so run a crossing loop beside the size count before building a shared form, and keep table reads and indirect branches off its hit path. In a scripted minute of a game, the executors' arenas filled about 5% more slowly than stock before the game began and both ended the minute full; load times, frame times and CPU stayed within a few percent either way, so a replay of that length shows the size change only in how full the arenas are. |
 
 ## AArch32 JIT: floating-point environment
 

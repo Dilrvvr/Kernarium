@@ -120,11 +120,13 @@ class FakeStore:
         leftovers: list[str] | None = None,
         on_resolve=None,
         on_copy=None,
+        off_the_cable: bool = False,
     ) -> None:
         self.held = list(names)
         self.leftovers = list(leftovers or [])
         self.on_resolve = on_resolve
         self.on_copy = on_copy
+        self.off_the_cable = off_the_cable
         self.udid = udid
         self.listing_fails = listing_fails
         self.copy_fails = copy_fails
@@ -170,6 +172,11 @@ class FakeStore:
             target.write_text(file.path)
         if self.on_copy:
             self.on_copy()
+
+    def require_cable(self, udid: str) -> None:
+        self.calls.append("cable")
+        if self.off_the_cable:
+            raise ios_device.NotOnCable("the cable is gone")
 
     def remove_all(self, udid: str, directory: reports.ReportDirectory) -> None:
         self.calls.append("remove")
@@ -497,12 +504,35 @@ class SlotTests(Scratch):
         store = FakeStore(names)
         self.ensure(store)
         self.assertEqual(
-            store.calls, ["listing", "resolve", "require", "copy", "remove", "listing"]
+            store.calls, ["listing", "resolve", "require", "copy", "cable", "remove", "listing"]
         )
         self.assertEqual(store.copied_at_removal, sorted(names))
         self.assertEqual(store.mover_udid, UDID)
         self.assertEqual(store.copy_directory, self.root / "moved" / "copy")
         self.assertEqual(store.mover_directory, self.root / "moved" / "mover")
+
+    def test_a_cable_that_is_gone_after_the_copy_stops_the_removal(self) -> None:
+        store = FakeStore(invent("JetsamEvent", 25), off_the_cable=True)
+        with self.assertRaises(ios_device.NotOnCable):
+            self.ensure(store)
+        self.assertEqual(store.calls, ["listing", "resolve", "require", "copy", "cable"])
+        self.assertEqual(len(store.held), 25)
+        self.assertIn("could not move them", self.lines[0])
+
+    def test_the_directory_is_confirmed_after_the_cable_and_right_before_the_mover(self) -> None:
+        store = FakeStore(invent("JetsamEvent", 25))
+        confirm = reports.ReportDirectory.confirm
+
+        def recording(directory: reports.ReportDirectory) -> None:
+            store.calls.append("confirm")
+            confirm(directory)
+
+        with mock.patch.object(reports.ReportDirectory, "confirm", recording):
+            self.ensure(store)
+        self.assertEqual(
+            store.calls,
+            ["listing", "resolve", "require", "copy", "cable", "confirm", "remove", "listing"],
+        )
 
     def test_a_copy_that_fails_leaves_the_store_untouched(self) -> None:
         store = FakeStore(invent("JetsamEvent", 25), copy_fails=True)
@@ -737,7 +767,8 @@ class SlotTests(Scratch):
             f"moved the store to {self.root / 'moved'}: 21 files before, 2 after", self.lines[0]
         )
         self.assertNotIn("whole store", self.lines[0])
-        self.assertNotIn("19", self.lines[0])
+        # 21 - 2 is not the number moved; the temporary directory's own name may hold any digits.
+        self.assertNotIn("19", self.lines[0].replace(str(self.root), ""))
 
     def test_no_report_name_is_ever_printed(self) -> None:
         names = invent("JetsamEvent", 25) + invent("Kernarium", 6)
@@ -1077,6 +1108,54 @@ class DeviceStoreTests(Scratch):
         with tools.environment(), self.assertRaisesRegex(ios_device.DeviceError, "another UDID"):
             reports.DeviceStore("0000BBBB-0123456789ABCDEF").resolve_udid()
 
+    def test_the_mover_is_refused_for_a_device_reached_over_the_network(self) -> None:
+        tools = FakeTools(self.root, invent("JetsamEvent", 23))
+        with self.assertRaises(ios_device.DeviceError) as caught:
+            self.move(tools, FAKE_TRANSPORT="localNetwork")
+        self.assertEqual(
+            str(caught.exception),
+            "idevicecrashreport reaches a device only over this Mac's USB cable, and this "
+            "device is reached over the network; idevicecrashreport was not started",
+        )
+        # Nothing was copied, nothing was emptied, and no directory was made.
+        self.assertEqual(
+            tools.steps(), ["devicectl device info files", "devicectl device info details"]
+        )
+        self.assertEqual(len(tools.held()), 23)
+        self.assertFalse((self.root / "moved").exists())
+        self.assertIn("could not move them", self.lines[-1])
+        self.assertNotIn(DEVICE, str(caught.exception))
+
+    def test_the_mover_is_refused_for_a_device_whose_transport_is_not_read(self) -> None:
+        tools = FakeTools(self.root, invent("JetsamEvent", 23))
+        with self.assertRaisesRegex(
+            ios_device.DeviceError, "the device's transport could not be read"
+        ):
+            self.move(tools, FAKE_TRANSPORT="none")
+        self.assertNotIn("idevicecrashreport", tools.steps())
+        self.assertEqual(len(tools.held()), 23)
+
+    def test_the_mover_runs_for_a_device_on_this_macs_cable(self) -> None:
+        tools = FakeTools(self.root, invent("JetsamEvent", 23))
+        self.move(tools, FAKE_TRANSPORT="wired")
+        self.assertEqual(tools.steps().count("idevicecrashreport"), 1)
+        self.assertEqual(tools.held(), [])
+
+    def test_a_device_reached_over_the_network_is_not_refused_when_nothing_is_moved(self) -> None:
+        # The mover is needed only when a kind is short: a roomy store is
+        # counted over the network as it always was.
+        tools = FakeTools(self.root, invent("JetsamEvent", 3))
+        self.move(tools, FAKE_TRANSPORT="localNetwork")
+        self.assertEqual(tools.steps(), ["devicectl device info files"])
+
+    def test_the_udid_of_a_device_reached_over_the_network_is_not_given_to_the_mover(self) -> None:
+        tools = FakeTools(self.root, [])
+        with (
+            tools.environment(FAKE_TRANSPORT="localNetwork"),
+            self.assertRaisesRegex(ios_device.DeviceError, "reached over the network"),
+        ):
+            reports.DeviceStore(DEVICE).resolve_udid()
+
     def test_a_move_copies_every_file_then_empties_the_store(self) -> None:
         names = (
             invent("JetsamEvent", 22)
@@ -1089,8 +1168,13 @@ class DeviceStoreTests(Scratch):
         self.assertEqual(
             steps[:2], ["devicectl device info files", "devicectl device info details"]
         )
-        self.assertEqual(steps[2:-2], ["devicectl device copy from"] * 26)
-        self.assertEqual(steps[-2:], ["idevicecrashreport", "devicectl device info files"])
+        self.assertEqual(steps[2:-3], ["devicectl device copy from"] * 26)
+        # The cable is asked about again once the copy is done, for the UDID
+        # the mover is given.
+        self.assertEqual(
+            steps[-3:],
+            ["devicectl device info details", "idevicecrashreport", "devicectl device info files"],
+        )
         (mover,) = [c for c in tools.commands() if c["tool"] == "idevicecrashreport"]
         self.assertEqual(mover["args"], ["-u", UDID, str(self.root / "moved" / "mover")])
         copied = sorted(
@@ -1107,8 +1191,9 @@ class DeviceStoreTests(Scratch):
             pass
 
         names = invent("JetsamEvent", 25)
-        # The first command of each step of a move: the copy, then the mover.
-        for refused, ran in ((3, 2), (28, 27)):
+        # The first command of each step of a move: the copy, the second read of
+        # the cable, then the mover.
+        for refused, ran in ((3, 2), (28, 27), (29, 28)):
             with self.subTest(refused=refused):
                 root = self.root / str(refused)
                 root.mkdir()
@@ -1122,6 +1207,87 @@ class DeviceStoreTests(Scratch):
                     )
                 self.assertEqual(len(tools.commands()), ran)
                 self.assertEqual(len(tools.held()), 25)
+
+    def test_a_cable_that_goes_while_the_copy_runs_stops_the_mover(self) -> None:
+        for later, reason in (
+            ("localNetwork", "this device is reached over the network"),
+            ("none", "the device's transport could not be read"),
+        ):
+            with self.subTest(later=later):
+                root = self.root / later
+                root.mkdir()
+                tools = FakeTools(root, invent("JetsamEvent", 23))
+                with (
+                    tools.environment(FAKE_TRANSPORT_AFTER_COPY=later),
+                    self.assertRaises(ios_device.NotOnCable) as caught,
+                ):
+                    reports.ensure_report_slots(
+                        reports.DeviceStore(DEVICE),
+                        PROCESSES,
+                        root / "moved",
+                        emit=self.lines.append,
+                        move=True,
+                    )
+                self.assertIn(reason, str(caught.exception))
+                self.assertIn("idevicecrashreport was not started", str(caught.exception))
+                self.assertNotIn(DEVICE, str(caught.exception))
+                # Read before the copy and again after it; the mover never ran.
+                self.assertEqual(tools.steps().count("devicectl device info details"), 2)
+                self.assertNotIn("idevicecrashreport", tools.steps())
+                self.assertEqual(len(tools.held()), 23)
+
+    def test_a_read_of_the_cable_that_fails_after_the_copy_stops_the_mover(self) -> None:
+        # The tool answered no: that is a transport that could not be read, as
+        # an answer that names none is, even when what it printed names a cable.
+        for failure in ("fail", "answer-then-fail"):
+            with self.subTest(failure=failure):
+                root = self.root / failure
+                root.mkdir()
+                tools = FakeTools(root, invent("JetsamEvent", 23))
+                with (
+                    tools.environment(FAKE_DETAILS_AFTER_COPY=failure),
+                    self.assertRaises(ios_device.NotOnCable) as caught,
+                ):
+                    reports.ensure_report_slots(
+                        reports.DeviceStore(DEVICE),
+                        PROCESSES,
+                        root / "moved",
+                        emit=self.lines.append,
+                        move=True,
+                    )
+                self.assertIn("the device's transport could not be read", str(caught.exception))
+                self.assertEqual(tools.steps().count("devicectl device info details"), 2)
+                self.assertNotIn("idevicecrashreport", tools.steps())
+                self.assertEqual(len(tools.held()), 23)
+
+    def test_a_read_of_the_cable_that_does_not_end_stops_the_mover_the_same_way(self) -> None:
+        # A tool that timed out or could not be started has said nothing of the
+        # cable: the refusal is the one for a transport that is not read.
+        for failure in (subprocess.TimeoutExpired("devicectl", 1), OSError("no devicectl")):
+            with self.subTest(failure=type(failure).__name__):
+                with (
+                    mock.patch.object(reports.subprocess, "run", side_effect=failure),
+                    self.assertRaises(ios_device.NotOnCable) as caught,
+                ):
+                    reports.DeviceStore(DEVICE).require_cable(UDID)
+                self.assertIn("the device's transport could not be read", str(caught.exception))
+                self.assertIn("idevicecrashreport was not started", str(caught.exception))
+                self.assertNotIn(DEVICE, str(caught.exception))
+
+    def test_a_tool_that_does_not_end_is_a_failure_of_its_own_kind(self) -> None:
+        with mock.patch.object(reports.subprocess, "run", side_effect=OSError("no tool")):
+            with self.assertRaises(reports.ToolFailed) as caught:
+                reports.run_tool(["devicectl"], 1, "resolving the device")
+        self.assertIsInstance(caught.exception, ios_device.DeviceError)
+        self.assertNotIsInstance(caught.exception, ios_device.NotOnCable)
+
+    def test_the_cable_is_read_again_for_the_udid_the_mover_is_given(self) -> None:
+        tools = FakeTools(self.root, invent("JetsamEvent", 23))
+        self.move(tools)
+        reads = [c for c in tools.commands() if c["args"][:3] == ["device", "info", "details"]]
+        self.assertEqual(len(reads), 2)
+        self.assertEqual(reads[0]["args"][reads[0]["args"].index("--device") + 1], DEVICE)
+        self.assertEqual(reads[1]["args"][reads[1]["args"].index("--device") + 1], UDID)
 
     def test_the_reports_survive_a_mover_that_loses_what_it_removes(self) -> None:
         names = invent("JetsamEvent", 25)
@@ -1868,8 +2034,8 @@ PLUMBING = {
     "tests/integration/support/andarium.py",
 }
 IMPORTS_PLUMBING = {"ios_device", "ios_jit_debugger"}
-# Importing only these from the plumbing reads a type, it starts nothing.
-HARMLESS_IMPORTS = {"DeviceError"}
+# Importing only these from the plumbing reads a type or the device route's name, it starts nothing.
+HARMLESS_IMPORTS = {"DeviceError", "device_route"}
 
 
 def callee(node: ast.Call) -> str | None:

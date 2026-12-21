@@ -398,7 +398,8 @@ config-change retries; devices must signal their event descriptor for
 non-guest-initiated work. A request gate (`device/vhost_user/request_gate.hpp`)
 lets callers hold requests (used by Kernarium on iOS backgrounding so Metal is
 not touched after GPU revocation; GPU parks unanswerable requests;
-`holdWhenQuiet()` closes once requests are idle or at deadline). On
+`holdWhenQuiet()` closes once requests are idle and the device has drained
+what it queued to the host GPU, or at deadline). On
 `darwin_uml_guest_shutdown()`, a closed GPU gate switches to discarding so a
 shutting-down guest cannot hang.
 
@@ -452,6 +453,13 @@ two-second dirty-page expiry and flusher period
 (`darwin/device/block/guest_writeback.hpp`); an abrupt end of the application
 then loses only the newest writes, not half a minute of them.
 
+An end of the process settles the host's GPU and video work in a bounded order
+(the exit drain, in [`darwin/device/gpu`](../darwin/device/gpu/README.md)): the
+macOS launcher's clean stop, the guest kernel's exit, a termination signal, a
+fault, and on iOS the application's termination edge, which reaches the drain
+through `settle_for_termination` of the runtime API after the guest is
+quiesced.
+
 Resume reports success after an accepted wake or when no wake was owed.
 Android app forwards close before quiescence and reopen after a successful
 resume.
@@ -464,7 +472,10 @@ aborts.
 **Session record and stall watch.** `--session-record=PATH` maintains a
 fixed-layout in-place text file (`runtime/session_record.hpp`): `"running"`
 from boot until overwritten by any in-process end (so lingering `"running"` at
-next launch indicates external termination such as jetsam). Quoted console
+next launch indicates external termination such as jetsam). A host fault ends
+the record as `host-fault` before the signal is re-raised, a restart loop the
+guard stopped as `restart-loop`, and a returned kernel keeps its status and the
+loader's reason. Quoted console
 output strips installation identifiers (`androidboot.serialno`, `adb_key`,
 `timezone`, MAC addresses). State checkpoints finish on their own file before
 the runtime reuses its descriptor for the next session. Fixed slots carry

@@ -271,6 +271,11 @@ struct KeyBarAccessibilityTests {
             userInfo: [UIAccessibility.focusedElementUserInfoKey: element])
     }
 
+    /// The notice that the system posts with no element, as VoiceOver lets go of the one it had.
+    private func landOnNothing() {
+        NotificationCenter.default.post(name: UIAccessibility.elementFocusedNotification, object: nil, userInfo: [:])
+    }
+
     @Test func voiceOverLandingOnVolumeReadsAndroidsLevelAndNoOtherKeyDoes() async throws {
         let lease = try await HostWindow.take()
         defer { lease.give() }
@@ -318,13 +323,10 @@ struct KeyBarAccessibilityTests {
             createRequirementBytes: 1)
     }
 
-    @Test func theLandingsTheBarSeesAreTheModelsAndNoOtherElementMovesTheFocusRequest() async throws {
+    @Test func theLandingsTheBarSeesAreTheModelsAndEndTheRequestForTheSettingsKey() async throws {
         let lease = try await HostWindow.take()
         defer { lease.give() }
         let model = model()
-        final class Asked { var elements: [AnyObject] = [] }
-        let asked = Asked()
-        model.settingsKeyFocuser = { asked.elements.append($0) }
         guard let found = await elements(recovery: false, log: Log(), model: model, in: lease),
             let volume = found.first(where: { $0.accessibilityLabel == KeyBar.Key.volume.label }),
             let settings = found.first(where: { $0.accessibilityLabel == KeyBar.Key.settings.label })
@@ -337,20 +339,28 @@ struct KeyBarAccessibilityTests {
         #expect(model.session.keyBarFocusOnVolume)
         land(on: settings)
         #expect(!model.session.keyBarFocusOnVolume)
-        #expect(model.session.keyBarSettingsKey === settings)
-        // Settings closed over the bar: the request is made; the system's focus on Android's screen
-        // afterwards, which the bar sees as it sees every landing, is answered with another.
-        model.session.reader.focusReturn.closing(canAsk: true)
-        #expect(model.session.reader.focusReturn.closed(canAsk: true) == .ask)
+        // Settings closed over the bar: the request is made. The notice with no element, which the system
+        // posts before every landing, is no landing; the system's focus on Android's screen afterwards is the
+        // person's, and ends it.
         let display = NSObject()
         display.accessibilityLabel = ScreenReaderWords.displayLabel
+        model.session.reader.focusReturn.closing(canAsk: true)
+        #expect(model.session.reader.focusReturn.closed(canAsk: true) == .ask)
+        landOnNothing()
+        #expect(model.session.reader.focusReturn.asking)
         land(on: display)
-        #expect(asked.elements.count == 1)
-        #expect(asked.elements.first === settings, "the element the notice of the person's own landing named")
-        // The person's own landing on another key ends it.
+        #expect(!model.session.reader.focusReturn.asking)
+        // Another close, ended by the key's own landing.
+        model.session.reader.focusReturn.closing(canAsk: true)
+        #expect(model.session.reader.focusReturn.closed(canAsk: true) == .ask)
+        land(on: settings)
+        #expect(!model.session.reader.focusReturn.asking)
+        // And the person's landing on another key ends one as well.
+        model.session.reader.focusReturn.closing(canAsk: true)
+        #expect(model.session.reader.focusReturn.closed(canAsk: true) == .ask)
         land(on: volume)
-        land(on: display)
-        #expect(asked.elements.count == 1)
+        #expect(!model.session.reader.focusReturn.asking)
+        #expect(model.session.keyBarFocusOnVolume)
     }
 
     @Test func aSwipeOnVolumeIsMadeOnTheKeyWhereverTheLastLandingWas() async throws {

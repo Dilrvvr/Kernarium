@@ -1151,7 +1151,7 @@ void NativeDisplayState::shutdown() noexcept
     }
     presentation.shutdown();
     auto state = shared_from_this();
-    dispatch_async(dispatch_get_main_queue(), ^{
+    void (^cleanup)() = ^{
         NSApplication* application = NSApplication.sharedApplication;
         if (application.delegate == state->windowDelegate)
             application.delegate = nil;
@@ -1162,7 +1162,13 @@ void NativeDisplayState::shutdown() noexcept
         state->window = nil;
         state->windowDelegate = nil;
         stopApplication();
-    });
+    };
+    /* A stop on the main thread cleans up before it returns: a process that
+     * ends right after it never runs a block queued to the main queue. */
+    if (NSThread.isMainThread)
+        cleanup();
+    else
+        dispatch_async(dispatch_get_main_queue(), cleanup);
 }
 
 std::uint32_t NativeDisplay::grantedRefreshRate(
@@ -1170,6 +1176,12 @@ std::uint32_t NativeDisplay::grantedRefreshRate(
 {
     /* The window of a Mac keeps its 60 Hz mode and its on-demand presents. */
     return 60;
+}
+
+bool NativeDisplay::grantedWideColour(void*) noexcept {
+    /* The window of a Mac states no wide colour: only the colour test
+     * launcher turns it on there. */
+    return false;
 }
 
 NativeDisplay::NativeDisplay(

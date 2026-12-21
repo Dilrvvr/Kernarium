@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 17:10:49 +0900
+Subject: [PATCH] x86: split the scaled time-stamp counter from the counter
+ read
+
+RDTSC and RDTSCP shift the host counter by the TSC scale and then split
+the result into two halves, which takes a shift and two bitfield
+extracts on the one value. Read the low half as the shifted low half of
+the counter and the high half as the counter's bits that the shift moves
+up, so that both come from the counter itself and the shift is off the
+chain of the high half. The scale is below 32 for every host counter
+frequency that needs one; a larger scale keeps the old sequence.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp | 14 ++++++++++++--
+ 1 file changed, 12 insertions(+), 2 deletions(-)
+
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+index 39457d263bb54068bd36ff44652a1a351ef4d3de..19dc148ab7068abf0a7a346d899e284914f4b552 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+@@ -3476,8 +3476,18 @@ OpDispatchBuilder::CycleCounterPair OpDispatchBuilder::CycleCounter(bool SelfSyn
+   }
+ 
+   Ref Counter = _CycleCounter(SelfSynchronizingLoads);
+-  if (CTX->Config.TSCScale) {
+-    Counter = _Lshl(OpSize::i64Bit, Counter, Constant(CTX->Config.TSCScale));
++  const uint64_t Scale = CTX->Config.TSCScale;
++  if (Scale != 0 && Scale < 32) {
++    // The scaled counter is Counter << Scale. Its low half is the low half of
++    // the counter shifted, and its high half is bits [32 - Scale, 64 - Scale)
++    // of the counter, so both halves come from the counter read itself.
++    return {
++      .CounterLow = _Lshl(OpSize::i32Bit, Counter, Constant(Scale)),
++      .CounterHigh = _Bfe(OpSize::i64Bit, 32, 32 - Scale, Counter),
++    };
++  }
++  if (Scale) {
++    Counter = _Lshl(OpSize::i64Bit, Counter, Constant(Scale));
+   }
+   auto CounterLow = _Bfe(OpSize::i64Bit, 32, 0, Counter);
+   auto CounterHigh = _Bfe(OpSize::i64Bit, 32, 32, Counter);

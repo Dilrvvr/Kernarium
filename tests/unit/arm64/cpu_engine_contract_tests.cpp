@@ -665,6 +665,39 @@ void test_v2_site_table_allocation_failure_is_recoverable()
 	require(table.size() == 1);
 }
 
+/* The table holds its records and the index that finds a call's member
+ * beside them, as two allocations, the second of the size the cache budget
+ * charges. The failure of the second leaves the table as it was, with the
+ * first given back, and the retry makes both again. */
+void test_v2_site_table_index_is_charged_and_its_failure_is_recoverable()
+{
+	using uml::cpu::arm64::jit::v2::MemSite;
+	using uml::cpu::arm64::jit::v2::SiteTable;
+	constexpr std::size_t capacity = 4;
+	SiteTable table{capacity};
+	uml::testing::fail_after_allocations(1);
+	require(!table.reserve_more(1), "v2 site table accepted a failed index allocation");
+	const auto failed = uml::testing::last_allocation_failure();
+	require(failed.observed && failed.size == SiteTable::index_bytes(capacity),
+		"v2 site table index is not the size the cache budget charges");
+	require(table.size() == 0 && !uml::testing::cancel_pending_allocation_failure(),
+		"v2 site table kept a record allocation after its index failed");
+	uml::testing::begin_allocation_count();
+	const auto reserved = table.reserve_more(1);
+	const auto allocations = uml::testing::end_allocation_count();
+	require(reserved, "v2 site table could not retry after its index failed");
+	require(allocations == 2, "v2 site table made more than its records and its index");
+	MemSite record;
+	record.pc = 0x1c0'0000U;
+	record.resume = 0x4004U; // the word after a call that returns to 0x4000
+	table.add(record);
+	require(table.size() == 1);
+	const auto* found = table.find_return(0x4000U);
+	require(found != nullptr && found->pc == record.pc,
+		"v2 site table index lost a record after the retry");
+	require(table.find_return(0x4004U) == nullptr);
+}
+
 void test_production_translated_exception_contract()
 {
 	using uml::emulator::tests::JitBacking;
@@ -1103,6 +1136,7 @@ int main()
 		test_all_engines_scope_unsupported_instruction_to_guest();
 		test_all_engines_preserve_fault_direction_and_retry();
 		test_v2_site_table_allocation_failure_is_recoverable();
+		test_v2_site_table_index_is_charged_and_its_failure_is_recoverable();
 		test_production_translated_exception_contract();
 		test_gadget_post_execution_failure_preserves_prefix_and_reuse();
 		/* C-bridge engines are retained by the routed test Context. Exercise

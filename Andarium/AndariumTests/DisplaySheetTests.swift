@@ -1085,4 +1085,248 @@ struct DisplaySheetTests {
         #expect(try Self.save(in: elements).traits.contains(.notEnabled))
         #expect(model.screenArea == .whole)
     }
+
+    // MARK: Wide color
+
+    private static let colourNote = "Rich colors, smooth gradients."
+    private static let colourTitle = "Wide color"
+
+    /// A phone on which the switch can be changed: the release names wide colour, the screen shows Display P3 and
+    /// the host is a device, not the Simulator (which a test of this target is).
+    private func offeringWideColour(on: Bool = true) -> AppModel {
+        let model = stated(native: 3, limit: UInt64(8) << 30)
+        model.releaseOffersWideColour = true
+        model.wideColourHostIsSimulator = false
+        model.screenDidChange(nativeScale: 3, displayGamutIsP3: true)
+        model.setWideColour(on)
+        return model
+    }
+
+    /// The sheet's "Wide color" row: the line first and the name last, as VoiceOver reads it.
+    private static func colour(_ elements: [Element]) -> Element? {
+        elements.first { $0.label.hasSuffix(colourTitle) }
+    }
+
+    /// Where the row can be changed it follows the resolutions and the 120 Hz row, under its own heading "Color"
+    /// and above the footer, on to begin with, with its one-line note; Voice Control answers to its name.
+    @Test func theWideColorRowHasItsOwnSectionBelowTheResolutionsAndEndsTheChoices() async throws {
+        let model = offeringWideColour()
+        model.screenDidChange(nativeScale: 3, maximumFramesPerSecond: 120)
+        let sheet = try await SheetHost(model)
+        defer { sheet.end() }
+        let elements = try await sheet.settled()
+        let labels = elements.map(\.label)
+        let row = try #require(Self.colour(elements), "\(labels)")
+        #expect(row.label == "\(Self.colourNote), \(Self.colourTitle)", "\(row.label)")
+        let heading = try #require(elements.first { $0.label == "Color" }, "\(labels)")
+        #expect(heading.traits.contains(.header))
+        let refresh = try #require(Self.refresh(elements), "\(labels)")
+        let at = { (label: String) in labels.firstIndex(of: label) ?? Int.max }
+        #expect(
+            at(refresh.label) < at("Color") && at("Color") < at(row.label) && at(row.label) < at(Self.footer),
+            "\(labels)")
+        #expect(labels.filter { $0.hasSuffix(Self.colourTitle) }.count == 1, "one row: \(labels)")
+        #expect(row.node.accessibilityValue == "1", "on to begin with")
+        #expect(!row.traits.contains(.notEnabled), "the row is offered")
+        #expect(Self.inputLabels(row) == [Self.colourTitle], "\(Self.inputLabels(row))")
+        #expect(try Self.save(in: elements).traits.contains(.notEnabled), "nothing is picked")
+    }
+
+    /// An iPad app on a Mac or a Vision Pro has no wide color to offer, as it has no "120 Hz": the sheet draws no
+    /// "Color" section there, and the rows around it stay.
+    @Test func anIPadAppOnAMacHasNoColorSection() async throws {
+        let model = offeringWideColour()
+        model.host.idiom = .mac
+        #expect(model.wideColourUnavailable == .host)
+        let sheet = try await SheetHost(model)
+        defer { sheet.end() }
+        let elements = try await sheet.settled()
+        let labels = elements.map(\.label)
+        #expect(Self.colour(elements) == nil, "\(labels)")
+        #expect(!labels.contains("Color"), "\(labels)")
+        #expect(labels.contains(Self.footer), "\(labels)")
+    }
+
+    /// The switch is a pick like the others: touching it keeps nothing, Save puts it on the preference, Cancel and
+    /// a swipe down drop it, and a switch put back where it was leaves Save dimmed.
+    @Test func theWideColorSwitchIsADraftThatSaveKeepsAndCancelDrops() async throws {
+        let model = offeringWideColour()
+        let sheet = try await SheetHost(model)
+        defer { sheet.end() }
+        var elements = try await sheet.settled()
+        let presented = try #require(sheet.home.presented)
+        #expect(!presented.isModalInPresentation)
+
+        try await sheet.tap(Self.colourNote)
+        elements = try await sheet.settled()
+        #expect(Self.colour(elements)?.node.accessibilityValue == "0", "the switch did not turn off")
+        #expect(model.wideColourOn, "touching keeps nothing")
+        #expect(!(try Self.save(in: elements).traits.contains(.notEnabled)), "Save is dimmed after the switch")
+        #expect(await eventually { presented.isModalInPresentation }, "a swipe would drop the switch")
+
+        try await sheet.tap(Self.colourNote)
+        elements = try await sheet.settled()
+        #expect(Self.colour(elements)?.node.accessibilityValue == "1")
+        #expect(try Self.save(in: elements).traits.contains(.notEnabled), "the switch is back")
+        #expect(await eventually { !presented.isModalInPresentation })
+
+        // Cancel keeps nothing.
+        try await sheet.tap(Self.colourNote)
+        try await sheet.tap("Cancel")
+        #expect(await eventually { model.sheet == nil })
+        #expect(model.wideColourOn)
+
+        // Save keeps it, and the sheet opened again shows it off with nothing to save.
+        #expect(await eventually { sheet.home.presented == nil })
+        model.sheet = .display
+        try await sheet.tap(Self.colourNote)
+        try await sheet.tap("Save")
+        #expect(await eventually { model.sheet == nil })
+        #expect(!model.wideColourOn)
+        #expect(model.wideColourToKeep == false)
+        #expect(!model.asksForWideColour(), "the next start asked for it")
+        #expect(await eventually { sheet.home.presented == nil })
+        model.sheet = .display
+        elements = try await sheet.settled()
+        #expect(Self.colour(elements)?.node.accessibilityValue == "0", "the sheet does not show what is stored")
+        #expect(try Self.save(in: elements).traits.contains(.notEnabled), "nothing to save")
+    }
+
+    /// One Save keeps the resolution and the wide color together, and a Save of the resolution alone leaves the
+    /// switch as it was, whichever way it stood.
+    @Test func oneSaveKeepsTheResolutionAndWideColorAndEitherAloneLeavesTheOther() async throws {
+        let model = offeringWideColour()
+        let sheet = try await SheetHost(model)
+        defer { sheet.end() }
+        var elements = try await sheet.settled()
+        let other = try #require(Self.resolutions(elements).first { !$0.traits.contains(.selected) })
+        try await sheet.tap(other.label)
+        try await sheet.tap("Save")
+        #expect(await eventually { model.sheet == nil })
+        #expect(model.chosenScale != nil, "the resolution was not kept")
+        #expect(model.wideColourOn, "a Save of the resolution alone changed the switch")
+
+        #expect(await eventually { sheet.home.presented == nil })
+        model.sheet = .display
+        elements = try await sheet.settled()
+        let another = try #require(Self.resolutions(elements).first { !$0.traits.contains(.selected) })
+        try await sheet.tap(another.label)
+        try await sheet.tap(Self.colourNote)
+        try await sheet.tap("Save")
+        #expect(await eventually { model.sheet == nil })
+        #expect(!model.wideColourOn, "the switch was not kept")
+
+        // Off, and a Save of the resolution alone: still off.
+        #expect(await eventually { sheet.home.presented == nil })
+        model.sheet = .display
+        elements = try await sheet.settled()
+        let last = try #require(Self.resolutions(elements).first { !$0.traits.contains(.selected) })
+        try await sheet.tap(last.label)
+        try await sheet.tap("Save")
+        #expect(await eventually { model.sheet == nil })
+        #expect(!model.wideColourOn, "a Save of the resolution alone put the switch on")
+    }
+
+    /// Each reason dims the switch, says itself in the note's place, and shows the choice that is kept, whichever
+    /// way it stands; the first of several that hold is the one said, and a dimmed switch is no pick.
+    @Test func eachReasonDimsTheSwitchSaysItselfAndShowsTheKeptChoice() async throws {
+        let reasons: [(String, String, (AppModel) -> Void)] = [
+            (
+                "the screen", "This screen only shows standard colors.",
+                { $0.screenDidChange(nativeScale: 3, displayGamutIsP3: false) }
+            ),
+            ("the release", "Needs a newer Android version.", { $0.releaseOffersWideColour = false }),
+            ("the Simulator", "Not available in the iOS Simulator.", { $0.wideColourHostIsSimulator = true }),
+        ]
+        for (name, reason, apply) in reasons {
+            for kept in [true, false] {
+                let model = offeringWideColour(on: kept)
+                apply(model)
+                #expect(!model.wideColourOffered, "\(name)")
+                let sheet = try await SheetHost(model)
+                let elements = try await sheet.settled()
+                sheet.end()
+                let labels = elements.map(\.label)
+                let row = try #require(Self.colour(elements), "\(name): \(labels)")
+                #expect(row.label == "\(reason), \(Self.colourTitle)", "\(name): \(row.label)")
+                #expect(row.traits.contains(.notEnabled), "\(name) kept \(kept): the row is not dimmed: \(row.traits)")
+                #expect(row.node.accessibilityValue == (kept ? "1" : "0"), "\(name): the kept choice is not shown")
+                #expect(
+                    !labels.contains { $0.hasPrefix(Self.colourNote) }, "\(name): the note is read beside the reason")
+                #expect(try Self.save(in: elements).traits.contains(.notEnabled), "\(name): a dimmed switch is a pick")
+                #expect(model.wideColourOn == kept, "\(name): opening the sheet changed the choice")
+            }
+        }
+        // Where several hold, one is said: the Simulator's, then the release's, then the screen's.
+        let all = offeringWideColour()
+        all.screenDidChange(nativeScale: 3, displayGamutIsP3: false)
+        all.releaseOffersWideColour = false
+        #expect(
+            WideColourWords.line(unavailable: all.wideColourUnavailable) == "Needs a newer Android version.")
+        all.wideColourHostIsSimulator = true
+        #expect(WideColourWords.line(unavailable: all.wideColourUnavailable) == "Not available in the iOS Simulator.")
+    }
+
+    /// A switch touched and then dimmed (the window moved to a screen of standard colors under the open sheet) is
+    /// no pick: Save is dimmed, nothing it showed is written, and the choice stays for the screen that can.
+    @Test func aSwitchTheScreenDimsAfterItWasTouchedWritesNothing() async throws {
+        let model = offeringWideColour()
+        let sheet = try await SheetHost(model)
+        defer { sheet.end() }
+        _ = try await sheet.settled()
+        try await sheet.tap(Self.colourNote)
+        var elements = try await sheet.settled()
+        #expect(!(try Self.save(in: elements).traits.contains(.notEnabled)), "the touch is a pick")
+        model.screenDidChange(nativeScale: 2, displayGamutIsP3: false)
+        elements = try await sheet.settled()
+        let row = try #require(Self.colour(elements), "\(elements.map(\.label))")
+        #expect(row.traits.contains(.notEnabled))
+        #expect(try Self.save(in: elements).traits.contains(.notEnabled), "a dimmed switch is a pick")
+        #expect(model.wideColourOn, "the stored choice changed")
+        #expect(row.node.accessibilityValue == "1", "a dimmed switch shows the choice that is kept, not the touch")
+        // The window comes back to a screen that shows Display P3: the touch is a pick again.
+        model.screenDidChange(nativeScale: 3, displayGamutIsP3: true)
+        elements = try await sheet.settled()
+        #expect(!(try Self.save(in: elements).traits.contains(.notEnabled)), "the pick did not come back")
+        #expect(Self.colour(elements)?.node.accessibilityValue == "0", "the touch did not come back")
+    }
+
+    /// Change has something to open wherever the switch can be changed, and nothing where it cannot and the
+    /// display offers no other choice; the row on Home says nothing of wide color.
+    @Test func changeOpensTheSheetForWideColorAloneAndHomesRowSaysNothingOfIt() async throws {
+        let only = stated(native: 1)
+        #expect(!only.resolutionChoices.hasChoice && !only.offersScreenArea && !only.highRefreshOffered)
+        for (name, offered) in [("standard screen", false), ("display P3", true)] {
+            let model = stated(native: 1)
+            model.releaseOffersWideColour = true
+            model.wideColourHostIsSimulator = false
+            model.screenDidChange(nativeScale: 1, displayGamutIsP3: offered)
+            let home = try await HomeHost(model)
+            let elements = try await home.home()
+            home.end()
+            let change = try #require(elements.first { $0.label == Self.change }, "\(name): \(elements.map(\.label))")
+            #expect(change.traits.contains(.notEnabled) == !offered, "\(name)")
+            let said = try #require(row(elements), "\(name): \(elements.map(\.label))")
+            #expect(!said.contains("olor"), "Home's row says \(said)")
+        }
+    }
+
+    /// The sheet is as tall as its sections: the wide color section adds its heading and its row to the height,
+    /// and the sheet still opens without a scroll on a phone.
+    @Test func theSheetHoldsTheWideColorSectionWithoutScrollingOnAPhone() async throws {
+        let model = offeringWideColour()
+        let sheet = try await SheetHost(model)
+        defer { sheet.end() }
+        let elements = try await sheet.settled()
+        let labels = elements.map(\.label)
+        let row = try #require(Self.colour(elements), "\(labels)")
+        let footer = try #require(elements.first { $0.label == Self.footer }, "\(labels)")
+        let presented = try #require(sheet.home.presented?.view)
+        let screen = try #require(presented.window?.screen)
+        let frame = presented.convert(row.node.accessibilityFrame, from: screen.coordinateSpace)
+        let footerFrame = presented.convert(footer.node.accessibilityFrame, from: screen.coordinateSpace)
+        #expect(presented.bounds.intersects(frame), "the row is out of the sheet: \(frame) in \(presented.bounds)")
+        #expect(
+            footerFrame.maxY <= presented.bounds.maxY + 1, "the footer is cut: \(footerFrame) in \(presented.bounds)")
+    }
 }

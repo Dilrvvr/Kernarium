@@ -574,6 +574,10 @@ final class ProfilesScreenTests {
     @Test func theJointKeepsItsDotWithTheWordBeforeWhereALanguageBreaksAtSpaces() {
         #expect(ProfileWords.joined("In use", "No snapshots", language: "en") == "In use\u{00A0}\u{00B7} No snapshots")
         #expect(ProfileWords.joined("In use", "No snapshots", language: "es") == "In use\u{00A0}\u{00B7} No snapshots")
+        // Arabic breaks at spaces.
+        #expect(
+            ProfileWords.joined("قيد الاستخدام", "لا توجد لقطات", language: "ar")
+                == "قيد الاستخدام\u{00A0}\u{00B7} لا توجد لقطات")
         // Chinese and Japanese break between any two characters.
         #expect(ProfileWords.joined("使用中", "无快照", language: "zh-Hans") == "使用中 \u{00B7} 无快照")
         #expect(ProfileWords.joined("使用中", "なし", language: "ja") == "使用中 \u{00B7} なし")

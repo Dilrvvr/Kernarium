@@ -72,6 +72,7 @@ _start:
 	xorl %r9d, %r9d
 	xorl %r12d, %r12d
 	hlt
+uml_corpus_text_end:
 	.p2align 5
 dd_mask:
 	.long 0x7fffffff, 0x80000001, 0x80000000, 0x00000005

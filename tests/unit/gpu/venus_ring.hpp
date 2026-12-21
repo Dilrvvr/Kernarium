@@ -102,8 +102,10 @@ public:
     // would be refused.
     void abandon() { created_ = false; }
 
-    // Puts the commands in the ring and wakes its thread.
-    void submit(Stream& commands)
+    // Puts the commands in the ring and wakes its thread. A ring that runs a
+    // command which ends the context may do so before the wake is submitted: with
+    // `mayFail` the refusal of that submission is not an error.
+    void submit(Stream& commands, bool mayFail = false)
     {
         const std::uint32_t size = commands.size();
         uml::testing::require(size > 0 && size <= bufferSize);
@@ -115,8 +117,16 @@ public:
             .store(tail_, std::memory_order_release);
 
         Stream notify = notifyCommand(ringId_, tail_);
-        uml::testing::require(
-            vkr_renderer_submit_cmd(ctxId_, notify.bytes().data(), notify.size()));
+        const bool accepted = vkr_renderer_submit_cmd(ctxId_, notify.bytes().data(), notify.size());
+        uml::testing::require(accepted || mayFail);
+    }
+
+    // The status word the ring thread keeps: the bit it sets when its thread
+    // has failed is VK_RING_STATUS_FATAL_BIT_MESA.
+    static constexpr std::uint32_t fatalBit = 2;
+    [[nodiscard]] std::uint32_t status() const
+    {
+        return std::atomic_ref<std::uint32_t>(*word(statusOffset)).load(std::memory_order_acquire);
     }
 
     // Whether the ring thread has run everything that was submitted, within

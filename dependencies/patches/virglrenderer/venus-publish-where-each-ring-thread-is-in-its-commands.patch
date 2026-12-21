@@ -467,10 +467,10 @@ index 15adc6f698c67e68eedec673abfa772520f23469..480f4d7b02a243de0da02e6b0458ff19
  vkr_ring_start(struct vkr_ring *ring);
  
 diff --git a/src/virglrenderer.c b/src/virglrenderer.c
-index cd63538a805a5b115914e47d63d9122666999602..a3c3edbb1a46279dd099a951471f96288c3362e1 100644
+index 032880ab9eeae9bdfdcd67fe23ab78ddb9c7a8e0..b479a0a66d59f4c007ead8bf2a799add8b0b47a9 100644
 --- a/src/virglrenderer.c
 +++ b/src/virglrenderer.c
-@@ -1819,6 +1819,19 @@ virgl_renderer_release_cached_vulkan_memory(void)
+@@ -1824,6 +1824,19 @@ virgl_renderer_release_cached_vulkan_memory(void)
  #endif
  }
  
@@ -491,10 +491,10 @@ index cd63538a805a5b115914e47d63d9122666999602..a3c3edbb1a46279dd099a951471f9628
  virgl_renderer_export_fence(uint64_t client_fence_id, int *fd)
  {
 diff --git a/src/virglrenderer.h b/src/virglrenderer.h
-index f8bf6a4affd519a98a9f4a052b5b3feccb71a5ab..122ef6c45d3c080bd08f3834c2ee4b1b32c25d5d 100644
+index 7080ec662ce6fb93e777d95add6fc1b17b6c6548..fc4b956a851bf274bf29c826935d89ba64eeb144 100644
 --- a/src/virglrenderer.h
 +++ b/src/virglrenderer.h
-@@ -699,6 +699,63 @@ virgl_renderer_get_resident_heap_memory(void);
+@@ -704,6 +704,63 @@ virgl_renderer_get_resident_heap_memory(void);
  VIRGL_EXPORT uint64_t
  virgl_renderer_release_cached_vulkan_memory(void);
  

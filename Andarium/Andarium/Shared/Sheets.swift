@@ -182,7 +182,7 @@ struct InfoSheet: View {
                                 .accessibilityHidden(true)
                             Text("Project on GitHub")
                             Spacer()
-                            Image(systemName: "arrow.up.right")
+                            Image(systemName: "arrow.up.forward")
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(.secondary)
                                 .accessibilityHidden(true)

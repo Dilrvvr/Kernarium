@@ -123,7 +123,10 @@ team IDs.
 ## Rules
 
 - **Touch and accessibility.** The display follows its window's scene for
-  interactive resizing. It forwards up to ten simultaneous
+  interactive resizing, unless the application gives it a `fixedDisplaySize`:
+  the guest's resolution is then fixed, the display draws into a drawable of
+  that size, reports its first layout once, and a turn, a Split View or a
+  window resize starts no resize hold and reports no geometry. It forwards up to ten simultaneous
   contacts (`GuestInput.swift`). Cancelled contacts (`touchesCancelled`, mode
   change, view leaving window) call `cancel_touch` rather than lifting so no
   tap or click fires
@@ -178,7 +181,8 @@ team IDs.
   product text. Every application must keep matching Swift settings (Swift 5
   language mode, main-actor default isolation, approachable concurrency).
   `GuestPictureInPicture` lives here while background policy stays in each
-  application.
+  application; a build that defines `NO_BACKGROUND_MODES` (Andarium's AltStore
+  configuration) compiles the file to nothing, so that it imports no AVKit.
 - **Validation.** Any change here affects every application that compiles
   it; build and test each. `guesthost-ui-folder` holds that each application
   and preview target takes `UI/` as a whole folder and no preview takes

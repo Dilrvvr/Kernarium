@@ -290,8 +290,10 @@ _FP_SIMD = re.compile(
 )
 
 
-def load(path: pathlib.Path = TABLE) -> Table:
-    data = path.read_bytes()
+def load(path: pathlib.Path | None = None) -> Table:
+    """The table at `path`, by default the checked-in header (TABLE, which
+    tools may point at another copy)."""
+    data = (path or TABLE).read_bytes()
     text = data.decode("utf-8")
     operands = []
     for line in _array(text, "SmeOperand", "sme_encoding_operands"):

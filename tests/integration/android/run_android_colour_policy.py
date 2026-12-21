@@ -136,7 +136,8 @@ TOOL_LINE = re.compile(
 )
 TOOL_LAYER = re.compile(r"layer=([\w.-]+):0x([0-9a-f]{8}):(\d+),(\d+):(\d+),(\d+),(\d+)(?=\s|$)")
 CREATION_LINE = re.compile(
-    r"colour: display (\d+): parsed modes (\S+), listed modes (\S+), HDR types (\S+)$"
+    r"colour: display (\d+): parsed modes (\S+), listed modes (\S+), HDR types (\S+?), "
+    r"10-bit client target (yes|no)$"
 )
 MODE_LINE = re.compile(r"colour: mode (\S+)$")
 LAYER_LINE = re.compile(

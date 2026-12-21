@@ -45,6 +45,7 @@ private struct OnCardHalf: ViewModifier {
     /// Optional: a card shown without a model, as a harness does, is laid out
     /// as it always was.
     @Environment(AppModel.self) private var model: AppModel?
+    @Environment(\.layoutDirection) private var direction
     /// The space the view is given, in window coordinates, once measured.
     @State private var measured: CGRect?
 
@@ -66,7 +67,9 @@ private struct OnCardHalf: ViewModifier {
         GeometryReader { geo in
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(Self.padding(halves?.insets(for: screen, in: (measured ?? fold?.safeArea) ?? .zero)))
+                .padding(
+                    Self.padding(halves?.insets(for: screen, in: (measured ?? fold?.safeArea) ?? .zero), direction)
+                )
                 .frame(width: geo.size.width, height: geo.size.height, alignment: bent ? .topLeading : .center)
         }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
@@ -74,9 +77,13 @@ private struct OnCardHalf: ViewModifier {
         }
     }
 
-    private static func padding(_ insets: FoldInsets?) -> EdgeInsets {
+    /// The insets count from the display's own left edge; an `EdgeInsets` counts from where the language starts.
+    private static func padding(_ insets: FoldInsets?, _ direction: LayoutDirection) -> EdgeInsets {
         guard let insets else { return EdgeInsets() }
-        return EdgeInsets(top: insets.top, leading: insets.leading, bottom: insets.bottom, trailing: insets.trailing)
+        let reading = direction == .leftToRight
+        return EdgeInsets(
+            top: insets.top, leading: reading ? insets.leading : insets.trailing, bottom: insets.bottom,
+            trailing: reading ? insets.trailing : insets.leading)
     }
 }
 

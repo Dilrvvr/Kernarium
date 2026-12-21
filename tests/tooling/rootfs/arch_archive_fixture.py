@@ -53,7 +53,13 @@ PACKAGES = (
     # In the lists, and in no closure: a package the roots never install.
     Fake("unused", "1-1", "extra"),
 )
-LISTS = {"base": ("bash", "systemd"), "builder": ("cmake",), "first": ("systemd",)}
+LISTS = {
+    "base": ("bash", "systemd"),
+    "desktop": (),
+    "fonts": (),
+    "builder": ("cmake",),
+    "first": ("systemd",),
+}
 
 
 class FakeArchive:

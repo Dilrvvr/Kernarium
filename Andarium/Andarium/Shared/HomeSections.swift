@@ -16,6 +16,13 @@ struct HomeSection<Content: View, Footer: View>: View {
         self.footer = footer()
     }
 
+    /// A heading that comes from a table of its own.
+    init(heading: Text, @ViewBuilder content: () -> Content, @ViewBuilder footer: () -> Footer) {
+        self.title = heading
+        self.content = content()
+        self.footer = footer()
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             title.homeSectionHeading()
@@ -161,9 +168,10 @@ struct OptionRow<Control: View>: View {
 /// control's own label. iOS 26 reads it as the note alone and keeps the title
 /// only as a custom action, so there the label says what iOS 27 says: the note,
 /// the joint SwiftUI puts between two labels (an ideographic comma in Japanese
-/// and Chinese) and the title. A note that is a button takes the row's node on
-/// both versions and stays as it is, as does a row without a note, which iOS 26
-/// reads as its title.
+/// and Chinese, a right-to-left mark and the Arabic comma in Arabic) and the
+/// title. A note that is a button takes the row's node on both versions and
+/// stays as it is, as does a row without a note, which iOS 26 reads as its
+/// title.
 private struct SpokenTitleAfterNote: ViewModifier {
     let title: String
     let note: String?
@@ -173,7 +181,12 @@ private struct SpokenTitleAfterNote: ViewModifier {
         if #available(iOS 27, *) {
             content
         } else if let note {
-            let joint = ["ja", "zh"].contains(locale.language.languageCode?.identifier) ? "\u{3001}" : ", "
+            let joint =
+                switch locale.language.languageCode?.identifier {
+                case "ja", "zh": "\u{3001}"
+                case "ar": "\u{200F}\u{060C} "
+                default: ", "
+                }
             // A String, so that no catalog key is extracted from it.
             let spoken: String = "\(note)\(joint)\(title)"
             content.accessibilityLabel(spoken)
@@ -233,7 +246,7 @@ struct SystemSection: View {
 
     /// "6 vCPUs · 2.5 GiB".
     static func summary(of guest: Guest) -> String {
-        "\(CountWords.vcpus(guest.cores)) · \(Formats.size(mib: guest.memoryMiB))"
+        MixedDirectionText.line([CountWords.vcpus(guest.cores), Formats.size(mib: guest.memoryMiB)])
     }
 }
 

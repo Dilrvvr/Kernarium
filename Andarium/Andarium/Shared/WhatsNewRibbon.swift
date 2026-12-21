@@ -172,7 +172,7 @@ struct WhatsNewDeck: View {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(Color.accentColor.opacity(depth == 1 ? 0.55 : 0.3))
                         .frame(width: 30, height: 30 - CGFloat(depth) * 6)
-                        .offset(x: CGFloat(depth) * Self.step)
+                        .offset(trailing: CGFloat(depth) * Self.step)
                 }
             }
             IconTile(symbol: symbol)

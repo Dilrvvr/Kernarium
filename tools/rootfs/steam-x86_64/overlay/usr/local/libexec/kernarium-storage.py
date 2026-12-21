@@ -4,8 +4,11 @@
 
 The image is two block devices: the system image (read-only root) and the data
 disk (one ext4 partition). The data disk holds the home, so Valve's client
-lives there. The data disk's layout is versioned (DATA_LAYOUT); only this
-script changes it, and only by raising the version.
+lives there. The data disk's content is versioned by two numbers (see LAYOUT_RECORD); only this
+script changes them.
+
+Names the disk reserves for what an image adds later, which no image uses for anything else:
+`nix`, `linuxbrew`, `containers` and `var/lib/flatpak`. A path an image does not know is left alone.
 """
 
 from __future__ import annotations
@@ -13,17 +16,22 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import contextlib
+import errno
+import json
 import os
 from pathlib import Path
 import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import time
+from typing import Callable, NamedTuple
 import uuid
 
-from kernarium_markers import DISK_ERRORS, emit
+import kernarium_system as system
+from kernarium_markers import BOOT_ERRORS, DISK_ERRORS, emit
 
 IMAGE = Path("/usr/share/uml-steam")
 DATA = Path("/userdata")
@@ -33,17 +41,40 @@ MOUNTINFO = Path("/proc/self/mountinfo")
 DISK_LABEL = "kernarium-data"
 NEW_DISK = b"KERNARIUM NEW USER DATA v1\n"
 OLD_DISK_MESSAGE = "Game disk is from an earlier system image. Use Erase Game Disk on Home."
+NEWER_DISK_MESSAGE = "This data disk is from a newer version. Update the app to use it."
 REPAIR_MESSAGE = "Your data needs filesystem repair. The disk has been preserved; it was not erased."
-# Keep in sync with metadata/disk-policy.json. Layout 3 uses the deck home and
-# refuses earlier layouts before any write to the data disk.
+# Keep in sync with metadata/disk-policy.json. DATA_LAYOUT is the layout of the partition, which the app
+# passes to the runtime and the runtime checks before the guest starts; what the filesystem holds is
+# versioned by the numbers below. Layout 3, which used the deck home and was a bare number in LAYOUT_FILE,
+# is read as an earlier disk of this scheme and rewritten on its first start.
 DATA_LAYOUT = 3
 LAYOUT_FILE = ".layout"
+# What an image of this scheme needs of the disk: `min_reader_layout` rises only when an image
+# changes the disk in a way an older image cannot read, `schema_revision` rises with every addition an
+# older image can ignore. An image refuses a disk whose min_reader_layout is above CURRENT_BREAKING_LAYOUT or
+# below SUPPORTED_MIN_LAYOUT; it opens any other, does the steps up to CURRENT_REVISION on a disk below it
+# and leaves a disk above it as it is. LAYOUT_FILE keeps the bare LEGACY_LAYOUT so that an image of the
+# earlier scheme, which reads bare numbers, refuses the disk as newer.
+LAYOUT_RECORD = ".layout.json"
+LEGACY_LAYOUT = 4
+SUPPORTED_MIN_LAYOUT = 1
+CURRENT_BREAKING_LAYOUT = 1
+CURRENT_REVISION = 0
+# Step `n` takes a disk of revision n-1 to revision n. Each is repeatable: a start that ends in
+# the middle of one does it again.
+REVISION_STEPS: dict[int, Callable[[Path], None]] = {}
+SYSTEM_DIRECTORY = "system"
 REFUSAL_TARGET = "kernarium-storage-refused.target"
 SYSTEMD = "/usr/lib/systemd/systemd"
-USER_VAR = ("log", "cache", "tmp", "spool", "lib/systemd", "lib/private", "lib/dbus", "lib/polkit-1")
+USER_VAR = ("log", "cache", "tmp", "spool", "lib/systemd", "lib/private", "lib/dbus", "lib/polkit-1",
+            "lib/NetworkManager", "lib/flatpak")
 # What a /var subtree the disk cannot supply becomes for one start: a tmpfs of this size seeded from the
 # image. The image's subtrees are a few MiB together; the bound caps what a session may write into each.
 VAR_TMPFS_SIZE = "32m"
+# The system's Flatpak store has no such stand-in: an install needs about a gigabyte, and a store that is
+# memory loses what it holds at the next start. Without the disk it stays the image's read-only copy, and
+# the store icon binds it from the disk when there is room (`--bind-flatpak`).
+DISK_ONLY_VAR = ("lib/flatpak",)
 VAR_SCRATCH = Path("/run/kernarium-var")
 USER = (1000, 1000)
 USER_NAME = "deck"
@@ -72,6 +103,15 @@ class OldDisk(Refusal):
 
 class NewerDisk(Refusal):
     reason = "newer-disk"
+
+
+class DiskFull(Refusal):
+    """The data disk has no room for the records this image must write, and the filesystem cannot grow.
+
+    Nothing was erased. The app already knows this reason from the client's own start.
+    """
+
+    reason = "disk-full"
 
 
 class DiskUnreadable(Refusal):
@@ -195,7 +235,8 @@ def check_filesystem(device: Path) -> bool:
     if new:
         # Write the layout during mkfs so even the first mount knows the layout.
         with tempfile.TemporaryDirectory(dir=RUNTIME) as template:
-            (Path(template) / LAYOUT_FILE).write_text(f"{DATA_LAYOUT}\n")
+            (Path(template) / LAYOUT_RECORD).write_text(layout_text(CURRENT_BREAKING_LAYOUT, CURRENT_REVISION))
+            (Path(template) / LAYOUT_FILE).write_text(f"{LEGACY_LAYOUT}\n")
             run("mkfs.ext4", "-q", "-b", "4096", "-m", "0", "-L", DISK_LABEL, "-d", template,
                 "-E", "lazy_itable_init=1,lazy_journal_init=1", str(device))
     checked = subprocess.run(["e2fsck", "-p", str(device)], timeout=180)
@@ -304,34 +345,97 @@ def write_record(directory: Path, name: str, text: str) -> None:
             os.unlink(staged, dir_fd=descriptor)
         out = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644,
                       dir_fd=descriptor)
-        with os.fdopen(out, "w") as stream:
-            stream.write(text)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.rename(staged, name, src_dir_fd=descriptor, dst_dir_fd=descriptor)
+        try:
+            with os.fdopen(out, "w") as stream:
+                stream.write(text)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.rename(staged, name, src_dir_fd=descriptor, dst_dir_fd=descriptor)
+        except BaseException:
+            # A write that ran out of room must not keep the blocks it did get.
+            with contextlib.suppress(OSError):
+                os.unlink(staged, dir_fd=descriptor)
+            raise
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
 
 
-def disk_layout(data: Path) -> int:
-    marker = data / LAYOUT_FILE
+class Layout(NamedTuple):
+    """What the disk says about itself: the bare number of LAYOUT_FILE (0 when absent), and the two numbers
+    of LAYOUT_RECORD (None when absent)."""
+
+    bare: int
+    needs: int | None
+    revision: int | None
+
+    @property
+    def complete(self) -> bool:
+        return self.bare == LEGACY_LAYOUT and self.needs is not None
+
+
+def layout_text(needs: int, revision: int) -> str:
+    return json.dumps({"min_reader_layout": needs, "schema_revision": revision}) + "\n"
+
+
+def read_layout_record(data: Path) -> tuple[int, int] | None:
+    marker = data / LAYOUT_RECORD
     info = lookup(marker)
     if info is None:
-        return 0
+        return None
+    unreadable = RuntimeError("The data layout record is unreadable. The disk has been preserved.")
     if not stat.S_ISREG(info.st_mode):
-        raise RuntimeError("The data layout record is not a regular file. The disk has been preserved.")
+        raise unreadable
     try:
-        return int(read_record(marker).strip())
+        document = json.loads(read_record(marker))
     except ValueError:
-        raise RuntimeError("The data layout record is unreadable. The disk has been preserved.") from None
+        raise unreadable from None
+    if not isinstance(document, dict):
+        raise unreadable
+    needs, revision = document.get("min_reader_layout"), document.get("schema_revision")
+    # A number, not a flag; a newer image may add more keys, which this one ignores.
+    if type(needs) is not int or needs < 1 or type(revision) is not int or revision < 0:
+        raise unreadable
+    return needs, revision
 
 
-def require_layout(data: Path, found: int) -> None:
-    if found > DATA_LAYOUT:
-        raise NewerDisk("This data disk is from a newer version. Update the app to use it.")
-    if found in (1, 2):
+def disk_layout(data: Path) -> Layout:
+    marker = data / LAYOUT_FILE
+    info = lookup(marker)
+    bare = 0
+    if info is not None:
+        if not stat.S_ISREG(info.st_mode):
+            raise RuntimeError("The data layout record is not a regular file. The disk has been preserved.")
+        try:
+            bare = int(read_record(marker).strip())
+        except ValueError:
+            raise RuntimeError("The data layout record is unreadable. The disk has been preserved.") from None
+    numbers = read_layout_record(data)
+    return Layout(bare, *(numbers if numbers is not None else (None, None)))
+
+
+def require_reader(found: Layout) -> None:
+    """Refuse a disk whose JSON record names a reader this image does not support, whatever else it holds.
+
+    The record is checked wherever it is found: beside a bare 3 an interrupted writer of a later scheme may have
+    left it, and on an empty filesystem it says what the disk was formatted for.
+    """
+    if found.needs is None:
+        return
+    if found.needs > CURRENT_BREAKING_LAYOUT:
+        raise NewerDisk(NEWER_DISK_MESSAGE)
+    if found.needs < SUPPORTED_MIN_LAYOUT:
         raise OldDisk(OLD_DISK_MESSAGE)
+
+
+def require_layout(data: Path, found: Layout) -> None:
+    if found.bare > LEGACY_LAYOUT:
+        raise NewerDisk(NEWER_DISK_MESSAGE)
+    if found.bare in (1, 2):
+        raise OldDisk(OLD_DISK_MESSAGE)
+    require_reader(found)
+    if found.complete:
+        return
     home = data / "home"
     if present(home):
         real_directory(home)
@@ -340,12 +444,13 @@ def require_layout(data: Path, found: int) -> None:
             raise OldDisk(OLD_DISK_MESSAGE)
         if old_home is not None:
             raise RuntimeError(REPAIR_MESSAGE)
-    if found != DATA_LAYOUT:
+    if found.bare != DATA_LAYOUT:
         raise RuntimeError(REPAIR_MESSAGE)
 
 
 def empty_filesystem(data: Path) -> bool:
-    if {entry.name for entry in data.iterdir()} != {"lost+found"}:
+    """Nothing on the disk but its layout records, whichever of the two it has, and the lost+found."""
+    if {entry.name for entry in data.iterdir()} - {LAYOUT_FILE, LAYOUT_RECORD} != {"lost+found"}:
         return False
     directory = data / "lost+found"
     return stat.S_ISDIR(directory.lstat().st_mode) and next(directory.iterdir(), None) is None
@@ -367,7 +472,8 @@ def probe_layout(device: Path) -> bool:
     run("mount", "-t", "ext4", "-o", "ro,noload,noatime,nodev,nosuid,noexec", str(device), str(DATA))
     try:
         found = disk_layout(DATA)
-        if found == 0 and unfinished_filesystem(device, DATA):
+        require_reader(found)
+        if started_by_us(found) and unfinished_filesystem(device, DATA):
             return True
         require_layout(DATA, found)
         return False
@@ -375,13 +481,64 @@ def probe_layout(device: Path) -> bool:
         run("umount", str(DATA))
 
 
-def settle_layout(data: Path, *, unfinished: bool = False) -> int:
+def started_by_us(found: Layout) -> bool:
+    """A disk that may be one this image formatted whose records were not both written."""
+    return not found.complete and found.bare in (0, LEGACY_LAYOUT)
+
+
+def write_layout_record(data: Path, name: str, text: str) -> None:
+    """`write_record` for the layout records: a disk with no room left says so, as its own reason."""
+    try:
+        write_record(data, name, text)
+    except OSError as error:
+        if error.errno in (errno.ENOSPC, errno.EDQUOT):
+            raise DiskFull("The game disk is full: this image cannot record its layout on it. "
+                           "Nothing was erased. Make room or enlarge the disk, then start again.") from error
+        raise
+
+
+def publish_layout(data: Path, needs: int, revision: int) -> None:
+    """Write both records, the one the image reads first, so an older image never meets a half."""
+    write_layout_record(data, LAYOUT_RECORD, layout_text(needs, revision))
+    write_layout_record(data, LAYOUT_FILE, f"{LEGACY_LAYOUT}\n")
+
+
+def inspect_layout(data: Path, *, unfinished: bool = False) -> Layout:
+    """Read what the mounted disk says of itself and refuse what this image may not open; nothing is written.
+
+    The storage stage calls it before the filesystem grows, on the disk as the filesystem check left it.
+    """
     found = disk_layout(data)
-    if unfinished and found == 0 and empty_filesystem(data):
-        # Publish before seeding a home so an older image refuses this disk.
-        write_record(data, LAYOUT_FILE, f"{DATA_LAYOUT}\n")
-    else:
-        require_layout(data, found)
+    if unfinished and started_by_us(found) and empty_filesystem(data):
+        require_reader(found)
+        return found
+    require_layout(data, found)
+    return found
+
+
+def settle_layout(data: Path, *, unfinished: bool = False) -> Layout:
+    found = inspect_layout(data, unfinished=unfinished)
+    if unfinished and started_by_us(found) and empty_filesystem(data):
+        # Publish before seeding a home so an older image refuses this disk. A record that is already there
+        # stays what its writer made it, and only the marker it lacks is written.
+        if found.needs is None:
+            publish_layout(data, CURRENT_BREAKING_LAYOUT, CURRENT_REVISION)
+        else:
+            write_layout_record(data, LAYOUT_FILE, f"{LEGACY_LAYOUT}\n")
+        return disk_layout(data)
+    if found.needs is None:
+        # A disk of layout 3: now of this scheme, so that an image that reads bare numbers refuses it.
+        publish_layout(data, CURRENT_BREAKING_LAYOUT, CURRENT_REVISION)
+        return found
+    assert found.revision is not None
+    if found.revision < CURRENT_REVISION:
+        for step in range(found.revision + 1, CURRENT_REVISION + 1):
+            REVISION_STEPS[step](data)
+            publish_layout(data, found.needs, step)
+    elif found.bare != LEGACY_LAYOUT:
+        # A record of a compatible reader, possibly of a later revision, beside a marker still short of this
+        # scheme's: only the marker is brought up, and the record stays what its writer made it.
+        write_layout_record(data, LAYOUT_FILE, f"{LEGACY_LAYOUT}\n")
     return found
 
 
@@ -527,38 +684,77 @@ def memory_var(image: Path, name: str, scratch: Path = VAR_SCRATCH) -> bool:
     return True
 
 
+def bind_var_subtree(data: Path, name: str, image: Path, scratch: Path | None) -> bool:
+    """Bind the /var subtree `name` from the disk, whole, at `image`; True when it is.
+
+    One the disk cannot supply (a full disk: it cannot be made, copied or renamed into place) is not bound
+    from the disk. With a `scratch` it is memory seeded from the image instead; without one it stays the
+    image's read-only copy. A subtree already there that this image did not record as whole is topped up
+    from the image and recorded, nothing overwritten. A disk that is not ours raises.
+    """
+    persistent = data / "var" / name
+    # Every directory of the path that exists must be a real one, whether or not
+    # the subtree itself does, or the bind and the copy would go through a link.
+    real_ancestors(data, persistent.relative_to(data))
+    if not present(persistent):
+        try:
+            seed_var(image, persistent)
+        except (OSError, subprocess.SubprocessError) as error:
+            if scratch is None:
+                print(f"Kernarium: /var/{name} was not seeded on the data disk and stays the image's read-only copy: "
+                      f"{error}", flush=True)
+            else:
+                print(f"Kernarium: /var/{name} was not seeded on the data disk, so it is memory this start: {error}",
+                      flush=True)
+                memory_var(image, name, scratch)
+            return False
+    elif not is_complete(persistent):
+        complete_var(image, name, persistent)
+    run("mount", "--bind", str(persistent), str(image))
+    return True
+
+
 def bind_user_var(data: Path, var: Path = Path("/var"), scratch: Path = VAR_SCRATCH) -> list[str]:
     """Bind each user-owned /var subtree from the disk, whole; the image keeps the rest.
 
-    A subtree the disk cannot supply (a full disk: it cannot be made, copied or renamed into place) is not
-    bound from the disk for this start. It is memory seeded from the image instead, and the boot goes on.
-    A subtree already there that this image did not record as whole is topped up from the image and
-    recorded, nothing overwritten. A disk that is not ours (a link on the way, a staging entry or a
-    record that is not what it should be) raises, and so does a lookup that keeps failing.
-    The names bound from the disk are returned.
+    A subtree the disk cannot supply is memory seeded from the image for this start, and the boot goes on;
+    the Flatpak store (DISK_ONLY_VAR) is the exception and stays the image's own. A disk that is not ours
+    (a link on the way, a staging entry or a record that is not what it should be) raises, and so does a
+    lookup that keeps failing. The names bound from the disk are returned.
     """
     bound = []
     for name in USER_VAR:
         image = var / name
         if not image.is_dir() or image.is_symlink():
             continue
-        persistent = data / "var" / name
-        # Every directory of the path that exists must be a real one, whether or not
-        # the subtree itself does, or the bind and the copy would go through a link.
-        real_ancestors(data, persistent.relative_to(data))
-        if not present(persistent):
-            try:
-                seed_var(image, persistent)
-            except (OSError, subprocess.SubprocessError) as error:
-                print(f"Kernarium: /var/{name} was not seeded on the data disk, so it is memory this start: {error}",
-                      flush=True)
-                memory_var(image, name, scratch)
-                continue
-        elif not is_complete(persistent):
-            complete_var(image, name, persistent)
-        run("mount", "--bind", str(persistent), str(image))
-        bound.append(name)
+        if bind_var_subtree(data, name, image, None if name in DISK_ONLY_VAR else scratch):
+            bound.append(name)
     return bound
+
+
+def bind_flatpak_store(data: Path = DATA, var: Path = Path("/var")) -> int:
+    """Bind the system's Flatpak store from the disk after the start left it out; 0 when it is bound.
+
+    The store icon runs this before an install when `/var/lib/flatpak` is not a mount of the disk, so that a
+    person who made room on a full disk need not restart. It does what the start does for the one subtree.
+    """
+    name = DISK_ONLY_VAR[0]
+    image = var / name
+    if os.path.ismount(image):
+        return 0
+    try:
+        if not image.is_dir() or image.is_symlink():
+            print(f"Kernarium: {image} is not the image's directory; nothing was bound", flush=True)
+            return 1
+        if not bind_var_subtree(data, name, image, None):
+            return 1
+    except (Refusal, RuntimeError, OSError, subprocess.SubprocessError) as error:
+        print(f"Kernarium: the Flatpak store was not bound from the data disk: {error}", flush=True)
+        return 1
+    # Flatpak's helper may hold the image's directory from before; it is started again by its next request.
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        run("systemctl", "stop", "flatpak-system-helper.service", timeout=30)
+    return 0
 
 
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
@@ -624,9 +820,41 @@ def bind_persistent(data: Path, home: Path = Path("/home"), root: Path = Path("/
         print(f"Kernarium: the machine id was not written: {error}", flush=True)
 
 
+def prepare_system(data: Path, run: Path = system.RUN) -> None:
+    """The settings area of the session user, and the system pointed at the choices kept in it.
+
+    The directory is the user's, because Steam's own time zone and language pages write there through
+    helpers of the session. What they wrote is checked by the module that reads it, and a full disk only
+    leaves the defaults: the boot goes on.
+    """
+    directory = data / SYSTEM_DIRECTORY
+    try:
+        persistent_directory(directory)
+        os.chown(directory, *USER)
+    except OSError as error:
+        print(f"Kernarium: the settings directory was not made on the data disk: {error}", flush=True)
+    try:
+        # A marker left by the last session asks for what this does already.
+        system.take_pending(directory)
+        zone, locale = system.apply(directory, run)
+        print(f"Kernarium: time zone {zone}, locale {locale}", flush=True)
+    except OSError as error:
+        print(f"Kernarium: the time zone and language were not set: {error}", flush=True)
+
+
+def grow_if_needed(device: Path) -> str:
+    """Grow the filesystem to its partition; `refused`, said once, when it cannot, which never stops the boot."""
+    try:
+        return grow_filesystem(device)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        print(f"Kernarium: data disk growth refused: {error}", flush=True)
+        return "refused"
+
+
 def prepare() -> None:
     device = Path("/dev/ubdb1")
     deadline = time.monotonic() + 30
+    growth: str | None = None
     try:
         while not device.exists():
             if time.monotonic() >= deadline:
@@ -637,17 +865,19 @@ def prepare() -> None:
             raise RuntimeError(REPAIR_MESSAGE)
         unfinished = check_filesystem(device)
         run("mount", "-t", "ext4", "-o", "noatime", str(device), str(DATA))
+        # The disk is read as the filesystem check left it, and refused or accepted before anything is
+        # written. A person who enlarged a full disk has room only once the filesystem grows, so the
+        # filesystem grows before this image writes its first record.
+        inspect_layout(DATA, unfinished=unfinished)
+        growth = grow_if_needed(device)
+        emit(f"disk-growth {growth}")
         settle_layout(DATA, unfinished=unfinished)
     except Exception:
         # main logs the reason and leaves the existing recovery path in charge.
-        emit("disk-growth refused")
+        if growth is None:
+            emit("disk-growth refused")
         raise
-    try:
-        growth = grow_filesystem(device)
-    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
-        print(f"Kernarium: data disk growth refused: {error}", flush=True)
-        growth = "refused"
-    emit(f"disk-growth {growth}")
+    prepare_system(DATA)
     bind_user_var(DATA)
     bind_persistent(DATA)
     emit("stage game-disk-ready")
@@ -670,7 +900,7 @@ def boot_refusal() -> None:
 def refusal_reason(error: Exception) -> str:
     """The reason the app is told for a refused boot; a failure with none of its own needs repair."""
     reason = getattr(error, "reason", "disk-repair")
-    return reason if reason in DISK_ERRORS else "disk-repair"
+    return reason if reason in BOOT_ERRORS else "disk-repair"
 
 
 def main() -> None:
@@ -686,4 +916,6 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--bind-flatpak"]:
+        raise SystemExit(bind_flatpak_store())
     main()

@@ -123,6 +123,7 @@ final class LiveRuntime: RuntimeDriver {
     /// The Picture in Picture window that keeps the guest running behind the
     /// edge (`LiveBackground`).
     let background: LiveBackground
+    #if !NO_BACKGROUND_MODES
     /// Where Android's media is read from, for an image that passes it through:
     /// the client of the image's reader tool (`MediaBridgeChannel`), which needs
     /// the key this boot carries to reach adb. A guest without it has no media
@@ -132,6 +133,7 @@ final class LiveRuntime: RuntimeDriver {
     static let productionMediaSource: (AdbGuestOperations) -> (any MediaSource)? = {
         $0.identity == nil ? nil : MediaBridgeChannel(operations: $0)
     }
+    #endif
     /// Counts the time the guest runs, for the limits of adb operations and
     /// the boot screen's notice that a start is slow: it stops while the
     /// application holds the guest paused, and while it is away before the
@@ -226,8 +228,15 @@ final class LiveRuntime: RuntimeDriver {
     /// The run's half of the sensor, when the run asked for it: made at the run's start and ended with the run.
     private(set) var faceIDLink: FaceIDLinkSync?
     private var faceIDKeyGate: FaceIDKeyGate?
-    private var faceIDTurnTask: Task<Void, Never>?
-    private var faceIDTurnRequest: Int?
+    /// The run's watch on how Android has turned its screen (`AndroidTurnWatch`): made at the run's start, ended with
+    /// it.
+    private(set) var androidTurnRunner: AndroidTurnRunner?
+    /// The application is in the background, where nothing of Andarium's is on screen to turn.
+    private var inBackground = UIApplication.shared.applicationState == .background
+    #if DEBUG
+    /// A test's stand-in for the stream and the reads of the watch.
+    var androidTurnSurroundings: AndroidTurnRunner.Surroundings?
+    #endif
     /// Where the machines' generations are kept; a test supplies its own.
     var faceIDGenerations: () -> PairingGenerations? = { PairingGenerations.standard() }
     /// Where a person sees the guest: the window, the scene and the view as one value while they are the same.
@@ -337,6 +346,11 @@ final class LiveRuntime: RuntimeDriver {
     /// The person asked to shut a guest paused for space down: Android is
     /// not asked anything else, and the space is not watched, as it goes.
     var shuttingDown = false
+    /// Android's completion, and the boot screen's end, that arrived while a shut-down was under way: nothing is
+    /// started on a guest that is going down, and a shut-down that does not end the run takes them up
+    /// (`takeUpHeldBoot`).
+    private var bootCompletionHeld = false
+    private var bootReadyHeld = false
     /// The screen over the session says the space is short, whether Android
     /// is paused or still runs behind it: the space is not watched, and the
     /// guest is asked nothing, until the person answers it.
@@ -399,6 +413,9 @@ final class LiveRuntime: RuntimeDriver {
     /// test can hold in flight.
     var jitAttachedOverride: (@Sendable () -> Bool)?
     var prepareJitOverride: (@Sendable (Bool, JitShape) async -> JitAnswer)?
+    /// A test's stand-in for the wake of a guest the space paused, which a test holds while things happen to the
+    /// guest that the wake lets run.
+    var wakeGuestOverride: (@MainActor () async -> Void)?
     /// A test's stand-in for the result of the silent speech check.
     var speechCheckPassedOverride: Bool?
     /// The write of the speech default under way, for a test to wait on.
@@ -477,7 +494,14 @@ final class LiveRuntime: RuntimeDriver {
         mediaSettings = settings
         let background = LiveBackground()
         self.background = background
+        #if NO_BACKGROUND_MODES
+        // No guest is kept behind the screen, so no call gives way to one and
+        // the policy has none to ask about (no CallKit in this build).
+        let callActive: () -> Bool? = { nil }
+        #else
         let calls = LiveCallProbe()
+        let callActive: () -> Bool? = { calls.isCallConnected }
+        #endif
         let mediaEffects = LiveMediaEffects(
             queue: effects.queue, bound: bound, owner: effects.owner,
             microphone: { [weak model] closed in model?.microphone?.setClosedInBackground(closed) })
@@ -486,8 +510,9 @@ final class LiveRuntime: RuntimeDriver {
             media: MediaBackground(
                 effects: mediaEffects, timers: LivePauseTimers(), mode: { settings.mode() }, run: { settings.run() },
                 window: { [background] in background.windowState },
-                callActive: { calls.isCallConnected }))
+                callActive: callActive))
         background.pause = pause
+        #if !NO_BACKGROUND_MODES
         // A call that takes no audio session says nothing to the policy but
         // the system's list of calls: a guest kept for a window or for media
         // is paused when one begins.
@@ -495,6 +520,7 @@ final class LiveRuntime: RuntimeDriver {
         background.window.wanted = { [weak self] in self?.windowWanted ?? false }
         mediaEffects.stopWindow = { [background] in background.window.stop() }
         mediaEffects.makeFreezing = { [weak self] in self?.makeHeldGPUFreezing() }
+        #endif
         settings.mode = { [weak self] in self?.effectiveBackgroundMode ?? .pause }
         settings.run = { [weak self] in self?.mediaRunConditions ?? MediaRunConditions(booted: false) }
         pause.onMediaChanged = { [weak self] in self?.mediaChanged() }
@@ -502,6 +528,7 @@ final class LiveRuntime: RuntimeDriver {
             self?.clipboard?.setGuestPaused(!canBeAsked)
             self?.faceIDLink?.setGuestPaused(!canBeAsked)
             self?.speech?.setAskable(canBeAsked)
+            self?.updateAndroidTurnWatch()
             if canBeAsked { self?.writeSpeechDefaultIfEligible() }
         }
         media.effects = mediaEffects
@@ -961,8 +988,12 @@ final class LiveRuntime: RuntimeDriver {
         // The start is over: nothing owns the launch any more.
         preparing = false
         launching = false
+        // Every way here is before the runtime ran the guest: what the start changed beforehand, the
+        // root choices, is put back as a Stop on the JIT question puts it back.
         model?.runEnded(
-            RunEnd(result: -1, startFailure: startFailure, memoryRefusedMiB: memoryRefusedMiB), uptimeSeconds: nil)
+            RunEnd(
+                result: -1, startFailure: startFailure, memoryRefusedMiB: memoryRefusedMiB, beforeRuntime: true),
+            uptimeSeconds: nil)
     }
 
     /// What a start decides before the runtime runs, beyond the guest: on a
@@ -1047,6 +1078,8 @@ final class LiveRuntime: RuntimeDriver {
         runActive = true
         background.guestStarted()
         shuttingDown = false
+        bootCompletionHeld = false
+        bootReadyHeld = false
         bootStartedAt = Date()
         runStartedAt = Date()
         startThermalObservation()
@@ -1064,6 +1097,8 @@ final class LiveRuntime: RuntimeDriver {
         androidIsGoingDown = false
         edgesMarkerArmedAfterCompletion = false
         normalRun = run.mode == .normal
+        // The boot is watched for the space it writes into (`watchesSpace`).
+        updateSpaceWatch()
         // What Android is told of the screen's shape at this boot: the shape the start decided, for the size the
         // guest's display has now, where the scene still needs it. Nothing Android was told in an earlier run
         // stands, and the person's dismissal of the notice was for that run.
@@ -1084,6 +1119,10 @@ final class LiveRuntime: RuntimeDriver {
         // guest renders to what that screen shows.
         let asksForHighRefresh = model?.asksForHighRefresh(
             displaySize: (Int(width), Int(height))) == true
+        // Wide colour is asked for at the start as well, for the run: the runtime decides once, against the
+        // boot view's own screen, and every boot of the run states it alike. A window that moves to another screen
+        // later changes nothing of it: the glass maps Display P3 for a standard screen at ten bits.
+        let asksForWideColour = model?.asksForWideColour() == true
         runHasHighRefresh = false
         displayGrantKnown = false
         model?.runStarted(withHighRefresh: false)
@@ -1108,10 +1147,11 @@ final class LiveRuntime: RuntimeDriver {
         beginSpeech()
         // The sensor exists for this run only when the release has it and the person turned Face ID on for this guest.
         let biometricRequested = beginFaceID(for: run.guest)
+        beginAndroidTurn()
         let hostFeatures = Self.hostFeatures(
             hapticsAvailable: hapticsAvailable, followsDeviceOrientation: model?.followsDeviceOrientation == true,
             compassAvailable: motion.compassAvailable, highRefresh: asksForHighRefresh, clipboard: clipboardRequested,
-            biometric: biometricRequested)
+            biometric: biometricRequested, wideColour: asksForWideColour)
         let stylusRequested = stylus != nil
         let cameraMode = cameraBootMode()
         let cameraPath = cameraDirectory.map { Self.prepareCalibrationDirectory($0) }?.path
@@ -1131,17 +1171,28 @@ final class LiveRuntime: RuntimeDriver {
         // it while its own automatic time zone is on.
         let timeZone = GuestTimeZone.current()
         bootTimeZone = timeZone
+        // The language a new Android's Setup Wizard starts in: the first of the system's languages Android has, for a
+        // guest that has not finished its first start only (`GuestLanguage.forStart`). The guest takes it only
+        // while it has never run Android and holds no language of its own, and nothing of it shows on screen.
+        let language = GuestLanguage.forStart(
+            kind: run.kind, mode: run.mode, firstBootPending: storage.firstBootPending(), safeBoot: safeBoot)
         let sessionRecordPath = sessionRecord?.path
         // What this start chose, and the engine it runs on (the JIT only when a
         // debugger prepared its memory, which `extras.jit` says), and whether
         // another application hosts the process, beside the runtime's record of
         // the session, for a bug report to say.
+        // An uncaught exception that ends the process adds its name and reason
+        // to the record: the crash report says only "abort() called".
         if let sessionRecord {
+            let startRecord = sessionRecord.deletingLastPathComponent()
+                .appendingPathComponent(BugReportAttachments.startRecord)
             StartRecord(
                 translatedLibraries: extras.translatedLibraries.word, engine: extras.engine.record,
                 processID: Int(getpid()), at: Date(), hosted: HostedRun.current,
-                jit: extras.jitRecord, jitChoice: extras.jitChoice)
-                .write(to: sessionRecord.deletingLastPathComponent().appendingPathComponent(BugReportAttachments.startRecord))
+                jit: extras.jitRecord, jitChoice: extras.jitChoice
+            )
+            .write(to: startRecord)
+            UncaughtExceptionNote.install(startRecord: startRecord)
         }
         print("Andarium: AOT \(extras.translatedLibraries.word.rawValue)")
         // Settings' Stats rows and the capsule say the engine this run is on.
@@ -1183,7 +1234,8 @@ final class LiveRuntime: RuntimeDriver {
                 processorCount: processorCount, adbKeyLine: adbKeyLine, timeZone: timeZone,
                 sessionRecordPath: sessionRecordPath, hostFeatures: hostFeatures, cameraMode: cameraMode,
                 cameraPath: cameraPath, extras: extras, rootBoot: rootBoot,
-                safeBoot: safeBoot, edgesValue: edgesTold?.value, stylus: stylusRequested, timeline: timeline, clock: clock
+                safeBoot: safeBoot, edgesValue: edgesTold?.value, language: language, stylus: stylusRequested,
+                timeline: timeline, clock: clock
             )
             stop.end()
             Task { @MainActor in self.finished(result: result) }
@@ -1197,11 +1249,14 @@ final class LiveRuntime: RuntimeDriver {
         width: UInt32, height: UInt32, dotsPerInch: UInt32, memoryMiB: UInt32,
         processorCount: UInt32, adbKeyLine: String?, timeZone: String?, sessionRecordPath: String?,
         hostFeatures: UInt32, cameraMode: UInt32, cameraPath: String?, extras: StartExtras, rootBoot: Bool,
-        safeBoot: Bool, edgesValue: String?, stylus: Bool, timeline: StartTimeline?, clock: GuestRunClock
+        safeBoot: Bool, edgesValue: String?, language: String?, stylus: Bool, timeline: StartTimeline?,
+        clock: GuestRunClock
     ) -> Int32 {
         // The text lives until the run returns, which is as long as the runtime reads the request.
         let edgesText = edgesValue.flatMap { strdup($0) }
         defer { free(edgesText) }
+        let languageText = language.flatMap { strdup($0) }
+        defer { free(languageText) }
         return dataDiskPath.withCString { dataDisk in
             releasePath.withCString { release in
                 withOptionalCString(adbKeyLine) { adbKey in
@@ -1253,6 +1308,8 @@ final class LiveRuntime: RuntimeDriver {
                                 request.android_safe_mode = safeBoot ? 1 : 0
                                 // The shape of the screen's edges the run's first boot is told (API 53), or none.
                                 request.android_display_edges = UnsafePointer(edgesText)
+                                // The language a new guest's Setup Wizard starts in (API 68), or none.
+                                request.android_language = UnsafePointer(languageText)
                                 return withUnsafePointer(to: &request) {
                                     timeline?.reach(.runEntered, at: clock.seconds)
                                     let result = kernarium_runtime_loader_run(view, $0)
@@ -1280,11 +1337,12 @@ final class LiveRuntime: RuntimeDriver {
     /// field, on a device that can give one, a 120 Hz display, where the
     /// person asked for it and the screen can show it, and the clipboard, where
     /// the release offers it, and the fingerprint sensor, where the release has
-    /// it and the person turned Face ID on for this Android: a run states it
-    /// once, and every boot of the run carries it alike.
+    /// it and the person turned Face ID on for this Android, and wide colour,
+    /// where the release names it, the screen shows Display P3 and the setting
+    /// is on: a run states it once, and every boot of the run carries it alike.
     nonisolated static func hostFeatures(
         hapticsAvailable: Bool, followsDeviceOrientation: Bool = false, compassAvailable: Bool = false,
-        highRefresh: Bool = false, clipboard: Bool = false, biometric: Bool = false
+        highRefresh: Bool = false, clipboard: Bool = false, biometric: Bool = false, wideColour: Bool = false
     ) -> UInt32 {
         (hapticsAvailable ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_HAPTICS) : 0)
             | (followsDeviceOrientation ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_ORIENTATION) : 0)
@@ -1292,6 +1350,7 @@ final class LiveRuntime: RuntimeDriver {
             | (highRefresh ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_HIGH_REFRESH) : 0)
             | (clipboard ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_CLIPBOARD) : 0)
             | (biometric ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC) : 0)
+            | (wideColour ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR) : 0)
     }
 
     /// The camera mode the boot request states. iOS may have changed the
@@ -1715,6 +1774,7 @@ final class LiveRuntime: RuntimeDriver {
     func androidGoingDown() {
         guard runActive, !androidIsGoingDown else { return }
         androidIsGoingDown = true
+        updateAndroidTurnWatch()
         edges.androidGoingDown()
         updateGuestRotation()
     }
@@ -1788,16 +1848,25 @@ final class LiveRuntime: RuntimeDriver {
             if !reachedBootCompleted { bootCompletedAt = clock.now }
             reachedBootCompleted = true
             androidIsGoingDown = false
-            clipboard?.guestDidBoot()
-            writeSpeechDefaultIfEligible()
-            // First, so that the command is on its way before a player makes a track.
-            audioHardening?.guestBooted(shell: audioHardeningShell())
+            updateAndroidTurnWatch()
+            // A guest the person is shutting down is asked for nothing more: its completion is recorded below, and
+            // what it starts on the guest waits for a shut-down that does not end the run.
+            let shutDownUnderWay = shuttingDown
+            if shutDownUnderWay { bootCompletionHeld = true }
+            if !shutDownUnderWay {
+                clipboard?.guestDidBoot()
+                writeSpeechDefaultIfEligible()
+                // First, so that the command is on its way before a player makes a track.
+                audioHardening?.guestBooted(shell: audioHardeningShell())
+            }
             // Android's completion is the end of what a told boot owed (`AppModel.edgesBootMarker`): a boot that
             // told nothing leaves what an earlier boot owes alone.
             if model.edgesBootToldAtStart { model.edgesBootMarker?.disarm() }
             edgesMarkerArmedAfterCompletion = false
-            edges.androidIsUp()
-            partialSweep?.guestBooted()
+            if !shutDownUnderWay {
+                edges.androidIsUp()
+                partialSweep?.guestBooted()
+            }
             updateThermal()
             updateGuestRotation()
             updateSpaceWatch()
@@ -1808,15 +1877,34 @@ final class LiveRuntime: RuntimeDriver {
                 // The sensor connects for a normal boot whose record says it booted, never before: until then the
                 // data is tentative, and a tag made on it would outlive an update that is restored. Recovery has no
                 // sensor, whatever its console says.
-                if !bootIsRecovery { faceIDLink?.guestDidBoot() }
+                if !bootIsRecovery && !shutDownUnderWay { faceIDLink?.guestDidBoot() }
             } catch {
                 print("Andarium: the guest's record was not updated: \(error.localizedDescription)")
                 if !bootIsRecovery { faceIDLink?.bootNotRecorded() }
             }
         }
-        for milestone in milestones where model.bootTracker.reach(milestone, atSeconds: seconds) {
-            print("Andarium: boot reached \(milestone) at \(seconds) s")
+        for milestone in milestones {
+            // The boot screen's end is Android's: the root app step and the start of the session follow it, and
+            // neither is made while the guest is being shut down.
+            if milestone == .ready && shuttingDown {
+                bootReadyHeld = true
+                continue
+            }
+            if model.bootTracker.reach(milestone, atSeconds: seconds) {
+                print("Andarium: boot reached \(milestone) at \(seconds) s")
+            }
         }
+    }
+
+    /// A shut-down that does not end the run leaves the guest as it was, and a completion that arrived meanwhile
+    /// is taken up now (`reached`).
+    private func takeUpHeldBoot() {
+        let completed = bootCompletionHeld
+        let ready = bootReadyHeld
+        bootCompletionHeld = false
+        bootReadyHeld = false
+        guard runActive, completed || ready else { return }
+        reached(ready ? [.ready] : [], bootCompleted: completed, recoveryStarted: false)
     }
 
     /// Gives the runtime the value that the guest's next boot in this run carries (API 53): what Android is taken
@@ -1850,6 +1938,7 @@ final class LiveRuntime: RuntimeDriver {
         // The ramdisk of the boot that follows is picked again, so it is Recovery only if its console says so.
         bootIsRecovery = false
         androidIsGoingDown = false
+        updateAndroidTurnWatch()
         // The boot that follows is told what Android held (`tellNextBoot`), so the guest keeps its area across it.
         edges.begin(told: toldToNextBoot)
         model.edgesBootToldAtStart = edges.link.outcome == .boot
@@ -1905,11 +1994,14 @@ final class LiveRuntime: RuntimeDriver {
         inputRunReady = false
         endClipboard()
         endFaceID()
+        endAndroidTurn()
         speech?.end()
         speech = nil
         cancelSpeechDefaultWrite()
         stylus?.release()
         shuttingDown = false
+        bootCompletionHeld = false
+        bootReadyHeld = false
         spaceAlertOpen = false
         motion.stop()
         updateGuestRotation()
@@ -2091,8 +2183,6 @@ final class LiveRuntime: RuntimeDriver {
     /// The guest is given it if its image takes orientations.
     func deviceOrientationChanged(_ orientation: GuestOrientation?) {
         motion.setOrientation(orientation)
-        // Android turns its screen a moment after it is told.
-        if model?.faceID.request != nil { refreshFaceIDTurn(after: [.milliseconds(800), .milliseconds(1500)]) }
     }
 
     // MARK: Keyboard and mouse
@@ -2381,9 +2471,6 @@ final class LiveRuntime: RuntimeDriver {
     }
 
     private func detachFaceIDInputs() {
-        faceIDTurnTask?.cancel()
-        faceIDTurnTask = nil
-        faceIDTurnRequest = nil
         model?.faceIDRequestDidChange = nil
         keyboardMouse.keyboardPresenceChanged = nil
         gameControllers.onControllersChanged(nil)
@@ -2397,14 +2484,12 @@ final class LiveRuntime: RuntimeDriver {
         guard let model else { return }
         model.faceID.keyboard = false
         model.faceID.controller = false
-        model.faceID.turn = .upright
     }
 
     /// A request appeared, changed its stage or went: the Home button of a controller is the control's while it can
-    /// take a tap, and the control turns with Android's screen for as long as one shows.
+    /// take a tap.
     private func faceIDRequestChanged() {
         guard let model, faceIDLink != nil else { return }
-        let request = model.faceID.request
         // The press names the showing that was up when the claim was made, which is the one a person saw when
         // they pressed: the press runs later on the main queue, after whatever Android sent in between.
         let shown = model.faceIDTapShown
@@ -2412,34 +2497,6 @@ final class LiveRuntime: RuntimeDriver {
             MainActor.assumeIsolated {
                 guard let shown else { return }
                 model?.useFaceID(expected: shown)
-            }
-        }
-        if request?.id != faceIDTurnRequest {
-            faceIDTurnRequest = request?.id
-            refreshFaceIDTurn(after: [.zero])
-        }
-    }
-
-    /// Reads how Android has turned its display, at each delay in turn, while a request shows: the display's own
-    /// rotation, because an application may hold one the device's orientation did not ask for. A read that fails
-    /// leaves the turn as it was.
-    private func refreshFaceIDTurn(after delays: [Duration]) {
-        faceIDTurnTask?.cancel()
-        faceIDTurnTask = nil
-        guard let model, faceIDLink != nil else { return }
-        guard model.faceID.request != nil, rotationPolicy == .guest, reachedBootCompleted else {
-            model.faceID.turn = .upright
-            return
-        }
-        faceIDTurnTask = Task { [weak self] in
-            for delay in delays {
-                if delay > .zero { try? await Task.sleep(for: delay) }
-                guard !Task.isCancelled, let self, let model = self.model, model.faceID.request != nil else { return }
-                let result = try? await self.runtimeShell(AndroidDisplayRotation.command, limit: .seconds(3))
-                guard !Task.isCancelled, let result, result.exitCode == 0,
-                    let turns = AndroidDisplayRotation.quarterTurns(in: result.text)
-                else { continue }
-                model.faceID.turn = FaceIDTurn(androidQuarterTurns: turns)
             }
         }
     }
@@ -2450,6 +2507,59 @@ final class LiveRuntime: RuntimeDriver {
         guard let generations = faceIDGenerations(), generations.retire(faceIDMachine) else {
             throw POSIXError(.EIO)
         }
+    }
+
+    // MARK: Android's turn
+
+    /// The run begins: its watch on how Android has turned its screen exists, and asks for nothing until Android is
+    /// up (`updateAndroidTurnWatch`).
+    private func beginAndroidTurn() {
+        endAndroidTurn()
+        guard let model else { return }
+        var surroundings = AndroidTurnRunner.Surroundings(
+            stream: { [identity = adbIdentity, clock] opened, line in
+                // A short wait to connect: a guest that cannot be reached is tried again after a pause of the watch's
+                // own, and nothing waits on it.
+                let limit = Duration.seconds(4)
+                try await AdbOperationRunner.run(identity: identity, clock: clock, connectLimit: limit) { session in
+                    try session.run { connection in
+                        try AndroidTurnStream.run(on: connection, opened: opened, line: line)
+                    }
+                }
+            },
+            read: { [weak self] in
+                guard let self,
+                    let result = try? await self.runtimeShell(AndroidDisplayRotation.command, limit: .seconds(3)),
+                    result.exitCode == 0
+                else { return nil }
+                return AndroidDisplayRotation.quarterTurns(in: result.text)
+            })
+        #if DEBUG
+        if let androidTurnSurroundings { surroundings = androidTurnSurroundings }
+        #endif
+        androidTurnRunner = AndroidTurnRunner(surroundings: surroundings) { [weak model] turn in
+            model?.androidTurned(to: turn)
+        }
+        model.androidTurnEnded()
+        updateAndroidTurnWatch()
+    }
+
+    /// The run is over: the stream is closed and the views are upright.
+    private func endAndroidTurn() {
+        guard let runner = androidTurnRunner else { return }
+        runner.end()
+        androidTurnRunner = nil
+        model?.androidTurnEnded()
+    }
+
+    /// What the run wants of the watch (`AndroidTurnWatch.wanted`), asked at every change of what it reads.
+    func updateAndroidTurnWatch() {
+        guard let runner = androidTurnRunner else { return }
+        runner.wish(
+            AndroidTurnWatch.wanted(
+                normalRun: normalRun, androidIsUp: reachedBootCompleted, androidIsGoingDown: androidIsGoingDown,
+                hostTurnsGuest: rotationPolicy != .guest, inBackground: inBackground,
+                guestCanBeAsked: pause.guestCanBeAsked))
     }
 
     // MARK: Microphone
@@ -2480,6 +2590,7 @@ final class LiveRuntime: RuntimeDriver {
         await policy.reclaim(from: reading, shell: AdbGuestShell(operations: operations))
     }
 
+    #if !NO_BACKGROUND_MODES
     /// The freezer of the processes that wait on the held GPU, for the run
     /// that holds it: its shell is the guest's, its readings come off the main
     /// thread from the runtime, and it asks the guest only while the guest can
@@ -2520,6 +2631,7 @@ final class LiveRuntime: RuntimeDriver {
         }
         return GPUWaiterReading(held: reading.held != 0, waiters: waiters)
     }
+    #endif
 
     // MARK: Thermal state
 
@@ -2619,16 +2731,16 @@ final class LiveRuntime: RuntimeDriver {
     /// says the space is short for: the person decides what happens to it.
     private var holdsGuestStill: Bool { pause.isPausedForSpace || shuttingDown || spaceAlertOpen }
 
-    /// The space is watched while Android runs a normal start it has booted
-    /// and the guest runs: in front, and behind the screen for its media, for
-    /// the Picture in Picture window, where it writes all the same. Before it
-    /// has booted the start check stands for the
-    /// space, and a guest the application paused for the background or for
-    /// space needs no watching.
+    /// The space is watched while the guest runs a normal start: in front, and
+    /// behind the screen for its media, for the Picture in Picture window,
+    /// where it writes all the same. A boot is watched too: the first one
+    /// writes the most, and a disk that fills before Android is up would hold
+    /// the guest's writes with no word of why. A guest the application paused
+    /// for the background or for space needs no watching.
     nonisolated static func watchesSpace(
-        runActive: Bool, normalRun: Bool, booted: Bool, holdsStill: Bool, phase: PauseController.Phase
+        runActive: Bool, normalRun: Bool, holdsStill: Bool, phase: PauseController.Phase
     ) -> Bool {
-        guard runActive, normalRun, booted, !holdsStill else { return false }
+        guard runActive, normalRun, !holdsStill else { return false }
         switch phase {
         case .foreground, .media, .pictureInPicture: return true
         case .paused: return false
@@ -2637,8 +2749,7 @@ final class LiveRuntime: RuntimeDriver {
 
     private var wantsSpaceWatch: Bool {
         Self.watchesSpace(
-            runActive: runActive, normalRun: normalRun, booted: reachedBootCompleted, holdsStill: holdsGuestStill,
-            phase: pause.phase)
+            runActive: runActive, normalRun: normalRun, holdsStill: holdsGuestStill, phase: pause.phase)
     }
 
     func updateSpaceWatch() {
@@ -2733,16 +2844,30 @@ final class LiveRuntime: RuntimeDriver {
     }
 
     func shutDownAfterSpacePause() async throws {
+        // A run that has ended has nothing to shut down, and `stopGuest` would end the start it takes this for.
+        guard runActive else { return }
         shuttingDown = true
+        // Whether Android was up when the person asked decides the way down: a boot that completes while the
+        // guest wakes is stopped as the boot it was asked to stop, which needs no shell.
+        let androidWasUp = reachedBootCompleted
         await wakeGuest()
+        // The woken guest may have ended on its own meanwhile (`finished` reports that and says why).
+        guard runActive else { return }
         guard !pause.isPausedForSpace else {
             shuttingDown = false
+            takeUpHeldBoot()
             throw AdbFailure(message: String(localized: "Android is still paused."))
         }
         do {
-            let result = try await operations.shell("reboot -p", limit: .seconds(30))
-            if let code = result.exitCode, code != 0 {
-                throw AdbFailure(message: String(localized: "Android refused to power off (\(code))."))
+            if androidWasUp {
+                let result = try await operations.shell("reboot -p", limit: .seconds(30))
+                if let code = result.exitCode, code != 0 {
+                    throw AdbFailure(message: String(localized: "Android refused to power off (\(code))."))
+                }
+            } else {
+                // Android is not up, so there is no shell to ask: the boot is stopped as the person's
+                // Stop stops it, and the run's end says whose choice it was.
+                stopGuest()
             }
             // Android powers off after the command returns, which ends the
             // run; the screen goes with it. Until it has, it is going down.
@@ -2753,6 +2878,7 @@ final class LiveRuntime: RuntimeDriver {
             if runActive { try? await waitForRunToEnd(.seconds(5)) }
             guard runActive else { return }
             shuttingDown = false
+            takeUpHeldBoot()
             spaceAlertOpen = false
             updateGuestRotation()
             updateSpaceWatch()
@@ -2772,6 +2898,9 @@ final class LiveRuntime: RuntimeDriver {
 
     /// Wakes the guest the pause holds and returns once it is back.
     private func wakeGuest() async {
+        #if DEBUG
+        if let wakeGuestOverride { return await wakeGuestOverride() }
+        #endif
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             if !pause.resumeFromSpacePause(finished: { continuation.resume() }) { continuation.resume() }
         }
@@ -2794,20 +2923,28 @@ final class LiveRuntime: RuntimeDriver {
                 $0.motion.stop()
                 $0.updateGuestRotation()
                 $0.pause.willResignActive()
+                // A finger on one of Andarium's views does not end with a touch event now.
+                $0.model?.ownTouchesLost()
             }),
             (UIApplication.didEnterBackgroundNotification, {
                 // Whatever keeps the guest running meanwhile (a call, audio, a window), a request a person was
                 // asked is over, and so is an iOS question that was for it.
                 $0.faceIDLink?.presentationLost()
+                #if !NO_BACKGROUND_MODES
                 // The output's state as it is now, which the edge decides by.
                 $0.media.audio?.sync()
+                #endif
                 $0.stylus?.release()
                 $0.pause.didEnterBackground()
+                $0.inBackground = true
+                $0.updateAndroidTurnWatch()
                 $0.holdStartClock()
                 $0.updateSpaceWatch()
             }),
             (UIApplication.willEnterForegroundNotification, {
                 $0.pause.willEnterForeground()
+                $0.inBackground = false
+                $0.updateAndroidTurnWatch()
                 $0.releaseStartClock()
                 $0.updateSpaceWatch()
             }),
@@ -2817,7 +2954,9 @@ final class LiveRuntime: RuntimeDriver {
             (UIApplication.didReceiveMemoryWarningNotification, {
                 $0.speechCheck?.cancel()
                 $0.speech?.memoryWarning()
+                #if !NO_BACKGROUND_MODES
                 $0.memoryWarning()
+                #endif
             }),
             (UIApplication.didBecomeActiveNotification, { $0.didBecomeActive() }),
             // The wall clock was set: what the location session judged by it
@@ -2892,6 +3031,7 @@ final class LiveRuntime: RuntimeDriver {
             Task { @MainActor in
                 guard self.model != nil else { return }
                 self.updateGuestRotation()
+                self.updateAndroidTurnWatch()
                 self.observeRotationPolicy()
             }
         }
@@ -2916,17 +3056,25 @@ final class LivePauseEffects: PauseEffects {
     var launchHold: LaunchHold?
     /// The runtime's write-back (false) or quiesce (true) of the guest.
     private let settleCall: @Sendable (Bool) -> GuestSettle
+    /// The host's GPU and video work settled for the termination, with the
+    /// time the edge's wait leaves, after the guest was quiesced for it.
+    private let hostSettleCall: @Sendable (DispatchTime?) -> Int32
+
+    /// The reason of the quiesce that precedes the process's end.
+    static let terminatingReason = "terminating"
 
     init(
         bound: GuestGPUHoldBound = GuestGPUHoldBound(),
         owner: GuestRunOwner = GuestRunOwner(),
         gpuHold: @escaping @Sendable (Int32) -> Int32 = { kernarium_runtime_loader_set_gpu_hold($0) },
-        settleCall: @escaping @Sendable (Bool) -> GuestSettle = { $0 ? GuestSettle.quiesce() : GuestSettle.sync() }
+        settleCall: @escaping @Sendable (Bool) -> GuestSettle = { $0 ? GuestSettle.quiesce() : GuestSettle.sync() },
+        hostSettleCall: @escaping @Sendable (DispatchTime?) -> Int32 = { GuestSettle.settleHostForTermination(until: $0) }
     ) {
         self.bound = bound
         self.owner = owner
         self.gpuHold = gpuHold
         self.settleCall = settleCall
+        self.hostSettleCall = hostSettleCall
     }
 
     func holdGuestGPU() {
@@ -3015,6 +3163,14 @@ final class LivePauseEffects: PauseEffects {
         }
     }
 
+    /// Settles the host's GPU and video work for the termination of a guest
+    /// that is suspended already, paused for space or in the background: its
+    /// storage is written back, and a quiesce would write its RAM to a device
+    /// that may be short of space.
+    func settleHostForTermination(until deadline: DispatchTime?) {
+        settle(reason: Self.terminatingReason, quiesce: false, hostOnly: true, until: deadline)
+    }
+
     /// Set by the runtime that owns this: where the guest's statistics come
     /// from, on their own queue.
     var statistics: (@MainActor () async -> StatsSample?)?
@@ -3025,21 +3181,31 @@ final class LivePauseEffects: PauseEffects {
 
     /// Writes the guest's storage back, and suspends the guest when asked,
     /// under an assertion that keeps the process scheduled until it is done.
-    private func settle(reason: String, quiesce: Bool, until deadline: DispatchTime?, ownedBy run: Int? = nil) {
+    private func settle(
+        reason: String, quiesce: Bool, hostOnly: Bool = false, until deadline: DispatchTime?, ownedBy run: Int? = nil
+    ) {
         let assertion = PauseTaskAssertion(named: "guest-sync")
         let finished = DispatchSemaphore(value: 0)
         let owner = owner
         let call = settleCall
+        let hostSettle = hostSettleCall
+        let terminating = hostOnly || (quiesce && reason == Self.terminatingReason)
         queue.async {
             if let run, !owner.owns(run) {
                 finished.signal()
                 Task { @MainActor in assertion.end() }
                 return
             }
-            let settle = call(quiesce)
+            let settle = hostOnly ? nil : call(quiesce)
+            // The process ends after this: what the host's GPU and video work
+            // holds is settled while the edge still waits.
+            let host = terminating ? hostSettle(deadline) : nil
             finished.signal()
             Task { @MainActor in
-                print("Andarium: " + settle.logLine(reason: reason))
+                if let settle { print("Andarium: " + settle.logLine(reason: reason)) }
+                if let host {
+                    print("Andarium: the host's GPU and video work settled on \(reason) (\(host))")
+                }
                 assertion.end()
             }
         }

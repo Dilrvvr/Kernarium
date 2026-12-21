@@ -6,7 +6,13 @@ if(UML_BUILD_KERNEL_RUNNER)
 endif()
 
 function(_uml_add_emulator_boundary TARGET TESTING)
-    add_library(${TARGET} OBJECT ${_uml_emulator_boundary_sources})
+    set(_sources ${_uml_emulator_boundary_sources})
+    # A test variant carries the loader beside any product, so that a test reaches its own entry
+    # (tests/unit/emulator/elf_loader_tests.cpp).
+    if(TESTING AND NOT UML_BUILD_KERNEL_RUNNER)
+        list(APPEND _sources loader/elf_loader.cpp)
+    endif()
+    add_library(${TARGET} OBJECT ${_sources})
     uml_declare_architecture_target(${TARGET} emulator)
     target_link_libraries(
         ${TARGET}
@@ -28,7 +34,7 @@ function(_uml_add_emulator_boundary TARGET TESTING)
             ${PROJECT_SOURCE_DIR}/darwin/runtime
             ${CMAKE_CURRENT_SOURCE_DIR}
     )
-    if(UML_BUILD_KERNEL_RUNNER)
+    if(UML_BUILD_KERNEL_RUNNER OR TESTING)
         target_include_directories(${TARGET} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/loader)
     endif()
     target_compile_definitions(

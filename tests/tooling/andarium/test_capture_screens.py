@@ -208,12 +208,20 @@ class CaptureLanguageTests(unittest.TestCase):
         )
 
     def test_every_language_of_the_application_is_offered(self):
-        self.assertEqual(sorted(self.script.LANGUAGES), ["en", "es", "ja", "zh-Hans", "zh-Hant"])
+        self.assertEqual(
+            sorted(self.script.LANGUAGES), ["ar", "en", "es", "ja", "zh-Hans", "zh-Hant"]
+        )
 
     def test_spanish_is_shown_with_the_locale_of_spain(self):
         self.assertEqual(
             self.shot.launch_arguments("es"),
             ["-screen", "home", "-AppleLanguages", "(es)", "-AppleLocale", "es_ES"],
+        )
+
+    def test_arabic_is_shown_with_a_locale_of_western_digits(self):
+        self.assertEqual(
+            self.shot.launch_arguments("ar"),
+            ["-screen", "home", "-AppleLanguages", "(ar)", "-AppleLocale", "ar_AE"],
         )
 
     def test_an_unknown_language_is_refused_by_the_command_line(self):
@@ -236,8 +244,13 @@ class WhatsNewShotTests(unittest.TestCase):
         shot = next(shot for shot in script.SHOTS if shot.id == "whatsnew-open-unsupported")
         notes = REPOSITORY / "Andarium/Andarium/Shared"
         releases = script.json.loads((notes / "WhatsNew.json").read_text(encoding="utf-8"))
-        # The Preview bundles the JIT's file too. An addition that replaces an entry adds none.
-        additions = script.json.loads((notes / "WhatsNewJIT.json").read_text(encoding="utf-8"))
+        # The Preview bundles the files of the additions too (the JIT's and the background modes'). An
+        # addition that replaces an entry adds none.
+        additions = [
+            addition
+            for name in ("WhatsNewBackground.json", "WhatsNewJIT.json")
+            for addition in script.json.loads((notes / name).read_text(encoding="utf-8"))
+        ]
         newer = sum(
             len(release["entries"])
             for release in releases + [a for a in additions if "replaces" not in a]

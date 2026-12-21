@@ -15,11 +15,26 @@ public enum ClosedKeysPlacement {
     public static let size = CGSize(width: 36, height: 124)
     /// The room between the glass and the edge the keys are on.
     public static let edgeInset: CGFloat = 3
+    /// The width of the keys' glass.
+    public static let glassWidth: CGFloat = 9
+    /// How far the keys' glass reaches from the edge they are on.
+    public static let glassReach = edgeInset + glassWidth
+    /// How far from that edge a view that keeps clear of the keys starts: the glass's reach and 8 points of room.
+    /// The touch frame reaches further, so a view this close to the keys lies partly under it.
+    public static let neighbourInset = glassReach + 8
     /// The least distance of the touch frame's centre from the foot of the
     /// frame, and from its top below the clearance.
     public static let verticalKeep: CGFloat = 70
     /// How far down the frame the keys start.
     public static let initialFraction: CGFloat = 0.32
+
+    /// How wide the touch frame is: all of `size.width`, or only `neighbourInset` while Android is sideways and a
+    /// notice is up. The notices' column starts and ends that far from the glass's edges (`TurnedHudPlacement`),
+    /// so the keys then take no touch from a card's button, its close or the Paste control, which the
+    /// whole frame would, wherever along the edge the keys lie.
+    public static func touchWidth(turn: AndroidTurn, noticeShowing: Bool) -> CGFloat {
+        turn.sideways && noticeShowing ? neighbourInset : size.width
+    }
 
     /// The fractions of the frame's height a drag or VoiceOver's moves take the
     /// keys between. Where the frame asks a clearance the keys never rest

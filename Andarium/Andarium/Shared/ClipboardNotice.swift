@@ -89,5 +89,6 @@ struct ClipboardNoticeBanner: View {
         .padding(.horizontal, 24)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier(kind == .failed ? "clipboard-notice-failed" : "clipboard-notice-sent")
+        .turnedSlot(.clipboardNotice)
     }
 }

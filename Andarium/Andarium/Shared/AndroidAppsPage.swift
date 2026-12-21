@@ -379,10 +379,11 @@ private struct MiniTiles: View {
                     .shadow(color: .black.opacity(0.25), radius: 6 * scale, y: 3 * scale)
                     .overlay(alignment: .bottomTrailing) {
                         Image(systemName: "hand.point.up.left.fill")
+                            .flipsForRightToLeftLayoutDirection(true)
                             .font(.system(size: 18 * scale))
                             .foregroundStyle(.white)
                             .shadow(color: .black.opacity(0.5), radius: 2)
-                            .offset(x: 10 * scale, y: 10 * scale)
+                            .offset(trailing: 10 * scale, y: 10 * scale)
                     }
             }
             tile(label: " ") { NeutralTileIcon(size: 42 * scale) }

@@ -40,6 +40,30 @@ uml_add_tooling_test(
     TIMEOUT 60
 )
 
+# A device run asks the UI automation host for a system alert before it
+# installs (the kinds it names, the host that cannot be asked, that it never
+# acts on the alert) and refuses a USB-only tool for a device that is not on
+# this Mac's cable; each device runner's own use is tested with the runner.
+uml_add_tooling_test(
+    NAME ios-device-alert-precheck
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_device_alert_precheck.py
+    LABELS andarium;kernarium
+    TIMEOUT 60
+)
+
+# A device cabled to another Mac is reached through the device route
+# (UML_IOS_DEVICE_ROUTE): the seam of every devicectl call, the report count,
+# the system-alert question and the summaries' wall-clock note, with nothing
+# changed when it is unset.
+uml_add_tooling_test(
+    NAME ios-device-route
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_ios_device_route.py
+    LABELS andarium;kernarium
+    TIMEOUT 60
+)
+
 uml_add_tooling_test(
     NAME andarium-android-runner
     COMMAND ${Python3_EXECUTABLE} -B
@@ -68,6 +92,33 @@ uml_add_tooling_test(
         ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_interface_feedback.py
         --root ${PROJECT_SOURCE_DIR}
     LABELS andarium
+    TIMEOUT 60
+)
+
+# Both applications measure Metal's shader cache as the first statement of their
+# launch entry, before anything in the process can compile a pipeline, and the
+# preview, which compiles the same entry without GuestHost's sources, carries a
+# no-op of the same name.
+uml_add_tooling_test(
+    NAME andarium-metal-shader-cache-launch
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_metal_shader_cache_launch.py
+        --root ${PROJECT_SOURCE_DIR}
+    LABELS andarium;kernarium
+    TIMEOUT 60
+)
+
+# No field of an application asks an iPad for a number, decimal or phone pad,
+# which floats there and ends the application when a tap outside it brings the
+# floating keyboard back (an iPadOS defect): the sources, tests aside, name such
+# a pad only in a statement that tests the idiom. The fixtures change one source
+# each.
+uml_add_tooling_test(
+    NAME andarium-number-pad-keyboards
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_number_pad_keyboards.py
+        --root ${PROJECT_SOURCE_DIR}
+    LABELS andarium;kernarium
     TIMEOUT 60
 )
 
@@ -186,9 +237,12 @@ uml_add_tooling_test(
 # framework, no linked test-support library, none of the settings that only
 # the Simulator's runtimes read (the silent audio output), and anything of
 # Bluetooth: its usage texts, background modes and required capabilities, and a
-# load command for CoreBluetooth in any slice of the application's code. The
-# fixtures are application bundles, some around small linked libraries, that
-# change one thing each; the executable must exist and be a whole Mach-O.
+# load command for CoreBluetooth in any slice of the application's code; and,
+# for the AltStore configuration, no background mode (no UIBackgroundModes key,
+# no AVKit or MediaPlayer load command, none of the types and string tables of
+# the window and the Now Playing card). The fixtures are application bundles,
+# some around small linked libraries, that change one thing each; the
+# executable must exist and be a whole Mach-O.
 uml_add_tooling_test(
     NAME andarium-release-archive
     COMMAND ${Python3_EXECUTABLE} -B
@@ -267,4 +321,16 @@ uml_add_tooling_test(
         --runner ${PROJECT_SOURCE_DIR}/tests/integration/android/run_andarium_simulator_vulkan.py
     LABELS andarium;gpu
     TIMEOUT 120
+)
+
+# A guest's start installs the uncaught-exception handler for the start record
+# it has just written, so that a crash's name and reason reach the bug report
+# (the recording is AndariumCore's `UncaughtExceptionRecordTests`).
+uml_add_tooling_test(
+    NAME andarium-uncaught-exception-note
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_uncaught_exception_note.py
+        --root ${PROJECT_SOURCE_DIR}
+    LABELS andarium
+    TIMEOUT 60
 )

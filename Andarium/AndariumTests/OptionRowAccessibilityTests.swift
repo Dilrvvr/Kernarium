@@ -104,13 +104,15 @@ struct OptionRowAccessibilityTests {
     }
 
     /// The note, in a language's own script, and what joins it to the title in
-    /// the label: SwiftUI's own, the ideographic comma in Japanese and Chinese.
+    /// the label: SwiftUI's own, the ideographic comma in Japanese and Chinese and, in Arabic, the right-to-left
+    /// mark and the Arabic comma.
     private static let languages: [(language: String, note: String, joint: String)] = [
         ("en", "The note.", ", "),
         ("ja", "\u{8AAC}\u{660E}\u{3067}\u{3059}\u{3002}", "\u{3001}"),
         ("zh-Hans", "\u{8BF4}\u{660E}\u{6587}\u{5B57}\u{3002}", "\u{3001}"),
         ("zh-Hant", "\u{8AAA}\u{660E}\u{6587}\u{5B57}\u{3002}", "\u{3001}"),
         ("es", "La nota.", ", "),
+        ("ar", "الملاحظة.", "\u{200F}\u{060C} "),
     ]
 
     @Test(arguments: languages)

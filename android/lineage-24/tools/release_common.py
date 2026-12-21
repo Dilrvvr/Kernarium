@@ -231,7 +231,9 @@ ABI_NAME_RE = re.compile(r"[a-z0-9_]+(?:-[a-z0-9_]+)*")
 # the biometric SKU (overlay/biometric).
 # "edges" is code of the framework and has no file of its own: the product marks an
 # image whose overlay manager takes the shape of the screen the host states at boot
-# (androidboot.kernarium.edges) with the system_ext property below.
+# (androidboot.kernarium.edges) with the system_ext property below. So does
+# "wide_colour", for an image whose composer takes androidboot.kernarium.wide_colour=1
+# and then asks SurfaceFlinger for the 10-bit client target.
 BOOT_OPTION_ENTRIES = {
     "safe_mode": "SYSTEM_EXT/etc/init/kernarium_safe_mode.rc",
     "clipboard": "SYSTEM_EXT/etc/init/kernarium_clipboard.rc",
@@ -239,6 +241,7 @@ BOOT_OPTION_ENTRIES = {
 }
 BOOT_OPTION_PROPERTIES = {
     "edges": "ro.kernarium.display_edges_boot",
+    "wide_colour": "ro.kernarium.wide_colour_boot",
 }
 # A release made when images carried Bluetooth names it, and no later one does: the
 # validator still accepts the name, and nothing derives it.

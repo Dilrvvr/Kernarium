@@ -8,6 +8,7 @@ import SwiftUI
 struct HomeView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var layoutDirection
     /// The notes zoom out of the ribbon and back into it.
     @Namespace private var whatsNewZoom
     let hints: ScreenHints
@@ -127,7 +128,8 @@ struct HomeView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(StartSpaceWords.message(
-                neededBytes: Limits.startReserveBytes, freeBytes: model.host.freeStorageBytes, device: model.host.name).keepingTogether)
+                neededBytes: model.startBlockedNeededBytes, freeBytes: model.host.freeStorageBytes,
+                device: model.host.name).keepingTogether)
         }
         .alert(StorageSizeWords.largest(gib: model.largestStorageGiB), isPresented: $model.largestStorageSizeShowing) {
             Button("OK", role: .cancel) {}
@@ -181,11 +183,23 @@ struct HomeView: View {
             }
         }
         if pages.upright {
+            // The fold is the display's own: the left page is `pages.first` wide in every language. A language
+            // that reads right to left puts the page read first on the right, so the pages swap places.
+            let reversed = layoutDirection == .rightToLeft
             HStack(spacing: 0) {
-                first.frame(width: pages.first)
+                if reversed {
+                    second.readingDirection(layoutDirection).frame(width: pages.first)
+                } else {
+                    first.frame(width: pages.first)
+                }
                 Color.clear.frame(width: pages.gap)
-                second.frame(width: pages.second)
+                if reversed {
+                    first.readingDirection(layoutDirection).frame(width: pages.second)
+                } else {
+                    second.frame(width: pages.second)
+                }
             }
+            .physicalSides()
         } else {
             VStack(spacing: 0) {
                 first.frame(height: pages.first)
@@ -267,7 +281,9 @@ struct HomeView: View {
     @ViewBuilder
     private var developmentSections: some View {
         HomePerformanceSection()
+        #if !NO_BACKGROUND_MODES
         BackgroundSection()
+        #endif
     }
 
     /// Capabilities, Root and Backup: what the guest may use.
@@ -318,7 +334,7 @@ struct HomeView: View {
                 symbol: "externaldrive.badge.exclamationmark", color: .orange,
                 title: String(localized: "\(Formats.size(bytes: model.host.freeStorageBytes)) free on this \(model.host.name)"),
                 text: SnapshotWords.lowSpaceText(
-                    hasSnapshots: model.snapshots.count > 0, startReserve: Formats.size(bytes: Limits.startReserveBytes),
+                    hasSnapshots: !model.snapshots.isEmpty, startReserve: Formats.size(bytes: model.nextStartReserveBytes),
                     device: model.host.name)
             )
         }
@@ -468,7 +484,8 @@ struct StartButton: View {
     }
 
     private var blocked: Bool {
-        !model.plan.allowsStart || !model.host.runsGuestGraphics || model.jitCoordinator.startWaitsForStikDebug
+        !model.plan.allowsStart || !model.host.runsGuestGraphics || model.carriesNoSystem
+            || model.jitCoordinator.startWaitsForStikDebug
     }
 
     private var title: String {
@@ -595,7 +612,7 @@ struct WelcomeView: View {
                     .frame(width: 220, height: 50)
             }
             .buttonStyle(.glassProminent)
-            .disabled(!model.host.runsGuestGraphics)
+            .disabled(!model.host.runsGuestGraphics || model.carriesNoSystem)
             .padding(.top, 28)
             // A first start can be of another profile: the way to the others.
             ProfileLaunchCapsule()
@@ -812,6 +829,8 @@ struct EraseCard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        // A copy with no usable system cannot delete the guest's files (`AppModel.erase`).
+        .disabled(model.carriesNoSystem)
         .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 26))
     }
 }

@@ -30,7 +30,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  6 files changed, 41 insertions(+), 14 deletions(-)
 
 diff --git a/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp b/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
-index cbda51f87ec894b523d4645b746432a658ab7122..5cd07fbde310fa0c1b970a62ad7f5b4c121e9248 100644
+index b757cbe13599101b85e48eeb98b19abdbd4ac637..3b3c2179ac961002e119a7e5a6d11a2be4c0a435 100644
 --- a/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
 +++ b/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
 @@ -153,7 +153,6 @@ std::unique_ptr<V4l2FrameSource> V4l2FrameSource::Create(const LogicalCharacteri
@@ -68,7 +68,7 @@ index cbda51f87ec894b523d4645b746432a658ab7122..5cd07fbde310fa0c1b970a62ad7f5b4c
    if (stream == nullptr) {
      return nullptr;
 diff --git a/devices/EmulatedCamera/hwl/V4l2FrameSource.h b/devices/EmulatedCamera/hwl/V4l2FrameSource.h
-index 8f900a837db42ece7ede94f0aefeb12d23e42ae9..4078835c1efa037bd1aa37fc0b2ba929a8673bcb 100644
+index a396edff80720893606851536c32915a5c1b839c..c872129fa534742c54ff546b3c4abd013cdb31e5 100644
 --- a/devices/EmulatedCamera/hwl/V4l2FrameSource.h
 +++ b/devices/EmulatedCamera/hwl/V4l2FrameSource.h
 @@ -70,6 +70,7 @@ class V4l2FrameSource : public IFrameSource {
@@ -79,7 +79,7 @@ index 8f900a837db42ece7ede94f0aefeb12d23e42ae9..4078835c1efa037bd1aa37fc0b2ba929
    }
    status_t ProduceBlob(uint32_t camera_id, const SensorSettings& settings,
                         SensorBuffer* buffer, HalCameraMetadata* result_metadata,
-@@ -142,8 +143,9 @@ class V4l2FrameSource : public IFrameSource {
+@@ -151,8 +152,9 @@ class V4l2FrameSource : public IFrameSource {
      // its frames from then on, and the camera's other streams keep sharing theirs.
      // A new source (a reconfiguration) tries again.
      andarium::camera::DmabufRefusals<StreamKey> dmabuf_refusals;
@@ -91,7 +91,7 @@ index 8f900a837db42ece7ede94f0aefeb12d23e42ae9..4078835c1efa037bd1aa37fc0b2ba929
      // The sizes the camera serves, with how each is made.
      andarium::camera::StreamSizes sizes;
      // The host ended the camera's video and the session goes on: its video streams are to be closed.
-@@ -160,6 +162,10 @@ class V4l2FrameSource : public IFrameSource {
+@@ -169,6 +171,10 @@ class V4l2FrameSource : public IFrameSource {
  
    V4l2FrameSource() = default;
  
@@ -103,7 +103,7 @@ index 8f900a837db42ece7ede94f0aefeb12d23e42ae9..4078835c1efa037bd1aa37fc0b2ba929
    v4l2cam::V4l2Stream* StreamFor(Camera* camera, const StreamKey& key);
    void CloseIdleStreams(Camera* camera, const std::set<StreamKey>& used);
 diff --git a/devices/EmulatedCamera/hwl/V4l2Stream.cpp b/devices/EmulatedCamera/hwl/V4l2Stream.cpp
-index 79c97a19ccc1adeaecaea836f99187fb79f2f1be..5dab806965f0d896cf21c63061f694d1ded9d3d1 100644
+index 5ac642a133951fb12c94782ffa2067c0531d6ae0..340f12cc9abe370ee152e9704831dfd853966794 100644
 --- a/devices/EmulatedCamera/hwl/V4l2Stream.cpp
 +++ b/devices/EmulatedCamera/hwl/V4l2Stream.cpp
 @@ -41,6 +41,9 @@ constexpr size_t kMetaRecordsKept = 64;
@@ -129,10 +129,10 @@ index 79c97a19ccc1adeaecaea836f99187fb79f2f1be..5dab806965f0d896cf21c63061f694d1
  }
  
 diff --git a/devices/EmulatedCamera/hwl/V4l2Stream.h b/devices/EmulatedCamera/hwl/V4l2Stream.h
-index f83b774a1c04abb896b68ec1b93a9ecaa211f175..eddcf5ab34dbd9528842a4391cdbbf6027e5c965 100644
+index 500153659d3c8f90483399401adec2d78f2b972c..8f232d322258bc2f2ad4ea4f109cade455dfc297 100644
 --- a/devices/EmulatedCamera/hwl/V4l2Stream.h
 +++ b/devices/EmulatedCamera/hwl/V4l2Stream.h
-@@ -50,8 +50,9 @@ class V4l2Stream {
+@@ -51,8 +51,9 @@ class V4l2Stream {
      uint32_t fps = 0;
      uint32_t buffers = 4;
      bool try_dmabuf = true;

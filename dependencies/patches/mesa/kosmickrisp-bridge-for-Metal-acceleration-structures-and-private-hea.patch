@@ -1,0 +1,932 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 06:51:39 +0900
+Subject: [PATCH] kosmickrisp: bridge for Metal acceleration structures and
+ private heaps
+
+A device with hardware ray tracing builds acceleration structures in
+placement heaps and traces against them from compute. The bridge gains
+what the Vulkan layer needs for that, and nothing that runs unless it
+is called:
+
+  - whether the device supports ray tracing and function pointers, and
+    whether a heap is private;
+  - heap buffer and texture size queries for the options a private
+    heap is made with, the existing functions keeping their options;
+  - descriptors for triangle, box and instance builds, the size
+    queries, and structures placed in a heap or made on their own;
+  - encoding of builds, refits, copies, compacting copies and the
+    write of a compacted size, plus the resource ID a shader finds a
+    structure by; and
+  - a one-shot build of the structure that holds no instance.
+
+A private heap hands out private buffers; every other heap keeps the
+options it always did. The new file has a stub for builds without
+Metal.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/kosmickrisp/bridge/meson.build            |   2 +
+ .../bridge/mtl_acceleration_structure.h       | 122 +++++++
+ .../bridge/mtl_acceleration_structure.m       | 326 ++++++++++++++++++
+ src/kosmickrisp/bridge/mtl_bridge.h           |   1 +
+ src/kosmickrisp/bridge/mtl_device.h           |  14 +
+ src/kosmickrisp/bridge/mtl_device.m           |  57 ++-
+ src/kosmickrisp/bridge/mtl_heap.h             |   2 +
+ src/kosmickrisp/bridge/mtl_heap.m             |  16 +-
+ src/kosmickrisp/bridge/mtl_types.h            |   2 +
+ .../bridge/stubs/mtl_acceleration_structure.c | 101 ++++++
+ src/kosmickrisp/bridge/stubs/mtl_device.c     |  26 ++
+ src/kosmickrisp/bridge/stubs/mtl_heap.c       |   6 +
+ src/kosmickrisp/vulkan/kk_private.h           |   7 +
+ 13 files changed, 672 insertions(+), 10 deletions(-)
+ create mode 100644 src/kosmickrisp/bridge/mtl_acceleration_structure.h
+ create mode 100644 src/kosmickrisp/bridge/mtl_acceleration_structure.m
+ create mode 100644 src/kosmickrisp/bridge/stubs/mtl_acceleration_structure.c
+
+diff --git a/src/kosmickrisp/bridge/meson.build b/src/kosmickrisp/bridge/meson.build
+index 6c3739e8e514cff0059166ab6887ab05c13ede4a..18eab5bcbd4b0334ad766720afc39675ca098771 100644
+--- a/src/kosmickrisp/bridge/meson.build
++++ b/src/kosmickrisp/bridge/meson.build
+@@ -10,6 +10,7 @@ mtl_bridge_files = files(
+ 
+ if host_machine.system() == 'darwin'
+   mtl_bridge_files += files(
++    'mtl_acceleration_structure.m',
+     'mtl_argument_table.m',
+     'mtl_bridge.m',
+     'mtl_buffer.m',
+@@ -28,6 +29,7 @@ if host_machine.system() == 'darwin'
+   )
+ else
+   mtl_bridge_files += files(
++    'stubs/mtl_acceleration_structure.c',
+     'stubs/mtl_argument_table.c',
+     'stubs/mtl_bridge.c',
+     'stubs/mtl_buffer.c',
+diff --git a/src/kosmickrisp/bridge/mtl_acceleration_structure.h b/src/kosmickrisp/bridge/mtl_acceleration_structure.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..ca56459813dc88fd9a6be9e0fd95682dd3c7176e
+--- /dev/null
++++ b/src/kosmickrisp/bridge/mtl_acceleration_structure.h
+@@ -0,0 +1,122 @@
++/*
++ * Copyright 2026 Google LLC
++ * SPDX-License-Identifier: MIT
++ */
++
++#ifndef MTL_ACCELERATION_STRUCTURE_H
++#define MTL_ACCELERATION_STRUCTURE_H 1
++
++#include "mtl_types.h"
++
++#include <stdbool.h>
++#include <stdint.h>
++
++/* MTLAccelerationStructureUsage */
++enum mtl_as_usage {
++   MTL_AS_USAGE_NONE = 0,
++   MTL_AS_USAGE_REFIT = 1 << 0,
++   MTL_AS_USAGE_PREFER_FAST_BUILD = 1 << 1,
++   MTL_AS_USAGE_EXTENDED_LIMITS = 1 << 2,
++   MTL_AS_USAGE_PREFER_FAST_INTERSECTION = 1 << 4,
++   MTL_AS_USAGE_MINIMIZE_MEMORY = 1 << 5,
++};
++
++enum mtl_as_geometry_type {
++   MTL_AS_GEOMETRY_TRIANGLES,
++   MTL_AS_GEOMETRY_BOUNDING_BOXES,
++};
++
++/* One geometry of a bottom-level acceleration structure. Every buffer is a
++ * GPU address and the length of what Metal may read from it; a zero address
++ * is an absent buffer, which a size query is given in full. */
++struct mtl_as_geometry {
++   enum mtl_as_geometry_type type;
++   bool opaque;
++   bool allow_duplicate_intersection;
++   uint32_t primitive_count;
++
++   /* Triangles */
++   uint64_t vertex_addr;
++   uint64_t vertex_len;
++   uint32_t vertex_stride;
++   enum mtl_vertex_format vertex_format;
++   uint64_t index_addr;
++   uint64_t index_len;
++   enum mtl_index_type index_type;
++   /* A row-major 3x4 float matrix. */
++   uint64_t transform_addr;
++
++   /* Bounding boxes, six floats each */
++   uint64_t box_addr;
++   uint64_t box_len;
++   uint32_t box_stride;
++};
++
++/* MTLAccelerationStructureSizes */
++struct mtl_as_sizes {
++   uint64_t as_size_B;
++   uint64_t build_scratch_B;
++   uint64_t refit_scratch_B;
++};
++
++/* An acceleration structure descriptor. Retained; release with mtl_release. */
++mtl_as_descriptor *
++mtl_new_primitive_as_descriptor(const struct mtl_as_geometry *geometries,
++                                uint32_t count, enum mtl_as_usage usage);
++/* Instances in Metal's indirect layout (72 bytes each) at the given address,
++ * which name their structures by resource ID. */
++mtl_as_descriptor *mtl_new_instance_as_descriptor(uint64_t instances_addr,
++                                                  uint64_t instances_len,
++                                                  uint32_t count,
++                                                  enum mtl_as_usage usage);
++
++/* Sizes */
++struct mtl_as_sizes mtl_device_as_sizes(mtl_device *device,
++                                        mtl_as_descriptor *descriptor);
++/* What a structure of the given size takes in a heap. */
++void mtl_device_heap_as_size_and_align(mtl_device *device, uint64_t size_B,
++                                       uint64_t *heap_size_B,
++                                       uint64_t *align_B);
++
++/* Creation. Retained. A heap must be private and the offset aligned as
++ * mtl_device_heap_as_size_and_align says; NULL when Metal refuses. */
++mtl_acceleration_structure *mtl_new_as_in_heap(mtl_heap *heap, uint64_t size_B,
++                                               uint64_t offset_B);
++/* A structure with storage of its own, counted in the device's allocation. */
++mtl_acceleration_structure *mtl_new_as_with_size(mtl_device *device,
++                                                 uint64_t size_B);
++
++/* The structure's identifier on the GPU, and its size. */
++uint64_t mtl_as_get_resource_id(mtl_acceleration_structure *as);
++uint64_t mtl_as_get_size(mtl_acceleration_structure *as);
++
++/* Encoding, in a compute encoder. */
++void mtl_encode_as_build(mtl_compute_encoder *encoder,
++                         mtl_acceleration_structure *as,
++                         mtl_as_descriptor *descriptor, uint64_t scratch_addr,
++                         uint64_t scratch_len);
++/* A refit in place when dst is NULL. */
++void mtl_encode_as_refit(mtl_compute_encoder *encoder,
++                         mtl_acceleration_structure *src,
++                         mtl_as_descriptor *descriptor,
++                         mtl_acceleration_structure *dst, uint64_t scratch_addr,
++                         uint64_t scratch_len);
++void mtl_encode_as_copy(mtl_compute_encoder *encoder,
++                        mtl_acceleration_structure *src,
++                        mtl_acceleration_structure *dst);
++void mtl_encode_as_copy_and_compact(mtl_compute_encoder *encoder,
++                                    mtl_acceleration_structure *src,
++                                    mtl_acceleration_structure *dst);
++/* Writes the size a compacted copy takes, as a 32-bit word, to the address. */
++void mtl_encode_as_write_compacted_size(mtl_compute_encoder *encoder,
++                                        mtl_acceleration_structure *as,
++                                        uint64_t addr);
++
++/* Builds a top-level structure that holds no instance, on a queue of its own,
++ * and returns once it has run. The heap is the one the structure is placed
++ * in. Nothing shares the queue, so this is for a structure made once. */
++bool mtl_build_empty_instance_as(mtl_device *device,
++                                 mtl_acceleration_structure *as,
++                                 mtl_heap *heap);
++
++#endif /* MTL_ACCELERATION_STRUCTURE_H */
+diff --git a/src/kosmickrisp/bridge/mtl_acceleration_structure.m b/src/kosmickrisp/bridge/mtl_acceleration_structure.m
+new file mode 100644
+index 0000000000000000000000000000000000000000..b519f77d58acdff2e13dd1eedaeca55d52d82a79
+--- /dev/null
++++ b/src/kosmickrisp/bridge/mtl_acceleration_structure.m
+@@ -0,0 +1,326 @@
++/*
++ * Copyright 2026 Google LLC
++ * SPDX-License-Identifier: MIT
++ */
++
++#include "mtl_acceleration_structure.h"
++
++#include <Metal/MTL4AccelerationStructure.h>
++#include <Metal/MTL4ComputeCommandEncoder.h>
++#include <Metal/MTLAccelerationStructure.h>
++#include <Metal/MTLHeap.h>
++#include <Metal/Metal.h>
++
++static MTL4AccelerationStructureGeometryDescriptor *
++new_geometry_descriptor(const struct mtl_as_geometry *geometry)
++{
++   if (geometry->type == MTL_AS_GEOMETRY_TRIANGLES) {
++      MTL4AccelerationStructureTriangleGeometryDescriptor *tri =
++         [MTL4AccelerationStructureTriangleGeometryDescriptor new];
++      tri.vertexBuffer =
++         MTL4BufferRangeMake(geometry->vertex_addr, geometry->vertex_len);
++      tri.vertexFormat = (MTLAttributeFormat)geometry->vertex_format;
++      tri.vertexStride = geometry->vertex_stride;
++      tri.triangleCount = geometry->primitive_count;
++      if (geometry->index_addr != 0) {
++         tri.indexBuffer =
++            MTL4BufferRangeMake(geometry->index_addr, geometry->index_len);
++         tri.indexType = (MTLIndexType)geometry->index_type;
++      }
++      if (geometry->transform_addr != 0) {
++         tri.transformationMatrixBuffer =
++            MTL4BufferRangeMake(geometry->transform_addr, 48);
++         tri.transformationMatrixLayout = MTLMatrixLayoutRowMajor;
++      }
++      return tri;
++   }
++
++   MTL4AccelerationStructureBoundingBoxGeometryDescriptor *box =
++      [MTL4AccelerationStructureBoundingBoxGeometryDescriptor new];
++   box.boundingBoxBuffer =
++      MTL4BufferRangeMake(geometry->box_addr, geometry->box_len);
++   box.boundingBoxStride = geometry->box_stride;
++   box.boundingBoxCount = geometry->primitive_count;
++   return box;
++}
++
++mtl_as_descriptor *
++mtl_new_primitive_as_descriptor(const struct mtl_as_geometry *geometries,
++                                uint32_t count, enum mtl_as_usage usage)
++{
++   @autoreleasepool {
++      NSMutableArray<MTL4AccelerationStructureGeometryDescriptor *> *array =
++         [NSMutableArray arrayWithCapacity:count];
++      for (uint32_t i = 0; i < count; i++) {
++         MTL4AccelerationStructureGeometryDescriptor *geometry =
++            new_geometry_descriptor(&geometries[i]);
++         geometry.opaque = geometries[i].opaque;
++         geometry.allowDuplicateIntersectionFunctionInvocation =
++            geometries[i].allow_duplicate_intersection;
++         [array addObject:geometry];
++         [geometry release];
++      }
++
++      MTL4PrimitiveAccelerationStructureDescriptor *descriptor =
++         [MTL4PrimitiveAccelerationStructureDescriptor new];
++      descriptor.geometryDescriptors = array;
++      descriptor.usage = (MTLAccelerationStructureUsage)usage;
++      return (mtl_as_descriptor *)descriptor;
++   }
++}
++
++mtl_as_descriptor *
++mtl_new_instance_as_descriptor(uint64_t instances_addr, uint64_t instances_len,
++                               uint32_t count, enum mtl_as_usage usage)
++{
++   @autoreleasepool {
++      MTL4InstanceAccelerationStructureDescriptor *descriptor =
++         [MTL4InstanceAccelerationStructureDescriptor new];
++      descriptor.instanceDescriptorBuffer =
++         MTL4BufferRangeMake(instances_addr, instances_len);
++      descriptor.instanceDescriptorStride =
++         sizeof(MTLIndirectAccelerationStructureInstanceDescriptor);
++      descriptor.instanceCount = count;
++      descriptor.instanceDescriptorType =
++         MTLAccelerationStructureInstanceDescriptorTypeIndirect;
++      descriptor.instanceTransformationMatrixLayout = MTLMatrixLayoutRowMajor;
++      descriptor.usage = (MTLAccelerationStructureUsage)usage;
++      return (mtl_as_descriptor *)descriptor;
++   }
++}
++
++struct mtl_as_sizes
++mtl_device_as_sizes(mtl_device *device, mtl_as_descriptor *descriptor)
++{
++   @autoreleasepool {
++      id<MTLDevice> dev = (id<MTLDevice>)device;
++      MTLAccelerationStructureSizes sizes = [dev
++         accelerationStructureSizesWithDescriptor:
++            (MTLAccelerationStructureDescriptor *)descriptor];
++      return (struct mtl_as_sizes){
++         .as_size_B = sizes.accelerationStructureSize,
++         .build_scratch_B = sizes.buildScratchBufferSize,
++         .refit_scratch_B = sizes.refitScratchBufferSize,
++      };
++   }
++}
++
++void
++mtl_device_heap_as_size_and_align(mtl_device *device, uint64_t size_B,
++                                  uint64_t *heap_size_B, uint64_t *align_B)
++{
++   @autoreleasepool {
++      id<MTLDevice> dev = (id<MTLDevice>)device;
++      MTLSizeAndAlign sa =
++         [dev heapAccelerationStructureSizeAndAlignWithSize:size_B];
++      if (heap_size_B)
++         *heap_size_B = sa.size;
++      if (align_B)
++         *align_B = sa.align;
++   }
++}
++
++mtl_acceleration_structure *
++mtl_new_as_in_heap(mtl_heap *heap, uint64_t size_B, uint64_t offset_B)
++{
++   @autoreleasepool {
++      id<MTLHeap> hp = (id<MTLHeap>)heap;
++      return (mtl_acceleration_structure *)[hp
++         newAccelerationStructureWithSize:size_B
++                                   offset:offset_B];
++   }
++}
++
++mtl_acceleration_structure *
++mtl_new_as_with_size(mtl_device *device, uint64_t size_B)
++{
++   @autoreleasepool {
++      id<MTLDevice> dev = (id<MTLDevice>)device;
++      return (mtl_acceleration_structure *)[dev
++         newAccelerationStructureWithSize:size_B];
++   }
++}
++
++uint64_t
++mtl_as_get_resource_id(mtl_acceleration_structure *as)
++{
++   id<MTLAccelerationStructure> a = (id<MTLAccelerationStructure>)as;
++   return a.gpuResourceID._impl;
++}
++
++uint64_t
++mtl_as_get_size(mtl_acceleration_structure *as)
++{
++   id<MTLAccelerationStructure> a = (id<MTLAccelerationStructure>)as;
++   return a.size;
++}
++
++void
++mtl_encode_as_build(mtl_compute_encoder *encoder,
++                    mtl_acceleration_structure *as,
++                    mtl_as_descriptor *descriptor, uint64_t scratch_addr,
++                    uint64_t scratch_len)
++{
++   @autoreleasepool {
++      id<MTL4ComputeCommandEncoder> enc =
++         (id<MTL4ComputeCommandEncoder>)encoder;
++      [enc buildAccelerationStructure:(id<MTLAccelerationStructure>)as
++                           descriptor:(MTL4AccelerationStructureDescriptor *)
++                                         descriptor
++                        scratchBuffer:MTL4BufferRangeMake(scratch_addr,
++                                                          scratch_len)];
++   }
++}
++
++void
++mtl_encode_as_refit(mtl_compute_encoder *encoder,
++                    mtl_acceleration_structure *src,
++                    mtl_as_descriptor *descriptor,
++                    mtl_acceleration_structure *dst, uint64_t scratch_addr,
++                    uint64_t scratch_len)
++{
++   @autoreleasepool {
++      id<MTL4ComputeCommandEncoder> enc =
++         (id<MTL4ComputeCommandEncoder>)encoder;
++      [enc refitAccelerationStructure:(id<MTLAccelerationStructure>)src
++                           descriptor:(MTL4AccelerationStructureDescriptor *)
++                                         descriptor
++                          destination:(id<MTLAccelerationStructure>)dst
++                        scratchBuffer:MTL4BufferRangeMake(scratch_addr,
++                                                          scratch_len)];
++   }
++}
++
++void
++mtl_encode_as_copy(mtl_compute_encoder *encoder,
++                   mtl_acceleration_structure *src,
++                   mtl_acceleration_structure *dst)
++{
++   @autoreleasepool {
++      id<MTL4ComputeCommandEncoder> enc =
++         (id<MTL4ComputeCommandEncoder>)encoder;
++      [enc copyAccelerationStructure:(id<MTLAccelerationStructure>)src
++             toAccelerationStructure:(id<MTLAccelerationStructure>)dst];
++   }
++}
++
++void
++mtl_encode_as_copy_and_compact(mtl_compute_encoder *encoder,
++                               mtl_acceleration_structure *src,
++                               mtl_acceleration_structure *dst)
++{
++   @autoreleasepool {
++      id<MTL4ComputeCommandEncoder> enc =
++         (id<MTL4ComputeCommandEncoder>)encoder;
++      [enc copyAndCompactAccelerationStructure:(id<MTLAccelerationStructure>)src
++                       toAccelerationStructure:(id<MTLAccelerationStructure>)
++                                                  dst];
++   }
++}
++
++void
++mtl_encode_as_write_compacted_size(mtl_compute_encoder *encoder,
++                                   mtl_acceleration_structure *as,
++                                   uint64_t addr)
++{
++   @autoreleasepool {
++      id<MTL4ComputeCommandEncoder> enc =
++         (id<MTL4ComputeCommandEncoder>)encoder;
++      [enc writeCompactedAccelerationStructureSize:
++              (id<MTLAccelerationStructure>)as
++                                          toBuffer:MTL4BufferRangeMake(addr, 8)];
++   }
++}
++
++bool
++mtl_build_empty_instance_as(mtl_device *device, mtl_acceleration_structure *as,
++                            mtl_heap *heap)
++{
++   @autoreleasepool {
++      id<MTLDevice> dev = (id<MTLDevice>)device;
++      id<MTL4CommandQueue> queue = [dev newMTL4CommandQueue];
++      id<MTL4CommandAllocator> allocator = [dev newCommandAllocator];
++      id<MTLBuffer> buffer =
++         [dev newBufferWithLength:4096 options:MTLResourceStorageModeShared];
++
++      MTLResidencySetDescriptor *set_descriptor =
++         [[MTLResidencySetDescriptor alloc] init];
++      set_descriptor.initialCapacity = 4;
++      NSError *error = nil;
++      id<MTLResidencySet> set = [dev newResidencySetWithDescriptor:set_descriptor
++                                                             error:&error];
++      [set_descriptor release];
++      id<MTL4CommandBuffer> cb = nil;
++      bool ok = queue != nil && allocator != nil && buffer != nil && set != nil;
++      /* Whether the GPU may still be using what was committed, which then
++       * stays allocated: a build that has not reported by the time we give up
++       * is not ours to release under. */
++      bool in_flight = false;
++      if (ok) {
++         [set addAllocation:(id<MTLHeap>)heap];
++         [set addAllocation:buffer];
++         [set commit];
++         [queue addResidencySet:set];
++
++         MTL4InstanceAccelerationStructureDescriptor *descriptor =
++            [[MTL4InstanceAccelerationStructureDescriptor alloc] init];
++         descriptor.instanceDescriptorBuffer =
++            MTL4BufferRangeMake(buffer.gpuAddress, 72);
++         descriptor.instanceDescriptorStride = 72;
++         descriptor.instanceCount = 0;
++         descriptor.instanceDescriptorType =
++            MTLAccelerationStructureInstanceDescriptorTypeIndirect;
++         descriptor.instanceTransformationMatrixLayout = MTLMatrixLayoutRowMajor;
++
++         cb = [dev newCommandBuffer];
++         id<MTL4ComputeCommandEncoder> enc = nil;
++         if (cb != nil) {
++            [cb beginCommandBufferWithAllocator:allocator];
++            enc = [cb computeCommandEncoder];
++         }
++         ok = cb != nil && enc != nil;
++         if (ok) {
++            [enc buildAccelerationStructure:(id<MTLAccelerationStructure>)as
++                                 descriptor:descriptor
++                              scratchBuffer:MTL4BufferRangeMake(
++                                               buffer.gpuAddress + 1024, 3072)];
++            [enc endEncoding];
++            [cb endCommandBuffer];
++         }
++         [descriptor release];
++
++         if (ok) {
++            MTL4CommitOptions *options = [[MTL4CommitOptions alloc] init];
++            /* The block owns the semaphore from here on, so it outlives this
++             * call if the build reports after we stopped waiting. */
++            dispatch_semaphore_t done = dispatch_semaphore_create(0);
++            __block bool failed = false;
++            [options addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
++               failed = feedback.error != nil;
++               dispatch_semaphore_signal(done);
++            }];
++            id<MTL4CommandBuffer> buffers[1] = {cb};
++            in_flight = true;
++            [queue commit:buffers count:1 options:options];
++            [options release];
++            /* The build is a few hundred bytes of work. */
++            const bool reported =
++               dispatch_semaphore_wait(
++                  done, dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC)) ==
++               0;
++            in_flight = !reported;
++            ok = reported && !failed;
++            [done release];
++         }
++      }
++      if (!in_flight) {
++         [cb release];
++         [queue removeResidencySet:set];
++         [set release];
++         [buffer release];
++         [allocator release];
++         [queue release];
++      }
++      return ok;
++   }
++}
+diff --git a/src/kosmickrisp/bridge/mtl_bridge.h b/src/kosmickrisp/bridge/mtl_bridge.h
+index 2e5f83e2d636cf5bd6f9a2cc8089426aef9ad3ef..657347c2e7fdb3aa486ec087efac716c25d7f248 100644
+--- a/src/kosmickrisp/bridge/mtl_bridge.h
++++ b/src/kosmickrisp/bridge/mtl_bridge.h
+@@ -21,6 +21,7 @@
+ 
+ #include "mtl_types.h"
+ 
++#include "mtl_acceleration_structure.h"
+ #include "mtl_argument_table.h"
+ #include "mtl_buffer.h"
+ #include "mtl_command_buffer.h"
+diff --git a/src/kosmickrisp/bridge/mtl_device.h b/src/kosmickrisp/bridge/mtl_device.h
+index 9370a6d86c2d674a52100f15d3021ec71ac24cf7..60836dba4db8e030cd4b97e177c3a36bb9c0886d 100644
+--- a/src/kosmickrisp/bridge/mtl_device.h
++++ b/src/kosmickrisp/bridge/mtl_device.h
+@@ -42,6 +42,12 @@ bool mtl_device_supports_bc_texture_compression(mtl_device *dev);
+ /* Whether the device filters 32-bit float textures. An Apple GPU on iOS
+  * samples them but ignores the filter. */
+ bool mtl_device_supports_32bit_float_filtering(mtl_device *dev);
++/* Whether the device builds acceleration structures and traces rays against
++ * them in compute and in render passes. */
++bool mtl_device_supports_raytracing(mtl_device *dev);
++/* Whether compute and render pipelines of the device may call through
++ * function pointers, which pipelines of ray tracing shaders do. */
++bool mtl_device_supports_function_pointers(mtl_device *dev);
+ struct mtl_size mtl_device_max_threads_per_threadgroup(mtl_device *dev);
+ uint32_t mtl_device_max_threadgroup_memory_length(mtl_device *dev);
+ uint64_t mtl_device_max_buffer_length(mtl_device *dev);
+@@ -62,6 +68,11 @@ mtl_counter_heap *mtl_new_timestamp_counter_heap(mtl_device *dev,
+ void mtl_heap_buffer_size_and_align_with_length(mtl_device *device,
+                                                 uint64_t *size_B,
+                                                 uint64_t *align_B);
++/* The same for heaps created with the given options, such as a private
++ * heap. */
++void mtl_heap_buffer_size_and_align_with_length_options(
++   mtl_device *device, enum mtl_resource_options options, uint64_t *size_B,
++   uint64_t *align_B);
+ uint64_t mtl_minimum_linear_texture_alignment_for_pixel_format(
+    mtl_device *device, enum mtl_pixel_format format);
+ uint64_t mtl_minimum_texture_buffer_alignment_for_pixel_format(
+@@ -69,6 +80,9 @@ uint64_t mtl_minimum_texture_buffer_alignment_for_pixel_format(
+ void mtl_heap_texture_size_and_align_with_descriptor(
+    mtl_device *device, struct kk_image_layout *layout, uint64_t *size_B,
+    uint64_t *align_B);
++void mtl_heap_texture_size_and_align_with_descriptor_options(
++   mtl_device *device, struct kk_image_layout *layout,
++   enum mtl_resource_options options, uint64_t *size_B, uint64_t *align_B);
+ 
+ uint32_t mtl_sparse_tile_size_in_bytes(mtl_device *device);
+ struct mtl_size mtl_sparse_tile_size(mtl_device *device,
+diff --git a/src/kosmickrisp/bridge/mtl_device.m b/src/kosmickrisp/bridge/mtl_device.m
+index a3680c86f840352b44824b37c76684254661407f..4eb6d3e65e383a209d805c7462709faac768508e 100644
+--- a/src/kosmickrisp/bridge/mtl_device.m
++++ b/src/kosmickrisp/bridge/mtl_device.m
+@@ -162,6 +162,27 @@
+    }
+ }
+ 
++bool
++mtl_device_supports_raytracing(mtl_device *dev)
++{
++   @autoreleasepool {
++      id<MTLDevice> device = (id<MTLDevice>)dev;
++      /* Ray queries are advertised for every shader stage, so a device that
++       * traces only from compute does not count. */
++      return [device supportsRaytracing] &&
++             [device supportsRaytracingFromRender];
++   }
++}
++
++bool
++mtl_device_supports_function_pointers(mtl_device *dev)
++{
++   @autoreleasepool {
++      id<MTLDevice> device = (id<MTLDevice>)dev;
++      return [device supportsFunctionPointers];
++   }
++}
++
+ struct mtl_size
+ mtl_device_max_threads_per_threadgroup(mtl_device *dev)
+ {
+@@ -267,19 +288,28 @@
+ }
+ 
+ /* Resource queries */
+-/* TODO_KOSMICKRISP Return a struct */
+ void
+-mtl_heap_buffer_size_and_align_with_length(mtl_device *device, uint64_t *size_B,
+-                                           uint64_t *align_B)
++mtl_heap_buffer_size_and_align_with_length_options(
++   mtl_device *device, enum mtl_resource_options options, uint64_t *size_B,
++   uint64_t *align_B)
+ {
+    @autoreleasepool {
+       id<MTLDevice> dev = (id<MTLDevice>)device;
+-      MTLSizeAndAlign size_align = [dev heapBufferSizeAndAlignWithLength:*size_B options:KK_MTL_RESOURCE_OPTIONS];
++      MTLSizeAndAlign size_align = [dev heapBufferSizeAndAlignWithLength:*size_B options:(MTLResourceOptions)options];
+       *size_B = size_align.size;
+       *align_B = size_align.align;
+    }
+ }
+ 
++/* TODO_KOSMICKRISP Return a struct */
++void
++mtl_heap_buffer_size_and_align_with_length(mtl_device *device, uint64_t *size_B,
++                                           uint64_t *align_B)
++{
++   mtl_heap_buffer_size_and_align_with_length_options(
++      device, KK_MTL_RESOURCE_OPTIONS, size_B, align_B);
++}
++
+ /* TODO_KOSMICKRISP Remove */
+ static MTLTextureDescriptor *
+ mtl_new_texture_descriptor(const struct kk_image_layout *layout)
+@@ -323,15 +353,14 @@
+ }
+ 
+ void
+-mtl_heap_texture_size_and_align_with_descriptor(mtl_device *device,
+-                                                struct kk_image_layout *layout,
+-                                                uint64_t *size_B,
+-                                                uint64_t *align_B)
++mtl_heap_texture_size_and_align_with_descriptor_options(
++   mtl_device *device, struct kk_image_layout *layout,
++   enum mtl_resource_options options, uint64_t *size_B, uint64_t *align_B)
+ {
+    @autoreleasepool {
+       id<MTLDevice> dev = (id<MTLDevice>)device;
+       MTLTextureDescriptor *descriptor = [mtl_new_texture_descriptor(layout) autorelease];
+-      descriptor.resourceOptions = KK_MTL_RESOURCE_OPTIONS;
++      descriptor.resourceOptions = (MTLResourceOptions)options;
+ 
+       MTLSizeAndAlign size_align = [dev heapTextureSizeAndAlignWithDescriptor:descriptor];
+       if (size_B)
+@@ -341,6 +370,16 @@
+    }
+ }
+ 
++void
++mtl_heap_texture_size_and_align_with_descriptor(mtl_device *device,
++                                                struct kk_image_layout *layout,
++                                                uint64_t *size_B,
++                                                uint64_t *align_B)
++{
++   mtl_heap_texture_size_and_align_with_descriptor_options(
++      device, layout, KK_MTL_RESOURCE_OPTIONS, size_B, align_B);
++}
++
+ uint32_t
+ mtl_sparse_tile_size_in_bytes(mtl_device *device) {
+    @autoreleasepool {
+diff --git a/src/kosmickrisp/bridge/mtl_heap.h b/src/kosmickrisp/bridge/mtl_heap.h
+index 1fd36e6e7a5eface946d45eff1d92e1c83a90c7c..cd2c81fd9eb20c560dcf5ab2aab3f990fd314a64 100644
+--- a/src/kosmickrisp/bridge/mtl_heap.h
++++ b/src/kosmickrisp/bridge/mtl_heap.h
+@@ -20,6 +20,8 @@ mtl_heap *mtl_new_heap(mtl_device *device, uint64_t size,
+                        enum mtl_resource_options resource_options);
+ 
+ /* Utils */
++/* Whether the heap's storage is private: nothing in it has a CPU address. */
++bool mtl_heap_is_private(mtl_heap *heap);
+ uint64_t mtl_heap_get_size(mtl_heap *heap);
+ bool mtl_heap_make_resident(mtl_device *device, mtl_heap *heap);
+ 
+diff --git a/src/kosmickrisp/bridge/mtl_heap.m b/src/kosmickrisp/bridge/mtl_heap.m
+index a47b4d2254e96cc76721f7c42ce89dabed4e633c..39cea55bd053d1850bd1f5fe6b73db2ad8ffe083 100644
+--- a/src/kosmickrisp/bridge/mtl_heap.m
++++ b/src/kosmickrisp/bridge/mtl_heap.m
+@@ -30,6 +30,15 @@
+ }
+ 
+ /* Utils */
++bool
++mtl_heap_is_private(mtl_heap *heap)
++{
++   @autoreleasepool {
++      id<MTLHeap> hp = (id<MTLHeap>)heap;
++      return hp.storageMode == MTLStorageModePrivate;
++   }
++}
++
+ uint64_t
+ mtl_heap_get_size(mtl_heap *heap)
+ {
+@@ -92,7 +101,12 @@
+ {
+    @autoreleasepool {
+       id<MTLHeap> hp = (id<MTLHeap>)heap;
+-      return (mtl_buffer *)[hp newBufferWithLength:size_B options:KK_MTL_RESOURCE_OPTIONS offset:offset_B];
++      /* A private heap, which only a device with ray tracing makes, hands out
++       * private buffers; every other heap gets the options it always did. */
++      MTLResourceOptions options = hp.storageMode == MTLStorageModePrivate
++                                      ? KK_MTL_RESOURCE_OPTIONS_PRIVATE
++                                      : KK_MTL_RESOURCE_OPTIONS;
++      return (mtl_buffer *)[hp newBufferWithLength:size_B options:options offset:offset_B];
+    }
+ }
+ 
+diff --git a/src/kosmickrisp/bridge/mtl_types.h b/src/kosmickrisp/bridge/mtl_types.h
+index 98b31cd1af280f87ecf83c15715739e7ed410a4f..4712c3cd9d9a4b09f34f180b1060542db84d8eb7 100644
+--- a/src/kosmickrisp/bridge/mtl_types.h
++++ b/src/kosmickrisp/bridge/mtl_types.h
+@@ -47,6 +47,8 @@ typedef void mtl_argument_table_descriptor;
+ typedef void mtl_argument_table;
+ typedef void mtl_commit_options;
+ typedef void mtl_counter_heap;
++typedef void mtl_acceleration_structure;
++typedef void mtl_as_descriptor;
+ 
+ struct mtl_feedback_data;
+ typedef void (*mtl_feedback_handler_callback)(struct mtl_feedback_data *data);
+diff --git a/src/kosmickrisp/bridge/stubs/mtl_acceleration_structure.c b/src/kosmickrisp/bridge/stubs/mtl_acceleration_structure.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..9b52152fb5207c7c24200a0dc99b0d8d62c9bd5f
+--- /dev/null
++++ b/src/kosmickrisp/bridge/stubs/mtl_acceleration_structure.c
+@@ -0,0 +1,101 @@
++/*
++ * Copyright 2026 Google LLC
++ * SPDX-License-Identifier: MIT
++ */
++
++#include "mtl_acceleration_structure.h"
++
++mtl_as_descriptor *
++mtl_new_primitive_as_descriptor(const struct mtl_as_geometry *geometries,
++                                uint32_t count, enum mtl_as_usage usage)
++{
++   return NULL;
++}
++
++mtl_as_descriptor *
++mtl_new_instance_as_descriptor(uint64_t instances_addr, uint64_t instances_len,
++                               uint32_t count, enum mtl_as_usage usage)
++{
++   return NULL;
++}
++
++struct mtl_as_sizes
++mtl_device_as_sizes(mtl_device *device, mtl_as_descriptor *descriptor)
++{
++   return (struct mtl_as_sizes){0};
++}
++
++void
++mtl_device_heap_as_size_and_align(mtl_device *device, uint64_t size_B,
++                                  uint64_t *heap_size_B, uint64_t *align_B)
++{
++}
++
++mtl_acceleration_structure *
++mtl_new_as_in_heap(mtl_heap *heap, uint64_t size_B, uint64_t offset_B)
++{
++   return NULL;
++}
++
++mtl_acceleration_structure *
++mtl_new_as_with_size(mtl_device *device, uint64_t size_B)
++{
++   return NULL;
++}
++
++uint64_t
++mtl_as_get_resource_id(mtl_acceleration_structure *as)
++{
++   return 0u;
++}
++
++uint64_t
++mtl_as_get_size(mtl_acceleration_structure *as)
++{
++   return 0u;
++}
++
++void
++mtl_encode_as_build(mtl_compute_encoder *encoder,
++                    mtl_acceleration_structure *as,
++                    mtl_as_descriptor *descriptor, uint64_t scratch_addr,
++                    uint64_t scratch_len)
++{
++}
++
++void
++mtl_encode_as_refit(mtl_compute_encoder *encoder,
++                    mtl_acceleration_structure *src,
++                    mtl_as_descriptor *descriptor,
++                    mtl_acceleration_structure *dst, uint64_t scratch_addr,
++                    uint64_t scratch_len)
++{
++}
++
++void
++mtl_encode_as_copy(mtl_compute_encoder *encoder,
++                   mtl_acceleration_structure *src,
++                   mtl_acceleration_structure *dst)
++{
++}
++
++void
++mtl_encode_as_copy_and_compact(mtl_compute_encoder *encoder,
++                               mtl_acceleration_structure *src,
++                               mtl_acceleration_structure *dst)
++{
++}
++
++void
++mtl_encode_as_write_compacted_size(mtl_compute_encoder *encoder,
++                                   mtl_acceleration_structure *as,
++                                   uint64_t addr)
++{
++}
++
++bool
++mtl_build_empty_instance_as(mtl_device *device, mtl_acceleration_structure *as,
++                            mtl_heap *heap)
++{
++   return false;
++}
+diff --git a/src/kosmickrisp/bridge/stubs/mtl_device.c b/src/kosmickrisp/bridge/stubs/mtl_device.c
+index b616e1f69eb13a5ee212c9a650ca84a3a0aa6781..dbad3916588aaf0a9c0a7fe2f852bf02733a47d3 100644
+--- a/src/kosmickrisp/bridge/stubs/mtl_device.c
++++ b/src/kosmickrisp/bridge/stubs/mtl_device.c
+@@ -77,6 +77,18 @@ mtl_device_max_threadgroup_memory_length(mtl_device *dev)
+    return 0u;
+ }
+ 
++bool
++mtl_device_supports_raytracing(mtl_device *dev)
++{
++   return false;
++}
++
++bool
++mtl_device_supports_function_pointers(mtl_device *dev)
++{
++   return false;
++}
++
+ uint64_t
+ mtl_device_max_buffer_length(mtl_device *dev)
+ {
+@@ -127,6 +139,13 @@ mtl_heap_buffer_size_and_align_with_length(mtl_device *device, uint64_t *size_B,
+ {
+ }
+ 
++void
++mtl_heap_buffer_size_and_align_with_length_options(
++   mtl_device *device, enum mtl_resource_options options, uint64_t *size_B,
++   uint64_t *align_B)
++{
++}
++
+ uint64_t
+ mtl_minimum_linear_texture_alignment_for_pixel_format(
+    mtl_device *device, enum mtl_pixel_format format)
+@@ -149,6 +168,13 @@ mtl_heap_texture_size_and_align_with_descriptor(mtl_device *device,
+ {
+ }
+ 
++void
++mtl_heap_texture_size_and_align_with_descriptor_options(
++   mtl_device *device, struct kk_image_layout *layout,
++   enum mtl_resource_options options, uint64_t *size_B, uint64_t *align_B)
++{
++}
++
+ uint32_t
+ mtl_sparse_tile_size_in_bytes(mtl_device *device)
+ {
+diff --git a/src/kosmickrisp/bridge/stubs/mtl_heap.c b/src/kosmickrisp/bridge/stubs/mtl_heap.c
+index 57d5957110dd9656c8064b2a28fab2c3a45eeb77..f0df2e0709c03da3db3723ef483b6f9ccabe56ac 100644
+--- a/src/kosmickrisp/bridge/stubs/mtl_heap.c
++++ b/src/kosmickrisp/bridge/stubs/mtl_heap.c
+@@ -15,6 +15,12 @@ mtl_new_heap(mtl_device *device, uint64_t size,
+ }
+ 
+ /* Utils */
++bool
++mtl_heap_is_private(mtl_heap *heap)
++{
++   return false;
++}
++
+ uint64_t
+ mtl_heap_get_size(mtl_heap *heap)
+ {
+diff --git a/src/kosmickrisp/vulkan/kk_private.h b/src/kosmickrisp/vulkan/kk_private.h
+index f554c07a8ccd7658712ea53267b8fa0f2658074f..cd146bfbc325a0ee9f6d128b890ec0499e59154c 100644
+--- a/src/kosmickrisp/vulkan/kk_private.h
++++ b/src/kosmickrisp/vulkan/kk_private.h
+@@ -84,6 +84,13 @@
+       MTL_RESOURCE_CPU_CACHE_MODE_DEFAULT_CACHE |                              \
+       MTL_RESOURCE_TRACKING_MODE_UNTRACKED
+ 
++/* What a private heap, the device-only memory of a device with ray tracing,
++ * and the buffers placed in it use. */
++#define KK_MTL_RESOURCE_OPTIONS_PRIVATE                                        \
++   MTL_RESOURCE_STORAGE_MODE_PRIVATE |                                         \
++      MTL_RESOURCE_CPU_CACHE_MODE_DEFAULT_CACHE |                              \
++      MTL_RESOURCE_TRACKING_MODE_UNTRACKED
++
+ struct kk_addr_range {
+    uint64_t addr;
+    uint64_t range;

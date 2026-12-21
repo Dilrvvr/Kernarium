@@ -15,6 +15,7 @@ assert SPEC is not None and SPEC.loader is not None
 boot_android = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(boot_android)
 
+import guest  # noqa: E402
 from launcher_sample import sample_launcher  # noqa: E402
 
 
@@ -25,6 +26,7 @@ def launch(
     *,
     replacement_boot: bool = False,
 ) -> tuple[subprocess.Popen, boot_android.android_instance.Release]:
+    guest.refuse_beside_stuck_exit()
     options = boot_android.parse_arguments(arguments)
     deadline = time.monotonic() + options.boot_timeout
     release = boot_android.release_path(options.release)

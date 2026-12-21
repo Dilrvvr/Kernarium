@@ -8,6 +8,7 @@ __import__("sys").dont_write_bytecode = True
 
 from contextlib import ExitStack, suppress
 import fcntl
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -19,6 +20,7 @@ import sys
 import tempfile
 import time
 
+import kernarium_system as system
 from kernarium_markers import (
     CLIENT_SHOWN, COUNTING_PHASES, MAX_COUNT_DIGITS, STEAM_ERRORS, STEAM_PHASES, STEAM_PROGRESS, STEAM_STATUS,
 )
@@ -35,6 +37,55 @@ FETCH_REASONS = {
     FETCH_OFFER_CHANGED: "update-needed",
     FETCH_DISK: "disk-full",
 }
+# The client as Steam's own handheld runs it: its Deck interface, power menu and first-start pages.
+DECK_OPTIONS = ("-steamos3", "-steamdeck", "-gamepadui")
+# The client without the handheld's two options: Big Picture as the desktop client runs it.
+PLAIN_OPTIONS = ("-gamepadui",)
+# Two words of the kernel command line, which the app never passes, let one image be timed both ways:
+# `kernarium.deck=0` starts the client without the handheld's options, and `kernarium.oobe=1` or `=0`
+# shows or leaves out the first-start pages whatever the data disk says. Any other value is no switch.
+CMDLINE = Path("/proc/cmdline")
+DECK_SWITCH = "kernarium.deck"
+OOBE_SWITCH = "kernarium.oobe"
+# The client shows its first-start pages only in its test mode, and in that mode it does not remember
+# having shown them. The supervisor does: it passes this option until FIRST_START_RECORD exists, and writes
+# the record when the client says in its web helper log that the pages are complete.
+TEST_OOBE = "-testoobe"
+OOBE_COMPLETE = "SetOOBEComplete"
+# The client restarts itself when the pages end, inside its launcher and with the options it was started
+# with: it would show the pages again. A while after the record the supervisor asks the client to exit, as the
+# power-off does, and starts it again without the test mode, so the next page is the sign-in. The restarted
+# client answers only once it is up, so the request is made again, up to PAGES_ASKS times; a request is made
+# only to a client that has shown Big Picture and has its web helper, as the power-off's is.
+PAGES_END_SECONDS = 20
+PAGES_ASK_SECONDS = 30
+PAGES_ASKS = 4
+# A client that has left its first process may keep others of the session. The next client is started only
+# when none is left: after this long the rest are asked to end (TERM), and after DEPARTURE_SIGNAL_SECONDS
+# more are ended (KILL); with one still there the session ends as failed and its unit starts it again.
+CLIENT_GONE_SECONDS = 15
+DEPARTURE_SIGNAL_SECONDS = 5
+# How long a first-start record that could not be written waits before it is written again.
+SAVE_RETRY_SECONDS = 5
+OOBE_LOG = "logs/webhelper_js.txt"
+# Relative to the session user's home, which is on the data disk.
+FIRST_START_RECORD = ".local/state/kernarium/first-start"
+# The client writes this when somebody signs in: a disk that has it is past the first start.
+LOGIN_USERS = ".local/share/Steam/config/loginusers.vdf"
+CLIENT_REGISTRY = ".steam/registry.vdf"
+# The font rule of the image, and where Steam's own runtime reads the rules of the person: it keeps the host's
+# fonts but not the host's /etc/fonts.
+FONT_RULE = Path("/etc/fonts/conf.d/55-kernarium-noto-sans-first.conf")
+USER_FONT_RULES = ".config/fontconfig/conf.d"
+# What the image's own rule says of itself: a file of /etc/fonts/conf.d without it is not placed.
+FONT_RULE_MARK = "Managed by kernarium-steam"
+# The SHA-256 of the text of each earlier rule that an image has shipped (none yet). A rule that changes puts
+# the digest of its old text here, so that the copies of the earlier image are replaced; every other copy under
+# the name is the person's, edited or not.
+EARLIER_FONT_RULES: frozenset[str] = frozenset()
+# Where the language the person chose is kept for the next boot.
+SYSTEM_STATE = system.STATE
+ZONEINFO = system.ZONEINFO
 SUPERVISOR_PID = "supervisor.pid"
 SUPERVISOR_LOCK = "supervisor.lock"
 UPDATE_PHASES = {"download", "extract", "install"}
@@ -313,11 +364,17 @@ class LogReader:
             return None
 
 
+# The title of the client's window follows the language its person chose ("Big-Picture-Modus"), so the window
+# is known by its class (instance, then class) as well.
+BIG_PICTURE_TITLE = "Steam Big Picture Mode"
+BIG_PICTURE_CLASS = '("steamwebhelper" "steam")'
+
+
 def big_picture_visible() -> bool:
     try:
         tree = subprocess.run(["xwininfo", "-root", "-tree"], capture_output=True, text=True, timeout=5)
         for line in tree.stdout.splitlines():
-            if "Steam Big Picture Mode" not in line:
+            if BIG_PICTURE_TITLE not in line and BIG_PICTURE_CLASS not in line:
                 continue
             window = re.search(r"0x[0-9a-f]+", line)
             if window:
@@ -385,9 +442,9 @@ def installed(binary: Path) -> bool:
     return stat.S_ISREG(info.st_mode) and info.st_size > 0 and os.access(binary, os.X_OK)
 
 
-def start(argv: list[str], *, stdout=2) -> subprocess.Popen:
+def start(argv: list[str], *, stdout=2, env: dict[str, str] | None = None) -> subprocess.Popen:
     """Start a child in its own session and process group, so the whole group can be stopped."""
-    return subprocess.Popen(argv, start_new_session=True, stdout=stdout)
+    return subprocess.Popen(argv, start_new_session=True, stdout=stdout, env=env)
 
 
 def signal_group(process: subprocess.Popen, number: int) -> bool | None:
@@ -424,10 +481,10 @@ class SessionStop(SystemExit):
     """The session received SIGTERM or SIGHUP."""
 
 
-def process_stat(pid: int) -> tuple[str, int, int]:
+def process_stat(pid: int, proc: Path = Path("/proc")) -> tuple[str, int, int]:
     """Return the name, parent PID and start time from Linux's process record."""
     # The parenthesized name may itself contain spaces and parentheses.
-    name, _, tail = Path(f"/proc/{pid}/stat").read_text().rpartition(") ")
+    name, _, tail = (proc / str(pid) / "stat").read_text().rpartition(") ")
     fields = tail.split()
     return name.partition(" (")[2], int(fields[1]), int(fields[19])
 
@@ -617,16 +674,198 @@ def marker_absent(marker: Path) -> bool:
     return False
 
 
+def first_start_done(home: Path) -> bool:
+    """Whether the person is past the client's first-start pages.
+
+    The record says so, or the client has been signed in: a disk of an earlier image never showed the
+    pages, and its owner is not asked for a language and a time zone on the next start. A path that cannot
+    be looked up counts as present: pages shown again are worse than pages not shown.
+    """
+    return not marker_absent(home / FIRST_START_RECORD) or not marker_absent(home / LOGIN_USERS)
+
+
+def install_font_rule(home: Path, rule: Path | None = None) -> bool:
+    """Make the image's font rule the one Steam's runtime reads, and say whether it was not already.
+
+    A copy is replaced only when its text is one that an image shipped (this image's own, or one of
+    EARLIER_FONT_RULES): a file under the rule's name that anything else made, a copy that was edited and a
+    link all stay. A rule that cannot be read or written is not Steam's start to hold up: the text falls
+    back to the fonts' own order.
+    """
+    rule = FONT_RULE if rule is None else rule
+    try:
+        text = system.read_file(rule.parent, rule.name)
+        if text is None or FONT_RULE_MARK not in text:
+            return False
+        directory = home / USER_FONT_RULES
+        directory.mkdir(parents=True, exist_ok=True)
+        if os.path.lexists(directory / rule.name):
+            present = system.read_file(directory, rule.name)
+            if present is None or (
+                present != text and hashlib.sha256(present.encode()).hexdigest() not in EARLIER_FONT_RULES
+            ):
+                return False
+        return system.write_state(directory, rule.name, text)
+    except OSError:
+        return False
+
+
+def record_first_start(home: Path) -> None:
+    record = home / FIRST_START_RECORD
+    record.parent.mkdir(parents=True, exist_ok=True)
+    system.write_state(record.parent, record.name, "done\n")
+
+
+def ask_steam_to_exit() -> None:
+    """Ask the running client to exit, as the power-off does. Only while one runs: with none it starts one."""
+    with suppress(OSError, subprocess.SubprocessError):
+        subprocess.run(
+            [STEAM_COMMAND, "-shutdown"], timeout=25, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+
+
+def control_group(process: Path) -> str | None:
+    try:
+        return (process / "cgroup").read_text()
+    except OSError:
+        return None
+
+
+def session_processes(name: str, proc: Path = Path("/proc")) -> list[tuple[int, int]]:
+    """The processes of this user and of this session's control group called `name`, as (pid, start time).
+
+    The session is one unit, so a client that outlives its first process is found here, and a Steam that
+    some other session of the same user runs is not. The start time tells the process from a later one that
+    has its number.
+    """
+    uid = os.getuid()
+    own = control_group(proc / "self")
+    found = []
+    for entry in proc.iterdir():
+        if not entry.name.isdigit():
+            continue
+        with suppress(OSError, ValueError, IndexError):
+            if entry.stat().st_uid != uid or (entry / "comm").read_text().strip() != name:
+                continue
+            if own is not None and control_group(entry) != own:
+                continue
+            found.append((int(entry.name), process_stat(int(entry.name), proc)[2]))
+    return found
+
+
+def client_processes(proc: Path = Path("/proc")) -> list[tuple[int, int]]:
+    """The processes called `steam`: the client and its launchers, not the web helper."""
+    return session_processes("steam", proc)
+
+
+def exit_requestable(proc: Path = Path("/proc")) -> bool:
+    """Whether the client may be asked to exit: it has shown Big Picture and its web helper runs.
+
+    The same test as the power-off's. Any other client is fetching, updating or starting, so it answers late
+    or not at all, and with none running the request would start one.
+    """
+    return not marker_absent(STEAM_PROGRESS / CLIENT_SHOWN) and bool(session_processes("steamwebhelper", proc))
+
+
+def signal_process(pid: int, start_time: int, number: int, proc: Path = Path("/proc")) -> bool:
+    """Signal one process, by a handle opened before its identity is checked, so a reused number is safe."""
+    try:
+        handle = os.pidfd_open(pid)
+    except OSError:
+        return False
+    try:
+        if process_stat(pid, proc)[2] != start_time:
+            return False
+        signal.pidfd_send_signal(handle, number)
+        return True
+    except (OSError, ValueError, IndexError):
+        return False
+    finally:
+        os.close(handle)
+
+
+def wait_for_departure(seconds: float) -> list[tuple[int, int]]:
+    """Look at the client's processes until none is left or the time is up; the ones left."""
+    deadline = time.monotonic() + seconds
+    remaining = client_processes()
+    while remaining and time.monotonic() < deadline:
+        time.sleep(0.5)
+        remaining = client_processes()
+    return remaining
+
+
+def await_departure() -> bool:
+    """Whether no process of the client is left in the session, ending the ones that stay.
+
+    The client that was asked to exit may take a while to leave. Only what is still there afterwards is
+    signalled, each by the identity it was seen with, and the session is looked at again.
+    """
+    remaining = wait_for_departure(CLIENT_GONE_SECONDS)
+    for number in (signal.SIGTERM, signal.SIGKILL):
+        if not remaining:
+            break
+        print(f"Kernarium: {len(remaining)} process(es) of the client are still running and are ended", flush=True)
+        for pid, start_time in remaining:
+            signal_process(pid, start_time, number)
+        remaining = wait_for_departure(DEPARTURE_SIGNAL_SECONDS)
+    return not remaining
+
+
+def kernel_switch(name: str, cmdline: Path | None = None) -> bool | None:
+    """The `name=0` or `name=1` word of the kernel command line as False or True: the last one counts.
+
+    None when there is no such word, the command line cannot be read, or the value is neither.
+    """
+    try:
+        words = (CMDLINE if cmdline is None else cmdline).read_text().split()
+    except (OSError, UnicodeError):
+        return None
+    value = None
+    for word in words:
+        key, equals, text = word.partition("=")
+        if key == name and equals:
+            value = {"0": False, "1": True}.get(text)
+    return value
+
+
+def launch_options(home: Path, vaapi: bool, pages_complete: bool = False) -> list[str]:
+    options = [*(PLAIN_OPTIONS if kernel_switch(DECK_SWITCH) is False else DECK_OPTIONS)]
+    pages = kernel_switch(OOBE_SWITCH)
+    if not pages_complete and (not first_start_done(home) if pages is None else pages):
+        options.append(TEST_OOBE)
+    if vaapi:
+        # Valve's own client option is what turns on the Chromium features that
+        # let its web helper decode video through VA-API in an OpenGL session.
+        options.append("-cef-enable-vaapi")
+    return options
+
+
+def session_environment(home: Path) -> dict[str, str]:
+    """The environment of the client: this one, with the locale of the language and the zone the person chose.
+
+    The language is the client's own choice, kept in its registry file. The language page changes the interface
+    at once; the system's locale follows at the client's next start, and, kept on the data disk, at the next boot.
+    The zone is named: the client's web engine finds the zone of a link outside the zone database by comparing
+    files, and for some zones that finds another one (Samoa showed a clock two hours off).
+    """
+    environment = dict(os.environ)
+    zone = system.stored_zone(SYSTEM_STATE, ZONEINFO)
+    if zone is not None:
+        environment["TZ"] = zone
+    locale = system.client_locale(home / CLIENT_REGISTRY, SYSTEM_STATE)
+    if locale is not None:
+        environment["LANG"] = locale
+    return environment
+
+
 def run_session() -> int:
     steam = Path.home() / ".local/share/Steam"
     marker = steam / ".crash"
     reporter = Reporter(STEAM_PROGRESS)
 
-    options = ["-gamepadui"]
-    if os.environ.get("KERNARIUM_CEF_VAAPI") == "1":
-        # Valve's own client option is what turns on the Chromium features that
-        # let its web helper decode video through VA-API in an OpenGL session.
-        options.append("-cef-enable-vaapi")
+    home = Path.home()
+    vaapi = os.environ.get("KERNARIUM_CEF_VAAPI") == "1"
 
     stopping = False
 
@@ -645,6 +884,10 @@ def run_session() -> int:
     unread = 0
     restarts = 0
     ready_reported = update_seen = keep_marker = False
+    # The client said its first-start pages are complete (kept across its launches, so no launch after it
+    # shows them again), whether the record is written yet, and when it is tried again.
+    pages_complete = pages_saved = False
+    save_at = 0.0
     log = steam / "logs/bootstrap_log.txt"
     try:
         for number in signals:
@@ -668,13 +911,19 @@ def run_session() -> int:
             unread = reader.offset
             # Preserve unresolved repair from before launch, even across retries.
             keep_marker |= not marker_absent(marker)
+            options = launch_options(home, vaapi, pages_complete)
+            install_font_rule(home)
+            first_start = TEST_OOBE in options
+            pages = LogReader(steam / OOBE_LOG) if first_start else None
             try:
-                client = start([STEAM_COMMAND, *options])
+                client = start([STEAM_COMMAND, *options], env=session_environment(home))
             except OSError:
                 reporter.error("failed")
                 raise
             visible = False
             unparked_until = 0.0
+            pages_end = None
+            asks = 0
 
             def take(final: bool = False) -> None:
                 nonlocal unread
@@ -684,12 +933,43 @@ def run_session() -> int:
                     if change:
                         tell(reporter, change)
 
+            def note_pages(final: bool = False) -> None:
+                """The client's word that the pages are complete is kept at once, and its record written until it is.
+
+                A line is read once: it is not lost by a record that cannot be written yet, nor by a client
+                that ends in the same moment (`final` reads what it wrote last).
+                """
+                nonlocal pages_complete, pages_saved, pages_end, save_at
+                if pages is not None and not pages_complete and any(OOBE_COMPLETE in line for line in pages.lines(final)):
+                    pages_complete = True
+                    pages_end = time.monotonic() + PAGES_END_SECONDS
+                if pages_complete and not pages_saved and time.monotonic() >= save_at:
+                    # Written before the client restarts itself, so the pages are not shown again.
+                    try:
+                        record_first_start(home)
+                        pages_saved = True
+                    except OSError as error:
+                        print(f"Kernarium: the first start was not recorded: {error}", flush=True)
+                        save_at = time.monotonic() + SAVE_RETRY_SECONDS
+
             while True:
                 stages.flush()
                 take()
+                note_pages()
                 if client.poll() is not None:
                     take(final=True)
+                    note_pages(final=True)
                     break
+                if pages_end is not None and time.monotonic() >= pages_end:
+                    if asks == PAGES_ASKS:
+                        print("Kernarium: the client did not exit after the first start", flush=True)
+                        take(final=True)
+                        note_pages(final=True)
+                        break
+                    asks += 1
+                    if exit_requestable():
+                        ask_steam_to_exit()
+                    pages_end = time.monotonic() + PAGES_ASK_SECONDS
                 if not visible and time.monotonic() >= startup.deadline:
                     reporter.error("timeout")
                     stop(client)
@@ -714,6 +994,17 @@ def run_session() -> int:
             keep_marker |= not reader.reliable or reader.identity is None
             mark_client(False)
             stop(client)  # whatever the client left running in its group
+            if first_start and pages_complete:
+                # However the client ended, with the pages complete the next one is the start without them: not a
+                # restart the client asked for, so not one of those it may ask for. The next client would only pass
+                # its command line to an instance that is still leaving, and exit; the session goes on only when
+                # none is left.
+                if not await_departure():
+                    print("Kernarium: the client did not leave the session after the first start", flush=True)
+                    reporter.error("failed")
+                    return 1
+                reporter.phase("launch")
+                continue
             if startup.terminal == "offline" and not visible and client.returncode >= 0:
                 # Steam could not reach its servers, and said so last: wait and ask
                 # again. Waiting for the network is not a restart request; a client
@@ -727,7 +1018,9 @@ def run_session() -> int:
             restart = client.returncode == 42 or (client.returncode == 0 and startup.updated and not visible)
             if not restart:
                 if not visible:
+                    # A client that ends without ever showing a window leaves a blank screen: not a clean end.
                     reporter.error("failed")
+                    return client.returncode or 1
                 return client.returncode
             reporter.phase("launch")
             restarts += 1

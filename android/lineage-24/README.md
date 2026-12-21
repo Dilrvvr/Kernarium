@@ -40,7 +40,9 @@ a guest bundle.
 
 Every series uses [`scripts/patch_series.py`](../../scripts/patch_series.py)
 and is identified by its final tree. Never edit generated patch files; amend
-clean topic branches and run the matching regenerator under `tools/`.
+clean topic branches and run the matching regenerator under `tools/`. No host
+test compiles the composer (`p0017`), so its hwc3 service is built for both
+ABIs on the build host before a colour change merges.
 
 ## Android product
 
@@ -86,18 +88,15 @@ Cuttlefish hardware excluded in `overlay/lineage_andarium.mk`.
   and carrying Google's certificate metadata present that certificate; no
   setting or API is exposed.
 - **Settings.** Stock Settings minus pages for absent hardware (`p0009`):
-  Connected devices, Bluetooth (page, developer option, pairing, hearing, media
-  output), telephony, biometric, USB, hotspot, wireless display, and System
-  update; the fingerprint page appears only with the host's sensor
-  ([Fingerprint](#fingerprint)).
+  Connected devices, Bluetooth (pages and their search entries, developer
+  option, pairing, hearing devices, media output), telephony, biometric, USB,
+  hotspot, wireless display, and System update; the fingerprint page appears
+  only with the host's sensor ([Fingerprint](#fingerprint)).
 - **Hardware not advertised.** Telephony (beyond SMS reception), NFC, UWB,
   Thread, face and iris biometrics, secure element, USB, Bluetooth, and Trusty;
   haptics, the fingerprint sensor, and cameras appear only when the host enables
   them. SecureElement is kept
   non-persistent (route `p0024`), starting on demand for `SEService` clients.
-  Routes `p0007` and `p0009` still hold the topics that read an optional
-  Bluetooth permission directory and reset the Settings overrides it would
-  carry; the image ships no such directory.
 - **Diagnostics.** A `user` image uses host console, UML mconsole, and tracefs
   rather than guest root; only work beyond those needs `userdebug`.
 
@@ -202,13 +201,19 @@ colour modes and HDR types the connected screen can carry, keeps on a plane
 only layers encoded as the screen's output is, and states each frame's colour
 space and HDR metadata to the host. On a display whose primary plane lists
 `ABGR2101010` (the host offers its 10-bit scanout formats only to the colour
-test launcher), it also asks SurfaceFlinger for an `RGBA_1010102` client target
+test launcher and to a run that states wide colour), it also asks SurfaceFlinger for an `RGBA_1010102` client target
 in the active mode's dataspace. Without the argument, colour handling is
-stock. Only the colour test launcher passes it (`--wide-colour-boot-arg`);
-the product launchers refuse it
+stock. The colour test launcher passes it on its command line
+(`--wide-colour-boot-arg`); the product launchers refuse that
 (`tests/integration/android/run_android_colour_policy.py`), the application
 runtime reserves it so a release command-line file cannot set it, and
-`product-colour-lab-unreachable` checks the product trees.
+`product-colour-lab-unreachable` checks the product trees. A product run gets
+it from the host-feature table
+([Kernarium](../../Kernarium/README.md#display-wide-colour)). An image whose
+composer takes the argument and asks for the 10-bit client target sets
+`ro.kernarium.wide_colour_boot=1` (system_ext), which the publisher records as
+the manifest's boot option `wide_colour`: the application offers wide colour
+only for a release that names it.
 
 ### Display edges
 
@@ -350,6 +355,16 @@ reports a continuous focus mode as passive scanning or focused, never as an
 active scan, and as locked (at once in video mode) only while its trigger holds
 one; the torch is out when an open ends (the camera HAL's contract), and the quick
 setting's torch stays on only while no application has the flash camera open.
+A request that changes a manual exposure holds its buffers, for at most a
+second plus twice the exposure and never past a flush or a close (which ends the
+request before any buffer is queued), until the host's frame records state that
+exposure or, for a camera that clamps it, settle on one value (a camera the host
+made black is not waited for); it writes the
+exposure and the sensitivity before the mode (and the lock before the bias),
+sets the frame rate first and rounded down (never faster than the exposure),
+and has one record for its photo, Exif data and result (`camera_controls.hpp`,
+`camera_request.hpp`). An application that never uses a manual exposure is never
+held.
 `camera_plan.hpp` lists no colour correction mode,
 transform or gains, since the host has no colour matrix (AWB mode OFF stays
 offered, so an application that looks for the gains key does not find manual
@@ -506,6 +521,14 @@ its own keys. Known non-defect CTS outcomes:
   `#testDownloadWithDownloadManagerDisallowed` fail on LineageOS netd's
   split-tunnel VPN fallback behavior.
 - Device-reboot CTS tests cannot pass when the emulator exits on reboot.
+  `CtsWindowManagerHostTestCases` holds only such a test
+  (`PersistsAcrossRebootsTest`), so its row is `unverified`.
+- `NearbyDevicesPermissionTest` and `NearbyDevicesRenouncePermissionTest`
+  (`CtsPermissionTestCases`) and `PermissionTest30WithBluetooth`
+  (`CtsPermissionUiTestCases`) need a Bluetooth adapter, which the product
+  does not have: their class setup fails and tradefed ends the module
+  unfinished. The verified rows exclude them; the `bluetooth` rows of
+  `cts/modules.tsv` (`unverified`) run them.
 - `JobSchedulingTest#testAnr_*` and `SurfaceSyncGroupTests#testProcessCrash`
   assume `hw_timeout_multiplier < 5`.
 - Upstream dEQP `deqp:testercore` exit-race abort and quiet-host requirement
@@ -541,6 +564,43 @@ by the standalone macOS launcher). At boot completion, `kernarium_time_zone.sh`
 applies it via `cmd alarm set-timezone` only if the current zone matches the
 last zone it applied (`persist.sys.kernarium.timezone_applied`), preserving
 user-chosen zones.
+
+### Language
+
+A new guest's Setup Wizard starts in the language of the host's person. For a
+guest that has not finished its first start, the host passes
+`androidboot.kernarium.language`, the tag Android itself stores when a language
+is chosen in the wizard (`ja`, `ar-EG`, `zh-Hans-CN`;
+[`android_language.hpp`](../../darwin/device/block/android_language.hpp) owns
+the form, and the standalone macOS launcher passes it only for
+`--android-language`). Init runs `kernarium_language.sh` in `post-fs-data`,
+after the persistent properties load and before the zygote starts, so the
+framework reads the language as it starts: Android is in it, and the wizard's
+first screen where the wizard has text in it, every language is still offered,
+and nothing restarts. The script stores the tag as `persist.sys.locale` only
+while it is of that form, the guest holds no language, and Android has never
+run on its data (`/data/system/packages.xml`, its backup and its reserve copy
+are all absent; the platform keeps no provisioned property, and a database that
+cannot be read counts as present). A set-up, restored or updated guest, and one
+whose wizard was left half way, keeps its language. Keyboard, spell checker and speech follow the stored
+language as they follow a language chosen in the wizard, which additionally
+writes `system_locales` and pins the keyboard's subtype.
+
+The host passes only a language in which the framework is translated: one it
+lacks is skipped for the next of the person's, never given another script.
+[`GuestLanguageTable.swift`](../../Andarium/AndariumCore/Sources/AndariumCore/GuestLanguageTable.swift)
+lists, for each such language and script, the regions of Android's language
+list. A language the Setup Wizard has no text in still counts: its pages show
+English and the rest of Android the language. A row without a script serves the
+language's usual script only, so a tag whose region implies another (Kazakh in
+China is Arabic) is skipped too, and the generator takes a region's resources
+for such a row only where the list gives that region for it.
+`tools/guest_language_table.py` generates the table from a release's
+`framework-res.apk`, and
+`verify-target-files.py` fails a release whose table differs. The hint has a
+property type of its own, `kernarium_language_boot_prop`, that only the script
+reads. The script logs what came of the tag and never the tag, and the verifier
+requires the packaged script and init file to be the tracked ones.
 
 ### Old application switch
 

@@ -323,6 +323,8 @@ extension AppModel {
     /// that arrives after the session ended is not the next session's.
     func openAccessibilitySettings() {
         guard offersScreenReader, spacePause == nil, let driver else { return }
+        // The page is where VoiceOver goes next, not the key that opened Settings.
+        settingsOpensPageOnDisplay()
         let current = session
         current.reader.run { [weak self] in
             guard let self, session === current, !Task.isCancelled else { return }

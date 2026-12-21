@@ -3,13 +3,17 @@
 """The String Catalogs of Andarium: check them, and bring them up to date with the code.
 
 Andarium is localized in Simplified Chinese (zh-Hans), Traditional Chinese
-(zh-Hant), Japanese (ja) and Spanish as spoken in Spain (es, the informal tú).
+(zh-Hant), Japanese (ja), Spanish as spoken in Spain (es, the informal tú) and
+Modern Standard Arabic (ar, in Apple's iOS wording, with no gendered address).
 English is the development language and its text is the key. The strings live in:
 
   Andarium/Localization/Localizable.xcstrings   the application's screens
   Andarium/Localization/InfoPlist.xcstrings     the permission explanations
   Andarium/Localization/WhatsNew.xcstrings      the release notes, Shared/WhatsNew.json
+  Andarium/Localization/WhatsNewBackground.xcstrings
+                                                the release notes about the background modes, Shared/WhatsNewBackground.json (table "WhatsNewBackground")
   Andarium/Localization/WhatsNewJIT.xcstrings   the release notes about the JIT, Shared/WhatsNewJIT.json (table "WhatsNewJIT")
+  Andarium/Localization/Background.xcstrings    the texts of the background modes (table "Background")
   Andarium/Localization/JIT.xcstrings           the JIT texts (table "JIT")
   Andarium/Localization/Feedback.xcstrings      the texts of Send feedback (table "Feedback"), carried by the builds that name a receiver only
   Andarium/Localization/FollowX.xcstrings       the text of Follow developer on X (table "FollowX"), carried by the builds that name a handle only
@@ -26,8 +30,9 @@ English is the development language and its text is the key. The strings live in
 key with no value, or a value that is not marked translated, in a language; a
 stale key; a format specifier (compared by argument position) or plural category
 that does not fit the source or the language, or a plural that lacks a category
-its language has (Spanish: one and other, and it may add many) or holds none
-as text, in any device branch it lies in, or that the English has and the
+its language has (Spanish: one and other, and it may add many; Arabic: zero,
+one, two, few, many and other, where the zero, one and two forms may leave out
+the number) or holds none as text, in any device branch it lies in, or that the English has and the
 language leaves out; an unescaped `%` (in the What's New table, whose notes are
 shown as written, an escaped one instead); a Google name, but for the notice that
 Android has no Google apps, which names Google and Google Play services (below);
@@ -48,7 +53,13 @@ application name, as supplied, that is empty or not the name; a word the
 glossary retired, in any capitalization (the guest is 虚拟机 and 虛擬機器, never
 客户机 or 客體; Chinese says 你, never 您; Spanish says ordenador, never
 computador or computadora, tú, never usted, and never calls the guest invitado
-or huésped); a space between Chinese or Japanese text and a Latin word or
+or huésped; Arabic says الجهاز الافتراضي, never ضيف, آلة افتراضية or ملف شخصي, and
+never أنت); an Arabic value that does not read right to left: one that begins with
+Latin text, a digit or a placeholder without U+200F, a `%@` that is not isolated
+between U+2068 and U+2069, a number and then a Latin unit outside an isolate, an
+unbalanced isolate or a legacy bidi embedding, an
+Arabic-Indic digit, a quotation mark that is not « », or a half-width comma,
+semicolon or question mark beside Arabic text; a space between Chinese or Japanese text and a Latin word or
 number (iOS writes none);
 a half-width question mark, exclamation mark or comma after Chinese or
 Japanese text; an Info.plist permission text, or a note of either What's New
@@ -102,20 +113,24 @@ import typing
 import unicodedata
 
 # The languages of an application's catalogs, besides English: each application has its own set. The default is the
-# set of Deckarium's catalog (Kernarium has no catalog of its own); Andarium adds Spanish, and `check` holds its
-# catalogs to that set.
+# set of Deckarium's catalog (Kernarium has no catalog of its own); Andarium adds Spanish and Arabic, and `check`
+# holds its catalogs to that set.
 LANGUAGES = ("ja", "zh-Hans", "zh-Hant")
-ANDARIUM_LANGUAGES = LANGUAGES + ("es",)
+ANDARIUM_LANGUAGES = LANGUAGES + ("es", "ar")
 SOURCE_LANGUAGE = "en"
 # The plural categories each language (CLDR) must write wherever it varies by plural: Japanese and Chinese have only
-# "other"; Spanish has "one" and "other".
+# "other"; Spanish has "one" and "other"; Arabic has all six.
 PLURAL_CATEGORIES = {
     "en": {"one", "other"},
     "ja": {"other"},
     "zh-Hans": {"other"},
     "zh-Hant": {"other"},
     "es": {"one", "other"},
+    "ar": {"zero", "one", "two", "few", "many", "other"},
 }
+# The categories in which a language's form says the number in words ("no files", "one file", "two files": لا ملفات,
+# ملف واحد, ملفان) and so may leave the counted number out of the text.
+NUMBER_IN_WORDS_CATEGORIES = {"ar": {"zero", "one", "two"}}
 # What a language may also write, never has to: Spanish has "many" (for millions), which Xcode may write beside
 # "one" and "other".
 OPTIONAL_PLURAL_CATEGORIES = {"es": {"many"}}
@@ -126,7 +141,9 @@ CATALOGS = {
     "Localizable": "Andarium/Localization/Localizable.xcstrings",
     "InfoPlist": "Andarium/Localization/InfoPlist.xcstrings",
     "WhatsNew": "Andarium/Localization/WhatsNew.xcstrings",
+    "WhatsNewBackground": "Andarium/Localization/WhatsNewBackground.xcstrings",
     "WhatsNewJIT": "Andarium/Localization/WhatsNewJIT.xcstrings",
+    "Background": "Andarium/Localization/Background.xcstrings",
     "JIT": "Andarium/Localization/JIT.xcstrings",
     "Feedback": "Andarium/Localization/Feedback.xcstrings",
     "FollowX": "Andarium/Localization/FollowX.xcstrings",
@@ -135,12 +152,15 @@ CATALOGS = {
     "GuestHostCore": GUEST_HOST_CATALOG,
 }
 ENGLISH_ONLY = "Andarium/Localization/english-only.json"
-# The release notes each What's New table holds. The JIT's are a file and a table of their own, which the
-# AltStore configuration leaves out with the rest of the JIT.
+# The release notes each What's New table holds. Those of the background modes and of the JIT are a file and a
+# table each, which the AltStore configuration leaves out with the rest of the feature. The additions are listed in
+# the order the application sets them (`WhatsNewCatalog.additionNames`).
 NOTE_FILES = {
     "WhatsNew": "Andarium/Andarium/Shared/WhatsNew.json",
+    "WhatsNewBackground": "Andarium/Andarium/Shared/WhatsNewBackground.json",
     "WhatsNewJIT": "Andarium/Andarium/Shared/WhatsNewJIT.json",
 }
+ADDITION_TABLES = tuple(table for table in NOTE_FILES if table != "WhatsNew")
 PROJECT = "Andarium/Andarium.xcodeproj/project.xcproj"
 # Where Andarium's catalogs are: every `.xcstrings` file under these is in CATALOGS. The shared catalog of the
 # GuestHost core is Andarium's too, as it ships in it.
@@ -172,6 +192,7 @@ FEATURE_TABLES = {
 # Where the compiler-extracted strings of each source tree belong.
 SYNC_SOURCES = {
     "Localizable": ("Andarium/Andarium/", "GuestHost/Sources/", "GuestHost/UI/"),
+    "Background": ("Andarium/Andarium/",),
     "JIT": ("Andarium/Andarium/",),
     "Feedback": ("Andarium/Andarium/",),
     "FollowX": ("Andarium/Andarium/",),
@@ -184,7 +205,7 @@ SYNC_SOURCES = {
 # words of Andarium do not name another company's products.
 GOOGLE_NAMES = re.compile(
     r"google|gboard|gmail|youtube|play\s*(?:store|services|protect)|\bgms\b|\bpixel\b|chromecast|"
-    r"グーグル|ググ|谷歌|古狗",
+    r"グーグル|ググ|谷歌|古狗|جوجل|غوغل|يوتيوب|جيميل|جي\s*ميل",
     re.IGNORECASE,
 )
 
@@ -228,10 +249,48 @@ RETIRED_TERMS = {
     "zh-Hant": ("客體", "您"),
     "ja": ("ゲスト",),
     "es": ("computador", "invitado", "huésped", "usted"),
+    "ar": (),
 }
+# The retired Arabic words, as whole words (a prefix such as و ف ب ل ك ال may stand before one): the guest is never
+# ضيف, the machine is the جهاز افتراضي and never an آلة افتراضية, a profile of Andarium is a بيئة and never a ملف
+# شخصي (which reads as personal data), and no text says أنت (a gendered "you": the text is neutral).
+ARABIC_LETTERS = r"\u0621-\u064a\u0671-\u06d3"
+ARABIC_PREFIX = r"(?:[وف]?(?:لل|[بلك]?(?:ال)?))"
+ARABIC_RETIRED = (
+    ("ضيف", re.compile(rf"(?<![{ARABIC_LETTERS}]){ARABIC_PREFIX}ضي(?:ف|وف)(?![{ARABIC_LETTERS}])")),
+    (
+        "آلة افتراضية",
+        re.compile(r"آل(?:ة|ات)\s+(?:ال)?افتراضي(?:ة|ات)|الآل(?:ة|ات)\s+الافتراضي(?:ة|ات)"),
+    ),
+    ("ملف شخصي", re.compile(r"(?:ال)?مل(?:ف|فات)\s+(?:ال)?شخصي(?:ة)?")),
+    ("أنت", re.compile(rf"(?<![{ARABIC_LETTERS}])أنت(?:م|ما|ن)?(?![{ARABIC_LETTERS}])")),
+)
+ARABIC_DIACRITICS = re.compile("[\u064b-\u065f\u0670\u0640]")
 # What an Info.plist catalog may also hold: the names of the application, which no language translates.
 INFO_PLIST_NAMES = ("CFBundleName", "CFBundleDisplayName")
 CJK = r"\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff"
+# Mixed text in Arabic: the line is right to left. FIRST STRONG ISOLATE (U+2068) and POP DIRECTIONAL ISOLATE (U+2069)
+# keep an argument that may be Latin, a version, an address or a signed number in its own order, and RIGHT-TO-LEFT
+# MARK (U+200F) makes a line that begins with Latin text, a digit or a placeholder right to left, as Apple's own Arabic
+# strings do. The legacy embeddings and overrides (U+202A to U+202E) and the left-to-right and right-to-left
+# isolates (U+2066, U+2067) are not used.
+FIRST_STRONG_ISOLATE, POP_ISOLATE, RIGHT_TO_LEFT_MARK = "\u2068", "\u2069", "\u200f"
+ARABIC_TEXT = re.compile("[\u0600-\u06ff]")
+ARABIC_LEGACY_BIDI = re.compile("[\u202a-\u202e\u2066\u2067]")
+ARABIC_INDIC_DIGITS = re.compile("[\u0660-\u0669\u06f0-\u06f9]")
+ARABIC_LATIN_QUOTES = re.compile('["\u201c\u201d\u2018\u2019]')
+ARABIC_ASCII_PUNCTUATION = re.compile("[\u0600-\u06ff][,;?]|[,;?]\\s*[\u0600-\u06ff]")
+ARGUMENT_OBJECT = re.compile(r"%(?:\d+\$)?@")
+# A number and then a Latin unit ("20 MiB"): after Arabic letters the number stays a number of the right-to-left line
+# and the space between the two takes the line's direction, so the line shows the unit before the number. Inside an
+# isolate, or after Latin text (a number that follows Latin is Latin), the order is the written one.
+NUMBER_THEN_LATIN = re.compile(r"[0-9][0-9.,:]*\s*[A-Za-z]")
+# The same two, apart by an ordinary space, which a line can break at: "120" ends a line and "Hz" starts the next.
+# A no-break space (U+00A0) keeps a number with its unit.
+NUMBER_SPACE_LATIN = re.compile(r"[0-9][0-9.,:]* +(?=[A-Za-z])")
+# A Latin name and then an argument ("iOS 26.0"): the pair is one isolated piece, so that the right-to-left line
+# does not set the argument before the name.
+LATIN_NAME_THEN_PLACEHOLDER = re.compile("[A-Za-z][A-Za-z0-9._+-]*[ \u00a0]\u25cc")
 CJK_LATIN_SPACE = re.compile(rf"[{CJK}] +[A-Za-z0-9%]|[A-Za-z0-9%@] +[{CJK}]")
 CJK_ASCII_PUNCTUATION = re.compile(rf"[{CJK}][?!,;]")
 
@@ -278,26 +337,49 @@ def in_argument_order(conversions: list[str], positions: list[int] | None) -> li
     return ordered
 
 
-def format_problem(source: str, translation: str) -> str | None:
+def format_problem(source: str, translation: str, may_leave_out_count: bool = False) -> str | None:
     """Why `translation` cannot be formatted with the arguments of `source`; None when it can. The arguments are
-    compared by slot: the caller's first argument is the one a translation's `%1$` names, whatever its type."""
+    compared by slot: the caller's first argument is the one a translation's `%1$` names, whatever its type. A form
+    that says its number in words (`may_leave_out_count`) may leave one integer argument out."""
     want, want_positions = specifiers(source)
     have, positions = specifiers(translation)
     if positions == [0]:
         return "mixes positional and plain format specifiers"
     want = in_argument_order(want, None if want_positions == [0] else want_positions) or want
     if positions is not None:
-        have = in_argument_order(have, positions)
+        ordered = in_argument_order(have, positions)
+        if ordered is None and may_leave_out_count:
+            # The slot of the left-out number stays unnamed: `%2$@` alone is the second argument of `%1$lld … %2$@`.
+            for index, conversion in enumerate(want):
+                kept = [slot for slot in range(1, len(want) + 1) if slot != index + 1]
+                if conversion[-1] in "diuoxX" and sorted(positions) == kept:
+                    slots = [""] * len(want)
+                    for slot, name in zip(positions, have, strict=True):
+                        slots[slot - 1] = name
+                    if slots == want[:index] + [""] + want[index + 1 :]:
+                        return None
+        have = ordered
         if have is None:
             return f"its positions {sorted(positions)} are not 1 to {len(positions)}"
-        if have != want:
-            return f"its specifiers {have} (by position) are not those of the source {want}"
+
+    def problem(expected: list[str]) -> str | None:
+        if positions is not None:
+            if have != expected:
+                return f"its specifiers {have} (by position) are not those of the source {expected}"
+            return None
+        if have != expected and sorted(have) != sorted(expected):
+            return f"its specifiers {have} are not those of the source {expected}"
+        if have != expected:
+            return f"its specifiers {have} are in another order than the source's {expected}; give them positions (%1$@)"
         return None
-    if have != want and sorted(have) != sorted(want):
-        return f"its specifiers {have} are not those of the source {want}"
-    if have != want:
-        return f"its specifiers {have} are in another order than the source's {want}; give them positions (%1$@)"
-    return None
+
+    found = problem(want)
+    # The number may be left out only where nothing after it is read as it: the last argument. A `%@` that stands
+    # where the number was would be handed the integer.
+    if found and may_leave_out_count and want and want[-1][-1] in "diuoxX":
+        if problem(want[:-1]) is None:
+            return None
+    return found
 
 
 def text_of(unit: dict) -> str | None:
@@ -461,6 +543,119 @@ def has_words(text: str) -> bool:
     return bool(re.search(r"[A-Za-z]{3}", SPECIFIER.sub("", text)))
 
 
+def first_strong_direction(text: str) -> str | None:
+    """The Unicode bidirectional class (L, R or AL) of the first strong character of `text` outside isolates: the
+    direction a paragraph takes when nothing sets it."""
+    depth = 0
+    for character in text:
+        if character in (FIRST_STRONG_ISOLATE, "\u2066", "\u2067"):
+            depth += 1
+        elif character == POP_ISOLATE:
+            depth = max(0, depth - 1)
+        elif not depth and unicodedata.bidirectional(character) in ("L", "R", "AL"):
+            return unicodedata.bidirectional(character)
+    return None
+
+
+def without_isolates(value: str) -> str:
+    """`value` with each outermost isolate, whatever it holds, replaced by one placeholder character."""
+    bare, depth = [], 0
+    for character in value:
+        if character == FIRST_STRONG_ISOLATE:
+            if not depth:
+                bare.append("\u25cc")
+            depth += 1
+        elif character == POP_ISOLATE and depth:
+            depth -= 1
+        elif not depth:
+            bare.append(character)
+    return "".join(bare)
+
+
+def with_numbers(value: str, unformatted: bool) -> str:
+    """`value` with each numeric format specifier written as the digit 0 and each other one as a placeholder
+    character, which is what the line shows at its place."""
+    if unformatted:
+        return value
+    return SPECIFIER.sub(
+        lambda match: "0" if match["conversion"][-1] in "diuoxXfFeEgGaA" else "\u25cc", value
+    )
+
+
+def number_before_latin(bare: str, pattern: re.Pattern[str]) -> bool:
+    """Whether `bare` has a number (or a number's placeholder) and then a Latin word, as `pattern` finds them,
+    after anything but Latin text: a number that follows Latin text is part of that Latin text."""
+    for match in pattern.finditer(bare):
+        letters = [character for character in bare[: match.start()] if character.isalpha()]
+        if letters and letters[-1].isascii():
+            continue
+        return True
+    return False
+
+
+def arabic_reading_problems(value: str, unformatted: bool = False) -> list[str]:
+    """What keeps an Arabic value from reading right to left, in order and with Arabic's own marks. A value with
+    no Arabic letter (a Latin name or unit kept as it is) has only a number apart from its unit by a space."""
+    found: list[str] = []
+    if number_before_latin(with_numbers(value, unformatted), NUMBER_SPACE_LATIN):
+        found.append(
+            "has a number and its Latin unit apart by a space that a line can break at; "
+            "write a no-break space (U+00A0)"
+        )
+    if not ARABIC_TEXT.search(value):
+        return found
+    if ARABIC_LEGACY_BIDI.search(value):
+        found.append(
+            "uses a bidi embedding or override; isolate an argument between U+2068 and U+2069 instead"
+        )
+    depth = 0
+    for character in value:
+        depth += (character == FIRST_STRONG_ISOLATE) - (character == POP_ISOLATE)
+        if depth < 0:
+            break
+    if depth != 0:
+        found.append("has an isolate (U+2068) that is not closed by U+2069, or the reverse")
+    if value[0] != RIGHT_TO_LEFT_MARK and first_strong_direction(value) not in ("R", "AL"):
+        found.append(
+            "begins with Latin text, a digit or a placeholder, so the line would run left to right; "
+            "begin it with U+200F"
+        )
+    if not unformatted:
+        for argument in ARGUMENT_OBJECT.finditer(value):
+            isolated = (
+                value[argument.start() - 1 : argument.start()] == FIRST_STRONG_ISOLATE
+                and value[argument.end() : argument.end() + 1] == POP_ISOLATE
+            )
+            alone = (
+                value.strip(FIRST_STRONG_ISOLATE + POP_ISOLATE + RIGHT_TO_LEFT_MARK) == argument[0]
+            )
+            if not isolated and not alone:
+                found.append(
+                    f"has {argument[0]} that is not isolated between U+2068 and U+2069; "
+                    "a name, version or address in it would be set in the wrong order"
+                )
+                break
+    if number_before_latin(with_numbers(without_isolates(value), unformatted), NUMBER_THEN_LATIN):
+        found.append(
+            "has a number and then a Latin unit that is not isolated between U+2068 and U+2069; "
+            "the line would show the unit before the number"
+        )
+    if LATIN_NAME_THEN_PLACEHOLDER.search(with_numbers(without_isolates(value), unformatted)):
+        found.append(
+            "has a Latin name and then an argument that are not isolated together between U+2068 and U+2069; "
+            "the line would show the argument before the name"
+        )
+    if ARABIC_INDIC_DIGITS.search(value):
+        found.append(
+            "has an Arabic-Indic digit; the numbers of the text stay as the English writes them"
+        )
+    if ARABIC_LATIN_QUOTES.search(value):
+        found.append("has a Latin quotation mark or apostrophe; Arabic text uses « »")
+    if ARABIC_ASCII_PUNCTUATION.search(value):
+        found.append("has a half-width , ; or ? beside Arabic text; use ، ؛ or ؟")
+    return found
+
+
 def check_value(
     tag: str,
     language: str,
@@ -481,7 +676,8 @@ def check_value(
         problems.add(tag, f"uses the plural category {category!r}, which {language} does not have")
     if names_google(value, notice):
         problems.add(tag, "names a Google product; no string of Andarium does")
-    problem = None if unformatted else format_problem(source, value)
+    leaves_count_out = category in NUMBER_IN_WORDS_CATEGORIES.get(language, set())
+    problem = None if unformatted else format_problem(source, value, leaves_count_out)
     if problem:
         problems.add(tag, problem)
     if unformatted:
@@ -492,6 +688,13 @@ def check_value(
     for term in RETIRED_TERMS[language]:
         if term.casefold() in value.casefold():
             problems.add(tag, f"says {term}, which the glossary retired")
+    if language == "ar":
+        plain = ARABIC_DIACRITICS.sub("", value)
+        for term, pattern in ARABIC_RETIRED:
+            if pattern.search(plain):
+                problems.add(tag, f"says {term}, which the glossary retired")
+        for problem in arabic_reading_problems(value, unformatted):
+            problems.add(tag, problem)
     if CJK_LATIN_SPACE.search(value):
         problems.add(
             tag,
@@ -1003,26 +1206,28 @@ def check_whats_new(root: pathlib.Path, table: str, keys: set[str], problems: Pr
 
 
 def check_whats_new_places(root: pathlib.Path, problems: Problems) -> None:
-    """The entry an addition follows or replaces is one of its release, as the notes stand when it is added."""
-    notes, additions = root / NOTE_FILES["WhatsNew"], root / NOTE_FILES["WhatsNewJIT"]
-    if not notes.is_file() or not additions.is_file():
+    """The entry an addition follows or replaces is one of its release, as the notes stand when it is added: the
+    additions are set in the order of ADDITION_TABLES, each after the ones before it."""
+    notes = root / NOTE_FILES["WhatsNew"]
+    if not notes.is_file():
         return
     ids = {
         release.get("build"): {entry.get("id") for entry in release.get("entries", [])}
         for release in read_json(notes)
     }
-    for addition in read_json(additions):
-        build = addition.get("build")
-        held = ids.setdefault(build, set())
-        for field in ("after", "replaces"):
-            named = addition.get(field)
-            if named is not None and named not in held:
-                problems.add(
-                    NOTE_FILES["WhatsNewJIT"],
-                    f"`{field}` names {named!r}, no entry of build {build}",
-                )
-        held.discard(addition.get("replaces"))
-        held.update(entry.get("id") for entry in addition.get("entries", []))
+    for table in ADDITION_TABLES:
+        relative = NOTE_FILES[table]
+        if not (root / relative).is_file():
+            continue
+        for addition in read_json(root / relative):
+            build = addition.get("build")
+            held = ids.setdefault(build, set())
+            for field in ("after", "replaces"):
+                named = addition.get(field)
+                if named is not None and named not in held:
+                    problems.add(relative, f"`{field}` names {named!r}, no entry of build {build}")
+            held.discard(addition.get("replaces"))
+            held.update(entry.get("id") for entry in addition.get("entries", []))
 
 
 def check(root: pathlib.Path) -> list[str]:

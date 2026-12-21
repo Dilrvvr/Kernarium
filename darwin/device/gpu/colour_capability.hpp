@@ -56,9 +56,33 @@ struct ColourTestOptions {
 struct DisplayColourOptions {
     ColourCapability capability;
     ColourTestOptions test;
+    /* A run of the product that states W, the application's wide-colour
+     * switch (InProcessGpuOptions::wideColour): the capability is the Display
+     * P3 gamut and the 10-bit scanout formats are on offer, which together
+     * give the guest wide colour at ten bits. A run that does not state it has
+     * the display it has always had. */
+    bool wideRun{};
 
     [[nodiscard]] bool operator==(const DisplayColourOptions&) const = default;
 };
+
+/* The options of a run that states W: the Display P3 gamut, and the 10-bit
+ * formats the wide display needs to be free of banding. Nothing else is
+ * stated: no HDR, no test option. */
+[[nodiscard]] constexpr DisplayColourOptions wideRunColourOptions() noexcept {
+    return {.capability = {.wide = true}, .test = {}, .wideRun = true};
+}
+
+/* Whether a run that asks for wide colour is granted it, decided once before
+ * the guest boots: the host is an iPhone or an iPad (never the iOS Simulator,
+ * whose display is drawn by software, nor an iPad app on a Mac or a Vision
+ * Pro, which paces no wide screen) and the screen of the boot view's own
+ * window scene has a Display P3 gamut (NativeDisplay::grantedWideColour). */
+[[nodiscard]] constexpr bool wideColourGranted(
+    bool simulator, bool macOrVision, bool screenShowsDisplayP3) noexcept
+{
+    return !simulator && !macOrVision && screenShowsDisplayP3;
+}
 
 /* The luminance code of a display whose peak is `headroom` times an SDR
  * white of 203 cd/m2: floor(32 * log2(headroom * 203 / 50)), within one byte.

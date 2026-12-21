@@ -90,6 +90,9 @@ struct RailCanvas: View {
                 break
             }
         }
+        // The canvas draws from the left edge; the row's content, padded on its leading side, is on the right in a
+        // language read from the right, so the rail goes there.
+        .flipsForRightToLeftLayoutDirection(true)
         .accessibilityHidden(true)
     }
 }

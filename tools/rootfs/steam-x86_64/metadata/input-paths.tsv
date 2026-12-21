@@ -31,6 +31,9 @@ input	tools/rootfs/steam-x86_64/graphics_inputs.py	binds the graphics runtime to
 input	tools/rootfs/steam-x86_64/image_release.py	derives the manifest's tracked fields and its constants
 input	tools/rootfs/steam-x86_64/licences.py	writes the licence inventory the release carries
 input	tools/rootfs/steam-x86_64/metadata/disk-policy.json	the data disk's layout version and capacity, shipped in the release as it is
+input	tools/rootfs/steam-x86_64/metadata/omitted.tsv	the packages, files and libraries the image leaves out of what its lists install
+input	tools/rootfs/steam-x86_64/metadata/reviewed-licences.tsv	the licence terms read from the notices that declare no reviewed identifier
+input	tools/rootfs/steam-x86_64/omitted.py	applies and checks that list
 input	tools/rootfs/steam-x86_64/overlay	the files the image carries
 input	tools/rootfs/steam-x86_64/packages	the Arch package lists of the image and its builder
 input	tools/rootfs/steam-x86_64/prepare-base.sh	builds the Arch roots from the pinned package files

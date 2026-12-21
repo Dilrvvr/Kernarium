@@ -79,6 +79,9 @@ struct GuestLicenseView<Destination: Hashable, Unavailable: View>: View {
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
+                        // A license is an English document: it starts at the left, as it does in every language.
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .environment(\.layoutDirection, .leftToRight)
                     }
                 }
                 .textSelection(.enabled)
@@ -119,7 +122,7 @@ struct GuestLicenseView<Destination: Hashable, Unavailable: View>: View {
                 HStack {
                     Text(projectName(child))
                     Spacer()
-                    Image(systemName: "chevron.right")
+                    Image(systemName: "chevron.forward")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.tertiary)
                         .accessibilityHidden(true)

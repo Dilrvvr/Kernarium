@@ -7,6 +7,7 @@
 #include "present_pacer.hpp"
 #include "scanout_framebuffer.hpp"
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -126,13 +127,14 @@ public:
     [[nodiscard]] std::optional<PresentedGeometry> presentedGeometry(
         DisplaySize drawable) const noexcept;
     /* Reads the newest frame, as the guest's own pixels (`scanout`: its own
-     * size, top row first, with the texture's codes; none of the user's turn)
-     * or as the view shows them (`presented`: the same pass and viewport as
-     * draw() into a BGRA8 target of `drawable`'s size, so the codes are the
-     * ones on the glass). It changes nothing the presentation shows. One
-     * capture runs at a time; the next is refused with `busy`. This call only
-     * books the capture and returns: the frame is read, copied and drawn on
-     * the capture's own thread and queue, never the caller's and never the
+     * size, top row first, with the texture's codes, ten bits when the glass
+     * shows ten; none of the user's turn) or as the view shows them
+     * (`presented`: the same pass and viewport as draw() into a BGRA8 target
+     * of `drawable`'s size, so at 8 bits, the one rounding the glass makes of
+     * a frame of ten). It changes nothing the presentation shows. One capture
+     * runs at a time; the next is refused with `busy`. This call only books
+     * the capture and returns: the frame is read, copied and drawn on the
+     * capture's own thread and queue, never the caller's and never the
      * view's. The completion runs exactly once, on a host thread (a refusal
      * may run it before this returns), and a capture the GPU never finishes
      * completes as `failed` after ten seconds, as does one whose command
@@ -149,12 +151,26 @@ public:
         DisplaySize drawable,
         CaptureAdmission admit,
         FrameCaptureCompletion done) noexcept;
+    /* captureFrame() to a written file: the frame is encoded on a host queue
+     * (encodeCaptureLater) and `done` is given the PNG, or the reason there
+     * is none. The capture is busy until that file is written: a capture asked
+     * for before then is refused with `busy` at once, with no frame read and
+     * no GPU work begun, so two files are never made at the same time. */
+    void captureFile(CaptureGeometry geometry, DisplaySize drawable, CaptureAdmission admit,
+        CaptureCompletion done) noexcept;
     [[nodiscard]] DisplayStatistics statistics() const noexcept;
     void recordCpuFallbackFrame() noexcept;
     /* A CPU update of the guest's pixels was accepted: one offered frame
      * (DisplayStatistics::offeredFrames), counted before the frame is
      * published. A direct scanout counts itself in present(). */
     void recordGuestUpdate() noexcept;
+    /* How long shutdown() waits for the frame that is on the GPU. */
+    static constexpr std::chrono::milliseconds shutdownFrameWait {2000};
+    /* Waits, for at most `timeout`, until nothing of this presentation is on
+     * the host GPU (the frame of the view, a frame of the mirror, a capture's
+     * picture or readback); whether nothing is. It stops nothing: the exit
+     * that unwinds no destructor settles the presentation with it. */
+    [[nodiscard]] bool settle(std::chrono::milliseconds timeout) noexcept;
     void shutdown() noexcept;
 
 private:

@@ -65,10 +65,15 @@ struct SideKeysOverlay: View {
     /// tip wants to show.
     @State private var tipShown = false
     @Environment(AppModel.self) private var model: AppModel?
+    /// The direction text reads in, which the keys' own layout does not take
+    /// (`physicalSides()`) but the tip's words do.
+    @Environment(\.layoutDirection) private var readingDirection
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
+    /// How Android has turned: the keys stay where they are and their symbols turn (`TurnedGlyph`).
+    @Environment(\.androidTurn) private var turn
     @AccessibilityFocusState private var focus: SideKeyFocus?
     /// The closed keys have been left alone long enough to fade to Settings'
     /// "Side keys opacity when idle".
@@ -147,8 +152,13 @@ struct SideKeysOverlay: View {
         }
         .ignoresSafeArea(.keyboard)
         .interfaceFeedback(.impact(weight: .light), trigger: keyPresses)
+        // The keys are Android's: on the screen's own left or right edge in
+        // every language, so `leading` here is the left.
+        .physicalSides()
         .onAppear { publishEdge() }
         .onChange(of: leading) { publishEdge() }
+        // A turn of Android brings the faded keys back, so that the person sees where they are.
+        .onChange(of: turn) { wake += 1 }
         .onChange(of: open) { _, isOpen in
             guard isOpen else { return }
             // The closed keys come back whole whenever they were faded: closing
@@ -215,7 +225,11 @@ struct SideKeysOverlay: View {
                 }
                 .position(x: group.midX, y: group.midY)
             } else {
-                ClosedKeys(space: keysSpace, leading: leading, recovery: recoveryMode, opacity: closedOpacity)
+                ClosedKeys(
+                    space: keysSpace, leading: leading, recovery: recoveryMode, opacity: closedOpacity,
+                    touchWidth: ClosedKeysPlacement.touchWidth(
+                        turn: turn, noticeShowing: model?.noticesShowing ?? false)
+                )
                     .task(id: Wait(wake: wake, held: fade.keepsKeysOpaque)) {
                         if idle { withAnimation(.easeOut(duration: 0.15)) { idle = false } }
                         guard !fade.keepsKeysOpaque else { return }
@@ -229,12 +243,16 @@ struct SideKeysOverlay: View {
                     // keys or Home, where its card takes their touches.
                     // SwiftUI dismisses its popover with the closed keys.
                     .popover(
-                        isPresented: Binding(get: { tipShown && !sheetOverScreens }, set: { tipShown = $0 }),
+                        // A popover cannot turn: the tip waits while Android is turned.
+                        isPresented: Binding(
+                            get: { tipShown && !sheetOverScreens && turn == .upright }, set: { tipShown = $0 }),
                         arrowEdge: leading ? .leading : .trailing
                     ) {
                         SideKeysTipCard(
                             tip: tip, maxHeight: SideKeysTipCard.maxHeight(in: size.height),
-                            width: SideKeysTipCard.width(in: size.width))
+                            width: SideKeysTipCard.width(in: size.width)
+                        )
+                        .readingDirection(readingDirection)
                     }
                     .task {
                         for await shows in tip.shouldDisplayUpdates { tipShown = shows }
@@ -384,6 +402,9 @@ struct ClosedKeys: View {
     /// How much of the keys shows ("Side keys opacity when idle"). Only what
     /// is drawn fades: the keys take their touches where they are.
     var opacity: Double = 1
+    /// How much of the frame, from the edge, takes touches (`ClosedKeysPlacement.touchWidth`).
+    var touchWidth = ClosedKeysPlacement.size.width
+    @Environment(\.layoutDirection) private var layoutDirection
 
     var body: some View {
         VStack(spacing: 6) {
@@ -397,7 +418,9 @@ struct ClosedKeys: View {
         .frame(
             width: ClosedKeysPlacement.size.width, height: ClosedKeysPlacement.size.height,
             alignment: leading ? .leading : .trailing)
-        .contentShape(Rectangle())
+        // The strip is the part of the frame at the glass's edge: a shape's own coordinates do not turn with a
+        // right-to-left layout, where the keys' edge does (`leading` is the layout's).
+        .contentShape(EdgeStrip(width: touchWidth, onTheLeft: leading == (layoutDirection == .leftToRight)))
         .accessibilityElement()
         .accessibilityLabel("Side keys")
         .accessibilityHint(
@@ -409,9 +432,21 @@ struct ClosedKeys: View {
     private func key(height: CGFloat) -> some View {
         Capsule()
             .fill(.white.opacity(0.9))
-            .frame(width: 9, height: height)
+            .frame(width: ClosedKeysPlacement.glassWidth, height: height)
             .glassEffect(.regular, in: .capsule)
             .shadow(color: .black.opacity(0.35), radius: 3, x: leading ? 1 : -1)
+    }
+}
+
+/// The part of a frame that lies within `width` of its left or its right edge.
+private nonisolated struct EdgeStrip: Shape {
+    let width: CGFloat
+    let onTheLeft: Bool
+
+    func path(in rect: CGRect) -> Path {
+        let strip = min(width, rect.width)
+        let x = onTheLeft ? rect.minX : rect.maxX - strip
+        return Path(CGRect(x: x, y: rect.minY, width: strip, height: rect.height))
     }
 }
 
@@ -463,6 +498,7 @@ struct PowerKey: View {
                     .frame(width: 5, height: 5)
                     .shadow(color: lit ? Color.accentColor : .clear, radius: 3)
             }
+            .turnedGlyph()
         }
         .frame(width: size.width, height: size.height)
         .glassEffect(.regular.interactive(), in: .capsule)
@@ -510,6 +546,7 @@ struct SettingsKey: View {
         Button(action: action) {
             Image(systemName: "gearshape")
                 .font(.system(size: 20, weight: .semibold))
+                .turnedGlyph()
                 .frame(width: size.width, height: size.height)
                 .contentShape(.capsule)
         }
@@ -559,6 +596,7 @@ struct KeyPair: View {
         Button(action: key.action) {
             Image(systemName: key.symbol)
                 .font(.system(size: glyphSize, weight: .semibold))
+                .turnedGlyph()
                 .frame(
                     width: axis == .vertical ? KeyMetrics.width : KeyMetrics.deckKey.width - 0.75,
                     height: axis == .vertical ? keyHeight - 0.75 : KeyMetrics.deckKey.height)
@@ -603,6 +641,7 @@ struct KeyRail: View {
         .foregroundStyle(.primary)
         .environment(\.colorScheme, .dark)
         .interfaceFeedback(.impact(weight: .light), trigger: keyPresses)
+        .physicalSides()
     }
 
     private func pressed(_ action: () -> Void) {
@@ -662,6 +701,7 @@ struct KeyDeck: View {
         .foregroundStyle(.primary)
         .environment(\.colorScheme, .dark)
         .interfaceFeedback(.impact(weight: .light), trigger: keyPresses)
+        .physicalSides()
     }
 
     private func pressed(_ action: () -> Void) {

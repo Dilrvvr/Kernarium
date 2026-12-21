@@ -21,49 +21,51 @@ using Event = ::uml::cpu::EngineEvent;
 
 /* Set the streaming flag only with a nonzero host mode. The exit uses the
  * recorded mode to decide whether it must leave host streaming mode. */
-[[nodiscard]] constexpr std::uint64_t streaming_entry_flags(
-	std::uint8_t svcr, bool sme2) noexcept
-{
-	const auto mode = jit_sme_host_mode(svcr, sme2);
-	return mode == 0U ? 0U : UML_V2_FLAG_STREAMING |
-		(std::uint64_t{mode} << UML_V2_STREAMING_MODE_SHIFT);
+[[nodiscard]] constexpr std::uint64_t streaming_entry_flags(std::uint8_t svcr, bool sme2) noexcept {
+    const auto mode = jit_sme_host_mode(svcr, sme2);
+    return mode == 0U
+        ? 0U
+        : UML_V2_FLAG_STREAMING | (std::uint64_t{mode} << UML_V2_STREAMING_MODE_SHIFT);
 }
 
 /* Which helper of the semantic path the cold exit of a memory access runs
  * when the unit cannot go on inline. `fatal` is the default for a stub
  * without a site record. */
 enum class Helper : std::uint8_t {
-	/* The cold action for the word: an ordinary access
+    /* The cold action for the word: an ordinary access
 	 * (a misaligned SP base is the alignment fault), a pair, a structure,
 	 * an ordered load or store (LDAR, STLR), the semantic memory helper of
 	 * the forms that raise their own alignment fault (LDAPR, LDAPUR,
 	 * STLUR), and an atomic, which the dispatcher runs once the unit's
 	 * publication has ended (the deferred exclusive). */
-	memory,
-	pair,
-	structure,
-	ordered,
-	semantic,
-	exclusive,
-	/* DC ZVA: nothing to run, the memory fault the translation recorded
+    memory,
+    pair,
+    structure,
+    ordered,
+    semantic,
+    exclusive,
+    /* DC ZVA: nothing to run, the memory fault the translation recorded
 	 * is the instruction's. */
-	fault,
-	/* IC IVAU: the word is the unit's last, and the helper publishes the
+    fault,
+    /* IC IVAU: the word is the unit's last, and the helper publishes the
 	 * code change of the address its register names. */
-	code_synchronize,
-	/* FEAT_MOPS: one stage the helper runs (a prologue or an epilogue), and
+    code_synchronize,
+    /* FEAT_MOPS: one stage the helper runs (a prologue or an epilogue), and
 	 * a prologue with the main stage and epilogue after it as one. */
-	mops,
-	mops_sequence,
-	mops_resumable,
-	sm0_spill,
-	sme_svcr,
-	sme_memory,
-	fatal,
+    mops,
+    mops_sequence,
+    mops_resumable,
+    sm0_spill,
+    sme_svcr,
+    sme_memory,
+    fatal,
 };
 
 /* Host registers a unit uses besides the ones that hold the guest's. */
 inline constexpr unsigned host_zero = 31;
+/* The guest's x30 lives in the host's link register (guest_in_host), so a call
+ * a unit makes (the straddle's probe) moves it aside first. */
+inline constexpr unsigned host_link = 30;
 inline constexpr unsigned host_guest_sp = 23;
 inline constexpr unsigned host_budget = 24;
 inline constexpr unsigned host_tlb = 25;
@@ -76,15 +78,13 @@ inline constexpr unsigned scratch_count = 3;
  * x19-x22 and x30. The others (x18, which is Darwin's; x23, which the guest's
  * SP replaces; x24-x28, the budget, the TLB and the scratch; x29, the host
  * frame pointer) live in the frame. */
-[[nodiscard]] constexpr bool guest_in_host(unsigned guest) noexcept
-{
-	return guest <= 17U || (guest >= 19U && guest <= 22U) || guest == 30U;
+[[nodiscard]] constexpr bool guest_in_host(unsigned guest) noexcept {
+    return guest <= 17U || (guest >= 19U && guest <= 22U) || guest == 30U;
 }
 
 /* The slot of a guest register that lives in the frame, as an offset from sp. */
-[[nodiscard]] constexpr unsigned guest_slot(unsigned guest) noexcept
-{
-	return UML_V2_SLOT_GUEST + 8U * (guest == 18U ? 0U : guest - 22U);
+[[nodiscard]] constexpr unsigned guest_slot(unsigned guest) noexcept {
+    return UML_V2_SLOT_GUEST + 8U * (guest == 18U ? 0U : guest - 22U);
 }
 
 static_assert(guest_slot(18) == UML_V2_SLOT_GUEST);
@@ -121,12 +121,9 @@ static_assert(offsetof(CpuState, gadget_fp_active) == UML_ARM64_CPU_FP_ACTIVE);
 static_assert(offsetof(CpuState, gadget_host_fpcr) == UML_ARM64_CPU_HOST_FPCR);
 static_assert(offsetof(CpuState, gadget_host_fpsr) == UML_ARM64_CPU_HOST_FPSR);
 static_assert(static_cast<int>(Event::system_call) == UML_GADGET_EVENT_SYSCALL);
-static_assert(static_cast<int>(Event::memory_fault) ==
-	      UML_GADGET_EVENT_MEMORY_FAULT);
-static_assert(static_cast<int>(Event::illegal_instruction) ==
-	      UML_GADGET_EVENT_ILLEGAL);
-static_assert(static_cast<int>(Event::breakpoint) ==
-	      UML_GADGET_EVENT_BREAKPOINT);
+static_assert(static_cast<int>(Event::memory_fault) == UML_GADGET_EVENT_MEMORY_FAULT);
+static_assert(static_cast<int>(Event::illegal_instruction) == UML_GADGET_EVENT_ILLEGAL);
+static_assert(static_cast<int>(Event::breakpoint) == UML_GADGET_EVENT_BREAKPOINT);
 static_assert(static_cast<int>(Event::continued) == 0);
 
 /* A unit begins with its charge, `sub budget, budget, #L` and a test of the
@@ -148,10 +145,8 @@ inline constexpr unsigned budget_sign_bit = 61;
 inline constexpr unsigned store_charge_bit = 63;
 inline constexpr std::int64_t tracked_budget_offset = std::int64_t{1} << 62;
 
-[[nodiscard]] constexpr bool budget_bit(std::int64_t budget,
-					unsigned bit) noexcept
-{
-	return ((static_cast<std::uint64_t>(budget) >> bit) & 1U) != 0U;
+[[nodiscard]] constexpr bool budget_bit(std::int64_t budget, unsigned bit) noexcept {
+    return ((static_cast<std::uint64_t>(budget) >> bit) & 1U) != 0U;
 }
 
 /* A unit that holds SIMD&FP words (UnitBuilder::reserve_entry_test) follows
@@ -177,132 +172,121 @@ inline constexpr std::int64_t dispatch_budget = 4096;
  * skipped counts as paid. */
 inline constexpr std::int64_t step_budget = -(std::int64_t{1} << 40);
 
-[[nodiscard]] constexpr std::int64_t step_b0(std::size_t instructions) noexcept
-{
-	return static_cast<std::int64_t>(instructions) + step_budget;
+[[nodiscard]] constexpr std::int64_t step_b0(std::size_t instructions) noexcept {
+    return static_cast<std::int64_t>(instructions) + step_budget;
 }
 
 /* The budget of a dispatch that runs no unit with a store (above). */
-inline constexpr std::int64_t tracked_dispatch_budget =
-	dispatch_budget - tracked_budget_offset;
+inline constexpr std::int64_t tracked_dispatch_budget = dispatch_budget - tracked_budget_offset;
 /* What is left runs from the budget down to a charge or a back-edge past the
  * end (at most 64 below zero). In a tracked dispatch bit 63 stays set while
  * bit 61 is the sign of what is left; the step fails every test. */
 static_assert(!budget_bit(tracked_dispatch_budget, budget_sign_bit) &&
-	      budget_bit(tracked_dispatch_budget, store_charge_bit));
-static_assert(!budget_bit(tracked_dispatch_budget - dispatch_budget,
-			  budget_sign_bit) &&
-	      budget_bit(tracked_dispatch_budget - dispatch_budget,
-			 store_charge_bit));
-static_assert(budget_bit(tracked_dispatch_budget - dispatch_budget - 1,
-			 budget_sign_bit) &&
-	      budget_bit(tracked_dispatch_budget - dispatch_budget - 64,
-			 budget_sign_bit) &&
-	      budget_bit(tracked_dispatch_budget - dispatch_budget - 64,
-			 store_charge_bit));
+    budget_bit(tracked_dispatch_budget, store_charge_bit));
+static_assert(!budget_bit(tracked_dispatch_budget - dispatch_budget, budget_sign_bit) &&
+    budget_bit(tracked_dispatch_budget - dispatch_budget, store_charge_bit));
+static_assert(budget_bit(tracked_dispatch_budget - dispatch_budget - 1, budget_sign_bit) &&
+    budget_bit(tracked_dispatch_budget - dispatch_budget - 64, budget_sign_bit) &&
+    budget_bit(tracked_dispatch_budget - dispatch_budget - 64, store_charge_bit));
 static_assert(!budget_bit(dispatch_budget, budget_sign_bit) &&
-	      !budget_bit(dispatch_budget, store_charge_bit) &&
-	      budget_bit(-1, budget_sign_bit) && budget_bit(-64, budget_sign_bit));
+    !budget_bit(dispatch_budget, store_charge_bit) && budget_bit(-1, budget_sign_bit) &&
+    budget_bit(-64, budget_sign_bit));
 static_assert(budget_bit(step_budget - 4096, budget_sign_bit) &&
-	      budget_bit(step_budget - 4096, store_charge_bit));
+    budget_bit(step_budget - 4096, store_charge_bit));
 
 /* Every way a unit leaves. `retired = b0 - (budget + refund)`: the unit's
  * charge took its whole length off the budget, so each exit adds back what it
  * did not run, and one more for an instruction that does not retire. */
 enum class ExitKind : std::uint8_t {
-	/* The charge failed: the unit's start, nothing run. */
-	budget,
-	/* A conditional branch taken. */
-	conditional,
-	/* A unit's end: the fall-through to its next word, a direct branch, an
+    /* The charge failed: the unit's start, nothing run. */
+    budget,
+    /* A conditional branch taken. */
+    conditional,
+    /* A unit's end: the fall-through to its next word, a direct branch, an
 	 * indirect branch (resolved by the dispatcher in v2's first steps). */
-	end,
-	/* SVC: the instruction after it. */
-	system_call,
-	/* BRK retires at its PC. An illegal instruction does not retire. */
-	breakpoint,
-	illegal,
-	/* A data or alignment fault: the faulting word, not retired. */
-	fault,
-	/* A semantic operation that completed: the instruction after it. */
-	semantic,
-	/* An exclusive left to the dispatcher: the word itself, not retired. */
-	deferred_exclusive,
-	/* An ISB that found the code changed: the instruction after it. */
-	code_changed,
-	/* A taken back-edge to instruction t of the unit that the budget could
+    end,
+    /* SVC: the instruction after it. */
+    system_call,
+    /* BRK retires at its PC. An illegal instruction does not retire. */
+    breakpoint,
+    illegal,
+    /* A data or alignment fault: the faulting word, not retired. */
+    fault,
+    /* A semantic operation that completed: the instruction after it. */
+    semantic,
+    /* An exclusive left to the dispatcher: the word itself, not retired. */
+    deferred_exclusive,
+    /* An ISB that found the code changed: the instruction after it. */
+    code_changed,
+    /* A taken back-edge to instruction t of the unit that the budget could
 	 * not pay for (v2_unit.hpp, back_edge): the branch retired, so the unit
 	 * goes on at t, and the refund is L - t. */
-	back_edge,
+    back_edge,
 };
 
 enum class Resume : std::uint8_t {
-	unit_start,
-	target,
-	instruction,
-	next_instruction,
+    unit_start,
+    target,
+    instruction,
+    next_instruction,
 };
 
 struct ExitRow final {
-	Event event;
-	Resume resume;
-	/* Whether the instruction the exit is at counts as retired. */
-	bool counted;
+    Event event;
+    Resume resume;
+    /* Whether the instruction the exit is at counts as retired. */
+    bool counted;
 };
 
-[[nodiscard]] constexpr ExitRow exit_row(ExitKind kind) noexcept
-{
-	switch (kind) {
-	case ExitKind::budget:
-		return {Event::continued, Resume::unit_start, false};
-	case ExitKind::conditional:
-	case ExitKind::end:
-		return {Event::continued, Resume::target, true};
-	case ExitKind::system_call:
-		return {Event::system_call, Resume::next_instruction, true};
-	case ExitKind::breakpoint:
-		return {Event::breakpoint, Resume::instruction, true};
-	case ExitKind::illegal:
-		/* Report the illegal instruction at its PC with zero retirement. */
-		return {Event::illegal_instruction, Resume::instruction, false};
-	case ExitKind::fault:
-		return {Event::memory_fault, Resume::instruction, false};
-	case ExitKind::semantic:
-	case ExitKind::code_changed:
-		return {Event::continued, Resume::next_instruction, true};
-	case ExitKind::deferred_exclusive:
-	case ExitKind::back_edge:
-		return {Event::continued, Resume::instruction, false};
-	}
-	return {Event::fatal, Resume::instruction, false};
+[[nodiscard]] constexpr ExitRow exit_row(ExitKind kind) noexcept {
+    switch (kind) {
+    case ExitKind::budget:
+        return {Event::continued, Resume::unit_start, false};
+    case ExitKind::conditional:
+    case ExitKind::end:
+        return {Event::continued, Resume::target, true};
+    case ExitKind::system_call:
+        return {Event::system_call, Resume::next_instruction, true};
+    case ExitKind::breakpoint:
+        return {Event::breakpoint, Resume::instruction, true};
+    case ExitKind::illegal:
+        /* Report the illegal instruction at its PC with zero retirement. */
+        return {Event::illegal_instruction, Resume::instruction, false};
+    case ExitKind::fault:
+        return {Event::memory_fault, Resume::instruction, false};
+    case ExitKind::semantic:
+    case ExitKind::code_changed:
+        return {Event::continued, Resume::next_instruction, true};
+    case ExitKind::deferred_exclusive:
+    case ExitKind::back_edge:
+        return {Event::continued, Resume::instruction, false};
+    }
+    return {Event::fatal, Resume::instruction, false};
 }
 
 /* What the exit at instruction `index` of a unit of `length` adds back to the
  * budget: the instructions after it, and it too when it does not retire. */
 [[nodiscard]] constexpr std::uint32_t exit_refund(
-	ExitKind kind, std::uint32_t length, std::uint32_t index) noexcept
-{
-	return length - index - (exit_row(kind).counted ? 1U : 0U);
+    ExitKind kind, std::uint32_t length, std::uint32_t index) noexcept {
+    return length - index - (exit_row(kind).counted ? 1U : 0U);
 }
 
 /* The guest PC an exit resumes at. `unit_pc` is the unit's first word,
  * `index` the instruction the exit is at, `target` where a branch goes. */
 [[nodiscard]] constexpr std::uint64_t exit_resume_pc(
-	ExitKind kind, std::uint64_t unit_pc, std::uint32_t index,
-	std::uint64_t target) noexcept
-{
-	const auto pc = unit_pc + 4U * std::uint64_t{index};
-	switch (exit_row(kind).resume) {
-	case Resume::unit_start:
-		return unit_pc;
-	case Resume::target:
-		return target;
-	case Resume::instruction:
-		return pc;
-	case Resume::next_instruction:
-		return pc + 4U;
-	}
-	return pc;
+    ExitKind kind, std::uint64_t unit_pc, std::uint32_t index, std::uint64_t target) noexcept {
+    const auto pc = unit_pc + 4U * std::uint64_t{index};
+    switch (exit_row(kind).resume) {
+    case Resume::unit_start:
+        return unit_pc;
+    case Resume::target:
+        return target;
+    case Resume::instruction:
+        return pc;
+    case Resume::next_instruction:
+        return pc + 4U;
+    }
+    return pc;
 }
 
 /* Where the exit that leaves with `event` begins in a slab's thunk copy
@@ -316,13 +300,24 @@ struct ExitRow final {
  * stub of a memory access branches to it (v2_trampolines.S). */
 [[nodiscard]] std::uint32_t thunk_memory_slow_offset() noexcept;
 
+/* The entries of the thunk's shared probe of a run's straddle, one for each
+ * direction of an access and each size in bytes it may have: a member of a
+ * straddling run enters its slab's copy by the one of its own (v2_trampolines.S;
+ * lower_straddle in v2_memory.hpp). A size has an entry when it is a power of two
+ * up to 32, which every access of a run is; thunk_straddle_offset() of any
+ * other is zero. */
+[[nodiscard]] constexpr bool straddle_span_supported(unsigned span) noexcept {
+    return span != 0U && span <= 32U && (span & (span - 1U)) == 0U;
+}
+[[nodiscard]] std::uint32_t thunk_straddle_offset(bool write, unsigned span) noexcept;
+
 /* An entry of the table of indirect targets that an indirect branch probes:
  * its key is the guest target with the dispatch's tag (a nonzero value in the
  * bits above 47, which no guest address has), and the unit's host entry. The
  * entries are 16 bytes each. */
 struct alignas(16) IndirectEntry final {
-	std::uint64_t key{};
-	std::uint64_t entry{};
+    std::uint64_t key{};
+    std::uint64_t entry{};
 };
 inline constexpr std::size_t indirect_entry_count = 4096;
 static_assert(sizeof(IndirectEntry) == 16);
@@ -338,16 +333,14 @@ inline constexpr unsigned indirect_index_bits = 12;
 inline constexpr unsigned indirect_fold_shift = 12;
 static_assert(indirect_entry_count == (std::size_t{1} << indirect_index_bits));
 
-[[nodiscard]] constexpr std::size_t indirect_index_of(
-	std::uint64_t target) noexcept
-{
-	return static_cast<std::size_t>(
-		((target ^ (target >> indirect_fold_shift)) >> indirect_index_shift) &
-		(indirect_entry_count - 1U));
+[[nodiscard]] constexpr std::size_t indirect_index_of(std::uint64_t target) noexcept {
+    return static_cast<std::size_t>(
+        ((target ^ (target >> indirect_fold_shift)) >> indirect_index_shift) &
+        (indirect_entry_count - 1U));
 }
 
 /* A table that names no target, which a context that has no links probes. */
-[[nodiscard]] const IndirectEntry *empty_indirect_table() noexcept;
+[[nodiscard]] const IndirectEntry* empty_indirect_table() noexcept;
 
 /* Where the two exits that note how they left begin in the thunk copy. Both
  * leave as a continued exit does, with the guest PC to resume at in x26: the

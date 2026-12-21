@@ -111,7 +111,7 @@ nonisolated enum ContainerInstallOperation {
         watchdog.arm(idle: nil, overall: ApkInstallOperation.inspectLimit)
         let source = try ZipFileSource(contentsOf: file)
         guard source.size > 0 else { throw AdbFailure(message: PackageInstallMessages.message(forCode: "FAILED_INVALID_APK")) }
-        update(BusyUpdate(detail: "\(name) \u{00B7} \(Formats.size(bytes: source.size))"))
+        update(BusyUpdate(detail: MixedDirectionText.line([name, Formats.size(bytes: source.size)])))
         let archive = try ApkContainer.open(source, fileName: name, checkpoint: checkpoint)
         let candidate: ApkContainerPlan
         switch try ApkContainer.inspect(archive) {

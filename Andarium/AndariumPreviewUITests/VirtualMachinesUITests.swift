@@ -249,7 +249,7 @@ final class VirtualMachinesUITests: XCTestCase {
     private static let otherLongName = "Another long name here!"
 
     private static let languages: [[String]] = [
-        ["en", "en_US"], ["zh-Hans", "zh_CN"], ["zh-Hant", "zh_TW"], ["ja", "ja_JP"], ["es", "es_ES"],
+        ["en", "en_US"], ["zh-Hans", "zh_CN"], ["zh-Hant", "zh_TW"], ["ja", "ja_JP"], ["es", "es_ES"], ["ar", "ar_AE"],
     ]
 
     @MainActor

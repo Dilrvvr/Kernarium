@@ -15,7 +15,10 @@
 //  - at the first export it is not made up for later. The importer may write
 //    the segment before any fence, as a Venus producer does, and GL's older
 //    texture must not replace that frame, in GL's own reads or in the
-//    segment.
+//    segment; and
+//  - when the context that drew the texture ends first, the read-back it owed
+//    is not lost and does not outlive it: the host's own context owes it from
+//    then on, and the next fence of that context writes the segment.
 
 #include "host_gl_budget_support.hpp"
 #include "host_gl_stream_support.hpp"
@@ -95,7 +98,8 @@ constexpr Color second {0.9F, 0.1F, 0.4F, {230, 26, 102}};
 
 // Draws the colour over the whole texture without waiting: no fence follows.
 void clear(uml::gpu::VirglRenderer& renderer, std::uint32_t texture,
-    std::uint32_t surface, const Color& color)
+    std::uint32_t surface, const Color& color,
+    std::uint32_t context = contextId)
 {
     Commands commands;
     commands.add(commandCreateObject, objectSurface,
@@ -104,12 +108,13 @@ void clear(uml::gpu::VirglRenderer& renderer, std::uint32_t texture,
     commands.add(commandClear, 0,
         {4U, bits(color.red), bits(color.green), bits(color.blue), bits(1.0F),
             0, 0, 0});
-    require(commands.submit(renderer) == 0, "the clear was refused");
+    require(commands.submit(renderer, context) == 0, "the clear was refused");
 }
 
-void fence(uml::gpu::VirglRenderer& renderer, std::uint64_t& counter)
+void fence(uml::gpu::VirglRenderer& renderer, std::uint64_t& counter,
+    std::uint32_t context = contextId)
 {
-    require(renderer.createFenceAndWait(contextId, 0, ++counter, nullptr) == 0,
+    require(renderer.createFenceAndWait(context, 0, ++counter, nullptr) == 0,
         "the fence did not complete");
 }
 
@@ -169,7 +174,8 @@ private:
     return std::make_unique<Segment>(descriptor);
 }
 
-void createTexture(uml::gpu::VirglRenderer& renderer, std::uint32_t id)
+void createTexture(uml::gpu::VirglRenderer& renderer, std::uint32_t id,
+    std::uint32_t context = contextId)
 {
     require(renderer.createResource3d(
                 uml::gpu::VirglRenderer::Resource3d {
@@ -183,7 +189,7 @@ void createTexture(uml::gpu::VirglRenderer& renderer, std::uint32_t id)
                     .arraySize = 1,
                 }) == 0,
         "the texture could not be created");
-    require(renderer.attachResource(contextId, id) == 0,
+    require(renderer.attachResource(context, id) == 0,
         "the texture could not be attached");
 }
 
@@ -345,6 +351,58 @@ void releaseFillers(uml::gpu::VirglRenderer& renderer, std::uint64_t& counter,
     return true;
 }
 
+// The context that drew the texture ends while the read-back is refused: the
+// host's own context owes it from then on, and writes it at its next fence.
+// Mutant: the read-back is left with the context that ended.
+[[nodiscard]] bool checkContextEnd(uml::gpu::VirglRenderer& renderer,
+    std::uint64_t& counter, std::uint32_t& surface)
+{
+    constexpr std::uint32_t endingContext = contextId + 9;
+    constexpr std::uint32_t endingTexture = 30;
+    require(renderer.createContext(endingContext, virgl2CapsetId, "ending") == 0,
+        "the second guest context could not be created");
+    createTexture(renderer, endingTexture, endingContext);
+    const std::unique_ptr<Segment> segment =
+        exportTexture(renderer, endingTexture);
+    if (!segment) {
+        exportUnavailable = true;
+        renderer.destroyContext(endingContext);
+        return true;
+    }
+    clear(renderer, endingTexture, surface++, first, endingContext);
+    fence(renderer, counter, endingContext);
+    require(near(segment->pixel(7, 9), first),
+        "a clear and a fence did not reach the segment");
+    clear(renderer, endingTexture, surface++, second, endingContext);
+
+    std::vector<std::uint32_t> fillers = fillBudget(renderer);
+    int again = -1;
+    std::uint32_t againType = 0;
+    const int exported =
+        renderer.exportResourceBlob(endingTexture, againType, again);
+    if (again >= 0)
+        ::close(again);
+    require(exported == 0, "the export of the second picture failed");
+    require(near(segment->pixel(7, 9), first),
+        "the read-back was not refused, so nothing was proven");
+
+    renderer.destroyContext(endingContext);
+    releaseFillers(renderer, counter, fillers);
+    fence(renderer, counter, 0);
+    const bool written = near(segment->pixel(7, 9), second) &&
+        near(segment->pixel(side - 1, side - 1), second);
+    std::fprintf(stderr, "segment after the context ended and the host's fence: %s\n",
+        written ? "the newer picture" : "the older picture");
+    renderer.unrefResource(endingTexture);
+    if (!written) {
+        std::fputs("Shm export refusal: a read-back owed by a context that ended "
+                   "was lost\n",
+            stderr);
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 int main()
@@ -372,6 +430,7 @@ int main()
     std::uint32_t surface = firstTransientHandle + 100;
     bool ok = checkFirstExport(*renderer, pipeline, counter, surface);
     ok = checkFence(*renderer, counter, surface) && ok;
+    ok = checkContextEnd(*renderer, counter, surface) && ok;
     if (exportUnavailable)
         return uml::gpu::testing::skip(
             "this host does not export a texture through a segment");

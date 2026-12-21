@@ -11,7 +11,7 @@ import Testing
 /// application ships. `tests/tooling/andarium` checks the catalogs' contents;
 /// these show the build carries them.
 struct LocalizationTests {
-    private static let languages = ["ja", "zh-Hans", "zh-Hant", "es"]
+    private static let languages = ["ja", "zh-Hans", "zh-Hant", "es", "ar"]
     /// The languages whose words the owner approved cell by cell.
     private static let approvedLanguages = ["ja", "zh-Hans", "zh-Hant"]
 
@@ -85,6 +85,18 @@ struct LocalizationTests {
         }
     }
 
+    /// Arabic has a form for each of six counts. The forms for zero, one and two say the number in words and
+    /// have no digit; the others open with the number, so they lead with the right-to-left mark.
+    @Test func aCountHasSixFormsInArabic() {
+        let forms: [(count: Int, said: String)] = [
+            (0, "لا لقطات"), (1, "لقطة واحدة"), (2, "لقطتان"),
+            (3, "\u{200F}3 لقطات"), (11, "\u{200F}11 لقطة"), (100, "\u{200F}100 لقطة"),
+        ]
+        for (count, said) in forms {
+            #expect(text("\(count) snapshots", in: "ar") == said, "\(count)")
+        }
+    }
+
     /// The words for a screen reader that did not start, each naming TalkBack
     /// and the button as the language titles it.
     private static let didNotStartWords = [
@@ -93,6 +105,7 @@ struct LocalizationTests {
         "zh-Hant": "螢幕閱讀器無法啟動。使用「再試一次」會改為開啟TalkBack。",
         "ja": "スクリーンリーダーが起動しませんでした。\u{201C}再試行\u{201D}で、代わりにTalkBackをオンにします。",
         "es": "El lector de pantalla no se inició. Reintentar activa TalkBack en su lugar.",
+        "ar": "لم يبدأ قارئ الشاشة. تؤدي «إعادة المحاولة» إلى تشغيل TalkBack بدلًا منه.",
     ]
 
     @Test(arguments: ["en"] + LocalizationTests.languages)
@@ -101,6 +114,19 @@ struct LocalizationTests {
         #expect(said == Self.didNotStartWords[language])
         #expect(said.contains(text("Try Again", in: language)), "\(language) does not name its button: \(said)")
         #expect(ScreenReaderWords.didntStart == Self.didNotStartWords["en"])
+    }
+
+    /// `text` without the isolate Foundation puts round each argument of a localized string where the language runs
+    /// right to left, inside the isolates the language's own joining string puts round it. iOS 27 isolates an
+    /// argument as first-strong (U+2068); iOS 26 as the direction of its first strong letter, right to left (U+2067)
+    /// for an Arabic sentence. Both are drawn and spoken alike, so the test holds the joining and not which of the
+    /// two the system writes. A left-to-right isolate round an Arabic sentence would draw it differently and stays.
+    private static func withoutArgumentIsolates(_ text: String) -> String {
+        var plain = text
+        for isolate in ["\u{2068}", "\u{2067}"] {
+            plain = plain.replacingOccurrences(of: "\u{2068}" + isolate, with: "\u{2068}")
+        }
+        return plain.replacingOccurrences(of: "\u{2069}\u{2069}", with: "\u{2069}")
     }
 
     /// The failure VoiceOver is told is its title and its reason joined as the
@@ -117,7 +143,12 @@ struct LocalizationTests {
         ]
         for (on, title) in titles {
             let said = ScreenReaderWords.changeFailure(turningOn: on, reason: reason, in: strings)
-            #expect(said == text(String.LocalizationValue(title), in: language) + space + reason, "\(language)")
+            let sentence = text(String.LocalizationValue(title), in: language)
+            // Arabic isolates each sentence from the other and opens the line with the right-to-left mark.
+            let joined =
+                language == "ar"
+                ? "\u{200F}\u{2068}\(sentence)\u{2069} \u{2068}\(reason)\u{2069}" : sentence + space + reason
+            #expect(Self.withoutArgumentIsolates(said) == joined, "\(language)")
         }
     }
 
@@ -129,10 +160,11 @@ struct LocalizationTests {
     /// shipped now.
     private static let notesJapaneseKeeps: Set<String> = []
 
-    /// A note in `language`, from the table of its file: `WhatsNew`, or `WhatsNewJIT` for the notes
-    /// about the JIT (a build without the JIT leaves that table out).
+    /// A note in `language`, from the table of its file: `WhatsNew`, or `WhatsNewBackground` and
+    /// `WhatsNewJIT` for the notes about the background modes and the JIT (a build without those leaves
+    /// their tables out).
     private func noteWords(_ note: String, in language: String) -> String {
-        for table in ["WhatsNew", "WhatsNewJIT"] {
+        for table in ["WhatsNew", "WhatsNewBackground", "WhatsNewJIT"] {
             let words = text(String.LocalizationValue(note), table: table, in: language)
             if words != note { return words }
         }
@@ -154,7 +186,10 @@ struct LocalizationTests {
             let kept = Self.notesEveryLanguageKeeps.contains(note)
                 || (language == "ja" && Self.notesJapaneseKeeps.contains(note))
             if kept {
-                #expect(translated == note, "\(language) shows \"\(translated)\" for \"\(note)\"")
+                // Arabic holds a number and its Latin unit together with a no-break space, which is the English's
+                // note otherwise.
+                let shown = language == "ar" ? translated.replacingOccurrences(of: "\u{00A0}", with: " ") : translated
+                #expect(shown == note, "\(language) shows \"\(translated)\" for \"\(note)\"")
             } else {
                 #expect(translated != note, "\(language) shows \"\(note)\" in English")
             }

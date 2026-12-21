@@ -4,10 +4,15 @@
 
 #include "ten_bit.hpp"
 
+#if UML_GPU_VNC_STARTUP_TESTING
+#include "vnc_display_testing.hpp"
+#endif
+
 #import <CoreFoundation/CoreFoundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <ImageIO/ImageIO.h>
 
+#include <algorithm>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -40,10 +45,18 @@ private:
     T object_;
 };
 
-[[nodiscard]] bool supportedEncoding(const CaptureEncoding& encoding) noexcept {
-    return encoding.bitDepth == 8 && encoding.transfer == CaptureTransfer::srgb &&
-        (encoding.primaries == CapturePrimaries::srgb ||
-            encoding.primaries == CapturePrimaries::displayP3);
+/* The encodings the writer states in a file without changing a code: sRGB
+ * transfer with sRGB or Display P3 primaries, at 8 bits, or at 10 bits for an
+ * image that holds ten-bit words. A frame of ten bits whose encoding says 8
+ * is the one rounding of the 8-bit file; an encoding of 10 bits has nothing
+ * to write an 8-bit image as. */
+[[nodiscard]] bool supportedEncoding(const CaptureEncoding& encoding, bool tenBitImage) noexcept {
+    if (encoding.transfer != CaptureTransfer::srgb ||
+        (encoding.primaries != CapturePrimaries::srgb &&
+            encoding.primaries != CapturePrimaries::displayP3)) {
+        return false;
+    }
+    return encoding.bitDepth == 8 || (encoding.bitDepth == 10 && tenBitImage);
 }
 
 [[nodiscard]] CFStringRef colourSpaceName(const CaptureEncoding& encoding) noexcept {
@@ -90,6 +103,36 @@ private:
     return rounded;
 }
 
+/* The rows of the 16-bit file (sixteenBitRows). ImageIO reads the whole
+ * picture in one call and keeps its own copy while it encodes, so the frame
+ * and that copy are what the encoder holds; a read of any position and length
+ * is still answered from the image alone. */
+constexpr std::size_t sixteenBitBytesPerPixel = 6;
+
+[[nodiscard]] std::size_t sixteenBitRowBytes(const CaptureImage& image) noexcept {
+    return static_cast<std::size_t>(image.width) * sixteenBitBytesPerPixel;
+}
+
+/* The six bytes of the pixel whose word is at `source`. */
+void sixteenBitPixel(const std::uint8_t* source, std::uint8_t* out) noexcept {
+    std::uint32_t word = 0;
+    std::memcpy(&word, source, sizeof(word));
+    const std::uint32_t codes[3] = {
+        tenbit::toSixteen(tenbit::red(word)),
+        tenbit::toSixteen(tenbit::green(word)),
+        tenbit::toSixteen(tenbit::blue(word)),
+    };
+    for (std::size_t channel = 0; channel < 3; ++channel) {
+        out[2 * channel] = static_cast<std::uint8_t>(codes[channel] >> 8U);
+        out[2 * channel + 1] = static_cast<std::uint8_t>(codes[channel]);
+    }
+}
+
+std::size_t sixteenBitRead(void* info, void* buffer, off_t position, size_t count) {
+    return sixteenBitRows(*static_cast<const CaptureImage*>(info),
+        static_cast<std::size_t>(position), static_cast<std::uint8_t*>(buffer), count);
+}
+
 [[nodiscard]] bool bitmapInfo(protocol::GpuFormat format, CGBitmapInfo& info) noexcept {
     switch (format) {
     case protocol::GpuFormat::b8g8r8a8Unorm:
@@ -105,7 +148,75 @@ private:
     }
 }
 
+/* The picture of 8-bit rows the provider reads in place; nothing holds them
+ * once the destination that encodes the picture is finalized. */
+[[nodiscard]] Owned<CGImageRef> eightBitPicture(const std::uint8_t* rows, std::size_t length,
+    std::size_t rowBytes, std::uint32_t width, std::uint32_t height, CGBitmapInfo info,
+    CGColorSpaceRef colourSpace) noexcept {
+    Owned<CGDataProviderRef> provider(CGDataProviderCreateWithData(nullptr, rows, length, nullptr));
+    if (!provider)
+        return Owned<CGImageRef>(nullptr);
+    return Owned<CGImageRef>(CGImageCreate(width, height, 8, 8U * protocol::gpuBytesPerPixel,
+        rowBytes, colourSpace, info, provider.get(), nullptr, false, kCGRenderingIntentDefault));
+}
+
+/* The picture of the 16-bit rows of `image`, made from its words as the
+ * encoder reads them. `image` outlives the destination that encodes it. */
+[[nodiscard]] Owned<CGImageRef> sixteenBitPicture(
+    const CaptureImage& image, CGColorSpaceRef colourSpace) noexcept {
+    const CGDataProviderDirectCallbacks callbacks = {0, nullptr, nullptr, sixteenBitRead, nullptr};
+    Owned<CGDataProviderRef> provider(CGDataProviderCreateDirect(const_cast<CaptureImage*>(&image),
+        static_cast<off_t>(sixteenBitRowBytes(image) * image.height), &callbacks));
+    if (!provider)
+        return Owned<CGImageRef>(nullptr);
+    return Owned<CGImageRef>(CGImageCreate(image.width, image.height, 16,
+        8U * sixteenBitBytesPerPixel, sixteenBitRowBytes(image), colourSpace,
+        static_cast<CGBitmapInfo>(kCGBitmapByteOrder16Big) |
+            static_cast<CGBitmapInfo>(kCGImageAlphaNone),
+        provider.get(), nullptr, false, kCGRenderingIntentDefault));
+}
+
 } // namespace
+
+std::size_t sixteenBitRows(const CaptureImage& image, std::size_t position, std::uint8_t* out,
+    std::size_t count) noexcept {
+    const std::size_t line = sixteenBitRowBytes(image);
+    const std::size_t total = line * image.height;
+    if (position >= total)
+        return 0;
+    count = std::min(count, total - position);
+    std::size_t done = 0;
+    std::uint8_t edge[sixteenBitBytesPerPixel];
+    while (done < count) {
+        const std::size_t at = position + done;
+        const std::size_t row = at / line;
+        const std::size_t offset = at % line;
+        const std::uint8_t* source = image.pixels.data() + image.rowBytes * row;
+        std::size_t pixel = offset / sixteenBitBytesPerPixel;
+        const std::size_t part = offset % sixteenBitBytesPerPixel;
+        std::size_t left = std::min(count - done, line - offset);
+        /* A pixel the read starts in the middle of, whole pixels, and a pixel
+         * it ends in the middle of. */
+        if (part != 0) {
+            sixteenBitPixel(source + 4U * pixel, edge);
+            const std::size_t taken = std::min(sixteenBitBytesPerPixel - part, left);
+            std::memcpy(out + done, edge + part, taken);
+            done += taken;
+            left -= taken;
+            ++pixel;
+        }
+        for (; left >= sixteenBitBytesPerPixel; left -= sixteenBitBytesPerPixel, ++pixel) {
+            sixteenBitPixel(source + 4U * pixel, out + done);
+            done += sixteenBitBytesPerPixel;
+        }
+        if (left != 0) {
+            sixteenBitPixel(source + 4U * pixel, edge);
+            std::memcpy(out + done, edge, left);
+            done += left;
+        }
+    }
+    return done;
+}
 
 CaptureResult encodeCapture(
     const CaptureImage& image, const CaptureEncoding& encoding, CaptureGeometry geometry) noexcept {
@@ -114,11 +225,14 @@ CaptureResult encodeCapture(
     result.geometry = geometry;
     result.width = image.width;
     result.height = image.height;
-    if (!supportedEncoding(encoding)) {
+    const bool tenBit = frameDepthOf(image.format) == FrameDepth::ten;
+    if (!supportedEncoding(encoding, tenBit)) {
         result.status = CaptureStatus::unsupportedEncoding;
         return result;
     }
-    const bool tenBit = frameDepthOf(image.format) == FrameDepth::ten;
+    /* The words of a frame of ten bits are kept as they are (16-bit file) when
+     * the encoding says ten bits, and rounded to 8 bits, once, when it says 8. */
+    const bool sixteen = encoding.bitDepth == 10;
     CGBitmapInfo info = 0;
     const std::size_t reached = reachedBytes(image);
     if (reached == 0 ||
@@ -127,27 +241,22 @@ CaptureResult encodeCapture(
     }
     @autoreleasepool {
         try {
-            /* A frame of ten bits is rounded to the 8-bit rows the file
-             * holds; the rest of the encoding reads those. */
+            /* The rows of the 8-bit file of a frame of ten bits are made
+             * here, and the encoding below reads them. */
             std::vector<std::uint8_t> rounded;
-            if (tenBit)
+            if (tenBit && !sixteen)
                 rounded = roundedToEightBits(image);
-            const std::uint8_t* rows = tenBit ? rounded.data() : image.pixels.data();
-            const std::size_t rowBytes = tenBit ?
-                static_cast<std::size_t>(image.width) * protocol::gpuBytesPerPixel :
-                image.rowBytes;
-            const std::size_t length = tenBit ? rounded.size() : reached;
             Owned<CGColorSpaceRef> colourSpace(
                 CGColorSpaceCreateWithName(colourSpaceName(encoding)));
-            /* The provider reads the caller's pixels in place; nothing holds
-             * them once the destination is finalized below. */
-            Owned<CGDataProviderRef> provider(
-                CGDataProviderCreateWithData(nullptr, rows, length, nullptr));
-            if (!colourSpace || !provider)
+            if (!colourSpace)
                 return result;
-            Owned<CGImageRef> picture(CGImageCreate(image.width, image.height, 8,
-                8U * protocol::gpuBytesPerPixel, rowBytes, colourSpace.get(), info,
-                provider.get(), nullptr, false, kCGRenderingIntentDefault));
+            const Owned<CGImageRef> picture = sixteen
+                ? sixteenBitPicture(image, colourSpace.get())
+                : eightBitPicture(tenBit ? rounded.data() : image.pixels.data(),
+                      tenBit ? rounded.size() : reached,
+                      tenBit ? static_cast<std::size_t>(image.width) * protocol::gpuBytesPerPixel
+                             : image.rowBytes,
+                      image.width, image.height, info, colourSpace.get());
             Owned<CFMutableDataRef> data(CFDataCreateMutable(kCFAllocatorDefault, 0));
             if (!picture || !data)
                 return result;
@@ -183,6 +292,9 @@ void encodeCaptureLater(CaptureFrame frame, const CaptureEncoding& encoding,
      * file is made while only the file is held. */
     runCaptureLater(
         [frame = std::move(owned), encoding, geometry, done = std::move(done)]() mutable {
+#if UML_GPU_VNC_STARTUP_TESTING
+            testing::captureStep(testing::CaptureStep::encoding);
+#endif
             auto result = encodeCapture(frame->image(), encoding, geometry);
             frame.reset();
             done(std::move(result));

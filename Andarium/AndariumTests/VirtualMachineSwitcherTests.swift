@@ -165,6 +165,9 @@ final class VirtualMachineSwitcherTests {
             #expect(VirtualMachineWords.spoken(inUse: "仕事", next: "ゲーム", locale: Locale(identifier: language))
                 .hasPrefix("仕事\u{3001}"), "\(language)")
         }
+        #expect(
+            VirtualMachineWords.spoken(inUse: "Work", next: "Games", locale: Locale(identifier: "ar"))
+                .hasPrefix("Work\u{060C} "))
     }
 
     // MARK: Delete

@@ -32,6 +32,9 @@ struct GuestRuler: View {
     var severeFrom: Int?
     var accessibilityName: String = ""
 
+    /// The language's direction. A ruler mirrors as a slider does: where text reads right to left its positions
+    /// rise from right to left, and its drawing, its drag and its taps agree on that.
+    @Environment(\.layoutDirection) private var layoutDirection
     @State private var dragging = false
     /// The width the ruler is laid out at, which decides how much of it is
     /// thinned, for the accessibility steps outside the layout pass.
@@ -43,9 +46,26 @@ struct GuestRuler: View {
     private let track: CGFloat = 30
 
     var body: some View {
+        let mirrored = layoutDirection == .rightToLeft
         GeometryReader { geo in
             let step = (geo.size.width - inset * 2) / CGFloat(max(count - 1, 1))
-            let x = { (i: Int) -> CGFloat in inset + CGFloat(i) * step }
+            // Everything below is laid out in the screen's own coordinates (the content is set left to right at the
+            // end); `place` takes a distance along the ruler, counted from its low end, to its x on the screen.
+            let place = { (along: CGFloat) -> CGFloat in mirrored ? geo.size.width - along : along }
+            let x = { (i: Int) -> CGFloat in place(inset + CGFloat(i) * step) }
+            // The x of the low and high edge of a stretch of the ruler, and its radii as the screen shows them.
+            let stretch = { (low: CGFloat, high: CGFloat) -> (offset: CGFloat, width: CGFloat) in
+                (mirrored ? geo.size.width - high : low, high - low)
+            }
+            let zone = { (start: CGFloat, end: CGFloat) -> UnevenRoundedRectangle in
+                mirrored
+                    ? UnevenRoundedRectangle(
+                        topLeadingRadius: end, bottomLeadingRadius: end, bottomTrailingRadius: start,
+                        topTrailingRadius: start)
+                    : UnevenRoundedRectangle(
+                        topLeadingRadius: start, bottomLeadingRadius: start, bottomTrailingRadius: end,
+                        topTrailingRadius: end)
+            }
             let thinning = makeThinning(positionWidth: step)
             let shortEvery: Int? = if let thinning { thinning.shortEvery } else { minorEvery }
             ZStack(alignment: .topLeading) {
@@ -55,30 +75,34 @@ struct GuestRuler: View {
                 if let warnFrom, warnFrom < count {
                     let end = severeFrom.map { min($0, count) } ?? count
                     let endsRuler = end >= count
-                    UnevenRoundedRectangle(
-                        topLeadingRadius: 4, bottomLeadingRadius: 4,
-                        bottomTrailingRadius: endsRuler ? track / 2 : 4, topTrailingRadius: endsRuler ? track / 2 : 4
-                    )
+                    let low = inset + CGFloat(warnFrom) * step - step / 2
+                    let high = endsRuler ? geo.size.width : inset + CGFloat(end) * step - step / 2
+                    let area = stretch(low, high)
+                    zone(4, endsRuler ? track / 2 : 4)
                         .fill(Color.orange.opacity(0.14))
-                        .frame(width: (endsRuler ? geo.size.width : x(end) - step / 2) - x(warnFrom) + step / 2, height: track)
-                        .offset(x: x(warnFrom) - step / 2)
+                        .frame(width: area.width, height: track)
+                        .offset(x: area.offset)
                 }
                 if let severeFrom, severeFrom < count {
-                    UnevenRoundedRectangle(topLeadingRadius: 4, bottomLeadingRadius: 4, bottomTrailingRadius: track / 2, topTrailingRadius: track / 2)
+                    let area = stretch(inset + CGFloat(severeFrom) * step - step / 2, geo.size.width)
+                    zone(4, track / 2)
                         .fill(Color.red.opacity(0.14))
-                        .frame(width: geo.size.width - x(severeFrom) + step / 2, height: track)
-                        .offset(x: x(severeFrom) - step / 2)
+                        .frame(width: area.width, height: track)
+                        .offset(x: area.offset)
                 }
                 if floor > 0 {
-                    let shape = UnevenRoundedRectangle(topLeadingRadius: track / 2, bottomLeadingRadius: track / 2, bottomTrailingRadius: 4, topTrailingRadius: 4)
+                    let shape = zone(track / 2, 4)
+                    let area = stretch(0, inset + CGFloat(floor) * step - step / 2)
                     shape
                         .fill(Color.primary.opacity(0.07))
                         .overlay(
                             HatchPattern()
                                 .stroke(Color.primary.opacity(0.14), lineWidth: 1)
+                                .scaleEffect(x: mirrored ? -1 : 1)
                                 .clipShape(shape)
                         )
-                        .frame(width: x(floor) - step / 2, height: track)
+                        .frame(width: area.width, height: track)
+                        .offset(x: area.offset)
                 }
                 ForEach(0..<count, id: \.self) { i in
                     let major = (i - majorOffset) % majorEvery == 0
@@ -114,7 +138,7 @@ struct GuestRuler: View {
             }
             .contentShape(Rectangle())
             .onTapGesture(coordinateSpace: .local) { location in
-                set(at: location.x, step: step)
+                set(at: place(location.x), step: step)
             }
             .simultaneousGesture(
                 DragGesture(minimumDistance: 6, coordinateSpace: .local)
@@ -124,7 +148,7 @@ struct GuestRuler: View {
                         }
                         guard horizontal == true else { return }
                         dragging = true
-                        set(at: value.location.x, step: step)
+                        set(at: place(value.location.x), step: step)
                     }
                     .onEnded { _ in
                         dragging = false
@@ -133,8 +157,12 @@ struct GuestRuler: View {
             )
         }
         .frame(height: 52)
+        // The drawing and the drag are in the screen's own coordinates; `place` has already put each place where
+        // the language's direction wants it.
+        .environment(\.layoutDirection, .leftToRight)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .accessibilityElement()
+        .accessibilityIdentifier("ruler")
         .accessibilityLabel(accessibilityName)
         .accessibilityValue((valueText ?? label)(index))
         .accessibilityAdjustableAction { direction in
@@ -173,8 +201,9 @@ struct GuestRuler: View {
 
     private func number(_ i: Int) -> Int { majorNumber?(i) ?? 0 }
 
-    private func set(at x: CGFloat, step: CGFloat) {
-        let raw = Int(((x - inset) / step).rounded())
+    /// `along` is the distance from the ruler's low end (`place` is its own inverse).
+    private func set(at along: CGFloat, step: CGFloat) {
+        let raw = Int(((along - inset) / step).rounded())
         let clamped = min(count - 1, max(floor, raw))
         if clamped != index { index = clamped }
     }

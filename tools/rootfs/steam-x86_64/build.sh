@@ -59,6 +59,9 @@ python3 -B "$here/provenance.py" --sample-inputs "$work_dir/build-inputs.json"
 root=$work_dir/root
 mkdir -p "$root"
 sudo -n tar --zstd --xattrs --xattrs-include='*' --numeric-owner -xf "$inputs/base.tar.zst" -C "$root"
+# What the image leaves out (metadata/omitted.tsv) goes before anything reads the root, so the package
+# database, the licence inventory and the audits all see the root without it.
+sudo -n python3 -B "$here/omitted.py" --root "$root" --apply
 # The overlay belongs to root in the image whoever owns the checkout.
 sudo -n cp -a --no-preserve=ownership "$here/overlay/." "$root/"
 sudo -n install -D -m 0644 "$repository/LICENSE" "$root/usr/share/doc/deckarium-image/copyright"
@@ -95,7 +98,7 @@ sudo -n install -d -m 0755 -o 1000 -g 1000 "$root$login_home"
 python3 -B -c 'import json,sys; print(json.load(open(sys.argv[1]))["data_layout"])' \
 	"$here/metadata/disk-policy.json" | write_root_file "$root/usr/share/uml-steam/data-layout" 0644
 # The directories the init binds from the data disk exist in the image.
-for name in log cache tmp spool lib/systemd lib/private lib/dbus lib/polkit-1; do
+for name in log cache tmp spool lib/systemd lib/private lib/dbus lib/polkit-1 lib/NetworkManager lib/flatpak; do
 	sudo -n install -d "$root/var/$name"
 done
 sudo -n chmod 1777 "$root/var/tmp"
@@ -116,25 +119,59 @@ none /tmp tmpfs mode=1777,nosuid,nodev 0 0
 FSTAB
 printf '%s ALL=(ALL:ALL) NOPASSWD: ALL\n' "$login_user" |
 	write_root_file "$root/etc/sudoers.d/$login_user" 0440
-write_root_file "$root/etc/systemd/network/20-wired.network" 0644 <<'NETWORK'
-[Match]
-Name=eth* en*
-[Network]
-DHCP=yes
-IPv6AcceptRA=yes
+# The guest has one wired link, ready when the app starts it. NetworkManager brings it up for the client,
+# whose Network page reads NetworkManager, and hands the addresses' names to systemd-resolved.
+write_root_file "$root/etc/NetworkManager/conf.d/20-deckarium.conf" 0644 <<'NETWORK'
+[main]
+dns=systemd-resolved
+no-auto-default=*
 NETWORK
+write_root_file "$root/etc/NetworkManager/system-connections/wired.nmconnection" 0600 <<'NETWORK'
+[connection]
+id=Wired
+uuid=63346376-cebb-43c8-8b28-5065e7bae09a
+type=ethernet
+autoconnect=true
+
+[ethernet]
+
+[ipv4]
+method=auto
+
+[ipv6]
+method=auto
+may-fail=true
+NETWORK
+# The guest does not sleep: its suspend freezes every process until an input event arrives, which
+# nothing in the app asks for. The power key keeps logind's own answer, a clean power-off.
+write_root_file "$root/etc/systemd/sleep.conf.d/10-deckarium.conf" 0644 <<'SLEEP'
+[Sleep]
+AllowSuspend=no
+AllowHibernation=no
+AllowSuspendThenHibernate=no
+AllowHybridSleep=no
+SLEEP
+write_root_file "$root/etc/systemd/logind.conf.d/10-deckarium.conf" 0644 <<'LOGIND'
+[Login]
+HandleSuspendKey=ignore
+HandleHibernateKey=ignore
+HandleLidSwitch=ignore
+LOGIND
 write_root_file "$root/etc/systemd/system/serial-getty@ttyS0.service.d/autologin.conf" 0644 <<GETTY
 [Service]
 ExecStart=
 ExecStart=-/usr/bin/agetty --autologin $login_user --noclear %I \$TERM
 GETTY
-write_root_file "$root/etc/locale.gen" 0644 <<'LOCALE'
-en_US.UTF-8 UTF-8
-LOCALE
-write_root_file "$root/etc/locale.conf" 0644 <<'LOCALE'
-LANG=en_US.UTF-8
-LOCALE
+# A locale for every language Steam's first-start page offers (kernarium_system.py names them), so the
+# person's choice is always one the system has.
+python3 -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import kernarium_system as s
+print("\n".join(f"{locale} UTF-8" for locale in sorted(s.LOCALES)))' "$here/overlay/usr/local/libexec" |
+	write_root_file "$root/etc/locale.gen" 0644
 in_root locale-gen
+# The root is read-only: the storage stage makes both targets in /run/kernarium before systemd starts,
+# from the choices kept on the data disk (kernarium_system.py).
+sudo -n ln -sfn /run/kernarium/localtime "$root/etc/localtime"
+sudo -n ln -sfn /run/kernarium/locale.conf "$root/etc/locale.conf"
 units=$(grep -v '^#' "$here/enabled-units.txt" | grep -v '^$' | tr '\n' ' ')
 # shellcheck disable=SC2086
 sudo -n systemctl --root="$root" enable $units
@@ -143,6 +180,10 @@ sudo -n ln -sfn /run/systemd/resolve/stub-resolv.conf "$root/etc/resolv.conf"
 sudo -n rm -f "$root/etc/machine-id" "$root/var/lib/dbus/machine-id"
 sudo -n ln -s /var/lib/dbus/machine-id "$root/etc/machine-id"
 sudo -n systemctl --root="$root" mask getty@tty1.service
+# Nothing here keeps users in a database of its own: every name is in /etc/passwd and /etc/group. The
+# user database daemon is otherwise started by the first name lookup of nsswitch's `systemd` entry, and
+# then answers every later one through helper processes, a second of an emulated guest's start-up.
+sudo -n systemctl --root="$root" mask systemd-userdbd.socket systemd-userdbd.service
 
 # First-party guest programs are compiled offline in the
 # prepared builder root, whose libraries are exactly the ones this image ships.

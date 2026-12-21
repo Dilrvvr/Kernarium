@@ -31,6 +31,11 @@ Rules every test follows:
 - Tooling tests run tools against fixtures rather than grepping tracked source
   or restating values another file owns; guest shell run on the host gets stubs
   for host-wide commands such as `sync`.
+- A tooling test that reads the repository judges the files Git lists
+  (`tests/tooling/support/tracked_tree.py`), never a directory walk that meets
+  ignored files, and a test that resolves build settings states every local
+  setting on the command line: a checkout with ignored local files gives the
+  verdict of a clean worktree of the same commit.
 - Unit tests keep scratch under `tests/unit/scratch/` (or `$TMPDIR` for Unix
   sockets so paths fit `sun_path`), take data paths as registration arguments,
   and assert with `tests/unit/require/require.hpp`. Shell tooling tests receive
@@ -88,6 +93,14 @@ and `macos-unit-tsan`/`unit-tsan`, instrumenting Objective-C++ too). Sanitized
 tests take a free native window via
 `tests/unit/memory/native_window_test_support.hpp`; AddressSanitizer ignores
 `mlock()`, so wired-RAM cases report unsupported there.
+
+Unit tests that open hardware video sessions (the video encoder and decoder
+tests and the other users that
+[`tests/support/video`](../tests/support/video/README.md) lists) take a lock
+of the user account, so the gates of different worktrees on one host run them in
+turn; the encoder's capability cache test discovers on the host once and runs
+its other cases over a scripted host, and `platform-video-encoder-cache-stand-in`
+runs them where no session can be opened.
 
 The `unit-gpu` test preset owns GPU workflow test selection (`uml_add_gpu_unit_test`
 requires a `gpu-` prefix; presets inheriting `unit-gpu` must not override its
@@ -159,7 +172,17 @@ production switches. Guests reach no host listener
 The serial harness boots each guest through the launcher's per-run initramfs
 and the [harness session](../tools/rootfs/boot-ramdisk/README.md#harness-session),
 keeping the emulator in the harness's process group with a watchdog so signals
-and timeouts always end the guest. Single-program guest checks run through
+and timeouts always end the guest. An emulator that printed its stop line and
+stays in `ps` state E for ten seconds, one still in that state after a stop
+request, and any emulator that stays in it for ten seconds, with its parent or
+without, is reported as its own error (`EmulatorExitStuck`) and sent no kill.
+No runner that starts an emulator (the guest harness, the Android test
+launcher, the GPU guest and CTS runners, `tools/boot_android.py`) starts one
+while it lasts: a process in the kernel's exit holds what the next guest
+needs, and the error asks for a restart of the host first. A stop asks the
+launcher to settle the host's GPU work, which takes up to five seconds,
+before the harness ends it by force. Single-program guest
+checks run through
 `tests/integration/support/run_guest_probe.py`. Override a kernel only as a
 whole matching bundle via `UML_MAINLINE_618_KERNEL_ARTIFACT_DIR`; never
 override individual files.
@@ -234,10 +257,37 @@ counts them and refuses a short store; `--leave-device-reports` runs anyway,
 and only `--move-device-reports` archives and clears the reports outside
 checkouts before starting). A tool that counts ends with exit status 10,
 printed with the refusal, when a kind is short and nothing was moved, and the
-iPad automation watch records it and stops instead of retrying. Android
+iPad automation watch records it and stops instead of retrying. The Android
+runner and the CTS device worker also ask the UI automation host for a system
+alert right before they install and before every launch, a test guest's erase
+included, and stop when one is up, naming only its kind. A question follows
+another only when a wait, an install or a move of the report store separates
+them. A host that cannot be asked is said, and the run goes on; a worker that
+is ending gives its erase's question a few seconds and leaves the guest
+unerased when none comes. The worker renews its lease before each device
+command that question makes, through
+`KERNARIUM_AUTOMATION_BEFORE_DEVICE_COMMAND`, which the automation script
+reads for one-shot commands only (`build`, `start` and `watch` ignore it and
+do not pass it on). `iproxy` and the report mover start only
+for a device on this Mac's USB cable, which the mover's check reads again after
+the reports are copied
+([alert check](../tests/integration/support/ios_device_alert.py)). Android
 recovery checks use a fresh disposable bundle with
 `TEST_RUNNER_KERNARIUM_ANDROID_BOOT_MODE=recovery`; never run wipe checks
 against an existing user bundle.
+
+A device cabled to another Mac is reached through a device route: an
+executable that `UML_IOS_DEVICE_ROUTE` names (the site's own, kept outside the
+repository). Set, every devicectl call of the runners goes through it as
+devicectl's own words and returns devicectl's own shapes
+([`ios_device.py`](../tests/integration/support/ios_device.py)); unset, the
+runners call devicectl as before. The device then reports the transport
+`route`, so `iproxy`, the report mover (`--move-device-reports`) and the JIT
+debugger refuse it. The summaries of the Android and Linux device runners carry
+`device_route` and name the wall-clock fields that include the route's own
+latency (`seconds`, and the Android runner's `boot_seconds` and
+`waited_for_active_seconds`); those rows are not comparable with unrouted rows.
+Times the guest measures itself are unaffected.
 
 `KernariumTests` runs on an iPad (reference, all pass), in the iOS Simulator
 (`Kernarium/scripts/run-ios-simulator-tests.sh` for UI tests and for
@@ -299,9 +349,12 @@ xcodebuild test -project Andarium/Andarium.xcodeproj -scheme Andarium \
   folder's membership in each application and preview target, Send
   feedback settings, the absence of any Bluetooth setting, the AltStore
   configuration (`andarium-altstore-configuration`), copy-mode document
-  pickers, Release archive checks (`andarium-release-archive`), and the iOS
-  JIT debugger (`run_ios_device_android.py --engine jit` is the device JIT
-  lane).
+  pickers, the iPad's number pads (`andarium-number-pad-keyboards`), the Metal
+  shader cache's launch call in both applications
+  (`andarium-metal-shader-cache-launch`), the start's uncaught-exception
+  handler (`andarium-uncaught-exception-note`), Release archive checks
+  (`andarium-release-archive`), and the iOS JIT debugger
+  (`run_ios_device_android.py --engine jit` is the device JIT lane).
 
 ### UI automation on a device
 
@@ -410,16 +463,29 @@ The full LTP campaign is opt-in and runs only on the gadget or JIT engines.
 `tests/integration/ltp/verified-tests.tsv` and `disabled-tests.tsv` are the
 exact manifests; a disabled case is an intentional product or kernel-policy
 exclusion, and a kernel feature is never enabled solely to raise the count.
-The runner uses `/opt/ltp` from `rootfs.erofs` and the kernel bundle's
-`modules.builtin` (the shipped kernels have `CONFIG_MODULES=n`). Case bounds
-are sized on the gadget engine and scaled for `--engine jit`, which compiles
-every exec'd process from scratch
+The runner boots the LTP root image of the release that
+[`ltp-release.env`](../tools/rootfs/ltp-release.env) pins, built by the
+[arm64](../tools/rootfs/ltp-arm64/README.md) or
+[x86-64](../tools/rootfs/ltp-x86_64/README.md) producer and found in the image
+store `.build/rootfs/ltp-<arch>` (`--rootfs` or the CMake variable
+`UML_LTP_ROOTFS` chooses another image), checks that its `/opt/ltp` is that
+release, and uses the kernel bundle's `modules.builtin` (the shipped kernels
+have `CONFIG_MODULES=n`). A row's expectation names what its case must report:
+`pass`, `pass-with-skip` (with `skipped=N`), `skip`, or an exemption the reason
+explains. Case bounds are sized on the gadget engine and scaled for
+`--engine jit`, which compiles every exec'd process from scratch
 ([cold code](../darwin/cpu/arm64/jit/README.md#cold-code)); the factor is
-recorded in the results. `--guest-arch x86_64` runs the manifests on the
-[x86-64 LTP rootfs](../tools/rootfs/ltp-x86_64/README.md) with the overrides in
-`tests/integration/ltp/x86_64/`, which exist only where that userspace or the
-x86 ABI changes a case's outcome. `python3 tests/integration/ltp/run_guest_ltp.py
---help` lists the options.
+recorded in the results. `--guest-arch x86_64` runs the manifests on the x86-64
+root image with the overrides in `tests/integration/ltp/x86_64/`, which exist
+only where that userspace or the x86 ABI changes a case's outcome.
+`python3 tests/integration/ltp/run_guest_ltp.py --help` lists the options.
+
+A new LTP release or kernel is checked against the previous one with
+`python3 tests/integration/ltp/compare_ltp_results.py --strict OLD NEW` on two
+`--results-dir` outputs of the same architecture and engine. It refuses a
+partial, stale or mismatched campaign (exit status 2), lists every case whose
+outcome, counts or coverage changed, and with `--strict` exits 1 on a
+regression, a lost case, or a count change for the worse.
 
 ## CPU instruction tests
 
@@ -428,7 +494,9 @@ Instruction semantics belong to the corpora, each owned by its README:
 [`a64-instruction-coverage.md`](a64-instruction-coverage.md), representative
 cases rather than exhaustive variant proof),
 [AArch32](../tests/unit/arm64/aarch32_corpus/README.md) and
-[x86-64](../tests/unit/x86_64/corpus/README.md). Engine behavior the corpus
+[x86-64](../tests/unit/x86_64/corpus/README.md). Instructions no Apple host
+runs (non-streaming SVE, SM3, SM4, LOR, RNDR) have observed results in the
+[native oracle archives](../tests/unit/arm64/native_oracle/README.md). Engine behavior the corpus
 cannot hold has focused tests whose headers say what they check
 (`ctest -N -R '^arm64-'`); AArch32 JIT tests exist only on macOS. A guest
 `SIGILL` is a correctness blocker in every suite.
@@ -547,11 +615,19 @@ test device. A release is qualified with every row of the list except the
   (a run may raise that hold, never lower it), and again reads nominal as the
   launch is prepared, or holds again; a guest serves a bounded time and
   the rest of its row continues in a new one. The run needs a lease command and
-  a thermal command, and gives the device nothing more once the lease is lost. A Mac folder and a device folder merge into the release
-  verdict. A row the device cannot take (lease, locked, too warm, a system
-  alert, a camera that is not shared, a report store without free slots) is
+  a thermal command, and gives the device nothing more once the lease is lost.
+  The guest's adb reaches the device through iproxy over USB, or, for a device
+  that is not on this Mac's USB, through the program `--device-relay` names (run
+  as `PROGRAM DEVICE PORT`, listening on that loopback port itself; the USB-cable
+  refusal is iproxy's and is not made for it). A test guest starts in English
+  (`--device-language` names another), because the product starts a fresh guest
+  in the device's first language and the suite's UI selectors are English text.
+  A Mac folder and a device folder merge into the release verdict. A row the
+  device cannot take (lease, locked, too warm, a system alert, a camera that is
+  not shared, a report store without free slots) is
   reported NOT RUN with the reason, and the release is INCOMPLETE, as it is while
-  a test guest is left on the device. The device report options and the
+  a test guest is left on the device; when the device refused its erase the
+  report says why, and the worker runs no later row. The device report options and the
   report-slot exit status are those of the other device runners.
 - A failure that `cts/known-failures.tsv` does not excuse runs alone twice; if it
   fails both times, the campaign fails. A failure any attempt saw is one,
@@ -573,7 +649,11 @@ owns all cache variables, `ctest -N -L android` lists the suites, and each
 `run_android_*.py` docstring and `--help` owns its checks and options (and
 matching `android17-*` tooling tests run without a guest; the Java ones need the
 [host JDK](../dependencies/README.md#host-prerequisites), and
-`run_android_orientation.py` needs a JDK's `keytool` and `jarsigner`).
+`run_android_orientation.py` needs a JDK's `keytool` and `jarsigner`). The two
+mutation tests `android17-icon-renderer` and `android17-app-shortcuts-command`
+run as CTest shards named `<test>-shard<N>` (`--shard INDEX/COUNT`; `--list`
+prints a shard's cases and runs nothing), and `android17-mutation-shards` holds
+that the registered shards together run every case once.
 
 The `macos-android17` preset with `UML_BUILD_INTEGRATION_TESTS=ON` registers
 the Android suites without the Linux launcher or its rootfs.

@@ -17,7 +17,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  1 file changed, 6 insertions(+)
 
 diff --git a/AndroidManifest.xml b/AndroidManifest.xml
-index 8eb4f85e0daa22ccda1d9b96abb277ba2af22088..f04c7a0f9a4695c63b5fa253527ce0adc056f91b 100644
+index 904d33195fe732516f090396600d0633fedbe89f..a7db1f86b4e6158969aa42edae771a0909f10617 100644
 --- a/AndroidManifest.xml
 +++ b/AndroidManifest.xml
 @@ -315,6 +315,7 @@
@@ -60,7 +60,7 @@ index 8eb4f85e0daa22ccda1d9b96abb277ba2af22088..f04c7a0f9a4695c63b5fa253527ce0ad
                    android:excludeFromRecents="true"
                    android:permission="android.permission.MANAGE_USB"
                    android:exported="true">
-@@ -5666,6 +5671,7 @@
+@@ -5658,6 +5663,7 @@
  
          <activity
              android:name="Settings$WifiCallingDisclaimerActivity"

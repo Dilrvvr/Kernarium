@@ -33,6 +33,7 @@ _start:
 	vrsqrtps wide_root_inputs(%rip), %ymm8
 	hlt
 
+uml_corpus_text_end:
 	.balign 16
 largest:
 	.long 0x7f7fffff

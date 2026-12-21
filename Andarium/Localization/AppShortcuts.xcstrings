@@ -3,6 +3,15 @@
   "strings" : {
     "Open ${target} in ${applicationName}" : {
       "localizations" : {
+        "ar" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "فتح ${target} في ${applicationName}",
+              "فتح تطبيق Android في ${applicationName}"
+            ]
+          }
+        },
         "en" : {
           "stringSet" : {
             "state" : "translated",

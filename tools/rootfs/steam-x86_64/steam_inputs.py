@@ -37,6 +37,9 @@ ARCH_DAY = re.compile(r"^[0-9]{4}/[0-9]{2}/[0-9]{2}$")
 TIMESTAMP = re.compile(r"^[0-9]{8}T[0-9]{6}Z$")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
 FINGERPRINT = re.compile(r"^[0-9A-F]{40}$")
+# The package lists whose names make the image's root; `builder` adds only the packages the builder root
+# needs on top of them, and `first` names what is installed in a transaction before the rest.
+IMAGE_LISTS = ("base", "desktop", "fonts")
 PACKAGE_NAME = re.compile(r"[a-z0-9@_+][a-z0-9@._+-]*")
 # The Debian packages that run pacman on the build host. The host has no pacman and nothing is installed
 # on it: they are unpacked into the build's own work directory. makepkg only supplies libmakepkg, which
@@ -121,6 +124,16 @@ def package_list(name: str, directory: Path = PACKAGES) -> list[str]:
             names.append(line)
     if len(set(names)) != len(names):
         raise ValueError(f"packages/{name}.txt repeats a package")
+    return names
+
+
+def image_packages(directory: Path | None = None) -> list[str]:
+    """The names of the image's root: the lists in `IMAGE_LISTS`, each package in one of them only."""
+    names: list[str] = []
+    for name in IMAGE_LISTS:
+        names += package_list(name) if directory is None else package_list(name, directory)
+    if len(set(names)) != len(names):
+        raise ValueError(f"a package is in two of the lists {', '.join(IMAGE_LISTS)}")
     return names
 
 

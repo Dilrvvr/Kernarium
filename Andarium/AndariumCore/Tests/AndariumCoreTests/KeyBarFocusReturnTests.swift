@@ -5,25 +5,26 @@ import Testing
 @testable import AndariumCore
 
 // Where VoiceOver's focus goes as Settings closes over the key bar (`KeyBarFocusReturn`): asked for once the
-// sheet is gone, asked for again only where VoiceOver landed on the display, ended by any other landing, and
-// never by a time.
+// sheet is gone, asked once, ended by any landing and by its time, and holding the display out meanwhile.
 struct KeyBarFocusReturnTests {
-    private func asked(_ asks: Int = 1) -> KeyBarFocusReturn {
+    private func asked() -> KeyBarFocusReturn {
         var focus = KeyBarFocusReturn()
         focus.closing(canAsk: true)
         _ = focus.closed(canAsk: true)
-        for _ in 1..<asks { _ = focus.landed(.display) }
         return focus
     }
 
     @Test func theSheetsGoingHoldsTheDisplayAndItsEndAsksForTheKey() {
         var focus = KeyBarFocusReturn()
         #expect(!focus.keeps)
+        #expect(!focus.asking)
         focus.closing(canAsk: true)
         #expect(focus.keeps)
+        #expect(!focus.asking, "nothing is asked while the sheet goes")
         #expect(focus.state == .closing)
         #expect(focus.closed(canAsk: true) == .ask)
-        #expect(focus.state == .asking(1))
+        #expect(focus.state == .asking)
+        #expect(focus.asking)
         #expect(focus.keeps)
     }
 
@@ -37,6 +38,7 @@ struct KeyBarFocusReturnTests {
         var earlier = asked()
         earlier.closing(canAsk: false)
         #expect(!earlier.keeps)
+        #expect(!earlier.asking)
     }
 
     @Test func somethingThatTookTheSheetsPlaceMeanwhileMeansNoRequest() {
@@ -44,57 +46,69 @@ struct KeyBarFocusReturnTests {
         focus.closing(canAsk: true)
         #expect(focus.closed(canAsk: false) == nil)
         #expect(!focus.keeps)
+        #expect(!focus.asking)
     }
 
     @Test func theLandingTheSystemMakesAsTheSheetGoesIsWaitedOut() {
         var focus = KeyBarFocusReturn()
         focus.closing(canAsk: true)
-        #expect(focus.landed(.display) == nil)
+        focus.landed(.display)
         #expect(focus.keeps)
+        #expect(focus.state == .closing)
         #expect(focus.closed(canAsk: true) == .ask)
     }
 
     @Test func aLandingElsewhereWhileTheSheetGoesIsThePersonsAndEndsIt() {
         var focus = KeyBarFocusReturn()
         focus.closing(canAsk: true)
-        #expect(focus.landed(.elsewhere) == nil)
+        focus.landed(.elsewhere)
         #expect(!focus.keeps)
         #expect(focus.closed(canAsk: true) == nil)
     }
 
-    @Test func aLandingOnTheKeyOrAnywhereElseEndsTheRequestAndTheHold() {
-        var focus = asked()
-        #expect(focus.landed(.elsewhere) == nil)
-        #expect(!focus.keeps)
-        // And nothing is asked for what lands after.
-        #expect(focus.landed(.display) == nil)
-        #expect(focus.landed(.elsewhere) == nil)
-        #expect(!focus.keeps)
-    }
-
-    @Test func aLandingOnTheDisplayAsksAgainUpToTheBoundAndThenLeavesTheFocusAlone() {
-        var focus = asked()
-        for ask in 2...KeyBarFocusReturn.asks {
-            #expect(focus.landed(.display) == .ask, "ask \(ask)")
-            #expect(focus.state == .asking(ask))
+    @Test func anyLandingAfterTheAskEndsTheRequestAndTheHoldAndIsNotAnswered() {
+        for landing in [KeyBarFocusReturn.Landing.elsewhere, .display] {
+            var focus = asked()
+            focus.landed(landing)
+            #expect(!focus.keeps, "\(landing)")
+            #expect(!focus.asking, "\(landing)")
+            // And nothing is asked for what lands after.
+            focus.landed(.display)
+            focus.landed(.elsewhere)
+            #expect(focus.state == .idle)
         }
-        #expect(focus.landed(.display) == nil)
-        #expect(!focus.keeps)
-        #expect(focus.landed(.display) == nil)
     }
 
-    @Test func aLandingElsewhereAfterTheDisplayEndsTheAsking() {
+    @Test func theTimeEndsARequestNoLandingAnswered() {
         var focus = asked()
-        #expect(focus.landed(.display) == .ask)
-        #expect(focus.landed(.elsewhere) == nil)
-        #expect(!focus.keeps)
-        #expect(focus.landed(.display) == nil, "no further ask once the key or the person has the focus")
+        focus.expired()
+        #expect(focus.state == .idle)
+        #expect(!focus.keeps, "the display is back in reach")
+        #expect(!focus.asking, "the bar's focus state is released")
+        // A late landing is the person's.
+        focus.landed(.display)
+        #expect(focus.state == .idle)
+    }
+
+    @Test func theTimeEndsOnlyARequestThatWasAsked() {
+        var idle = KeyBarFocusReturn()
+        idle.expired()
+        #expect(idle.state == .idle)
+        var closing = KeyBarFocusReturn()
+        closing.closing(canAsk: true)
+        closing.expired()
+        #expect(closing.state == .closing, "the sheet is still going; nothing was asked")
+    }
+
+    @Test func theBoundIsTwoSeconds() {
+        #expect(KeyBarFocusReturn.bound == .seconds(2))
     }
 
     @Test func landingsBeforeAnyRequestAreNotAnswered() {
         var focus = KeyBarFocusReturn()
         for landing in [KeyBarFocusReturn.Landing.display, .elsewhere] {
-            #expect(focus.landed(landing) == nil)
+            focus.landed(landing)
+            #expect(focus.state == .idle)
             #expect(!focus.keeps)
         }
     }
@@ -105,19 +119,69 @@ struct KeyBarFocusReturnTests {
         closing.ended()
         #expect(!closing.keeps)
         #expect(closing.closed(canAsk: true) == nil)
-        var asking = asked(2)
+        var asking = asked()
         asking.ended()
         #expect(!asking.keeps)
-        #expect(asking.landed(.display) == nil)
+        #expect(!asking.asking)
     }
 
-    @Test func eachCloseStartsAnewWithAllItsAsks() {
-        var focus = asked(KeyBarFocusReturn.asks)
-        #expect(focus.landed(.display) == nil)
+    /// Settings' row for Android's accessibility page dismisses the sheet and opens the page in one action:
+    /// the sheet's going may come before or after the page's opening, and neither asks for the key.
+    @Test func aPageOpeningOnTheDisplayAsksForNoKeyWhicheverComesFirst() {
+        // The sheet starts to go, and then the page opens.
+        var sheetFirst = KeyBarFocusReturn()
+        sheetFirst.closing(canAsk: true)
+        #expect(sheetFirst.keeps)
+        sheetFirst.openingOnDisplay()
+        #expect(!sheetFirst.keeps, "the display takes the focus as the page opens")
+        #expect(sheetFirst.closed(canAsk: true) == nil)
+        #expect(!sheetFirst.asking)
+        // The page opens, and then the sheet starts to go.
+        var pageFirst = KeyBarFocusReturn()
+        pageFirst.openingOnDisplay()
+        pageFirst.closing(canAsk: true)
+        #expect(!pageFirst.keeps)
+        #expect(pageFirst.closed(canAsk: true) == nil)
+        #expect(!pageFirst.asking)
+        // An ask that was made ends with it.
+        var asking = asked()
+        asking.openingOnDisplay()
+        #expect(!asking.keeps && !asking.asking)
+    }
+
+    @Test func aPageOpeningEndsWithItsCloseAndTheNextCloseAsksAsBefore() {
+        for pageFirst in [true, false] {
+            var focus = KeyBarFocusReturn()
+            if pageFirst {
+                focus.openingOnDisplay()
+                focus.closing(canAsk: true)
+            } else {
+                focus.closing(canAsk: true)
+                focus.openingOnDisplay()
+            }
+            #expect(focus.closed(canAsk: true) == nil)
+            focus.closing(canAsk: true)
+            #expect(focus.closed(canAsk: true) == .ask, "page first: \(pageFirst)")
+            #expect(focus.asking)
+        }
+        // Covering the display forgets a page that no close followed.
+        var covered = KeyBarFocusReturn()
+        covered.openingOnDisplay()
+        covered.ended()
+        covered.closing(canAsk: true)
+        #expect(covered.closed(canAsk: true) == .ask)
+    }
+
+    @Test func eachCloseStartsAnewWithItsAsk() {
+        var focus = asked()
+        focus.landed(.elsewhere)
         #expect(!focus.keeps)
         focus.closing(canAsk: true)
         #expect(focus.closed(canAsk: true) == .ask)
-        #expect(focus.state == .asking(1))
-        #expect(focus.landed(.display) == .ask)
+        #expect(focus.state == .asking)
+        var timedOut = asked()
+        timedOut.expired()
+        timedOut.closing(canAsk: true)
+        #expect(timedOut.closed(canAsk: true) == .ask)
     }
 }

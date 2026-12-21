@@ -4,6 +4,12 @@
     "%@ %@ is out. You have %@." : {
       "comment" : "The application's name, the offered version as \"1.1 (16)\", the installed version as \"1.0 (15)\".",
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "صدر ⁨%@⁩ ⁨%@⁩. الإصدار المثبت لديك هو ⁨%@⁩."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -32,6 +38,12 @@
     },
     "Check for Updates" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "التحقق من وجود تحديثات"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -60,6 +72,12 @@
     },
     "Checks once a day. Sends no account, identifier or usage data." : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يتحقق مرة في اليوم. لا يرسل أي بيانات للحساب أو المعرّفات أو الاستخدام."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -88,6 +106,12 @@
     },
     "Done" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تم"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -116,6 +140,12 @@
     },
     "Download App File" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تنزيل ملف التطبيق"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -144,6 +174,12 @@
     },
     "Download the app file." : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تنزيل ملف التطبيق."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -172,6 +208,12 @@
     },
     "Get Update" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "الحصول على التحديث"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -200,6 +242,12 @@
     },
     "How to update" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "كيفية التحديث"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -228,6 +276,12 @@
     },
     "Install it with the same app or computer and the same Apple ID as before." : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تثبيته بالتطبيق أو الكمبيوتر نفسه وباستخدام Apple ID نفسه كما في السابق."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -256,6 +310,12 @@
     },
     "Installed" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "مثبت"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -285,6 +345,12 @@
     "Later" : {
       "comment" : "VoiceOver's name for the close button of the update card.",
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لاحقًا"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -313,6 +379,12 @@
     },
     "Open Release Page" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "فتح صفحة الإصدار"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -341,6 +413,12 @@
     },
     "Released" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تاريخ الإصدار"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -369,6 +447,12 @@
     },
     "Requires" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يتطلب"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -397,6 +481,12 @@
     },
     "Size" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "الحجم"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -425,6 +515,12 @@
     },
     "Skip This Version" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تخطي هذا الإصدار"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -453,6 +549,12 @@
     },
     "Update Available" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يتوفر تحديث"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -481,6 +583,12 @@
     },
     "Update available" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يتوفر تحديث"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -510,6 +618,12 @@
     "Update with %@" : {
       "comment" : "%@ is the name of a sideloading app, AltStore or SideStore: a proper name.",
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "التحديث عبر ⁨%@⁩"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -538,6 +652,12 @@
     },
     "Updates" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "التحديثات"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -566,6 +686,12 @@
     },
     "Use the same Apple ID and app as before to keep your virtual machine." : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "للحفاظ على جهازك الافتراضي، يلزم استخدام Apple ID والتطبيق نفسيهما كما في السابق."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -595,6 +721,12 @@
     "Version %@" : {
       "comment" : "%@ is a version as \"1.1 (16)\".",
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "الإصدار ⁨%@⁩"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -624,6 +756,12 @@
     "iOS %@ or later" : {
       "comment" : "%@ is the lowest iOS version, as \"26.0\".",
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "‏⁨iOS ⁨%@⁩⁩ أو أحدث"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",

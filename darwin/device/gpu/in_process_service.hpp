@@ -54,9 +54,24 @@ struct InProcessGpuOptions {
     /* The most device memory a Venus guest may allocate, counted against
      * everything the host GPU holds for this process, or zero for no bound. */
     std::uint64_t deviceMemoryLimit {};
+    /* Whether the host's Vulkan driver may advertise ray tracing to the guest,
+     * on a GPU that has the hardware. */
+    bool allowRayTracing {};
+    /* Whether the guest orders its graphics work across contexts with
+     * explicit fences (an Android guest's EGL native fences), so the service
+     * may set aside the commands of a context that holds several unfinished
+     * fences and serve the other contexts meanwhile. A guest that relies on
+     * the host serving commands in the order it queued them must leave it
+     * off (README, "Busy Virgl contexts"). */
+    bool parkBusyContexts {};
     /* What the display tells its guest it can show (Display::setColourOptions):
      * the sRGB display unless a test launcher states otherwise. */
     DisplayColourOptions colour {};
+    /* The run states W, the wide-colour switch of the application: the display
+     * tells its guest the Display P3 gamut and offers it the 10-bit scanout
+     * formats (wideRunColourOptions). Without it the display is what `colour`
+     * says. */
+    bool wideColour{};
 };
 
 /* The device memory budget and what the process holds against it. */

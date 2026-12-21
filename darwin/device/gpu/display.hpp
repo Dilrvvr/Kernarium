@@ -237,6 +237,17 @@ public:
     /* A new guest boot seeds presentation from the latest settled host
      * geometry while retaining the configured host-to-guest policy. */
     virtual void resetGuestSession() noexcept {}
+    /* Waits, for at most `timeout`, until the display has no frame on the
+     * host GPU; whether it has none. It stops nothing. The process's end that
+     * unwinds no destructor calls it so that the host's kernel has no
+     * presentation command buffer left to finish; a display that presents
+     * through no queue of its own has none. */
+    [[nodiscard]] virtual bool settleFrames(
+        std::chrono::milliseconds timeout) noexcept
+    {
+        (void)timeout;
+        return true;
+    }
     /* Serialize a guest config notification against the beginning of an
      * interactive host transition. A successful claim remains held until the
      * transport calls releaseResizeNotification(). */
@@ -460,7 +471,8 @@ protected:
 
 private:
     /* The colour options in one word: bit 0 W, 1 E, 2 offers the 10-bit
-     * formats, 3 passes low headroom, 4-5 the transfer, 8-15 CV. */
+     * formats, 3 passes low headroom, 4-5 the transfer, 6 a run that states
+     * W, 8-15 CV. */
     static constexpr std::uint32_t packColour(
         const DisplayColourOptions& options) noexcept
     {
@@ -468,6 +480,7 @@ private:
         return (capability.wide ? 1U : 0U) | (capability.hdr ? 2U : 0U) |
             (options.test.offerScanout10Bit ? 4U : 0U) |
             (options.test.allowLowHeadroom ? 8U : 0U) |
+            (options.wideRun ? 64U : 0U) |
             (static_cast<std::uint32_t>(capability.transfer) << 4U) |
             (static_cast<std::uint32_t>(capability.luminanceCode) << 8U);
     }
@@ -485,6 +498,7 @@ private:
                 .offerScanout10Bit = (word & 4U) != 0,
                 .allowLowHeadroom = (word & 8U) != 0,
             },
+            .wideRun = (word & 64U) != 0,
         };
     }
 

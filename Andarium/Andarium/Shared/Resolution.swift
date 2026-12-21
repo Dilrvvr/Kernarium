@@ -38,7 +38,7 @@ enum ResolutionWords {
     /// Words joined by a no-break space and a middle dot, so a line breaks
     /// after the dot and not before it.
     static func joined(_ parts: [String]) -> String {
-        parts.joined(separator: "\u{00A0}\u{00B7} ")
+        MixedDirectionText.line(parts, separator: "\u{00A0}\u{00B7} ")
     }
 
     /// A choice's line in the sheet: the density, then the end's name where
@@ -79,7 +79,8 @@ struct DisplayAreaProbe: View {
                 WindowReader {
                     window = $0
                     model.screenDidChange(
-                        nativeScale: $0.nativeScale, maximumFramesPerSecond: $0.maximumFramesPerSecond)
+                        nativeScale: $0.nativeScale, maximumFramesPerSecond: $0.maximumFramesPerSecond,
+                        displayGamutIsP3: $0.displayGamutIsP3)
                     publish()
                 }
             }
@@ -114,9 +115,15 @@ struct WindowReading: Equatable {
     var nativeScale = 1.0
     /// The most frames a second the window's screen shows.
     var maximumFramesPerSecond = 60
+    /// The window's screen has a Display P3 gamut.
+    var displayGamutIsP3 = false
     var topInset: CGFloat = 0
     var bottomInset: CGFloat = 0
     var isPhone = false
+
+    /// Whether a screen of this gamut shows Display P3: the P3 gamut and no other; a screen that does not say is
+    /// a standard one. Every read of a screen's gamut goes through it.
+    static func showsDisplayP3(_ gamut: UIDisplayGamut) -> Bool { gamut == .P3 }
 }
 
 private struct WindowReader: UIViewRepresentable {
@@ -138,6 +145,21 @@ private final class WindowReadingView: UIView {
     var report: (@MainActor (WindowReading) -> Void)?
     private var reported: WindowReading?
 
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        // A screen's gamut can change under the window (the display's colour mode, an external display's
+        // profile) without the window moving: the reading follows the trait, so that the offer of wide
+        // color and the choice a start asks with are the screen's now.
+        registerForTraitChanges([UITraitDisplayGamut.self]) { (view: WindowReadingView, _) in
+            view.update()
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not used")
+    }
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
         update()
@@ -158,6 +180,7 @@ private final class WindowReadingView: UIView {
         let reading = WindowReading(
             nativeScale: Double(scene.screen.nativeScale),
             maximumFramesPerSecond: scene.screen.maximumFramesPerSecond,
+            displayGamutIsP3: WindowReading.showsDisplayP3(scene.screen.traitCollection.displayGamut),
             topInset: window.safeAreaInsets.top, bottomInset: window.safeAreaInsets.bottom,
             isPhone: UIDevice.current.userInterfaceIdiom == .phone)
         guard reading != reported else { return }

@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Replaces the package's entry. polkit grants every request of the session (49-deckarium.rules), so
+# no prompt ever needs the agent that would show it.
+[Desktop Entry]
+Type=Application
+Name=PolicyKit Authentication Agent
+Hidden=true

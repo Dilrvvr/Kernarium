@@ -3,6 +3,12 @@
   "strings" : {
     "CFBundleDisplayName" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -37,6 +43,12 @@
     },
     "CFBundleName" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -71,6 +83,12 @@
     },
     "NSCameraUsageDescription" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يستخدم Andarium الكاميرا فقط عند تشغيل «الكاميرا»، لتتمكن التطبيقات في الجهاز الافتراضي من استخدامها."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -105,6 +123,12 @@
     },
     "NSFaceIDUsageDescription" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يستخدم Andarium ميزة Face ID فقط عند تشغيل «Face ID في Android»، لتتمكن التطبيقات في الجهاز الافتراضي من التحقق من هويتك."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -139,6 +163,12 @@
     },
     "NSLocalNetworkUsageDescription" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تستخدم التطبيقات التي تعمل في Andarium هذا الإذن للاتصال بالأجهزة على شبكتك المحلية. الوصول إلى الإنترنت لا يتطلبه."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -173,6 +203,12 @@
     },
     "NSLocationWhenInUseUsageDescription" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يشارك Andarium موقع هذا الجهاز فقط عند تشغيل «الموقع»، لتتمكن التطبيقات في الجهاز الافتراضي من استخدامه."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -207,6 +243,12 @@
     },
     "NSMicrophoneUsageDescription" : {
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يسجّل Andarium الصوت من الميكروفون فقط عند تشغيل «الميكروفون»، لتتمكن التطبيقات في الجهاز الافتراضي من استخدامه."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",

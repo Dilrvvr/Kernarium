@@ -10,6 +10,9 @@ import UIKit
 /// as one small group.
 struct SessionView: View {
     @Environment(AppModel.self) private var model
+    /// The direction text reads in; the mock guest's own picture takes none
+    /// (`physicalSides()`).
+    @Environment(\.layoutDirection) private var readingDirection
     let mode: StartMode
 
     @State private var settings = false
@@ -78,9 +81,13 @@ struct SessionView: View {
                         .offset(x: plan.guest.minX - origin.x, y: plan.guest.minY - origin.y)
                     FoldSessionOverlay(
                         plan: plan, mode: mode, lit: screen != .off, actions: keyActions,
-                        keysLeading: model.sessionPreset.leftEdge)
+                        keysLeading: model.sessionPreset.leftEdge
+                    )
+                    .readingDirection(readingDirection)
                 }
                 .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+                // The plan's frames are the screen's own.
+                .physicalSides()
             }
             .ignoresSafeArea()
         } else {
@@ -97,24 +104,20 @@ struct SessionView: View {
                     // Android's screen gives way to the key bar, as the device's does.
                     .padding(.bottom, model.keyBarGivesRoom ? KeyBar.room(pad: model.keyBarPad) : 0)
             }
-            .overlay(alignment: .top) {
-                if model.session.showStats {
+            .overlay {
+                SessionHud {
                     StatsPill(
                         readout: model.session.readout, memoryMiB: guestModel.memoryMiB, recovery: mode == .recovery,
                         jit: model.runOnJit)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                        .padding(.top, StatsPlacement.capsuleTop(lift: model.hudLift))
-                        .allowsHitTesting(false)
+                } notices: {
+                    // The study screens draw the notices themselves (`NoticeStudy.swift`).
+                    switch NoticeStudy.current {
+                    case .notices: NoticeStudyColumn()
+                    case nil: SessionNoticesOverlay()
+                    }
                 }
             }
-            .overlay(alignment: .top) {
-                // The study screens draw the notices themselves (`NoticeStudy.swift`).
-                switch NoticeStudy.current {
-                case .notices: NoticeStudyColumn()
-                case nil: SessionNoticesOverlay()
-                }
-            }
-            .overlay { FaceIDOverlay() }
+            .overlay { UprightPasteCard() }
             .overlay {
                 if !model.keyBarShown {
                     SideKeysOverlay(
@@ -141,6 +144,13 @@ struct SessionView: View {
 
     @ViewBuilder
     private var guest: some View {
+        guestPicture
+            // Android's picture is drawn left to right in every language.
+            .physicalSides()
+    }
+
+    @ViewBuilder
+    private var guestPicture: some View {
         ZStack {
             if mode == .recovery {
                 GuestRecoveryScreen(state: $recovery, choose: chooseRecovery)

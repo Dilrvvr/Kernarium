@@ -54,6 +54,7 @@ struct DrawContext::Impl {
     VkPhysicalDeviceDeviceAddressCommandsFeaturesKHR address_commands = structure<VkPhysicalDeviceDeviceAddressCommandsFeaturesKHR>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEVICE_ADDRESS_COMMANDS_FEATURES_KHR);
     VkPhysicalDeviceMaintenance8FeaturesKHR maintenance8 = structure<VkPhysicalDeviceMaintenance8FeaturesKHR>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_8_FEATURES_KHR);
     VkPhysicalDeviceMaintenance10FeaturesKHR maintenance10 = structure<VkPhysicalDeviceMaintenance10FeaturesKHR>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_10_FEATURES_KHR);
+    VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR local_read = structure<VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR);
     VkPhysicalDeviceIndexTypeUint8FeaturesEXT index_uint8 = structure<VkPhysicalDeviceIndexTypeUint8FeaturesEXT>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INDEX_TYPE_UINT8_FEATURES_EXT);
     VkPhysicalDeviceLineRasterizationFeaturesKHR lines = structure<VkPhysicalDeviceLineRasterizationFeaturesKHR>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES_KHR);
     VkPhysicalDeviceProvokingVertexFeaturesEXT provoking = structure<VkPhysicalDeviceProvokingVertexFeaturesEXT>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_FEATURES_EXT);
@@ -135,6 +136,8 @@ DrawContext::DrawContext(bool legacy_vertex_input, bool pipeline_statistics,
         append(api.maintenance10);
     if (extra_extensions.index_type_uint8)
         append(api.index_uint8);
+    if (extra_extensions.dynamic_rendering_local_read)
+        append(api.local_read);
     *next = &api.lines;
     api.lines.pNext = &api.provoking;
     api.provoking.pNext = &api.xfb;
@@ -156,6 +159,9 @@ DrawContext::DrawContext(bool legacy_vertex_input, bool pipeline_statistics,
             "maintenance10 unavailable");
     require(!extra_extensions.index_type_uint8 || api.index_uint8.indexTypeUint8,
             "uint8 indices unavailable");
+    require(!extra_extensions.dynamic_rendering_local_read ||
+                api.local_read.dynamicRenderingLocalRead,
+            "dynamic rendering local read unavailable");
     if (legacy_vertex_input) {
         require(api.legacy.legacyVertexAttributes && api.vertex_input.vertexInputDynamicState &&
                     api.dynamic3.extendedDynamicState3ProvokingVertexMode &&
@@ -183,7 +189,8 @@ DrawContext::DrawContext(bool legacy_vertex_input, bool pipeline_statistics,
                         bool(api.provoking.transformFeedbackPreservesProvokingVertex),
                         bool(api.features.features.pipelineStatisticsQuery),
                         bool(api.vulkan11.multiviewGeometryShader),
-                        maintenance10_properties};
+                        maintenance10_properties,
+                        identity.properties.limits.framebufferColorSampleCounts};
     if (!pipeline_statistics)
         api.features.features.pipelineStatisticsQuery = VK_FALSE;
     require(!conditional_rendering || api.conditional.conditionalRendering,
@@ -213,6 +220,8 @@ DrawContext::DrawContext(bool legacy_vertex_input, bool pipeline_statistics,
         extensions.push_back(VK_KHR_MAINTENANCE_10_EXTENSION_NAME);
     if (extra_extensions.index_type_uint8)
         extensions.push_back(VK_EXT_INDEX_TYPE_UINT8_EXTENSION_NAME);
+    if (extra_extensions.dynamic_rendering_local_read)
+        extensions.push_back(VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME);
     if (legacy_vertex_input) {
         extensions.push_back(VK_EXT_LEGACY_VERTEX_ATTRIBUTES_EXTENSION_NAME);
         extensions.push_back(VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME);
@@ -1095,8 +1104,11 @@ DrawResult DrawContext::draw(const DrawConfig &config,
             "XFB query/counter requires ordinary primary-command capture");
     require(!config.pipeline_statistics || api.features.features.pipelineStatisticsQuery,
             "pipeline statistics unavailable");
-    require(!config.indirect_count || (config.indirect && api.vulkan12.drawIndirectCount &&
-                                       config.max_indirect_count <= 1),
+    // The draws are the lesser of the maximum and the count the GPU reads, so a
+    // maximum beyond the one fixture command is valid while the count is not.
+    require(!config.indirect_count ||
+                (config.indirect && api.vulkan12.drawIndirectCount &&
+                 (config.max_indirect_count <= 1 || *config.indirect_count <= 1)),
             "indirect count requires its feature and at most one fixture command");
     require(!config.conditional_value || api.conditional.conditionalRendering,
             "conditional rendering not enabled");
@@ -1469,6 +1481,19 @@ DrawResult DrawContext::draw(const DrawConfig &config,
         locations.sampleLocationsInfo.pSampleLocations = config.sample_locations.data();
         multisample.pNext = &locations;
     }
+    std::vector<VkSampleLocationEXT> pipeline_locations;
+    if (!config.dynamic_sample_locations.empty()) {
+        require(config.sample_locations.empty(),
+                "static and dynamic sample locations are exclusive");
+        pipeline_locations.assign(uint32_t(config.samples), VkSampleLocationEXT{0.5f, 0.5f});
+        locations.sampleLocationsEnable = VK_TRUE;
+        locations.sampleLocationsInfo = structure<VkSampleLocationsInfoEXT>(VK_STRUCTURE_TYPE_SAMPLE_LOCATIONS_INFO_EXT);
+        locations.sampleLocationsInfo.sampleLocationsPerPixel = config.samples;
+        locations.sampleLocationsInfo.sampleLocationGridSize = {1, 1};
+        locations.sampleLocationsInfo.sampleLocationsCount = pipeline_locations.size();
+        locations.sampleLocationsInfo.pSampleLocations = pipeline_locations.data();
+        multisample.pNext = &locations;
+    }
     VkPipelineColorBlendAttachmentState attachment{};
     attachment.colorWriteMask = 0xf;
     VkPipelineColorBlendStateCreateInfo blend = structure<VkPipelineColorBlendStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO);
@@ -1478,6 +1503,14 @@ DrawResult DrawContext::draw(const DrawConfig &config,
     rendering.viewMask = config.view_mask;
     rendering.colorAttachmentCount = 1;
     rendering.pColorAttachmentFormats = &image_info.format;
+    VkRenderingAttachmentLocationInfoKHR carried_locations =
+        structure<VkRenderingAttachmentLocationInfoKHR>(
+            VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_LOCATION_INFO_KHR);
+    if (!config.pipeline_attachment_locations.empty()) {
+        carried_locations.colorAttachmentCount = config.pipeline_attachment_locations.size();
+        carried_locations.pColorAttachmentLocations = config.pipeline_attachment_locations.data();
+        rendering.pNext = &carried_locations;
+    }
     VkPipelineDepthStencilStateCreateInfo depth_stencil = structure<VkPipelineDepthStencilStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO);
     if (has_depth_stencil) {
         rendering.depthAttachmentFormat = depth_format;
@@ -1516,6 +1549,8 @@ DrawResult DrawContext::draw(const DrawConfig &config,
     if (dynamic_input)
         dynamic_states = {VK_DYNAMIC_STATE_VERTEX_INPUT_EXT, VK_DYNAMIC_STATE_PROVOKING_VERTEX_MODE_EXT,
             VK_DYNAMIC_STATE_LINE_STIPPLE_ENABLE_EXT, VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    if (!config.dynamic_sample_locations.empty())
+        dynamic_states.push_back(VK_DYNAMIC_STATE_SAMPLE_LOCATIONS_EXT);
     if (config.dynamic_raster) {
         const VkDynamicState raster_states[] = {VK_DYNAMIC_STATE_POLYGON_MODE_EXT,
             VK_DYNAMIC_STATE_LINE_RASTERIZATION_MODE_EXT, VK_DYNAMIC_STATE_PROVOKING_VERTEX_MODE_EXT,
@@ -1768,6 +1803,16 @@ DrawResult DrawContext::draw(const DrawConfig &config,
     const auto issue_draw = [&] {
         if (feedback.buffer && feedback_per_draw)
             begin_feedback();
+        if (config.viewport_count_commands) {
+            const std::vector<VkViewport> viewports(config.viewport_count_commands,
+                VkViewport{0, 0, float(config.width), float(config.height), 0, 1});
+            VK_CALL(CmdSetViewportWithCount, drawing, viewports.size(), viewports.data());
+        }
+        if (config.scissor_count_commands) {
+            const std::vector<VkRect2D> scissors(config.scissor_count_commands,
+                VkRect2D{{0, 0}, {config.width, config.height}});
+            VK_CALL(CmdSetScissorWithCount, drawing, scissors.size(), scissors.data());
+        }
         if (config.device_address_commands) {
             if (indices.buffer) {
                 auto binding = structure<VkBindIndexBuffer3InfoKHR>(VK_STRUCTURE_TYPE_BIND_INDEX_BUFFER_3_INFO_KHR);
@@ -1858,6 +1903,20 @@ DrawResult DrawContext::draw(const DrawConfig &config,
         set_raster(live_raster);
     if (timestamp)
         VK_CALL(CmdWriteTimestamp, drawing, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, timestamp, 0);
+    if (!config.dynamic_sample_locations.empty()) {
+        VkSampleLocationsInfoEXT locations_info = structure<VkSampleLocationsInfoEXT>(VK_STRUCTURE_TYPE_SAMPLE_LOCATIONS_INFO_EXT);
+        locations_info.sampleLocationsPerPixel = config.samples;
+        locations_info.sampleLocationGridSize = config.dynamic_sample_grid;
+        locations_info.sampleLocationsCount = config.dynamic_sample_locations.size();
+        locations_info.pSampleLocations = config.dynamic_sample_locations.data();
+        VK_CALL(CmdSetSampleLocationsEXT, drawing, &locations_info);
+    }
+    if (!config.color_attachment_locations.empty()) {
+        VkRenderingAttachmentLocationInfoKHR locations = structure<VkRenderingAttachmentLocationInfoKHR>(VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_LOCATION_INFO_KHR);
+        locations.colorAttachmentCount = config.color_attachment_locations.size();
+        locations.pColorAttachmentLocations = config.color_attachment_locations.data();
+        VK_CALL(CmdSetRenderingAttachmentLocationsKHR, drawing, &locations);
+    }
     const auto record_start = std::chrono::steady_clock::now();
     if (dynamic_input) {
         const uint32_t band_height = config.height / config.vertex_input_draws.size();
@@ -1871,6 +1930,7 @@ DrawResult DrawContext::draw(const DrawConfig &config,
             binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
             binding.divisor = 1;
             VkVertexInputAttributeDescription2EXT attribute = structure<VkVertexInputAttributeDescription2EXT>(VK_STRUCTURE_TYPE_VERTEX_INPUT_ATTRIBUTE_DESCRIPTION_2_EXT);
+            attribute.binding = input.attribute_binding;
             attribute.format = input.format;
             attribute.offset = input.attribute_offset;
             VK_CALL(CmdSetVertexInputEXT, drawing, 1, &binding, 1, &attribute);

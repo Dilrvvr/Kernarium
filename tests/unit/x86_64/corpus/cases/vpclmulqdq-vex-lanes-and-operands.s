@@ -42,6 +42,7 @@ _start:
 	check_product 16, %r10b
 	check_product 17, %r11b
 	hlt
+uml_corpus_text_end:
 	.p2align 5
 left:
 	.quad 0x3141592653589793, 0x2384626433832795

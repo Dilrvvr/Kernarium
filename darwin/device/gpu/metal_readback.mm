@@ -511,6 +511,7 @@ struct MetalReadbackState final :
             testing::readbackCompletionCheckpoint();
 #endif
             bool mayPublish = false;
+            bool stopped = false;
             bool published = false;
             const bool guest = copy.source == ReadbackSource::guest;
             bool commandsFailed =
@@ -521,7 +522,8 @@ struct MetalReadbackState final :
 #endif
             {
                 std::lock_guard lock(mutex);
-                mayPublish = running && !commandsFailed;
+                stopped = !running;
+                mayPublish = !stopped && !commandsFailed;
                 callbackActive = mayPublish;
             }
             if (mayPublish) {
@@ -549,7 +551,9 @@ struct MetalReadbackState final :
                 } catch (...) {
                     reportFailure();
                 }
-            } else if (commandsFailed) {
+            } else if (commandsFailed && !stopped) {
+                /* A readback that finishes after shutdown() gave up on it
+                 * tells its owner nothing: the owner may be gone. */
                 reportFailure();
                 notifyFailed(copy.generation);
             }
@@ -802,8 +806,34 @@ struct MetalReadbackState final :
         };
     }
 
-    void shutdown() noexcept
+    void awaitScheduled(std::chrono::milliseconds limit) noexcept
     {
+        /* The buffer is taken under the lock that its completion takes, and
+         * waited for outside it. One that has finished was scheduled. */
+        id<MTLCommandBuffer> commands;
+        {
+            std::lock_guard lock(mutex);
+            commands = activeCommands;
+        }
+        if (commands != nil)
+            uml::gpu::awaitScheduled(commands, limit);
+#if UML_GPU_VNC_STARTUP_TESTING
+        if (commands == nil || commands.status >= MTLCommandBufferStatusScheduled)
+            testing::captureStep(testing::CaptureStep::scheduled);
+#endif
+    }
+
+    bool settle(std::chrono::milliseconds limit) noexcept
+    {
+        std::unique_lock lock(mutex);
+        return stateChanged.wait_for(lock, limit, [this] {
+            return !inFlight && !callbackActive;
+        });
+    }
+
+    void shutdown(std::chrono::milliseconds limit) noexcept
+    {
+        const auto end = std::chrono::steady_clock::now() + limit;
         id<MTLCommandBuffer> commands;
         {
             std::lock_guard lock(mutex);
@@ -814,11 +844,21 @@ struct MetalReadbackState final :
             latest.reset();
             commands = activeCommands;
         }
-        [commands waitUntilCompleted];
+        if (commands != nil)
+            (void)uml::gpu::awaitCompleted(commands, limit);
         std::unique_lock lock(mutex);
-        stateChanged.wait(lock, [this] {
-            return !inFlight && !callbackActive;
-        });
+        if (!stateChanged.wait_until(lock, end, [this] {
+                return !inFlight && !callbackActive;
+            })) {
+            /* The completion handler that has not run is not waited for, and
+             * what `publish` holds stays for it: it finds the readback stopped
+             * and publishes nothing. */
+            std::fprintf(
+                stderr,
+                "%s readback: a frame was still on the GPU at shutdown\n",
+                options.name);
+            return;
+        }
         publish = {};
     }
 
@@ -900,6 +940,11 @@ void MetalReadback::forget() noexcept
     state_->forget();
 }
 
+void MetalReadback::awaitScheduled(std::chrono::milliseconds limit) noexcept
+{
+    state_->awaitScheduled(limit);
+}
+
 std::optional<MetalScanout> MetalReadback::stage(
     std::span<const std::uint8_t> image,
     std::size_t rowBytes,
@@ -925,10 +970,15 @@ void MetalReadback::recordCpuFallbackFrame() noexcept
     state_->cpuFallbackFrames.fetch_add(1, std::memory_order_relaxed);
 }
 
-void MetalReadback::shutdown() noexcept
+bool MetalReadback::settle(std::chrono::milliseconds limit) noexcept
+{
+    return !state_ || state_->settle(limit);
+}
+
+void MetalReadback::shutdown(std::chrono::milliseconds limit) noexcept
 {
     if (state_)
-        state_->shutdown();
+        state_->shutdown(limit);
 }
 
 #if UML_GPU_VNC_STARTUP_TESTING

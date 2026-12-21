@@ -17,14 +17,12 @@ struct BackgroundWindowSupportTests {
 }
 
 /// The free space is read while the guest runs in front, behind the screen for
-/// its media and for the window; a paused guest needs none.
+/// its media and for the window, and while it boots; a paused guest needs none.
 struct BackgroundWindowSpaceWatchTests {
     private func watches(
-        _ phase: PauseController.Phase, runActive: Bool = true, normalRun: Bool = true, booted: Bool = true,
-        holdsStill: Bool = false
+        _ phase: PauseController.Phase, runActive: Bool = true, normalRun: Bool = true, holdsStill: Bool = false
     ) -> Bool {
-        LiveRuntime.watchesSpace(
-            runActive: runActive, normalRun: normalRun, booted: booted, holdsStill: holdsStill, phase: phase)
+        LiveRuntime.watchesSpace(runActive: runActive, normalRun: normalRun, holdsStill: holdsStill, phase: phase)
     }
 
     @Test func everyPhaseThatRunsTheGuestIsWatched() {
@@ -34,11 +32,10 @@ struct BackgroundWindowSpaceWatchTests {
         #expect(!watches(.paused))
     }
 
-    @Test func nothingIsWatchedBeforeTheBootOutsideANormalRunOrOverAGuestThatHoldsStill() {
+    @Test func nothingIsWatchedOutsideARunOutsideANormalRunOrOverAGuestThatHoldsStill() {
         for phase in [PauseController.Phase.foreground, .media, .pictureInPicture] {
             #expect(!watches(phase, runActive: false), "\(phase)")
             #expect(!watches(phase, normalRun: false), "\(phase)")
-            #expect(!watches(phase, booted: false), "\(phase)")
             #expect(!watches(phase, holdsStill: true), "\(phase)")
         }
     }
@@ -61,6 +58,7 @@ private final class PolicyEffects: PauseEffects, MediaBackgroundEffects {
     func releaseGuestGPU() { calls.entries.append("release") }
     func flushGuest(until deadline: DispatchTime?) { calls.entries.append("flush") }
     func quiesceGuest(reason: String, until deadline: DispatchTime?) { calls.entries.append("quiesce \(reason)") }
+    func settleHostForTermination(until deadline: DispatchTime?) { calls.entries.append("settle-host") }
     func resumeGuest(finished: @escaping @MainActor () -> Void) {
         calls.entries.append("resume")
         finished()

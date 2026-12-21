@@ -93,4 +93,63 @@ inline constexpr std::uint8_t hdrMinimumLuminanceCode = 64;
 
 [[nodiscard]] std::uint8_t eotfFlagsOf(HdrTransfer transfer) noexcept;
 
+/* The DRM_MODE_COLORIMETRY_* values and the HDR EOTFs of a frame description
+ * (virtio_gpu_uml.h): Default, and the values the colorimetry block lists
+ * (BT.2020 RGB and YCC; not cYCC). */
+inline constexpr std::uint32_t drmColorimetryDefault = 0;
+inline constexpr std::uint32_t drmColorimetryBt2020Rgb = 9;
+inline constexpr std::uint32_t drmColorimetryBt2020Ycc = 10;
+inline constexpr std::uint32_t drmColorimetryDciP3RgbD65 = 11;
+inline constexpr std::uint8_t drmEotfSdr = 0;
+inline constexpr std::uint8_t drmEotfPq = 2;
+inline constexpr std::uint8_t drmEotfHlg = 3;
+
+/* Whether the EDID that `build` makes of `capability` for a driver that
+ * negotiated the colour extension lists what a frame description states: the
+ * colorimetry among the ones its colorimetry block names (Default always;
+ * Display P3 with a wide capability; BT.2020 RGB and YCC and Display P3 with
+ * an HDR one),
+ * and the EOTF among the ones its HDR static metadata block names (SDR
+ * always; PQ or HLG as the capability's transfer lists them). A driver that
+ * describes a frame by what the display did not offer is refused
+ * (`VirtioGpuDevice::scanoutDescription`), so that no description reaches the
+ * glass or a capture that the display did not advertise. */
+[[nodiscard]] constexpr bool advertisesDescription(
+    const ColourCapability& capability,
+    bool allowLowHeadroom,
+    std::uint32_t colorimetry,
+    std::uint8_t eotf) noexcept
+{
+    /* An HDR capability whose headroom the product refuses has no colour
+     * blocks at all (`build`), the wide ones included. */
+    const bool hdr = capability.hdr &&
+        (capability.luminanceCode >= minimumHdrLuminanceCode || allowLowHeadroom);
+    const bool wide = hdr || (capability.wide && !capability.hdr);
+    switch (colorimetry) {
+    case drmColorimetryDefault:
+        break;
+    case drmColorimetryDciP3RgbD65:
+        if (!wide)
+            return false;
+        break;
+    case drmColorimetryBt2020Rgb:
+    case drmColorimetryBt2020Ycc:
+        if (!hdr)
+            return false;
+        break;
+    default:
+        return false;
+    }
+    switch (eotf) {
+    case drmEotfSdr:
+        return true;
+    case drmEotfPq:
+        return hdr && capability.transfer != HdrTransfer::hlg;
+    case drmEotfHlg:
+        return hdr && capability.transfer != HdrTransfer::pq;
+    default:
+        return false;
+    }
+}
+
 } // namespace uml::gpu::edid_colour

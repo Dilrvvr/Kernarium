@@ -105,7 +105,9 @@ struct SessionSettingsSheet: View {
                     if offersRecoveryLog { recoveryDiagnostics }
                     if normalSession, model.capabilities.screenReader { accessibility(session) }
                     if normalSession { FaceIDSettingsSection() }
+                    #if !NO_BACKGROUND_MODES
                     background
+                    #endif
                 }
                 .task {
                     guard let target = model.sessionPreset.settingsScroll else { return }
@@ -292,6 +294,7 @@ struct SessionSettingsSheet: View {
         return model.capabilities.offersRecoveryLog(in: mode)
     }
 
+    #if !NO_BACKGROUND_MODES
     // MARK: Background
 
     /// Home's "When you leave", the same row with the same choices and notes,
@@ -305,13 +308,14 @@ struct SessionSettingsSheet: View {
             Section {
                 BackgroundModeRow(inForce: inForce, padded: false, identifier: "settings-background-menu")
             } header: {
-                Text(BackgroundWords.sectionTitle)
+                BackgroundWords.sectionTitle
             } footer: {
                 Text(BackgroundWords.note(inForce))
             }
             .id("background")
         }
     }
+    #endif
 
     // MARK: Accessibility
 
@@ -899,6 +903,8 @@ private struct PresentedSessionSettings: View {
     var body: some View {
         SessionSettingsSheet(large: large, voiceOver: voiceOver)
             .environment(model)
+            // The sheet follows the interface, which stays upright whatever Android does.
+            .environment(\.androidTurn, .upright)
             .statusBarHidden(true)
             // On a turned inner display the sheet rises to the fold and
             // lets touches through to the guest above it.

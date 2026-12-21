@@ -327,7 +327,7 @@ struct SendFeedbackStartLogTests {
         let utc = try #require(TimeZone(identifier: "UTC"))
         let name = "start-log-\(SendFeedbackNames.stamp(moment, in: utc)).txt"
         let settings: [(String, differs: Bool)] = [
-            ("en", false), ("zh-Hans", false), ("zh-Hant", false), ("ja", false), ("es", false),
+            ("en", false), ("zh-Hans", false), ("zh-Hant", false), ("ja", false), ("es", false), ("ar", false),
             ("th_TH@calendar=buddhist", true), ("ar@numbers=arab", true),
             ("ar_SA@calendar=islamic-umalqura;numbers=arab", true), ("fa_IR@calendar=persian;numbers=arabext", true),
             ("hi_IN@numbers=deva", true), ("ja_JP@calendar=japanese", true),
@@ -402,6 +402,40 @@ struct SendFeedbackStartLogTests {
                     #expect(!masked.contains(piece), "\(zone) cut at \(cut) kept \(piece): \(masked)")
                 }
                 #expect(masked.hasSuffix(rest), "\(zone) cut at \(cut)")
+            }
+        }
+    }
+
+    @Test func theLanguageOfEveryAssignmentIsMasked() {
+        let line = "[    0.0] Kernel command line: androidboot.kernarium.language=zh-Hans-CN androidboot.kernarium.adb_tcp=1 androidboot.lcd_density=420"
+        let masked = SendFeedbackStartLog.masked(line + "\n" + line)
+        #expect(!masked.contains("Hans") && !masked.contains("zh-"))
+        #expect(masked.components(separatedBy: "androidboot.kernarium.language=<language>").count == 3)
+        #expect(masked.contains("androidboot.kernarium.adb_tcp=1") && masked.contains("androidboot.lcd_density=420"),
+            "the port and the density stay")
+        // The same property, as init prints it.
+        #expect(SendFeedbackStartLog.masked("[ro.boot.kernarium.language]: [ja]")
+            == "[ro.boot.kernarium.language]: [<language>]")
+        #expect(!log(output: line).contains("Hans"))
+    }
+
+    /// Like the time zone's: the text may begin anywhere in the argument, even in its value.
+    @Test func aLineCutInsideTheLanguageArgumentIsMaskedWhereverItWasCut() {
+        for tag in ["zh-Hans-CN", "yue-Hant-HK", "es-419"] {
+            let name = "androidboot.kernarium.language="
+            let argument = name + tag
+            let rest = " androidboot.kernarium.adb_tcp=1 quiet\n[    1.0] next line"
+            for cut in 0...argument.count {
+                let masked = SendFeedbackStartLog.masked(String(argument.dropFirst(cut)) + rest)
+                // No four characters of the value survive, wherever the text begins.
+                let kept = String(tag.dropFirst(max(0, cut - name.count)))
+                if kept.count >= 4 {
+                    for start in 0...(kept.count - 4) {
+                        let piece = String(kept.dropFirst(start).prefix(4))
+                        #expect(!masked.contains(piece), "\(tag) cut at \(cut) kept \(piece): \(masked)")
+                    }
+                }
+                #expect(masked.hasSuffix(rest), "\(tag) cut at \(cut)")
             }
         }
     }

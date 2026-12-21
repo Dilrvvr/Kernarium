@@ -52,6 +52,7 @@
  *
  * Everything runs the production loop (run_translated_aarch32_blocks)
  * over the gadget executor. */
+#include "aarch32_conditional_undefined_words.hpp"
 #include "arm64_gadget_a32_test_support.hpp"
 #include "runtime_test_route.hpp"
 
@@ -74,6 +75,7 @@
 namespace {
 
 using namespace ::uml::emulator::tests::a32;
+namespace conditional = ::uml::emulator::tests::a32_conditional;
 
 /* The encodings the programs use, by instruction. */
 namespace a {
@@ -419,24 +421,61 @@ void an_undefined_instruction_does_not_retire() {
     require(cpu.pc == aarch32::a32_key(code_base + 4));
 }
 
-void a_conditional_undefined_word_is_skipped_when_its_condition_fails() {
-    /* An unallocated coprocessor word under a condition that fails
-	 * retires like any skipped instruction; one that passes is the
-	 * undefined-instruction exit. Coprocessor 7 is in no profile. */
-    const std::uint32_t mrc_p7 = 0x0e10'0710U; /* mrceq p7, 0, r0, c0, c0, 0 */
-    for (const bool pass : {false, true}) {
-        Guest guest{pass ? 946UL : 947UL};
-        guest.a32(0, {a::cmp_r0_0, mrc_p7, a::svc});
-        auto cpu = a32_state();
-        cpu.registers[0] = pass ? 0 : 1;
-        const auto result = guest.run(cpu);
-        if (pass) {
-            require(result.reason == ExitReason::illegal_instruction);
-            require(result.retired_instructions == 1);
-            require(cpu.pc == aarch32::a32_key(code_base + 4));
-        } else {
-            require(result.reason == ExitReason::system_call);
-            require(result.retired_instructions == 3);
+/* What the gadget engine does with a conditional undefined word under a
+ * failing and a passing condition, for each decode reason (the table of
+ * aarch32_conditional_undefined_words.hpp): the illegal-instruction exit at
+ * the word, as the JIT and the semantic library do
+ * (arm64_jit_a32_control_tests.cpp, arm64_aarch32_semantics_tests.cpp). */
+[[nodiscard]] ::uml::cpu::HostCapabilities host_lacking(conditional::Lacks lacks) {
+    namespace platform = ::uml::platform;
+    auto host = ::uml::cpu::host_capabilities();
+    switch (lacks) {
+    case conditional::Lacks::none:
+        break;
+    case conditional::Lacks::bf16:
+        host.supported.reset(static_cast<std::size_t>(platform::ArmFeature::bf16));
+        break;
+    case conditional::Lacks::crc32:
+        host.crc32 = false;
+        host.supported.reset(static_cast<std::size_t>(platform::ArmFeature::crc32));
+        break;
+    case conditional::Lacks::jscvt:
+        host.supported.reset(static_cast<std::size_t>(platform::ArmFeature::jscvt));
+        break;
+    }
+    return host;
+}
+
+void an_undefined_word_faults_whatever_its_condition() {
+    unsigned long generation = 6000;
+    for (const auto& entry : conditional::words) {
+        for (const bool pass : {false, true}) {
+            Guest guest{generation++, host_lacking(entry.lacks)};
+            if (conditional::thumb(entry) && entry.isa == conditional::Isa::t16)
+                guest.t32(0,
+                    {t::cmp_r0_0, t::it_eq, static_cast<std::uint16_t>(entry.word), t::svc});
+            else if (conditional::thumb(entry))
+                guest.t32(0,
+                    {t::cmp_r0_0, t::it_eq, static_cast<std::uint16_t>(entry.word >> 16),
+                        static_cast<std::uint16_t>(entry.word), t::svc});
+            else
+                guest.a32(0, {a::cmp_r0_0, entry.word, a::svc});
+            auto cpu = conditional::thumb(entry) ? t32_state() : a32_state();
+            cpu.registers[0] = pass ? 0 : 1;
+            const auto result = guest.run(cpu);
+            const std::size_t before = conditional::thumb(entry) ? 2 : 1;
+            /* The word is where the exit leaves the PC, and the IT block is
+             * not advanced past it. */
+            const auto at = conditional::thumb(entry) ? aarch32::t32_key(code_base + 4)
+                                                       : aarch32::a32_key(code_base + 4);
+            if (result.reason != ExitReason::illegal_instruction ||
+                result.retired_instructions != before || cpu.pc != at ||
+                cpu.a32_itstate != (conditional::thumb(entry) ? 0x08 : 0)) {
+                std::fprintf(stderr, "%s (condition %s): exit %d after %zu, expected the illegal exit after %zu at the word\n",
+                    entry.name, pass ? "passes" : "fails", static_cast<int>(result.reason),
+                    result.retired_instructions, before);
+                require(false);
+            }
         }
     }
 }
@@ -1357,6 +1396,107 @@ void cp15_barriers_follow_the_enable() {
             require(result.retired_instructions == 1);
             require(cpu.pc == aarch32::a32_key(code_base + 4));
         }
+    }
+}
+
+/* The x field of a register MSR takes the endianness from the register's bit 9
+ * at run time: clear it has no effect, set it is undefined. A condition that
+ * fails skips the check; the f field and the immediate form have none. */
+void the_x_field_of_msr_checks_bit_9() {
+    struct Row {
+        std::uint32_t word;
+        std::uint32_t value;
+        std::uint32_t nzcv;
+        bool undefined;
+    };
+    constexpr Row rows[] = {
+        {0xe122'f001U, 0x000U, 0x6000'0000U, false}, /* msr cpsr_x, r1 */
+        {0xe122'f001U, 0x200U, 0x6000'0000U, true},
+        {0xe122'f001U, 0x3ffU, 0x6000'0000U, true},
+        {0xe12a'f001U, 0x200U, 0x6000'0000U, true}, /* msr cpsr_fx, r1 */
+        {0xe12f'f001U, 0x200U, 0x6000'0000U, true}, /* msr cpsr_fsxc, r1 */
+        {0xe12f'f001U, 0x1ffU, 0x6000'0000U, false},
+        {0xe128'f001U, 0x200U, 0x6000'0000U, false}, /* msr cpsr_f, r1 */
+        {0x0122'f001U, 0x200U, 0x0000'0000U, false}, /* msreq cpsr_x, r1, Z clear */
+        {0x0122'f001U, 0x200U, 0x4000'0000U, true},
+        {0x1122'f001U, 0x200U, 0x4000'0000U, false}, /* msrne cpsr_x, r1, Z set */
+    };
+    unsigned long seed = 7000;
+    for (const auto &row : rows) {
+        Guest guest{seed++};
+        guest.a32(0, {row.word, a::svc});
+        auto cpu = a32_state();
+        cpu.registers[1] = row.value;
+        cpu.nzcv = row.nzcv;
+        const auto result = guest.run(cpu);
+        if (row.undefined) {
+            require(result.reason == ExitReason::illegal_instruction);
+            require(result.retired_instructions == 0);
+            require(cpu.pc == aarch32::a32_key(code_base));
+        } else {
+            require(result.reason == ExitReason::system_call);
+            require(result.retired_instructions == 2);
+        }
+    }
+    for (const bool set : {false, true}) {
+        Guest guest{seed++};
+        guest.t32(0, {0xf381, 0x8200, t::svc}); /* msr cpsr_x, r1 */
+        auto cpu = t32_state();
+        cpu.registers[1] = set ? 0x200U : 0U;
+        const auto result = guest.run(cpu);
+        require(result.reason ==
+                (set ? ExitReason::illegal_instruction : ExitReason::system_call));
+        if (set)
+            require(cpu.pc == aarch32::t32_key(code_base));
+    }
+    for (const bool z : {false, true}) {
+        Guest guest{seed++};
+        guest.t32(0, {0xbf08, 0xf381, 0x8200, t::svc}); /* it eq; msreq cpsr_x, r1 */
+        auto cpu = t32_state();
+        cpu.registers[1] = 0x200;
+        cpu.nzcv = z ? 0x4000'0000U : 0U;
+        const auto result = guest.run(cpu);
+        require(result.reason ==
+                (z ? ExitReason::illegal_instruction : ExitReason::system_call));
+    }
+}
+
+/* A read of TPIDRURO, TPIDRURW, CNTFRQ or PMUSERENR into the PC leaves the
+ * flags alone, as the core does; JIDR sets them from the value it reads. */
+void reads_into_the_pc_leave_the_flags() {
+    struct Row {
+        std::uint32_t word;
+        std::uint32_t nzcv;
+    };
+    constexpr Row rows[] = {
+        {0xee1d'ff70U, 0x6000'0000U}, {0xee1d'ff50U, 0x6000'0000U},
+        {0xee1e'ff10U, 0x6000'0000U}, {0xee19'ff1eU, 0x6000'0000U},
+        {0xeef0'fe10U, 0x0000'0000U},
+    };
+    unsigned long seed = 7100;
+    for (const auto &row : rows) {
+        for (const bool thumb : {false, true}) {
+            Guest guest{seed++};
+            if (thumb)
+                guest.t32(0, {static_cast<std::uint16_t>(row.word >> 16),
+                              static_cast<std::uint16_t>(row.word), t::svc});
+            else
+                guest.a32(0, {row.word, a::svc});
+            auto cpu = thumb ? t32_state() : a32_state();
+            cpu.nzcv = 0x6000'0000U;
+            const auto result = guest.run(cpu);
+            require(result.reason == ExitReason::system_call);
+            require(result.retired_instructions == 2);
+            require(cpu.nzcv == row.nzcv);
+        }
+    }
+    for (const bool z : {false, true}) {
+        Guest guest{seed++};
+        guest.a32(0, {0x0e1d'ff70U, 0x0e1d'ff70U, a::svc}); /* mrceq ... pc */
+        auto cpu = a32_state();
+        cpu.nzcv = z ? 0x4000'0000U : 0x2000'0000U;
+        require(guest.run(cpu).reason == ExitReason::system_call);
+        require(cpu.nzcv == (z ? 0x4000'0000U : 0x2000'0000U));
     }
 }
 
@@ -3728,7 +3868,7 @@ int main() {
     a_fault_inside_an_it_block_keeps_its_itstate();
     a_supervisor_call_inside_an_it_block_resumes_mid_block();
     an_undefined_instruction_does_not_retire();
-    a_conditional_undefined_word_is_skipped_when_its_condition_fails();
+    an_undefined_word_faults_whatever_its_condition();
     a_breakpoint_reports_its_immediate();
     interworking_branches_switch_state_both_ways();
     a_cached_return_to_the_top_of_memory_leaves_like_a_cold_one();
@@ -3759,6 +3899,8 @@ int main() {
     coprocessor_and_counter_reads();
     the_counter_does_not_run_backwards();
     cp15_barriers_follow_the_enable();
+    the_x_field_of_msr_checks_bit_9();
+    reads_into_the_pc_leave_the_flags();
     reading_the_status_register_gives_flags_q_ge_and_user_mode();
     block_transfers_cross_a_page_boundary();
     a_pop_to_pc_across_a_page_boundary_branches();

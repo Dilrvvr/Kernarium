@@ -22,7 +22,7 @@ struct SideKeysBar: View {
     @Environment(AppModel.self) private var model: AppModel?
     @State private var keyPresses = 0
     /// Where VoiceOver's focus is asked to go: the Settings key, as Settings closes
-    /// (`AppModel.settingsDismissed`), where the key's element is not known.
+    /// (`AppModel.settingsDismissed`), for as long as the request stands (`KeyBarFocusReturn`).
     @AccessibilityFocusState private var focusedKey: KeyBar.Key?
 
     var body: some View {
@@ -39,8 +39,8 @@ struct SideKeysBar: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         .ignoresSafeArea(.keyboard)
         .interfaceFeedback(.impact(weight: .light), trigger: keyPresses)
-        .onChange(of: model?.session.keyBarSettingsFocusRequests) { _, requests in
-            if (requests ?? 0) > 0 { focusSettingsKey() }
+        .onChange(of: model?.session.reader.focusReturn.asking) { _, asking in
+            if asking == true { focusSettingsKey() } else { releaseSettingsKey() }
         }
         // A landing is the system's own notice of the element it focused, which it posts for every
         // landing; `@AccessibilityFocusState` did not change for a landing on a key.
@@ -52,10 +52,18 @@ struct SideKeysBar: View {
     }
 
     /// The state is set anew each time, so that a key the state already names is asked for again; it is set
-    /// on the next turn of the main loop, after the nil has reached the view.
+    /// on the next turn of the main loop, after the nil has reached the view, if the request still stands.
     private func focusSettingsKey() {
         focusedKey = nil
-        DispatchQueue.main.async { focusedKey = .settings }
+        DispatchQueue.main.async {
+            if model?.session.reader.focusReturn.asking == true { focusedKey = .settings }
+        }
+    }
+
+    /// The request is over, by a landing or by its time: the state names no key, so that nothing it still
+    /// holds acts at a later change of the layout.
+    private func releaseSettingsKey() {
+        if focusedKey == .settings { focusedKey = nil }
     }
 
     @ViewBuilder
@@ -131,6 +139,9 @@ private struct KeyBarLayout: Layout {
 /// each stands in a frame of one height and the names share a baseline.
 struct BarFace: View {
     let key: KeyBar.Key
+    /// The face turns with Android in its key. Sideways the name does not fit the key's width, so only the symbol
+    /// shows, and the name stays the key's accessibility label (`BarKey`).
+    @Environment(\.androidTurn) private var turn
 
     /// The most the name grows with the text size, and the least it shrinks to, so that the
     /// longest name (Spanish "Configuración") fits the narrowest key (`KeyBarWordsTests`).
@@ -142,12 +153,15 @@ struct BarFace: View {
             Image(systemName: key.symbol)
                 .font(.system(size: 20, weight: .semibold))
                 .frame(height: 24)
-            Text(key.label)
-                .font(.caption2.weight(.semibold))
-                .dynamicTypeSize(...Self.nameSizeLimit)
-                .lineLimit(1)
-                .minimumScaleFactor(Self.nameMinimumScale)
+            if !turn.sideways {
+                Text(key.label)
+                    .font(.caption2.weight(.semibold))
+                    .dynamicTypeSize(...Self.nameSizeLimit)
+                    .lineLimit(1)
+                    .minimumScaleFactor(Self.nameMinimumScale)
+            }
         }
+        .turnedGlyph()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(white: 0.26), in: RoundedRectangle(cornerRadius: 12))
         .foregroundStyle(Color.white)
@@ -204,6 +218,8 @@ private struct BarVolumeKey: View {
     let adjust: (_ up: Bool) -> Void
     let slide: (_ up: Bool) -> Void
     @State private var touch = KeyBarSlide()
+    /// A slide toward the person's top is louder, whichever glass edge that is.
+    @Environment(\.androidTurn) private var turn
 
     var body: some View {
         face
@@ -228,7 +244,8 @@ private struct BarVolumeKey: View {
     private var slideGesture: some Gesture {
         DragGesture(minimumDistance: 4)
             .onChanged { value in
-                let steps = touch.steps(for: -value.translation.height, from: value.startLocation)
+                let up = turn.towardPersonTop(dx: value.translation.width, dy: value.translation.height)
+                let steps = touch.steps(for: up, from: value.startLocation)
                 for _ in 0..<abs(steps) { slide(steps > 0) }
             }
             .onEnded { _ in touch = KeyBarSlide() }
@@ -267,16 +284,6 @@ enum KeyBarFocus {
             return identifier == KeyBar.Key.volume.identifier
         }
         return (element as? NSObject)?.accessibilityLabel == KeyBar.Key.volume.label
-    }
-
-    /// Whether `element` is the Settings key, by the identifier it carries or by its name.
-    static func isSettingsKey(_ element: Any?) -> Bool {
-        if let identified = element as? UIAccessibilityIdentification,
-            let identifier = identified.accessibilityIdentifier, !identifier.isEmpty
-        {
-            return identifier == KeyBar.Key.settings.identifier
-        }
-        return (element as? NSObject)?.accessibilityLabel == KeyBar.Key.settings.label
     }
 }
 

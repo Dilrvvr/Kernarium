@@ -19,9 +19,14 @@ files back, without the Arm XML or LLVM, and requires:
   prefix bit tested at it;
 - every form to have a witness word that the trees map back to it and, unless
   the profile makes the form undefined at EL0, an accepted sample; and
-- the expected-operand digest header to mix every Operands member; and
+- the expected-operand digest header to mix every Operands member;
 - the inventory's engine statuses to survive a regeneration (the rules the
-  generator applies to the checked-in inventory's statuses).
+  generator applies to the checked-in inventory's statuses); and
+- the expected-result model to refuse VMULL (integer) T1 for the feature, not
+  as UNPREDICTABLE, when the profile lacks FEAT_PMULL; and
+- every pinned UNPREDICTABLE encoding (unpredictable_pins.tsv) to be unique,
+  to walk to the form it names, and to come with both a refused word and one
+  that executes for each kind.
 
 The freshness test (arm64-a32-encoding-table-freshness) compares the files
 with a regeneration from the pinned release.
@@ -258,6 +263,81 @@ def check_inventory_statuses() -> None:
         raise TableError("an unknown engine status was accepted")
 
 
+def check_unpredictable_reason() -> None:
+    """The expected-result model gives VMULL (integer) T1's UNPREDICTABLE
+    outcomes for the polynomial multiply of 64-bit elements (the IT block, then
+    the missing FEAT_PMULL) the feature as their reason when the profile lacks
+    it, as decode.cpp does, and no other word's or form's."""
+    import a32_expected as expected
+    from a32_profile_policy import FEATURE_ORDER
+
+    full = set(FEATURE_ORDER)
+    fields = {"op": (9, 1), "size": (20, 2)}  # VMULL_i_T1
+    p64 = 0xEFAA0E00  # vmull.p64 q0, d10, d0
+    integer = 0xEFAA0C00  # the same with op 0
+    cases = (
+        ("VMULL_i_T1", full - {"pmull"}, p64, "feature"),
+        ("VMULL_i_T1", set(), p64, "feature"),
+        ("VMULL_i_T1", full, p64, "unpredictable"),
+        ("VMULL_i_T1", full - {"pmull"}, integer, "unpredictable"),
+        ("VMULL_i_A1", set(), p64, "unpredictable"),
+        ("VMULL_s_T1", set(), p64, "unpredictable"),
+        ("CMP_r_T2", set(), p64, "unpredictable"),
+    )
+    for form, features, word, want in cases:
+        got = expected.unpredictable_reason(form, features, fields, word)
+        require(got == want, f"{form} {word:08x} without {sorted(full - features)}: {got}")
+
+
+def check_unpredictable_pins(tables: Tables) -> None:
+    import a32_expected as expected
+
+    columns = ("class", "isa", "word", "it", "form", "status", "reason", "note")
+    rows = read_tsv(DATA / "unpredictable_pins.tsv", columns)
+    seen: set[tuple[str, str, str]] = set()
+    kinds: dict[str, set[bool]] = {}
+    for row in rows:
+        key = (row["isa"], row["word"], row["it"])
+        require(row["isa"] in ISAS, f"pin {key} has an unknown instruction set")
+        require(key not in seen, f"pin {key} is stored twice")
+        seen.add(key)
+        require(re.fullmatch(r"[0-9a-f]{8}", row["word"]) is not None, f"pin {key} word")
+        require(re.fullmatch(r"[0-9a-f]{2}", row["it"]) is not None, f"pin {key} IT state")
+        require(
+            row["isa"] == "A32" or int(row["it"], 16) == 0 or int(row["it"], 16) & 0xF != 0,
+            f"pin {key} has an IT state with no mask",
+        )
+        require(
+            row["isa"] != "A32" or row["it"] == "00",
+            f"pin {key} is A32 and has an IT state",
+        )
+        require(
+            row["status"] in STATUSES and row["reason"] in REASONS,
+            f"pin {key} has status {row['status']}/{row['reason']}",
+        )
+        require(
+            (row["status"] == "undefined") == (row["reason"] != "none"),
+            f"pin {key} status and reason disagree",
+        )
+        require(
+            row["status"] == "undefined" or row["reason"] == "none",
+            f"pin {key} executes with a reason",
+        )
+        word = int(row["word"], 16)
+        found = tables.form_of(row["isa"], word)
+        # A word that a Cortex-A72 runs as its neighbour decodes as that one.
+        neighbour = expected.measured_neighbour(
+            row["isa"], word, None if found == "Undefined" else found
+        )
+        if neighbour != word:
+            found = tables.form_of(row["isa"], neighbour)
+        require(found == row["form"], f"pin {key} walks to {found}, not {row['form']}")
+        kinds.setdefault(row["class"], set()).add(row["status"] == "undefined")
+    require(len(kinds) >= 17, f"only {len(kinds)} kinds of UNPREDICTABLE encoding are pinned")
+    for kind, refused in kinds.items():
+        require(refused == {True, False}, f"{kind} lacks a refused or an executing pin")
+
+
 def main() -> int:
     tables = Tables()
     tables.check_structure()
@@ -268,6 +348,8 @@ def main() -> int:
     check_t32_starts(tables)
     check_digest_header(tables)
     check_inventory_statuses()
+    check_unpredictable_reason()
+    check_unpredictable_pins(tables)
     counts = tables.counts
     print(
         f"AArch32 encoding table is consistent: {counts['kFormCount']} forms, "

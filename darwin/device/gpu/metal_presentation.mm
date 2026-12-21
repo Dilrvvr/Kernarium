@@ -4,9 +4,11 @@
 
 #include "display_geometry.hpp"
 #include "frame_colour.hpp"
+#include "frame_flight.hpp"
 #include "frame_tap_registry.hpp"
 #include "metal_readback.hpp"
 #include "metal_scanout_shader.hpp"
+#include "platform/apple/dispatch_queue_wait.hpp"
 
 #if UML_GPU_VNC_STARTUP_TESTING
 #include "vnc_display_testing.hpp"
@@ -76,6 +78,14 @@ namespace {
  * display and keeps the target's allocation bounded. */
 constexpr std::uint32_t maximumCaptureDimension = 16384;
 constexpr std::int64_t captureDeadlineSeconds = 10;
+/* How long a capture holds the request gate's entry for the system to
+ * schedule what it committed. */
+constexpr std::chrono::milliseconds captureScheduleLimit {1000};
+/* How long a stop waits for the capture's work in all: the readback of a
+ * scanout capture, the capture's queue, and a picture on the GPU. */
+constexpr std::chrono::milliseconds captureShutdownWait {2000};
+/* What an idle capture queue is given to answer beyond that bound. */
+constexpr std::chrono::milliseconds captureShutdownGrace {50};
 
 [[nodiscard]] double frameStatisticsInterval() noexcept
 {
@@ -647,6 +657,31 @@ struct MetalPresentationState final :
         }
     }
 
+    /* One capture, to its file: the capture of the frame, then its encoding
+     * on a host queue, with `done` given the PNG. A capture is busy until its
+     * file is written, so a second is refused without a frame being read, a
+     * pass built or memory taken. */
+    void captureFile(CaptureGeometry geometry, DisplaySize drawable, CaptureAdmission admit,
+        CaptureCompletion done) noexcept {
+        const CaptureStatus claimed = captureFiles.claim(done);
+        if (claimed != CaptureStatus::captured) {
+            completeCaptureLater(claimed, {}, geometry, std::move(done));
+            return;
+        }
+        /* The frame's encoding is the one its description named when the
+         * presentation took the frame (frame_colour.hpp); a capture that made
+         * no frame states the sRGB default. */
+        captureFrame(geometry, drawable, std::move(admit),
+            [geometry, done = std::move(done)](CaptureStatus status, CaptureFrame frame) mutable {
+                const CaptureEncoding encoding = frame.encoding;
+                if (status == CaptureStatus::captured) {
+                    encodeCaptureLater(std::move(frame), encoding, geometry, std::move(done));
+                } else {
+                    completeCaptureLater(status, encoding, geometry, std::move(done));
+                }
+            });
+    }
+
     /* Whether `serial` is still the capture that waits for a result, on a
      * display that has not been shut down. A capture that finds this false
      * begins nothing more: no allocation, no encoding, no commit. */
@@ -792,10 +827,22 @@ struct MetalPresentationState final :
             }
             /* The file says what the frame's codes mean, from the description
              * that came with the frame; a frame it cannot say anything true
-             * about is refused by name, before any GPU work. */
-            const auto encoding = captureEncodingOf(colour);
+             * about is refused by name, before any GPU work. A scanout
+             * capture keeps the frame's ten bits when the glass shows them (a
+             * CPU frame's depth is its own; a texture's is shown only when
+             * the guest declared a 10-bit scanout, MetalScanout::tenBitAllowed)
+             * and rounds a frame the glass shows at 8 bits once, as it always
+             * did. A presented picture is drawn at 8 bits, which is one
+             * rounding of a frame of ten. */
+            auto encoding = captureEncodingOf(colour);
             if (refused == CaptureStatus::captured && !encoding)
                 refused = CaptureStatus::unsupportedEncoding;
+            if (encoding && geometry == CaptureGeometry::scanout &&
+                (cpu ? frameDepthOf(cpuFrame.format) == FrameDepth::ten
+                     : texture != nil && scanout.tenBitAllowed &&
+                            isTenBitPixelFormat(texture.pixelFormat))) {
+                encoding->bitDepth = 10;
+            }
             if (refused != CaptureStatus::captured) {
                 finishCapture(serial, refused, {});
                 return;
@@ -824,13 +871,7 @@ struct MetalPresentationState final :
                 return;
             }
             capturePresented(
-                serial,
-                drawable,
-                rotation,
-                *sampling,
-                texture,
-                std::move(cpuFrame),
-                cpu);
+                serial, drawable, rotation, *sampling, texture, std::move(cpuFrame), cpu);
         }
     }
 
@@ -886,8 +927,12 @@ struct MetalPresentationState final :
                 .placement = {.width = scanout.width, .height = scanout.height},
                 .epoch = serial},
             serial);
-        if (!presentAccepted(outcome))
+        if (!presentAccepted(outcome)) {
             finishCapture(serial, CaptureStatus::failed, {});
+            return;
+        }
+        /* The permission ends with this call: see capturePresented(). */
+        readback->awaitScheduled(captureScheduleLimit);
     }
 
     /* The readback's frame, on a GPU completion thread: its pixels are the
@@ -915,15 +960,8 @@ struct MetalPresentationState final :
     /* The frame as draw() puts it into a drawable: the same pass, rotation
      * and viewport, into a shared BGRA8 target of the drawable's size cleared
      * to the view's black. */
-    void capturePresented(
-        std::uint32_t serial,
-        DisplaySize drawable,
-        DisplayRotation rotation,
-        const ScanoutSampling& sampling,
-        id<MTLTexture> texture,
-        CaptureFrame cpuFrame,
-        bool cpu)
-    {
+    void capturePresented(std::uint32_t serial, DisplaySize drawable, DisplayRotation rotation,
+        const ScanoutSampling& sampling, id<MTLTexture> texture, CaptureFrame cpuFrame, bool cpu) {
 #if UML_GPU_VNC_STARTUP_TESTING
         testing::captureStep(testing::CaptureStep::beginning);
 #endif
@@ -965,11 +1003,11 @@ struct MetalPresentationState final :
             finishCapture(serial, CaptureStatus::failed, {});
             return;
         }
-        MTLTextureDescriptor* descriptor = [MTLTextureDescriptor
-            texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-            width:drawable.width
-            height:drawable.height
-            mipmapped:NO];
+        MTLTextureDescriptor* descriptor =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                               width:drawable.width
+                                                              height:drawable.height
+                                                           mipmapped:NO];
         descriptor.storageMode = MTLStorageModeShared;
         descriptor.usage = MTLTextureUsageRenderTarget;
         id<MTLTexture> target = [device newTextureWithDescriptor:descriptor];
@@ -989,13 +1027,8 @@ struct MetalPresentationState final :
             return;
         }
         if (!blank) {
-            encodeScanoutPass(
-                encoder,
-                pipelines.forTexture(source),
-                source,
-                sampling,
-                rotation,
-                MTLViewport {
+            encodeScanoutPass(encoder, pipelines.forTexture(source), source, sampling, rotation,
+                MTLViewport{
                     .originX = placed->viewport.x,
                     .originY = placed->viewport.y,
                     .width = placed->viewport.width,
@@ -1007,6 +1040,20 @@ struct MetalPresentationState final :
         [encoder endEncoding];
         auto state = shared_from_this();
         [buffer addCompletedHandler:^(id<MTLCommandBuffer> finished) {
+            /* Whatever the handler does after this, the GPU is done with the
+             * capture's buffer. */
+            const struct Landed {
+                std::atomic_int& count;
+                explicit Landed(std::atomic_int& inFlight) : count(inFlight)
+                {
+                    insidePictureHandler() = true;
+                }
+                ~Landed()
+                {
+                    insidePictureHandler() = false;
+                    count.fetch_sub(1, std::memory_order_acq_rel);
+                }
+            } landed {state->capturePicturesInFlight};
 #if UML_GPU_VNC_STARTUP_TESTING
             testing::captureStep(testing::CaptureStep::completed);
 #endif
@@ -1052,28 +1099,114 @@ struct MetalPresentationState final :
 #if UML_GPU_VNC_STARTUP_TESTING
         testing::captureStep(testing::CaptureStep::committing);
 #endif
+        capturePicturesInFlight.fetch_add(1, std::memory_order_acq_rel);
         [buffer commit];
+        /* The permission ends with this call, and what iOS takes from an app
+         * that leaves the screen is the work it has scheduled: until then the
+         * GPU work is still the capture's. The wait is on the capture's own
+         * queue, which nothing else runs on. */
+        awaitScheduled(buffer, captureScheduleLimit);
+#if UML_GPU_VNC_STARTUP_TESTING
+        if (buffer.status >= MTLCommandBufferStatusScheduled)
+            testing::captureStep(testing::CaptureStep::scheduled);
+#endif
+    }
+
+    /* Waits until the mirror's frames are off the GPU, within `limit`;
+     * whether they are. */
+    [[nodiscard]] bool settleTap(std::chrono::milliseconds limit) noexcept
+    {
+        return pollUntilZero(tapInFlight, limit);
+    }
+
+    /* Waits until the capture's GPU work is done, within `limit`: the work
+     * the capture's queue holds is let run first (a block that is about to
+     * commit has committed), then the readback of a scanout capture and the
+     * command buffer of a picture are waited for. Whether all are done. */
+    [[nodiscard]] bool settleCapture(std::chrono::milliseconds limit) noexcept
+    {
+        const auto end = std::chrono::steady_clock::now() + limit;
+        const auto left = [&] {
+            return std::max(
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    end - std::chrono::steady_clock::now()),
+                std::chrono::milliseconds::zero());
+        };
+        bool settled = true;
+        if (!onCaptureQueue()) {
+            const dispatch_semaphore_t reached = dispatch_semaphore_create(0);
+            dispatch_async(captureWork, ^{
+                dispatch_semaphore_signal(reached);
+            });
+            settled = dispatch_semaphore_wait(
+                reached,
+                dispatch_time(
+                    DISPATCH_TIME_NOW,
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        left()).count())) == 0;
+        }
+        std::shared_ptr<MetalReadback> readback;
+        {
+            std::lock_guard lock(captureMutex);
+            if (captureReadback)
+                readback = *captureReadback;
+        }
+        if (readback && !readback->settle(left()))
+            settled = false;
+        return pollUntilZero(capturePicturesInFlight, left()) && settled;
+    }
+
+    [[nodiscard]] static bool pollUntilZero(
+        const std::atomic_int& count, std::chrono::milliseconds limit) noexcept
+    {
+        const auto end = std::chrono::steady_clock::now() + limit;
+        while (count.load(std::memory_order_acquire) > 0 &&
+               std::chrono::steady_clock::now() < end) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return count.load(std::memory_order_acquire) <= 0;
+    }
+
+    /* True on a thread that runs a picture's completion handler, which a stop
+     * it makes cannot wait for (shutdownCapture). */
+    [[nodiscard]] static bool& insidePictureHandler() noexcept
+    {
+        static thread_local bool inside = false;
+        return inside;
     }
 
     /* Ends the capture a shutdown finds in flight, and keeps every capture of
      * this display from allocating, encoding or committing anything once this
-     * returns:
+     * returns, unless the bound passed first:
      *  - the readback of a scanout capture is shut down, so a request that
      *    has not reached it yet is refused, and one in flight is waited for;
      *  - the capture is completed, so that the checks of what runs on the
      *    capture's queue (captureCurrent) find nothing to do;
      *  - the capture's queue is drained, which waits for the block that runs
      *    on it at the moment (a capture that had passed those checks), and
-     *    makes every later block find the display stopped.
+     *    makes every later block find the display stopped;
+     *  - the picture that is on the GPU is waited for.
+     * All of it ends by captureShutdownWait: a block that does not return
+     * (a driver call that does not) or a picture the GPU never completes ends
+     * the wait, with a line on stderr, and the work that runs on later finds
+     * the capture over and does nothing.
      * The caller holds none of the locks the queue's blocks take
      * (captureMutex, presentationMutex and the framebuffer's lock in that
      * order, the readback's mutex, and the request gate's mutex while the
      * capture enters it), and no block waits for the caller's thread, the
      * main thread among them: the drawable's size is read before the capture
      * is booked. A shutdown made on the capture's own queue (a completion that
-     * stops the display) does not drain it. */
+     * stops the display) does not drain it, and one made in a picture's
+     * completion handler does not wait for that picture. */
     void shutdownCapture() noexcept
     {
+        const auto end = std::chrono::steady_clock::now() + captureShutdownWait;
+        const auto left = [&] {
+            return std::max(
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    end - std::chrono::steady_clock::now()),
+                std::chrono::milliseconds::zero());
+        };
         ReadbackBox readback;
         std::uint32_t serial = 0;
         {
@@ -1082,10 +1215,22 @@ struct MetalPresentationState final :
             serial = captureSerial;
         }
         if (readback)
-            (*readback)->shutdown();
+            (*readback)->shutdown(left());
         finishCapture(serial, CaptureStatus::failed, {});
-        if (!onCaptureQueue())
-            dispatch_sync(captureWork, ^{});
+        /* The queue's marker needs the queue to run it: when the readback has
+         * used the bound up, an idle queue is still given the grace to say so
+         * (the stop ends at the bound and the grace, not at the bound). */
+        const bool drained = onCaptureQueue() ||
+            uml::platform::apple::wait_for_queue(
+                captureWork, std::max(left(), captureShutdownGrace));
+        const bool landed = insidePictureHandler() ||
+            pollUntilZero(capturePicturesInFlight, left());
+        if (!drained || !landed) {
+            std::fprintf(
+                stderr,
+                "Native Metal display: a capture was still %s at shutdown\n",
+                !drained ? "running" : "on the GPU");
+        }
     }
 
     void drawableSizeChanged() noexcept
@@ -1237,7 +1382,7 @@ struct MetalPresentationState final :
                 presentedContentGeneration, contentGeneration);
             presentedPresentationGeneration = std::max(
                 presentedPresentationGeneration, presentationGeneration);
-            presentationInFlight = false;
+            flight.release();
             pending = latestPresentationGeneration >
                 presentedPresentationGeneration;
         }
@@ -1334,18 +1479,26 @@ struct MetalPresentationState final :
     /* The drawable's pixel format follows the depth of the frame it is
      * asked for: BGR10A2Unorm for a frame of ten bits, BGRA8Unorm for any
      * other, and for a blank frame (no pixels, no depth) what it is. It
-     * is written only when the depth changes, before the drawable is
-     * acquired (a drawable keeps the format the layer had at that moment),
-     * so a run of 8-bit frames never writes it and a run of 10-bit frames
-     * writes it once. A layer that does not take the format keeps its own:
-     * the pass is chosen by the attachment's format (pipelineFor), so the
-     * frame is shown, at 8 bits. Called by the one draw that holds the
-     * presentation. */
+     * is written before the drawable is acquired (a drawable keeps the
+     * format the layer had at that moment), so a run of 8-bit frames never
+     * writes it. The drawable takes ten bits once and keeps them until the
+     * presentation stops: an 8-bit frame (`eightBitSource`, whose codes
+     * BGR10A2Unorm holds exactly, each one back again by one rounding) is
+     * drawn on it as it is, so a screen that scans out frames of ten bits
+     * and of eight in turn, as a wide-colour run's does, never reallocates
+     * the drawable pool for a change of depth. Only a ten-bit texture behind
+     * an 8-bit scanout (not `eightBitSource`, not `ten`) turns it back,
+     * which rounds it once on the store, as it always was. A layer that does
+     * not take the format keeps its own: the pass is chosen by the
+     * attachment's format (pipelineFor), so the frame is shown, at 8 bits.
+     * Called by the one draw that holds the presentation. */
     void chooseDrawableFormat(
-        MTKView* view, CAMetalLayer* layer, bool ten) noexcept
+        MTKView* view, CAMetalLayer* layer, bool ten,
+        bool eightBitSource) noexcept
     {
-        if (ten == drawableTen.load(std::memory_order_acquire) ||
-            (ten && tenDrawableRefused))
+        const bool drawableIsTen = drawableTen.load(std::memory_order_acquire);
+        if (ten == drawableIsTen || (ten && tenDrawableRefused) ||
+            (eightBitSource && drawableIsTen))
             return;
         CAMetalLayer* target = layer;
         if (target == nil && view != nil &&
@@ -1567,7 +1720,9 @@ struct MetalPresentationState final :
                     return DrawResult::done;
                 {
                     std::lock_guard lock(presentationMutex);
-                    if (presentationInFlight ||
+                    /* A flight that is closed has no frame to start: the
+                     * presentation is ending (shutdown()). */
+                    if (!flight.available() ||
                         latestPresentationGeneration <=
                             presentedPresentationGeneration) {
                         return DrawResult::done;
@@ -1611,17 +1766,19 @@ struct MetalPresentationState final :
                         if (sourceTexture != nil)
                             activeColour = latestCpuColour;
                     }
-                    presentationInFlight = true;
+                    if (!flight.claim())
+                        return DrawResult::done;
                 }
                 /* The drawable takes the layer's colour space and pixel
                  * format as it asks for them (tagLayerColour,
                  * chooseDrawableFormat). A blank frame has no depth, and the
                  * drawable stays as it is. */
                 if (sourceTexture != nil) {
+                    const bool tenBitSource =
+                        isTenBitPixelFormat(sourceTexture.pixelFormat);
                     chooseDrawableFormat(
-                        view, layer,
-                        tenBitAllowed &&
-                            isTenBitPixelFormat(sourceTexture.pixelFormat));
+                        view, layer, tenBitAllowed && tenBitSource,
+                        !tenBitSource);
                 }
                 tagLayerColour(view, layer, activeColour);
                 /* One request, which is the only thing timed. The view's
@@ -1638,7 +1795,7 @@ struct MetalPresentationState final :
                      * this one again. A caller that has no next frame to wait
                      * for draws it again itself (the result). */
                     std::lock_guard lock(presentationMutex);
-                    presentationInFlight = false;
+                    flight.release();
                     return DrawOutcome {
                         DrawResult::unavailable, acquireSeconds, presentationGeneration};
                 }
@@ -1748,6 +1905,13 @@ struct MetalPresentationState final :
                     state->finishPresentation(
                         contentGeneration, presentationGeneration);
                 }];
+                /* A stop that gave up on this frame (shutdown()'s bound) has
+                 * been told there is none: nothing is committed after it. */
+                if (!running.load(std::memory_order_acquire)) {
+                    finishPresentation(
+                        contentGeneration, presentationGeneration);
+                    return DrawResult::done;
+                }
                 [buffer commit];
             } catch (...) {
                 if (!renderFailureReported.exchange(
@@ -1951,12 +2115,17 @@ struct MetalPresentationState final :
      * the readback that reads a scanout. */
     std::mutex captureMutex;
     FrameCaptureCompletion captureDone;
+    /* From a capture's request (captureFile) to its written file. */
+    CaptureFileBook captureFiles;
     std::uint32_t captureSerial {};
     /* What the codes of the frame the capture in flight reads mean. */
     CaptureEncoding captureEncoding {};
     /* The readback of the scanout capture in flight; the capture ends with
      * it. */
     ReadbackBox captureReadback;
+    /* The picture captures whose command buffer is committed and not yet
+     * completed (capturePresented). */
+    std::atomic_int capturePicturesInFlight {};
     /* The capture's own queue for GPU work and thread for everything else,
      * apart from the view's draws. Its tag tells a block that runs on it. */
     id<MTLCommandQueue> captureCommandQueue;
@@ -1991,7 +2160,9 @@ struct MetalPresentationState final :
     bool tenDrawableRefused {};
     __weak CAMetalLayer* formatLayer;
     __weak MTKView* formatView;
-    bool presentationInFlight {};
+    /* The frame on the GPU, claimed under presentationMutex with the
+     * generations it shows and released by its completed handler. */
+    FrameFlight flight;
     std::atomic_bool running {true};
     std::atomic_bool directPathReported {};
     std::atomic_bool renderFailureReported {};
@@ -2121,6 +2292,11 @@ void MetalPresentation::captureFrame(
     state_->captureFrame(geometry, drawable, std::move(admit), std::move(done));
 }
 
+void MetalPresentation::captureFile(CaptureGeometry geometry, DisplaySize drawable,
+    CaptureAdmission admit, CaptureCompletion done) noexcept {
+    state_->captureFile(geometry, drawable, std::move(admit), std::move(done));
+}
+
 DisplayStatistics MetalPresentation::statistics() const noexcept
 {
     return state_->snapshot();
@@ -2136,11 +2312,41 @@ void MetalPresentation::recordGuestUpdate() noexcept
     state_->offeredFrames.fetch_add(1, std::memory_order_release);
 }
 
+bool MetalPresentation::settle(std::chrono::milliseconds timeout) noexcept
+{
+    if (!state_)
+        return true;
+    const auto end = std::chrono::steady_clock::now() + timeout;
+    const auto left = [&] {
+        return std::max(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                end - std::chrono::steady_clock::now()),
+            std::chrono::milliseconds::zero());
+    };
+    bool settled = state_->flight.settle(timeout);
+    if (!state_->settleTap(left()))
+        settled = false;
+    if (!state_->settleCapture(left()))
+        settled = false;
+    return settled;
+}
+
 void MetalPresentation::shutdown() noexcept
 {
     if (!state_ ||
         !state_->running.exchange(false, std::memory_order_acq_rel)) {
         return;
+    }
+    /* No frame starts from here, and the one on the GPU is waited for: the
+     * process may end soon after this, and with its command buffer still
+     * queued the host's kernel has an open command queue to finish. A frame
+     * is a few milliseconds of GPU work; the bound is for a GPU that has
+     * stopped answering. */
+    if (!state_->flight.close(shutdownFrameWait)) {
+        std::fputs(
+            "Native Metal display: a frame was still on the GPU at "
+            "shutdown\n",
+            stderr);
     }
     state_->reportFinal();
     state_->restoreLayerColour();

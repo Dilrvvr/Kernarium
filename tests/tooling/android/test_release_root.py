@@ -1104,10 +1104,15 @@ class ProducerTests(unittest.TestCase):
         )
         # "edges" is code of the framework with no file of its own: the product property marks it.
         self.assertEqual(
-            release_common.BOOT_OPTION_PROPERTIES, {"edges": "ro.kernarium.display_edges_boot"}
+            release_common.BOOT_OPTION_PROPERTIES,
+            {
+                "edges": "ro.kernarium.display_edges_boot",
+                "wide_colour": "ro.kernarium.wide_colour_boot",
+            },
         )
         self.assertEqual(
-            release_common.BOOT_OPTIONS, ("safe_mode", "clipboard", "biometric", "edges")
+            release_common.BOOT_OPTIONS,
+            ("safe_mode", "clipboard", "biometric", "edges", "wide_colour"),
         )
         # A release that names the retired option still verifies, and nothing derives the name.
         self.assertEqual(release_common.RETIRED_BOOT_OPTIONS, ("bluetooth",))
@@ -1125,6 +1130,39 @@ class ProducerTests(unittest.TestCase):
                 value,
             )
         self.assertEqual(release_common.boot_options_of(carried, {}), ["safe_mode"])
+
+    def test_wide_colour_option_is_derived_from_its_own_system_ext_property(self) -> None:
+        wide = {"ro.kernarium.wide_colour_boot": "1"}
+        edges = {"ro.kernarium.display_edges_boot": "1"}
+        self.assertEqual(
+            release_common.boot_options_of(["SYSTEM/build.prop"], wide), ["wide_colour"]
+        )
+        # Each property names its own option and no other.
+        self.assertEqual(release_common.boot_options_of([], edges), ["edges"])
+        self.assertEqual(
+            release_common.boot_options_of([], {**edges, **wide}), ["edges", "wide_colour"]
+        )
+        # The names come in the table's order, after those that a file marks, whatever order the properties had.
+        rc = "SYSTEM_EXT/etc/init/kernarium_safe_mode.rc"
+        self.assertEqual(
+            release_common.boot_options_of([rc], {**wide, **edges}),
+            ["safe_mode", "edges", "wide_colour"],
+        )
+        # Absent, or any value but the digit 1, names nothing.
+        for value in ("0", "2", "", "true", "1 ", "01", "yes"):
+            self.assertEqual(
+                release_common.boot_options_of([rc], {"ro.kernarium.wide_colour_boot": value}),
+                ["safe_mode"],
+                value,
+            )
+        self.assertEqual(
+            release_common.boot_options_of([rc], {"ro.kernarium.wide_colour": "1"}), ["safe_mode"]
+        )
+        self.assertEqual(release_common.boot_options_of([], None), [])
+        # The five names a release can carry are within the manifest's limit of eight.
+        self.assertLessEqual(
+            len(release_common.BOOT_OPTIONS) + len(release_common.RETIRED_BOOT_OPTIONS), 8
+        )
 
     def test_clipboard_option_is_derived_from_the_system_ext_init_entry(self) -> None:
         rc = "SYSTEM_EXT/etc/init/kernarium_clipboard.rc"

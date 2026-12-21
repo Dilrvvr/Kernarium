@@ -118,13 +118,17 @@ bool exec_system(Exec &x, const OpInfo &info)
 	}
 	case Op::msr: {
 		/* CPSRWriteByInstr() from User mode writes N, Z, C, V and Q with
-		 * the mask's f field and the GE flags with its s field; the x and
-		 * c fields reach privileged bits and are ignored (the decoder
-		 * already rejected x). */
+		 * the mask's f field and the GE flags with its s field; the c field
+		 * reaches privileged bits and is ignored. The x field writes only
+		 * PSTATE.E, from bit 9 of the value: the endianness the profile does
+		 * not implement, so a set bit is undefined (the decoder refused an
+		 * immediate's) and a clear one writes nothing. */
 		const std::uint32_t value = info.shape == Shape::immediate
 			? static_cast<std::uint32_t>(o.imm32) : x.reg(o.n);
 		const unsigned mask = (x.inst.isa == Isa::a32 ? x.inst.word >> 16
 							      : x.inst.word >> 8) & 0xfU;
+		if ((mask & 2U) != 0U && (value >> 9 & 1U) != 0U)
+			return x.raise_undefined();
 		if ((mask & 8U) != 0U) {
 			x.cpu.nzcv = (x.cpu.nzcv & 0x0fff'ffffU) | (value & 0xf000'0000U);
 			x.cpu.a32_q = static_cast<std::uint8_t>(value >> 27 & 1U);
@@ -154,6 +158,14 @@ bool exec_system(Exec &x, const OpInfo &info)
 			x.set_reg(o.t2, static_cast<std::uint32_t>(count >> 32));
 			return true;
 		}
+		case SysReg::read_zero:
+			/* MRC to the PC transfers the flags: APSR_nzcv takes bits
+			 * 31:28 of the zero. */
+			if (o.t == 15)
+				x.cpu.nzcv &= 0x0fff'ffffU;
+			else
+				x.set_reg(o.t, 0U);
+			return true;
 		case SysReg::cp15_dmb:
 		case SysReg::cp15_dsb:
 		case SysReg::cp15_isb:

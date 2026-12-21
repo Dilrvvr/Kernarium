@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[KDE Action Restrictions]
+action/lock_screen=false
+action/start_new_session=false

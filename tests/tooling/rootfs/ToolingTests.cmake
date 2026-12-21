@@ -24,6 +24,25 @@ uml_add_tooling_test(
     TIMEOUT 120
 )
 
+# The x86-64 LTP producer pins the release tag's commit and a Debian snapshot,
+# and its README names the LTP it builds.
+uml_add_tooling_test(
+    NAME rootfs-ltp-x86-64-pins
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_ltp_x86_64_pins.py
+    LABELS rootfs;audit
+    TIMEOUT 30
+)
+
+# The arm64 LTP derivation checks its source, its pins and its result.
+uml_add_tooling_test(
+    NAME rootfs-ltp-arm64-image
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_ltp_arm64_image.py
+    LABELS rootfs;audit
+    TIMEOUT 30
+)
+
 uml_add_tooling_test(
     NAME rootfs-overlay-launcher-options
     COMMAND ${Python3_EXECUTABLE} -B
@@ -54,11 +73,62 @@ uml_add_tooling_test(
 )
 
 # The Deckarium image producer: its lock, audit, storage stage, launcher and
-# provenance, on synthetic trees.
+# provenance, on synthetic trees. The audit runs a few hundred times, each time
+# on a tree with one change in it, so the module runs as several shards that
+# CTest runs side by side (`--shard INDEX/COUNT`, automation_shards.py):
+# together they run every test once. The count is the module's own SHARDS.
+set(UML_IMAGE_AUDIT_SHARDS 16)
+math(EXPR _last "${UML_IMAGE_AUDIT_SHARDS} - 1")
+foreach(_index RANGE ${_last})
+    math(EXPR _number "${_index} + 1")
+    uml_add_tooling_test(
+        NAME rootfs-steam-x86-64-image-audit-shard${_number}
+        COMMAND ${Python3_EXECUTABLE} -B
+            ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_image.py
+            --shard ${_index}/${UML_IMAGE_AUDIT_SHARDS}
+        LABELS rootfs;steam;x86_64;audit
+        TIMEOUT 120
+    )
+endforeach()
+
+# Steam's Deck mode in the Deckarium image: the settings its first-start pages choose, the stand-ins for
+# what it asks of a handheld, and the data disk's two-number layout rule.
 uml_add_tooling_test(
-    NAME rootfs-steam-x86-64-image-audit
+    NAME rootfs-steam-x86-64-deck-mode
     COMMAND ${Python3_EXECUTABLE} -B
-        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_image.py
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_deck_mode.py
+    LABELS rootfs;steam;x86_64;audit
+    TIMEOUT 120
+)
+
+# The Plasma desktop of the Deckarium image: the switch between it and Steam's session, the units that
+# keep the two apart, and the launchers of the desktop folder.
+uml_add_tooling_test(
+    NAME rootfs-steam-x86-64-desktop
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_desktop.py
+        --rest
+    LABELS rootfs;steam;x86_64;audit
+    TIMEOUT 120
+)
+
+# The desktop's session wrapper, which polls its session manager and the lock screen: a process for each
+# look.
+uml_add_tooling_test(
+    NAME rootfs-steam-x86-64-desktop-session
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_desktop.py
+        --session
+    LABELS rootfs;steam;x86_64;audit
+    TIMEOUT 120
+)
+
+# The Bazaar icon and what the desktop's scripts say in each language.
+uml_add_tooling_test(
+    NAME rootfs-steam-x86-64-desktop-words
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_desktop.py
+        --words
     LABELS rootfs;steam;x86_64;audit
     TIMEOUT 120
 )

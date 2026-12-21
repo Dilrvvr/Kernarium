@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Runs a unittest module whole, or one shard of it.
 
-The iPad automation watch tests are pinned by real waits, so CTest runs each
-of them as several processes side by side. `--shard INDEX/COUNT` (INDEX counts
-from 0) runs the tests whose place among the module's tests, sorted by id, is
-INDEX modulo COUNT: the COUNT processes together run every test once, and a
-test added to the module joins a shard on its own. A shard that selects no test
-is an error. Any other argument is unittest's.
+The iPad automation watch tests are pinned by real waits, and the Deckarium
+image audit tests (tests/tooling/rootfs) run the audit of a tree a few hundred
+times, so CTest runs each of them as several processes side by side.
+`--shard INDEX/COUNT` (INDEX counts from 0) runs the tests whose place among
+the module's tests, sorted by id, is INDEX modulo COUNT: the COUNT processes
+together run every test once, and a test added to the module joins a shard on
+its own. A shard that selects no test is an error. Any other argument is
+unittest's.
 """
 
 from __future__ import annotations

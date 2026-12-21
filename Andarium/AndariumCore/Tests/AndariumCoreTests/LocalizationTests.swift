@@ -12,7 +12,7 @@ private final class Anchor {}
 /// ships: a language whose catalog did not make it into the package fails
 /// here.
 private enum Say {
-    static let languages = ["en", "ja", "zh-Hans", "zh-Hant", "es"]
+    static let languages = ["en", "ja", "zh-Hans", "zh-Hant", "es", "ar"]
 
     /// The package's resource bundle: SwiftPM and Xcode both put it beside the
     /// test bundle.
@@ -22,6 +22,14 @@ private enum Say {
     static func text(_ value: String.LocalizationValue, in language: String) -> String {
         String(localized: LocalizedStringResource(
             value, locale: Locale(identifier: language), bundle: .atURL(resources)))
+    }
+
+    /// Foundation isolates each argument of a string it formats for a language that reads right to left, and the
+    /// Arabic catalog does it itself where a string is formatted without Foundation's help, so an argument comes
+    /// out between two pairs of isolates. They read as one; the tests compare the text with one pair.
+    static func isolatedOnce(_ text: String) -> String {
+        text.replacingOccurrences(of: "\u{2068}\u{2068}", with: "\u{2068}")
+            .replacingOccurrences(of: "\u{2069}\u{2069}", with: "\u{2069}")
     }
 
     /// A string that has a name for its key and the English as its default.
@@ -40,7 +48,7 @@ private enum Say {
         }
     }
 
-    @Test(arguments: ["ja", "zh-Hans", "zh-Hant", "es"])
+    @Test(arguments: ["ja", "zh-Hans", "zh-Hant", "es", "ar"])
     func aWordOfTheModelIsTranslated(language: String) {
         let english = Say.text("This virtual machine cannot start", in: "en")
         #expect(english == "This virtual machine cannot start")
@@ -67,10 +75,22 @@ private enum Say {
         #expect(Say.text("\(6) vCPUs", in: "es") == "6 vCPU")
     }
 
+    /// Every one of Arabic's six forms keeps the unit and the digits: no form says the number in words. A
+    /// no-break space (U+00A0) keeps the two on one line.
+    @Test func arabicCountsVcpusInEveryFormWithTheUnitUnchanged() {
+        for count in [0, 1, 2, 3, 11, 100] {
+            #expect(Say.text("\(count) vCPUs", in: "ar") == "\(count)\u{00A0}vCPU", "\(count)")
+        }
+    }
+
     @Test func sentencesAreSeparatedAsTheLanguageWritesThem() {
         let first = "First.", second = "Second."
         #expect(Say.named("sentence.join", "\(first) \(second)", in: "en") == "First. Second.")
         #expect(Say.named("sentence.join", "\(first) \(second)", in: "es") == "First. Second.")
+        // Arabic opens with the right-to-left mark and isolates each sentence.
+        #expect(
+            Say.isolatedOnce(Say.named("sentence.join", "\(first) \(second)", in: "ar"))
+                == "\u{200F}\u{2068}First.\u{2069} \u{2068}Second.\u{2069}")
         for language in ["ja", "zh-Hans", "zh-Hant"] {
             #expect(Say.named("sentence.join", "\(first) \(second)", in: language) == "First.Second.", "\(language)")
         }
@@ -80,6 +100,9 @@ private enum Say {
         let first = "One", second = "Two"
         #expect(Say.named("list.join", "\(first), \(second)", in: "en") == "One, Two")
         #expect(Say.named("list.join", "\(first), \(second)", in: "es") == "One, Two")
+        #expect(
+            Say.isolatedOnce(Say.named("list.join", "\(first), \(second)", in: "ar"))
+                == "\u{200F}\u{2068}One\u{2069}\u{060C} \u{2068}Two\u{2069}")
         #expect(Say.named("list.join", "\(first), \(second)", in: "ja") == "One、Two")
         #expect(Say.named("list.join", "\(first), \(second)", in: "zh-Hans") == "One、Two")
         #expect(Say.named("list.join", "\(first), \(second)", in: "zh-Hant") == "One、Two")

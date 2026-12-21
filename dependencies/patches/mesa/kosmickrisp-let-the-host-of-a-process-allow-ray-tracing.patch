@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 10:55:34 +0900
+Subject: [PATCH] kosmickrisp: let the host of a process allow ray tracing
+
+Ray tracing is advertised only where the process asked for it, which so
+far meant MESA_KK_EXPERIMENTAL=ray_tracing in the environment. A host
+that links the driver cannot ask that way for a product, so the driver
+library exports kk_set_ray_tracing_allowed(), declared where the other
+functions a host calls are.
+
+The one function that decides whether a device has ray tracing now asks
+whether the host allowed it or the environment named it, and still
+requires the GPU family and Metal's own answer. A process whose host
+never calls it behaves as before, and the call changes nothing for a
+device that exists already.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ .../vulkan/kk_device_memory_pool.h            |  8 ++++++++
+ src/kosmickrisp/vulkan/kk_physical_device.c   | 20 ++++++++++++++++---
+ 2 files changed, 25 insertions(+), 3 deletions(-)
+
+diff --git a/src/kosmickrisp/vulkan/kk_device_memory_pool.h b/src/kosmickrisp/vulkan/kk_device_memory_pool.h
+index 6cdca4e89089dc4576be0479a70a1b495da51752..44b2ae4e15ee0ba15547ea2374bd6d9159057594 100644
+--- a/src/kosmickrisp/vulkan/kk_device_memory_pool.h
++++ b/src/kosmickrisp/vulkan/kk_device_memory_pool.h
+@@ -143,6 +143,14 @@ uint64_t kk_release_cached_memory(void);
+  * library. */
+ uint64_t kk_release_idle_cached_memory(uint64_t min_idle_ns);
+ 
++/* Allows the devices this process creates from now on to advertise ray
++ * tracing (VK_KHR_acceleration_structure and VK_KHR_ray_query), where the GPU
++ * has the hardware. A process that never calls this, or calls it with false,
++ * advertises it only with MESA_KK_EXPERIMENTAL=ray_tracing. A device decides
++ * once, as it is created, so the host states this before the first device of
++ * the process exists. Exported by the driver library. */
++void kk_set_ray_tracing_allowed(bool allowed);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
+index afb9389319b202c62b79f33c455f6325fde7abc7..916ea1df4c963ddced8ba6da0ec46e85864d2f1e 100644
+--- a/src/kosmickrisp/vulkan/kk_physical_device.c
++++ b/src/kosmickrisp/vulkan/kk_physical_device.c
+@@ -10,6 +10,7 @@
+ #include "kk_acceleration_structure.h"
+ #include "kk_as_alignment.h"
+ #include "kk_debug.h"
++#include "kk_device_memory_pool.h"
+ #include "kk_entrypoints.h"
+ #include "kk_image.h"
+ #include "kk_instance.h"
+@@ -24,6 +25,7 @@
+ 
+ #include "util/disk_cache.h"
+ #include "util/mesa-blake3.h"
++#include "util/u_atomic.h"
+ #include "git_sha1.h"
+ 
+ #include "vulkan/wsi/wsi_common.h"
+@@ -1202,15 +1204,27 @@ kk_get_sysmem_heap_budget(struct kk_physical_device *pdev)
+       &pdev->vk, available_percent, heap_size, used);
+ }
+ 
++/* Whether the host of this process allows ray tracing (see
++ * kk_device_memory_pool.h). Read as a device is created. */
++static int kk_ray_tracing_allowed;
++
++PUBLIC void
++kk_set_ray_tracing_allowed(bool allowed)
++{
++   p_atomic_set(&kk_ray_tracing_allowed, allowed ? 1 : 0);
++}
++
+ /* The one place that decides whether this device advertises ray tracing, once,
+  * as the device is created; everything else asks
+  * kk_physical_device_supports_ray_tracing(). A GPU without the hardware, or a
+- * process that has not asked for the experimental switch, advertises exactly
+- * what it did before. */
++ * process that neither its host allowed nor the experimental switch asked,
++ * advertises exactly what it did before. */
+ static bool
+ kk_get_ray_tracing_support(const struct kk_physical_device *pdev)
+ {
+-   return KK_EXPERIMENTAL(RAY_TRACING) && pdev->info.gpu_apple_family >= 9 &&
++   const bool asked = p_atomic_read(&kk_ray_tracing_allowed) != 0 ||
++                      KK_EXPERIMENTAL(RAY_TRACING);
++   return asked && pdev->info.gpu_apple_family >= 9 &&
+           mtl_device_supports_raytracing(pdev->mtl_dev_handle);
+ }
+ 

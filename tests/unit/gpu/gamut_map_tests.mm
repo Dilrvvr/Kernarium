@@ -5,10 +5,14 @@
  * function in exact arithmetic (tests/tooling/gpu/generate_p3_to_srgb.py), not from the
  * header: the matrix, every case's codes, in both byte orders and with the
  * fourth byte kept. CoreGraphics' own conversion of the same colours is the
- * cross-check on this Mac: it must agree within one code. */
+ * cross-check on this Mac: it must agree within one code, for 8-bit colours
+ * and for 10-bit ones. The 10-bit check is the glass's: a window on a standard
+ * screen shows a Display P3 frame at ten bits through the system's own
+ * conversion, which is what an sRGB display of a wide-colour run receives. */
 
 #include "gamut_map.hpp"
 #include "require.hpp"
+#include "ten_bit.hpp"
 
 #import <CoreFoundation/CoreFoundation.h>
 #import <CoreGraphics/CoreGraphics.h>
@@ -218,6 +222,107 @@ void checkAgainstCoreGraphics(const Fixture& fixture)
     require(worst <= 1, "CoreGraphics' conversion of the same colours is within one code");
 }
 
+/* CoreGraphics' conversion of 10-bit Display P3 colours to sRGB: a 16-bit
+ * Display P3 image (each 10-bit code widened by the one rule of ten_bit.hpp)
+ * drawn into an 8-bit sRGB bitmap. */
+std::vector<Rgb> coreGraphicsConversionOfTenBit(
+    const std::vector<std::array<std::uint32_t, 3>>& colours) {
+    const std::size_t count = colours.size();
+    std::vector<std::uint16_t> source(count * 4, 0xFFFF);
+    for (std::size_t index = 0; index < count; ++index) {
+        for (std::size_t channel = 0; channel < 3; ++channel) {
+            source[index * 4 + channel] =
+                static_cast<std::uint16_t>(uml::gpu::tenbit::toSixteen(colours[index][channel]));
+        }
+    }
+    CGColorSpaceRef p3 = namedSpace(kCGColorSpaceDisplayP3);
+    CGColorSpaceRef srgb = namedSpace(kCGColorSpaceSRGB);
+    CGDataProviderRef provider = CGDataProviderCreateWithData(
+        nullptr, source.data(), source.size() * sizeof(std::uint16_t), nullptr);
+    CGImageRef image = CGImageCreate(count, 1, 16, 64, count * 8, p3,
+        static_cast<CGBitmapInfo>(kCGImageAlphaNoneSkipLast) | kCGBitmapByteOrder16Little, provider,
+        nullptr, false, kCGRenderingIntentRelativeColorimetric);
+    require(image != nullptr, "the 16-bit Display P3 image is made");
+    std::vector<std::uint8_t> target(count * 4, 0);
+    CGContextRef context = CGBitmapContextCreate(target.data(), count, 1, 8, count * 4, srgb,
+        static_cast<CGBitmapInfo>(kCGImageAlphaNoneSkipLast));
+    require(context != nullptr, "the sRGB bitmap is made");
+    CGContextSetInterpolationQuality(context, kCGInterpolationNone);
+    CGContextSetRenderingIntent(context, kCGRenderingIntentRelativeColorimetric);
+    CGContextDrawImage(context, CGRectMake(0, 0, count, 1), image);
+    std::vector<Rgb> result(count);
+    for (std::size_t index = 0; index < count; ++index) {
+        result[index] = {target[index * 4 + 0], target[index * 4 + 1], target[index * 4 + 2]};
+    }
+    CGContextRelease(context);
+    CGImageRelease(image);
+    CGDataProviderRelease(provider);
+    CGColorSpaceRelease(srgb);
+    CGColorSpaceRelease(p3);
+    return result;
+}
+
+/* A wide-colour run's frame at ten bits, on a screen that shows standard
+ * colours only: the system's conversion and the formula the host uses where it
+ * converts itself agree within one 8-bit code over every grey, the saturated
+ * Display P3 ramps and a spread of colours between them, and a grey ramp
+ * never goes down (no band is made by the conversion). */
+void checkTenBitAgainstCoreGraphics() {
+    using Ten = std::array<std::uint32_t, 3>;
+    std::vector<Ten> colours;
+    for (std::uint32_t code = 0; code <= uml::gpu::tenbit::maximumCode; ++code)
+        colours.push_back({code, code, code});
+    const std::size_t greys = colours.size();
+    for (std::uint32_t code = 0; code <= uml::gpu::tenbit::maximumCode; ++code) {
+        colours.push_back({code, 0, 0});
+        colours.push_back({0, code, 0});
+        colours.push_back({0, 0, code});
+        colours.push_back({code, code, 0});
+        colours.push_back({0, code, code});
+        colours.push_back({code, 0, code});
+    }
+    std::uint32_t state = 0x2545F491U;
+    for (int index = 0; index < 20000; ++index) {
+        Ten colour{};
+        for (auto& channel : colour) {
+            state = state * 1664525U + 1013904223U;
+            channel = (state >> 12) % (uml::gpu::tenbit::maximumCode + 1U);
+        }
+        colours.push_back(colour);
+    }
+    const auto system = coreGraphicsConversionOfTenBit(colours);
+    const auto& map = DisplayP3ToSrgb8::shared();
+    int worst = 0;
+    std::size_t differing = 0;
+    for (std::size_t index = 0; index < colours.size(); ++index) {
+        const auto ours = map.mapTen(colours[index][0], colours[index][1], colours[index][2]);
+        bool differs = false;
+        for (std::size_t channel = 0; channel < 3; ++channel) {
+            const int gap = std::abs(static_cast<int>(ours[channel]) - system[index][channel]);
+            worst = std::max(worst, gap);
+            differs = differs || gap != 0;
+        }
+        differing += differs ? 1 : 0;
+    }
+    std::printf(
+        "gamut map of 10-bit codes against CoreGraphics: %zu colours, %zu differ, worst gap %d\n",
+        colours.size(), differing, worst);
+    require(worst <= 1, "CoreGraphics' conversion of 10-bit colours is within one code");
+    for (std::size_t index = 1; index < greys; ++index) {
+        for (std::size_t channel = 0; channel < 3; ++channel) {
+            require(system[index][channel] >= system[index - 1][channel],
+                "CoreGraphics' conversion of a 10-bit grey ramp never goes down");
+        }
+    }
+    /* All 256 codes of a grey are reached by the 1024 of ten bits, so the
+     * ramp loses no step to the conversion. */
+    std::array<bool, 256> reached{};
+    for (std::size_t index = 0; index < greys; ++index)
+        reached[system[index][0]] = true;
+    require(std::count(reached.begin(), reached.end(), true) == 256,
+        "a 10-bit grey ramp reaches every 8-bit code through the system's conversion");
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -229,6 +334,7 @@ int main(int argc, char** argv)
         checkMap(fixture);
         checkPixels(fixture);
         checkAgainstCoreGraphics(fixture);
+        checkTenBitAgainstCoreGraphics();
     }
     return 0;
 }

@@ -149,11 +149,15 @@ int main(int argc, char **argv)
                 }
             }
             for (bool indexed : {false, true}) {
-                for (unsigned edge = 0; edge < 3; ++edge) {
+                // The last two read a count of one or none under a maximum of
+                // 1024, which the one command of the buffer does not hold: the
+                // driver cuts the maximum to what the buffer holds.
+                for (unsigned edge = 0; edge < 5; ++edge) {
                     auto config = line(views, 1);
                     config.indirect = true;
-                    config.indirect_count = edge == 0 ? 0 : edge == 1 ? UINT32_MAX : 1;
-                    config.max_indirect_count = edge == 2 ? 0 : 1;
+                    config.indirect_count =
+                        edge == 0 || edge == 4 ? 0 : edge == 1 ? UINT32_MAX : 1;
+                    config.max_indirect_count = edge == 2 ? 0 : edge >= 3 ? 1024 : 1;
                     if (indexed)
                         config.indices = indices;
                     run(config, "count,views=" + std::to_string(views) + ",indexed=" +

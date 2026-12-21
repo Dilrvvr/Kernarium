@@ -87,6 +87,7 @@ constexpr auto defaultIdleTrim = std::chrono::milliseconds(1000);
 std::atomic_bool missingGlEntryPoint;
 std::atomic_bool rendererInstanceActive;
 std::atomic<std::uint64_t> deviceMemoryLimit;
+std::atomic_bool rayTracingAllowed;
 // The pool the renderer and the host GPU driver charge the guest's device
 // memory to. virgl_renderer_init() keeps its address until cleanup, and a
 // renderer replaces it only once the one before has been cleaned up.
@@ -301,8 +302,32 @@ void VirglRenderer::setDeviceMemoryLimit(std::uint64_t bytes) noexcept
     deviceMemoryLimit.store(bytes, std::memory_order_release);
 }
 
+void VirglRenderer::setRayTracingAllowed(bool allowed) noexcept
+{
+    rayTracingAllowed.store(allowed, std::memory_order_release);
+}
+
+namespace {
+
+/*
+ * The driver decides once for each device it creates whether to advertise ray
+ * tracing, and the host GL driver's device is the first it creates, so the
+ * host's answer is stated before the provider exists and withdrawn with the
+ * renderer.
+ */
+std::unique_ptr<HostGlProvider> makeProvider()
+{
+#if !UML_GPU_SOFTWARE_RENDERER
+    virgl_renderer_set_ray_tracing_allowed(
+        rayTracingAllowed.load(std::memory_order_acquire));
+#endif
+    return std::make_unique<HostGlProvider>();
+}
+
+} // namespace
+
 VirglRenderer::VirglRenderer()
-    : provider_(std::make_unique<HostGlProvider>())
+    : provider_(makeProvider())
     , idleContexts_(idleTrimInterval().value_or(defaultIdleTrim))
     , idleTrimEnabled_(idleTrimInterval().has_value())
 {
@@ -512,6 +537,9 @@ VirglRenderer::VirglRenderer()
             uml::platform::graphicsWaitFigures().setRingFiguresSource(nullptr);
             virgl_renderer_cleanup(this);
         }
+#if !UML_GPU_SOFTWARE_RENDERER
+        virgl_renderer_set_ray_tracing_allowed(false);
+#endif
         rendererInstanceActive.store(false, std::memory_order_release);
         throw;
     }
@@ -620,10 +648,18 @@ VirglRenderer::~VirglRenderer()
     if (deviceMemoryPool)
         deviceMemoryPool->setReclaim({});
     uml::platform::graphicsWaitFigures().setRingFiguresSource(nullptr);
+    // A context the cleanup destroys ends its worker in the cleanup, and a
+    // Venus device waits for its queues' work there: that wait has a bound,
+    // which holds until the render server's threads have ended.
+    setVenusTeardownDeadline(venusTeardownLimit);
     virgl_renderer_cleanup(this);
+    setVenusTeardownDeadline(std::chrono::milliseconds::zero());
     /* The pool is the renderer's: nothing the cleanup left can reach it, and
      * the guest that comes after this one starts with nothing reserved. */
     virgl_renderer_set_device_memory_pool(nullptr);
+#if !UML_GPU_SOFTWARE_RENDERER
+    virgl_renderer_set_ray_tracing_allowed(false);
+#endif
     if (deviceMemoryPool) {
         uml::platform::publishGpuCacheReclaimer(nullptr);
         uml::platform::publishGpuMemoryBudget(0);
@@ -995,9 +1031,26 @@ int VirglRenderer::resourceMetalTexture(
     std::uint32_t resourceId,
     NativeTexture& texture) noexcept
 {
+    return metalTexture(resourceId, texture, false);
+}
+
+int VirglRenderer::resourceMetalTextureWaiting(
+    std::uint32_t resourceId,
+    NativeTexture& texture) noexcept
+{
+    return metalTexture(resourceId, texture, true);
+}
+
+int VirglRenderer::metalTexture(
+    std::uint32_t resourceId,
+    NativeTexture& texture,
+    bool wait) noexcept
+{
     texture = {};
     virgl_renderer_resource_info_ext information {};
     information.version = VIRGL_RENDERER_RESOURCE_INFO_EXT_VERSION;
+    if (wait)
+        information.flags = VIRGL_RENDERER_RESOURCE_INFO_EXT_FLAG_WAIT;
     const int result = virgl_renderer_resource_get_info_ext(
         static_cast<int>(resourceId), &information);
     const int checkedResult = checkGlDispatchResult(result);
@@ -1403,6 +1456,60 @@ void VirglRenderer::noteFencesAnswered() noexcept
         idleContexts_.fencesAnswered(ContextIdleTracker::Clock::now());
     } catch (...) {
     }
+}
+
+int VirglRenderer::quiesce(std::chrono::milliseconds timeout) noexcept
+{
+    constexpr std::chrono::milliseconds longest {60 * 60 * 1000};
+    const auto bounded = std::clamp(
+        timeout, std::chrono::milliseconds::zero(), longest);
+    const int result =
+        virgl_renderer_quiesce(static_cast<unsigned>(bounded.count()));
+    if (checkGlDispatchResult(0) != 0)
+        return EIO;
+    return result;
+}
+
+int VirglRenderer::quiesceVenus(std::chrono::milliseconds timeout) noexcept
+{
+    constexpr std::chrono::milliseconds longest {60 * 60 * 1000};
+    const auto bounded = std::clamp(
+        timeout, std::chrono::milliseconds::zero(), longest);
+    const int result =
+        virgl_renderer_quiesce_venus(static_cast<unsigned>(bounded.count()));
+    if (checkGlDispatchResult(0) != 0 ||
+        fenceCallbackFailed_.load(std::memory_order_acquire)) {
+        return EIO;
+    }
+    return result;
+}
+
+int VirglRenderer::stopVenusForExit(std::chrono::milliseconds timeout) noexcept
+{
+    constexpr std::chrono::milliseconds longest {60 * 60 * 1000};
+    const auto bounded = std::clamp(
+        timeout, std::chrono::milliseconds::zero(), longest);
+    return virgl_renderer_stop_venus(static_cast<unsigned>(bounded.count()));
+}
+
+void VirglRenderer::setVenusTeardownDeadline(
+    std::chrono::milliseconds limit) noexcept
+{
+    constexpr std::chrono::milliseconds longest {60 * 60 * 1000};
+    const auto bounded = std::clamp(
+        limit, std::chrono::milliseconds::zero(), longest);
+    virgl_renderer_set_venus_teardown_deadline(
+        static_cast<unsigned>(bounded.count()));
+}
+
+int VirglRenderer::waitContextTeardown(
+    std::chrono::milliseconds timeout) noexcept
+{
+    constexpr std::chrono::milliseconds longest {60 * 60 * 1000};
+    const auto bounded = std::clamp(
+        timeout, std::chrono::milliseconds::zero(), longest);
+    return virgl_renderer_wait_context_teardown(
+        static_cast<unsigned>(bounded.count()));
 }
 
 void VirglRenderer::noteResourceReleased() noexcept

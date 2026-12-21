@@ -221,15 +221,16 @@ struct AppEntry {
     /// `environment` is the launch's unless a test supplies another.
     /// `packagedKernel` is the release of the kernel the application carries
     /// unless a test states another.
+    /// `systemFolder` is the system the application carries (its bundle's) unless a test states another.
     func makeModel(
         freeSpace: @escaping @Sendable () -> UInt64 = { AppEntry.freeStorageBytes() },
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        packagedKernel: String? = AppEntry.packagedKernel
+        packagedKernel: String? = AppEntry.packagedKernel,
+        systemFolder: URL? = Bundle.main.resourceURL?.appendingPathComponent(SystemFolder.name)
     ) -> AppModel {
         let launch = overrides
         let bundle = Bundle.main
         let version = Self.appVersion(bundle)
-        let systemFolder = bundle.resourceURL?.appendingPathComponent(SystemFolder.name)
         let host = Self.hostDevice()
         // A UI test of the hardware keyboard and mouse opens the session with
         // no guest behind it.
@@ -300,6 +301,8 @@ struct AppEntry {
         )
         if let id = target.machineID { model.smsSender = GuestSms.SenderMemory(defaults: defaults, owner: id) }
         model.machines = makeSwitcher(for: model)
+        // Without a usable system there is no runtime to make below, and no start to offer.
+        model.carriesNoSystem = carried == nil
         // An iPhone's guest follows the device's orientation; a harness launch
         // may state it for another device.
         model.followsDeviceOrientation = launch.followsDeviceOrientation
@@ -362,6 +365,13 @@ struct AppEntry {
             stated: HighRefreshLaunch.stated(in: environment))
         model.highRefreshOn = refresh.isOn
         model.highRefreshDecidedByLaunch = !refresh.keepsChanges
+        // The Display sheet's "Wide colour" is the person's last choice, on at first, unless the launch
+        // is a harness's and decides for its run alone (`WideColourPreference`).
+        let wideColour = WideColourPreference().launch(
+            automated: !Self.isPersonsLaunch(overrides: launch, environment: environment),
+            stated: WideColourLaunch.stated(in: environment))
+        model.wideColourOn = wideColour.isOn
+        model.wideColourDecidedByLaunch = !wideColour.keepsChanges
         // The translated libraries run wherever the build carries the
         // translated-code framework (what Acknowledgements reads); only a
         // harness launch keeps them out of its run (`ANDARIUM_AOT=0`).
@@ -377,7 +387,9 @@ struct AppEntry {
         // A harness launch can keep the device's haptics silent for its run
         // (`HapticsLaunch`); the person's switch stays as stored.
         model.hapticsSilencedByLaunch = HapticsLaunch.silences(in: environment)
+        #if !NO_BACKGROUND_MODES
         model.backgroundModes = BackgroundModesLaunch.availability(in: environment)
+        #endif
 
         // What a run leaves for the next launch to read (the pause and edges
         // markers, the session and start records and their copies) belongs to
@@ -421,6 +433,8 @@ struct AppEntry {
             model.rootSafeModeAvailable = carried?.root != nil && carried?.bootOptions.safeMode == true
             // A release that names `edges` takes the screen's shape at boot: the start tells it (`AppModel.edgesToldAtBoot`).
             model.releaseTakesEdgesAtBoot = carried?.bootOptions.edges == true
+            // Only a release that names wide colour among its boot options offers it (`AppModel.wideColourUnavailable`).
+            model.adoptReleaseBootOptions(carried?.bootOptions)
             // The boot that told it and did not reach Android's completion is remembered across a relaunch.
             model.edgesBootMarker = model.releaseTakesEdgesAtBoot
                 ? PauseMarker(url: recordsDirectory.appendingPathComponent("edges-boot.json")) : nil
@@ -518,12 +532,19 @@ struct AppEntry {
         model.highRefreshOn = HighRefreshPreference().launch(
             automated: true, stated: HighRefreshLaunch.stated(in: environment)).isOn
         model.highRefreshDecidedByLaunch = true
+        model.wideColourOn =
+            WideColourPreference().launch(
+                automated: true, stated: WideColourLaunch.stated(in: environment)
+            ).isOn
+        model.wideColourDecidedByLaunch = true
         model.sideKeysIdleOpacity = SideKeysPreference().launch(automated: true).idleOpacity
         model.sideKeysIdleOpacityDecidedByLaunch = true
         // The side keys play their feedback here too: a launch that keeps the
         // phone silent does so on this path as on the ordinary one.
         model.hapticsSilencedByLaunch = HapticsLaunch.silences(in: environment)
+        #if !NO_BACKGROUND_MODES
         model.backgroundModes = BackgroundModesLaunch.availability(in: environment)
+        #endif
         let probe = InputProbe()
         model.inputProbe = probe
         // A probe that states iOS's thermal state runs the thermal session
@@ -671,6 +692,17 @@ struct AppEntry {
         )) ?? FileManager.default.temporaryDirectory
     }
 
+    /// Whether iOS shows a Picture in Picture window for Android. A build
+    /// without background modes (`NO_BACKGROUND_MODES`) carries no window.
+    @MainActor
+    private static var systemSupportsPictureInPicture: Bool {
+        #if NO_BACKGROUND_MODES
+        false
+        #else
+        GuestPictureInPicture.isSupported
+        #endif
+    }
+
     @MainActor
     static func hostDevice(camera: CameraPlatform? = nil) -> HostDevice {
         let info = ProcessInfo.processInfo
@@ -701,7 +733,7 @@ struct AppEntry {
             idiom: idiom, hasHaptics: DeviceHaptics.isAvailable,
             hasCompass: MotionSensors().compassAvailable, hasCamera: (camera ?? .system).hasCamera,
             memoryEntitlements: entitlements,
-            supportsPictureInPicture: GuestPictureInPicture.isSupported,
+            supportsPictureInPicture: systemSupportsPictureInPicture,
             // The iPad app on a Vision Pro has the iPad's idiom and no Pencil.
             isiOSAppOnVision: IPadAppHost.system.isiOSAppOnVision
         )

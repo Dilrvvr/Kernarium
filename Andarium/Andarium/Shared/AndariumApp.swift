@@ -7,6 +7,12 @@ import UIKit
 @main
 final class AndariumApp: UIResponder, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        // First of all: Metal reads its shader cache's whole index into memory
+        // as the first pipeline in the process compiles, and the guest's
+        // display compiles its own as the screen is made. A cache that
+        // conformance runs left large is removed here, before anything can
+        // open it.
+        MetalShaderCache.removeIfBloatedBeforeFirstUse()
         // Mesa reads its disk cache's location and limit from the process
         // environment when the runtime thread creates the guest's screen.
         // Set them here, before any scene or runtime exists.
@@ -77,7 +83,8 @@ final class AndariumSceneDelegate: UIResponder, UIWindowSceneDelegate {
         // holds the guest of a run on the 120 Hz display.
         model?.screenDidChange(
             nativeScale: Double(windowScene.screen.nativeScale),
-            maximumFramesPerSecond: windowScene.screen.maximumFramesPerSecond)
+            maximumFramesPerSecond: windowScene.screen.maximumFramesPerSecond,
+            displayGamutIsP3: WindowReading.showsDisplayP3(windowScene.screen.traitCollection.displayGamut))
         (window?.rootViewController as? SceneGeometryObserver)?.sceneGeometryDidChange()
     }
 
@@ -94,7 +101,8 @@ final class AndariumSceneDelegate: UIResponder, UIWindowSceneDelegate {
         self.model = model
         model.screenDidChange(
             nativeScale: Double(scene.screen.nativeScale),
-            maximumFramesPerSecond: scene.screen.maximumFramesPerSecond)
+            maximumFramesPerSecond: scene.screen.maximumFramesPerSecond,
+            displayGamutIsP3: WindowReading.showsDisplayP3(scene.screen.traitCollection.displayGamut))
         let window = UIWindow(windowScene: scene)
         entry.attachJitDisplay(to: window)
         window.rootViewController = AndariumHostingController(
@@ -173,6 +181,8 @@ struct RootView: View {
         }
         // Toggles take the jade accent too, not the system green.
         .tint(Color.accentColor)
+        // The views over Android's picture turn with it (`TurnedLayer`).
+        .environment(\.androidTurn, model.androidTurn)
         .animation(.easeInOut(duration: 0.4), value: model.phase)
         // The key bar follows VoiceOver and the run (`AppModel+KeyBar.swift`).
         .task { model.followVoiceOver() }

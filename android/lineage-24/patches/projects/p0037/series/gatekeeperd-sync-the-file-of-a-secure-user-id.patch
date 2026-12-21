@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 21:56:27 +0900
+Subject: [PATCH] gatekeeperd: sync the file of a secure user id
+
+store_sid wrote the secure user id of a user into its file and closed
+it, without looking at the result of the write and without a sync. A
+credential set for the first time is therefore lost when the guest is
+stopped within a few seconds, before its filesystem commits, and the
+user then has no secure user id, so the keys and enrollments bound to
+it stop answering. The file was also truncated before it was written,
+so the process ending between the two left an empty file.
+
+Write the id into a temporary file in the same directory, sync it,
+rename it over the file of the user and sync the directory, and log
+each step that fails. The old file stays whole until the new one is
+complete. read_sid took the value of an uninitialised variable from a
+file shorter than an id; it now reads no id from one.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ gatekeeperd/gatekeeperd.cpp | 42 ++++++++++++++++++++++++++++++++-----
+ 1 file changed, 37 insertions(+), 5 deletions(-)
+
+diff --git a/gatekeeperd/gatekeeperd.cpp b/gatekeeperd/gatekeeperd.cpp
+index 7cea05313661778fa8f3993d7ac9333d791b8e13..6902cefe8d0e1aedd71c13502ff72235d0042da7 100644
+--- a/gatekeeperd/gatekeeperd.cpp
++++ b/gatekeeperd/gatekeeperd.cpp
+@@ -128,15 +128,43 @@ GateKeeperProxy::GateKeeperProxy() {
+ }
+ 
+ void GateKeeperProxy::store_sid(uint32_t userId, uint64_t sid) {
++    // The file is replaced as a whole: the process can be ended at any moment, and a file that
++    // was truncated and not yet written reads as a user without a secure user id.
+     char filename[21];
++    char tmpname[26];
+     snprintf(filename, sizeof(filename), "%u", userId);
+-    int fd = open(filename, O_WRONLY | O_TRUNC | O_CREAT, S_IRUSR | S_IWUSR);
++    snprintf(tmpname, sizeof(tmpname), "%u.tmp", userId);
++    int fd = open(tmpname, O_WRONLY | O_TRUNC | O_CREAT, S_IRUSR | S_IWUSR);
+     if (fd < 0) {
+-        ALOGE("could not open file: %s: %s", filename, strerror(errno));
++        ALOGE("could not open file: %s: %s", tmpname, strerror(errno));
+         return;
+     }
+-    write(fd, &sid, sizeof(sid));
++    bool stored = false;
++    if (write(fd, &sid, sizeof(sid)) != static_cast<ssize_t>(sizeof(sid))) {
++        ALOGE("could not write file: %s: %s", tmpname, strerror(errno));
++    } else if (fsync(fd) < 0) {
++        ALOGE("could not sync file: %s: %s", tmpname, strerror(errno));
++    } else {
++        stored = true;
++    }
+     close(fd);
++    if (stored && rename(tmpname, filename) < 0) {
++        ALOGE("could not rename file: %s: %s", tmpname, strerror(errno));
++        stored = false;
++    }
++    if (!stored) {
++        unlink(tmpname);
++        return;
++    }
++    int dirfd = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
++    if (dirfd < 0) {
++        ALOGE("could not open the directory: %s", strerror(errno));
++        return;
++    }
++    if (fsync(dirfd) < 0) {
++        ALOGE("could not sync the directory: %s", strerror(errno));
++    }
++    close(dirfd);
+ }
+ 
+ void GateKeeperProxy::clear_state_if_needed() {
+@@ -180,12 +208,16 @@ void GateKeeperProxy::maybe_store_sid(uint32_t userId, uint64_t sid) {
+ 
+ uint64_t GateKeeperProxy::read_sid(uint32_t userId) {
+     char filename[21];
+-    uint64_t sid;
++    uint64_t sid = 0;
+     snprintf(filename, sizeof(filename), "%u", userId);
+     int fd = open(filename, O_RDONLY);
+     if (fd < 0) return 0;
+-    read(fd, &sid, sizeof(sid));
++    ssize_t n = read(fd, &sid, sizeof(sid));
+     close(fd);
++    if (n != static_cast<ssize_t>(sizeof(sid))) {
++        ALOGE("could not read file: %s", filename);
++        return 0;
++    }
+     return sid;
+ }
+ 

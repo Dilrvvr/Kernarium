@@ -345,7 +345,7 @@ struct FollowXRowTests {
     }
 
     @Test func theTitleReadsWithTheLogoInsteadOfTheWordInEveryLanguage() throws {
-        let languages = ["en", "ja", "zh-Hans", "zh-Hant", "es"]
+        let languages = ["en", "ja", "zh-Hans", "zh-Hant", "es", "ar"]
         var seen: Set<String> = []
         for language in languages {
             let path = try #require(Bundle.main.path(forResource: language, ofType: "lproj"), "\(language)")

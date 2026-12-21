@@ -3,6 +3,7 @@
 
 #include "protocol.hpp"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -23,6 +24,20 @@ struct DeferredFence {
     std::uint32_t contextId {};
     std::uint32_t ringIndex {};
     std::uint64_t cookie {};
+    /* The command carried the ring-index flag, so the wire completes the
+     * fence on its context's own timeline, in order only with that ring's
+     * other fences. Without the flag the fence is on the device's timeline,
+     * which the wire answers in order across every context. */
+    bool ownTimeline {};
+    /* The context is a Venus one. */
+    bool venus {};
+
+    /* Whether the fence orders nothing but its own ring's later fences, and
+     * no command that follows it in the queue needs it retired first. */
+    [[nodiscard]] bool queueIndependent() const noexcept
+    {
+        return ownTimeline && !venus;
+    }
 };
 
 /* The intervals of the device's poll, in microseconds: the first, and what
@@ -104,7 +119,9 @@ public:
         std::vector<std::uint8_t> response;
     };
 
-    DeferredFences();
+    /* `window` is each of the two windows a fence has; the product's is
+     * maximumFenceWait, and only a test gives another. */
+    explicit DeferredFences(Clock::duration window = maximumFenceWait);
 
     /* Keeps `figures` up to date with the oldest held fence and with what
      * happens to each (platform/graphics_wait_figures.hpp). */
@@ -124,11 +141,38 @@ public:
     [[nodiscard]] bool full() const noexcept;
 
     /* A held fence has spent its first window, so queue ordering no longer
-     * holds later commands back. */
+     * holds later commands back. It lasts as long as that fence is held: once
+     * it completes, the commands behind it are ordered again. */
     [[nodiscard]] bool orderingRelaxed() const noexcept
     {
         return orderingRelaxed_;
     }
+
+    /* Some held fence keeps the commands behind it in the queue from
+     * running ahead of it. A Virgl fence on its context's own timeline does
+     * not: the guest waits for it itself, and what a later command takes
+     * from the same resources is ordered by the renderer. */
+    [[nodiscard]] bool gatesQueue() const noexcept { return gating_ != 0; }
+
+    /* Some held fence is on the device's timeline, so the wire answers a
+     * fence on that timeline only after it. */
+    [[nodiscard]] bool holdsDeviceTimeline() const noexcept
+    {
+        return deviceTimeline_ != 0;
+    }
+
+    /* Some held fence is on `timeline`: the device's timeline when
+     * `timeline.ownTimeline` is false, else the ring of its context. The wire
+     * completes every fence at or below an ID on a timeline when it takes
+     * that ID, so an answer for a fence on that timeline may not reach the
+     * guest before the held one. */
+    [[nodiscard]] bool holdsFenceOn(const DeferredFence& timeline) const noexcept;
+
+    /* How many fences of the Virgl context are held and wait for the
+     * renderer: the commands it has handed to its driver thread that are not
+     * done. A Venus context's retire per ring on threads of their own, and
+     * an answered command waits for no renderer. */
+    [[nodiscard]] std::size_t busyCount(std::uint32_t contextId) const noexcept;
 
     /* Makes room for one more defer(), so that it allocates nothing. The
      * transport holds a command only after the device has run it, and a
@@ -144,6 +188,18 @@ public:
         const DeferredFence& fence,
         Clock::time_point now);
 
+    /* Holds the finished answer to a fenced command behind the older fences
+     * on its timeline (holdsFenceOn): a command that fails has no renderer
+     * fence of its own, and its answer completes the older ones for the
+     * guest. The answer is delivered once every older fence on the timeline
+     * has been, without asking the renderer. Allocates nothing. */
+    void deferAnswered(
+        std::uint64_t requestId,
+        const protocol::GpuControlHeader& requestHeader,
+        std::vector<std::uint8_t> response,
+        const DeferredFence& timeline,
+        Clock::time_point now);
+
     /* The guest destroyed this context. */
     void forgetContext(std::uint32_t contextId);
 
@@ -152,15 +208,21 @@ public:
      * many. */
     std::size_t completeAll();
 
-    /* Calls poll(contextId) once for each context with a held command. */
+    /* Calls poll(contextId) once for each context with a held command that
+     * waits for the renderer. An answered one waits for no renderer, and may
+     * belong to the device's own context, which has no fences to poll. */
     template <typename Poll>
     void forEachContext(Poll&& poll) const
     {
         for (std::size_t index = 0; index < pending_.size(); ++index) {
+            if (pending_[index].answered)
+                continue;
             const auto contextId = pending_[index].fence.contextId;
             bool seen = false;
-            for (std::size_t earlier = 0; earlier < index && !seen; ++earlier)
-                seen = pending_[earlier].fence.contextId == contextId;
+            for (std::size_t earlier = 0; earlier < index && !seen; ++earlier) {
+                seen = !pending_[earlier].answered &&
+                    pending_[earlier].fence.contextId == contextId;
+            }
             if (!seen)
                 poll(contextId);
         }
@@ -192,22 +254,50 @@ public:
      * Whether any command left the queue.
      *
      * Each held command retires on its own fence's status, whatever an
-     * earlier one of another context has: the order of the device
-     * timeline's fences is the renderer's (see completeFence()). */
+     * earlier one of another context has, except on the device's timeline:
+     * the wire answers those fences in order, which the renderer no longer
+     * does across contexts (each runs its commands on its own thread). So a
+     * fence on the device's timeline is not asked about while an earlier one
+     * is held, and is not overdue for the time it waits behind it. */
     template <typename Status>
     bool retire(Clock::time_point now, Status&& status, bool backOff = true)
     {
         lastLook_ = now;
         bool retiredAny = false;
+        bool deviceTimelineBusy = false;
+        bool relaxed = false;
         for (std::size_t index = 0; index < pending_.size();) {
-            ++pending_[index].polls;
-            if (settle(index, status(pending_[index].fence), now))
+            auto& entry = pending_[index];
+            ++entry.polls;
+            const bool onDeviceTimeline = !entry.fence.ownTimeline;
+            if (entry.answered) {
+                /* Nothing is left for the renderer to say: the answer goes
+                 * once no older fence on its timeline remains. */
+                if (onDeviceTimeline ? deviceTimelineBusy
+                                     : heldBeforeOnRing(index)) {
+                    ++index;
+                    continue;
+                }
+                complete(index);
                 retiredAny = true;
-            else
+                continue;
+            }
+            if (onDeviceTimeline && deviceTimelineBusy) {
+                if (!entry.orderingReleased)
+                    entry.deadline = std::max(entry.deadline, now + window_);
+                relaxed = relaxed || entry.relaxing;
                 ++index;
+                continue;
+            }
+            if (settle(index, status(entry.fence), now))
+                retiredAny = true;
+            else {
+                deviceTimelineBusy = deviceTimelineBusy || onDeviceTimeline;
+                relaxed = relaxed || entry.relaxing;
+                ++index;
+            }
         }
-        if (pending_.empty())
-            orderingRelaxed_ = false;
+        orderingRelaxed_ = relaxed;
         publish();
         if (pending_.empty() || retiredAny)
             busyPolls_ = 0;
@@ -246,6 +336,13 @@ private:
          * Connection-wide relaxation is a consequence of some fence escaping,
          * not evidence that this one has had its second chance. */
         bool orderingReleased {};
+        /* This fence is the one that released queue ordering, which lasts as
+         * long as it is held. */
+        bool relaxing {};
+        /* The command was answered already (deferAnswered): it has no
+         * renderer fence, and only waits for the older ones on its
+         * timeline. */
+        bool answered {};
         /* For the figures: when it was held, on their clock, and how often
          * it has been looked at. */
         std::uint64_t sinceNs {};
@@ -267,6 +364,8 @@ private:
         int status,
         Clock::time_point now);
     void complete(std::size_t index);
+    /* An older entry than `index` is held on the same ring. */
+    [[nodiscard]] bool heldBeforeOnRing(std::size_t index) const noexcept;
     /* The figures' oldest held fence, after the queue changed or was looked
      * at. */
     void publish() const noexcept;
@@ -280,9 +379,13 @@ private:
     std::vector<Pending> pending_;
     std::vector<Completion> completions_;
     std::vector<RingEscapes> ringEscapes_;
-    /* Set when an overdue fence releases queue ordering, and cleared once
-     * every held command has completed. */
+    Clock::duration window_ {maximumFenceWait};
+    /* Some held fence has released queue ordering (Pending::relaxing). */
     bool orderingRelaxed_ {};
+    /* The held fences that are not queueIndependent(), and those on the
+     * device's timeline. */
+    std::size_t gating_ {};
+    std::size_t deviceTimeline_ {};
     /* The polls in a row that found every held fence busy, from the last
      * time the interval started over; an index into fencePollSchedule. */
     std::size_t busyPolls_ {};

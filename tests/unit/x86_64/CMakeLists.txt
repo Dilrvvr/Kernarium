@@ -386,6 +386,10 @@ if(TARGET uml_x86_64_jit)
         JIT
         TEST_CLOCK
     )
+    target_include_directories(
+        uml_x86_64_timestamp_tests
+        PRIVATE ${PROJECT_SOURCE_DIR}/tests/unit/arm64
+    )
     foreach(_timestamp_frequency IN ITEMS 24000000 1000000000)
         uml_add_unit_test(
             NAME x86-64-timestamp-units-${_timestamp_frequency}

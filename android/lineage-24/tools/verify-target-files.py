@@ -301,9 +301,12 @@ SPEECH_ANSWERS = {
     f"{SPEECH_PACKAGE}.SpeechVoiceDataActivity": "android.speech.tts.engine.CHECK_TTS_DATA",
     f"{SPEECH_PACKAGE}.SpeechSampleTextActivity": "android.speech.tts.engine.GET_SAMPLE_TEXT",
 }
-# The image has no Bluetooth: neither feature is declared, and the inherited product's exclusion file says so by
-# naming both as unavailable, which SystemConfig reads from etc/permissions.
+# The image has no Bluetooth: no file of etc/permissions or etc/sysconfig declares either feature as available
+# (BLUETOOTH_FEATURES), and the inherited product's exclusion file, which SystemConfig reads from etc/permissions,
+# names the classic one as unavailable. The base's file carries that one entry; the image declares no Low Energy
+# feature, so nothing needs a second entry to cancel it.
 BLUETOOTH_FEATURES = ("android.hardware.bluetooth", "android.hardware.bluetooth_le")
+BLUETOOTH_EXCLUDED_FEATURE = "android.hardware.bluetooth"
 BLUETOOTH_EXCLUSION_FILE = "VENDOR/etc/permissions/bluetooth_excluded_hardware.xml"
 REQUIRED_ENTRIES = {
     "VENDOR/bin/hw/android.hardware.sensors-service.multihal",
@@ -374,6 +377,8 @@ REQUIRED_ENTRIES = {
     "SYSTEM_EXT/etc/init/kernarium_reclaim_boot_apps.rc",
     "SYSTEM_EXT/bin/kernarium_time_zone.sh",
     "SYSTEM_EXT/etc/init/kernarium_time_zone.rc",
+    "SYSTEM_EXT/bin/kernarium_language.sh",
+    "SYSTEM_EXT/etc/init/kernarium_language.rc",
     "SYSTEM_EXT/bin/kernarium_keyboard_default.sh",
     "SYSTEM_EXT/etc/init/kernarium_keyboard_default.rc",
     SAFE_MODE_RC,
@@ -1059,6 +1064,46 @@ TIME_ZONE_SCRIPT_FORBIDDEN = (
 TIME_ZONE_TRANSITION = re.compile(
     rb"^\(typetransition init(?:_[0-9]+)? kernarium_time_zone_exec process "
     rb"kernarium_time_zone\)$",
+    re.MULTILINE,
+)
+# A new guest starts in the language of the host's person. Before the framework starts, init runs a
+# script that stores the language the host application passed (ro.boot.kernarium.language) as the
+# guest's language setting (persist.sys.locale), in a core domain of its own on system_ext
+# (overlay/tools/kernarium_language.sh, overlay/sepolicy/system_ext/private). It acts only while the
+# guest holds no language and Android has never run on its data, which it tells from the package
+# database the framework writes first. It runs from init's post-fs-data action, after init.rc has
+# loaded the persistent properties and before the zygote starts, and it sets nothing but the
+# platform's language setting. The host's hint is the person's own, so it has a property type of its
+# own that only the script reads. The packaged script and init file are the tracked ones, which the
+# tests ran.
+LANGUAGE_SERVICE = ("kernarium_language", "/system_ext/bin/kernarium_language.sh")
+LANGUAGE_TRIGGER = "post-fs-data"
+LANGUAGE_PROPERTY = "persist.sys.locale"
+LANGUAGE_PROPERTY_TYPE = "locale_prop"
+LANGUAGE_HINT = "ro.boot.kernarium.language"
+LANGUAGE_HINT_TYPE = "kernarium_language_boot_prop"
+LANGUAGE_TIMEOUT_MAX = 30
+LANGUAGE_OVERLAY = Path(__file__).resolve().parents[1] / "overlay/tools"
+LANGUAGE_SCRIPT_REQUIRED = (
+    LANGUAGE_HINT,
+    "getprop persist.sys.locale",
+    "/data/system/packages.xml",
+    "/data/system/packages-backup.xml",
+    "/data/system/packages.xml.reservecopy",
+    "No such file or directory",
+    'setprop persist.sys.locale "$language"',
+)
+LANGUAGE_SCRIPT_FORBIDDEN = (
+    "settings ",
+    "cmd ",
+    "svc ",
+    "persist.sys.language",
+    "persist.sys.country",
+    "rm ",
+)
+LANGUAGE_TRANSITION = re.compile(
+    rb"^\(typetransition init(?:_[0-9]+)? kernarium_language_exec process "
+    rb"kernarium_language\)$",
     re.MULTILINE,
 )
 # Android hides its on-screen keyboard while a hardware keyboard is attached unless the user's
@@ -1793,6 +1838,12 @@ def check_boot_policy(
         ),
         read_small(archive, infos["SYSTEM_EXT/bin/kernarium_time_zone.sh"]),
     )
+    check_language(
+        read_small(archive, infos["SYSTEM_EXT/etc/init/kernarium_language.rc"]).decode(
+            "utf-8", errors="strict"
+        ),
+        read_small(archive, infos["SYSTEM_EXT/bin/kernarium_language.sh"]),
+    )
     check_keyboard_default(
         read_small(archive, infos["SYSTEM_EXT/etc/init/kernarium_keyboard_default.rc"]).decode(
             "utf-8", errors="strict"
@@ -2214,6 +2265,43 @@ def check_accessibility(infos: dict[str, zipfile.ZipInfo]) -> None:
                 f"{module}.apk is missing from the image: the image build supplies TalkBack "
                 "and eSpeak NG (external/talkback and external/espeak-ng)"
             )
+
+
+FRAMEWORK_RES_APK = "SYSTEM/framework/framework-res.apk"
+
+
+def language_table_tool():
+    """The generator of the host's language table, which sits beside this script."""
+    import guest_language_table
+
+    return guest_language_table
+
+
+def check_guest_language_table(
+    archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo], tracked: Path | None
+) -> None:
+    """The table of languages a new guest can start in (Andarium's GuestLanguageTable.swift) is
+    this release's: the languages its framework is translated in."""
+    generator = language_table_tool()
+    tracked = tracked or generator.REPOSITORY / generator.TABLE_FILE
+    info = infos.get(FRAMEWORK_RES_APK)
+    if info is None:
+        fail(f"{FRAMEWORK_RES_APK} is missing")
+    framework = generator.resource_table(
+        io.BytesIO(read_small(archive, info, STATISTICS_APK_LIMIT))
+    )
+    try:
+        text = generator.swift_source(generator.rows(framework))
+        current = tracked.read_text(encoding="utf-8")
+    except (generator.TableError, OSError, UnicodeError) as error:
+        fail(f"the table of languages cannot be checked against the release: {error}")
+    if current != text:
+        fail(
+            f"{tracked.name} is not the table of this release's languages: a new guest would start "
+            "in a language its framework lacks, or skip one it has; run "
+            "android/lineage-24/tools/guest_language_table.py --write on the release's "
+            f"{FRAMEWORK_RES_APK}"
+        )
 
 
 def check_navigation_mode(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]) -> None:
@@ -5108,8 +5196,8 @@ def check_default_display_config(
 
 
 def check_bluetooth_exclusion(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]) -> None:
-    """The inherited exclusion file is there and names both Bluetooth features as unavailable: a file that
-    names one alone, or neither, leaves the other for any file that declares it."""
+    """The inherited exclusion file is there and names the classic Bluetooth feature as unavailable. The ban on
+    declaring either feature as available is check_hardware_features'."""
     info = infos.get(BLUETOOTH_EXCLUSION_FILE)
     if info is None or info.is_dir():
         fail(
@@ -5124,11 +5212,11 @@ def check_bluetooth_exclusion(archive: zipfile.ZipFile, infos: dict[str, zipfile
         for element in root.iter()
         if element.tag.rsplit("}", 1)[-1] == "unavailable-feature"
     }
-    for feature in BLUETOOTH_FEATURES:
-        if feature not in unavailable:
-            fail(
-                f"{BLUETOOTH_EXCLUSION_FILE} does not name {feature} as unavailable: {sorted(unavailable)}"
-            )
+    if BLUETOOTH_EXCLUDED_FEATURE not in unavailable:
+        fail(
+            f"{BLUETOOTH_EXCLUSION_FILE} does not name {BLUETOOTH_EXCLUDED_FEATURE} as unavailable: "
+            f"{sorted(unavailable)}"
+        )
 
 
 def check_sysconfig_has_no_bluetooth(
@@ -5390,6 +5478,13 @@ def check_selinux_policy(
                 (platform_policy, vendor_policy, system_ext_policy),
                 f"{entry}: ",
             )
+    check_language_policy(
+        contexts,
+        (platform_policy, vendor_policy, system_ext_policy)
+        + tuple(read_small(archive, infos[name]) for name in APP_POLICY_CIL if name in infos),
+        system_ext_policy,
+        read_small(archive, infos["SYSTEM_EXT/etc/selinux/system_ext_file_contexts"]),
+    )
     check_adbd_launch_policy(
         contexts,
         (platform_policy, vendor_policy, system_ext_policy)
@@ -5946,6 +6041,168 @@ def check_time_zone_policy(
         if line.strip() and not line.lstrip().startswith("#")
     ):
         fail(f"system_ext property contexts do not label {TIME_ZONE_MARKER}")
+
+
+def check_language(rc_payload: str, script: bytes) -> None:
+    """The script that starts a new guest in the host's language runs inside post-fs-data and only sets the language."""
+    name, executable = LANGUAGE_SERVICE
+    service = init_services(rc_payload).get(name)
+    if service is None or service[0] != executable:
+        fail(f"system_ext init policy does not declare the {name} service at {executable}")
+    for option in ("oneshot", "disabled"):
+        if option not in service[1]:
+            fail(f"system_ext init policy does not declare {name} as {option}")
+    timeouts = [option for option in service[1] if option.startswith("timeout_period ")]
+    if not timeouts:
+        fail(f"system_ext init policy does not bound {name} with a timeout_period")
+    for option in timeouts:
+        seconds = option.split()[1] if len(option.split()) == 2 else ""
+        if not seconds.isdigit() or not 0 < int(seconds) <= LANGUAGE_TIMEOUT_MAX:
+            fail(
+                f"system_ext init policy bounds {name} with '{option}', not 1 to "
+                f"{LANGUAGE_TIMEOUT_MAX} seconds: init waits for it before it starts the zygote"
+            )
+    actions = init_actions(rc_payload)
+    for trigger, commands in actions.items():
+        if f"exec_start {name}" in commands and trigger != LANGUAGE_TRIGGER:
+            fail(f"system_ext init policy runs {name} under '{trigger}'")
+        if f"start {name}" in commands:
+            fail(f"system_ext init policy starts {name} without waiting for it ('{trigger}')")
+    if f"exec_start {name}" not in actions.get(LANGUAGE_TRIGGER, []):
+        fail(f"system_ext init policy does not run {name} in {LANGUAGE_TRIGGER}")
+    code = "\n".join(
+        line
+        for line in script.decode("utf-8", errors="strict").splitlines()
+        if not line.lstrip().startswith("#")
+    )
+    for token in LANGUAGE_SCRIPT_REQUIRED:
+        if token not in code:
+            fail(f"{executable} does not contain '{token}'")
+    for token in LANGUAGE_SCRIPT_FORBIDDEN:
+        if token in code:
+            fail(
+                f"{executable} contains '{token}': it may only read the boot property and the "
+                "language setting, look for the package database and set the language setting"
+            )
+    for packaged, tracked in (
+        (script, "kernarium_language.sh"),
+        (rc_payload.encode("utf-8"), "kernarium_language.rc"),
+    ):
+        if packaged != (LANGUAGE_OVERLAY / tracked).read_bytes():
+            fail(
+                f"the packaged {tracked} is not overlay/tools/{tracked}: the tests exercised the "
+                "tracked script and init file, and the package carries another"
+            )
+
+
+def cil_settable_types(policies: tuple[bytes, ...], domain: str) -> set[str]:
+    """The types of the properties a domain may set, with the attributes that stand for them
+    replaced by their members: the rules that reach the domain directly or through its attributes.
+    An attribute defined by a set expression stays as '(name: set expression)'."""
+    sources = cil_types_and_attributes(policies, domain)
+    targets = {
+        cil_type_name(target)
+        for policy in policies
+        for source, target, _object_class, permissions in cil_rules(policy, CIL_PROPERTY_SET_RULE)
+        if cil_type_name(source) in sources and b"set" in permissions
+    }
+    lists = {
+        attribute: members
+        for policy in policies
+        for attribute, members in cil_attribute_sets(policy)[0]
+    }
+    expressions = {
+        attribute for policy in policies for attribute, _members in cil_attribute_sets(policy)[1]
+    }
+    found: set[str] = set()
+    pending = sorted(targets)
+    seen: set[str] = set()
+    while pending:
+        name = pending.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        if name in lists:
+            pending.extend(sorted(lists[name]))
+        elif name in expressions:
+            found.add(f"({name}: set expression)")
+        else:
+            found.add(name)
+    return found
+
+
+def application_domains(policies: tuple[bytes, ...]) -> list[str]:
+    """The domains that run applications, the names a rule is most likely to use first."""
+    members = {
+        member
+        for policy in policies
+        for attribute in ADB_KEY_APP_ATTRIBUTES
+        for member in cil_attribute_members(policy, attribute)
+    }
+    if not any(cil_attribute_members(policy, "appdomain") for policy in policies):
+        fail(
+            "the policy lists no type for appdomain: the check could not tell who runs applications"
+        )
+    return [*ADB_KEY_APP_DOMAINS, *sorted(members - set(ADB_KEY_APP_DOMAINS))]
+
+
+def check_language_policy(
+    contexts: list[str],
+    policies: tuple[bytes, ...],
+    system_ext_policy: bytes,
+    system_ext_file_contexts: bytes,
+) -> None:
+    """The script runs in its own core domain, sets only the platform's language setting and alone
+    reads the host's hint, which no application may."""
+    domain = LANGUAGE_SERVICE[0]
+    if file_context_label(system_ext_file_contexts, LANGUAGE_SERVICE[1]) != (
+        f"u:object_r:{domain}_exec:s0"
+    ):
+        fail(f"system_ext file contexts do not label {LANGUAGE_SERVICE[1]}")
+    if not LANGUAGE_TRANSITION.search(system_ext_policy):
+        fail("system_ext policy does not move init into the language domain")
+    if "coredomain" not in cil_types_and_attributes(policies, domain):
+        fail(
+            f"the policy does not put {domain} in coredomain: it would be a vendor domain, and "
+            f"could not set {LANGUAGE_PROPERTY}"
+        )
+    settable = cil_settable_types(policies, domain)
+    if settable != {LANGUAGE_PROPERTY_TYPE}:
+        fail(
+            f"the policy lets the language domain set {sorted(settable)}, not only "
+            f"{LANGUAGE_PROPERTY_TYPE} ({LANGUAGE_PROPERTY}), through its own rules, an attribute it "
+            "belongs to or an attribute it names"
+        )
+    hint_label = property_label(LANGUAGE_HINT, contexts) or "default_prop"
+    if hint_label != LANGUAGE_HINT_TYPE:
+        fail(
+            f"{LANGUAGE_HINT} is labelled {hint_label}, not {LANGUAGE_HINT_TYPE} "
+            "(overlay/sepolicy/system_ext/private/property_contexts): every application could read "
+            "the language of the host's person"
+        )
+    if not property_entry_is_exact(LANGUAGE_HINT, contexts):
+        fail(
+            f"{LANGUAGE_HINT_TYPE} labels {LANGUAGE_HINT} as a prefix: it would label every longer "
+            "name too, and the entry is exact in the product's property contexts"
+        )
+    if LANGUAGE_HINT_TYPE not in cil_attribute_members(
+        system_ext_policy, "system_internal_property_type"
+    ):
+        fail(
+            f"{LANGUAGE_HINT_TYPE} is not a system_internal_prop: the platform would let "
+            "application domains that are not core domains read it"
+        )
+    if not cil_allows_file_read(policies, domain, hint_label):
+        fail(
+            f"{domain} may not read {LANGUAGE_HINT}, labelled {hint_label}: it would not know the "
+            "language to start in"
+        )
+    for application in application_domains(policies):
+        if cil_allows_file_read(policies, application, hint_label):
+            fail(
+                f"{application} may read {LANGUAGE_HINT}, labelled {hint_label}: an application "
+                "could read the language of the host's person"
+            )
 
 
 def check_keyboard_default(rc_payload: str, script: bytes) -> None:
@@ -9149,17 +9406,7 @@ def check_adbd_launch_policy(contexts: list[str], policies: tuple[bytes, ...]) -
             "(overlay/sepolicy/system_ext/private/property_contexts): every application could read "
             "the key that the host makes for the installation"
         )
-    members = {
-        member
-        for policy in policies
-        for attribute in ADB_KEY_APP_ATTRIBUTES
-        for member in cil_attribute_members(policy, attribute)
-    }
-    if not any(cil_attribute_members(policy, "appdomain") for policy in policies):
-        fail(
-            "the policy lists no type for appdomain: the check could not tell who runs applications"
-        )
-    for domain in (*ADB_KEY_APP_DOMAINS, *sorted(members - set(ADB_KEY_APP_DOMAINS))):
+    for domain in application_domains(policies):
         if cil_allows_file_read(policies, domain, key_label):
             fail(
                 f"{domain} may read {ADB_KEY_PROPERTY}, labelled {key_label}: an application could "
@@ -10371,6 +10618,11 @@ def main() -> None:
         help="the target files are the signed archive of a release: check that they trust the "
         "release certificate alone",
     )
+    parser.add_argument(
+        "--guest-language-table",
+        type=Path,
+        help="the tracked table of the languages a new guest can start in (default: Andarium's)",
+    )
     args = parser.parse_args()
     build_variant = args.build_variant or configured_build_variant(
         Path(__file__).resolve().parents[1]
@@ -10440,6 +10692,7 @@ def main() -> None:
         check_no_statistics_uploader(archive, infos)
         check_setup_wizard_branding(archive, infos)
         check_navigation_mode(archive, infos)
+        check_guest_language_table(archive, infos, args.guest_language_table)
         check_easter_egg(infos)
         check_accessibility(infos)
         check_launcher_workspace(archive, infos)

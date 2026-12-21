@@ -24,6 +24,7 @@
 #include <span>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <fcntl.h>
@@ -117,6 +118,19 @@ public:
         return arms_;
     }
 
+    /* Whether the renderer owns work that only a poll of its own completes:
+     * a query that a guest thread spins on. Until the test says there is
+     * none, and the times the device polled the renderer itself. */
+    void setRendererWork(bool queries)
+    {
+        rendererQueries_.store(queries, std::memory_order_release);
+    }
+    [[nodiscard]] std::vector<Clock::time_point> rendererPolls() const
+    {
+        const std::lock_guard lock {logMutex_};
+        return rendererPolls_;
+    }
+
     /* When the device ran each submission, and when each one returned. */
     [[nodiscard]] std::vector<Clock::time_point> submitTimes() const
     {
@@ -137,6 +151,19 @@ public:
     {
         const std::lock_guard lock {logMutex_};
         retiredContexts_.push_back(contextId);
+    }
+
+    /* The fences of one ring of a context do not retire, whatever retires
+     * for its context, until releaseRing(). */
+    void holdRing(std::uint32_t contextId, std::uint32_t ringIndex)
+    {
+        const std::lock_guard lock {logMutex_};
+        heldRings_.emplace_back(contextId, ringIndex);
+    }
+    void releaseRing(std::uint32_t contextId, std::uint32_t ringIndex)
+    {
+        const std::lock_guard lock {logMutex_};
+        std::erase(heldRings_, std::pair {contextId, ringIndex});
     }
 
     /* `hook(arms)` runs on the device's thread each time it arms its poll
@@ -163,11 +190,24 @@ public:
     {
         return calls_.load(std::memory_order_acquire);
     }
+    /* What the renderer answers when asked to settle the work of its contexts
+     * (a hold, or a reset): 0, or ETIMEDOUT, after `delay`. */
+    void setQuiesce(int result, std::chrono::milliseconds delay = {})
+    {
+        quiesceResult_.store(result, std::memory_order_release);
+        quiesceDelay_.store(delay.count(), std::memory_order_release);
+    }
+    /* The time each of those calls was given. */
+    [[nodiscard]] std::vector<std::chrono::milliseconds> quiesceTimeouts() const
+    {
+        const std::lock_guard lock {logMutex_};
+        return quiesceTimeouts_;
+    }
     /* What the device did on the renderer, in order, one entry for each of the
      * creations, submissions, releases and attachments: "createContext 3",
      * "submit 3", "createResource3d 11", "unref 11", "attachResource 3 11",
      * "detachResource 3 11", "attachBacking 11", "detachBacking 11",
-     * "destroyContext 3", "transfer 11", "fence 3". */
+     * "destroyContext 3", "transfer 11", "fence 3", "quiesce". */
     [[nodiscard]] std::vector<std::string> events() const
     {
         const std::lock_guard lock {logMutex_};
@@ -456,18 +496,80 @@ public:
         std::uint32_t) override
     {
         touch();
+        readbacks_.fetch_add(1, std::memory_order_acq_rel);
         return EINVAL;
+    }
+    /* The renderer offers a Metal texture of `width` x `height` for every
+     * resource, as the host's GL driver does once its commands are through,
+     * and the display presents it. None by default. */
+    void offerMetalTexture(std::uint32_t width, std::uint32_t height)
+    {
+        metalHeight_.store(height, std::memory_order_release);
+        metalWidth_.store(width, std::memory_order_release);
+    }
+    /* The texture is still being produced by a driver thread that has not
+     * come to it: the renderer says so (EAGAIN) in place of waiting. */
+    void setMetalTextureBusy(bool busy)
+    {
+        metalBusy_.store(busy, std::memory_order_release);
+    }
+    /* How many times the device asked for the texture, how many frames the
+     * display was handed (what it was told to show), and how many times a
+     * resource was read back instead. */
+    [[nodiscard]] unsigned metalTextureLooks() const
+    {
+        return metalLooks_.load(std::memory_order_acquire);
+    }
+    [[nodiscard]] std::vector<MetalScanout> presentations() const
+    {
+        const std::lock_guard lock {logMutex_};
+        return presentations_;
+    }
+    [[nodiscard]] unsigned readbacks() const
+    {
+        return readbacks_.load(std::memory_order_acquire);
     }
     [[nodiscard]] int resourceMetalTexture(
-        std::uint32_t, VirglRenderer::NativeTexture&) noexcept override
+        std::uint32_t, VirglRenderer::NativeTexture& texture) noexcept override
     {
         touch();
-        return EINVAL;
+        texture = {};
+        const auto width = metalWidth_.load(std::memory_order_acquire);
+        if (width == 0)
+            return EINVAL;
+        metalLooks_.fetch_add(1, std::memory_order_acq_rel);
+        if (metalBusy_.load(std::memory_order_acquire))
+            return EAGAIN;
+        texture = offeredMetalTexture(width);
+        return 0;
     }
-    [[nodiscard]] PresentOutcome presentMetal(const MetalScanout&) noexcept override
+    /* The export that waits for the work on the texture: the texture is there
+     * when it returns, busy or not. */
+    [[nodiscard]] int resourceMetalTextureWaiting(
+        std::uint32_t, VirglRenderer::NativeTexture& texture) noexcept override
     {
         touch();
-        return PresentOutcome::unsupported;
+        texture = {};
+        const auto width = metalWidth_.load(std::memory_order_acquire);
+        if (width == 0)
+            return EINVAL;
+        metalWaits_.fetch_add(1, std::memory_order_acq_rel);
+        texture = offeredMetalTexture(width);
+        return 0;
+    }
+    /* How many times the device asked for the texture and would wait for it. */
+    [[nodiscard]] unsigned metalTextureWaits() const
+    {
+        return metalWaits_.load(std::memory_order_acquire);
+    }
+    [[nodiscard]] PresentOutcome presentMetal(const MetalScanout& scanout) noexcept override
+    {
+        touch();
+        if (metalWidth_.load(std::memory_order_acquire) == 0)
+            return PresentOutcome::unsupported;
+        const std::lock_guard lock {logMutex_};
+        presentations_.push_back(scanout);
+        return PresentOutcome::presented;
     }
     [[nodiscard]] bool needsFullCpuFallback() const noexcept override { return false; }
     void recordCpuFallbackFrame() noexcept override {}
@@ -502,10 +604,18 @@ public:
         polls_.push_back({contextId, Clock::now(), arms_.size()});
         return 0;
     }
-    [[nodiscard]] int pollRenderer() noexcept override {
-        touch(); return 0; }
-    [[nodiscard]] bool hasPendingWork() noexcept override {
-        touch(); return false; }
+    [[nodiscard]] int pollRenderer() noexcept override
+    {
+        touch();
+        const std::lock_guard lock {logMutex_};
+        rendererPolls_.push_back(Clock::now());
+        return 0;
+    }
+    [[nodiscard]] bool hasPendingWork() noexcept override
+    {
+        touch();
+        return rendererQueries_.load(std::memory_order_acquire);
+    }
     [[nodiscard]] std::optional<std::chrono::steady_clock::duration>
         nextIdleTrimDelay() const noexcept override
     {
@@ -543,11 +653,14 @@ public:
         unsigned reads = 0;
         {
             const std::lock_guard lock {logMutex_};
-            const bool retired = retired_.load(std::memory_order_acquire) ||
+            const bool held = std::find(
+                heldRings_.begin(), heldRings_.end(),
+                std::pair {contextId, ringIndex}) != heldRings_.end();
+            const bool retired = !held && (retired_.load(std::memory_order_acquire) ||
                 std::find(
                     retiredContexts_.begin(),
                     retiredContexts_.end(),
-                    contextId) != retiredContexts_.end();
+                    contextId) != retiredContexts_.end());
             if (retired) {
                 retirementsRead_.fetch_add(1, std::memory_order_acq_rel);
                 if (idle_)
@@ -565,6 +678,20 @@ public:
     {
         touch();
         record("unref " + std::to_string(resourceId));
+    }
+    [[nodiscard]] int quiesce(
+        std::chrono::milliseconds timeout) noexcept override
+    {
+        touch();
+        record("quiesce");
+        {
+            const std::lock_guard lock {logMutex_};
+            quiesceTimeouts_.push_back(timeout);
+        }
+        const auto delay = quiesceDelay_.load(std::memory_order_acquire);
+        if (delay != 0)
+            std::this_thread::sleep_for(std::chrono::milliseconds {delay});
+        return quiesceResult_.load(std::memory_order_acquire);
     }
     [[nodiscard]] int attachBacking(
         std::uint32_t resourceId, std::span<iovec> vectors) noexcept override
@@ -622,6 +749,16 @@ public:
     }
 
 private:
+    [[nodiscard]] VirglRenderer::NativeTexture offeredMetalTexture(
+        std::uint32_t width) const
+    {
+        return {
+            .texture = reinterpret_cast<void*>(std::uintptr_t {0x1000}),
+            .format = 1,
+            .width = width,
+            .height = metalHeight_.load(std::memory_order_acquire),
+        };
+    }
     void touch() const noexcept { calls_.fetch_add(1, std::memory_order_acq_rel); }
     void record(std::string event) const noexcept
     {
@@ -650,11 +787,23 @@ private:
     std::atomic_uint trims_ {};
     std::atomic<std::int64_t> idleTrimDelayMicroseconds_ {-1};
     std::atomic_bool retired_ {};
+    std::atomic<std::uint32_t> metalWidth_ {};
+    std::atomic<std::uint32_t> metalHeight_ {};
+    std::atomic_bool metalBusy_ {};
+    std::atomic_uint metalLooks_ {};
+    std::atomic_uint metalWaits_ {};
+    std::atomic_uint readbacks_ {};
+    std::vector<MetalScanout> presentations_;
     std::atomic_uint destroyed_ {};
     std::atomic_uint fenceResets_ {};
     std::atomic_uint submissions_ {};
     std::atomic_uint retirementsRead_ {};
     std::atomic<std::int64_t> submitDelay_ {};
+    std::atomic_bool rendererQueries_ {};
+    std::vector<Clock::time_point> rendererPolls_;
+    std::atomic<int> quiesceResult_ {};
+    std::atomic<std::int64_t> quiesceDelay_ {};
+    std::vector<std::chrono::milliseconds> quiesceTimeouts_;
     mutable std::mutex logMutex_;
     std::size_t fencesCreated_ {};
     Clock::time_point lastFenceCreated_;
@@ -663,6 +812,7 @@ private:
     std::vector<Clock::time_point> submitTimes_;
     std::vector<Clock::time_point> submitEnds_;
     std::vector<std::uint32_t> retiredContexts_;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> heldRings_;
     std::map<std::uint32_t, unsigned> busyReads_;
     std::function<void(std::size_t)> armHook_;
     std::function<void(std::uint32_t, unsigned)> busyHook_;
@@ -685,11 +835,43 @@ inline constexpr std::uint16_t queueDepth = 16;
  * them, posts control commands and reads what the device wrote back. */
 class GpuGuest {
 public:
-    GpuGuest(int socket, bool enable) : socket_(socket)
+    /* A second range of the guest's memory, past the ring's page, that a
+     * request too large for the page lies in (placeAt). */
+    struct ExtraMemory {
+        int descriptor;
+        std::uint64_t guestAddress;
+        std::uint64_t size;
+    };
+
+    GpuGuest(int socket, bool enable, std::optional<ExtraMemory> extra = std::nullopt)
+        : socket_(socket)
     {
         negotiateProtocolFeatures(
             socket_, protocol::protocolFeatureReplyAck | protocol::protocolFeatureConfig);
-        configureMemory(socket_, ring_.descriptor());
+        if (extra) {
+            const std::array regions {
+                protocol::MemoryRegion {
+                    .guestAddress = SplitRing::guestBase,
+                    .size = SplitRing::size,
+                    .userAddress = SplitRing::userBase,
+                    .mmapOffset = 0,
+                },
+                protocol::MemoryRegion {
+                    .guestAddress = extra->guestAddress,
+                    .size = extra->size,
+                    .userAddress = 0x2000'0000,
+                    .mmapOffset = 0,
+                },
+            };
+            const std::array descriptors {ring_.descriptor(), extra->descriptor};
+            sendRequestAndReadAcknowledgement(
+                socket_,
+                protocol::VhostRequest::setMemTable,
+                memoryTablePayload(regions),
+                descriptors);
+        } else {
+            configureMemory(socket_, ring_.descriptor());
+        }
         start(controlQueue, controlLayout, enable);
         start(cursorQueue, cursorLayout, enable);
     }
@@ -744,28 +926,38 @@ public:
             spillOffset_ = responseOffset + align(responseLength);
             require(spillOffset_ <= SplitRing::size, "the guest's page has no room for the request");
         }
-        responseOffsets_.resize(number + 1U);
-        responseOffsets_[number] = responseOffset;
         std::memcpy(ring_.memory().data() + requestOffset, request.data(), request.size());
-        std::memset(ring_.memory().data() + responseOffset, 0xa5, responseLength);
-        const auto head = static_cast<std::uint16_t>(2U * number);
-        const auto chain = requestChain(
-            requestOffset,
-            static_cast<std::uint32_t>(request.size()),
-            responseOffset,
-            static_cast<std::uint32_t>(responseLength),
-            head);
-        auto* memory = ring_.memory().data();
-        std::memcpy(
-            memory + controlLayout.descriptors + head * sizeof(protocol::VirtqueueDescriptor),
-            chain.data(),
-            chain.size() * sizeof(chain[0]));
-        std::memcpy(
-            memory + controlLayout.available + protocol::splitRingHeaderSize +
-                (number % queueDepth) * sizeof(std::uint16_t),
-            &head,
-            sizeof(head));
+        link(number, requestOffset, request.size(), responseOffset, responseLength);
         return number;
+    }
+    /* As place(), but the request of `length` bytes lies at `guestAddress`,
+     * in the extra range of the guest's memory, which the caller has filled:
+     * a request that does not fit the ring's page. */
+    std::size_t placeAt(
+        std::uint64_t guestAddress,
+        std::uint32_t length,
+        std::size_t responseLength = sizeof(protocol::GpuControlHeader))
+    {
+        const auto number = posted_++;
+        require(number < queueDepth / 2U);
+        require(responseLength >= sizeof(protocol::GpuControlHeader) &&
+                responseLength <= bufferStride);
+        link(number, guestAddress - SplitRing::guestBase, length,
+             buffersOffset + number * bufferStride, responseLength);
+        return number;
+    }
+    /* The driver reuses the slots of the commands the device has answered, as
+     * a driver does once it has read them: the numbers of the commands
+     * placed from here on begin again at zero, and the device's answers keep
+     * counting. */
+    void reuseAnsweredSlots()
+    {
+        require(controlUsed() == static_cast<std::uint16_t>(first_ + posted_),
+                "a command was not answered");
+        first_ = static_cast<std::uint16_t>(first_ + posted_);
+        posted_ = 0;
+        responseOffsets_.clear();
+        spillOffset_ = buffersOffset + (queueDepth / 2U) * bufferStride;
     }
     /* Makes every command placed so far available to the device. */
     void publishControl() const
@@ -773,7 +965,7 @@ public:
         std::atomic_ref<std::uint16_t>(
             *reinterpret_cast<std::uint16_t*>(
                 ring_.memory().data() + controlLayout.available + sizeof(std::uint16_t)))
-            .store(static_cast<std::uint16_t>(posted_), std::memory_order_release);
+            .store(static_cast<std::uint16_t>(first_ + posted_), std::memory_order_release);
     }
     void kickControl() const { writeKick(control_.kick); }
 
@@ -974,6 +1166,38 @@ private:
         Pipe kick;
     };
 
+    /* Writes the chain of command `number`: its request at `requestOffset`
+     * from the ring's page, which the device reads, and its response at
+     * `responseOffset`, which it writes; and makes it the next entry of the
+     * available ring. */
+    void link(
+        std::size_t number,
+        std::size_t requestOffset,
+        std::size_t requestLength,
+        std::size_t responseOffset,
+        std::size_t responseLength)
+    {
+        responseOffsets_.resize(number + 1U);
+        responseOffsets_[number] = responseOffset;
+        std::memset(ring_.memory().data() + responseOffset, 0xa5, responseLength);
+        const auto head = static_cast<std::uint16_t>(2U * number);
+        const auto chain = requestChain(
+            requestOffset,
+            static_cast<std::uint32_t>(requestLength),
+            responseOffset,
+            static_cast<std::uint32_t>(responseLength),
+            head);
+        auto* memory = ring_.memory().data();
+        std::memcpy(
+            memory + controlLayout.descriptors + head * sizeof(protocol::VirtqueueDescriptor),
+            chain.data(),
+            chain.size() * sizeof(chain[0]));
+        std::memcpy(
+            memory + controlLayout.available + protocol::splitRingHeaderSize +
+                ((first_ + number) % queueDepth) * sizeof(std::uint16_t),
+            &head,
+            sizeof(head));
+    }
     void start(std::uint32_t index, Layout layout, bool enableRing)
     {
         const protocol::VringState size {.index = index, .value = queueDepth};
@@ -1014,6 +1238,7 @@ private:
     Channels control_;
     Channels cursor_;
     std::size_t posted_ {};
+    std::uint16_t first_ {};
     std::size_t cursorPosted_ {};
     std::size_t spillOffset_ {buffersOffset + (queueDepth / 2U) * bufferStride};
     std::vector<std::size_t> responseOffsets_;
@@ -1045,6 +1270,27 @@ private:
     submit.header.flags = protocol::gpuFlagFence;
     submit.header.fenceId = fenceId;
     submit.header.contextId = contextId;
+    submit.size = sizeof(std::uint32_t);
+    std::vector<std::uint8_t> bytes(sizeof(submit) + submit.size);
+    std::memcpy(bytes.data(), &submit, sizeof(submit));
+    return bytes;
+}
+
+/* A submission of one command word whose fence is on the context's own
+ * timeline, as a guest kernel with VIRTIO_GPU_F_UML_VIRGL_CTX_FENCE sends
+ * it: the ring-index flag, and ring zero, the one a Virgl context has. */
+[[nodiscard]] inline std::vector<std::uint8_t> ownTimelineSubmit(
+    std::uint32_t contextId,
+    std::uint64_t fenceId,
+    std::uint8_t ringIndex = 0)
+{
+    protocol::GpuSubmit3d submit {};
+    submit.header.type = static_cast<std::uint32_t>(GpuCommand::submit3d);
+    submit.header.flags =
+        protocol::gpuFlagFence | protocol::gpuFlagInfoRingIndex;
+    submit.header.fenceId = fenceId;
+    submit.header.contextId = contextId;
+    submit.header.ringIndex = ringIndex;
     submit.size = sizeof(std::uint32_t);
     std::vector<std::uint8_t> bytes(sizeof(submit) + submit.size);
     std::memcpy(bytes.data(), &submit, sizeof(submit));

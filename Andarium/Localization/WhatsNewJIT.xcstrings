@@ -5,6 +5,12 @@
       "comment" : "The body of the Performance entry in the release notes of version 1.3, as a build with JIT shows it in place of the other one, whether or not JIT is on: how much faster apps open than in version 1.2 at most, then how much faster apps open and 32-bit apps run with JIT at most. The first sentence is the one a build without JIT shows. Keep 1.2, JIT and the numbers as written.",
       "extractionState" : "manual",
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "أصبح فتح التطبيقات أسرع بنسبة تصل إلى 20% مقارنة بالإصدار 1.2. ومع JIT، يصبح الفتح أسرع بنسبة تصل إلى 51%، وتعمل تطبيقات 32 بت أسرع بنسبة تصل إلى 91%."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -34,6 +40,12 @@
     "JIT" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -63,6 +75,12 @@
     "JIT now turns on by itself when StikDebug attaches: on iPhone and iPad, tap Turn on JIT in Performance on Home. JIT improves CPU performance by more than 100% while reducing host load by about 5%. 32-bit apps run much slower with JIT, so leave JIT off if you use them." : {
       "extractionState" : "manual",
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يتم الآن تشغيل JIT تلقائيًا عند اتصال StikDebug: على iPhone وiPad، يمكن الضغط على «تشغيل JIT» ضمن «الأداء» في الرئيسية. يحسن JIT أداء CPU بنسبة تزيد على 100% مع خفض الحمل على هذا الجهاز بنحو 5%. تعمل تطبيقات 32 بت بشكل أبطأ بكثير مع JIT، لذا يُفضل إبقاء JIT معطلًا عند استخدامها."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -93,6 +111,12 @@
       "comment" : "The title of the entry that gives measured 1.3 speed numbers. A short noun, as the title of a settings group.",
       "extractionState" : "manual",
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "الأداء"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -122,6 +146,12 @@
     "Stats now shows whether Android runs on JIT. If you turned JIT on but it is not ready, Andarium asks before it starts without JIT." : {
       "extractionState" : "manual",
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تعرض «الإحصائيات» الآن ما إذا كان Android يعمل باستخدام JIT. وإذا تم تشغيل JIT ولم يكن جاهزًا بعد، يسأل Andarium قبل البدء من دون JIT."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
