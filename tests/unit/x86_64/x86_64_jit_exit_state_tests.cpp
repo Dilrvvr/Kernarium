@@ -616,6 +616,105 @@ void timestamp_flags()
 	}
 }
 
+/* Three reads of the counter, the last two in one block behind an instruction
+ * that may leave it, each above the one before it however the guest leaves the
+ * block between the first and the second: a fault the guest resolves, a
+ * cooperative yield inside a string instruction, a trap flag, and a request to
+ * retire one instruction. The reads are compared and not printed; the second
+ * and third read follow each other closely enough to take the same value if
+ * the third did not follow the second. */
+void timestamp_between_exits()
+{
+	using Bytes = std::vector<std::uint8_t>;
+	struct Read {
+		const char *name;
+		Bytes bytes;
+	};
+	const Read reads[] = {{"rdtsc", {0x0f, 0x31}}, {"rdtscp", {0x0f, 0x01, 0xf9}}};
+	enum class Exit { fault, yield, trap_flag, single };
+	struct Way {
+		const char *name;
+		Exit exit;
+	};
+	const Way ways[] = {{"fault", Exit::fault}, {"yield", Exit::yield},
+		{"trap flag", Exit::trap_flag}, {"single", Exit::single}};
+	constexpr std::size_t yield_bytes = 64 * 1024;
+	constexpr unsigned repeats = 300;
+	for (const auto &read : reads) {
+		for (const auto &way : ways) {
+			const std::string label = std::string{"timestamp reads around "} + way.name +
+				" " + read.name;
+			Program program;
+			const auto take = [&](std::initializer_list<std::uint8_t> into) {
+				program.add_bytes(read.bytes)
+					.add({0x48, 0xc1, 0xe2, 0x20}) /* shl rdx, 32 */
+					.add({0x48, 0x09, 0xd0}) /* or rax, rdx */
+					.add(into);
+			};
+			take({0x49, 0x89, 0xc0}); /* mov r8, rax */
+			std::size_t leaving = 0;
+			if (way.exit == Exit::yield) {
+				program.add({0x4c, 0x89, 0xd9}); /* mov rcx, r11 */
+				leaving = program.at.size();
+				program.add({0xf3, 0xaa}); /* rep stosb */
+			} else {
+				leaving = program.at.size();
+				program.add(way.exit == Exit::fault ?
+					std::initializer_list<std::uint8_t>{0x48, 0x8b, 0x1f} /* mov rbx, [rdi] */ :
+					std::initializer_list<std::uint8_t>{0x48, 0x8b, 0x1e}); /* mov rbx, [rsi] */
+			}
+			take({0x49, 0x89, 0xc1}); /* mov r9, rax */
+			take({0x49, 0x89, 0xc2}); /* mov r10, rax */
+			program.add({0x0f, 0x05}); /* syscall */
+			const std::uint64_t end = program.at.back();
+			Machine machine{program};
+			fill(machine);
+			machine.memory.add_region(data_end, yield_bytes + 0x1000, false);
+			bool pass = true;
+			bool left = way.exit != Exit::fault && way.exit != Exit::yield;
+			unsigned exits = 0;
+			for (unsigned round = 0; round < repeats && pass; ++round) {
+				auto cpu = entry_state();
+				cpu.gpr(Register::rdi) = way.exit == Exit::fault ? unmapped + 16 : data_end;
+				cpu.gpr(Register::r11) = yield_bytes + 1;
+				std::atomic_bool interrupted{way.exit == Exit::yield};
+				machine.interrupt.stop = way.exit == Exit::yield ? &interrupted : nullptr;
+				if (way.exit == Exit::trap_flag)
+					cpu.rflags |= trap_flag;
+				bool done = false;
+				for (unsigned run = 0; run < 64 && !done && pass; ++run) {
+					const auto result = way.exit == Exit::single ? machine.run(cpu, 1, true) :
+						machine.run(cpu, 4096);
+					switch (result.reason) {
+					case ExitReason::system_call:
+						done = true;
+						break;
+					case ExitReason::memory_fault:
+						pass = way.exit == Exit::fault && cpu.rip == program.at[leaving];
+						left = true;
+						cpu.gpr(Register::rdi) = data_end;
+						break;
+					case ExitReason::instruction_budget:
+					case ExitReason::single_step:
+						left = left || (way.exit == Exit::yield && cpu.rip == program.at[leaving]);
+						interrupted = false;
+						done = cpu.rip == end && way.exit == Exit::trap_flag;
+						break;
+					default:
+						pass = false;
+					}
+					exits += result.reason != ExitReason::system_call;
+				}
+				pass = pass && done;
+				pass = pass && cpu.gpr(Register::r9) > cpu.gpr(Register::r8) &&
+					cpu.gpr(Register::r10) > cpu.gpr(Register::r9);
+			}
+			expect(pass, label, "each read above the one before it");
+			expect(left && exits >= repeats, label, "the guest left the block between the reads");
+		}
+	}
+}
+
 /* These exits observe the state between guest instructions, before a corpus
  * program could reach its final HLT. MMX and x87 alias the same registers,
  * so exercise each in a separate dispatch. */
@@ -1173,6 +1272,7 @@ int main(int argc, char **argv)
 		}
 		stepped_locked_add();
 		timestamp_flags();
+		timestamp_between_exits();
 		vector_exits();
 		redefinitions();
 		deferred_publication();

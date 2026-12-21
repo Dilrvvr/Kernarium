@@ -749,7 +749,11 @@ reads. The larger value comes from a subtraction and a mask: a compare and a
 select wrote the host flags, which a load that faulted before the guest's next
 flag write then saved in place of the guest's. A chain of back-to-back reads
 costs three fifths more than it did, the compare-and-select form having cost a
-fifth more; reads with work between them are level. Folding the mask into a
+fifth more; reads with work between them are level. Letting a read take the
+value the read before it computed in its translated block, in place of
+loading it again, gained nothing on a chain and ran up to 1.4 percent slower
+on a burst of eight reads, so it was dropped: the cost is the dependent steps
+from one value to the next, not the reload. Folding the mask into a
 shifted operand of the AND, to shorten the dependent steps from four to three,
 did not move the chain: the shifted operand seems to cost the cycle of the
 instruction it replaces. Only fewer dependent cycles would help, and the one
