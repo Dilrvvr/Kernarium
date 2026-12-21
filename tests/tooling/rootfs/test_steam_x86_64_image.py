@@ -83,6 +83,13 @@ real_big_picture_visible = session_launcher.big_picture_visible
 real_popen = subprocess.Popen
 installer = load_tool("uml_vulkan_installer", "tools/rootfs/vulkan/install-runtime.py")
 AMD64, I386, AARCH64, BPF = 62, 3, 183, 247
+# Gamescope's WSI layer as its package names it, and the manifest its package installs.
+WSI_LAYER = "VK_LAYER_FROG_gamescope_wsi_x86_64"
+WSI_MANIFEST = "usr/share/vulkan/implicit_layer.d/VkLayer_FROG_gamescope_wsi.x86_64.json"
+
+
+def layer_manifest(name: str) -> str:
+    return json.dumps({"file_format_version": "1.0.0", "layer": {"name": name, "type": "GLOBAL"}})
 
 
 def write_elf(path: Path, machine: int) -> None:
@@ -398,6 +405,7 @@ def build_image(root: Path) -> None:
     image_notice.parent.mkdir(parents=True)
     shutil.copyfile(ROOT / "LICENSE", image_notice)
     write(root / "usr/share/vulkan/icd.d/virtio_icd.json", "{}\n")
+    write(root / WSI_MANIFEST, layer_manifest(WSI_LAYER))
     for path in OVERLAY.rglob("*"):
         if not path.is_file() or path.is_symlink():
             continue
@@ -1602,6 +1610,46 @@ class ImageAudit(unittest.TestCase):
         metadata.write_text(json.dumps(recorded))
         with self.assertRaisesRegex(RuntimeError, "vulkan-loader: missing or invalid licence"):
             self.audit()
+
+    def test_the_layer_the_loader_settings_turn_off_is_the_one_its_manifest_names(self) -> None:
+        manifest = self.root / WSI_MANIFEST
+        outside = self.directory / "manifest.json"
+        write(outside, layer_manifest(WSI_LAYER))
+
+        def link_out() -> None:
+            manifest.unlink()
+            manifest.symlink_to(outside)
+
+        for name, change, message in (
+            (
+                "renamed",
+                lambda: manifest.write_text(layer_manifest(WSI_LAYER + "2")),
+                "does not name",
+            ),
+            ("absent", manifest.unlink, "no manifest"),
+            ("a link out of the image", link_out, "no manifest"),
+            ("not JSON", lambda: manifest.write_text("{"), "not a layer manifest"),
+            ("no layer", lambda: manifest.write_text("{}"), "not a layer manifest"),
+        ):
+            with self.subTest(name):
+                change()
+                with self.assertRaisesRegex(RuntimeError, message):
+                    self.audit()
+                manifest.unlink(missing_ok=True)
+                write(manifest, layer_manifest(WSI_LAYER))
+        # A manifest may also list several layers.
+        manifest.write_text(
+            json.dumps({"layers": [{"name": "VK_LAYER_other"}, {"name": WSI_LAYER}]})
+        )
+        self.audit()
+
+    def test_loader_settings_that_turn_no_layer_off_are_refused(self) -> None:
+        settings = self.root / image.VULKAN_LOADER_SETTINGS
+        config = json.loads(settings.read_text())
+        config["settings_array"][0]["layers"] = [{"control": "unordered_layer_location"}]
+        settings.write_text(json.dumps(config))
+        with self.assertRaisesRegex(RuntimeError, "turn no layer off"):
+            image.check_layer_settings(self.root)
 
     def test_the_guest_graphics_runtime_is_required(self) -> None:
         (self.root / "usr/share/uml-vulkan/guest-runtime.json").unlink()
