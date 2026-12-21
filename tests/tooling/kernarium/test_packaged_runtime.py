@@ -84,9 +84,7 @@ def commit(repo: Path, message: str) -> str:
     git(
         repo,
         "-c",
-        "user.name=Fixture",
-        "-c",
-        "user.email=fixture@example.invalid",
+        "commit.gpgsign=false",
         "commit",
         "-q",
         "-m",
@@ -106,7 +104,7 @@ class RuntimeFixture:
         self.root = root
         self.repo = root / "repo"
         self.repo.mkdir()
-        git(self.repo, "init", "-q", ".")
+        git(self.repo, "init", "-q", "--template=", ".")
         for relative in (*LINKED_FILES, *OTHER_INPUTS, *NOT_INPUTS):
             write(self.repo, relative, f"// {relative}\n")
         self.first = commit(self.repo, "the inputs")
@@ -765,13 +763,11 @@ class PackagingRecordTests(packaging.PackagingFixtureCase):
         self.addCleanup((checkout / ".gitignore").unlink, True)
         (checkout / ".gitignore").write_text(".build/\n")
         for arguments in (
-            ["init", "-q", "."],
+            ["init", "-q", "--template=", "."],
             ["add", ".gitignore", "Kernarium", "darwin", "dependencies", "scripts", "Andarium"],
             [
                 "-c",
-                "user.name=Fixture",
-                "-c",
-                "user.email=fixture@example.invalid",
+                "commit.gpgsign=false",
                 "commit",
                 "-q",
                 "-m",
