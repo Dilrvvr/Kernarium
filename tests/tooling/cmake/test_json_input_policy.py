@@ -90,6 +90,35 @@ def main() -> int:
             f"valid JSONC was rejected:\n{jsonc_result.stdout}",
         )
 
+    with tempfile.TemporaryDirectory(prefix="uml-json-policy-git-") as name:
+        repository = Path(name)
+        subprocess.run(["git", "-C", name, "init", "--quiet"], check=True)
+        (repository / ".gitignore").write_text(".vscode/\n.build/\n/external/*\n", encoding="utf-8")
+        (repository / "kept.json").write_text('{"preset": 1}\n', encoding="utf-8")
+        # What a working checkout also holds, none of it a first-party input: an editor's
+        # settings, a build folder at any depth, a dependency's sources.
+        for ignored, text in (
+            (".vscode/settings.json", '{"a": 1, "a": 2}\n'),
+            ("Package/.build/state.json", '{"b": 1, "b": 2}\n'),
+            ("external/sources/dep/package.json", "{not json"),
+        ):
+            (repository / ignored).parent.mkdir(parents=True, exist_ok=True)
+            (repository / ignored).write_text(text, encoding="utf-8")
+
+        listed = run(arguments.validator, "--source-root", name)
+        require(
+            listed.returncode == 0 and "validated 1 first-party" in listed.stdout,
+            f"an ignored file was judged as a first-party input:\n{listed.stdout}",
+        )
+
+        # A new file that is not ignored is judged before it is committed.
+        (repository / "new.json").write_text('{"c": 1, "c": 2}\n', encoding="utf-8")
+        added = run(arguments.validator, "--source-root", name)
+        require(
+            added.returncode == 1 and "duplicate JSON member at $.c" in added.stdout,
+            f"a new file that is not ignored was not judged:\n{added.stdout}",
+        )
+
     print("JSON input duplicate-key policy tests passed")
     return 0
 

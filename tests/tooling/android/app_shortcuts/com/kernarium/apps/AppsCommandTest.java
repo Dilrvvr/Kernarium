@@ -8,6 +8,8 @@
 // reaches the process, how a start's output is read, the child process's drain, deadline and reaping (real
 // processes), the resource files' order, and the exit statuses.
 // Each row prints "ok <name>" or "FAIL <name>: why"; the last line is PASS when no row failed.
+// Without arguments every row runs. With row names as arguments only those rows run, in their own order, and a name
+// that is no row fails the run: test_app_shortcuts_command.py runs a mutant on the rows it must fail and no others.
 // A row that returns with a process of its own still there fails, and the process is ended by SIGKILL through its handle.
 // The package is the command's, so that the test reaches what the command keeps to itself.
 // test_app_shortcuts_command.py compiles and runs it, and runs it again on sources with one rule
@@ -34,6 +36,9 @@ import java.util.zip.CRC32;
 public final class AppsCommandTest {
     private static int failures;
     private static String current;
+    /** The rows to run, or null for every row; a row that is not named here is skipped without a trace. */
+    private static Set<String> selected;
+    private static final Set<String> ran = new HashSet<>();
 
     /** An assertion that failed in the current row. */
     private static final class Mismatch extends RuntimeException {
@@ -72,6 +77,10 @@ public final class AppsCommandTest {
     }
 
     private static void row(String name, Row body) {
+        if (selected != null && !selected.contains(name)) {
+            return;
+        }
+        ran.add(name);
         current = name;
         Outcome outcome = outcome(body);
         if (outcome.kind.equals("ok")) {
@@ -680,6 +689,9 @@ public final class AppsCommandTest {
     // ---------------------------------------------------------------------------------------------
 
     public static void main(String[] args) {
+        if (args.length > 0) {
+            selected = new HashSet<>(Arrays.asList(args));
+        }
         grammar();
         labels();
         listing();
@@ -690,6 +702,14 @@ public final class AppsCommandTest {
         starts();
         children();
         sources();
+        if (selected != null) {
+            for (String name : new java.util.TreeSet<>(selected)) {
+                if (!ran.contains(name)) {
+                    failures++;
+                    System.out.println("FAIL " + name + ": no such row");
+                }
+            }
+        }
         System.out.println(failures == 0 ? "PASS" : "FAILED " + failures);
         System.exit(failures == 0 ? 0 : 1);
     }

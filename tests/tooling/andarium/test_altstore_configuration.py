@@ -36,11 +36,16 @@ import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "support"))
+import tracked_tree  # noqa: E402
+
 ROOT = Path(".")
 PROJECT = "Andarium/Andarium.xcodeproj"
 SCHEMES = f"{PROJECT}/xcshareddata/xcschemes"
 # A reserved example host, stated on the command line so the machine's own local file takes no part.
 UPDATE_HOST = "updates.example.com"
+# The directories of the configuration; each local file that a tracked one includes has its example beside it.
+CONFIG_DIRECTORIES = ("Andarium/Config", "GuestHost/Config")
 
 # The settings of the application target that AltStore resolves differently from Release.
 DIFFERENCES = {
@@ -159,6 +164,41 @@ BACKGROUND_RESOURCE_WORDS = re.compile(
 )
 
 
+def local_files() -> list[str]:
+    """The developer-owned files the tracked configuration includes with `#include?`, as the
+    names of their examples: a file that Git ignores and a checkout may hold."""
+    found: set[str] = set()
+    for directory in CONFIG_DIRECTORIES:
+        for relative in tracked_tree.glob(ROOT, f"{directory}/*.xcconfig"):
+            for line in (ROOT / relative).read_text(encoding="utf-8").splitlines():
+                include = re.fullmatch(r'\s*#include\?\s+"([^"]+)"\s*', line)
+                if include:
+                    found.add(f"{directory}/{include.group(1)}.example")
+    return sorted(found)
+
+
+def local_setting_names() -> list[str]:
+    """The settings that the local files give values, as the tracked examples of the files name them."""
+    names: set[str] = set()
+    for example in local_files():
+        for line in (ROOT / example).read_text(encoding="utf-8").splitlines():
+            assignment = re.fullmatch(r"\s*([A-Z][A-Z0-9_]*)\s*=.*", line)
+            if assignment:
+                names.add(assignment.group(1))
+    return sorted(names)
+
+
+def command_line_settings(update_host: str = "") -> list[str]:
+    """What the cases state on the xcodebuild command line, which no xcconfig overrides: every
+    setting of a local file, empty as in a checkout without the file (the tracked configuration
+    leaves each empty), and the update source when a case asks for one. The verdict about the
+    tracked configuration is then the same where an ignored local file is present."""
+    stated = dict.fromkeys(local_setting_names(), "")
+    stated["DEVELOPER_UPDATE_HOST"] = update_host
+    stated["DEVELOPER_UPDATE_PATH"] = "/update.json" if update_host else ""
+    return [f"{name}={value}" for name, value in sorted(stated.items())]
+
+
 @functools.cache
 def settings(target: str, configuration: str, update_host: str = "") -> dict[str, str]:
     command = [
@@ -170,9 +210,7 @@ def settings(target: str, configuration: str, update_host: str = "") -> dict[str
         "-configuration",
         configuration,
         "-showBuildSettings",
-        "FEEDBACK_RECEIVER=",
-        f"DEVELOPER_UPDATE_HOST={update_host}",
-        f"DEVELOPER_UPDATE_PATH={'/update.json' if update_host else ''}",
+        *command_line_settings(update_host),
     ]
     done = subprocess.run(
         command, check=True, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180
@@ -311,6 +349,20 @@ def code_without_comments_and_strings(text: str) -> str:
     return _STRING_OR_COMMENT.sub(lambda found: '""' if found.group(1) else " ", text)
 
 
+def resource_files(pattern: str) -> list[Path]:
+    """The resources a pattern names among the files Git lists, never an ignored one."""
+    return [ROOT / relative for relative in tracked_tree.glob(ROOT, pattern)]
+
+
+def swift_files(directory: str) -> list[Path]:
+    """The Swift sources below a directory among the files Git lists."""
+    return [
+        ROOT / relative
+        for relative in tracked_tree.files(ROOT, directory)
+        if relative.suffix == ".swift"
+    ]
+
+
 def shipped_texts(path: Path) -> list[str]:
     """What a resource shows: a catalog's keys and values (its comments are not shipped), a file as written."""
     if path.suffix != ".xcstrings":
@@ -412,6 +464,33 @@ class AltStoreConfiguration(unittest.TestCase):
         )[0]
         self.assertEqual(sorted(listing.split()), ["AltStore", "Debug", "Release"])
 
+    def test_a_local_file_cannot_change_what_the_cases_resolve(self) -> None:
+        # Every local file the tracked configuration includes has its example, and the cases state
+        # each setting of those examples on the command line, so a file an ignored checkout holds
+        # (the update source's link hosts were the one the cases missed) takes no part.
+        examples = local_files()
+        self.assertGreaterEqual(len(examples), 4, examples)
+        for example in examples:
+            with self.subTest(example=example):
+                self.assertTrue((ROOT / example).is_file(), f"{example} is not tracked")
+        names = local_setting_names()
+        for name in (
+            "DEVELOPER_UPDATE_HOST",
+            "DEVELOPER_UPDATE_PATH",
+            "DEVELOPER_UPDATE_LINK_HOSTS",
+            "DEVELOPER_X_HANDLE",
+            "DEVELOPMENT_TEAM",
+            "FEEDBACK_RECEIVER",
+        ):
+            self.assertIn(name, names)
+        for update_host in ("", UPDATE_HOST):
+            stated = command_line_settings(update_host)
+            for name in names:
+                self.assertEqual(sum(item.startswith(f"{name}=") for item in stated), 1, name)
+        self.assertIn("DEVELOPER_UPDATE_LINK_HOSTS=", command_line_settings(UPDATE_HOST))
+        self.assertIn(f"DEVELOPER_UPDATE_HOST={UPDATE_HOST}", command_line_settings(UPDATE_HOST))
+        self.assertIn("DEVELOPER_UPDATE_HOST=", command_line_settings())
+
     def test_altstore_is_release_with_the_named_differences_and_no_others(self) -> None:
         altstore = settings("Andarium", "AltStore")
         release = settings("Andarium", "Release")
@@ -497,7 +576,7 @@ class AltStoreConfiguration(unittest.TestCase):
         kept = [
             path
             for pattern in RESOURCE_PATTERNS
-            for path in sorted(ROOT.glob(pattern))
+            for path in resource_files(pattern)
             if path.name not in LEFT_OUT_FILES
         ]
         self.assertGreater(len(kept), 8)
@@ -534,7 +613,7 @@ class AltStoreConfiguration(unittest.TestCase):
     ) -> None:
         carrying: set[str] = set()
         for pattern in RESOURCE_PATTERNS:
-            for path in sorted(ROOT.glob(pattern)):
+            for path in resource_files(pattern):
                 if any(JIT_RESOURCE_WORDS.search(text) for text in shipped_texts(path)):
                     carrying.add(path.name)
         self.assertEqual(carrying, set(JIT_WORDS_FILES))
@@ -544,7 +623,7 @@ class AltStoreConfiguration(unittest.TestCase):
     ) -> None:
         carrying: set[str] = set()
         for pattern in RESOURCE_PATTERNS:
-            for path in sorted(ROOT.glob(pattern)):
+            for path in resource_files(pattern):
                 if any(BACKGROUND_RESOURCE_WORDS.search(text) for text in shipped_texts(path)):
                     carrying.add(path.name)
         self.assertEqual(carrying, set(BACKGROUND_WORDS_FILES))
@@ -673,7 +752,7 @@ class AltStoreConfiguration(unittest.TestCase):
         )
         found: list[str] = []
         for directory in SURFACE_DIRECTORIES:
-            for path in sorted((ROOT / directory).rglob("*.swift")):
+            for path in swift_files(directory):
                 relative = path.relative_to(ROOT).as_posix()
                 found += unguarded_background_surfaces(relative, path.read_text(), types)
         self.assertEqual(
@@ -719,7 +798,7 @@ class AltStoreConfiguration(unittest.TestCase):
         scanned = 0
         found: list[str] = []
         for directory in SURFACE_DIRECTORIES:
-            for path in sorted((ROOT / directory).rglob("*.swift")):
+            for path in swift_files(directory):
                 relative = path.relative_to(ROOT).as_posix()
                 found += unguarded_jit_surfaces(relative, path.read_text(), types)
                 scanned += 1

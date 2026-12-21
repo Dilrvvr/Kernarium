@@ -472,10 +472,12 @@ uml_add_tooling_test(
     TIMEOUT 300
 )
 
-# The two tests below compile and run a Java test on a copy of the sources for each Java mutant (a javac and a
-# java run each), so each runs as several shards that CTest runs side by side
-# (`--shard INDEX/COUNT`, mutation_shards.py): together the shards run every mutant once, and the first also runs
-# the checks of the tracked files. A shard's bound is about twice its time among the other tests of a gate.
+# The two tests below compile and run a Java test on a copy of the sources for each Java mutant, on the rows
+# that mutant must fail and no others (the unmutated test runs them all), so about a minute of a process that
+# mostly waits, and each runs as two shards that CTest runs side by side (`--shard INDEX/COUNT`,
+# mutation_shards.py): together the shards run every mutant once, and the first also runs the checks of the
+# tracked files. A shard repeats the run of the unmutated test, which is about a third of its time; a bound
+# is several times the time of a shard among the other tests of a gate.
 # android17-mutation-shards holds that the registered shards cover every case, and android17-jdk-requirement
 # that each fails without a JDK.
 function(_uml_add_android_mutation_shards PREFIX SCRIPT COUNT SHARD_TIMEOUT)
@@ -498,7 +500,7 @@ endfunction()
 # JVM and again with one rule removed at a time, where the named rows must fail; and, as text with a mutant for
 # each rule, what its provider, worker, drawing and service must do and must not touch, with its manifest
 # (unprivileged, direct-boot aware, a guarded provider and an isolated service, nothing else) and build file.
-_uml_add_android_mutation_shards(android17-icon-renderer test_icon_renderer.py 6 240)
+_uml_add_android_mutation_shards(android17-icon-renderer test_icon_renderer.py 2 240)
 
 # The launcher-application shell command (android/lineage-24/overlay/app_shortcuts) on a plain JVM:
 # the component grammar, the labels' escaping and bounds, the listing's rule, digest and icon keys,
@@ -508,7 +510,7 @@ _uml_add_android_mutation_shards(android17-icon-renderer test_icon_renderer.py 6
 # again with one rule removed at a time, where the named rows must fail. It also checks the image's
 # wiring of the command (product, build check, verifier list, no policy), that the sources write and
 # open nothing, and what the Android glue must not do (as text, each rule with a mutant).
-_uml_add_android_mutation_shards(android17-app-shortcuts-command test_app_shortcuts_command.py 8 250)
+_uml_add_android_mutation_shards(android17-app-shortcuts-command test_app_shortcuts_command.py 2 240)
 
 # The shards above, as CTest registers them, run every case of the two whole tests once: one count, each index
 # once, nothing that runs a script whole beside them, and the cases of the shards together are the whole's.
@@ -634,6 +636,17 @@ uml_add_tooling_test(
     NAME android17-boot-home-runner
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_boot_home_runner.py
+    LABELS android
+    TIMEOUT 120
+)
+
+# The WebView renderer runner without a guest: the probe package (manifest, DEX file, the library built
+# for both ABIs when the host has the tools), the readings of the log (the page's reports, a tombstone,
+# the lock word, the process chain), and a case against scripted guests that differ one way at a time.
+uml_add_tooling_test(
+    NAME android17-webview-renderer-runner
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_webview_renderer_runner.py
     LABELS android
     TIMEOUT 120
 )

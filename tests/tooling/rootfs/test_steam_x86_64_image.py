@@ -21,6 +21,7 @@ import json
 import os
 import re
 import select
+import shlex
 import shutil
 import signal
 import stat
@@ -43,6 +44,7 @@ ROOT = Path(__file__).resolve().parents[3]
 PRODUCER = "tools/rootfs/steam-x86_64"
 OVERLAY = ROOT / PRODUCER / "overlay"
 SESSION = "usr/local/bin/steam-gaming-session"
+SESSION_UNIT = "etc/systemd/system/steam-gaming.service"
 LAUNCHER = "usr/local/libexec/kernarium-steam.py"
 STORAGE = "usr/local/libexec/kernarium-storage.py"
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -2395,6 +2397,167 @@ def run_steam_shutdown(
 
 
 class Overlay(unittest.TestCase):
+    def gaming_unit_settings(self) -> dict[str, dict[str, list[str]]]:
+        """The unit's directives by section, with an empty ExecStartPre= resetting the list."""
+        sections: dict[str, dict[str, list[str]]] = {}
+        directives: dict[str, list[str]] = {}
+        for line in (OVERLAY / SESSION_UNIT).read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith(("#", ";")):
+                continue
+            if line.startswith("[") and line.endswith("]"):
+                directives = sections.setdefault(line[1:-1], {})
+                continue
+            key, value = (part.strip() for part in line.split("=", 1))
+            assignments = directives.setdefault(key, [])
+            if key == "ExecStartPre" and not value:
+                assignments.clear()
+            else:
+                assignments.append(value)
+        return sections
+
+    def gaming_pre_steps(self) -> tuple[str, str]:
+        """The seat step and the supervisor step among the unit's ExecStartPre lines, found by purpose."""
+        pre = self.gaming_unit_settings().get("Service", {}).get("ExecStartPre", [])
+        seat = [step for step in pre if "kernarium-session clear-seat" in step]
+        supervisor = [step for step in pre if "kernarium-steam.py --stop" in step]
+        self.assertEqual((len(seat), len(supervisor)), (1, 1), pre)
+        self.assertLess(pre.index(seat[0]), pre.index(supervisor[0]), "the seat is cleared first")
+        return seat[0], supervisor[0]
+
+    def test_the_gaming_session_restarts_failures_with_a_start_limit_and_a_free_lock(self) -> None:
+        sections = self.gaming_unit_settings()
+        for section, key, value in (
+            ("Unit", "StartLimitIntervalSec", "300"),
+            ("Unit", "StartLimitBurst", "3"),
+            ("Service", "Restart", "on-failure"),
+            ("Service", "RestartSec", "2"),
+            # The directory holding the supervisor's lock outlives a stop: a replacement start must
+            # lock the file an old supervisor still holds, not one made in a directory systemd removed.
+            ("Service", "RuntimeDirectoryPreserve", "yes"),
+        ):
+            with self.subTest(section=section, key=key):
+                self.assertEqual(sections.get(section, {}).get(key, [])[-1:], [value])
+        progress = session_launcher.STEAM_PROGRESS
+        self.assertEqual(sections["Service"]["RuntimeDirectory"][-1:], [progress.name])
+        _seat, supervisor = self.gaming_pre_steps()
+        # A leading '+' runs the step as root; a '-' would forgive its failure, and a start whose
+        # lock stays busy has to fail so that Restart= tries again within the start limit.
+        prefix = re.match(r"[-+!@:]*", supervisor)[0]
+        self.assertIn("+", prefix)
+        self.assertNotIn("-", prefix)
+        for path in (session_launcher.SUPERVISOR_PID, session_launcher.SUPERVISOR_LOCK):
+            self.assertIn(str(progress / path), supervisor)
+        # The wait for the lock is a start step. A stop waits for nothing of the supervisor's.
+        for key in ("ExecStop", "ExecStopPost", "ExecReload"):
+            for command in sections["Service"].get(key, []):
+                with self.subTest(key=key, command=command):
+                    self.assertNotIn("flock", command)
+                    self.assertNotIn(session_launcher.SUPERVISOR_LOCK, command)
+
+    def run_lock_wait(
+        self, directory: Path, *, pid: bool, lock: bool, stop_rc: int, flock_rc: int
+    ) -> tuple[int, list[str]]:
+        """Run the unit's second pre-start step against stand-ins for timeout and flock."""
+        progress = session_launcher.STEAM_PROGRESS
+        words = shlex.split(self.gaming_pre_steps()[1].lstrip("-+!@:"))
+        self.assertEqual(words[:2], ["/bin/sh", "-c"])
+        run = directory / "run"
+        run.mkdir()
+        bin_dir = directory / "bin"
+        bin_dir.mkdir()
+        log = directory / "calls"
+        for name, rc in (("timeout", stop_rc), ("flock", flock_rc)):
+            stub = bin_dir / name
+            stub.write_text(f'#!/bin/sh\necho "{name} $*" >> {log}\nexit {rc}\n')
+            stub.chmod(0o755)
+        script = (
+            words[2]
+            .replace(str(progress), str(run))
+            .replace("/usr/bin/flock", str(bin_dir / "flock"))
+        )
+        if pid:
+            (run / "supervisor.pid").touch()
+        if lock:
+            (run / "supervisor.lock").touch()
+        result = subprocess.run(
+            ["/bin/sh", "-c", script],
+            env={"PATH": f"{bin_dir}:/usr/bin:/bin"},
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        calls = log.read_text().splitlines() if log.exists() else []
+        self.assertEqual(
+            sorted(path.name for path in run.iterdir()),
+            sorted(
+                name
+                for name, present in (("supervisor.pid", pid), ("supervisor.lock", lock))
+                if present
+            ),
+            "the step makes no file: a lock made by root would lock the session out",
+        )
+        return result.returncode, [call.replace(str(run), "<run>") for call in calls]
+
+    def test_the_lock_wait_stops_a_stale_supervisor_then_requires_the_lock(self) -> None:
+        cases = (
+            # (pid file, lock file, stop rc, flock rc) -> (exit, calls)
+            ((False, False, 0, 0), (0, [])),
+            ((False, True, 0, 0), (0, ["flock -w 12 -F <run>/supervisor.lock /bin/true"])),
+            (
+                (True, True, 0, 0),
+                (
+                    0,
+                    [
+                        "timeout -k 1 10 python3 -B /usr/local/libexec/kernarium-steam.py --stop",
+                        "flock -w 12 -F <run>/supervisor.lock /bin/true",
+                    ],
+                ),
+            ),
+            (
+                (True, True, 124, 0),
+                (
+                    0,
+                    [
+                        "timeout -k 1 10 python3 -B /usr/local/libexec/kernarium-steam.py --stop",
+                        "flock -w 12 -F <run>/supervisor.lock /bin/true",
+                    ],
+                ),
+            ),
+            (
+                (True, True, 0, 1),
+                (
+                    1,
+                    [
+                        "timeout -k 1 10 python3 -B /usr/local/libexec/kernarium-steam.py --stop",
+                        "flock -w 12 -F <run>/supervisor.lock /bin/true",
+                    ],
+                ),
+            ),
+            # A stop that failed or timed out does not excuse a lock that stays busy: the start fails.
+            (
+                (True, True, 124, 1),
+                (
+                    1,
+                    [
+                        "timeout -k 1 10 python3 -B /usr/local/libexec/kernarium-steam.py --stop",
+                        "flock -w 12 -F <run>/supervisor.lock /bin/true",
+                    ],
+                ),
+            ),
+        )
+        for (pid, lock, stop_rc, flock_rc), expected in cases:
+            with (
+                self.subTest(pid=pid, lock=lock, stop_rc=stop_rc, flock_rc=flock_rc),
+                tempfile.TemporaryDirectory() as folder,
+            ):
+                self.assertEqual(
+                    self.run_lock_wait(
+                        Path(folder), pid=pid, lock=lock, stop_rc=stop_rc, flock_rc=flock_rc
+                    ),
+                    expected,
+                )
+
     def test_progress_has_its_own_reporter_and_neither_client_nor_compositor_stdout(self) -> None:
         units = OVERLAY / "etc/systemd/system"
         unit = (units / "steam-gaming.service").read_text()
@@ -8871,6 +9034,97 @@ class BootCommand(unittest.TestCase):
                     "graphical.target",
                     [argument],
                 )
+
+    def test_a_disk_path_the_kernel_command_line_would_split_is_refused(self) -> None:
+        for name in (
+            "/support dir/Application Support/data.img",
+            "/tab\tbed/data.img",
+            "/line\nbreak/data.img",
+            '/quoted"/data.img',
+            "/comma,/data.img",
+            "/colon:/data.img",
+            "/\u00e0/data.img",  # UTF-8 c3 a0: the kernel's whitespace table has byte 0xa0
+        ):
+            for role, rootfs, userdata in (
+                ("user-data disk", Path("/root.erofs"), Path(name)),
+                ("root image", Path(name), Path("/data.img")),
+            ):
+                with (
+                    self.subTest(name=name, role=role),
+                    self.assertRaisesRegex(
+                        ValueError, f"{role} path cannot be named on the kernel"
+                    ),
+                ):
+                    boot.command(Path("/emulator"), rootfs, userdata, "8G", "graphical.target", [])
+        self.assertIn(
+            "ubd1=/mnt/data-1_a.b/disk.img",
+            boot.command(
+                Path("/emulator"),
+                Path("/root.erofs"),
+                Path("/mnt/data-1_a.b/disk.img"),
+                "8G",
+                "graphical.target",
+                [],
+            ),
+        )
+
+    def test_a_refused_disk_path_makes_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            for name in ("emulator", "root.erofs"):
+                (base / name).write_text("")
+            for extra in ([], ["--dry-run"]):
+                args = boot.parser().parse_args(
+                    [
+                        "--emulator",
+                        str(base / "emulator"),
+                        "--rootfs",
+                        str(base / "root.erofs"),
+                        "--userdata",
+                        str(base / "with space" / "data.img"),
+                        *extra,
+                    ]
+                )
+                with self.assertRaisesRegex(ValueError, "kernel command line"):
+                    boot.launch(args)
+            self.assertEqual(
+                sorted(path.name for path in base.iterdir()), ["emulator", "root.erofs"]
+            )
+
+    def test_the_disk_check_accepts_the_partition_name_of_every_layout(self) -> None:
+        table = (
+            "Number  Start (sector)    End (sector)  Size       Code  Name\n"
+            "   1            2048         8388574   4.0 GiB     8300  %s\n"
+        )
+        for name, accepted in (
+            ("kernarium-data", True),
+            ("kernarium-data-v3", True),
+            ("kernarium-data-v12", True),
+            ("kernarium-data-v", False),
+            ("kernarium-data-vx", False),
+            ("kernarium-data-v3x", False),
+            ("kernarium-data2", False),
+            ("other-kernarium-data", False),
+        ):
+            with (
+                self.subTest(name=name),
+                tempfile.TemporaryDirectory() as directory,
+                mock.patch.object(
+                    boot,
+                    "disk_command",
+                    side_effect=lambda *args, name=name: (
+                        "No problems found.\n" if args[0] == "--verify" else table % name
+                    ),
+                ),
+            ):
+                disk = Path(directory) / "data.img"
+                disk.write_bytes(b"")
+                if accepted:
+                    boot.prepare_disk(disk, 4)
+                else:
+                    with self.assertRaisesRegex(ValueError, "GPT is invalid"):
+                        boot.prepare_disk(disk, 4)
+                self.assertEqual(disk.read_bytes(), b"", "an existing disk is never written")
 
     def test_there_is_no_seed_option(self) -> None:
         options = {option for action in boot.parser()._actions for option in action.option_strings}

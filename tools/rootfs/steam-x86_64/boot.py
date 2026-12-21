@@ -16,6 +16,13 @@ import subprocess
 import tempfile
 
 NEW_DISK = b"KERNARIUM NEW USER DATA v1\n"
+# A disk this launcher makes names its partition `kernarium-data`; a disk the app made names it
+# `kernarium-data-v<layout>` for a layout other than 2 (darwin/device/block/README.md). Both boot.
+DATA_PARTITION_NAME = r"kernarium-data(?:-v[0-9]+)?"
+# The kernel splits its command line at whitespace (its Latin-1 table includes byte 0xa0), treats a double
+# quote as quoting and reads a comma or colon in a disk specification as another field
+# (darwin/device/block/ubd_path.hpp), so a path with one of them would name another file.
+UNUSABLE_PATH_BYTES = b' \t\n\v\f\r\xa0",:'
 # The guest's execution engine is named explicitly so the launch contract never
 # depends on the emulator's default. Virtio sound plays through the Apple audio
 # output.
@@ -80,9 +87,21 @@ def prepare_disk(path: Path, size_gib: int) -> None:
     if (
         "No problems found" not in verified
         or len(partitions) != 1
-        or not re.search(r"^\s+1\s+2048\s+\d+\s+.*\s8300\s+kernarium-data\s*$", partitions[0])
+        or not re.search(
+            r"^\s+1\s+2048\s+\d+\s+.*\s8300\s+" + DATA_PARTITION_NAME + r"\s*$", partitions[0]
+        )
     ):
         raise ValueError("user-data GPT is invalid; preserve the disk and repair it before booting")
+
+
+def require_kernel_path(path: Path, role: str) -> None:
+    """Refuse a disk path the kernel command line cannot carry as one value."""
+    raw = os.fsencode(path)
+    if not raw or any(byte in UNUSABLE_PATH_BYTES for byte in raw):
+        raise ValueError(
+            f"{role} path cannot be named on the kernel command line "
+            f"(whitespace, a double quote, a comma and a colon split it): {path}"
+        )
 
 
 def command(
@@ -90,6 +109,8 @@ def command(
 ) -> list[str]:
     """The emulator's argv. The image is ubd0 (the root) and the data disk ubd1;
     Valve's client is downloaded onto the data disk at first start."""
+    require_kernel_path(rootfs, "root image")
+    require_kernel_path(userdata, "user-data disk")
     for argument in extra:
         if argument.split("=", 1)[0] in RESERVED or argument.startswith("ubd"):
             raise ValueError(f"launcher controls this argument: {argument}")
