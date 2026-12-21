@@ -17,7 +17,8 @@
  *
  *   rdtscp-probe check [rdtscp|lfence]
  *                                  report CPUID; require the counter to
- *                                  advance and never to go back, every read's value to lie between
+ *                                  advance, each read to exceed the one
+ *                                  before it, every read's value to lie between
  *                                  a plain read before and after it, RDTSCP's
  *                                  auxiliary value to be the same on every
  *                                  read and equal to RDPID's when CPUID
@@ -150,6 +151,7 @@ int check(const char* expected) {
     const u64 origin = previous;
     u64 backwards = 0;
     u64 outside = 0;
+    u64 repeated = 0;
     u64 unstable = 0;
     u64 mismatch = 0;
     u32 first_aux = 0;
@@ -163,6 +165,10 @@ int check(const char* expected) {
             ++outside;
         if (after < previous)
             ++backwards;
+        /* Each read of a vCPU exceeds the one before it, though the counter
+         * ticks every few dozen nanoseconds and the reads come every few. */
+        if (before <= previous || now <= before || after <= now)
+            ++repeated;
         previous = after;
         if (first) {
             first_aux = value;
@@ -179,13 +185,16 @@ int check(const char* expected) {
     put_number(backwards);
     put(" outside=");
     put_number(outside);
+    put(" repeated=");
+    put_number(repeated);
     put(" aux-unstable=");
     put_number(unstable);
     put(" aux-differs-from-rdpid=");
     put_number(mismatch);
     put("\n");
-    if (previous <= origin || backwards != 0 || outside != 0 || unstable != 0 || mismatch != 0) {
-        put("rdtscp-probe FAIL the counter is not monotonic or the auxiliary value moves\n");
+    if (previous <= origin || backwards != 0 || outside != 0 || repeated != 0 || unstable != 0 ||
+        mismatch != 0) {
+        put("rdtscp-probe FAIL the counter is not strictly increasing or the auxiliary value moves\n");
         ++failures;
     }
 
