@@ -62,7 +62,7 @@ index d1db8bb999cb4de5f608869adb6eec26dc455b12..0f5e6c2eb0767d655ec6b76326646a28
          attachment = GL_DEPTH_ATTACHMENT;
        glFramebufferTexture2D(GL_FRAMEBUFFER, attachment, GL_TEXTURE_2D, tex_id, 0);
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index 5a74b2dd7938458fa0a5e86f9c88991f2a9a1b8c..91dbc4e1ab8b94cbf86b4a1aac8342beba67cb7e 100644
+index a0bf774c9ae9732abec20051a374d9d758fa2560..01768403b239d7b0aa186602f62bf5bd6171aee3 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
 @@ -3168,15 +3168,22 @@ void vrend_fb_bind_texture_id(struct vrend_resource *res,

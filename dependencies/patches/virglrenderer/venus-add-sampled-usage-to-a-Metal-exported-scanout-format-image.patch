@@ -21,14 +21,14 @@ those of the image vkCreateImage makes.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- src/venus/vkr_image.c | 60 +++++++++++++++++++++++++++++++++++++++++++
- 1 file changed, 60 insertions(+)
+ src/venus/vkr_image.c | 85 +++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 85 insertions(+)
 
 diff --git a/src/venus/vkr_image.c b/src/venus/vkr_image.c
-index 524bf17bd44c743a87a83b96477d8e263e7edcc9..6a61ee266302ee91258edaef270c1df1e7400fd2 100644
+index 524bf17bd44c743a87a83b96477d8e263e7edcc9..573f2d0953af2a5a2e315d25188157b6e1488a86 100644
 --- a/src/venus/vkr_image.c
 +++ b/src/venus/vkr_image.c
-@@ -43,6 +43,49 @@ vkr_image_should_export_metal_texture(
+@@ -43,6 +43,70 @@ vkr_image_should_export_metal_texture(
            (external_info && external_info->handleTypes);
  }
  
@@ -75,10 +75,31 @@ index 524bf17bd44c743a87a83b96477d8e263e7edcc9..6a61ee266302ee91258edaef270c1df1
 +   return VK_IMAGE_USAGE_SAMPLED_BIT;
 +}
 +
++/* The create info of the image vkCreateImage makes of `create_info`: one that
++ * is exported as a Metal texture has the usage vkr_image_metal_export_usage
++ * adds, in `local` when it differs. A query that describes an image without
++ * making it asks about this one. */
++static const VkImageCreateInfo *
++vkr_image_created_info(const struct vkr_device *dev,
++                       const VkImageCreateInfo *create_info,
++                       VkImageCreateInfo *local)
++{
++   if (!vkr_image_should_export_metal_texture(dev, create_info))
++      return create_info;
++
++   const VkImageUsageFlags usage = vkr_image_metal_export_usage(create_info);
++   if (!(usage & ~create_info->usage))
++      return create_info;
++
++   *local = *create_info;
++   local->usage |= usage;
++   return local;
++}
++
  /* A bind that cannot publish its native texture repeats as often as the guest
   * binds one, and the renderer's stderr shares the guest console with whatever
   * the guest is writing.  Each device therefore reports the first publication
-@@ -122,6 +165,7 @@ vkr_dispatch_vkCreateImage(struct vn_dispatch_context *dispatch,
+@@ -122,6 +186,7 @@ vkr_dispatch_vkCreateImage(struct vn_dispatch_context *dispatch,
     VkExportMetalObjectCreateInfoEXT local_export_info;
     if (export_metal_texture) {
        local_create_info = *args->pCreateInfo;
@@ -86,24 +107,35 @@ index 524bf17bd44c743a87a83b96477d8e263e7edcc9..6a61ee266302ee91258edaef270c1df1
        local_export_info = (VkExportMetalObjectCreateInfoEXT) {
           .sType = VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECT_CREATE_INFO_EXT,
           .pNext = local_create_info.pNext,
-@@ -470,6 +514,22 @@ vkr_dispatch_vkGetDeviceImageMemoryRequirements(
+@@ -369,6 +434,16 @@ vkr_dispatch_vkGetDeviceImageSubresourceLayout(
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
+ 
++   VkDeviceImageSubresourceInfo local_info;
++   VkImageCreateInfo local_create_info;
++   const VkImageCreateInfo *created = vkr_image_created_info(
++      dev, args->pInfo->pCreateInfo, &local_create_info);
++   if (created != args->pInfo->pCreateInfo) {
++      local_info = *args->pInfo;
++      local_info.pCreateInfo = created;
++      args->pInfo = &local_info;
++   }
++
+    vn_replace_vkGetDeviceImageSubresourceLayout_args_handle(args);
+    vk->GetDeviceImageSubresourceLayout(args->device, args->pInfo, args->pLayout);
+ }
+@@ -470,6 +545,16 @@ vkr_dispatch_vkGetDeviceImageMemoryRequirements(
     const bool linear =
        args->pInfo->pCreateInfo->tiling == VK_IMAGE_TILING_LINEAR;
  
-+   /* The requirements of the image vkCreateImage makes: one that is exported
-+    * as a Metal texture has the usage vkr_image_metal_export_usage adds. */
 +   VkDeviceImageMemoryRequirements local_info;
 +   VkImageCreateInfo local_create_info;
-+   if (vkr_image_should_export_metal_texture(dev, args->pInfo->pCreateInfo)) {
-+      const VkImageUsageFlags usage =
-+         vkr_image_metal_export_usage(args->pInfo->pCreateInfo);
-+      if (usage & ~args->pInfo->pCreateInfo->usage) {
-+         local_create_info = *args->pInfo->pCreateInfo;
-+         local_create_info.usage |= usage;
-+         local_info = *args->pInfo;
-+         local_info.pCreateInfo = &local_create_info;
-+         args->pInfo = &local_info;
-+      }
++   const VkImageCreateInfo *created = vkr_image_created_info(
++      dev, args->pInfo->pCreateInfo, &local_create_info);
++   if (created != args->pInfo->pCreateInfo) {
++      local_info = *args->pInfo;
++      local_info.pCreateInfo = created;
++      args->pInfo = &local_info;
 +   }
 +
     vn_replace_vkGetDeviceImageMemoryRequirements_args_handle(args);

@@ -894,7 +894,7 @@ index a9c919d094a8c7f14b218a78222816dec10123ec..8b149b9de5f7e1b68f1135c44b147656
     VkExtensionProperties *extensions;
     uint32_t extension_count;
 diff --git a/src/venus/vkr_pipeline.c b/src/venus/vkr_pipeline.c
-index 1eb1a0756d0b8b06d7e75d96e331c66f42b39866..bb7b0eada2ac6fe6c560daec0f6b80fbc40be8c7 100644
+index 4ca74054a935159d937dd0581cfd7380f9e07d6e..a70db2d0e748f191f6f6db477b1ed801b5f19b34 100644
 --- a/src/venus/vkr_pipeline.c
 +++ b/src/venus/vkr_pipeline.c
 @@ -5,6 +5,7 @@

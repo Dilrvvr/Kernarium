@@ -4306,9 +4306,39 @@ Row wideSetLayoutRow(const char* name, VkDescriptorType type)
     }, false, setupOf(plainDevice())};
 }
 
+// A set layout whose highest binding number leaves no count of bindings in 32 bits is refused by the driver and the
+// context goes on being served.
+Row highestBindingSetLayoutRow()
+{
+    return Row {"set-layout-of-the-highest-binding-number-is-refused", [](Session& session) {
+        if (!wideDynamicLayoutsRefused())
+            skipRow("a set layout of binding number 2^32 - 1 is sent only when UML_TEST_VENUS_WIDE_DYNAMIC_LAYOUTS=refused");
+        constexpr VkDescriptorType uniform = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+
+        DescriptorSetLayoutSpec top;
+        top.bindings = {bindingAt(0xffffffffU, uniform)};
+        Stream bad;
+        encodeCreateDescriptorSetLayout(bad, deviceId, top, dynamicSetLayoutId, true);
+        const Answer answer = session.ask(bad);
+        require(answer.submitted, "a set layout of binding number 2^32 - 1 ended the context");
+        require(answer.command == static_cast<std::int32_t>(createDescriptorSetLayout),
+            "the reply to the set layout of the highest binding number names another command");
+        if (answer.result == VK_SUCCESS)
+            std::fprintf(stderr, "  the driver made a set layout of binding number 2^32 - 1\n");
+        require(answer.result != VK_SUCCESS, "the driver made a set layout of binding number 2^32 - 1");
+        require(refusalsLogged() == 0, "the layer refused the set layout, which the driver is to refuse");
+
+        Stream again;
+        encodeCreateDescriptorSetLayout(again, deviceId, layoutOfBindings({bindingAt(0, uniform)}), setLayoutId, true);
+        requireAnswered(session.ask(again), createDescriptorSetLayout, VK_SUCCESS,
+            "the context did not serve a set layout after the one of the highest binding number was refused");
+    }, false, setupOf(plainDevice())};
+}
+
 std::vector<Row> descriptorLifetimeRows()
 {
     std::vector<Row> rows;
+    rows.push_back(highestBindingSetLayoutRow());
     rows.push_back(wideSetLayoutRow("set-layout-of-dynamic-uniform-buffers-whose-count-wraps-in-32-bits-is-refused",
         VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC));
     rows.push_back(wideSetLayoutRow("set-layout-of-dynamic-storage-buffers-whose-count-wraps-in-32-bits-is-refused",

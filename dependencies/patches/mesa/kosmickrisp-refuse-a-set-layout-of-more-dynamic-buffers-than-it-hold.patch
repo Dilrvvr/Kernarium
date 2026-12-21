@@ -6,25 +6,23 @@ Subject: [PATCH] kosmickrisp: refuse a set layout of more dynamic buffers than
 
 A descriptor set layout numbers its dynamic buffers in eight bits and
 marks each dynamic uniform buffer in a bitset of KK_MAX_DYNAMIC_BUFFERS
-bits. kk_CreateDescriptorSetLayout summed the counts of its bindings in
-eight bits, so two bindings of 2^31 dynamic uniform buffers added up to
-none, and it marked 2^31 bits of the bitset from the first: the write
-ran far past the layout and the host process faulted.
-kk_GetDescriptorSetLayoutSupport summed in the same eight bits and
-reported such a layout supported.
+bits. kk_CreateDescriptorSetLayout and kk_GetDescriptorSetLayoutSupport
+now count the dynamic buffers of a layout in 64 bits.
 
-Both now count the dynamic buffers in 64 bits. The create call refuses a
-layout of more than KK_MAX_DYNAMIC_BUFFERS of them with
-VK_ERROR_OUT_OF_DEVICE_MEMORY before it makes anything, which is what
-the support query says of it.
+The create call refuses a layout of more than KK_MAX_DYNAMIC_BUFFERS of
+them with VK_ERROR_OUT_OF_DEVICE_MEMORY before it makes anything, which
+is what the support query says of it. It also counts a binding as its
+number plus one in 64 bits, and refuses a layout whose highest binding
+number leaves no such count in 32 bits with
+VK_ERROR_OUT_OF_HOST_MEMORY.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- src/kosmickrisp/vulkan/kk_descriptor_set_layout.c | 15 ++++++++++++++-
- 1 file changed, 14 insertions(+), 1 deletion(-)
+ .../vulkan/kk_descriptor_set_layout.c         | 23 +++++++++++++++++--
+ 1 file changed, 21 insertions(+), 2 deletions(-)
 
 diff --git a/src/kosmickrisp/vulkan/kk_descriptor_set_layout.c b/src/kosmickrisp/vulkan/kk_descriptor_set_layout.c
-index ecb6e00b716e77dfb99cd294d94603f5792f63c2..84102551790ee18b829d443cd17e8792afcc8251 100644
+index ecb6e00b716e77dfb99cd294d94603f5792f63c2..81451291accdf0603a157dffb20e1540a4a03162 100644
 --- a/src/kosmickrisp/vulkan/kk_descriptor_set_layout.c
 +++ b/src/kosmickrisp/vulkan/kk_descriptor_set_layout.c
 @@ -175,6 +175,7 @@ kk_CreateDescriptorSetLayout(VkDevice device,
@@ -35,17 +33,25 @@ index ecb6e00b716e77dfb99cd294d94603f5792f63c2..84102551790ee18b829d443cd17e8792
     bool has_acceleration_structure = false;
     const VkMutableDescriptorTypeCreateInfoEXT *mutable_info =
        vk_find_struct_const(pCreateInfo->pNext,
-@@ -184,6 +185,9 @@ kk_CreateDescriptorSetLayout(VkDevice device,
+@@ -183,7 +184,16 @@ kk_CreateDescriptorSetLayout(VkDevice device,
+       return vk_error(dev, VK_ERROR_UNKNOWN);
     for (uint32_t j = 0; j < pCreateInfo->bindingCount; j++) {
        const VkDescriptorSetLayoutBinding *binding = &pCreateInfo->pBindings[j];
-       num_bindings = MAX2(num_bindings, binding->binding + 1);
+-      num_bindings = MAX2(num_bindings, binding->binding + 1);
++      /* The count is a binding number plus one, which a 32-bit sum wraps for
++       * the last number there is: a binding counted so is written past the
++       * array of the layout. */
++      const uint64_t binding_count = (uint64_t)binding->binding + 1;
++      if (binding_count > UINT32_MAX)
++         return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
++      num_bindings = MAX2(num_bindings, (uint32_t)binding_count);
 +      if (binding->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC ||
 +          binding->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC)
 +         dynamic_buffer_total += binding->descriptorCount;
        has_acceleration_structure |=
           binding->descriptorType ==
              VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR ||
-@@ -205,6 +209,15 @@ kk_CreateDescriptorSetLayout(VkDevice device,
+@@ -205,6 +215,15 @@ kk_CreateDescriptorSetLayout(VkDevice device,
           immutable_sampler_count += binding->descriptorCount;
     }
  
@@ -61,7 +67,7 @@ index ecb6e00b716e77dfb99cd294d94603f5792f63c2..84102551790ee18b829d443cd17e8792
     /* A shader that reads a structure through a descriptor finds it by the
      * table the device keeps, which must exist before the shader runs. */
     if (has_acceleration_structure &&
-@@ -468,7 +481,7 @@ kk_GetDescriptorSetLayoutSupport(
+@@ -468,7 +487,7 @@ kk_GetDescriptorSetLayoutSupport(
     uint64_t non_variable_size = 0;
     uint32_t variable_stride = 0;
     uint32_t variable_count = 0;

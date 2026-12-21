@@ -1321,6 +1321,17 @@ if(TARGET uml_gpu_service)
         UNIT_DIRECTORY
     )
 
+    # The R8 storage a packed YUV picture gets back for an export can be
+    # refused by the host driver: the export fails, a later one is served, and
+    # the picture's texture is released with it.
+    uml_add_gpu_unit_test(
+        gpu-packed-yuv-refusal
+        uml_gpu_host_gl_tests
+        host_gl_packed_yuv_refusal_tests.cpp
+        DISPATCH
+        UNIT_DIRECTORY
+    )
+
     # What one guest context wrote and flushed is what another reads, however
     # it reads it, though the writer's driver thread has not yet run its draw.
     uml_add_gpu_unit_test(

@@ -85,6 +85,8 @@ enum Cmd : std::uint32_t {
     setReplyCommandStream = 178, getImageDrmFormatModifierProperties = 187,
     createRing = 188, destroyRing = 189, notifyRing = 190,
     submitVirtqueueSeqno = 251, waitVirtqueueSeqno = 252,
+    getSemaphoreCounterValue = 172, waitSemaphores = 173, signalSemaphore = 174,
+    resetFenceResource = 244, waitSemaphoreResource = 245,
     importSemaphoreResource = 246, copyImageToImage = 295, transitionImageLayout = 296,
     copyImageToMemory = 297, copyMemoryToImage = 298,
     cmdCopyMemoryToImage = 356, cmdCopyImageToMemory = 357,

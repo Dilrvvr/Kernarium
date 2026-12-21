@@ -124,10 +124,10 @@ index 4f42d1937d392c0fe950a45ecec003952834bca2..c78977cbfaaa98c7f92a42bc78fa82b6
  
  /* A new allocation has to fit the device memory the host granted the guest.
 diff --git a/src/venus/vkr_image.c b/src/venus/vkr_image.c
-index 6a61ee266302ee91258edaef270c1df1e7400fd2..b26b8fad8a83299f6a04fc74bfb1bf95144053de 100644
+index 573f2d0953af2a5a2e315d25188157b6e1488a86..09872abd690899370072cd64fcb0928b0644030f 100644
 --- a/src/venus/vkr_image.c
 +++ b/src/venus/vkr_image.c
-@@ -200,17 +200,21 @@ vkr_dispatch_vkCreateImage(struct vn_dispatch_context *dispatch,
+@@ -221,17 +221,21 @@ vkr_dispatch_vkCreateImage(struct vn_dispatch_context *dispatch,
     const VkImageCreateFlags flags = args->pCreateInfo->flags;
     const uint32_t mip_levels = args->pCreateInfo->mipLevels;
     const uint32_t array_layers = args->pCreateInfo->arrayLayers;
@@ -160,7 +160,7 @@ index 6a61ee266302ee91258edaef270c1df1e7400fd2..b26b8fad8a83299f6a04fc74bfb1bf95
  }
  
  static void
-@@ -460,11 +464,15 @@ vkr_dispatch_vkCreateImageView(struct vn_dispatch_context *dispatch,
+@@ -491,11 +495,15 @@ vkr_dispatch_vkCreateImageView(struct vn_dispatch_context *dispatch,
     if (!vkr_validate_image_view_create_info(ctx, image, args->pCreateInfo))
        return;
  

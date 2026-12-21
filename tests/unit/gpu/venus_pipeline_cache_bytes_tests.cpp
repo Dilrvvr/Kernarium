@@ -64,6 +64,8 @@ struct CacheData {
     std::uint64_t declared = 0;
     bool useDeclared = false;
     bool noData = false;
+    // The creation flags of the cache.
+    std::uint32_t flags = 0;
 };
 
 void encodeCreateCache(Stream& s, std::uint64_t cache, const CacheData& data = {})
@@ -72,7 +74,7 @@ void encodeCreateCache(Stream& s, std::uint64_t cache, const CacheData& data = {
     s.u64(deviceId);
     s.ptr(true);
     s.u32(VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO); s.ptr(false);
-    s.u32(0);                                   // flags
+    s.u32(data.flags);
     s.u64(data.useDeclared ? data.declared : data.bytes.size());
     if (!data.noData && !data.bytes.empty()) {
         s.arraySize(data.bytes.size());
@@ -346,6 +348,13 @@ const std::vector<Row>& rows()
             const std::vector<std::uint8_t> held = blobHeldBy(session, otherCacheId);
             require(held.size() > empty.size(), "a cache that compiled a pipeline reads back no more than an empty one");
             require(carriesNoPlantedObject(held), "the cache reads back a byte the guest sent");
+        }},
+
+        // The flag that makes the caller answerable for the synchronization of the cache.
+        {"a-cache-made-with-the-externally-synchronized-flag-is-served", [](Session& session) {
+            const std::vector<std::uint8_t> empty = emptyBlob(session);
+            requireCacheIgnoresData(session, empty,
+                {.flags = VK_PIPELINE_CACHE_CREATE_EXTERNALLY_SYNCHRONIZED_BIT});
         }},
 
         // Data the guest sends with a cache.

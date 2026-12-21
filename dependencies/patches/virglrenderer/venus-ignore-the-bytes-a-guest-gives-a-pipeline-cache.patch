@@ -5,11 +5,10 @@ Subject: [PATCH] venus: ignore the bytes a guest gives a pipeline cache
 
 vkCreatePipelineCache handed the guest's initial data to the driver, whose
 runtime parses it when the cache is made, deserializing every object of a type
-the driver knows, and again when a pipeline looks an object up.  Everything
-such a blob must carry (the header values, the object keys) is computable by
-the guest, and the parsers behind it, the shader record, the NIR and the MSL
-a record holds, are written for the host's own serializer and not for hostile
-input; in the product the renderer runs in the app's own process.
+the driver knows, and again when a pipeline looks an object up.  The parsers
+behind it, the shader record, the NIR and the MSL a record holds, are written
+for what the host's own serializer produces; in the product the renderer runs
+in the app's own process.
 
 A cache is now always created empty: the data a guest sends with it is
 ignored, whatever its size or header, and the renderer says how much.  What
@@ -19,16 +18,20 @@ compiles, so a client that stores the data when it changed sees the change,
 and a guest that passes the data back finds it ignored.  vkMergePipelineCaches
 between caches of one context is forwarded as before.
 
+Every ring dispatches on a thread of its own and a cache is shared by them
+all, so the driver keeps the cache under its own lock: the creation flag that
+makes the caller answerable for the synchronization is not passed on.
+
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- src/venus/vkr_pipeline.c | 24 +++++++++++++++++++++++-
- 1 file changed, 23 insertions(+), 1 deletion(-)
+ src/venus/vkr_pipeline.c | 29 ++++++++++++++++++++++++++++-
+ 1 file changed, 28 insertions(+), 1 deletion(-)
 
 diff --git a/src/venus/vkr_pipeline.c b/src/venus/vkr_pipeline.c
-index 070755ff2120f1a9b679c1551bc3d2486c5e7145..51d19c60f93eee1b16491f36e863ae8fc7e7504e 100644
+index 070755ff2120f1a9b679c1551bc3d2486c5e7145..02a843c71e4d35fb7601f23fd561161c562d0825 100644
 --- a/src/venus/vkr_pipeline.c
 +++ b/src/venus/vkr_pipeline.c
-@@ -65,10 +65,26 @@ vkr_dispatch_vkDestroyPipelineLayout(struct vn_dispatch_context *dispatch,
+@@ -65,10 +65,31 @@ vkr_dispatch_vkDestroyPipelineLayout(struct vn_dispatch_context *dispatch,
     vkr_pipeline_layout_destroy_and_remove(dispatch->data, args);
  }
  
@@ -39,7 +42,11 @@ index 070755ff2120f1a9b679c1551bc3d2486c5e7145..51d19c60f93eee1b16491f36e863ae8f
 + * guest are never handed to the driver.  What a guest reads back is the cache
 + * as the driver holds it now: only host code wrote its objects, and it grows
 + * with the pipelines the guest compiles, as a client that stores the data only
-+ * when it changes expects. */
++ * when it changes expects.
++ *
++ * Every ring dispatches on a thread of its own, and a pipeline cache is shared
++ * by them all, so the driver keeps the cache under its own lock: the flag
++ * that makes the caller answerable for the synchronization is not passed on. */
  static void
  vkr_dispatch_vkCreatePipelineCache(struct vn_dispatch_context *dispatch,
                                     struct vn_command_vkCreatePipelineCache *args)
@@ -51,11 +58,12 @@ index 070755ff2120f1a9b679c1551bc3d2486c5e7145..51d19c60f93eee1b16491f36e863ae8f
 +      info->initialDataSize = 0;
 +      info->pInitialData = NULL;
 +   }
++   info->flags &= ~VK_PIPELINE_CACHE_CREATE_EXTERNALLY_SYNCHRONIZED_BIT;
 +
     vkr_pipeline_cache_create_and_add(dispatch->data, args);
  }
  
-@@ -79,14 +95,20 @@ vkr_dispatch_vkDestroyPipelineCache(struct vn_dispatch_context *dispatch,
+@@ -79,14 +100,20 @@ vkr_dispatch_vkDestroyPipelineCache(struct vn_dispatch_context *dispatch,
     vkr_pipeline_cache_destroy_and_remove(dispatch->data, args);
  }
  
