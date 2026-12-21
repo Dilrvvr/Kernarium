@@ -131,9 +131,13 @@ class BuilderLaneShardTests(unittest.TestCase):
         top_level_ifs = [
             node
             for node in fn.body
-            if isinstance(node, ast.If) and ast.unparse(node.test) == "first_shard"
+            if isinstance(node, ast.If)
+            and ast.unparse(node.test) == "first_shard and (not list_only)"
         ]
-        self.assertTrue(top_level_ifs, "expected preliminary parser checks under `if first_shard:`")
+        self.assertTrue(
+            top_level_ifs,
+            "expected preliminary parser checks under `if first_shard and not list_only:`",
+        )
         guarded_text = "\n".join(
             ast.unparse(stmt) for block in top_level_ifs for stmt in block.body
         )
