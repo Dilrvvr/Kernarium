@@ -415,6 +415,16 @@ const std::vector<Row>& rows()
             encodeGetCacheData(s, 0, 0, false);
             require(!session.ask(s).submitted, "the data of the null cache was answered");
         }},
+        {"data-of-a-cache-with-no-size", [](Session& session) {
+            emptyBlob(session);
+            Stream s;
+            s.command(getPipelineCacheData, true);
+            s.u64(deviceId);
+            s.u64(cacheId);
+            s.ptr(false);
+            s.arraySize(0);
+            require(!session.ask(s).submitted, "the data of a cache with no size was answered");
+        }},
         {"data-of-a-cache-never-made", [](Session& session) {
             Stream s;
             encodeGetCacheData(s, 77, 0, false);

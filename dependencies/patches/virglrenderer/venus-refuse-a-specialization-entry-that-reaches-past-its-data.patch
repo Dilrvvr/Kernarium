@@ -22,10 +22,10 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  3 files changed, 47 insertions(+), 1 deletion(-)
 
 diff --git a/src/venus/vkr_pipeline.c b/src/venus/vkr_pipeline.c
-index d1f910b32f2fc4691a4283852e8700e7c7f25e0a..3aec60f808fbcc3c59e90fdd8cc33f01f62e0286 100644
+index 4dbddb39016f0a11de0918b5b63bb8f8c08fcc06..1eb1a0756d0b8b06d7e75d96e331c66f42b39866 100644
 --- a/src/venus/vkr_pipeline.c
 +++ b/src/venus/vkr_pipeline.c
-@@ -215,7 +215,9 @@ vkr_dispatch_vkCreateGraphicsPipelines(struct vn_dispatch_context *dispatch,
+@@ -214,7 +214,9 @@ vkr_dispatch_vkCreateGraphicsPipelines(struct vn_dispatch_context *dispatch,
           vkr_context_set_fatal(ctx);
           return;
        }
@@ -36,7 +36,7 @@ index d1f910b32f2fc4691a4283852e8700e7c7f25e0a..3aec60f808fbcc3c59e90fdd8cc33f01
           return;
     }
  
-@@ -241,6 +243,9 @@ vkr_dispatch_vkCreateComputePipelines(struct vn_dispatch_context *dispatch,
+@@ -240,6 +242,9 @@ vkr_dispatch_vkCreateComputePipelines(struct vn_dispatch_context *dispatch,
           vkr_context_set_fatal(ctx);
           return;
        }
@@ -46,7 +46,7 @@ index d1f910b32f2fc4691a4283852e8700e7c7f25e0a..3aec60f808fbcc3c59e90fdd8cc33f01
     }
  
     if (!vkr_compute_pipeline_create_array(ctx, args, &arr))
-@@ -273,6 +278,9 @@ vkr_dispatch_vkCreateRayTracingPipelinesKHR(
+@@ -272,6 +277,9 @@ vkr_dispatch_vkCreateRayTracingPipelinesKHR(
           vkr_context_set_fatal(ctx);
           return;
        }

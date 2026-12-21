@@ -225,7 +225,9 @@ attachments and the locations a command or a pipeline gives them, descriptor
 sets, dynamic buffers, push constants), the bindings
 and elements of a descriptor write or copy, the layers of a clear, the queries
 a command names in a pool, and the attachments and subpasses of a render pass.
-A descriptor write that carries no array of its descriptors writes none. A
+A descriptor set layout of more dynamic buffers than the driver holds (64) is
+refused when it is created. A descriptor write that carries no array of its
+descriptors writes none. A
 command that makes the GPU read or write a buffer fails the command buffer, and
 does not reach the GPU, when the buffer is the null handle or has no memory (a
 fill and an update included) or the bytes the command names do not lie in it:
