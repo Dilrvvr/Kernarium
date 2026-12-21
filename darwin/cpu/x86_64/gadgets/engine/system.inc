@@ -111,6 +111,13 @@ gadget \rdtscp
 	isb
 	mrs x8, cntvct_el0
 	lsl x8, x8, x23
+	/* The read returns the larger of the scaled counter and the last value
+	 * plus one (CpuState::timestamp_last). */
+	ldr x9, [_vcpu, #UML_X86_64_CPU_TIMESTAMP_LAST]
+	add x9, x9, #1
+	cmp x9, x8
+	csel x8, x9, x8, hi
+	str x8, [_vcpu, #UML_X86_64_CPU_TIMESTAMP_LAST]
 	mov w9, w8
 	str x9, [_vcpu, #UML_X86_64_CPU_REGISTERS]
 	lsr x8, x8, #32

@@ -749,13 +749,22 @@ reads. The larger value comes from a subtraction and a mask: a compare and a
 select wrote the host flags, which a load that faulted before the guest's next
 flag write then saved in place of the guest's. A chain of back-to-back reads
 costs three fifths more than it did, the compare-and-select form having cost a
-fifth more; reads with work between them are level. Folding the mask into a
+fifth more; reads with work between them are level. Letting a read take the
+value the read before it computed in its translated block, in place of
+loading it again, gained nothing on a chain and ran up to 1.4 percent slower
+on a burst of eight reads, so it was dropped: the cost is the dependent steps
+from one value to the next, not the reload. Folding the mask into a
 shifted operand of the AND, to shorten the dependent steps from four to three,
 did not move the chain: the shifted operand seems to cost the cycle of the
 instruction it replaces. Only fewer dependent cycles would help, and the one
 instruction that gives the larger of two values exists only on newer hosts,
-so the code would differ by host. The gadget engine reads the same counter and
-repeats values as often; it has no per-thread state to hold the last one.
+so the code would differ by host. The gadget engine read the same counter and
+repeated values as often, so a program that compared back-to-back reads saw a
+counter that did not run. It keeps the last value in the vCPU's state, a
+compare and a select where the JIT needs none because its flags are the
+guest's. The new field also moves the C++ text after the gadget region, and one
+unrelated 128-bit carry-less row ran six percent slower; a build with the same
+layout and no extra work reproduces that row, so it is placement, not the read.
 
 ## AArch32 gadget engine
 
