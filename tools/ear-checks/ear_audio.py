@@ -120,14 +120,15 @@ def write_wav(path: str | Path, audio: Audio) -> None:
     clipped = (max(-1.0, min(1.0, value)) for value in audio.samples)
     raw = b"".join(struct.pack("<h", round(value * 32767.0)) for value in clipped)
     target = Path(path)
-    fd = os.open(target, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
+    target.unlink(missing_ok=True)
+    fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    os.fchmod(fd, 0o600)
     with os.fdopen(fd, "wb") as handle:
         with wave.open(handle, "wb") as wav:
             wav.setnchannels(1)
             wav.setsampwidth(2)
             wav.setframerate(audio.rate)
             wav.writeframes(raw)
-    os.chmod(target, 0o600)
 
 
 def _dbfs(power: float) -> float:

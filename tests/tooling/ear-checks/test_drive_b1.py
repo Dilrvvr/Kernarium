@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The B1 driver never touches Settings or screenshots and dry-runs cleanly."""
+"""The B1 driver never touches Settings or screenshots and dry-runs cleanly (sound-only)."""
 
 from __future__ import annotations
 
@@ -102,6 +102,8 @@ class CommandLineTests(unittest.TestCase):
         self.assertNotIn("SECRET-CAP-ID", events_path.read_text(encoding="utf-8"))
         steps = ear_clock.read_jsonl(events_path)
         self.assertEqual(len(steps), summary["steps"])
+        stop_step = next(s for s in steps if s["step"] == "recorder-stop")
+        stop_digest = json.loads(stop_step["reply"])["audio_sha256"]
         capture = [
             {
                 "kind": "start",
@@ -112,14 +114,29 @@ class CommandLineTests(unittest.TestCase):
             {
                 "kind": "end",
                 "host_ns": steps[-1]["t_reply_mono_ns"],
+                "ok": True,
                 "reason": "stop",
                 "incomplete": False,
+                "run_id": summary["run_id"],
+                "audio_sha256": stop_digest,
             },
         ]
         window = ear_clock.window_for(
             steps, capture, summary["clip"]["first"], summary["clip"]["through"]
         )
         self.assertGreater(window.end_ns - window.start_ns, 30 * 10**9)
+
+    def test_existing_out_directory_is_refused_without_touching_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            existing = Path(scratch) / "existing"
+            existing.mkdir(mode=0o755)
+            existing.chmod(0o755)
+            with contextlib.redirect_stderr(io.StringIO()):
+                code = drive_b1.main(
+                    ["--language", "en", "--guest", "ear-guest", "--out", str(existing)]
+                )
+            self.assertEqual(code, 2)
+            self.assertEqual(existing.stat().st_mode & 0o777, 0o755)
 
     def test_a_dry_run_touches_neither_a_device_nor_a_recorder(self) -> None:
         with (

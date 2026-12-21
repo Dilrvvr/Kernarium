@@ -5,8 +5,14 @@
 A plan is a list of `Step`s. A kit step is the arguments of one
 `Kernarium/scripts/ipad-automation.py` command, a pad is a wait while the
 recorder listens, and a recorder step starts or stops the recorder. The runner
-writes one record per step to `events.jsonl` (mode 0600, on the monotonic clock
-the recorder shares).
+writes one record per step to a freshly created `events.jsonl` (mode 0600, on
+the monotonic clock the recorder shares).
+
+This version is sound-only: no video is recorded, no `front` command is sent to
+the recorder, and no media gate exists. The driver's `state --host` reading
+stays strictly as a step precondition and evidence in the step's record (was
+our app in front when the step began and ended? if not, the step is marked
+`not_judged`).
 
 What the runner guarantees, whatever the plan says:
 
@@ -14,17 +20,16 @@ What the runner guarantees, whatever the plan says:
   is sent (`validate_plan`); `siri`, iOS Settings, screenshots, whole
   accessibility trees outside our two apps, and `state` outside our two apps
   are refused, and an Andarium launch must name a test guest.
-- Video is kept only for intervals proven by fresh device `state --host`
-  readings (`state == 4`, runningForeground) at both ends. Planned bundles are
-  never sent as evidence; a failed, late, or unexpected reading closes the
-  gate unproven (dropping the span) and aborts the run.
 - Automated recording carries a `run_id`, a `max_duration_s`, a control
-  `lease_s`, and a required capture `device` (only its short SHA-256 digest
-  ever enters logs). An ambiguous `start` is reconciled by `run_id` through
-  `status` and never retried.
-- Cleanup runs only steps whose required acquisition step succeeded, never
-  sends allowed `front` tells after recording stops, and never acts on the
-  device when `recorder-start` was refused.
+  `lease_s`, `manual: false`, and a required capture `device` (only its short
+  SHA-256 digest ever enters logs). An empty reply or closed socket is treated
+  as ambiguous and reconciled by `run_id` through `status`; `start` is never
+  retried.
+- A successful acquisition step (such as `launch`) is recorded BEFORE the
+  post-step foreground probe, so a failed probe still cleans up what the run
+  acquired. Refused or lost `recorder-start` runs zero device cleanup.
+- Existing `events.jsonl` paths are refused without modifying, reading, or
+  deleting them.
 
 `DryTransport` and a virtual clock make a plan run without a device or a
 recorder; a dry run is the default of `drive_b1.py`.
@@ -55,26 +60,20 @@ ANDARIUM = "com.imxieyi.andarium"
 KERNARIUM = "com.imxieyi.Kernarium"
 SETTINGS = "com.apple.Preferences"
 SPRINGBOARD = "com.apple.springboard"
-# The applications whose screen may be recorded; anything else (Settings, the
-# home screen, a personal application) never is.
 ALLOWED_FRONT = frozenset({ANDARIUM, KERNARIUM})
 STATE_RUNNING_FOREGROUND = 4
-# How often the recorder is reminded while the runner waits; its own deadlines
-# (`RECORDER_TTL_S`, `RECORDER_LEASE_S`) are a few times longer.
+# Single shared freshness and timing constants (imported by ear_clock.py).
 HEARTBEAT_S = 4.0
 KEEPALIVE_S = 4.0
-RECORDER_TTL_S = 15.0
 RECORDER_LEASE_S = 15.0
 RECORDER_MAX_DURATION_S = 180.0
 FRONT_PROBE_MAX_S = 5.0
+SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 GUEST_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 PLACEHOLDER_DEVICE = "00000000-0000000000000000"
 DRY_CAPTURE_DEVICE = "dry-run-capture-device"
 DRY_PUSH_S = 0.3
 STEP_TIMEOUT_S = 90.0
-# Commands that wait for the device or for a person get a longer limit than the
-# rest: `start` is answered once sound is arriving, `stop` once the movies are
-# finished, `authorize` once someone has answered macOS's two prompts.
 RECORDER_SLOW_COMMAND_TIMEOUT_S = {"start": 30.0, "stop": 30.0, "quit": 30.0, "authorize": 300.0}
 
 KIT = "kit"
@@ -84,6 +83,10 @@ RECORDER = "recorder"
 
 class PlanError(ValueError):
     """The plan breaks a rule; nothing was sent."""
+
+
+class AmbiguousReplyError(OSError):
+    """The recorder closed its socket or returned no reply; outcome is unknown."""
 
 
 def device_digest(identifier: str) -> str:
@@ -99,7 +102,7 @@ def _scrub(text: str, secret: str) -> str:
 
 @dataclass(frozen=True)
 class Step:
-    """One step. `front` is the planned application in front (never trusted for video).
+    """One step. `front` names the expected foreground application after the step.
 
     `requires` names an earlier main step that must have succeeded before a
     cleanup step runs.
@@ -344,13 +347,11 @@ class Recorder(Protocol):
 
 
 class DryRecorder:
-    """Takes the commands and answers like a strict recorder that checks start fields."""
+    """Sound-only dry stand-in matching the strict recorder protocol."""
 
-    def __init__(self, clock: Clock, allowed: frozenset[str] = ALLOWED_FRONT) -> None:
+    def __init__(self, clock: Clock) -> None:
         self.clock = clock
-        self.allowed = allowed
         self.sent: list[dict] = []
-        self.open = False
         self.recording = False
         self.run_id: str | None = None
 
@@ -359,16 +360,13 @@ class DryRecorder:
         cmd = message.get("cmd")
         now = self.clock.now_ns()
         if cmd == "status":
-            return {
-                "ok": True,
-                "recording": self.recording,
-                "run_id": self.run_id,
-                "open": self.open,
-            }
+            return {"ok": True, "recording": self.recording, "run_id": self.run_id}
         if cmd == "start":
-            for key in ("dir", "allow", "device", "run_id", "max_duration_s"):
+            for key in ("dir", "device", "run_id", "max_duration_s"):
                 if not message.get(key):
                     return {"ok": False, "error": f"missing {key}"}
+            if "allow" in message or "ttl_s" in message:
+                return {"ok": False, "error": "video options are not accepted in sound-only mode"}
             self.recording = True
             self.run_id = str(message["run_id"])
             return {
@@ -376,39 +374,34 @@ class DryRecorder:
                 "recording": True,
                 "run_id": self.run_id,
                 "device_digest": device_digest(str(message["device"])),
+                "manual": bool(message.get("manual", False)),
                 "host_ns": now,
             }
         if cmd == "heartbeat":
             if not self.recording or message.get("run_id") != self.run_id:
                 return {"ok": False, "error": "run_id mismatch"}
             return {"ok": True, "recording": True, "run_id": self.run_id, "host_ns": now}
-        if cmd == "front":
-            bundle = message.get("bundle")
-            if bundle in self.allowed:
-                if message.get("observed_ns") is None:
-                    self.open = False
-                    return {"ok": False, "error": "missing observed_ns", "open": False}
-                self.open = True
-            else:
-                self.open = False
-            return {"ok": True, "host_ns": now, "open": self.open}
         if cmd == "stop":
             if message.get("run_id") and message.get("run_id") != self.run_id:
                 return {"ok": False, "error": "run_id mismatch"}
-            self.open = False
             self.recording = False
             rid = self.run_id
             self.run_id = None
+            digest = hashlib.sha256(f"dry-audio:{rid}".encode()).hexdigest()
             return {
                 "ok": True,
+                "reason": "stop",
                 "audio_seconds": 33.0,
-                "kept": 1,
-                "dropped": 0,
+                "audio_sha256": digest,
                 "incomplete": False,
                 "run_id": rid,
                 "host_ns": now,
             }
-        return {"ok": True, "host_ns": now, "open": self.open}
+        if cmd == "mark":
+            if not self.recording:
+                return {"ok": False, "error": "not recording"}
+            return {"ok": True, "host_ns": now}
+        return {"ok": False, "error": f"unknown cmd {cmd}"}
 
 
 class SocketRecorder:
@@ -432,12 +425,21 @@ class SocketRecorder:
                 if not chunk:
                     break
                 data += chunk
-        return json.loads(data.decode("utf-8")) if data.strip() else {"ok": False}
+        if not data.strip():
+            raise AmbiguousReplyError("recorder closed socket without a reply")
+        parsed = json.loads(data.decode("utf-8"))
+        if not isinstance(parsed, dict):
+            raise AmbiguousReplyError("recorder reply is not a JSON object")
+        return parsed
 
 
 def _private_open_text(path: Path):
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    fd = os.open(path, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
+    """Exclusively create a private log file (mode 0600); never alter or reuse an existing path."""
+    if not path.parent.exists():
+        path.parent.mkdir(parents=True, mode=0o700)
+        os.chmod(path.parent, 0o700)
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    os.fchmod(fd, 0o600)
     return os.fdopen(fd, "w", encoding="utf-8")
 
 
@@ -475,7 +477,7 @@ class StepRunner:
         self.max_duration_s = max_duration_s
         self.lease_s = lease_s
         self.use_keepalive = use_keepalive
-        self.front: str | None = None
+        self.expected_front: str | None = None
         self.recording = False
         self.start_ambiguous = False
         self.acquired_steps: set[str] = set()
@@ -494,7 +496,9 @@ class StepRunner:
                 if not self.recording:
                     return
                 try:
-                    self.recorder.command({"cmd": "heartbeat", "run_id": self.run_id})
+                    reply = self.recorder.command({"cmd": "heartbeat", "run_id": self.run_id})
+                    if reply.get("ok") is not True:
+                        return
                 except (OSError, ValueError):
                     return
 
@@ -507,7 +511,7 @@ class StepRunner:
             self._keepalive_thread.join(timeout=2.0)
             self._keepalive_thread = None
 
-    def _probe_front(self, bundle: str, probes: list[dict]) -> tuple[bool, int | None, int]:
+    def _probe_front(self, bundle: str, probes: list[dict], *, phase: str) -> bool:
         """Ask the device directly whether `bundle` is runningForeground (state == 4)."""
         t_start = self.clock.now_ns()
         reply = self.transport.push(kit_step(f"probe-{bundle}", "state", "--host", bundle=bundle))
@@ -528,6 +532,7 @@ class StepRunner:
         )
         probes.append(
             {
+                "phase": phase,
                 "bundle": bundle,
                 "ok": bool(reply.ok),
                 "state": state,
@@ -536,76 +541,18 @@ class StepRunner:
                 "accepted": good,
             }
         )
-        return good, state, t_start
+        return good
 
-    def _tell_recorder(
-        self,
-        bundle: str | None,
-        log: list[dict],
-        *,
-        observed_ns: int | None = None,
-        proven_bundle: str | None = None,
-    ) -> bool:
-        if not self.recording:
-            return True
-        sent = self.clock.now_ns()
-        message: dict[str, Any] = {
-            "cmd": "front",
-            "bundle": bundle,
-            "ttl_s": RECORDER_TTL_S,
-            "run_id": self.run_id,
-        }
-        if observed_ns is not None:
-            message["observed_ns"] = observed_ns
-        if proven_bundle is not None:
-            message["proven_bundle"] = proven_bundle
-        try:
-            reply = self.recorder.command(message)
-        except (OSError, ValueError) as error:
-            reply = {"ok": False, "error": _scrub(str(error), self.capture_device)}
-        entry: dict[str, Any] = {
-            "cmd": "front",
-            "bundle": bundle,
-            "t_mono_ns": sent,
-            "reply": reply,
-        }
-        if observed_ns is not None:
-            entry["observed_ns"] = observed_ns
-        log.append(entry)
-        return reply.get("ok") is True
-
-    def _close_front_unproven(self, log: list[dict]) -> None:
-        self.front = None
-        self._tell_recorder(None, log)
-
-    def _probe_and_tell_allowed(self, bundle: str, log: list[dict], probes: list[dict]) -> bool:
-        good, _, observed_ns = self._probe_front(bundle, probes)
-        if not good:
-            self._close_front_unproven(log)
-            return False
-        if not self._tell_recorder(bundle, log, observed_ns=observed_ns):
-            self._close_front_unproven(log)
-            return False
-        self.front = bundle
-        return True
-
-    def _close_front_proven(self, bundle: str, log: list[dict], probes: list[dict]) -> bool:
-        good, _, observed_ns = self._probe_front(bundle, probes)
-        self.front = None
-        if not good:
-            self._tell_recorder(None, log)
-            return False
-        return self._tell_recorder(None, log, observed_ns=observed_ns, proven_bundle=bundle)
-
-    def _wait(self, seconds: float, log: list[dict], probes: list[dict]) -> bool:
-        """Wait, proving the foreground app on the device at every heartbeat and at the end."""
+    def _wait(self, seconds: float, probes: list[dict]) -> bool:
+        """Wait, checking the foreground precondition on the device at heartbeats and end."""
         left = seconds
         while left > 1e-9:
             slice_s = min(left, HEARTBEAT_S)
             self.clock.sleep(slice_s)
             left -= slice_s
-            if self.recording and self.front in ALLOWED_FRONT:
-                if not self._probe_and_tell_allowed(self.front, log, probes):
+            if self.recording and self.expected_front in ALLOWED_FRONT:
+                phase = "end" if left <= 1e-9 else "heartbeat"
+                if not self._probe_front(self.expected_front, probes, phase=phase):
                     return False
         return True
 
@@ -615,8 +562,15 @@ class StepRunner:
             return False, text
         if reply.get("warning") or reply.get("error") or reply.get("incomplete") is True:
             return False, text
+        if reply.get("reason") not in (None, "stop"):
+            return False, text
+        if reply.get("run_id") != self.run_id:
+            return False, text
         audio_s = reply.get("audio_seconds")
         if audio_s is None or not isinstance(audio_s, (int, float)) or float(audio_s) <= 0:
+            return False, text
+        digest = reply.get("audio_sha256")
+        if not isinstance(digest, str) or not SHA256_HEX.fullmatch(digest):
             return False, text
         return True, text
 
@@ -632,7 +586,6 @@ class StepRunner:
                     "reply": {"ok": False, "error": _scrub(str(error), self.capture_device)},
                 }
             )
-            # Status itself failed: try one run_id-scoped stop; never retry start.
             try:
                 stop_reply = self.recorder.command({"cmd": "stop", "run_id": self.run_id})
             except (OSError, ValueError) as stop_error:
@@ -653,9 +606,14 @@ class StepRunner:
                 }
             log.append({"cmd": "stop", "t_mono_ns": self.clock.now_ns(), "reply": stop_reply})
 
-    def _recorder_command(
-        self, step: Step, log: list[dict], probes: list[dict]
-    ) -> tuple[bool, str]:
+    def _is_ambiguous_reply(self, reply: Any) -> bool:
+        if not isinstance(reply, dict) or not isinstance(reply.get("ok"), bool):
+            return True
+        if reply.get("ok") is False and not reply.get("error"):
+            return True
+        return False
+
+    def _recorder_command(self, step: Step, log: list[dict]) -> tuple[bool, str]:
         command = step.argv[0]
         if command == "start":
             if not self.recorder_dir:
@@ -665,12 +623,11 @@ class StepRunner:
             message: dict[str, Any] = {
                 "cmd": "start",
                 "dir": self.recorder_dir,
-                "allow": sorted(ALLOWED_FRONT),
-                "ttl_s": RECORDER_TTL_S,
                 "device": self.capture_device,
                 "run_id": self.run_id,
                 "max_duration_s": self.max_duration_s,
                 "lease_s": self.lease_s,
+                "manual": False,
             }
             try:
                 reply = self.recorder.command(message)
@@ -678,6 +635,10 @@ class StepRunner:
                 self.start_ambiguous = True
                 self._reconcile_ambiguous_start(log)
                 return False, _scrub(str(error), self.capture_device)
+            if self._is_ambiguous_reply(reply):
+                self.start_ambiguous = True
+                self._reconcile_ambiguous_start(log)
+                return False, "ambiguous start reply from recorder"
             text = _scrub(json.dumps(reply), self.capture_device)[:300]
             if reply.get("ok") is True:
                 self.recording = True
@@ -686,30 +647,15 @@ class StepRunner:
             self.recording = False
             return False, text
         if command == "stop":
-            if self.front in ALLOWED_FRONT:
-                if not self._close_front_proven(self.front, log, probes):
-                    self._stop_keepalive()
-                    try:
-                        stop_reply = self.recorder.command({"cmd": "stop", "run_id": self.run_id})
-                        log.append(
-                            {
-                                "cmd": "stop",
-                                "t_mono_ns": self.clock.now_ns(),
-                                "reply": stop_reply,
-                            }
-                        )
-                    except (OSError, ValueError):
-                        pass
-                    self.recording = False
-                    return False, "closing foreground probe failed; span dropped"
             self._stop_keepalive()
             try:
                 reply = self.recorder.command({"cmd": "stop", "run_id": self.run_id})
             except (OSError, ValueError) as error:
                 self.recording = False
+                self.expected_front = None
                 return False, _scrub(str(error), self.capture_device)
             self.recording = False
-            self.front = None
+            self.expected_front = None
             return self._validate_stop_reply(reply)
         if command == "mark":
             label = step.argv[1] if len(step.argv) > 1 else step.id
@@ -725,22 +671,71 @@ class StepRunner:
     def _run_step(self, step: Step) -> bool:
         log: list[dict] = []
         probes: list[dict] = []
-        addressed = step.front or step.bundle
-        closing_ok = True
-        if self.recording and step.kind == KIT and addressed and addressed not in ALLOWED_FRONT:
-            if self.front in ALLOWED_FRONT:
-                closing_ok = self._close_front_proven(self.front, log, probes)
-            else:
-                self._close_front_unproven(log)
+        front_verified: bool | None = None
+        verdict_status: str | None = None
+
+        # Precondition: when operating inside our app (not launching/terminating it),
+        # confirm our app is in front on the device when the step BEGINS.
+        needs_begin_probe = (
+            self.recording
+            and not step.cleanup
+            and self.expected_front in ALLOWED_FRONT
+            and step.kind in (KIT, PAD)
+            and not (step.kind == KIT and step.argv and step.argv[0] in ("launch", "activate"))
+        )
+        ok = True
+        text = ""
+        if needs_begin_probe:
+            if not self._probe_front(self.expected_front, probes, phase="start"):
+                ok = False
+                front_verified = False
+                verdict_status = "not_judged"
+                text = "foreground precondition failed at step start"
+
         started = self.clock.now_ns()
-        ok, text = closing_ok, ("" if closing_ok else "closing foreground probe failed")
         if ok:
             if step.kind == KIT:
                 reply = self.transport.push(step)
                 ok, text = reply.ok, _scrub(reply.text, self.capture_device)
+                # R3: record successful acquisition BEFORE any post-step state probe,
+                # so a failed probe still cleans up what this run launched.
+                if ok and not step.cleanup:
+                    self.acquired_steps.add(step.id)
+                if ok and step.front is not None:
+                    self.expected_front = step.front
             elif step.kind == RECORDER:
-                ok, text = self._recorder_command(step, log, probes)
+                ok, text = self._recorder_command(step, log)
+                if ok and not step.cleanup:
+                    self.acquired_steps.add(step.id)
         done = self.clock.now_ns()
+
+        # Postcondition/evidence: confirm our app is in front when the step ENDS.
+        if ok and self.recording and not step.cleanup:
+            if step.kind == KIT and self.expected_front in ALLOWED_FRONT:
+                if not self._probe_front(self.expected_front, probes, phase="end"):
+                    ok = False
+                    front_verified = False
+                    verdict_status = "not_judged"
+                    text = ((text + "; ") if text else "") + "foreground check failed at step end"
+                else:
+                    front_verified = True
+            elif step.kind == PAD:
+                if not self._wait(step.seconds, probes):
+                    ok = False
+                    front_verified = False
+                    verdict_status = "not_judged"
+                    text = "foreground check failed during pad"
+                elif self.expected_front in ALLOWED_FRONT:
+                    front_verified = True
+                if ok:
+                    self.acquired_steps.add(step.id)
+                done = self.clock.now_ns()
+        elif ok and step.kind == PAD:
+            self.clock.sleep(step.seconds)
+            if not step.cleanup:
+                self.acquired_steps.add(step.id)
+            done = self.clock.now_ns()
+
         record: dict[str, Any] = {
             "step": step.id,
             "kind": step.kind,
@@ -755,24 +750,13 @@ class StepRunner:
             "t_reply_mono_ns": done,
             "ok": ok,
             "reply": text,
+            "recorder": log,
+            "front_probes": probes,
         }
-        if self.recording and ok and step.kind == KIT and step.front in ALLOWED_FRONT:
-            if not self._probe_and_tell_allowed(step.front, log, probes):
-                ok = False
-                record["ok"] = False
-                record["reply"] = (
-                    (record["reply"] + "; ") if record["reply"] else ""
-                ) + "foreground probe or recorder front update failed"
-        if ok and step.kind == PAD:
-            if not self._wait(step.seconds, log, probes):
-                ok = False
-                record["ok"] = False
-                record["reply"] = "foreground probe or recorder front update failed during pad"
-            record["t_push_done_mono_ns"] = record["t_reply_mono_ns"] = self.clock.now_ns()
-        if ok and not step.cleanup:
-            self.acquired_steps.add(step.id)
-        record["recorder"] = log
-        record["front_probes"] = probes
+        if front_verified is not None:
+            record["front_verified"] = front_verified
+        if verdict_status is not None:
+            record["verdict_status"] = verdict_status
         self.records.append(record)
         if self._events:
             self._events.write(json.dumps(record, ensure_ascii=False) + "\n")

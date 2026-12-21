@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Send one command to the recorder's control socket and print its answer.
+"""Send one command by hand to the sound-only recorder's control socket.
+
+Runs started through this manual helper are ALWAYS marked `"manual": true` so
+that `ear_clock.py` and `ear_compare.py` refuse them as automated evidence.
 
     recorder_ctl.py --socket PATH status
     recorder_ctl.py --socket PATH authorize
     recorder_ctl.py --socket PATH start --dir DIR --device ID [--run-id ID] \\
-        [--max-duration SECONDS] [--lease SECONDS] [--ttl SECONDS]
-    recorder_ctl.py --socket PATH front BUNDLE|none [--ttl SECONDS] \\
-        [--observed-ns NS] [--proven-bundle BUNDLE] [--run-id ID]
+        [--max-duration SECONDS] [--lease SECONDS]
     recorder_ctl.py --socket PATH heartbeat --run-id ID
     recorder_ctl.py --socket PATH mark LABEL [--run-id ID]
     recorder_ctl.py --socket PATH stop [--run-id ID]
@@ -23,7 +24,6 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-import time
 import uuid
 
 import ear_driver
@@ -33,28 +33,15 @@ def build_message(options: argparse.Namespace) -> dict:
     """The command object for the parsed arguments."""
     message: dict = {"cmd": options.command}
     if options.command == "start":
+        run_id = options.run_id or f"ctl-{uuid.uuid4().hex[:16]}"
         message.update(
             dir=options.dir,
-            allow=sorted(ear_driver.ALLOWED_FRONT),
             device=options.device,
-            run_id=options.run_id or f"ctl-{uuid.uuid4().hex[:16]}",
+            run_id=run_id,
             max_duration_s=options.max_duration,
             lease_s=options.lease,
-            ttl_s=options.ttl,
+            manual=True,  # Manual helper runs are never accepted as evidence.
         )
-    elif options.command == "front":
-        message.update(
-            bundle=None if options.bundle == "none" else options.bundle,
-            ttl_s=options.ttl,
-        )
-        if options.observed_ns is not None:
-            message["observed_ns"] = options.observed_ns
-        elif options.bundle != "none":
-            message["observed_ns"] = time.monotonic_ns()
-        if options.proven_bundle:
-            message["proven_bundle"] = options.proven_bundle
-        if options.run_id:
-            message["run_id"] = options.run_id
     elif options.command == "heartbeat":
         message["run_id"] = options.run_id
     elif options.command == "mark":
@@ -74,18 +61,11 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
     for name in ("status", "authorize", "quit"):
         commands.add_parser(name)
     start = commands.add_parser("start")
-    start.add_argument("--dir", required=True, help="the private folder the recorder writes into")
+    start.add_argument("--dir", required=True, help="new private folder the recorder creates")
     start.add_argument("--device", required=True, help="the wired device's capture identifier")
-    start.add_argument("--run-id", help="run identifier (generated if omitted)")
+    start.add_argument("--run-id", help="run identifier (generated with ctl- prefix if omitted)")
     start.add_argument("--max-duration", type=float, default=ear_driver.RECORDER_MAX_DURATION_S)
     start.add_argument("--lease", type=float, default=ear_driver.RECORDER_LEASE_S)
-    start.add_argument("--ttl", type=float, default=ear_driver.RECORDER_TTL_S)
-    front = commands.add_parser("front")
-    front.add_argument("bundle", help="the application in front, or none")
-    front.add_argument("--ttl", type=float, default=ear_driver.RECORDER_TTL_S)
-    front.add_argument("--observed-ns", type=int, help="device observation monotonic ns")
-    front.add_argument("--proven-bundle", help="bundle proven at end of closing span")
-    front.add_argument("--run-id")
     heartbeat = commands.add_parser("heartbeat")
     heartbeat.add_argument("--run-id", required=True)
     mark = commands.add_parser("mark")

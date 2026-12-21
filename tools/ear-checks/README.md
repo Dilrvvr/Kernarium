@@ -4,28 +4,36 @@
 
 Tools that judge what a check sounds like without a person listening. A driver
 runs the check on the test iPad through the
-[automation kit](../../Kernarium/scripts/ipad-automation.py), a recorder
-captures the iPad's sound, a model that accepts audio describes the clip
-without being told what to expect, and a comparator holds the expectation. The
-tools use the Python standard library only and play no sound on the host.
+[automation kit](../../Kernarium/scripts/ipad-automation.py), a sound-only
+recorder captures the iPad's sound, a model that accepts audio describes the
+clip without being told what to expect, and a comparator holds the expectation.
+The tools use the Python standard library only and play no sound on the host.
+
+This version keeps no video at all: no video writer exists, no frame is written
+or held, the recorder protocol has no `front` or video command, and the
+driver's `state --host` check serves only as a step precondition and record
+evidence.
 
 | File | Owns |
 | --- | --- |
 | `ear_audio.py` | WAV reading and writing (mode 0600), level and burst measurement, SHA-256, capture gate |
-| `ear_judge.py` | the one neutral question, anonymous PCM re-encoding, and the judge backends |
-| `ear_compare.py` | expectations, run/step/clip binding, and the verdict |
-| `ear_controls.py` | the five calibration clips |
-| `ear_clock.py` | step times against media time, strict step slicing, device-proven video-gate check |
-| `ear_driver.py`, `drive_b1.py` | the step runner and the plan of check B1 (the card hand-over) |
-| `recorder_ctl.py` | one command to the recorder, by hand |
+| `ear_judge.py` | the one neutral question, anonymous PCM re-encoding, slice-meta label derivation, and judge backends |
+| `ear_compare.py` | expectations, mandatory slice binding, manual-run refusal, contradictory-timing check, and verdict |
+| `ear_controls.py` | the eight calibration clips (including two word-only controls and one alternate-script good clip) |
+| `ear_clock.py` | step times against media time, recorder-digest and matching-stop verification, mandatory slice record |
+| `ear_driver.py`, `drive_b1.py` | the step runner, shared freshness constants, and the plan of check B1 (the card hand-over) |
+| `recorder_ctl.py` | one manual command to the recorder (always marked `manual: true`, refused as evidence) |
 
 ## Judge
 
-`ear_judge.py --clip FILE --backend appserver|command [--run-id ID --step STEP]`
+`ear_judge.py --clip FILE [--slice-meta FILE] --backend appserver|command`
 prints the model's answer as one JSON object (the question in `ear_judge.PROMPT`
 fixes its shape; `meta` records the backend, `tool_calls`, `clip_sha256`,
-`pcm_sha256`, `clip_seconds`, optional `run_id`/`step`, and elapsed seconds).
-Exit status 0 is a valid answer, 2 usage, 3 no usable answer (including tool
+`pcm_sha256`, `clip_seconds`, and elapsed seconds). When `--slice-meta` is
+given, the judge checks the clip's SHA-256 against that record, rejects manual
+records, and derives `run_id`, `step`, `window`, and `source_audio_sha256` from
+the verified record rather than from the command line alone. Exit status 0 is a
+valid answer, 2 usage or slice mismatch, 3 no usable answer (including tool
 use, missing executable, or response over the size bound), 4 wrong shape.
 
 - The judge is blind. Before invoking any backend (`appserver` or `command`),
@@ -44,41 +52,49 @@ use, missing executable, or response over the size bound), 4 wrong shape.
 
 ## Expectation and capture gate
 
-`ear_compare.py --expect NAME --judgement FILE --clip FILE --run-id ID --step STEP`
-binds the judgement to the exact clip (`clip_sha256`), `run_id` and `step`,
-rejects tool-assisted or incomplete judge turns, runs the capture gate first
+`ear_compare.py --expect NAME --judgement FILE --clip FILE --slice-meta FILE`
+runs default **step** mode: it validates the mandatory slice record
+(`kind: "ear-slice"`, non-manual, matching clip/source digests, run, step, and
+window), rejects manual `recorder_ctl.py` runs, rejects tool-assisted or
+incomplete judge turns, flags contradictory timing (overlapping speakers with
+an empty overlap list) as `not_judged`, runs the capture gate first
 (`CAPTURE_EMPTY`, `CAPTURE_TOO_SHORT`, `CAPTURE_SILENT`), and matches the
-expectation rules. Exit status 0 is `pass`, 1 `fail` or `not_judged`, 2 usage.
+expectation rules on returned transcripts. Exit status 0 is `pass`, 1 `fail` or
+`not_judged`, 2 usage.
 
-Pass `--transcript-only` to score text rules alone; its output carries
-`"mode": "transcript-only"` and never claims a step passed.
+Pass `--control` (control expectations only, `"mode": "control"`) for
+standalone calibration clips, or `--transcript-only` (`"mode":
+"transcript-only"`) to score text rules alone without claiming a step passed.
 
 ## Calibration
 
-`ear_controls.py make --out DIR` writes five clips with the macOS `say` and
+`ear_controls.py make --out DIR` writes eight clips with the macOS `say` and
 `afconvert` tools (to files; nothing plays) under names that say nothing, and
-a manifest that decodes them: a good English-then-Chinese pair, silence, the
-pair reversed, the pair spoken at once, and the second word in the wrong
-language. Before a backend is trusted, the good clip must pass
-`control-english-chinese` and each bad one must fail on fresh verdicts over
-repeated runs.
+a manifest that decodes them: `good`, `silence`, `reversed`, `overlap`,
+`wrong-language`, two word-only controls (`wrong-words-1`, `wrong-words-2`)
+matching `good`'s exact voices, order, speaker count, and sample duration, and
+one good clip with a different script (`good-alt`, checked against
+`control-science-chinese`). Before a backend is trusted, each clip must match
+its expected verdict on fresh verdicts returning the spoken words.
 
 ## Logs and the recorder
 
-The driver and the recorder share the Mac monotonic clock
-(`time.monotonic_ns()`, the same ticks as `CLOCK_UPTIME_RAW`) and write private
-output (directories mode 0700, files mode 0600).
+The driver and the sound-only recorder share the Mac monotonic clock
+(`time.monotonic_ns()`, the same ticks as `CLOCK_UPTIME_RAW`). Each run creates
+its own fresh exclusive output directory (mode 0700) and files (mode 0600,
+`O_EXCL` + `fchmod`); existing paths are refused without changing modes,
+reading, or deleting anything.
 
 - `events.jsonl` (driver), one record per step: `step`, `kind`, `op`, `argv`,
-  `bundle`, `front` (planned only, never trusted for video), `front_probes`
-  (device `state --host` readings with timestamps), `run_id`,
+  `bundle`, `front`, `front_probes` (`state --host` readings with phase
+  `start`, `heartbeat`, or `end`), `front_verified`, `run_id`,
   `t_push_start_mono_ns`, `t_push_done_mono_ns`, `t_reply_mono_ns`, `ok`, and
   the recorder commands sent.
 - `capture.jsonl` (recorder), one record per event, each with `kind` and
   `host_ns`: `start` (`audio_first_pts_ns`, `sample_rate`, `run_id`,
-  `device_digest`, `max_duration_s`, `lease_s`), `gate` (`open`,
-  `kept_segment`), `mark` (`label`), `gap`, `frames` (`kept`, `dropped`) and
-  `end` (`reason`, `incomplete`, `audio_seconds`).
+  `device_digest`, `max_duration_s`, `lease_s`, optional `manual`), `mark`
+  (`label`), `gap`, and `end` (`ok`, `incomplete`, `reason`, `run_id`,
+  `audio_seconds`, `audio_sha256`, optional `manual`).
 
 The recorder is a separate macOS application with its own signature, so that
 macOS's Camera and Microphone permission belongs to it alone. It listens on a
@@ -87,26 +103,26 @@ object per line, `{"cmd": ...}`:
 
 | `cmd` | Meaning |
 | --- | --- |
-| `status` | permissions, recording state, `run_id`, `device_digest`, front state, frame counts |
+| `status` | permissions, recording state, `run_id`, `device_digest`, `expired_reason` |
 | `authorize` | asks macOS for the Camera and Microphone permission; the only command that can raise a system prompt |
-| `start` (`dir`, `allow`, `ttl_s`, `device`, `run_id`, `max_duration_s`, optional `lease_s`) | records the named wired device into private `dir` (0700/0600); logs only `device_digest`; answered once the first sound sample is written; refused with no prompt while a permission is missing |
-| `front` (`bundle`, `ttl_s`, optional `observed_ns`, `proven_bundle`, `run_id`) | device foreground reading; an allowed bundle requires a fresh `observed_ns`; closing without `proven_bundle` drops the segment |
-| `heartbeat` (`run_id`) | renews the control lease without opening or extending the video gate |
+| `start` (`dir`, `device`, `run_id`, `max_duration_s`, optional `lease_s`, optional `manual`) | creates fresh exclusive `dir` (0700/0600); logs only `device_digest`; answered once the first sound sample is written; refused with no prompt while a permission is missing |
+| `heartbeat` (`run_id`) | renews the control lease if and only if the run has not expired |
 | `mark` (`label`, optional `run_id`) | a labelled time stamp |
-| `stop` (optional `run_id`) | ends the matching recording; fails on any write, format, finalize, or zero-audio error |
+| `stop` (optional `run_id`) | finalizes, fsyncs, and digests `audio.wav` before writing `end`; fails on any write, format, expiry, finalize, digest, or zero-audio error |
 | `quit` | stops a running recording, then ends the application |
 
-The recorder stops sound and video on its own at `max_duration_s` and when no
-control message for the active `run_id` arrives within `lease_s`. Incomplete
-runs write `.incomplete` and may be retried in the same folder; completed runs
-block reuse. Video finalization runs outside the engine lock so audio
-callbacks never stall.
+Expiry (`max_duration` or `control_lost`) is latched and enforced on every
+contact, on sample admission, and at stop, never only on a timer tick; audio
+length (including gap silence) is clamped so it never exceeds `max_duration_s`.
+While audio finalization is pending (`.finalizing`), no other command can
+complete, renew, or reuse the recorder. Cleanup after a failed start removes
+only files this run created.
 
-`ear_clock.py slice` requires matching sample rate, full duration coverage,
-successful steps, and a completed capture, invalidating any prior output file
-on failure. `ear_clock.py verify-gate` verifies that every kept video span
-lies wholly inside consecutive timely device foreground readings (`state == 4`)
-at both ends.
+`ear_clock.py slice --meta-out FILE` requires a non-manual capture, an `end`
+record with `ok: true`, `incomplete: false`, `reason: "stop"`, matching
+`audio_sha256` against `--audio`, a matching successful `recorder-stop` in
+`events.jsonl` at or after the window, and no failed `front_verified` step.
+Failure removes any prior `--out` and `--meta-out`.
 
 ## Driver rules
 
@@ -116,16 +132,17 @@ at both ends.
   guest.
 - The capture device is resolved to the single wired iPad (zero or multiple
   matches are refused) and never printed or logged raw.
-- An ambiguous `start` is reconciled by `run_id` through `status` and never
-  retried.
-- Video is opened and renewed only from fresh device `state --host` readings
-  (`state == 4`); any failed, late, or unexpected reading closes the gate
-  unproven and aborts the run.
-- Cleanup executes only steps whose required main step succeeded, sends no
-  `front` tells after recording stops, and touches nothing on the device when
-  `recorder-start` was refused.
+- An empty reply or closed socket is treated as ambiguous and reconciled by
+  `run_id` through `status`; `start` is never retried.
+- `front_probes` check `state --host` (`state == 4`) within the shared
+  `FRONT_PROBE_MAX_S` bound at step begin and end as a precondition and record
+  evidence; a failure marks the step `not_judged` and aborts.
+- A successful acquisition step (such as `launch`) is recorded before any
+  post-step state probe, so a failed probe still cleans up what this run
+  acquired. Refused or lost `recorder-start` touches nothing on the device.
 - `drive_b1.py` requires VoiceOver to be enabled beforehand as a separate step
-  and verifies it narrowly via `wait --id screen-reader-card` inside Andarium.
+  and verifies it post-launch via `wait --id screen-reader-card` inside
+  Andarium (guarded on `UIAccessibility.isVoiceOverRunning` in the live app).
   It is a dry run unless `--execute` is given.
 
 ## Tests

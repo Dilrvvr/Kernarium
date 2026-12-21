@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The sound helpers measure what the capture gate and the controls rely on.
+"""The sound helpers measure what the capture gate and the eight controls rely on.
 
 Everything here is synthetic: tones stand in for voices, so no speech tool runs
 and nothing is played.
@@ -36,8 +36,10 @@ def tone(frequency: float, seconds: float, amplitude: float = 0.3) -> ear_audio.
 
 def fake_synth(text: str, voice: str, words_per_minute: int | None) -> ear_audio.Audio:
     """A tone as long as the text, lower for the English voice than for the Chinese one."""
+    del words_per_minute
     frequency = 300.0 if voice == ear_controls.ENGLISH_VOICE else 500.0
-    return tone(frequency, 0.08 * len(text) + 0.3)
+    durations = {"English": 0.72, "History": 0.60, "Morning": 0.55, "英语": 0.60, "物理": 0.45}
+    return tone(frequency, durations.get(text, 0.08 * len(text) + 0.3))
 
 
 class WavTests(unittest.TestCase):
@@ -92,7 +94,6 @@ class MeasureTests(unittest.TestCase):
         self.assertEqual(ear_audio.gate(tone(300.0, 1.0)).status, "OK")
 
     def test_a_blip_in_a_long_quiet_capture_is_not_a_capture(self) -> None:
-        """A burst exists but the whole clip's level is below the floor."""
         blip = tone(300.0, 0.3, 0.01)
         clip = ear_audio.concat([blip, ear_audio.silence(60.0, RATE)])
         self.assertEqual(len(ear_audio.speech_bursts(clip)), 1)
@@ -138,13 +139,31 @@ class ControlTests(unittest.TestCase):
     def setUp(self) -> None:
         self.clips = ear_controls.build_clips(fake_synth)
 
-    def test_the_five_roles_exist(self) -> None:
+    def test_the_eight_roles_exist(self) -> None:
         self.assertEqual(
-            sorted(self.clips), ["good", "overlap", "reversed", "silence", "wrong-language"]
+            sorted(self.clips),
+            [
+                "good",
+                "good-alt",
+                "overlap",
+                "reversed",
+                "silence",
+                "wrong-language",
+                "wrong-words-1",
+                "wrong-words-2",
+            ],
         )
 
-    def test_the_good_clip_has_two_separate_utterances(self) -> None:
+    def test_word_only_controls_have_exact_same_sample_count_as_good(self) -> None:
+        good_len = len(self.clips["good"].samples)
+        self.assertEqual(len(self.clips["wrong-words-1"].samples), good_len)
+        self.assertEqual(len(self.clips["wrong-words-2"].samples), good_len)
+        self.assertEqual(len(ear_audio.speech_bursts(self.clips["wrong-words-1"])), 2)
+        self.assertEqual(len(ear_audio.speech_bursts(self.clips["wrong-words-2"])), 2)
+
+    def test_the_good_clips_have_two_separate_utterances(self) -> None:
         self.assertEqual(len(ear_audio.speech_bursts(self.clips["good"])), 2)
+        self.assertEqual(len(ear_audio.speech_bursts(self.clips["good-alt"])), 2)
         self.assertEqual(len(ear_audio.speech_bursts(self.clips["reversed"])), 2)
 
     def test_the_silent_clip_is_caught_by_the_gate(self) -> None:
@@ -173,9 +192,19 @@ class ControlTests(unittest.TestCase):
             written = sorted(p.name for p in out.glob("*.wav"))
             self.assertEqual(written, sorted(manifest))
             self.assertEqual(json.loads((out / "manifest.json").read_text()), manifest)
-        roles = {entry["role"]: entry["expected"] for entry in manifest.values()}
-        self.assertEqual(roles["good"], "pass")
-        self.assertEqual({v for r, v in roles.items() if r != "good"}, {"fail"})
+            self.assertEqual((out / "manifest.json").stat().st_mode & 0o777, 0o600)
+        roles = {entry["role"]: (entry["expected"], entry["expect"]) for entry in manifest.values()}
+        self.assertEqual(roles["good"], ("pass", ear_controls.PRIMARY_EXPECT))
+        self.assertEqual(roles["good-alt"], ("pass", ear_controls.ALT_EXPECT))
+        for bad_role in (
+            "silence",
+            "reversed",
+            "overlap",
+            "wrong-language",
+            "wrong-words-1",
+            "wrong-words-2",
+        ):
+            self.assertEqual(roles[bad_role], ("fail", ear_controls.PRIMARY_EXPECT))
         for name in manifest:
             for role in self.clips:
                 self.assertNotIn(role.split("-")[0], name)

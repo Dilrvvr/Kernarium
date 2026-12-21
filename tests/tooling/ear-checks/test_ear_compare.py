@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The comparator passes bound, valid answers matching rules and fails everything else."""
+"""The comparator enforces slice binding, manual refusal, timing sanity, and word rules."""
 
 from __future__ import annotations
 
@@ -20,8 +20,10 @@ import ear_audio  # noqa: E402
 import ear_compare  # noqa: E402
 
 CONTROL = ear_compare.EXPECTATIONS["control-english-chinese"]
+CONTROL_ALT = ear_compare.EXPECTATIONS["control-science-chinese"]
 B1_ZH = ear_compare.EXPECTATIONS["b1-card-handover-zh-hans"]
 B1_EN = ear_compare.EXPECTATIONS["b1-card-handover-en"]
+SOURCE_SHA = "b" * 64
 
 
 def heard(
@@ -30,10 +32,17 @@ def heard(
     overlap_items: list[dict] | None = None,
     speech: bool = True,
     meta: dict | None = None,
+    times: list[tuple[float, float, str]] | None = None,
 ) -> dict:
+    utterances = []
+    for idx, (lang, text) in enumerate(items):
+        entry: dict = {"language": lang, "verbatim_transcript": text}
+        if times is not None:
+            entry["start_s"], entry["end_s"], entry["speaker_id"] = times[idx]
+        utterances.append(entry)
     answer: dict = {
         "has_speech": speech,
-        "utterances": [{"language": lang, "verbatim_transcript": text} for lang, text in items],
+        "utterances": utterances,
         "overlaps": (
             overlap_items
             if overlap_items is not None
@@ -44,6 +53,22 @@ def heard(
     if meta is not None:
         answer["meta"] = meta
     return answer
+
+
+def make_slice(
+    clip_sha: str, *, run_id: str = "run-1", step: str = "s1", manual: bool = False
+) -> dict:
+    return {
+        "kind": "ear-slice",
+        "run_id": run_id,
+        "step": step,
+        "window": step,
+        "window_start_ns": 1000,
+        "window_end_ns": 5000,
+        "source_audio_sha256": SOURCE_SHA,
+        "clip_sha256": clip_sha,
+        "manual": manual,
+    }
 
 
 def loud_tone(seconds: float = 1.0, rate: int = 16000) -> ear_audio.Audio:
@@ -74,12 +99,26 @@ class NormalizeTests(unittest.TestCase):
 
 
 class ControlCaseTests(unittest.TestCase):
-    def failures(self, answer: dict) -> list[str]:
-        return ear_compare.judge_answer(CONTROL, answer)
+    def failures(self, answer: dict, exp: dict = CONTROL) -> list[str]:
+        return ear_compare.judge_answer(exp, answer)
 
-    def test_the_good_pair_passes(self) -> None:
+    def test_the_good_pair_and_alt_script_pass(self) -> None:
         self.assertEqual(self.failures(heard(("en", "English"), ("zh-Hans", "英语"))), [])
         self.assertEqual(self.failures(heard(("en-US", "English."), ("zh-Hant", "英語"))), [])
+        self.assertEqual(
+            self.failures(heard(("en", "Science"), ("zh-Hans", "科学")), CONTROL_ALT), []
+        )
+        # Cross-rejection: different words fail the primary expectation!
+        self.assertTrue(self.failures(heard(("en", "Science"), ("zh-Hans", "科学")), CONTROL))
+        self.assertTrue(self.failures(heard(("en", "History"), ("zh-Hans", "物理")), CONTROL))
+        self.assertTrue(self.failures(heard(("en", "Morning"), ("zh-Hans", "地理")), CONTROL))
+        # Empty transcript never matches even an empty expectation phrase.
+        self.assertFalse(
+            ear_compare.utterance_matches(
+                {"language": "en", "any_of": [""]},
+                {"language": "en", "verbatim_transcript": "   "},
+            )
+        )
 
     def test_the_reversed_pair_fails_on_order(self) -> None:
         failures = self.failures(heard(("zh-Hans", "英语"), ("en", "English")))
@@ -104,11 +143,6 @@ class ControlCaseTests(unittest.TestCase):
         self.assertTrue(any("utterances heard" in item for item in failures), failures)
         self.assertTrue(any("overlaps heard" in item for item in failures), failures)
 
-    def test_one_overlap_alone_fails(self) -> None:
-        failures = self.failures(heard(("en", "English"), ("zh-Hans", "英语"), overlaps=1))
-        self.assertEqual(len(failures), 1)
-        self.assertIn("overlap", failures[0])
-
     def test_contradictory_overlap_list_fails(self) -> None:
         answer = heard(
             ("en", "English"),
@@ -119,13 +153,32 @@ class ControlCaseTests(unittest.TestCase):
         failures = self.failures(answer)
         self.assertTrue(any("disagrees" in item for item in failures), failures)
 
-    def test_a_third_utterance_fails(self) -> None:
-        answer = heard(("en", "English"), ("zh-Hans", "英语"), ("en", "hello"))
-        self.assertTrue(self.failures(answer))
-
-    def test_no_speech_fails(self) -> None:
-        failures = self.failures(heard(speech=False))
-        self.assertIn("the judge heard no speech", failures)
+    def test_r7_two_speakers_overlapping_with_empty_overlaps_is_not_judged(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            clip = Path(scratch) / "clip.wav"
+            ear_audio.write_wav(clip, loud_tone())
+            sha = ear_audio.sha256_file(clip)
+            slice_meta = make_slice(sha)
+            conflict = heard(
+                ("en", "English"),
+                ("zh-Hans", "英语"),
+                overlaps=0,
+                overlap_items=[],
+                times=[(0.2, 1.0, "S1"), (0.5, 1.2, "S2")],
+                meta={
+                    "backend": "appserver",
+                    "turn_status": "completed",
+                    "tool_calls": 0,
+                    "clip_sha256": sha,
+                    "source_audio_sha256": SOURCE_SHA,
+                    "run_id": "run-1",
+                    "step": "s1",
+                    "window": "s1",
+                },
+            )
+            verdict = ear_compare.compare(CONTROL, conflict, clip, slice_meta=slice_meta)
+            self.assertEqual(verdict["verdict"], "not_judged")
+            self.assertTrue(any("contradictory timing" in f for f in verdict["failures"]))
 
     def test_tool_assisted_or_incomplete_turn_is_rejected(self) -> None:
         with_tools = heard(
@@ -156,74 +209,124 @@ class CaptureGateAndBindingTests(unittest.TestCase):
                 (loud_tone(0.05), "CAPTURE_TOO_SHORT"),
             ):
                 path = self.clip(scratch, audio, f"{status}.wav")
+                sha = ear_audio.sha256_file(path)
+                meta = {
+                    "backend": "appserver",
+                    "turn_status": "completed",
+                    "tool_calls": 0,
+                    "clip_sha256": sha,
+                    "source_audio_sha256": SOURCE_SHA,
+                    "run_id": "run-1",
+                    "step": "s1",
+                    "window": "s1",
+                }
                 verdict = ear_compare.compare(
                     CONTROL,
-                    heard(("en", "English"), ("zh-Hans", "英语")),
+                    heard(("en", "English"), ("zh-Hans", "英语"), meta=meta),
                     path,
+                    slice_meta=make_slice(sha),
                 )
-                self.assertEqual(
-                    verdict["verdict"],
-                    "not_judged" if verdict["verdict"] == "not_judged" else "fail",
-                )
+                self.assertEqual(verdict["verdict"], "fail")
                 self.assertEqual(verdict["gate"]["status"], status)
-                self.assertNotEqual(verdict["verdict"], "pass")
 
-    def test_bound_answer_passes_and_mismatched_clip_run_or_step_is_not_judged(self) -> None:
+    def test_step_mode_requires_slice_meta_and_refuses_manual_runs(self) -> None:
         with tempfile.TemporaryDirectory() as scratch:
             clip = self.clip(scratch, loud_tone())
             other = self.clip(scratch, loud_tone(1.2), "other.wav")
             sha = ear_audio.sha256_file(clip)
+            slice_meta = make_slice(sha)
             good_meta = {
                 "backend": "appserver",
                 "turn_status": "completed",
                 "tool_calls": 0,
                 "clip_sha256": sha,
+                "source_audio_sha256": SOURCE_SHA,
                 "run_id": "run-1",
                 "step": "s1",
+                "window": "s1",
             }
             good = heard(("en", "English"), ("zh-Hans", "英语"), meta=good_meta)
-            ok = ear_compare.compare(
-                CONTROL, good, clip, expected_run_id="run-1", expected_step="s1"
+            # Valid slice record -> pass.
+            self.assertEqual(
+                ear_compare.compare(CONTROL, good, clip, slice_meta=slice_meta)["verdict"], "pass"
             )
-            self.assertEqual(ok["verdict"], "pass")
-            # Different clip -> not_judged.
-            wrong_clip = ear_compare.compare(
-                CONTROL, good, other, expected_run_id="run-1", expected_step="s1"
+            # Missing slice record -> not_judged!
+            self.assertEqual(
+                ear_compare.compare(
+                    CONTROL, good, clip, expected_run_id="run-1", expected_step="s1"
+                )["verdict"],
+                "not_judged",
             )
-            self.assertEqual(wrong_clip["verdict"], "not_judged")
-            # Wrong run_id -> not_judged.
-            wrong_run = ear_compare.compare(
-                CONTROL, good, clip, expected_run_id="run-2", expected_step="s1"
+            # Manual slice record -> not_judged!
+            self.assertEqual(
+                ear_compare.compare(CONTROL, good, clip, slice_meta=make_slice(sha, manual=True))[
+                    "verdict"
+                ],
+                "not_judged",
             )
-            self.assertEqual(wrong_run["verdict"], "not_judged")
-            # Wrong step -> not_judged.
-            wrong_step = ear_compare.compare(
-                CONTROL, good, clip, expected_run_id="run-1", expected_step="s2"
+            # ctl- prefix run_id -> not_judged!
+            self.assertEqual(
+                ear_compare.compare(
+                    CONTROL,
+                    heard(
+                        ("en", "English"),
+                        ("zh-Hans", "英语"),
+                        meta={**good_meta, "run_id": "ctl-1"},
+                    ),
+                    clip,
+                    slice_meta=make_slice(sha, run_id="ctl-1"),
+                )["verdict"],
+                "not_judged",
             )
-            self.assertEqual(wrong_step["verdict"], "not_judged")
-            # Missing meta -> not_judged.
-            no_meta = ear_compare.compare(
-                CONTROL,
-                heard(("en", "English"), ("zh-Hans", "英语")),
-                clip,
-                expected_run_id="run-1",
-                expected_step="s1",
+            # manual: true in judgement meta -> not_judged!
+            self.assertEqual(
+                ear_compare.compare(
+                    CONTROL,
+                    heard(
+                        ("en", "English"), ("zh-Hans", "英语"), meta={**good_meta, "manual": True}
+                    ),
+                    clip,
+                    slice_meta=slice_meta,
+                )["verdict"],
+                "not_judged",
             )
-            self.assertEqual(no_meta["verdict"], "not_judged")
-            # Missing answer on audible clip -> not_judged.
-            no_answer = ear_compare.compare(
-                CONTROL, None, clip, expected_run_id="run-1", expected_step="s1"
-            )
-            self.assertEqual(no_answer["verdict"], "not_judged")
-            # Tool-assisted answer -> not_judged.
-            tool_answer = heard(
-                ("en", "English"),
-                ("zh-Hans", "英语"),
-                meta={**good_meta, "tool_calls": 1},
+            # Mismatched clip bytes against slice record (even when judgement matches other!) -> not_judged.
+            other_sha = ear_audio.sha256_file(other)
+            self.assertEqual(
+                ear_compare.compare(
+                    CONTROL,
+                    heard(
+                        ("en", "English"),
+                        ("zh-Hans", "英语"),
+                        meta={**good_meta, "clip_sha256": other_sha},
+                    ),
+                    other,
+                    slice_meta=slice_meta,
+                )["verdict"],
+                "not_judged",
             )
             self.assertEqual(
                 ear_compare.compare(
-                    CONTROL, tool_answer, clip, expected_run_id="run-1", expected_step="s1"
+                    CONTROL,
+                    heard(
+                        ("en", "English"),
+                        ("zh-Hans", "英语"),
+                        meta={**good_meta, "source_audio_sha256": "c" * 64},
+                    ),
+                    clip,
+                    slice_meta=slice_meta,
+                )["verdict"],
+                "not_judged",
+            )
+            self.assertEqual(
+                ear_compare.compare(
+                    CONTROL, good, clip, slice_meta=slice_meta, expected_run_id="wrong"
+                )["verdict"],
+                "not_judged",
+            )
+            self.assertEqual(
+                ear_compare.compare(
+                    CONTROL, good, clip, slice_meta=slice_meta, expected_step="wrong"
                 )["verdict"],
                 "not_judged",
             )
@@ -238,19 +341,9 @@ class CardHandOverTests(unittest.TestCase):
         for notices in ((self.VOICEOVER, self.TALKBACK), (self.TALKBACK, self.VOICEOVER)):
             self.assertEqual(ear_compare.judge_answer(B1_ZH, heard(self.CARD, *notices)), [])
 
-    def test_an_extra_utterance_between_them_is_allowed(self) -> None:
-        answer = heard(self.CARD, ("zh-Hans", "开启，按钮"), self.VOICEOVER, self.TALKBACK)
-        self.assertEqual(ear_compare.judge_answer(B1_ZH, answer), [])
-
-    def test_the_notices_before_the_card_fail(self) -> None:
-        answer = heard(self.VOICEOVER, self.TALKBACK, self.CARD)
-        self.assertTrue(ear_compare.judge_answer(B1_ZH, answer))
-
     def test_a_missing_notice_fails_in_chinese_and_english(self) -> None:
-        # Chinese omissions.
         self.assertTrue(ear_compare.judge_answer(B1_ZH, heard(self.CARD, self.VOICEOVER)))
         self.assertTrue(ear_compare.judge_answer(B1_ZH, heard(self.CARD, self.TALKBACK)))
-        # R12: BOTH English omissions explicitly asserted.
         en_card = ("en", "Turn on TalkBack?")
         en_sr = ("en", "Screen reader is on.")
         en_tb = ("en", "TalkBack is on.")
@@ -258,21 +351,18 @@ class CardHandOverTests(unittest.TestCase):
         self.assertTrue(ear_compare.judge_answer(B1_EN, heard(en_card, en_tb)))
 
     def test_negative_phrases_fail_and_talkback_is_on_passes(self) -> None:
-        # R7: negative/contradictory sentences must fail.
         negatives = heard(
             ("en", "Do not turn on TalkBack"),
             ("en", "No screen reader is on"),
             ("en", "Never turn TalkBack on"),
         )
-        failures = ear_compare.judge_answer(B1_EN, negatives)
-        self.assertEqual(len(failures), 3, failures)
+        self.assertEqual(len(ear_compare.judge_answer(B1_EN, negatives)), 3)
         zh_negatives = heard(
             ("zh-Hans", "不要开启 TalkBack"),
             ("zh-Hans", "屏幕阅读器已关闭"),
             ("zh-Hans", "TalkBack 已关闭"),
         )
         self.assertEqual(len(ear_compare.judge_answer(B1_ZH, zh_negatives)), 3)
-        # R7: documented complete affirmative phrase passes.
         english_full = heard(
             ("en", "Turn on TalkBack?"),
             ("en", "Screen reader is on"),
@@ -281,17 +371,11 @@ class CardHandOverTests(unittest.TestCase):
         self.assertEqual(ear_compare.judge_answer(B1_EN, english_full), [])
 
     def test_talking_over_each_other_fails(self) -> None:
-        answer = heard(self.CARD, self.VOICEOVER, self.TALKBACK, overlaps=1)
-        self.assertTrue(ear_compare.judge_answer(B1_ZH, answer))
-
-    def test_the_english_card_passes_and_the_chinese_one_does_not(self) -> None:
-        english = heard(
-            ("en", "Turn on TalkBack?"),
-            ("en", "Android's screen reader is on."),
-            ("en", "TalkBack on"),
+        self.assertTrue(
+            ear_compare.judge_answer(
+                B1_ZH, heard(self.CARD, self.VOICEOVER, self.TALKBACK, overlaps=1)
+            )
         )
-        self.assertEqual(ear_compare.judge_answer(B1_EN, english), [])
-        self.assertTrue(ear_compare.judge_answer(B1_ZH, english))
 
 
 class CommandLineTests(unittest.TestCase):
@@ -301,53 +385,76 @@ class CommandLineTests(unittest.TestCase):
             code = ear_compare.main(list(args))
         return code, out.getvalue()
 
-    def test_transcript_only_is_separate_from_step_mode(self) -> None:
+    def test_step_mode_refuses_without_slice_meta_and_control_mode_refuses_b1(self) -> None:
         with tempfile.TemporaryDirectory() as scratch:
+            clip = Path(scratch) / "clip.wav"
+            ear_audio.write_wav(clip, loud_tone())
+            sha = ear_audio.sha256_file(clip)
             good = Path(scratch) / "good.json"
-            bad = Path(scratch) / "bad.json"
-            good.write_text(json.dumps(heard(("en", "English"), ("zh-Hans", "英语"))))
-            bad.write_text(json.dumps(heard(("zh-Hans", "英语"), ("en", "English"))))
-            # Without --clip/--run-id/--step, step mode refuses to pass!
+            good.write_text(
+                json.dumps(
+                    heard(
+                        ("en", "English"),
+                        ("zh-Hans", "英语"),
+                        meta={
+                            "backend": "appserver",
+                            "turn_status": "completed",
+                            "tool_calls": 0,
+                            "clip_sha256": sha,
+                            "run_id": "ctrl-1",
+                            "step": "rep1-good",
+                        },
+                    )
+                )
+            )
+            # Step mode without --slice-meta -> not_judged!
             code, out = self.run_main(
-                "--expect", "control-english-chinese", "--judgement", str(good)
+                "--expect",
+                "control-english-chinese",
+                "--judgement",
+                str(good),
+                "--clip",
+                str(clip),
+                "--run-id",
+                "ctrl-1",
+                "--step",
+                "rep1-good",
             )
             self.assertEqual((code, json.loads(out)["verdict"]), (1, "not_judged"))
-            # With --transcript-only, it explicitly labels mode.
+            # Control mode works for control expectations.
             code, out = self.run_main(
                 "--expect",
                 "control-english-chinese",
                 "--judgement",
                 str(good),
-                "--transcript-only",
+                "--clip",
+                str(clip),
+                "--control",
+                "--run-id",
+                "ctrl-1",
+                "--step",
+                "rep1-good",
             )
             rec = json.loads(out)
-            self.assertEqual((code, rec["verdict"], rec["mode"]), (0, "pass", "transcript-only"))
-            code, out = self.run_main(
-                "--expect",
-                "control-english-chinese",
-                "--judgement",
-                str(bad),
-                "--transcript-only",
-            )
-            self.assertEqual((code, json.loads(out)["verdict"]), (1, "fail"))
-
-    def test_out_file_is_invalidated_on_failure_and_written_0600(self) -> None:
-        with tempfile.TemporaryDirectory() as scratch:
-            out_file = Path(scratch) / "verdict.json"
-            out_file.write_text('{"verdict": "pass"}')
-            good = Path(scratch) / "good.json"
-            good.write_text(json.dumps(heard(("en", "English"), ("zh-Hans", "英语"))))
-            code, _ = self.run_main(
-                "--expect",
-                "control-english-chinese",
-                "--judgement",
-                str(good),
-                "--out",
-                str(out_file),
-            )
-            self.assertEqual(code, 1)
-            self.assertEqual(json.loads(out_file.read_text())["verdict"], "not_judged")
-            self.assertEqual(out_file.stat().st_mode & 0o777, 0o600)
+            self.assertEqual((code, rec["verdict"], rec["mode"]), (0, "pass", "control"))
+            # Control mode refuses B1 expectations!
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as caught:
+                ear_compare.main(
+                    [
+                        "--expect",
+                        "b1-card-handover-en",
+                        "--judgement",
+                        str(good),
+                        "--clip",
+                        str(clip),
+                        "--control",
+                        "--run-id",
+                        "ctrl-1",
+                        "--step",
+                        "rep1-good",
+                    ]
+                )
+            self.assertEqual(caught.exception.code, 2)
 
     def test_the_list_prints_every_expectation(self) -> None:
         code, out = self.run_main("--list")

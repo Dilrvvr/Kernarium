@@ -9,26 +9,17 @@ name of the check, no video, and a clip name that says nothing. Whether the
 answer is the right one is decided afterwards by `ear_compare.py`, which holds
 the expectation; this file does not import it.
 
-    ear_judge.py --clip sample.wav --backend appserver --appserver-command "<codex> app-server ..."
+When `--slice-meta` is supplied (required for step evidence verified by
+`ear_compare.py`), the judge verifies the clip's SHA-256 against that record
+and derives `run_id`, `step`, `window`, and `source_audio_sha256` from the
+verified slice record — never from the command line alone.
+
+    ear_judge.py --clip sample.wav --slice-meta clip.slice.json \\
+        --backend appserver --appserver-command "<codex> app-server ..."
     ear_judge.py --clip sample.wav --backend command --command "<script> {clip}"
 
-Backends (`BACKENDS`; a new one is one function and one entry there):
-
-- `appserver`: the Codex CLI's `codex app-server` on stdio. One ephemeral
-  thread, one turn whose input is the question and the clip as a `localAudio`
-  item. The server runs with an empty scratch folder as its working directory,
-  every request it makes of the client (an approval, a question) is refused,
-  any tool call discards the answer, and it receives an allow-listed
-  environment only. No key of any kind is passed on: the server uses the
-  sign-in its own home holds, and the command line (permission profile, home
-  folder, extra options) is the caller's.
-- `command`: any program that takes the anonymous re-encoded clip's path in
-  place of `{clip}` and prints the model's answer; for a model reached through
-  a wrapper.
-
-The answer is checked against the shape in `validate`. Exit status: 0 answer
-valid, 2 usage, 3 the backend gave no usable answer (or used a tool), 4 the
-answer is not the shape.
+Exit status: 0 answer valid, 2 usage (or slice-meta mismatch), 3 backend
+error (or tool use), 4 wrong answer shape.
 """
 
 from __future__ import annotations
@@ -39,6 +30,7 @@ import json
 import math
 import os
 import queue
+import re
 import shlex
 import subprocess
 import sys
@@ -69,11 +61,11 @@ translated), and "intelligibility" (one of "clear", "muffled", "garbled", \
 """
 
 INTELLIGIBILITY = ("clear", "muffled", "garbled", "unintelligible")
-# The only variables a spawned agent receives. Credentials are not among them.
 ENVIRONMENT_ALLOW = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "TERM", "SHELL")
 MAX_CLIP_BYTES = 15 * 1024 * 1024
 MAX_RESPONSE_LINE_BYTES = 1024 * 1024
 MAX_RESPONSE_TOTAL_BYTES = 4 * 1024 * 1024
+SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 EXIT_USAGE, EXIT_BACKEND, EXIT_SHAPE = 2, 3, 4
 
 
@@ -88,14 +80,17 @@ def allowed_environment(source: dict[str, str] | None = None) -> dict[str, str]:
 
 
 def _private_write_text(path: Path, text: str) -> None:
-    fd = os.open(path, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
+    path.unlink(missing_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    os.fchmod(fd, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
         handle.write(text)
-    os.chmod(path, 0o600)
 
 
 def _private_open_text(path: Path):
-    fd = os.open(path, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
+    path.unlink(missing_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    os.fchmod(fd, 0o600)
     return os.fdopen(fd, "w", encoding="utf-8")
 
 
@@ -105,6 +100,47 @@ def _sha256_file(path: Path) -> str:
         for chunk in iter(lambda: handle.read(65536), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def verify_slice_meta(path: Path, clip: Path) -> dict[str, Any]:
+    """Validate a mandatory slice record and bind it to `clip`'s exact bytes."""
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ValueError(f"cannot read slice record {path}: {error}") from error
+    if not isinstance(record, dict) or record.get("kind") != "ear-slice":
+        raise ValueError("slice record is missing kind='ear-slice'")
+    if record.get("manual") is True:
+        raise ValueError("manual recorder_ctl.py slice record cannot be judged as evidence")
+    run_id = record.get("run_id")
+    step = record.get("step")
+    window = record.get("window")
+    source_sha = record.get("source_audio_sha256")
+    clip_sha = record.get("clip_sha256")
+    start_ns = record.get("window_start_ns")
+    end_ns = record.get("window_end_ns")
+    if not isinstance(run_id, str) or not run_id or run_id.startswith("ctl-"):
+        raise ValueError(f"slice record has invalid or manual run_id {run_id!r}")
+    if not isinstance(step, str) or not step:
+        raise ValueError("slice record has no step")
+    if not isinstance(window, str) or not window:
+        raise ValueError("slice record has no window")
+    if not isinstance(source_sha, str) or not SHA256_HEX.fullmatch(source_sha):
+        raise ValueError("slice record has no valid source_audio_sha256")
+    if not isinstance(clip_sha, str) or not SHA256_HEX.fullmatch(clip_sha):
+        raise ValueError("slice record has no valid clip_sha256")
+    if (
+        not isinstance(start_ns, int)
+        or isinstance(start_ns, bool)
+        or not isinstance(end_ns, int)
+        or isinstance(end_ns, bool)
+        or end_ns <= start_ns
+    ):
+        raise ValueError("slice record has invalid window bounds")
+    actual_sha = _sha256_file(clip)
+    if actual_sha != clip_sha:
+        raise ValueError("clip bytes do not match slice record clip_sha256")
+    return record
 
 
 def reencode_anonymous_pcm_wav(source: Path, dest: Path) -> tuple[str, str, float]:
@@ -133,14 +169,15 @@ def reencode_anonymous_pcm_wav(source: Path, dest: Path) -> tuple[str, str, floa
     pcm_sha = hashlib.sha256(raw).hexdigest()
     actual_frames = len(raw) // (channels * width)
     duration_s = actual_frames / rate
-    fd = os.open(dest, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
+    dest.unlink(missing_ok=True)
+    fd = os.open(dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    os.fchmod(fd, 0o600)
     with os.fdopen(fd, "wb") as handle:
         with wave.open(handle, "wb") as writer:
             writer.setnchannels(channels)
             writer.setsampwidth(width)
             writer.setframerate(rate)
             writer.writeframes(raw)
-    os.chmod(dest, 0o600)
     if dest.stat().st_size > MAX_CLIP_BYTES:
         raise BackendError(f"the sanitized clip is over {MAX_CLIP_BYTES} bytes")
     return source_sha, pcm_sha, duration_s
@@ -535,6 +572,11 @@ BACKENDS = ("appserver", "command")
 def parse_arguments(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--clip", required=True, type=Path, help="the WAV clip to judge")
+    parser.add_argument(
+        "--slice-meta",
+        type=Path,
+        help="verified slice record from ear_clock.py slice (labels derive from it)",
+    )
     parser.add_argument("--backend", required=True, choices=BACKENDS)
     parser.add_argument(
         "--appserver-command",
@@ -554,8 +596,8 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
         metavar="NAME=VALUE",
         help=f"an option of the appserver backend: {', '.join(APPSERVER_CONFIG)}",
     )
-    parser.add_argument("--run-id", help="bind the judgement to this run identifier")
-    parser.add_argument("--step", help="bind the judgement to this step identifier")
+    parser.add_argument("--run-id", help="control-only run identifier (must match --slice-meta)")
+    parser.add_argument("--step", help="control-only step identifier (must match --slice-meta)")
     parser.add_argument("--timeout", type=float, default=300.0, help="seconds for the whole ask")
     parser.add_argument("--events", type=Path, help="write the server's protocol lines here")
     parser.add_argument("--raw", type=Path, help="also write the model's raw answer text here")
@@ -577,6 +619,19 @@ def main(argv: list[str]) -> int:
     if not options.clip.is_file():
         print(f"ear_judge: no clip {options.clip}", file=sys.stderr)
         return EXIT_USAGE
+    slice_record: dict[str, Any] | None = None
+    if options.slice_meta is not None:
+        try:
+            slice_record = verify_slice_meta(options.slice_meta, options.clip)
+        except ValueError as error:
+            print(f"ear_judge: {error}", file=sys.stderr)
+            return EXIT_USAGE
+        if options.run_id is not None and options.run_id != slice_record["run_id"]:
+            print("ear_judge: --run-id disagrees with --slice-meta", file=sys.stderr)
+            return EXIT_USAGE
+        if options.step is not None and options.step != slice_record["step"]:
+            print("ear_judge: --step disagrees with --slice-meta", file=sys.stderr)
+            return EXIT_USAGE
     try:
         text, meta = run_backend(options, options.clip)
     except BackendError as error:
@@ -593,10 +648,18 @@ def main(argv: list[str]) -> int:
     if problems:
         print("ear_judge: the answer has the wrong shape: " + "; ".join(problems), file=sys.stderr)
         return EXIT_SHAPE
-    if options.run_id:
-        meta["run_id"] = options.run_id
-    if options.step:
-        meta["step"] = options.step
+    if slice_record is not None:
+        # Derive all binding labels from the verified slice record, never from CLI alone.
+        meta["run_id"] = slice_record["run_id"]
+        meta["step"] = slice_record["step"]
+        meta["window"] = slice_record["window"]
+        meta["source_audio_sha256"] = slice_record["source_audio_sha256"]
+        meta["manual"] = False
+    else:
+        if options.run_id:
+            meta["run_id"] = options.run_id
+        if options.step:
+            meta["step"] = options.step
     judgement["meta"] = {"backend": options.backend, **meta}
     print(json.dumps(judgement, ensure_ascii=False, indent=2))
     return 0

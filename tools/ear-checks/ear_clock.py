@@ -1,30 +1,34 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Tie the driver's step times to the recorder's media time, and cut a clip by step.
+"""Tie the driver's step times to the recorder's media time, and cut a verified clip by step.
 
-The driver (`ear_driver.py`) and the recorder write two JSON-lines logs on the
-one Mac monotonic clock (`time.monotonic_ns()`, the clock behind
+The driver (`ear_driver.py`) and the sound-only recorder write two JSON-lines
+logs on the one Mac monotonic clock (`time.monotonic_ns()`, the clock behind
 `CLOCK_UPTIME_RAW` and `mach_absolute_time`):
 
 - `events.jsonl`, one record per step: `step`, `kind`, `op`, `argv`,
-  `t_push_start_mono_ns`, `t_push_done_mono_ns`, `t_reply_mono_ns`, `front`
-  (planned only, never trusted for video), `front_probes` (actual device
-  `state --host` readings), `run_id`, and `ok`.
-- `capture.jsonl`, written by the recorder: `start` (with
-  `audio_first_pts_ns`, `sample_rate`, `run_id`), `gate` (`open`,
-  `kept_segment`), `mark`, `frames`, and `end` (`reason`, `incomplete`).
+  `t_push_start_mono_ns`, `t_push_done_mono_ns`, `t_reply_mono_ns`, `front`,
+  `front_probes`, `front_verified`, `run_id`, and `ok`.
+- `capture.jsonl`, written by the recorder: `start` (`audio_first_pts_ns`,
+  `sample_rate`, `run_id`, optional `manual`), `mark`, `gap`, and `end`
+  (`ok`, `incomplete`, `reason`, `run_id`, `audio_sha256`, `audio_seconds`,
+  optional `manual`).
 
-A sound a step causes cannot come before the step's command was pushed and
-ends at the next push, so the clip of step *i* is
-`[t_push_done_i - lead, t_push_start_{i+1}]` (the last step runs to the end of
-the capture). `slice` requires matching sample rate, full duration coverage,
-successful steps, and a completed capture, and invalidates any prior output
-on failure. `verify-gate` checks after a run that video was kept only inside
-spans proven by device foreground readings at both ends.
+`slice` requires:
+- a non-manual capture (`manual` is not true, `run_id` does not start with `ctl-`),
+- a clean `end` record (`ok: true`, `incomplete: false`, `reason: "stop"`),
+- the exact SHA-256 of `--audio` matching `end.audio_sha256`,
+- a successful, matching `recorder` `stop` record in `events.jsonl` at or after
+  the sliced window,
+- matching `run_id`, matching sample rate, full duration coverage, successful
+  steps with no `front_verified: false`, and
+- a mandatory `--meta-out` slice record binding `run_id`, `step`, `window`,
+  `window_start_ns`, `window_end_ns`, `source_audio_sha256`, and `clip_sha256`.
+
+Any failure removes prior `--out` and `--meta-out` files.
 
     ear_clock.py slice --capture capture.jsonl --events events.jsonl \\
-        --audio audio.wav --step ID [--through ID] --out clip.wav
-    ear_clock.py verify-gate --capture capture.jsonl --events events.jsonl --allow BUNDLE...
+        --audio audio.wav --step ID [--through ID] --out clip.wav --meta-out clip.slice.json
 """
 
 from __future__ import annotations
@@ -32,29 +36,29 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 import ear_audio
+from ear_driver import FRONT_PROBE_MAX_S, STATE_RUNNING_FOREGROUND  # noqa: F401
 
 NS = 1_000_000_000
-# A sound can start a little before the command's own return: the device acts
-# while the command is still reporting.
 DEFAULT_LEAD_S = 0.1
 DURATION_TOLERANCE_S = 0.05
-STATE_RUNNING_FOREGROUND = 4
-DEFAULT_MAX_PROBE_GAP_S = 15.0
-DEFAULT_MAX_PROBE_LATENCY_S = 5.0
+SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 
 
 class ClockError(ValueError):
-    """A log is missing something the alignment needs."""
+    """A log or audio file fails verification for slicing."""
 
 
 @dataclass(frozen=True)
 class Window:
     step: str
+    first_step: str
+    last_step: str
     start_ns: int
     end_ns: int
 
@@ -77,19 +81,22 @@ class ClockMap:
 
     first_sample_ns: int
     sample_rate: int
-    run_id: str | None = None
+    run_id: str
 
     @classmethod
     def from_capture(cls, records: list[dict]) -> ClockMap:
         start = next((r for r in records if r.get("kind") == "start"), None)
         if start is None:
             raise ClockError("the capture log has no start record")
+        if start.get("manual") is True:
+            raise ClockError("manual recorder_ctl.py run cannot be sliced as evidence")
+        run_id = start.get("run_id")
+        if not isinstance(run_id, str) or not run_id:
+            raise ClockError("the start record has no run_id")
+        if run_id.startswith("ctl-"):
+            raise ClockError(f"manual run_id {run_id!r} cannot be sliced as evidence")
         try:
-            return cls(
-                int(start["audio_first_pts_ns"]),
-                int(start["sample_rate"]),
-                start.get("run_id"),
-            )
+            return cls(int(start["audio_first_pts_ns"]), int(start["sample_rate"]), run_id)
         except (KeyError, TypeError, ValueError) as error:
             raise ClockError(f"the start record is incomplete: {error}") from error
 
@@ -118,7 +125,8 @@ def causal_windows(
             finish = end_ns
         else:
             raise ClockError("the last step needs the end of the capture")
-        windows.append(Window(str(record["step"]), begin, max(begin, finish)))
+        name = str(record["step"])
+        windows.append(Window(name, name, name, begin, max(begin, finish)))
     return windows
 
 
@@ -131,18 +139,93 @@ def capture_end_record(records: list[dict]) -> dict | None:
     return next((r for r in reversed(records) if r.get("kind") == "end"), None)
 
 
-def window_for(
-    steps: list[dict], capture: list[dict], first: str, through: str | None = None
-) -> Window:
+def verified_end_record(capture: list[dict], clock: ClockMap) -> dict:
+    """Validate the recorder's completion record and return it."""
     end = capture_end_record(capture)
     if end is None:
         raise ClockError("the capture has no end record")
-    if end.get("incomplete") is True or (
-        "reason" in end and end.get("reason") not in (None, "stop")
-    ):
+    if end.get("manual") is True:
+        raise ClockError("manual recorder_ctl.py run cannot be sliced as evidence")
+    if end.get("ok") is not True:
+        raise ClockError(
+            f"the capture did not finish ok: {end.get('error') or end.get('reason')!r}"
+        )
+    if end.get("incomplete") is not False:
+        raise ClockError("the capture is marked incomplete")
+    if end.get("reason") != "stop":
         raise ClockError(f"the capture did not finish cleanly: {end.get('reason')!r}")
-    start_rec = next((r for r in capture if r.get("kind") == "start"), None)
-    cap_run_id = start_rec.get("run_id") if start_rec else None
+    end_run_id = end.get("run_id")
+    if end_run_id != clock.run_id:
+        raise ClockError(
+            f"end record run_id {end_run_id!r} does not match start run_id {clock.run_id!r}"
+        )
+    digest = end.get("audio_sha256")
+    if not isinstance(digest, str) or not SHA256_HEX.fullmatch(digest):
+        raise ClockError("the capture end record has no valid audio_sha256 digest")
+    return end
+
+
+def verify_source_digest(audio_path: Path, end: dict) -> str:
+    """Refuse a source WAV whose exact bytes do not match the recorder's completion digest."""
+    expected = end.get("audio_sha256")
+    if not isinstance(expected, str) or not SHA256_HEX.fullmatch(expected):
+        raise ClockError("the capture end record has no valid audio_sha256 digest")
+    actual = ear_audio.sha256_file(audio_path)
+    if actual != expected:
+        raise ClockError(
+            f"source audio digest ({actual[:12]}) does not match recorder record ({expected[:12]})"
+        )
+    return actual
+
+
+def _verify_matching_stop(steps: list[dict], after_index: int, run_id: str, digest: str) -> None:
+    """Require a successful, matching recorder-stop step at or after the sliced window."""
+    stops = [
+        (idx, rec)
+        for idx, rec in enumerate(steps)
+        if rec.get("kind") == "recorder" and rec.get("op") == "stop" and not rec.get("cleanup")
+    ]
+    if not stops:
+        # Also refuse if only a failed stop exists anywhere.
+        raise ClockError("events.jsonl has no successful non-cleanup recorder-stop step")
+    matching = [
+        rec
+        for idx, rec in stops
+        if idx >= after_index and rec.get("ok") is True and rec.get("run_id") == run_id
+    ]
+    if not matching:
+        raise ClockError(
+            f"events.jsonl has no successful matching recorder-stop for run {run_id!r} "
+            "after the requested window"
+        )
+    stop_rec = matching[-1]
+    reply_text = stop_rec.get("reply")
+    if isinstance(reply_text, str) and reply_text.strip().startswith("{"):
+        try:
+            reply_obj = json.loads(reply_text)
+        except ValueError:
+            reply_obj = None
+        if isinstance(reply_obj, dict):
+            if reply_obj.get("ok") is not True or reply_obj.get("incomplete") is True:
+                raise ClockError("recorder-stop reply indicates failure or incomplete run")
+            if reply_obj.get("reason") not in (None, "stop"):
+                raise ClockError(f"recorder-stop reply reason is {reply_obj.get('reason')!r}")
+            if reply_obj.get("run_id") not in (None, run_id):
+                raise ClockError("recorder-stop reply run_id does not match capture run_id")
+            if reply_obj.get("manual") is True:
+                raise ClockError("manual recorder_ctl.py run cannot be sliced as evidence")
+            if (
+                reply_obj.get("audio_sha256") is not None
+                and reply_obj.get("audio_sha256") != digest
+            ):
+                raise ClockError("recorder-stop reply audio_sha256 does not match capture record")
+
+
+def window_for(
+    steps: list[dict], capture: list[dict], first: str, through: str | None = None
+) -> Window:
+    clock = ClockMap.from_capture(capture)
+    end = verified_end_record(capture, clock)
     windows = causal_windows(steps, int(end["host_ns"]))
     names = [w.step for w in windows]
     last = through or first
@@ -155,12 +238,18 @@ def window_for(
     for record in steps[a : b + 1]:
         if record.get("ok") is not True:
             raise ClockError(f"step {record.get('step')!r} did not succeed")
-        step_run_id = record.get("run_id")
-        if cap_run_id and step_run_id and step_run_id != cap_run_id:
+        if record.get("front_verified") is False:
             raise ClockError(
-                f"step {record.get('step')!r} belongs to run {step_run_id!r}, not {cap_run_id!r}"
+                f"step {record.get('step')!r} foreground precondition failed (not judged)"
             )
-    return Window(f"{first}..{last}" if b > a else first, windows[a].start_ns, windows[b].end_ns)
+        step_run_id = record.get("run_id")
+        if step_run_id != clock.run_id:
+            raise ClockError(
+                f"step {record.get('step')!r} belongs to run {step_run_id!r}, not {clock.run_id!r}"
+            )
+    _verify_matching_stop(steps, b, clock.run_id, str(end["audio_sha256"]))
+    label = f"{first}..{last}" if b > a else first
+    return Window(label, first, last, windows[a].start_ns, windows[b].end_ns)
 
 
 def slice_clip(audio: ear_audio.Audio, clock: ClockMap, window: Window) -> ear_audio.Audio:
@@ -185,175 +274,72 @@ def slice_clip(audio: ear_audio.Audio, clock: ClockMap, window: Window) -> ear_a
     return ear_audio.slice_audio(audio, max(0.0, start), min(audio.seconds, end))
 
 
-def gate_intervals(capture: list[dict], *, include_dropped: bool = False) -> list[tuple[int, int]]:
-    """The time spans the recorder kept video, from its `gate` records.
-
-    Segments explicitly marked `kept_segment: false` were discarded and deleted
-    by the recorder and are omitted unless `include_dropped` is true.
-    """
-    spans = []
-    opened: int | None = None
-    for record in capture:
-        kind = record.get("kind")
-        if kind == "gate":
-            if record.get("open") and opened is None:
-                opened = int(record["host_ns"])
-            elif not record.get("open") and opened is not None:
-                if include_dropped or record.get("kept_segment") is not False:
-                    spans.append((opened, int(record["host_ns"])))
-                opened = None
-        elif kind == "end" and opened is not None:
-            spans.append((opened, int(record["host_ns"])))
-            opened = None
-    if opened is not None:
-        raise ClockError("the gate was open and the capture has no end record")
-    return spans
-
-
-def proven_front_intervals(
-    steps: list[dict],
-    allowed: set[str],
-    *,
-    max_gap_s: float = DEFAULT_MAX_PROBE_GAP_S,
-    max_latency_s: float = DEFAULT_MAX_PROBE_LATENCY_S,
-) -> list[tuple[str, int, int]]:
-    """Intervals proven by device `state --host` readings (state == 4) at BOTH ends.
-
-    Planned `front` fields are NEVER trusted. Two consecutive timely,
-    successful foreground probes for the same allowed bundle establish the
-    proven span `[probe1.t_start, probe2.t_start]`; a failed step, missing
-    probe, late probe, or state != 4 breaks the chain.
-    """
-    max_gap_ns = round(max_gap_s * NS)
-    max_lat_ns = round(max_latency_s * NS)
-    spans: list[tuple[str, int, int]] = []
-    prev: tuple[str, int] | None = None
-    for record in steps:
-        if record.get("ok") is not True:
-            prev = None
-            continue
-        probes = record.get("front_probes")
-        if not probes:
-            continue
-        for probe in probes:
-            bundle = probe.get("bundle")
-            ok = probe.get("ok") is True
-            state = probe.get("state")
-            t_start = probe.get("t_start_mono_ns")
-            t_done = probe.get("t_done_mono_ns")
-            if (
-                not ok
-                or state != STATE_RUNNING_FOREGROUND
-                or bundle not in allowed
-                or t_start is None
-                or t_done is None
-                or int(t_done) - int(t_start) > max_lat_ns
-                or int(t_done) < int(t_start)
-            ):
-                prev = None
-                continue
-            ts = int(t_start)
-            if (
-                prev is not None
-                and prev[0] == bundle
-                and ts >= prev[1]
-                and ts - prev[1] <= max_gap_ns
-            ):
-                spans.append((bundle, prev[1], ts))
-            prev = (str(bundle), ts)
-    # Merge adjacent/contiguous spans for the same bundle so a gate spanning
-    # multiple heartbeats is accepted when every sub-interval is proven.
-    merged: list[tuple[str, int, int]] = []
-    for bundle, start, end in spans:
-        if merged and merged[-1][0] == bundle and start <= merged[-1][2]:
-            merged[-1] = (bundle, merged[-1][1], max(merged[-1][2], end))
-        else:
-            merged.append((bundle, start, end))
-    return merged
-
-
-def verify_gate(capture: list[dict], steps: list[dict], allowed: set[str]) -> list[str]:
-    """Problems with the recorder's video gate; an empty list means every kept
-    interval was proven by device readings at both ends."""
-    end = capture_end_ns(capture)
-    if end is None:
-        return ["the capture has no end record"]
-    problems = []
-    safe = [(s, e) for _, s, e in proven_front_intervals(steps, allowed)]
-    for opened, closed in gate_intervals(capture):
-        if not any(s <= opened and closed <= e for s, e in safe):
-            problems.append(
-                f"video was kept from {opened} to {closed}, not wholly inside a span "
-                f"proven by device foreground readings at both ends"
-            )
-    return problems
-
-
 def _private_write_json(path: Path, data: dict) -> None:
-    fd = os.open(path, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
+    path.unlink(missing_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    os.fchmod(fd, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
         json.dump(data, handle, ensure_ascii=False, indent=2)
         handle.write("\n")
-    os.chmod(path, 0o600)
 
 
 def parse_arguments(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    cut = sub.add_parser("slice", help="write the clip of a step (or a run of steps)")
+    cut = sub.add_parser("slice", help="write a verified clip and mandatory slice record")
     cut.add_argument("--capture", required=True, type=Path)
     cut.add_argument("--events", required=True, type=Path)
     cut.add_argument("--audio", required=True, type=Path)
     cut.add_argument("--step", required=True)
     cut.add_argument("--through", help="the last step of a run of steps")
     cut.add_argument("--out", required=True, type=Path)
-    cut.add_argument("--meta-out", type=Path, help="optional JSON sidecar (mode 0600)")
-    check = sub.add_parser("verify-gate", help="check that video was kept only while proven")
-    check.add_argument("--capture", required=True, type=Path)
-    check.add_argument("--events", required=True, type=Path)
-    check.add_argument("--allow", required=True, nargs="+", metavar="BUNDLE")
+    cut.add_argument(
+        "--meta-out",
+        required=True,
+        type=Path,
+        help="mandatory slice record JSON (mode 0600)",
+    )
     return parser.parse_args(argv)
 
 
 def main(argv: list[str]) -> int:
     options = parse_arguments(argv)
-    if options.command == "slice":
-        # Invalidate any prior output before attempting to read or slice.
-        options.out.unlink(missing_ok=True)
-        if options.meta_out:
-            options.meta_out.unlink(missing_ok=True)
+    options.out.unlink(missing_ok=True)
+    options.meta_out.unlink(missing_ok=True)
     try:
         capture = read_jsonl(options.capture)
         steps = read_jsonl(options.events)
-        if options.command == "slice":
-            window = window_for(steps, capture, options.step, options.through)
-            clock = ClockMap.from_capture(capture)
-            audio = ear_audio.read_wav(options.audio)
-            clip = slice_clip(audio, clock, window)
-            ear_audio.write_wav(options.out, clip)
-            summary = {
-                "window": window.step,
-                "seconds": len(clip.samples) / clip.rate,
-                "sample_rate": clip.rate,
-                "run_id": clock.run_id,
-                "clip_sha256": ear_audio.sha256_file(options.out),
-                "source_audio_sha256": ear_audio.sha256_file(options.audio),
-            }
-            if options.meta_out:
-                _private_write_json(options.meta_out, summary)
-            print(json.dumps(summary))
-            return 0
-        problems = verify_gate(capture, steps, set(options.allow))
+        clock = ClockMap.from_capture(capture)
+        end = verified_end_record(capture, clock)
+        source_sha = verify_source_digest(options.audio, end)
+        window = window_for(steps, capture, options.step, options.through)
+        audio = ear_audio.read_wav(options.audio)
+        clip = slice_clip(audio, clock, window)
+        ear_audio.write_wav(options.out, clip)
+        clip_sha = ear_audio.sha256_file(options.out)
+        summary = {
+            "kind": "ear-slice",
+            "run_id": clock.run_id,
+            "step": window.step,
+            "first_step": window.first_step,
+            "last_step": window.last_step,
+            "window": window.step,
+            "window_start_ns": window.start_ns,
+            "window_end_ns": window.end_ns,
+            "seconds": len(clip.samples) / clip.rate,
+            "sample_rate": clip.rate,
+            "source_audio_sha256": source_sha,
+            "clip_sha256": clip_sha,
+            "manual": False,
+        }
+        _private_write_json(options.meta_out, summary)
+        print(json.dumps(summary))
+        return 0
     except (ClockError, ear_audio.AudioError, OSError) as error:
-        if options.command == "slice":
-            options.out.unlink(missing_ok=True)
-            if options.meta_out:
-                options.meta_out.unlink(missing_ok=True)
+        options.out.unlink(missing_ok=True)
+        options.meta_out.unlink(missing_ok=True)
         print(f"ear_clock: {error}", file=sys.stderr)
         return 2
-    for problem in problems:
-        print(problem)
-    return 1 if problems else 0
 
 
 if __name__ == "__main__":

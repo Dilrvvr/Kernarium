@@ -1,13 +1,20 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Driver of ear check B1, the card hand-over, on the test iPad.
+"""Driver of ear check B1, the card hand-over, on the test iPad (sound-only).
 
 Precondition: VoiceOver is already turned ON as a separate, named step of the
 device round. This driver never opens iOS Settings, never takes a device
 screenshot, never reads a whole accessibility tree outside our two apps, and
-never changes VoiceOver or any other setting. It verifies VoiceOver is active
-through the narrow `wait --id screen-reader-card` reading inside Andarium
-(the card appears only while VoiceOver is running) and fails closed if absent.
+never changes VoiceOver or any other setting.
+
+What proves VoiceOver is on in B1: `wait-card` waits narrowly for the element
+`screen-reader-card` inside Andarium. In the app, `evaluateScreenReaderCard()`
+(`Andarium/Andarium/Shared/AppModel+ScreenReader.swift`) guards presentation on
+`offersScreenReader && voiceOverRunning()` and clears `reader.card` otherwise;
+in the live app `voiceOverRunning` is `{ UIAccessibility.isVoiceOverRunning }`
+(`Andarium/Andarium/Shared/Model.swift`). This is a post-launch in-app proof
+(requiring Android booted and TalkBack installed and off), because
+`AutomationHost.swift` exposes no pre-launch VoiceOver boolean query.
 
 The sound to judge is the clip from `launch` to the end of `hand-over-pad`,
 with the expectation `b1-card-handover-<language>` of `ear_compare.py`.
@@ -17,10 +24,11 @@ with the expectation `b1-card-handover-<language>` of `ear_compare.py`.
         --recorder-socket PATH --recorder-dir DIR [--capture-device ID]
 
 A dry run validates every command against the kit's parser and runs the plan on a
-virtual clock; it touches no device and no recorder. `--execute` uses the device
-the kit's own environment names and a running recorder; if `--capture-device` is
-omitted, it resolves the single wired iPad through `devicectl` and refuses zero
-or multiple matches. The capture identifier is never printed or logged.
+virtual clock; it touches no device and no recorder. `--out DIR` must not exist
+yet (created exclusively mode 0700). `--execute` uses the device the kit's own
+environment names and a running recorder; if `--capture-device` is omitted, it
+resolves the single wired iPad through `devicectl` and refuses zero or multiple
+matches. The capture identifier is never printed or logged.
 """
 
 from __future__ import annotations
@@ -115,12 +123,14 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--language", required=True, choices=sorted(EXPECTATIONS))
     parser.add_argument("--guest", required=True, help="the test guest's name")
-    parser.add_argument("--out", required=True, type=Path, help="private folder for run logs")
+    parser.add_argument(
+        "--out", required=True, type=Path, help="new private folder (must not exist)"
+    )
     parser.add_argument(
         "--execute", action="store_true", help="drive the device (default: dry run)"
     )
     parser.add_argument("--recorder-socket", help="the recorder's control socket (--execute)")
-    parser.add_argument("--recorder-dir", help="the folder the recorder writes into (--execute)")
+    parser.add_argument("--recorder-dir", help="new folder the recorder creates (--execute)")
     parser.add_argument(
         "--capture-device",
         help="the wired iPad's capture identifier (optional; resolved automatically if omitted)",
@@ -140,8 +150,15 @@ def main(argv: list[str]) -> int:
     if problems:
         print("\n".join(problems), file=sys.stderr)
         return 2
-    options.out.mkdir(parents=True, exist_ok=True, mode=0o700)
-    os.chmod(options.out, 0o700)
+    try:
+        os.mkdir(options.out, 0o700)
+        os.chmod(options.out, 0o700)
+    except OSError as error:
+        print(
+            f"drive_b1: cannot create fresh output directory {options.out}: {error}",
+            file=sys.stderr,
+        )
+        return 2
     if options.execute:
         try:
             capture_device = options.capture_device or ear_driver.resolve_wired_ipad()
