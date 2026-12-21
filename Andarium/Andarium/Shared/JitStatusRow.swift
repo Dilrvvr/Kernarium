@@ -53,6 +53,16 @@ extension JitStatusLook {
             comment: "Under JIT is off on Home: no debugger is attached. Opening Andarium from StikDebug works whether or not Andarium is already open. JIT and StikDebug are names and stay as they are."),
         opensGuide: true)
 
+    /// The same state in a process that another application hosts: StikDebug's
+    /// list holds the host and not Andarium, so the step starts at the control
+    /// beneath and the call it makes (`JitStatus.State.look(hosting:)`).
+    static let offHosted = JitStatusLook(
+        symbol: off.symbol, tone: off.tone, title: offTitle,
+        step: String(
+            localized: "Tap Turn on JIT, then confirm in StikDebug.", table: "JIT",
+            comment: "Under JIT is off on Home when another app, such as a container app, runs Andarium, so StikDebug's list holds that app and not Andarium: the button Turn on JIT is just below, and StikDebug asks the person to confirm. JIT and StikDebug are names and stay as they are. Turn on JIT is the label of Home's button that calls StikDebug, and is written as that button is in every language."),
+        opensGuide: true)
+
     /// StikDebug is preparing the memory; it takes a few seconds.
     static let preparing = JitStatusLook(
         symbol: "bolt.fill", tone: .working,
@@ -81,6 +91,42 @@ extension JitStatusLook {
             localized: "Close Andarium, then open it from StikDebug with the universal script.", table: "JIT",
             comment: "Under JIT is off on Home: a debugger was attached but JIT could not be prepared. StikDebug is another project's name, and \"universal script\" is the name StikDebug gives its script: keep both in English in every language."),
         opensGuide: true)
+
+    /// `needsReopen` in a process that another application hosts: only a new
+    /// process of the host prepares the memory again, so the step closes and
+    /// reopens the host, opens Andarium in it and calls StikDebug again from
+    /// Home. `host` is what the host shows for itself, nil where it gives no
+    /// name.
+    static func needsReopenHosted(by host: String?) -> JitStatusLook {
+        var look = needsReopen
+        if let host {
+            look.step = String(
+                localized: "The CPU or memory changed. Close and reopen \(host), open Andarium inside it, then tap Turn on JIT.", table: "JIT",
+                comment: "Under JIT is off on Home when another app, such as a container app, runs Andarium: the virtual machine's CPU or memory changed after JIT was prepared, and only a new process can prepare it again, which here means closing the app that runs Andarium and opening it again. %@ is the name of the app that runs Andarium (for example LiveContainer); it is a name and stays as it is. JIT and StikDebug are names and stay as they are. Turn on JIT is the label of Home's button that calls StikDebug, and is written as that button is in every language.")
+        } else {
+            look.step = String(
+                localized: "The CPU or memory changed. Close and reopen the app that runs Andarium, open Andarium inside it, then tap Turn on JIT.", table: "JIT",
+                comment: "Under JIT is off on Home when another app, such as a container app, runs Andarium: the virtual machine's CPU or memory changed after JIT was prepared, and only a new process can prepare it again, which here means closing the app that runs Andarium and opening it again. Used where the name of the app that runs Andarium cannot be read, so it says the app that runs Andarium. JIT and StikDebug are names and stay as they are. Turn on JIT is the label of Home's button that calls StikDebug, and is written as that button is in every language.")
+        }
+        return look
+    }
+
+    /// `failed` in a process that another application hosts, as
+    /// `needsReopenHosted(by:)`: the control that calls StikDebug passes its
+    /// own script, so the step does not name one.
+    static func failedHosted(by host: String?) -> JitStatusLook {
+        var look = failed
+        if let host {
+            look.step = String(
+                localized: "Close and reopen \(host), open Andarium inside it, then tap Turn on JIT.", table: "JIT",
+                comment: "Under JIT is off on Home when another app, such as a container app, runs Andarium: a debugger was attached but JIT could not be prepared, and only a new process can try again, which here means closing the app that runs Andarium and opening it again. %@ is the name of the app that runs Andarium (for example LiveContainer); it is a name and stays as it is. JIT and StikDebug are names and stay as they are. Turn on JIT is the label of Home's button that calls StikDebug, and is written as that button is in every language.")
+        } else {
+            look.step = String(
+                localized: "Close and reopen the app that runs Andarium, open Andarium inside it, then tap Turn on JIT.", table: "JIT",
+                comment: "Under JIT is off on Home when another app, such as a container app, runs Andarium: a debugger was attached but JIT could not be prepared, and only a new process can try again, which here means closing the app that runs Andarium and opening it again. Used where the name of the app that runs Andarium cannot be read, so it says the app that runs Andarium. JIT and StikDebug are names and stay as they are. Turn on JIT is the label of Home's button that calls StikDebug, and is written as that button is in every language.")
+        }
+        return look
+    }
 
     /// Home called StikDebug and waits for it to attach and serve; the app
     /// comes back to the front by itself.
