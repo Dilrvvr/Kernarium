@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The B1 driver plans the card hand-over for each language and dry-runs without a device."""
+"""The B1 driver never touches Settings or screenshots and dry-runs cleanly."""
 
 from __future__ import annotations
 
@@ -32,14 +32,17 @@ def argv_of(steps, step_id: str) -> tuple[str, ...]:
 
 
 class PlanTests(unittest.TestCase):
-    def test_each_language_names_its_settings_rows_and_an_expectation_that_exists(self) -> None:
-        for language, labels in drive_b1.LABELS.items():
-            steps = plan(language)
-            self.assertEqual(
-                argv_of(steps, "voiceover-on-accessibility")[-1], labels["accessibility"]
-            )
-            self.assertEqual(argv_of(steps, "voiceover-on-voiceover-row")[-1], labels["voiceover"])
+    def test_each_language_names_an_expectation_that_exists(self) -> None:
+        for language in drive_b1.EXPECTATIONS:
             self.assertIn(drive_b1.EXPECTATIONS[language], ear_compare.EXPECTATIONS)
+
+    def test_no_settings_no_screenshot_no_tree_in_any_step(self) -> None:
+        for language in drive_b1.EXPECTATIONS:
+            for step in plan(language):
+                self.assertNotEqual(step.bundle, ear_driver.SETTINGS)
+                self.assertNotEqual(step.front, ear_driver.SETTINGS)
+                if step.kind == ear_driver.KIT:
+                    self.assertNotIn(step.argv[0], ("screenshot", "tree", "siri"))
 
     def test_the_card_is_waited_for_focused_and_pressed_with_voiceovers_gesture(self) -> None:
         steps = plan("zh-Hans")
@@ -51,7 +54,7 @@ class PlanTests(unittest.TestCase):
             argv_of(steps, "card-activate"), ("key", "space", "--modifiers", "control,option")
         )
 
-    def test_a_new_erased_test_guest_is_started_and_erased_again_afterwards(self) -> None:
+    def test_a_new_erased_test_guest_is_started_and_cleaned_up_only_if_launched(self) -> None:
         steps = plan("en")
         first = argv_of(steps, "launch")
         again = argv_of(steps, "erase-guest")
@@ -61,14 +64,8 @@ class PlanTests(unittest.TestCase):
         self.assertIn("ANDARIUM_START=1", first)
         self.assertNotIn("ANDARIUM_START=1", again)
         self.assertNotIn("--ordinary-vm", first + again)
-
-    def test_voiceover_is_turned_off_again_in_the_cleanup(self) -> None:
-        steps = plan("zh-Hans")
-        off = [s for s in steps if s.id.startswith("voiceover-off")]
-        self.assertTrue(off and all(s.cleanup for s in off))
-        self.assertTrue(any(s.argv[:2] == ("key", "space") for s in off))
-        on = [s for s in steps if s.id.startswith("voiceover-on")]
-        self.assertFalse(any(s.argv[:1] == ("key",) for s in on))
+        for cleanup in (s for s in steps if s.cleanup):
+            self.assertEqual(cleanup.requires, "launch")
 
     def test_the_recording_ends_before_any_cleanup_and_the_clip_steps_exist(self) -> None:
         steps = plan("zh-Hans")
@@ -79,16 +76,12 @@ class PlanTests(unittest.TestCase):
         self.assertIn(drive_b1.CLIP_FIRST, ids)
         self.assertIn(drive_b1.CLIP_LAST, ids)
 
-    def test_no_step_leaves_a_personal_application_in_front(self) -> None:
-        fronts = {s.front for s in plan("zh-Hans") if s.front}
-        self.assertEqual(fronts, {ear_driver.SETTINGS, ear_driver.ANDARIUM, ear_driver.SPRINGBOARD})
-
 
 class CommandLineTests(unittest.TestCase):
     def dry_run(self, *extra: str) -> tuple[int, dict, Path]:
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
-        out = Path(scratch.name)
+        out = Path(scratch.name) / "run"
         printed = io.StringIO()
         with contextlib.redirect_stdout(printed):
             code = drive_b1.main(
@@ -96,20 +89,32 @@ class CommandLineTests(unittest.TestCase):
             )
         return code, json.loads(printed.getvalue()), out
 
-    def test_a_dry_run_writes_the_step_log_and_names_the_clip_to_cut(self) -> None:
-        code, summary, out = self.dry_run()
+    def test_a_dry_run_writes_private_step_log_and_names_digest_only(self) -> None:
+        code, summary, out = self.dry_run("--capture-device", "SECRET-CAP-ID")
         self.assertEqual(code, 0)
         self.assertEqual(summary["mode"], "dry-run")
         self.assertEqual(summary["clip"]["expect"], "b1-card-handover-zh-hans")
-        steps = ear_clock.read_jsonl(out / "events.jsonl")
+        self.assertNotIn("SECRET-CAP-ID", json.dumps(summary))
+        self.assertTrue(summary["device_digest"].startswith("sha256:"))
+        self.assertEqual(out.stat().st_mode & 0o777, 0o700)
+        events_path = out / "events.jsonl"
+        self.assertEqual(events_path.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn("SECRET-CAP-ID", events_path.read_text(encoding="utf-8"))
+        steps = ear_clock.read_jsonl(events_path)
         self.assertEqual(len(steps), summary["steps"])
         capture = [
             {
                 "kind": "start",
                 "audio_first_pts_ns": steps[0]["t_push_start_mono_ns"],
                 "sample_rate": 1,
+                "run_id": summary["run_id"],
             },
-            {"kind": "end", "host_ns": steps[-1]["t_reply_mono_ns"]},
+            {
+                "kind": "end",
+                "host_ns": steps[-1]["t_reply_mono_ns"],
+                "reason": "stop",
+                "incomplete": False,
+            },
         ]
         window = ear_clock.window_for(
             steps, capture, summary["clip"]["first"], summary["clip"]["through"]

@@ -41,12 +41,14 @@ def fake_synth(text: str, voice: str, words_per_minute: int | None) -> ear_audio
 
 
 class WavTests(unittest.TestCase):
-    def test_write_then_read_round_trips_to_sixteen_bit_precision(self) -> None:
+    def test_write_then_read_round_trips_with_private_mode_0600(self) -> None:
         source = tone(440.0, 0.5)
         with tempfile.TemporaryDirectory() as scratch:
             path = Path(scratch) / "a.wav"
             ear_audio.write_wav(path, source)
+            mode = path.stat().st_mode & 0o777
             back = ear_audio.read_wav(path)
+        self.assertEqual(mode, 0o600)
         self.assertEqual(back.rate, RATE)
         self.assertEqual(len(back.samples), len(source.samples))
         worst = max(abs(a - b) for a, b in zip(source.samples, back.samples, strict=True))
@@ -81,7 +83,9 @@ class MeasureTests(unittest.TestCase):
         self.assertAlmostEqual(ear_audio.rms_dbfs(full.samples), -3.0, delta=0.1)
         self.assertLess(ear_audio.rms_dbfs(ear_audio.silence(1, RATE).samples), -100)
 
-    def test_gate_names_a_silent_capture_and_passes_a_tone(self) -> None:
+    def test_gate_distinguishes_empty_too_short_silent_and_ok(self) -> None:
+        self.assertEqual(ear_audio.gate(ear_audio.silence(0, RATE)).status, "CAPTURE_EMPTY")
+        self.assertEqual(ear_audio.gate(tone(300.0, 0.05)).status, "CAPTURE_TOO_SHORT")
         self.assertEqual(ear_audio.gate(ear_audio.silence(5, RATE)).status, "CAPTURE_SILENT")
         noise_floor = ear_audio.scale(tone(300.0, 2.0), 1e-4)
         self.assertEqual(ear_audio.gate(noise_floor).status, "CAPTURE_SILENT")

@@ -4,13 +4,16 @@
 
 Standard library only. A clip is mono samples in -1..1 at one rate. The
 measurements are the level, the speech bursts and the capture gate: a clip
-that is silent is a failed capture and never reaches a judge.
+that is empty, too short, or silent is a failed capture and never reaches a
+judge.
 """
 
 from __future__ import annotations
 
 import array
+import hashlib
 import math
+import os
 import struct
 import wave
 from dataclasses import dataclass
@@ -25,6 +28,7 @@ FRAME_SECONDS = 0.02
 # minimum is a click, not speech.
 HANG_SECONDS = 0.15
 MIN_BURST_SECONDS = 0.08
+MIN_CLIP_SECONDS = 0.2
 FLOOR_DBFS = -120.0
 
 
@@ -39,7 +43,7 @@ class Audio:
 
     @property
     def seconds(self) -> float:
-        return len(self.samples) / self.rate
+        return len(self.samples) / self.rate if self.rate > 0 else 0.0
 
 
 @dataclass(frozen=True)
@@ -51,10 +55,19 @@ class Burst:
 
 @dataclass(frozen=True)
 class Gate:
-    status: str  # "OK" or "CAPTURE_SILENT"
+    status: str  # "OK", "CAPTURE_EMPTY", "CAPTURE_TOO_SHORT", or "CAPTURE_SILENT"
     rms_dbfs: float
     peak_dbfs: float
     bursts: tuple[Burst, ...]
+
+
+def sha256_file(path: str | Path) -> str:
+    """Hex SHA-256 digest of a file's exact bytes."""
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _decode(raw: bytes, width: int) -> array.array:
@@ -79,9 +92,13 @@ def read_wav(path: str | Path) -> Audio:
     """Read an integer PCM WAV and average its channels to mono."""
     try:
         with wave.open(str(path), "rb") as handle:
+            if handle.getcomptype() != "NONE":
+                raise AudioError(f"{path}: compressed WAV ({handle.getcomptype()})")
             channels = handle.getnchannels()
             width = handle.getsampwidth()
             rate = handle.getframerate()
+            if channels < 1 or rate < 1:
+                raise AudioError(f"{path}: invalid WAV header")
             raw = handle.readframes(handle.getnframes())
     except (wave.Error, EOFError) as error:
         raise AudioError(f"{path}: not a PCM WAV ({error})") from error
@@ -99,14 +116,18 @@ def read_wav(path: str | Path) -> Audio:
 
 
 def write_wav(path: str | Path, audio: Audio) -> None:
-    """Write mono 16-bit PCM; samples beyond full scale are clipped."""
+    """Write mono 16-bit PCM with private mode 0600; samples beyond full scale are clipped."""
     clipped = (max(-1.0, min(1.0, value)) for value in audio.samples)
     raw = b"".join(struct.pack("<h", round(value * 32767.0)) for value in clipped)
-    with wave.open(str(path), "wb") as handle:
-        handle.setnchannels(1)
-        handle.setsampwidth(2)
-        handle.setframerate(audio.rate)
-        handle.writeframes(raw)
+    target = Path(path)
+    fd = os.open(target, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
+    with os.fdopen(fd, "wb") as handle:
+        with wave.open(handle, "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(audio.rate)
+            wav.writeframes(raw)
+    os.chmod(target, 0o600)
 
 
 def _dbfs(power: float) -> float:
@@ -160,11 +181,16 @@ def _burst(audio: Audio, frame: int, first: int, last: int) -> Burst:
 
 
 def gate(audio: Audio) -> Gate:
-    """CAPTURE_SILENT when the clip's level is below SILENT_DBFS or it holds no burst."""
+    """Classify empty, too-short, or silent captures before any judge runs."""
+    if len(audio.samples) == 0:
+        return Gate("CAPTURE_EMPTY", FLOOR_DBFS, FLOOR_DBFS, ())
     level = rms_dbfs(audio.samples)
+    peak = peak_dbfs(audio.samples)
+    if audio.seconds < MIN_CLIP_SECONDS:
+        return Gate("CAPTURE_TOO_SHORT", round(level, 1), round(peak, 1), ())
     bursts = speech_bursts(audio)
     status = "CAPTURE_SILENT" if level < SILENT_DBFS or not bursts else "OK"
-    return Gate(status, round(level, 1), round(peak_dbfs(audio.samples), 1), bursts)
+    return Gate(status, round(level, 1), round(peak, 1), bursts)
 
 
 def silence(seconds: float, rate: int) -> Audio:

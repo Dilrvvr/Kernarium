@@ -1,10 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The judge hands a clip and one neutral question to a backend, and checks what comes back.
-
-A stand-in app-server (`fake_appserver.py`) plays the model's side, so the
-protocol, the hand-over and the refusals are tested without any model.
-"""
+"""The judge hands an anonymous re-encoded PCM clip and one neutral question to a backend."""
 
 from __future__ import annotations
 
@@ -14,6 +10,7 @@ import io
 import json
 import os
 import shlex
+import struct
 import sys
 import tempfile
 import unittest
@@ -97,7 +94,7 @@ class ShapeTests(unittest.TestCase):
     }
 
     def test_a_good_answer_is_normalized_without_problems(self) -> None:
-        answer, problems = ear_judge.validate(self.GOOD)
+        answer, problems = ear_judge.validate(self.GOOD, clip_seconds=2.0)
         self.assertEqual(problems, [])
         self.assertTrue(answer["has_speech"])
         self.assertEqual(answer["utterances"][0]["verbatim_transcript"], "hi")
@@ -119,15 +116,47 @@ class ShapeTests(unittest.TestCase):
                 "utterances": [{**self.GOOD["utterances"][0], "intelligibility": "loud"}],
             },
             "overlap_count": {**self.GOOD, "overlap_count": -1},
+            "disagrees": {
+                **self.GOOD,
+                "overlaps": [{"start_s": 0.1, "end_s": 0.3}],
+                "overlap_count": 0,
+            },
+            "overlaps is missing": {
+                k: v for k, v in self.GOOD.items() if k not in ("overlaps", "overlap_count")
+            },
             "start_s": {
                 **self.GOOD,
                 "utterances": [{**self.GOOD["utterances"][0], "start_s": "0"}],
+            },
+            "finite non-negative": {
+                **self.GOOD,
+                "utterances": [
+                    {**self.GOOD["utterances"][0], "start_s": float("nan"), "end_s": 1.0}
+                ],
+            },
+            "end_s is not a finite": {
+                **self.GOOD,
+                "utterances": [
+                    {**self.GOOD["utterances"][0], "start_s": 0.0, "end_s": float("inf")}
+                ],
+            },
+            "before start_s": {
+                **self.GOOD,
+                "utterances": [{**self.GOOD["utterances"][0], "start_s": 0.8, "end_s": 0.2}],
             },
         }
         for wanted, answer in cases.items():
             _, problems = ear_judge.validate(answer)
             self.assertTrue(any(wanted in item for item in problems), (wanted, problems))
         self.assertEqual(ear_judge.validate([])[1], ["the answer is not a JSON object"])
+
+    def test_times_exceeding_clip_duration_are_flagged(self) -> None:
+        late = {
+            **self.GOOD,
+            "utterances": [{**self.GOOD["utterances"][0], "start_s": 0.0, "end_s": 20.0}],
+        }
+        _, problems = ear_judge.validate(late, clip_seconds=2.0)
+        self.assertTrue(any("exceeds clip duration" in p for p in problems), problems)
 
     def test_json_is_found_inside_a_fence_or_a_sentence(self) -> None:
         self.assertEqual(ear_judge.extract_json('```json\n{"a": 1}\n```'), {"a": 1})
@@ -152,8 +181,16 @@ class EnvironmentTests(unittest.TestCase):
 
 
 class AppServerBackendTests(JudgeBase):
+    def _with_list_label(self, marker: bytes = b"test label only\0") -> Path:
+        raw = self.clip.read_bytes()
+        data = b"INFOINAM" + struct.pack("<I", len(marker)) + marker
+        listed = raw + b"LIST" + struct.pack("<I", len(data)) + data
+        target = self.scratch / "labeled.wav"
+        target.write_bytes(listed[:4] + struct.pack("<I", len(listed) - 8) + listed[8:])
+        return target
+
     def test_the_clip_is_handed_as_one_local_audio_item_under_an_anonymous_name(self) -> None:
-        code, judgement, _ = run_judge(self.clip, "ok")
+        code, judgement, _ = run_judge(self.clip, "ok", "--run-id", "r1", "--step", "s1")
         self.assertEqual(code, 0)
         notes = json.loads(judgement["notes"])
         self.assertEqual(notes["audio_items"], 1)
@@ -164,6 +201,50 @@ class AppServerBackendTests(JudgeBase):
         self.assertFalse(notes["prompt_mentions_expectation"])
         self.assertEqual(judgement["meta"]["backend"], "appserver")
         self.assertEqual(judgement["meta"]["tool_calls"], 0)
+        self.assertEqual(judgement["meta"]["clip_sha256"], ear_audio.sha256_file(self.clip))
+        self.assertEqual(judgement["meta"]["run_id"], "r1")
+        self.assertEqual(judgement["meta"]["step"], "s1")
+
+    def test_list_metadata_label_is_stripped_before_appserver_and_command(self) -> None:
+        marker = b"test label only\0"
+        labeled = self._with_list_label(marker)
+        out = self.scratch / "sanitized.wav"
+        ear_judge.reencode_anonymous_pcm_wav(labeled, out)
+        self.assertNotIn(marker, out.read_bytes())
+        self.assertEqual(out.stat().st_mode & 0o777, 0o600)
+        # Command backend receives the sanitized anonymous clip too.
+        script = self.scratch / "check_wrapper.py"
+        answer = json.dumps(ShapeTests.GOOD)
+        script.write_text(
+            f"import pathlib, sys\n"
+            f"p = pathlib.Path(sys.argv[1])\n"
+            f"assert p.name == 'clip.wav'\n"
+            f"assert {marker!r} not in p.read_bytes()\n"
+            f"print({answer!r})\n"
+        )
+        command = shlex.join([sys.executable, "-B", str(script), "{clip}"])
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = ear_judge.main(
+                ["--clip", str(labeled), "--backend", "command", "--command", command]
+            )
+        self.assertEqual(code, 0)
+
+    def test_missing_appserver_executable_returns_exit_backend(self) -> None:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = ear_judge.main(
+                [
+                    "--clip",
+                    str(self.clip),
+                    "--backend",
+                    "appserver",
+                    "--appserver-command",
+                    str(self.scratch / "no-such-binary"),
+                ]
+            )
+        self.assertEqual(code, ear_judge.EXIT_BACKEND)
+        self.assertIn("cannot start appserver", err.getvalue())
 
     def test_no_credential_reaches_the_server(self) -> None:
         with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "not-a-key", "SOME_TOKEN": "x"}):
@@ -177,10 +258,11 @@ class AppServerBackendTests(JudgeBase):
         self.assertEqual(judgement["notes"], "approval refused")
         self.assertEqual(judgement["meta"]["requests_refused"], 1)
 
-    def test_a_tool_call_is_counted(self) -> None:
-        code, judgement, _ = run_judge(self.clip, "tool")
-        self.assertEqual(code, 0)
-        self.assertEqual(judgement["meta"]["tool_calls"], 1)
+    def test_a_tool_call_discards_the_answer(self) -> None:
+        code, judgement, err = run_judge(self.clip, "tool")
+        self.assertEqual(code, ear_judge.EXIT_BACKEND)
+        self.assertEqual(judgement, {})
+        self.assertIn("tool", err)
 
     def test_an_answer_in_a_fence_is_accepted(self) -> None:
         code, judgement, _ = run_judge(self.clip, "fence")
@@ -216,7 +298,9 @@ class CommandBackendTests(JudgeBase):
     def test_a_wrapper_gets_the_clip_path_and_its_stdout_is_the_answer(self) -> None:
         answer = json.dumps(ShapeTests.GOOD)
         script = self.scratch / "wrapper.py"
-        script.write_text(f"import sys\nassert sys.argv[1].endswith('.wav')\nprint({answer!r})\n")
+        script.write_text(
+            f"import sys\nassert sys.argv[1].endswith('clip.wav')\nprint({answer!r})\n"
+        )
         command = shlex.join([sys.executable, "-B", str(script), "{clip}"])
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
@@ -224,7 +308,9 @@ class CommandBackendTests(JudgeBase):
                 ["--clip", str(self.clip), "--backend", "command", "--command", command]
             )
         self.assertEqual(code, 0)
-        self.assertEqual(json.loads(out.getvalue())["meta"]["backend"], "command")
+        parsed = json.loads(out.getvalue())
+        self.assertEqual(parsed["meta"]["backend"], "command")
+        self.assertEqual(parsed["meta"]["clip_sha256"], ear_audio.sha256_file(self.clip))
 
     def test_a_missing_clip_is_a_usage_error(self) -> None:
         err = io.StringIO()

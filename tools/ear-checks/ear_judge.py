@@ -2,11 +2,12 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Ask a model that can hear to describe one sound clip, and print its answer as JSON.
 
-The judge is blind by construction. It gets the clip and one fixed neutral
-question (`PROMPT`) and nothing else: no expected sentence, no name of the
-check, no video, and a clip name that says nothing. Whether the answer is the
-right one is decided afterwards by `ear_compare.py`, which holds the
-expectation; this file does not import it.
+The judge is blind by construction. It gets a freshly re-encoded anonymous PCM
+copy of the clip (all container metadata such as LIST/INFO stripped) and one
+fixed neutral question (`PROMPT`) and nothing else: no expected sentence, no
+name of the check, no video, and a clip name that says nothing. Whether the
+answer is the right one is decided afterwards by `ear_compare.py`, which holds
+the expectation; this file does not import it.
 
     ear_judge.py --clip sample.wav --backend appserver --appserver-command "<codex> app-server ..."
     ear_judge.py --clip sample.wav --backend command --command "<script> {clip}"
@@ -17,29 +18,34 @@ Backends (`BACKENDS`; a new one is one function and one entry there):
   thread, one turn whose input is the question and the clip as a `localAudio`
   item. The server runs with an empty scratch folder as its working directory,
   every request it makes of the client (an approval, a question) is refused,
-  and it receives an allow-listed environment only. No key of any kind is
-  passed on: the server uses the sign-in its own home holds, and the command
-  line (permission profile, home folder, extra options) is the caller's.
-- `command`: any program that takes the clip's path in place of `{clip}` and
-  prints the model's answer; for a model reached through a wrapper.
+  any tool call discards the answer, and it receives an allow-listed
+  environment only. No key of any kind is passed on: the server uses the
+  sign-in its own home holds, and the command line (permission profile, home
+  folder, extra options) is the caller's.
+- `command`: any program that takes the anonymous re-encoded clip's path in
+  place of `{clip}` and prints the model's answer; for a model reached through
+  a wrapper.
 
 The answer is checked against the shape in `validate`. Exit status: 0 answer
-valid, 2 usage, 3 the backend gave no answer, 4 the answer is not the shape.
+valid, 2 usage, 3 the backend gave no usable answer (or used a tool), 4 the
+answer is not the shape.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import math
 import os
 import queue
 import shlex
-import shutil
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import wave
 from pathlib import Path
 from typing import Any
 
@@ -66,6 +72,8 @@ INTELLIGIBILITY = ("clear", "muffled", "garbled", "unintelligible")
 # The only variables a spawned agent receives. Credentials are not among them.
 ENVIRONMENT_ALLOW = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "TERM", "SHELL")
 MAX_CLIP_BYTES = 15 * 1024 * 1024
+MAX_RESPONSE_LINE_BYTES = 1024 * 1024
+MAX_RESPONSE_TOTAL_BYTES = 4 * 1024 * 1024
 EXIT_USAGE, EXIT_BACKEND, EXIT_SHAPE = 2, 3, 4
 
 
@@ -79,6 +87,65 @@ def allowed_environment(source: dict[str, str] | None = None) -> dict[str, str]:
     return {name: source[name] for name in ENVIRONMENT_ALLOW if name in source}
 
 
+def _private_write_text(path: Path, text: str) -> None:
+    fd = os.open(path, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    os.chmod(path, 0o600)
+
+
+def _private_open_text(path: Path):
+    fd = os.open(path, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
+    return os.fdopen(fd, "w", encoding="utf-8")
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def reencode_anonymous_pcm_wav(source: Path, dest: Path) -> tuple[str, str, float]:
+    """Re-encode validated PCM frames into a minimal anonymous WAV (mode 0600).
+
+    Drops every non-PCM chunk (LIST/INFO/INAM/id3/bext/trailing data) so no
+    embedded label or path can reach any backend. Returns
+    `(source_sha256, pcm_sha256, duration_s)`.
+    """
+    source_sha = _sha256_file(source)
+    if source.stat().st_size > MAX_CLIP_BYTES:
+        raise BackendError(f"the clip is over {MAX_CLIP_BYTES} bytes")
+    try:
+        with wave.open(str(source), "rb") as reader:
+            if reader.getcomptype() != "NONE":
+                raise BackendError(f"clip is not uncompressed PCM ({reader.getcomptype()})")
+            channels = reader.getnchannels()
+            width = reader.getsampwidth()
+            rate = reader.getframerate()
+            frames = reader.getnframes()
+            if channels < 1 or width not in (1, 2, 3, 4) or rate < 1:
+                raise BackendError("clip has an unsupported PCM format")
+            raw = reader.readframes(frames)
+    except (wave.Error, EOFError, OSError) as error:
+        raise BackendError(f"clip is not a valid PCM WAV: {error}") from error
+    pcm_sha = hashlib.sha256(raw).hexdigest()
+    actual_frames = len(raw) // (channels * width)
+    duration_s = actual_frames / rate
+    fd = os.open(dest, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
+    with os.fdopen(fd, "wb") as handle:
+        with wave.open(handle, "wb") as writer:
+            writer.setnchannels(channels)
+            writer.setsampwidth(width)
+            writer.setframerate(rate)
+            writer.writeframes(raw)
+    os.chmod(dest, 0o600)
+    if dest.stat().st_size > MAX_CLIP_BYTES:
+        raise BackendError(f"the sanitized clip is over {MAX_CLIP_BYTES} bytes")
+    return source_sha, pcm_sha, duration_s
+
+
 def extract_json(text: str) -> Any:
     """The first JSON object in text, tolerating a fence or a sentence around it."""
     start = text.find("{")
@@ -88,11 +155,41 @@ def extract_json(text: str) -> Any:
     return json.loads(text[start : end + 1])
 
 
-def _number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+def _finite_number(value: Any) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(float(value))
+    )
 
 
-def validate(answer: Any) -> tuple[dict[str, Any], list[str]]:
+def _check_interval(
+    item: dict[str, Any], label: str, clip_seconds: float | None, problems: list[str]
+) -> tuple[float | None, float | None]:
+    start = item.get("start_s")
+    end = item.get("end_s")
+    if start is None or not _finite_number(start) or float(start) < 0:
+        problems.append(f"{label}.start_s is not a finite non-negative number")
+        start_f = None
+    else:
+        start_f = float(start)
+    if end is None or not _finite_number(end) or float(end) < 0:
+        problems.append(f"{label}.end_s is not a finite non-negative number")
+        end_f = None
+    else:
+        end_f = float(end)
+    if start_f is not None and end_f is not None and end_f < start_f:
+        problems.append(f"{label}.end_s is before start_s")
+    if clip_seconds is not None:
+        upper = clip_seconds + 1.0
+        if start_f is not None and start_f > upper:
+            problems.append(f"{label}.start_s exceeds clip duration")
+        if end_f is not None and end_f > upper:
+            problems.append(f"{label}.end_s exceeds clip duration")
+    return start_f, end_f
+
+
+def validate(answer: Any, clip_seconds: float | None = None) -> tuple[dict[str, Any], list[str]]:
     """The answer in the shape the comparator reads, and the problems found with it."""
     problems: list[str] = []
     if not isinstance(answer, dict):
@@ -115,13 +212,11 @@ def validate(answer: Any) -> tuple[dict[str, Any], list[str]]:
             problems.append(f"utterances[{index}] has no language")
         if not isinstance(text, str):
             problems.append(f"utterances[{index}] has no verbatim_transcript")
-        for key in ("start_s", "end_s"):
-            if key in item and not _number(item[key]):
-                problems.append(f"utterances[{index}].{key} is not a number")
+        start_f, end_f = _check_interval(item, f"utterances[{index}]", clip_seconds, problems)
         cleaned.append(
             {
-                "start_s": item.get("start_s"),
-                "end_s": item.get("end_s"),
+                "start_s": start_f,
+                "end_s": end_f,
                 "language": language if isinstance(language, str) else "",
                 "speaker_id": str(item.get("speaker_id", "")),
                 "verbatim_transcript": text if isinstance(text, str) else "",
@@ -130,19 +225,40 @@ def validate(answer: Any) -> tuple[dict[str, Any], list[str]]:
         )
         if cleaned[-1]["intelligibility"] not in INTELLIGIBILITY:
             problems.append(f"utterances[{index}].intelligibility is not one of {INTELLIGIBILITY}")
-    overlaps = answer.get("overlaps", [])
-    if not isinstance(overlaps, list):
+    if "overlaps" not in answer:
+        problems.append("overlaps is missing")
+        overlaps_raw: list[Any] = []
+    elif not isinstance(answer["overlaps"], list):
         problems.append("overlaps is not a list")
-        overlaps = []
-    count = answer.get("overlap_count", len(overlaps))
-    if not isinstance(count, int) or isinstance(count, bool) or count < 0:
-        problems.append("overlap_count is not a count")
+        overlaps_raw = []
+    else:
+        overlaps_raw = answer["overlaps"]
+    cleaned_overlaps = []
+    for index, overlap in enumerate(overlaps_raw):
+        if not isinstance(overlap, dict):
+            problems.append(f"overlaps[{index}] is not an object")
+            continue
+        start_f, end_f = _check_interval(overlap, f"overlaps[{index}]", clip_seconds, problems)
+        cleaned_overlaps.append({"start_s": start_f, "end_s": end_f})
+    if "overlap_count" not in answer:
+        problems.append("overlap_count is missing")
         count = 0
+    else:
+        raw_count = answer["overlap_count"]
+        if not isinstance(raw_count, int) or isinstance(raw_count, bool) or raw_count < 0:
+            problems.append("overlap_count is not a count")
+            count = 0
+        else:
+            count = raw_count
+            if count != len(overlaps_raw):
+                problems.append(
+                    f"overlap_count ({count}) disagrees with overlaps ({len(overlaps_raw)})"
+                )
     notes = answer.get("notes", "")
     normalized = {
         "has_speech": has_speech is True,
         "utterances": cleaned,
-        "overlaps": overlaps,
+        "overlaps": cleaned_overlaps,
         "overlap_count": count,
         "notes": notes if isinstance(notes, str) else "",
     }
@@ -160,18 +276,25 @@ class RpcSession:
         self.turn_error = ""
         self._turn_id = ""
         self._next = 0
+        self._bytes_read = 0
         self._lines: queue.Queue[dict | None] = queue.Queue()
-        self._events = events.open("w", encoding="utf-8") if events else None
-        self._proc = subprocess.Popen(
-            argv,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            bufsize=1,
-            cwd=workdir,
-            env=allowed_environment(),
-        )
+        self._events = _private_open_text(events) if events else None
+        try:
+            self._proc = subprocess.Popen(
+                argv,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                bufsize=1,
+                cwd=workdir,
+                env=allowed_environment(),
+            )
+        except OSError as error:
+            if self._events:
+                self._events.close()
+                self._events = None
+            raise BackendError(f"cannot start appserver {argv[0]}: {error}") from error
         threading.Thread(target=self._read, daemon=True).start()
 
     def _log(self, line: str) -> None:
@@ -182,6 +305,12 @@ class RpcSession:
     def _read(self) -> None:
         assert self._proc.stdout is not None
         for line in self._proc.stdout:
+            encoded = len(line.encode("utf-8", errors="replace"))
+            self._bytes_read += encoded
+            if encoded > MAX_RESPONSE_LINE_BYTES or self._bytes_read > MAX_RESPONSE_TOTAL_BYTES:
+                self._lines.put({"__ear_error__": "server response exceeded size bound"})
+                self._lines.put(None)
+                return
             line = line.strip()
             if not line:
                 continue
@@ -248,6 +377,8 @@ class RpcSession:
                 continue
             if message is None:
                 raise BackendError("the server closed its output")
+            if "__ear_error__" in message:
+                raise BackendError(str(message["__ear_error__"]))
             return message
 
     def run_turn(self, thread_id: str, params: dict, deadline: float) -> None:
@@ -264,8 +395,8 @@ class RpcSession:
     def close(self, grace_s: float = 5.0) -> None:
         """End the server: close its input, give it `grace_s` to leave, then kill it."""
         try:
-            assert self._proc.stdin is not None
-            self._proc.stdin.close()
+            if self._proc.stdin is not None:
+                self._proc.stdin.close()
         except OSError:
             pass
         try:
@@ -287,20 +418,18 @@ def ask_appserver(
     timeout_s: float,
     events: Path | None,
 ) -> tuple[str, dict[str, Any]]:
-    """Send the prompt and the clip to `codex app-server`; return its text and what the run did."""
+    """Send the prompt and an anonymous re-encoded PCM clip to `codex app-server`."""
     options = dict(configs)
     unknown = sorted(set(options) - set(APPSERVER_CONFIG))
     if unknown:
         raise BackendError(f"no such appserver option: {', '.join(unknown)}")
-    if clip.stat().st_size > MAX_CLIP_BYTES:
-        raise BackendError(f"the clip is over {MAX_CLIP_BYTES} bytes")
     started = time.monotonic()
     deadline = started + timeout_s
     with tempfile.TemporaryDirectory(prefix="ear-judge-") as scratch:
+        os.chmod(scratch, 0o700)
         workdir = os.path.realpath(scratch)
-        # The model sees an anonymous name in an otherwise empty folder.
-        handed = os.path.join(workdir, "clip.wav")
-        shutil.copyfile(clip, handed)
+        handed = Path(workdir) / "clip.wav"
+        source_sha, pcm_sha, duration_s = reencode_anonymous_pcm_wav(clip, handed)
         command = [part.replace("{workdir}", workdir) for part in argv]
         session = RpcSession(command, workdir, events)
         failed = True
@@ -324,7 +453,7 @@ def ask_appserver(
             turn_params: dict[str, Any] = {
                 "input": [
                     {"type": "text", "text": PROMPT},
-                    {"type": "localAudio", "path": handed},
+                    {"type": "localAudio", "path": str(handed)},
                 ]
             }
             if "effort" in options:
@@ -337,10 +466,15 @@ def ask_appserver(
                 for kind, n in session.items.items()
                 if kind not in ("userMessage", "agentMessage", "reasoning")
             )
+            if tools > 0:
+                raise BackendError(f"the model used {tools} tool(s); answer discarded")
             meta = {
                 "turn_status": session.turn_status,
                 "tool_calls": tools,
                 "requests_refused": session.refused,
+                "clip_sha256": source_sha,
+                "pcm_sha256": pcm_sha,
+                "clip_seconds": round(duration_s, 3),
             }
             text = session.final
             failed = False
@@ -351,24 +485,39 @@ def ask_appserver(
 
 
 def ask_command(argv: list[str], clip: Path, timeout_s: float) -> tuple[str, dict[str, Any]]:
-    """Run a wrapper program with the clip's path; its stdout is the answer."""
-    command = [part.replace("{clip}", str(clip)) for part in argv]
+    """Run a wrapper program with the anonymous re-encoded clip; its stdout is the answer."""
     started = time.monotonic()
-    try:
-        done = subprocess.run(
-            command,
-            capture_output=True,
-            text=True,
-            timeout=timeout_s,
-            env=allowed_environment(),
-            stdin=subprocess.DEVNULL,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise BackendError(f"{argv[0]}: {error}") from error
-    if done.returncode != 0:
-        raise BackendError(f"{argv[0]} ended with status {done.returncode}")
-    return done.stdout, {"seconds": round(time.monotonic() - started, 1)}
+    with tempfile.TemporaryDirectory(prefix="ear-judge-") as scratch:
+        os.chmod(scratch, 0o700)
+        workdir = os.path.realpath(scratch)
+        handed = Path(workdir) / "clip.wav"
+        source_sha, pcm_sha, duration_s = reencode_anonymous_pcm_wav(clip, handed)
+        command = [part.replace("{clip}", str(handed)) for part in argv]
+        try:
+            done = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                timeout=timeout_s,
+                cwd=workdir,
+                env=allowed_environment(),
+                stdin=subprocess.DEVNULL,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise BackendError(f"{argv[0]}: {error}") from error
+        if done.returncode != 0:
+            raise BackendError(f"{argv[0]} ended with status {done.returncode}")
+        if len(done.stdout.encode("utf-8", errors="replace")) > MAX_RESPONSE_TOTAL_BYTES:
+            raise BackendError(f"{argv[0]} response exceeded size bound")
+        meta = {
+            "tool_calls": 0,
+            "clip_sha256": source_sha,
+            "pcm_sha256": pcm_sha,
+            "clip_seconds": round(duration_s, 3),
+            "seconds": round(time.monotonic() - started, 1),
+        }
+        return done.stdout, meta
 
 
 def run_backend(options: argparse.Namespace, clip: Path) -> tuple[str, dict[str, Any]]:
@@ -405,6 +554,8 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
         metavar="NAME=VALUE",
         help=f"an option of the appserver backend: {', '.join(APPSERVER_CONFIG)}",
     )
+    parser.add_argument("--run-id", help="bind the judgement to this run identifier")
+    parser.add_argument("--step", help="bind the judgement to this step identifier")
     parser.add_argument("--timeout", type=float, default=300.0, help="seconds for the whole ask")
     parser.add_argument("--events", type=Path, help="write the server's protocol lines here")
     parser.add_argument("--raw", type=Path, help="also write the model's raw answer text here")
@@ -432,16 +583,20 @@ def main(argv: list[str]) -> int:
         print(f"ear_judge: {error}", file=sys.stderr)
         return EXIT_BACKEND
     if options.raw:
-        options.raw.write_text(text, encoding="utf-8")
+        _private_write_text(options.raw, text)
     try:
         answer = extract_json(text)
     except ValueError as error:
         print(f"ear_judge: {error}: {text[:300]!r}", file=sys.stderr)
         return EXIT_SHAPE
-    judgement, problems = validate(answer)
+    judgement, problems = validate(answer, clip_seconds=meta.get("clip_seconds"))
     if problems:
         print("ear_judge: the answer has the wrong shape: " + "; ".join(problems), file=sys.stderr)
         return EXIT_SHAPE
+    if options.run_id:
+        meta["run_id"] = options.run_id
+    if options.step:
+        meta["step"] = options.step
     judgement["meta"] = {"backend": options.backend, **meta}
     print(json.dumps(judgement, ensure_ascii=False, indent=2))
     return 0
