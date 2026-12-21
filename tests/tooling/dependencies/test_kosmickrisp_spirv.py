@@ -17,6 +17,8 @@ import tempfile
 import unittest
 import zlib
 
+sys.path.append(str(Path(__file__).resolve().parents[1] / "kernarium"))
+import automation_shards  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 GENERATOR = REPO_ROOT / "dependencies/kosmickrisp-spirv/generate.py"
@@ -347,4 +349,4 @@ class KosmicKrispSpirvParserTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    automation_shards.main()

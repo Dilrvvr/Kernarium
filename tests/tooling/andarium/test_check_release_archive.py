@@ -27,12 +27,15 @@ from __future__ import annotations
 
 __import__("sys").dont_write_bytecode = True
 
+import importlib.util  # noqa: E402
+import io  # noqa: E402
 import plistlib
 import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+import traceback  # noqa: E402
 import unittest
 from pathlib import Path
 
@@ -49,7 +52,8 @@ USAGE_KEY = "NSBluetoothAlwaysUsageDescription"
 USAGE_TEXT = "Fixture text of the Bluetooth prompt."
 
 
-def run(app: Path, *options: str) -> subprocess.CompletedProcess[str]:
+def run_command(app: Path, *options: str) -> subprocess.CompletedProcess[str]:
+    """The script as the build phase starts it: a process of its own."""
     return subprocess.run(
         [sys.executable, "-B", str(SCRIPT), *options, str(app)],
         check=False,
@@ -58,6 +62,52 @@ def run(app: Path, *options: str) -> subprocess.CompletedProcess[str]:
         text=True,
         timeout=120,
     )
+
+
+def script_module():
+    spec = importlib.util.spec_from_file_location("check_release_archive", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+CHECK = script_module()
+
+
+def run(app: Path, *options: str) -> subprocess.CompletedProcess[str]:
+    """The script's main() with the command line of `run_command`, and what it reports.
+
+    The result carries the exit status the interpreter would report and the
+    script's two streams: a script that exits with a message reports status 1
+    and prints it, and an uncaught exception reports status 1 and prints its
+    traceback. The cases run the script more than a thousand times, a process
+    each would spend most of its time starting Python; `CommandLine` runs it as
+    a command.
+    """
+    streams = [io.TextIOWrapper(io.BytesIO(), encoding="utf-8") for _ in range(2)]
+    saved = sys.argv, sys.stdout, sys.stderr
+    sys.argv = [str(SCRIPT), *options, str(app)]
+    sys.stdout, sys.stderr = streams
+    status = 0
+    try:
+        try:
+            status = CHECK.main()
+        except SystemExit as stop:
+            if isinstance(stop.code, int) or stop.code is None:
+                status = stop.code or 0
+            else:
+                print(stop.code, file=sys.stderr)
+                status = 1
+        except Exception:  # noqa: BLE001 - the traceback is what a command would report
+            traceback.print_exc()
+            status = 1
+        for stream in streams:
+            stream.flush()
+    finally:
+        sys.argv, sys.stdout, sys.stderr = saved
+    out, err = (stream.buffer.getvalue().decode("utf-8") for stream in streams)
+    return subprocess.CompletedProcess([sys.executable, str(SCRIPT)], status, out, err)
 
 
 class Fixtures(unittest.TestCase):
@@ -90,17 +140,48 @@ class Fixtures(unittest.TestCase):
         done = run(app)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
-    def refuses(self, app: Path, expect: str) -> None:
+    def refuses(self, app: Path, expect: str) -> subprocess.CompletedProcess[str]:
         done = run(app)
         self.assertNotEqual(done.returncode, 0, done.stdout)
         self.assertIn(expect, done.stderr)
         self.assertNotIn("App Store", done.stdout + done.stderr)
         self.assertNotIn("Traceback", done.stderr)
+        return done
 
     def refuses_alone(self, app: Path, expect: str) -> None:
         """Refused for `expect` and for nothing else: one line."""
-        self.refuses(app, expect)
-        self.assertEqual(len(run(app).stderr.strip().splitlines()), 1, run(app).stderr)
+        done = self.refuses(app, expect)
+        self.assertEqual(len(done.stderr.strip().splitlines()), 1, done.stderr)
+
+
+class CommandLine(Fixtures):
+    """The script as the build phase runs it, a command: its status and its two streams."""
+
+    def test_a_bundle_that_passes_is_ready_to_archive_and_exits_zero(self) -> None:
+        done = run_command(self.app())
+        self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
+        self.assertIn("ready to archive", done.stdout)
+
+    def test_a_refusal_exits_nonzero_and_says_why_on_standard_error(self) -> None:
+        done = run_command(self.app(**{HANDLE_KEY: "with space"}))
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(HANDLE_KEY, done.stderr)
+        self.assertNotIn("ready to archive", done.stdout)
+        self.assertNotIn("Traceback", done.stderr)
+
+    def test_the_command_and_the_in_process_run_agree(self) -> None:
+        for app in (self.app(), self.app(**{HANDLE_KEY: "with space"}), self.root / "missing"):
+            with self.subTest(app=app.name):
+                command, inside = run_command(app), run(app)
+                self.assertEqual(
+                    (command.returncode, command.stdout, command.stderr),
+                    (inside.returncode, inside.stdout, inside.stderr),
+                )
+
+    def test_a_configuration_the_script_does_not_know_is_a_usage_error(self) -> None:
+        done = run_command(self.app(), "--configuration", "Nonsense")
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("--configuration", done.stderr)
 
 
 class FollowXHandle(Fixtures):

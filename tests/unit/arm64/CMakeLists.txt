@@ -156,6 +156,16 @@ uml_add_arm64_unit_test(a32_host WITHOUT_HARNESS OBJECTS ${UML_ARM64_RUNTIME_TES
 # T32, and the key-aware validation of a translation's saved guest units.
 uml_add_arm64_header_test(a32_guest_key)
 
+# What the illegal-instruction handler of rewritten code keeps of the
+# disposition SIGILL had, and the calls that put it over that disposition,
+# against a stand-in for the signal calls.
+uml_add_arm64_header_test(aot_displaced_disposition)
+
+# The slot of an active entry of rewritten code and the handler's choice of
+# the entry a fault belongs to: the reach of a frame, the CpuState, and the
+# nearest of several frames.
+uml_add_arm64_header_test(aot_active_entries)
+
 # The AArch32 decoder: its generated table, the IT rules, the profile's gates
 # and the operands of the Decode pseudocode, against the generator's
 # independent answers and LLVM MC on stored samples, and its prefix tables
