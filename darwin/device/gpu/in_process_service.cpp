@@ -518,7 +518,8 @@ private:
             display_ = display;
         }
         return makeGpuVhostUserServer(
-            std::move(display), options_.vncBindAddress, options_.dotsPerInch);
+            std::move(display), options_.vncBindAddress, options_.dotsPerInch,
+            false, options_.parkBusyContexts);
 #endif
     }
 

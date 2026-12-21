@@ -105,6 +105,18 @@ def manifest_tree(variant: str, debuggable: bool = False) -> binary_xml.Element:
     )
 
 
+#: The compiler options of each ABI a library can be built for: the target, and the options of C++ and of assembly
+#: sources that the target needs.
+ARCHITECTURES = {
+    "armv7": (
+        "armv7-linux-androideabi",
+        ("-march=armv7-a", "-mthumb", "-mfloat-abi=softfp"),
+        ("-march=armv7-a",),
+    ),
+    "arm64": ("aarch64-linux-android", (), ()),
+}
+
+
 def compile_library(
     sources: tuple[pathlib.Path, ...],
     destination: pathlib.Path,
@@ -114,12 +126,14 @@ def compile_library(
     lld: str,
     needed: tuple[str, ...] = ("libc.so",),
     include: pathlib.Path = OVERLAY,
+    architecture: str = "armv7",
 ) -> pathlib.Path:
-    """Builds a freestanding armv7 (Thumb) shared library from C++ sources that include no platform header (and the
-    assembly files next to them).
+    """Builds a freestanding shared library (armv7 Thumb unless `architecture` says arm64) from C++ sources that
+    include no platform header (and the assembly files next to them).
     The library names `needed` become its DT_NEEDED entries: bionic resolves a library's undefined symbols
     only in the libraries it names (and the program's), and the host has no copies of them to link against,
     so each is linked as an empty stand-in of that soname."""
+    target, cxx_options, assembly_options = ARCHITECTURES[architecture]
     scratch = pathlib.Path(tempfile.mkdtemp(prefix="uml-oldapp-lib-"))
     try:
         empty = scratch / "empty.cpp"
@@ -128,8 +142,8 @@ def compile_library(
         subprocess.run(
             [
                 clang,
-                "--target=armv7-linux-androideabi",
-                "-march=armv7-a",
+                f"--target={target}",
+                *assembly_options,
                 "-c",
                 str(empty),
                 "-o",
@@ -161,8 +175,8 @@ def compile_library(
             if source.suffix == ".S":
                 command = [
                     clang,
-                    "--target=armv7-linux-androideabi",
-                    "-march=armv7-a",
+                    f"--target={target}",
+                    *assembly_options,
                     "-Werror",
                     f"-I{include}",
                     "-c",
@@ -173,10 +187,8 @@ def compile_library(
             else:
                 command = [
                     clang,
-                    "--target=armv7-linux-androideabi",
-                    "-march=armv7-a",
-                    "-mthumb",
-                    "-mfloat-abi=softfp",
+                    f"--target={target}",
+                    *cxx_options,
                     "-std=c++20",
                     "-ffreestanding",
                     "-fPIC",

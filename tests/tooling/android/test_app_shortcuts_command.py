@@ -14,7 +14,8 @@ exercised by the runner on an image.
 The test also runs the Java rows on copies of the sources with one rule removed at a time (the escaping, a bound,
 the launch refusal, the grammar, the digest's inputs, each check of the renderer's PNG, a renderer that is missing
 or gone, the deadlines, the child process's drain and reaping), and requires the rows named here to fail: a row that
-cannot tell the rule from its absence is no row. The Android glue (AndroidPlatform) cannot run on a JVM: what it must
+cannot tell the rule from its absence is no row. A copy runs those rows alone, which is all that judges it (each row
+starts from nothing an earlier row left). The Android glue (AndroidPlatform) cannot run on a JVM: what it must
 not do (take a substitute for a lookup that failed, read the manifest's enabled flag, use the wall clock, read a label
 for the device's own configuration, add resource files its own way, leave the image's build time out of a built-in
 application's icon key, kill a child by anything but its pid, draw or decode anything of an application's) and how it
@@ -47,8 +48,10 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Sequence  # noqa: E402
 
 import jdk_requirement  # noqa: E402
+import mutation_shards  # noqa: E402
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[2]
@@ -1860,11 +1863,21 @@ def check_leftover_detection() -> int:
     return 0
 
 
+#: javac's own JVM, which is most of what it costs on sources this small, runs in its first compiler tier only: a
+#: third of the processor time, the same classes. The test's JVM keeps the defaults: its rows are timed.
+JAVAC_JVM_OPTIONS = ("-J-XX:TieredStopAtLevel=1",)
+
+
 def compile_and_run(
-    javac: str, java: str, scratch: pathlib.Path, sources: list[pathlib.Path]
+    javac: str,
+    java: str,
+    scratch: pathlib.Path,
+    sources: list[pathlib.Path],
+    rows: Sequence[str] = (),
 ) -> tuple[int, str, list[str]]:
-    """Compiles the sources and the test and runs it: (status, output, problems). The test's rows start real
-    processes; the problems are those of run_owned (processes still alive when it has ended, which are ended)."""
+    """Compiles the sources and the test and runs it: (status, output, problems). `rows` names the rows to run,
+    none is all. The test's rows start real processes; the problems are those of run_owned (processes still alive
+    when it has ended, which are ended)."""
     classes = scratch / "classes"
     if classes.exists():
         shutil.rmtree(classes)
@@ -1872,6 +1885,7 @@ def compile_and_run(
     compiled = subprocess.run(
         [
             javac,
+            *JAVAC_JVM_OPTIONS,
             "-Xlint:all",
             "-Werror",
             "-encoding",
@@ -1890,6 +1904,13 @@ def compile_and_run(
     )
     if compiled.returncode != 0:
         return -1, f"javac:\n{compiled.stdout}", []
+    return run_test(java, classes, rows)
+
+
+def run_test(
+    java: str, classes: pathlib.Path, rows: Sequence[str] = ()
+) -> tuple[int, str, list[str]]:
+    """Runs the compiled test, on the rows named or on all of them: (status, output, problems of run_owned)."""
     return run_owned(
         [
             java,
@@ -1898,9 +1919,27 @@ def compile_and_run(
             "-cp",
             str(classes),
             "com.kernarium.apps.AppsCommandTest",
+            *rows,
         ],
         120,
     )
+
+
+def row_filter_problems(java: str, classes: pathlib.Path, output: str) -> list[str]:
+    """What a run of the test on named rows must do for a mutant to be judged on those rows alone: run exactly the
+    rows named, in the test's own order, as the full run did, and end in PASS; and fail on a name that is no row."""
+    full = re.findall(r"^ok [a-z0-9-]+$", output, re.MULTILINE)
+    chosen = [full[0], full[len(full) // 2], full[-1]]
+    status, text, left = run_test(java, classes, [line.split()[1] for line in reversed(chosen)])
+    problems = []
+    if status != 0 or left or text.splitlines() != [*chosen, "PASS"]:
+        problems.append(
+            f"rows named on the command line are not run alone, in order: {text!r} {left}"
+        )
+    status, text, left = run_test(java, classes, ["no-such-row"])
+    if status == 0 or left or "FAIL no-such-row" not in text:
+        problems.append(f"a row name that is no row did not fail the run: {text!r} {left}")
+    return problems
 
 
 def failed_rows(output: str) -> set[str]:
@@ -2154,23 +2193,43 @@ def _interrupted(number: int, frame) -> None:
     raise KeyboardInterrupt(f"signal {number}")
 
 
-def main() -> int:
+def text_cases() -> list[tuple[str, str]]:
+    """The cases that run no Java mutant: the checks of the harness and of the tracked files, and the mutants of
+    the Android glue's text rules."""
+    return [
+        ("check", "the sources' text, wiring and policy"),
+        *(("platform-mutation", mutation[0]) for mutation in PLATFORM_MUTATIONS),
+        ("check", "a mutant is not credited with a row that could not check its processes"),
+        ("check", "the check on leftover processes tells a leftover from none"),
+    ]
+
+
+def main(arguments: list[str]) -> int:
     """Runs the test; an interrupt (SIGINT, SIGTERM, SIGHUP) ends every process group it owns before it leaves."""
+    plan = mutation_shards.parse(arguments)
     for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(number, _interrupted)
     try:
-        return run()
+        return run(plan)
     except BaseException:
         end_all_owned()
         raise
 
 
-def run() -> int:
-    if check_sources() != 0:
+def run(plan: mutation_shards.Plan) -> int:
+    # The mutants are in one list, shared out to the shards in turn; each runs the Java test on its own copy of the
+    # sources. The rest (text and harness checks) is the first shard's.
+    mutants = mutation_shards.share(MUTATIONS, plan, "the app shortcuts command")
+    if plan.listing:
+        mutation_shards.list_cases(
+            [*(text_cases() if plan.first else []), *((m[1], m[0]) for m in mutants)]
+        )
+        return 0
+    if plan.first and check_sources() != 0:
         return 1
     tools = jdk_requirement.require_jdk("app shortcuts command")
     javac, java = tools["javac"], tools["java"]
-    if check_judging() != 0 or check_leftover_detection() != 0:
+    if plan.first and (check_judging() != 0 or check_leftover_detection() != 0):
         return 1
     package_dir = SOURCES / PACKAGE_DIR
     sources = sorted(path for path in package_dir.glob("*.java") if path.name not in ANDROID_GLUE)
@@ -2221,6 +2280,9 @@ def run() -> int:
             )
             return 1
         rows = set(re.findall(r"^ok ([a-z0-9-]+)", output, re.MULTILINE))
+        for problem in row_filter_problems(java, scratch / "base" / "classes", output):
+            print(f"FAIL: {problem}", file=sys.stderr)
+            return 1
 
         def mutate(mutation: tuple) -> tuple[bool, str]:
             """One mutant: (caught, the line to print). Each has a scratch directory of its own."""
@@ -2244,7 +2306,7 @@ def run() -> int:
             target.write_text(text.replace(old, new), encoding="utf-8")
             mutated = sorted(path for path in copy.glob("*.java") if path.name not in ANDROID_GLUE)
             mutant_status, mutant_output, left = compile_and_run(
-                javac, java, scratch / f"run-{name}", mutated
+                javac, java, scratch / f"run-{name}", mutated, sorted(must_fail)
             )
             shutil.rmtree(copy)
             if mutant_status == -1:
@@ -2260,7 +2322,7 @@ def run() -> int:
         workers = max(1, min(3, (os.cpu_count() or 1) - 1))
         pool = concurrent.futures.ThreadPoolExecutor(max_workers=workers)
         try:
-            results = list(pool.map(mutate, MUTATIONS))
+            results = list(pool.map(mutate, mutants))
         except BaseException:
             pool.shutdown(wait=False, cancel_futures=True)  # no mutant starts after an interrupt
             end_all_owned()
@@ -2278,4 +2340,4 @@ def run() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

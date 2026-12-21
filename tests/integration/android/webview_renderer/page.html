@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!--
+  The page of the WebView renderer probe (webview_renderer_apk.py): it shows batches of decoded images, one batch after
+  another, and reports its progress to the application by requesting URLs of a host that does not exist. Chromium
+  decodes each image the compositor draws into a discardable shared-memory segment (the renderer asks the browser
+  process for it); a batch that goes away unlocks its images, and the segments they share hold spans of several
+  images. Nothing is loaded from the network: the images are bitmaps the page makes itself.
+
+  Parameters (the query of the URL the activity is started with):
+    sizes   comma-separated edges, in pixels, of the images a batch cycles through (default 512,256,512,1024,256)
+    batch   images in a batch (default 12)
+    period  milliseconds a batch stays on the page (default 700)
+    warm    batches shown before the first pause (default 10)
+    idle    milliseconds of each pause with an empty page (default 8000)
+    resume  batches shown after each pause (default 20)
+    rounds  pauses (default 5)
+    view    edge, in CSS pixels, an image is shown at (default 64); the images of a batch with a view above 64 lie on one
+            another, so every one of them is drawn and decoded at that size
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WebView renderer probe</title>
+<style>
+  body { margin: 0; background: #fff; font: 12px monospace; }
+  #grid { display: flex; flex-wrap: wrap; }
+  #grid img { width: 64px; height: 64px; margin: 2px; }
+  #grid.stack img { position: absolute; left: 0; top: 0; margin: 0; }
+</style>
+</head>
+<body>
+<div id="status">starting</div>
+<div id="grid"></div>
+<script>
+'use strict';
+const query = new URLSearchParams(location.search);
+const number = (name, fallback) => (query.has(name) ? Number(query.get(name)) : fallback);
+const SIZES = (query.get('sizes') || '512,256,512,1024,256').split(',').map(Number);
+const BATCH = number('batch', 12);
+const PERIOD = number('period', 700);
+const WARM = number('warm', 10);
+const IDLE = number('idle', 8000);
+const RESUME = number('resume', 20);
+const ROUNDS = number('rounds', 5);
+const VIEW = number('view', 64);
+
+const status = document.getElementById('status');
+const grid = document.getElementById('grid');
+if (VIEW > 64) {
+  grid.className = 'stack';
+}
+
+// The application logs every request the page makes (it is not debuggable, so console messages do not reach the log):
+// the host is one that does not exist, the request fails, and the text of the report is its path.
+function report(text) {
+  console.log('WRPAGE ' + text);
+  status.textContent = text;
+  fetch('https://wr.invalid/' + encodeURIComponent(text), { mode: 'no-cors' }).catch(() => {});
+}
+
+// A 32-bit bitmap file of edge x edge pixels, top-down. The pixel data is a shared buffer of noise (a bitmap is
+// stored as it is, so making one costs a header); the header differs from one image to the next, so every image is
+// a new resource with a decode of its own.
+const noise = new Map();
+function noiseOf(edge) {
+  if (!noise.has(edge)) {
+    const pixels = new Uint32Array(edge * edge);
+    let state = 0x9e3779b9 ^ edge;
+    for (let i = 0; i < pixels.length; i++) {
+      state ^= state << 13; state ^= state >>> 17; state ^= state << 5;
+      pixels[i] = state | 0xff000000;
+    }
+    noise.set(edge, pixels);
+  }
+  return noise.get(edge);
+}
+
+let serial = 0;
+function bitmap(edge) {
+  const header = new DataView(new ArrayBuffer(54));
+  const bytes = edge * edge * 4;
+  header.setUint8(0, 0x42); header.setUint8(1, 0x4d);
+  header.setUint32(2, 54 + bytes, true);
+  header.setUint32(6, ++serial, true);   // reserved: makes the file differ
+  header.setUint32(10, 54, true);
+  header.setUint32(14, 40, true);
+  header.setInt32(18, edge, true);
+  header.setInt32(22, -edge, true);
+  header.setUint16(26, 1, true);
+  header.setUint16(28, 32, true);
+  header.setUint32(34, bytes, true);
+  return new Blob([header.buffer, noiseOf(edge).buffer], { type: 'image/bmp' });
+}
+
+function show(index) {
+  const images = [];
+  for (let i = 0; i < BATCH; i++) {
+    const image = new Image();
+    image.style.width = image.style.height = VIEW + 'px';
+    image.src = URL.createObjectURL(bitmap(SIZES[(index + i) % SIZES.length]));
+    grid.appendChild(image);
+    images.push(image);
+  }
+  return images;
+}
+
+function drop(images) {
+  for (const image of images) {
+    grid.removeChild(image);
+    URL.revokeObjectURL(image.src);
+  }
+}
+
+// The run: `warm` batches, then `rounds` times an idle pause with an empty page (every decoded image is released and its
+// segment is unlocked, the time at which the host trims memory) followed by `resume` batches (new images are decoded into
+// the segments the pause left behind).
+let previous = null;
+let shown = 0;
+function batch(count, then) {
+  const current = show(shown);
+  if (previous) {
+    drop(previous);
+  }
+  previous = current;
+  shown++;
+  report('batch=' + shown);
+  if (count > 1) {
+    setTimeout(() => batch(count - 1, then), PERIOD);
+  } else {
+    setTimeout(then, PERIOD);
+  }
+}
+
+function pause(round) {
+  if (previous) {
+    drop(previous);
+    previous = null;
+  }
+  report('idle round=' + round);
+  setTimeout(() => {
+    report('resume round=' + round);
+    batch(RESUME, () => (round < ROUNDS ? pause(round + 1) : finish()));
+  }, IDLE);
+}
+
+function finish() {
+  if (previous) {
+    drop(previous);
+    previous = null;
+  }
+  report('done batches=' + shown);
+}
+
+report('start sizes=' + SIZES.join(',') + ' batch=' + BATCH + ' period=' + PERIOD + ' warm=' + WARM + ' idle=' + IDLE +
+       ' resume=' + RESUME + ' rounds=' + ROUNDS + ' view=' + VIEW);
+setTimeout(() => batch(WARM, () => pause(1)), 500);
+</script>
+</body>
+</html>

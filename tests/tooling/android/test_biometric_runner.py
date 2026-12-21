@@ -125,6 +125,49 @@ class Parsers(unittest.TestCase):
             with self.subTest(line):
                 self.assertEqual(len(parsers.sigill_lines(f"ok\n{line}\nok")), 1)
 
+    def test_the_kernels_lines_are_the_launcher_logs_lines_that_carry_printks_time(self) -> None:
+        log = (
+            "Android: made the installation's identity\n"
+            "[    0.000000][    T0] Linux version 6.18.67 (kernarium@kernarium)\n"
+            "Darwin host alarm: taken on a host thread which owns no virtual CPU\n"
+            "[   12.250000][    T1] init: starting service 'vendor.fingerprint-andarium'\n"
+            "[   13.5][ C2] a line with a caller context\n"
+            "[ 14.000001] a line without a caller\n"
+            "vsock forward 127.0.0.1:62730 -> guest port 706\n"
+        )
+        console = parsers.kernel_console(log)
+        assert console is not None
+        self.assertEqual(
+            console.splitlines(),
+            [
+                "[    0.000000][    T0] Linux version 6.18.67 (kernarium@kernarium)",
+                "[   12.250000][    T1] init: starting service 'vendor.fingerprint-andarium'",
+                "[   13.5][ C2] a line with a caller context",
+                "[ 14.000001] a line without a caller",
+            ],
+        )
+
+    def test_a_launcher_log_without_the_kernels_banner_is_no_reading_of_the_kernel(self) -> None:
+        # A console that was not logged, or not from its start, must not pass as a kernel that said nothing.
+        self.assertIsNone(parsers.kernel_console(""))
+        self.assertIsNone(
+            parsers.kernel_console("Darwin: ELF exit(130) called from 0x600000202df8\n")
+        )
+        self.assertIsNone(
+            parsers.kernel_console("[   12.250000][    T1] init: no banner before this\n")
+        )
+
+    def test_an_illegal_instruction_planted_in_the_kernels_lines_is_found_there_only(self) -> None:
+        banner = "[    0.000000][    T0] Linux version 6.18.67 (sample)\n"
+        planted = "[   42.123456][  T512] x[512]: unhandled exception: Illegal instruction at 0x1"
+        console = parsers.kernel_console(banner + "host line\n" + planted + "\n")
+        assert console is not None
+        self.assertEqual(parsers.sigill_lines(console), [planted])
+        # The same words on a host line are not the kernel's: the launcher-log scan reports those.
+        host_only = parsers.kernel_console(banner + "host: Illegal instruction at 0x1\n")
+        assert host_only is not None
+        self.assertEqual(parsers.sigill_lines(host_only), [])
+
     def test_other_lines_are_not_a_sigill(self) -> None:
         text = "signal 11 (SIGSEGV)\nsignal 40\nFatal signal 44\nillegal argument\nSIGKILL"
         self.assertEqual(parsers.sigill_lines(text), [])
@@ -151,6 +194,110 @@ class Parsers(unittest.TestCase):
             parsers.normalize_log_line(proxy_one), parsers.normalize_log_line(proxy_two)
         )
 
+    def test_an_absent_service_is_the_same_report_at_any_level(self) -> None:
+        # r39 logs the report of a service that is not published as a warning; r40 as an error, with the exception's
+        # own line and the frames of the caller that asked first. None of that is the sensor's.
+        warning = "12-16 07:20:01.123  1234  1250 W SystemServiceRegistry: No service published for: fingerprint"
+        error = "12-17 09:10:11.500  98  99 E SystemServiceRegistry: No service published for: fingerprint"
+        exception = (
+            "12-17 09:10:11.501  98  99 E SystemServiceRegistry: "
+            "android.os.ServiceManager$ServiceNotFoundException: No service published for: fingerprint"
+        )
+        frame = (
+            "12-17 09:10:11.502  98  99 E SystemServiceRegistry: \tat "
+            "com.android.server.biometrics.BiometricService.<init>(BiometricService.java:412)"
+        )
+        pattern = re.compile(r"fingerprint|biometric", re.I)
+        baseline = parsers.baseline_log_lines(warning, pattern)
+        after = "\n".join((error, exception, frame, warning))
+        self.assertEqual(parsers.new_log_lines(baseline, after, pattern), [])
+        # A baseline recorded before the comparison folded the level reads the same way.
+        raw = {parsers.normalize_log_line(warning)}
+        self.assertEqual(parsers.new_log_lines(raw, after, pattern), [])
+        # The report of another service, or the same words from another tag, is still new.
+        other = "12-17 09:10:11.600  98  99 E SystemServiceRegistry: No service published for: biometric_foo"
+        self.assertEqual(
+            parsers.new_log_lines(baseline, f"{after}\n{other}", pattern),
+            ["SystemServiceRegistry: No service published for: biometric_foo"],
+        )
+        elsewhere = (
+            "12-17 09:10:11.700  98  99 E AuthService: No service published for: fingerprint"
+        )
+        self.assertEqual(
+            parsers.new_log_lines(baseline, f"{after}\n{elsewhere}", pattern),
+            [parsers.normalize_log_line(elsewhere)],
+        )
+
+    def test_only_the_frames_of_an_absent_service_report_are_dropped(self) -> None:
+        pattern = re.compile(r"fingerprint|biometric", re.I)
+        header = (
+            "12-17 09:10:11.501  98  99 E SystemServiceRegistry: "
+            "android.os.ServiceManager$ServiceNotFoundException: No service published for: fingerprint"
+        )
+        frame = (
+            "12-17 09:10:11.502  98  99 E SystemServiceRegistry: \tat "
+            "com.android.server.biometrics.BiometricService.<init>(BiometricService.java:412)"
+        )
+        # A frame of an exception whose own line does not name the sensor (so it never reaches the comparison)
+        # is a frame the comparison must see: here the report's frames and another exception's follow each other.
+        crash = "12-17 09:10:12.000  98  99 E SystemServiceRegistry: java.lang.NullPointerException: boom"
+        crash_frame = (
+            "12-17 09:10:12.001  98  99 E SystemServiceRegistry: \tat "
+            "android.hardware.fingerprint.FingerprintManager.<init>(FingerprintManager.java:77)"
+        )
+        text = "\n".join((header, frame, crash, crash_frame))
+        self.assertEqual(
+            sorted(parsers.baseline_log_lines(text, pattern)),
+            sorted(
+                {
+                    "SystemServiceRegistry: No service published for: fingerprint",
+                    parsers.normalize_log_line(crash_frame),
+                }
+            ),
+        )
+        # The frames of an exception that no absent-service report opened stay, whatever tag they carry.
+        self.assertEqual(
+            parsers.baseline_log_lines(crash_frame, pattern),
+            {parsers.normalize_log_line(crash_frame)},
+        )
+        # A report from one thread does not hide the frames of another thread's exception.
+        elsewhere = crash_frame.replace("  98  99 ", "  98  77 ")
+        self.assertEqual(
+            parsers.baseline_log_lines(f"{header}\n{elsewhere}\n{frame}", pattern),
+            {
+                "SystemServiceRegistry: No service published for: fingerprint",
+                parsers.normalize_log_line(elsewhere),
+            },
+        )
+        # Any other line of the reporting thread ends the report's stack.
+        between = "12-17 09:10:11.503  98  99 D AuthService: biometric ready"
+        self.assertEqual(
+            parsers.baseline_log_lines(f"{header}\n{between}\n{crash_frame}", pattern),
+            {
+                "SystemServiceRegistry: No service published for: fingerprint",
+                parsers.normalize_log_line(between),
+                parsers.normalize_log_line(crash_frame),
+            },
+        )
+        # The frames are still new against a baseline that holds only the report.
+        baseline = parsers.baseline_log_lines(header, pattern)
+        self.assertEqual(
+            parsers.new_log_lines(baseline, f"{header}\n{frame}\n{crash}\n{crash_frame}", pattern),
+            [parsers.normalize_log_line(crash_frame)],
+        )
+
+    def test_the_probes_label_is_the_probes_only_in_the_launchers_tags(self) -> None:
+        pattern = re.compile(r"fingerprint|biometric", re.I)
+        index = "12-20 18:47:29.336  1041  1060 D AlphabeticIndexCompat: computeSectionName: cs: Biometric Probe sectionName: B"
+        service = "12-20 18:47:30.000  900  910 W BiometricService: authenticator list shows Biometric Probe"
+        self.assertEqual(
+            parsers.baseline_log_lines(f"{index}\n{service}", pattern),
+            {parsers.normalize_log_line(service)},
+        )
+        # The package name is the probe's wherever it is written.
+        package = "12-20 18:47:30.100  900  910 W BiometricService: caller org.example.andarium.biometricprobe"
+        self.assertEqual(parsers.baseline_log_lines(package, pattern), set())
+
     def test_the_probe_applications_lines_are_no_baseline_lines(self) -> None:
         probe = "12-16 07:20:01.123  1  2 D LauncherApps: onPackageAdded 10,org.example.andarium.biometricprobe"
         own = "12-16 07:20:02.000  1  2 D SystemServerTiming: FingerprintCredentialsAvailable"
@@ -161,6 +308,18 @@ class Parsers(unittest.TestCase):
         )
         self.assertEqual(
             parsers.new_log_lines(set(), f"{probe}\n{own}", pattern),
+            [parsers.normalize_log_line(own)],
+        )
+
+    def test_the_launcher_listing_the_probes_label_is_no_baseline_line(self) -> None:
+        # Once the home screen runs, the launcher logs the label of each application it lists.
+        index = "12-20 18:47:29.336  1041  1060 D AlphabeticIndexCompat: computeSectionName: cs: Biometric Probe sectionName: B"
+        apps = "12-20 18:47:29.735  1041  1041 D AlphabeticalAppsList: addAppsWithSections: adding sectionName: B with appInfoTitle: Biometric Probe"
+        own = "12-16 07:20:02.000  1  2 D SystemServerTiming: FingerprintCredentialsAvailable"
+        pattern = re.compile(r"fingerprint|biometric", re.I)
+        self.assertEqual(parsers.baseline_log_lines(f"{index}\n{apps}", pattern), set())
+        self.assertEqual(
+            parsers.new_log_lines(set(), f"{index}\n{apps}\n{own}", pattern),
             [parsers.normalize_log_line(own)],
         )
 
@@ -996,6 +1155,72 @@ class GuestRules(unittest.TestCase):
             guest.alive()
             guest.log = Path(directory) / "missing"
             guest.alive()
+
+
+class KernelLines(unittest.TestCase):
+    """The sigill stage reads the kernel on the host, from the launcher's log, so that a user build's shell needs
+    no readable dmesg."""
+
+    BANNER = "[    0.000000][    T0] Linux version 6.18.67 (sample)\n"
+    PLANTED = "[   42.123456][  T512] x[512]: unhandled exception: Illegal instruction at 0x1\n"
+
+    def session(self, directory: str, launcher_log: str):
+        private = Path(directory)
+        log = private / "boot1-launcher.log"
+        log.write_text(launcher_log)
+        session = guests.Session(argparse.Namespace(instance=None), "adb", private)
+        guest = guests.Guest("adb", "s", types.SimpleNamespace(poll=lambda: None), log, 1, "none")
+        # A user build's shell: the guest is never asked for dmesg, and its logcat is clean.
+        guest.adb_run = mock.Mock(
+            side_effect=AssertionError("the guest was asked for its kernel log")
+        )
+        guest.logcat = lambda: "I SystemServer: clean\n"
+        session.guest = guest
+        session.launcher_logs.append(log)
+        return session
+
+    def sigill(self, session) -> tuple[str, str]:
+        checks = stages.Checks()
+        stages.stage_sigill(session, checks)
+        return checks.verdict()
+
+    def test_a_clean_console_and_logcat_pass_the_stage_without_asking_the_guest(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="bio") as directory:
+            session = self.session(directory, "host\n" + self.BANNER + "[ 1.0][ T1] init: up\n")
+            status, detail = self.sigill(session)
+            self.assertEqual(status, stages.PASS, detail)
+            self.assertEqual(session.log_notes, [])
+            kept = (Path(directory) / "sigill-kernel.txt").read_text()
+            self.assertIn("Linux version", kept)
+            self.assertNotIn("host", kept)
+
+    def test_an_illegal_instruction_the_kernel_logged_ends_the_stage_with_that_line(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="bio") as directory:
+            session = self.session(directory, self.BANNER + self.PLANTED)
+            with self.assertRaises(guests.SigillFound) as caught:
+                self.sigill(session)
+            self.assertIn("Illegal instruction at 0x1", str(caught.exception))
+
+    def test_a_launcher_log_without_a_kernel_blocks_the_stage_as_an_unreadable_kernel(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="bio") as directory:
+            session = self.session(directory, "Darwin: ELF exit(130) called from 0x1\n")
+            status, detail = self.sigill(session)
+            self.assertEqual(status, stages.BLOCKED)
+            self.assertIn("kernel unreadable or empty", detail)
+
+    def test_the_launchers_own_lines_are_still_scanned_for_an_illegal_instruction(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="bio") as directory:
+            session = self.session(directory, self.BANNER + "host: Illegal instruction at 0x1\n")
+            with self.assertRaises(guests.SigillFound):
+                self.sigill(session)
+
+    def test_a_missing_launcher_log_blocks_the_stage(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="bio") as directory:
+            session = self.session(directory, self.BANNER)
+            session.guest.log = Path(directory) / "missing"
+            status, detail = self.sigill(session)
+            self.assertEqual(status, stages.BLOCKED)
+            self.assertIn("kernel unreadable or empty", detail)
 
 
 class ResponderHandleTests(unittest.TestCase):

@@ -39,6 +39,7 @@ _start:
 	hlt
 
 	/* HLT bytes until the case stores the value it loads back. */
+uml_corpus_text_end:
 	.balign 8, 0xf4
 slot:
 	.fill 8, 1, 0xf4

@@ -31,6 +31,11 @@ Rules every test follows:
 - Tooling tests run tools against fixtures rather than grepping tracked source
   or restating values another file owns; guest shell run on the host gets stubs
   for host-wide commands such as `sync`.
+- A tooling test that reads the repository judges the files Git lists
+  (`tests/tooling/support/tracked_tree.py`), never a directory walk that meets
+  ignored files, and a test that resolves build settings states every local
+  setting on the command line: a checkout with ignored local files gives the
+  verdict of a clean worktree of the same commit.
 - Unit tests keep scratch under `tests/unit/scratch/` (or `$TMPDIR` for Unix
   sockets so paths fit `sun_path`), take data paths as registration arguments,
   and assert with `tests/unit/require/require.hpp`. Shell tooling tests receive
@@ -565,6 +570,12 @@ Qualify a release candidate on its image across every engine that runs Android
   unmodified F-Droid builds (Simon Tatham's Puzzles 9561.1, Gears ES2 7, Gloomy
   Dungeons 2013.03.07.0416) on a physical iPad (`--bypass-low-target-sdk-block`,
   no `--abi`).
+- **WebView renderer.** A 32-bit and a 64-bit application's WebView renderer
+  live on after the browser purges its discardable memory
+  (`android-webview-renderer`, opt-in through
+  `UML_ANDROID_WEBVIEW_RENDERER_RELEASE`). The renderer of a 32-bit application
+  is a 64-bit process in the accepted release, which the purge kills, so the test
+  fails on that release until a release carries the fix.
 - **CTS.** An Andarium release is cut only after the
   [Android CTS campaign](#android-cts-campaign) passed on the Android release it
   embeds.
@@ -644,7 +655,11 @@ owns all cache variables, `ctest -N -L android` lists the suites, and each
 `run_android_*.py` docstring and `--help` owns its checks and options (and
 matching `android17-*` tooling tests run without a guest; the Java ones need the
 [host JDK](../dependencies/README.md#host-prerequisites), and
-`run_android_orientation.py` needs a JDK's `keytool` and `jarsigner`).
+`run_android_orientation.py` needs a JDK's `keytool` and `jarsigner`). The two
+mutation tests `android17-icon-renderer` and `android17-app-shortcuts-command`
+run as CTest shards named `<test>-shard<N>` (`--shard INDEX/COUNT`; `--list`
+prints a shard's cases and runs nothing), and `android17-mutation-shards` holds
+that the registered shards together run every case once.
 
 The `macos-android17` preset with `UML_BUILD_INTEGRATION_TESTS=ON` registers
 the Android suites without the Linux launcher or its rootfs.

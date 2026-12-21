@@ -52,6 +52,11 @@ overlay's AIDL files, written by hand with the Parcel API, and the hidden
 `ServiceManager.checkService`: when an application's lookup is unreachable the
 stage reports `BLOCKED`, not a pass.
 
+Started by hand, the application shows three buttons (a strong prompt, a strong
+prompt over a Keystore key, and what `BiometricManager` answers) and one line
+that says in words how the last one ended (`PromptButtons`). The stages never
+use them, and the broadcasts behave the same with or without them.
+
 Build the APK from the SDK tools in an Android source tree's prebuilts, with
 no Soong run:
 

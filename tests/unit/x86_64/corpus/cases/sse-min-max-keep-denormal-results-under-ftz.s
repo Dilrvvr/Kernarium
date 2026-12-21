@@ -32,6 +32,7 @@ _start:
 	vminsd %xmm8, %xmm7, %xmm6
 	hlt
 
+uml_corpus_text_end:
 	.balign 16
 flush:
 	.long 0x9f80

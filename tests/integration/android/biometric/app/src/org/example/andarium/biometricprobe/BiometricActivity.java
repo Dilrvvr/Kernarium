@@ -59,6 +59,9 @@ import javax.crypto.spec.GCMParameterSpec;
  * <p>Everything runs on the main thread (the prompt's callbacks are given the main executor), so the state needs no
  * locks. Every command takes an optional string extra "id", which comes back on the events the command produced.
  *
+ * <p>Started by hand, the screen is {@link PromptButtons}: three buttons that open the platform's prompt and one result
+ * line. They are not part of the command interface below, and the commands behave as they did without them.
+ *
  * <p>Commands (string extra "cmd"):
  * <ul>
  * <li>"dump" (string "nonce"): write files/state.json, which carries the nonce.
@@ -103,6 +106,7 @@ public class BiometricActivity extends Activity {
     private final List<JSONObject> events = new ArrayList<>();
     private final List<String> screenLines = new ArrayList<>();
     private TextView screen;
+    private PromptButtons buttons;
     private String failure = "";
     private CancellationSignal activeCancel;
     private String activeId = "";
@@ -127,14 +131,21 @@ public class BiometricActivity extends Activity {
         screen = new TextView(this);
         screen.setTypeface(Typeface.MONOSPACE);
         screen.setTextSize(11);
-        screen.setPadding(16, 48, 16, 16);
-        setContentView(screen);
+        buttons = new PromptButtons(this, this::recordFor);
+        setContentView(buttons.build(screen));
         registerReceiver(commandReceiver, new IntentFilter(ACTION), Context.RECEIVER_EXPORTED);
         showLine("ready");
     }
 
     @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        buttons.focus(hasFocus);
+    }
+
+    @Override
     protected void onDestroy() {
+        buttons.cancel();
         unregisterReceiver(commandReceiver);
         super.onDestroy();
     }
