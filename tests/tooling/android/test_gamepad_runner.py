@@ -1358,5 +1358,98 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(runner.DEFAULT_ADB_PORT, 5579)
 
 
+class XboxBluetoothFixtureTests(unittest.TestCase):
+    GETEVENT_LP = """\
+add device 1: /dev/input/event2
+  name:     "Xbox Wireless Controller"
+  events:
+    KEY (0001): KEY_RECORD            BTN_GAMEPAD           BTN_EAST              BTN_C
+                BTN_NORTH             BTN_WEST              BTN_Z                 BTN_TL
+                BTN_TR                BTN_TL2               BTN_TR2               BTN_SELECT
+                BTN_START             BTN_MODE              BTN_THUMBL            BTN_THUMBR
+    ABS (0003): ABS_X                 : value 32768, min 0, max 65535, fuzz 255, flat 4095, resolution 0
+add device 2: /dev/input/event1
+  name:     "Darwin UML Touchscreen"
+  events:
+    KEY (0001): BTN_TOUCH
+"""
+
+    def test_the_fixture_parses_and_matches_its_descriptor(self) -> None:
+        fixture = families.load_xbox_bluetooth_fixture()
+        self.assertEqual(len(fixture.descriptor), 286)
+        sizes = families.report_sizes(fixture.descriptor)
+        self.assertEqual(sizes, {("input", 1): 16, ("output", 3): 8})
+        for name, data in fixture.reports.items():
+            with self.subTest(report=name):
+                self.assertEqual(len(data), 17)
+                self.assertEqual(data[0], 1)
+        for button in families.XBOX_BLUETOOTH_BUTTONS:
+            self.assertIn(f"btn-{button}", fixture.reports)
+        self.assertIn("btn-a-and-record", fixture.reports)
+        for case_name, _ in families.XBOX_BLUETOOTH_AXIS_CASES:
+            self.assertIn(case_name, fixture.reports)
+        # Guide is at byte 15 mask 0x10 and Record/Share is at byte 16 mask 0x01.
+        self.assertEqual(fixture.reports["btn-mode"][15], 0x10)
+        self.assertEqual(fixture.reports["btn-record"][16], 0x01)
+        self.assertEqual(fixture.reports["btn-a-and-record"][14], 0x01)
+        self.assertEqual(fixture.reports["btn-a-and-record"][16], 0x01)
+
+    def test_evdev_key_capability_check_catches_missing_or_extra_keys(self) -> None:
+        keys = runner.parse_getevent_keys_for_device(self.GETEVENT_LP, "Xbox Wireless Controller")
+        self.assertEqual(runner.xbox_bluetooth_evdev_key_problems(keys), [])
+        self.assertTrue(runner.xbox_bluetooth_evdev_key_problems(keys - {"KEY_RECORD"}))
+        self.assertTrue(runner.xbox_bluetooth_evdev_key_problems(keys - {"BTN_C"}))
+        self.assertTrue(runner.xbox_bluetooth_evdev_key_problems(keys | {"BTN_EXTRA"}))
+        self.assertTrue(runner.xbox_bluetooth_evdev_key_problems(None))
+
+    def test_motion_range_check_catches_wrong_flat_or_missing_axis(self) -> None:
+        good = {
+            axis: {"min": mn, "max": mx, "flat": fl, "fuzz": fz}
+            for axis, (mn, mx, fl, fz) in families.XBOX_BLUETOOTH_MOTION_RANGES.items()
+        }
+        self.assertEqual(runner.xbox_bluetooth_range_problems(good), [])
+        bad_flat = json.loads(json.dumps(good))
+        bad_flat["AXIS_X"]["flat"] = 0.0
+        self.assertTrue(runner.xbox_bluetooth_range_problems(bad_flat))
+        missing = dict(good)
+        missing.pop("AXIS_BRAKE")
+        self.assertTrue(runner.xbox_bluetooth_range_problems(missing))
+
+    def test_strict_key_sequence_rejects_missing_mode_or_record(self) -> None:
+        events = [
+            runner.ProbeEvent("key", 7, code=families.KEYCODES[name], action=action, repeat=0)
+            for name in ("a", "b")
+            for action in ("down", "up")
+        ]
+        self.assertIsNotNone(
+            runner.key_sequence_problem(events, 7, ["a", "mode", "b"], optional_buttons=frozenset())
+        )
+        self.assertIsNotNone(
+            runner.key_sequence_problem(
+                events, 7, ["a", "record", "b"], optional_buttons=frozenset()
+            )
+        )
+
+    def test_getevent_syn_groups(self) -> None:
+        grouped = (
+            "[ 10.000001] EV_KEY       BTN_GAMEPAD          DOWN\n"
+            "[ 10.000001] EV_KEY       KEY_RECORD           DOWN\n"
+            "[ 10.000001] EV_SYN       SYN_REPORT           00000000\n"
+        )
+        groups = runner.parse_getevent_syn_groups(grouped)
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(
+            groups[0],
+            [("EV_KEY", "BTN_GAMEPAD", "DOWN"), ("EV_KEY", "KEY_RECORD", "DOWN")],
+        )
+        split = (
+            "[ 10.000001] EV_KEY       BTN_GAMEPAD          DOWN\n"
+            "[ 10.000001] EV_SYN       SYN_REPORT           00000000\n"
+            "[ 10.000002] EV_KEY       KEY_RECORD           DOWN\n"
+            "[ 10.000002] EV_SYN       SYN_REPORT           00000000\n"
+        )
+        self.assertEqual(len(runner.parse_getevent_syn_groups(split)), 2)
+
+
 if __name__ == "__main__":
     unittest.main()
