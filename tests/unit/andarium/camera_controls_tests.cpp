@@ -1347,8 +1347,8 @@ struct AeStep {
 // SEARCHING, CONVERGED, FLASH_REQUIRED, LOCKED) follow each other as the host's exposure goes; the rows of the table that
 // bind the HAL are these. PRECAPTURE follows any state but LOCKED (a trigger ignored when the AE is locked), and holds until
 // the sequence is done, with CONVERGED, FLASH_REQUIRED, or LOCKED when the lock is on; a cancel and a change of the mode
-// reset it to INACTIVE. A lock that is on and reached keeps LOCKED, unless the request changes the compensation, which the
-// device applies to a locked exposure.
+// reset it to INACTIVE. A lock that is on and reached keeps LOCKED, unless the compensation was changed lately, which the
+// device applies to a locked exposure (the model takes the results of the bound of the wait to be lately).
 bool ae_step_is_legal(std::uint32_t before, std::uint32_t after, const AeStep& step, bool mode_changed, bool compensation_changed = false)
 {
     constexpr auto inactive = av::ae_state_inactive, searching = av::ae_state_searching, locked = av::ae_state_locked,
@@ -1376,6 +1376,7 @@ struct AeRun {
     bool legal = true;
     std::optional<std::uint8_t> last_mode;
     std::optional<std::int32_t> last_compensation;
+    unsigned since_change = 1000;
 
     std::uint32_t next(const AeStep& step)
     {
@@ -1388,8 +1389,10 @@ struct AeRun {
         request.ae_precapture_trigger = step.trigger;
         request.ae_compensation_steps = step.compensation;
         const auto state = result_of(meta, request, true, false, false, planner.ae_state_of(request, meta.ae_state, meta.frame_duration_ns)).ae_state;
+        if (last_compensation && *last_compensation != step.compensation) since_change = 0;
+        else ++since_change;
         if (!reported.empty() &&
-            !ae_step_is_legal(reported.back(), state, step, last_mode && *last_mode != step.mode, last_compensation && *last_compensation != step.compensation))
+            !ae_step_is_legal(reported.back(), state, step, last_mode && *last_mode != step.mode, since_change < ControlPlanner::compensation_results_limit))
             legal = false;
         last_mode = step.mode;
         last_compensation = step.compensation;
@@ -1452,28 +1455,70 @@ void check_the_ae_states_follow_the_table()
                 "a cancel while locked is ignored, and the unlock follows the host");
     }
     {
-        // A compensation changed under a lock that holds moves the locked exposure: the result of the change says what the host
-        // does (SEARCHING while it moves), the lock that stays is LOCKED again once the host's exposure is settled, and a
-        // compensation that does not change leaves the lock alone.
+        // A compensation changed under a lock that holds moves the locked exposure: the results say what the host does (SEARCHING
+        // while it moves) until the host has settled again, the third LOCKED in a row after a SEARCHING, and the lock that stays
+        // is LOCKED from then on. A compensation that does not change leaves the lock alone.
+        const auto under_lock = [](std::uint32_t host, std::int32_t compensation, std::uint64_t frame_ns = 33'333'333) {
+            return AeStep{host, idle, true, av::ae_on, frame_ns, compensation};
+        };
         AeRun run;
         require(run.run({{converged}, {locked, idle, true}, {searching, idle, true}, {locked, idle, true}}) ==
                     States({converged, locked, locked, locked}) && run.legal,
                 "a lock that holds, with the same compensation, stays LOCKED");
         AeRun moved;
-        require(moved.run({{converged}, {locked, idle, true}, {searching, idle, true, av::ae_on, 33'333'333, 3}, {searching, idle, true, av::ae_on, 33'333'333, 3},
-                           {locked, idle, true, av::ae_on, 33'333'333, 3}, {searching, idle, true, av::ae_on, 33'333'333, 3}}) ==
-                    States({converged, locked, searching, searching, locked, locked}) && moved.legal,
+        require(moved.run({{converged}, {locked, idle, true}, under_lock(searching, 3), under_lock(searching, 3), under_lock(locked, 3), under_lock(locked, 3),
+                           under_lock(locked, 3), under_lock(searching, 3), under_lock(locked, 3)}) ==
+                    States({converged, locked, searching, searching, locked, locked, locked, locked, locked}) && moved.legal,
                 "a compensation changed under the lock is SEARCHING until the host's exposure is settled, then LOCKED, which stays");
         AeRun again;
-        again.run({{converged}, {locked, idle, true}, {searching, idle, true, av::ae_on, 33'333'333, -3}, {locked, idle, true, av::ae_on, 33'333'333, -3}});
-        require(again.next({locked, idle, true, av::ae_on, 33'333'333, -3}) == locked && again.next({searching, idle, true, av::ae_on, 33'333'333, -6}) == searching &&
-                    again.legal,
+        again.run({{converged}, {locked, idle, true}, under_lock(searching, -3), under_lock(locked, -3), under_lock(locked, -3), under_lock(locked, -3)});
+        require(again.next(under_lock(searching, -3)) == locked && again.next(under_lock(searching, -6)) == searching && again.legal,
                 "and so is the next change");
+        // The LOCKED of before the change is no confirmation of it: the results of frames that the host had not changed for, and a
+        // still taken before it, say LOCKED, and the host's SEARCHING that follows is told.
+        AeRun stale;
+        require(stale.run({{converged}, {locked, idle, true}, under_lock(locked, 3), under_lock(locked, 3), under_lock(locked, 3), under_lock(searching, 3),
+                           under_lock(searching, 3), under_lock(locked, 3), under_lock(searching, 3), under_lock(locked, 3), under_lock(locked, 3),
+                           under_lock(locked, 3), under_lock(searching, 3)}) ==
+                    States({converged, locked, locked, locked, locked, searching, searching, locked, searching, locked, locked, locked, locked}) &&
+                    stale.legal,
+                "a LOCKED of before the change, even three, or a lone one between SEARCHING results, does not hold the lock again");
+        AeRun flicker;
+        require(flicker.run({{converged}, {locked, idle, true}, under_lock(searching, 3), under_lock(locked, 3), under_lock(searching, 3), under_lock(locked, 3),
+                             under_lock(searching, 3), under_lock(locked, 3), under_lock(searching, 3)}) ==
+                    States({converged, locked, searching, locked, searching, locked, searching, locked, searching}) && flicker.legal,
+                "LOCKED results that are not in a row confirm nothing");
+        // A request that lets the lock go ends the wait: the lock asked for again is held as a lock is.
+        AeRun released;
+        require(released.run({{converged}, {locked, idle, true}, under_lock(searching, 3), {converged, idle, false, av::ae_on, 33'333'333, 3},
+                              under_lock(locked, 3), under_lock(searching, 3)}) ==
+                    States({converged, locked, searching, converged, locked, locked}) && released.legal,
+                "a lock that was let go of is no wait for the compensation of before");
+        const auto after_quiet_results = [&](unsigned results, std::uint64_t frame_ns) {
+            AeRun quiet;
+            quiet.run({{converged}, {locked, idle, true}});
+            for (unsigned count = 0; count < results; ++count) (void)quiet.next(under_lock(locked, 3, frame_ns));
+            const auto state = quiet.next(under_lock(searching, 3, frame_ns));
+            return quiet.legal ? state : 0u;
+        };
+        // The bound of the results is their number at a high rate (10 ms frames) and the time of their frames at 30 a second (two
+        // seconds: 61 results).
+        require(after_quiet_results(ControlPlanner::compensation_results_limit - 2, 10'000'000) == searching,
+                "a host that says LOCKED, and then SEARCHING, is believed within the bound of the results");
+        require(after_quiet_results(ControlPlanner::compensation_results_limit, 10'000'000) == locked, "and after it the lock stays");
+        require(after_quiet_results(59, 33'333'333) == searching, "and within the bound of the time");
+        require(after_quiet_results(61, 33'333'333) == locked, "and after it the lock stays");
+        AeRun slow;
+        require(slow.run({{converged}, {locked, idle, true}, under_lock(locked, 3, 1'000'000'000), under_lock(locked, 3, 1'000'000'000), under_lock(searching, 3)}) ==
+                    States({converged, locked, locked, locked, locked}),
+                "a few slow frames are the bound in time");
         AeRun host_stale;
         require(host_stale.run({{converged}, {locked, idle, true}, {locked, idle, true, av::ae_on, 33'333'333, 3}}) == States({converged, locked, locked}),
                 "a host that says LOCKED for the change is believed");
         host_stale.planner.reset();
         require(host_stale.next({searching, idle, true, av::ae_on, 33'333'333, 6}) == searching, "a reset forgets the compensation of before");
+        require(host_stale.next({locked, idle, true, av::ae_on, 33'333'333, 6}) == locked && host_stale.next({searching, idle, true, av::ae_on, 33'333'333, 6}) == locked,
+                "and the wait for the host with it");
     }
     {
         // A lock that arrives during a sequence: the sequence is not left for SEARCHING; it ends with LOCKED.
