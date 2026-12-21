@@ -48,6 +48,9 @@ struct ReadbackRequest {
     ReadbackSource source {};
     /* What the scanout's description says the pixels are. */
     FrameColour colour {FrameColour::srgb};
+    /* Whether a ten-bit source may be drawn at ten bits (the scanout's
+     * MetalScanout::tenBitAllowed); a drawn request is 8 bits otherwise. */
+    bool tenBitAllowed {true};
 
     [[nodiscard]] ReadbackTarget target() const noexcept
     {
@@ -153,19 +156,6 @@ readbackFormat(MTLPixelFormat format) noexcept
 [[nodiscard]] bool copiesAsReadbackFormat(MTLPixelFormat format) noexcept
 {
     return format != MTLPixelFormatBGR10A2Unorm;
-}
-
-/* The drawn image keeps the source's encoding: an sRGB texture is sampled in
- * linear light and written back as sRGB, so its bytes stay comparable to a
- * copied one. */
-[[nodiscard]] MTLPixelFormat drawnFormat(MTLPixelFormat source) noexcept
-{
-    if (isTenBitPixelFormat(source))
-        return MTLPixelFormatRGB10A2Unorm;
-    return source == MTLPixelFormatBGRA8Unorm_sRGB ||
-            source == MTLPixelFormatRGBA8Unorm_sRGB ?
-        MTLPixelFormatBGRA8Unorm_sRGB :
-        MTLPixelFormatBGRA8Unorm;
 }
 
 [[nodiscard]] bool rangeFits(
@@ -304,6 +294,7 @@ struct MetalReadbackState final :
             .epoch = target.epoch,
             .sampling = sampling,
             .colour = frameColour(scanout.description),
+            .tenBitAllowed = scanout.tenBitAllowed,
         };
     }
 
@@ -328,7 +319,11 @@ struct MetalReadbackState final :
     [[nodiscard]] id<MTLRenderPipelineState> preparedDrawLocked(
         const ReadbackRequest& request)
     {
-        const auto format = drawnFormat(request.texture.pixelFormat);
+        /* The drawn image keeps the source's encoding: an sRGB texture is
+         * sampled in linear light and written back as sRGB, so its bytes
+         * stay comparable to a copied one. */
+        const auto format = scanoutDrawnFormat(
+            request.texture.pixelFormat, request.tenBitAllowed);
         auto& pipelines = format == MTLPixelFormatBGRA8Unorm_sRGB ?
             srgbPipelines :
             (format == MTLPixelFormatRGB10A2Unorm ? tenBitPipelines :

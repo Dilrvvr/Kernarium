@@ -59,6 +59,13 @@ public:
     int contexts {};
     int blobScanouts {};
     int updates {};
+    /* Whether the display asks for the whole of a frame, as a display does
+     * that converts colours; and the source rectangle and the destination
+     * origin of its last update. */
+    bool needsWholeFrame {};
+    protocol::GpuRectangle lastUpdate {};
+    std::uint32_t lastDestinationX {};
+    std::uint32_t lastDestinationY {};
     bool scanoutActive {};
 
     [[nodiscard]] int count(Kind kind) const
@@ -96,6 +103,14 @@ public:
         std::uint32_t rectangleHeight,
         const FrameDescription&) override
     {
+        lastUpdate = {
+            .x = sourceX,
+            .y = sourceY,
+            .width = rectangleWidth,
+            .height = rectangleHeight,
+        };
+        lastDestinationX = destinationX;
+        lastDestinationY = destinationY;
         for (std::uint32_t row = 0; row < rectangleHeight; ++row) {
             const auto from =
                 static_cast<std::size_t>(sourceY + row) * sourceRowBytes +
@@ -252,9 +267,16 @@ public:
     {
         return PresentOutcome::unsupported;
     }
+    /* The device asks about the frame it is about to read, and only that
+     * answer says whole: a device that asks the plain question is told no. */
     [[nodiscard]] bool needsFullCpuFallback() const noexcept override
     {
         return false;
+    }
+    [[nodiscard]] bool needsFullCpuFallbackFor(
+        const FrameDescription&) const noexcept override
+    {
+        return needsWholeFrame;
     }
     void recordCpuFallbackFrame() noexcept override {}
     [[nodiscard]] int createFenceAndWait(std::uint32_t, std::uint32_t,
@@ -397,19 +419,31 @@ void createBlob(
     requireOk(device, requestBytes(create), location);
 }
 
-[[nodiscard]] protocol::GpuSetScanoutBlob scanoutOf(std::uint32_t resourceId)
+/* A scanout of `rectangle` in a resource of the given size, whose rows are
+ * packed. */
+[[nodiscard]] protocol::GpuSetScanoutBlob scanoutIn(
+    std::uint32_t resourceId,
+    std::uint32_t resourceWidth,
+    std::uint32_t resourceHeight,
+    const protocol::GpuRectangle& rectangle)
 {
     auto scanout = newRequest<protocol::GpuSetScanoutBlob>(
         GpuCommand::setScanoutBlob);
-    scanout.rectangle = {.width = side, .height = side};
+    scanout.rectangle = rectangle;
     scanout.scanoutId = protocol::primaryScanoutId;
     scanout.resourceId = resourceId;
-    scanout.width = side;
-    scanout.height = side;
+    scanout.width = resourceWidth;
+    scanout.height = resourceHeight;
     scanout.format = static_cast<std::uint32_t>(
         protocol::GpuFormat::b8g8r8a8Unorm);
-    scanout.strides[0] = stride;
+    scanout.strides[0] = resourceWidth * protocol::gpuBytesPerPixel;
     return scanout;
+}
+
+[[nodiscard]] protocol::GpuSetScanoutBlob scanoutOf(std::uint32_t resourceId)
+{
+    return scanoutIn(resourceId, side, side,
+        {.width = side, .height = side});
 }
 
 [[nodiscard]] protocol::GpuResourceFlush flushOf(std::uint32_t resourceId)
@@ -498,6 +532,73 @@ void aVenusBlobScanoutIsCopiedFromItsMapping()
     require(renderer.count(Kind::map) == 1,
         "a repeat flush mapped the blob again");
     require(renderer.framebuffer[5] == pixels[5]);
+}
+
+/* The part of a frame a flush leaves alone is in the colour class of the
+ * frame before it, so a display that converts colours is given the whole
+ * frame (the scanout's rectangle, not the resource), as for a 2-D resource;
+ * any other display is given the damage. The scanout's rectangle lies in a
+ * larger resource, at the origin the case names, so a copy reads the
+ * resource's own coordinates and writes the display's. */
+void aMappedBlobFlushIsWholeWhereTheDisplayNeedsIt()
+{
+    struct Origin {
+        std::uint32_t x;
+        std::uint32_t y;
+    };
+    for (const Origin origin : {Origin {0, 0}, Origin {1, 2}}) {
+        for (const bool wholeFrame : {false, true}) {
+            SoftwareRenderer renderer;
+            renderer.needsWholeFrame = wholeFrame;
+            VirtioGpuDevice device {renderer, noGuestReads, noGuestMappings};
+            constexpr std::uint32_t blob = 0x515;
+            const std::uint32_t resourceWidth = side + origin.x + 1;
+            const std::uint32_t resourceHeight = side + origin.y + 1;
+            const std::size_t resourceStride =
+                std::size_t {resourceWidth} * protocol::gpuBytesPerPixel;
+            createVenusContext(device);
+            createBlob(device, blob);
+            requireOk(device, requestBytes(scanoutIn(blob, resourceWidth,
+                resourceHeight,
+                {.x = origin.x, .y = origin.y, .width = side,
+                    .height = side})));
+            auto& pixels = renderer.blobs.at(blob);
+            for (std::size_t at = 0; at < resourceStride * resourceHeight;
+                 ++at)
+                pixels[at] = static_cast<std::uint8_t>(at * 5U + 1U);
+            auto flush = flushOf(blob);
+            flush.rectangle = {
+                .x = origin.x + 2, .y = origin.y + 3, .width = 3, .height = 2};
+            requireOk(device, requestBytes(flush));
+            require(renderer.updates == 1, "the flush copied nothing");
+
+            const protocol::GpuRectangle wanted = wholeFrame
+                ? protocol::GpuRectangle {.x = origin.x, .y = origin.y,
+                      .width = side, .height = side}
+                : flush.rectangle;
+            const auto& copied = renderer.lastUpdate;
+            require(copied.x == wanted.x && copied.y == wanted.y &&
+                    copied.width == wanted.width &&
+                    copied.height == wanted.height,
+                wholeFrame ? "a mapped blob's flush was not the whole frame"
+                           : "a mapped blob's flush was not the damage");
+            require(renderer.lastDestinationX == wanted.x - origin.x &&
+                    renderer.lastDestinationY == wanted.y - origin.y,
+                "a mapped blob's flush did not land at the display's origin");
+            for (std::uint32_t row = 0; row < wanted.height; ++row) {
+                const auto from = (wanted.y + row) * resourceStride +
+                    std::size_t {wanted.x} * protocol::gpuBytesPerPixel;
+                const auto to = (wanted.y - origin.y + row) * stride +
+                    std::size_t {wanted.x - origin.x} *
+                        protocol::gpuBytesPerPixel;
+                require(std::memcmp(renderer.framebuffer.data() + to,
+                            pixels.data() + from,
+                            std::size_t {wanted.width} *
+                                protocol::gpuBytesPerPixel) == 0,
+                    "the display does not hold the copied rectangle");
+            }
+        }
+    }
 }
 
 void releasingTheScannedOutBlobUnmapsItFirst()
@@ -644,6 +745,7 @@ int main()
     using namespace uml::gpu::testing;
     theVenusCapsetIsOfferedAndServed();
     aVenusBlobScanoutIsCopiedFromItsMapping();
+    aMappedBlobFlushIsWholeWhereTheDisplayNeedsIt();
     releasingTheScannedOutBlobUnmapsItFirst();
     aScanoutPastItsMappingIsNotCopied();
     theGuestsOwnMappingIsIndependentOfTheScanouts();

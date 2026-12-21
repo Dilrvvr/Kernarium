@@ -1,0 +1,183 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 05:03:23 +0900
+Subject: [PATCH] venus: complete a record before the table holds it
+
+A descriptor pool, an image, an image view and a device memory were added to
+the device's table by the call that made them and filled in afterwards. Each
+is now made, filled in, and only then added, so a command of another ring
+finds the object whole or does not find it. The pool's flags and its list of
+sets, the image's format, extent and levels, the view's image and the memory's
+size, file descriptors and accounting are all in place when the table first
+holds the object.
+
+The helper that adds a device's object links it into the device's list first
+and enters it in the context's table last, the order that the lists of pool
+objects and the device's own creation already follow.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/venus/vkr_descriptor_set.c |  8 ++++---
+ src/venus/vkr_device.h         |  5 +++--
+ src/venus/vkr_device_memory.c  | 21 +++++++++---------
+ src/venus/vkr_image.c          | 40 ++++++++++++++++++++--------------
+ 4 files changed, 43 insertions(+), 31 deletions(-)
+
+diff --git a/src/venus/vkr_descriptor_set.c b/src/venus/vkr_descriptor_set.c
+index ea56c163a7c87bd32a2f63774ac1b2f08712daef..1bf6fb0f7fccd658570edcafdb3d8c67ca6088a6 100644
+--- a/src/venus/vkr_descriptor_set.c
++++ b/src/venus/vkr_descriptor_set.c
+@@ -199,14 +199,16 @@ vkr_dispatch_vkCreateDescriptorPool(struct vn_dispatch_context *dispatch,
+    if (!vkr_validate_descriptor_pool_create_info(dispatch->data, args->pCreateInfo))
+       return;
+ 
+-   struct vkr_descriptor_pool *pool =
+-      vkr_descriptor_pool_create_and_add(dispatch->data, args);
++   struct vkr_context *ctx = dispatch->data;
++   struct vkr_device *dev = vkr_device_from_handle(args->device);
++   struct vkr_descriptor_pool *pool = vkr_descriptor_pool_create(ctx, args);
+    if (!pool)
+       return;
+ 
+    pool->flags = args->pCreateInfo->flags;
+-
+    list_inithead(&pool->descriptor_sets);
++
++   vkr_device_add_object(ctx, dev, &pool->base);
+ }
+ 
+ static void
+diff --git a/src/venus/vkr_device.h b/src/venus/vkr_device.h
+index 3bf72ea66886f7b756aff620b6c560b0f66e873b..987dc2381c5fe82fa5cde0453d110e47cb684422 100644
+--- a/src/venus/vkr_device.h
++++ b/src/venus/vkr_device.h
+@@ -77,13 +77,14 @@ vkr_device_add_object(struct vkr_context *ctx,
+                       struct vkr_device *dev,
+                       struct vkr_object *obj)
+ {
+-   vkr_context_add_object(ctx, obj);
+-
+    assert(vkr_device_should_track_object(obj));
+ 
++   /* the device tracks obj before the table lets another ring find it */
+    mtx_lock(&dev->object_mutex);
+    list_add(&obj->track_head, &dev->objects);
+    mtx_unlock(&dev->object_mutex);
++
++   vkr_context_add_object(ctx, obj);
+ }
+ 
+ static inline void
+diff --git a/src/venus/vkr_device_memory.c b/src/venus/vkr_device_memory.c
+index 4f42d1937d392c0fe950a45ecec003952834bca2..c78977cbfaaa98c7f92a42bc78fa82b629e35d1d 100644
+--- a/src/venus/vkr_device_memory.c
++++ b/src/venus/vkr_device_memory.c
+@@ -238,15 +238,16 @@ vkr_gbm_get_fd_info_from_allocation_info(UNUSED struct vkr_physical_device *phys
+ 
+ #endif /* ENABLE_GBM_ALLOCATION */
+ 
+-/* vkr_device_memory_create_and_add, but an allocation whose heap the driver
+- * could not charge to the host's pool is asked for again for as long as the
+- * host waits for room. The arguments are translated once, and every attempt
+- * passes the driver the same ones.
++/* vkr_device_memory_create, but an allocation whose heap the driver could not
++ * charge to the host's pool is asked for again for as long as the host waits
++ * for room. The arguments are translated once, and every attempt passes the
++ * driver the same ones. The caller adds the memory to the device once it has
++ * filled it in.
+  */
+ static struct vkr_device_memory *
+-vkr_device_memory_create_and_add_waiting(struct vkr_context *ctx,
+-                                         struct vkr_device *dev,
+-                                         struct vn_command_vkAllocateMemory *args)
++vkr_device_memory_create_waiting(struct vkr_context *ctx,
++                                 struct vkr_device *dev,
++                                 struct vn_command_vkAllocateMemory *args)
+ {
+    struct vkr_device_memory *mem = vkr_context_alloc_object(
+       ctx, sizeof(*mem), VK_OBJECT_TYPE_DEVICE_MEMORY, args->pMemory);
+@@ -275,7 +276,6 @@ vkr_device_memory_create_and_add_waiting(struct vkr_context *ctx,
+       return NULL;
+    }
+ 
+-   vkr_device_add_object(ctx, dev, &mem->base);
+    return mem;
+ }
+ 
+@@ -593,8 +593,7 @@ vkr_device_memory_allocate(struct vn_dispatch_context *dispatch,
+          valid_fd_types |= 1 << VIRGL_RESOURCE_FD_DMABUF;
+    }
+ 
+-   struct vkr_device_memory *mem =
+-      vkr_device_memory_create_and_add_waiting(ctx, dev, args);
++   struct vkr_device_memory *mem = vkr_device_memory_create_waiting(ctx, dev, args);
+    if (!mem) {
+       virgl_resource_native_release(imported_native_resource_id);
+       if (local_import_info.fd >= 0)
+@@ -629,6 +628,8 @@ vkr_device_memory_allocate(struct vn_dispatch_context *dispatch,
+       vkr_renderer_device_memory_account(mem->ctx_id,
+                                          (int64_t)mem->accounted_size);
+    }
++
++   vkr_device_add_object(ctx, dev, &mem->base);
+ }
+ 
+ /* A new allocation has to fit the device memory the host granted the guest.
+diff --git a/src/venus/vkr_image.c b/src/venus/vkr_image.c
+index 573f2d0953af2a5a2e315d25188157b6e1488a86..09872abd690899370072cd64fcb0928b0644030f 100644
+--- a/src/venus/vkr_image.c
++++ b/src/venus/vkr_image.c
+@@ -221,17 +221,21 @@ vkr_dispatch_vkCreateImage(struct vn_dispatch_context *dispatch,
+    const VkImageCreateFlags flags = args->pCreateInfo->flags;
+    const uint32_t mip_levels = args->pCreateInfo->mipLevels;
+    const uint32_t array_layers = args->pCreateInfo->arrayLayers;
+-   struct vkr_image *image = vkr_image_create_and_add(dispatch->data, args);
+-   if (image) {
+-      image->format = format;
+-      image->type = type;
+-      image->flags = flags;
+-      image->mip_levels = mip_levels;
+-      image->array_layers = array_layers;
+-      image->tiling = tiling;
+-      image->extent = extent;
+-      image->export_metal_texture = export_metal_texture;
+-   }
++   struct vkr_context *ctx = dispatch->data;
++   struct vkr_image *image = vkr_image_create(ctx, args);
++   if (!image)
++      return;
++
++   image->format = format;
++   image->type = type;
++   image->flags = flags;
++   image->mip_levels = mip_levels;
++   image->array_layers = array_layers;
++   image->tiling = tiling;
++   image->extent = extent;
++   image->export_metal_texture = export_metal_texture;
++
++   vkr_device_add_object(ctx, dev, &image->base);
+ }
+ 
+ static void
+@@ -491,11 +495,15 @@ vkr_dispatch_vkCreateImageView(struct vn_dispatch_context *dispatch,
+    if (!vkr_validate_image_view_create_info(ctx, image, args->pCreateInfo))
+       return;
+ 
+-   struct vkr_image_view *view = vkr_image_view_create_and_add(ctx, args);
+-   if (view) {
+-      view->image_id = image->base.id;
+-      view->image_handle = image->base.handle.u64;
+-   }
++   struct vkr_device *dev = vkr_device_from_handle(args->device);
++   struct vkr_image_view *view = vkr_image_view_create(ctx, args);
++   if (!view)
++      return;
++
++   view->image_id = image->base.id;
++   view->image_handle = image->base.handle.u64;
++
++   vkr_device_add_object(ctx, dev, &view->base);
+ }
+ 
+ static void

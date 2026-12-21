@@ -332,6 +332,8 @@ if(TARGET uml_gpu_vulkan_draw_test_support)
         kosmickrisp_pre_render_heap
         kosmickrisp_guest_state
         kosmickrisp_descriptor_writes
+        venus_query
+        venus_sync_export
     )
         string(REPLACE "_" "-" test_name "gpu-${stem}")
         uml_add_gpu_unit_test(
@@ -619,9 +621,9 @@ if(TARGET uml_gpu_service)
 
     # A guest chooses the data of a pipeline cache, which the host driver parses
     # as if its own serializer had written it, so the renderer makes every cache
-    # empty and answers a read of one with the blob of an empty cache. The
-    # faults lie past the end of a heap block or at address zero, so the test
-    # runs each row in a child under Guard Malloc.
+    # empty and answers a read of one with the driver's data for it, which holds
+    # no byte the guest sent. The faults lie past the end of a heap block or at
+    # address zero, so the test runs each row in a child under Guard Malloc.
     uml_add_gpu_unit_test(
         gpu-venus-pipeline-cache-bytes
         uml_gpu_venus_pipeline_cache_bytes_tests
@@ -632,6 +634,21 @@ if(TARGET uml_gpu_service)
         TIMEOUT 600
     )
     set_tests_properties(gpu-venus-pipeline-cache-bytes PROPERTIES SKIP_RETURN_CODE 77)
+
+    # The renderer adds the sampled usage to a scanout-format image it exports
+    # as a Metal texture; a guest sees an image of each kind created and the
+    # requirements of its create info equal to the image's own. Each row runs
+    # in a child under Guard Malloc.
+    uml_add_gpu_unit_test(
+        gpu-venus-scanout-usage
+        uml_gpu_venus_scanout_usage_tests
+        venus_scanout_usage_tests.cpp
+        LIBRARIES ${_uml_host_gl_libraries}
+        VULKAN
+        UNIT_DIRECTORY
+        TIMEOUT 600
+    )
+    set_tests_properties(gpu-venus-scanout-usage PROPERTIES SKIP_RETURN_CODE 77)
 
     # A guest chooses the first, the count and the index of the commands that
     # fill the fixed-size arrays of a command buffer's state (transform
@@ -1304,6 +1321,17 @@ if(TARGET uml_gpu_service)
         UNIT_DIRECTORY
     )
 
+    # The R8 storage a packed YUV picture gets back for an export can be
+    # refused by the host driver: the export fails, a later one is served, and
+    # the picture's texture is released with it.
+    uml_add_gpu_unit_test(
+        gpu-packed-yuv-refusal
+        uml_gpu_host_gl_tests
+        host_gl_packed_yuv_refusal_tests.cpp
+        DISPATCH
+        UNIT_DIRECTORY
+    )
+
     # What one guest context wrote and flushed is what another reads, however
     # it reads it, though the writer's driver thread has not yet run its draw.
     uml_add_gpu_unit_test(
@@ -1941,6 +1969,17 @@ if(TARGET uml_gpu_display)
         UNIT_DIRECTORY
     )
 
+    # Which textures the scanout pass binds, and the format it draws a scanout
+    # in. The textures are stand-ins that answer the properties the rule reads;
+    # no Metal device is opened.
+    uml_add_gpu_unit_test(
+        gpu-scanout-pass-binding
+        uml_gpu_scanout_pass_binding_tests
+        scanout_pass_binding_tests.mm
+        LIBRARIES uml_gpu_display "-framework Foundation" "-framework Metal"
+        UNIT_DIRECTORY
+    )
+
     # This one links the shipped display library rather than a test variant,
     # so it also answers whether the product was built with the native Metal
     # readback that a Venus scanout has no alternative to.
@@ -2013,6 +2052,21 @@ if(TARGET uml_gpu_display)
             TIMEOUT 120
         )
         set_tests_properties(gpu-native-ten-bit-presentation PROPERTIES SKIP_RETURN_CODE 77)
+
+        # A native presentation takes only a scanout texture the scanout pass
+        # binds, and a readback that draws a scanout draws ten bits only for a
+        # scanout the guest declared in a 10-bit format. Nothing is drawn into
+        # a view; it skips on a host with no Metal device.
+        uml_add_gpu_unit_test(
+            gpu-scanout-pass-device
+            uml_gpu_scanout_pass_device_tests
+            scanout_pass_device_tests.mm
+            LIBRARIES uml_gpu_display "-framework Foundation" "-framework Metal"
+            INCLUDES ${_uml_gpu_device_directory}
+            UNIT_DIRECTORY
+            TIMEOUT 90
+        )
+        set_tests_properties(gpu-scanout-pass-device PROPERTIES SKIP_RETURN_CODE 77)
 
         # The one-shot capture of the presentation's newest frame, as the
         # guest's own pixels and as the view's, which must be the very bytes a

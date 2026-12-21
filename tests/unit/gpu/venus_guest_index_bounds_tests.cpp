@@ -2739,17 +2739,26 @@ const std::vector<Plan>& plans() {
             encodeDescriptorSet(s, setLayoutId, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 32);
         };
         constexpr std::uint32_t someOffset = 0x5a5a5a5a;
-        p.push_back({"bind-descriptor-sets-more-dynamic-buffers-than-the-state-has", {}, manySets,
-            [](Stream& s, const Call& call) {
-                encodeBindSetsWithOffsets(s, call, VK_PIPELINE_BIND_POINT_GRAPHICS, someOffset);
-            },
-            {{1, 32}, {2, 64}, {3, 96}, {4, 128}, {9, 288}, {32, 1024}, {1, 32}}});
-        p.push_back(
-            {"bind-descriptor-sets-more-dynamic-buffers-than-the-compute-state-has", {}, manySets,
+        // The pipeline layout of 32 such sets holds more dynamic uniform buffers than the
+        // device allows a pipeline layout, and the renderer's input check refuses it.
+        p.push_back({.name = "bind-descriptor-sets-more-dynamic-buffers-than-the-state-has",
+            .objects = manySets,
+            .command =
                 [](Stream& s, const Call& call) {
-                    encodeBindSetsWithOffsets(s, call, VK_PIPELINE_BIND_POINT_COMPUTE, someOffset);
+                    encodeBindSetsWithOffsets(s, call, VK_PIPELINE_BIND_POINT_GRAPHICS, someOffset);
                 },
-                {{1, 32}, {4, 128}, {9, 288}, {32, 1024}, {1, 32}}});
+            .calls = {{1, 32}, {2, 64}, {3, 96}, {4, 128}, {9, 288}, {32, 1024}, {1, 32}},
+            .endsContext = true});
+        p.push_back(
+            {.name = "bind-descriptor-sets-more-dynamic-buffers-than-the-compute-state-has",
+                .objects = manySets,
+                .command =
+                    [](Stream& s, const Call& call) {
+                        encodeBindSetsWithOffsets(
+                            s, call, VK_PIPELINE_BIND_POINT_COMPUTE, someOffset);
+                    },
+                .calls = {{1, 32}, {4, 128}, {9, 288}, {32, 1024}, {1, 32}},
+                .endsContext = true});
 
         // A push descriptor update that writes: to a binding of a layout that
         // has one, or a number past it; from an element of the one descriptor
@@ -2886,7 +2895,10 @@ const std::vector<Plan>& plans() {
             .budgetSeconds = 40});
 
         // The queries of a pool: begun and ended, reset, written a timestamp, and
-        // copied to a buffer. The reset and the copy of a command buffer only
+        // copied to a buffer. A query past the pool, a range that ends past it, a
+        // stride or an offset that breaks the alignment of the results and a
+        // stride of zero for more than one query are refused by the renderer
+        // (refusals() below) before the host driver sees them. The reset and the copy of a command buffer only
         // record a dispatch over the queries: the fault of an unfixed driver
         // is the access of that dispatch, which a recording does not run and
         // no row sends, so these two rows reach the clip of the range and
@@ -2971,12 +2983,16 @@ const std::vector<Plan>& plans() {
         p.push_back({"query-copy-results-in-the-pool", {}, poolAndBuffer, encodeCopyQueryResults,
             rangeCalls(4)});
         const std::vector<CopyOfResults> insideTheBuffer = {{0, 8, 4}, {boundBufferSize - 32, 8, 4},
-            {boundBufferSize - 8, 8, 1}, {0, 1000, 4}, {0, 0, 4}};
+            {boundBufferSize - 8, 8, 1}, {0, 1000, 4}};
         p.push_back({"query-copy-results-in-the-buffer", {}, poolAndBuffer,
             [insideTheBuffer](Stream& s, const Call& call) {
                 encodeCopyQueryResultsTo(s, insideTheBuffer[call.first]);
             },
-            {{0, 0}, {1, 0}, {2, 0}, {3, 0}, {4, 0}}});
+            {{0, 0}, {1, 0}, {2, 0}, {3, 0}}});
+        // Three of the rows below are refused before the size of the buffer is
+        // asked, for an offset or a stride that breaks the alignment of the
+        // results; the one that wraps to the start has a pool that holds its
+        // five queries, so that it reaches the size of the buffer.
         // From the end, seven bytes short of one result, a stride that puts the
         // second result a page and far on, and sums that wrap to a small one.
         // Each is a row of its own, for a command buffer that has one copy
@@ -2993,11 +3009,15 @@ const std::vector<Plan>& plans() {
             {"offset-at-the-top-less-seven", {~0ull - 7, 8, 1}},
             {"offset-at-the-top", {~0ull, 8, 1}},
             {"stride-that-wraps-to-the-start", {0, 0x4000000000000000ull, 5}}};
+        const auto poolOfFiveAndBuffer = [](Stream& s) {
+            encodeQueryPoolOf(s, VK_QUERY_TYPE_OCCLUSION, 5);
+            encodeBoundBuffer(s);
+        };
         for (const auto& [tag, copy] : pastTheBuffer) {
             p.push_back({.name = strings()
                              .emplace_back(std::string("query-copy-results-past-the-buffer-") + tag)
                              .c_str(),
-                .objects = poolAndBuffer,
+                .objects = copy.count > 4 ? poolOfFiveAndBuffer : poolAndBuffer,
                 .command = [copy = copy](
                                Stream& s, const Call&) { encodeCopyQueryResultsTo(s, copy); },
                 .calls = {{0, 0}},
@@ -3015,12 +3035,14 @@ const std::vector<Plan>& plans() {
         // The copy that names its destination by address: one no memory holds
         // fails the command buffer (the driver without the check records it with
         // that address), and one the host gave the bound buffer does not.
+        // The results are 64 bits wide, so the addresses are multiples of 8.
         p.push_back({"query-copy-results-address-outside-memory", addressed,
             [](Stream& s) { encodeQueryPoolOf(s, VK_QUERY_TYPE_OCCLUSION, 4); },
             [](Stream& s, const Call& call) {
                 encodeCopyQueryResultsToAddress(s, wideOf(call), 8, 4);
             },
-            addressesOutside, VK_ERROR_VALIDATION_FAILED_EXT});
+            {{0, 0}, {0, 0x10000}, {0x80000000, 0}, {0xffffffff, 0xfffffff8}},
+            VK_ERROR_VALIDATION_FAILED_EXT});
         p.push_back({.name = "query-copy-results-address-in-the-memory",
             .device = addressed,
             .objects = poolAndBuffer,
@@ -3143,12 +3165,67 @@ const std::vector<Refusal>& refusals() {
             "vkCmdBindDescriptorSets refused: VUID-vkCmdBindDescriptorSets-firstSet-00360"},
         {"push-descriptor-set",
             "vkCmdPushDescriptorSet refused: VUID-vkCmdPushDescriptorSet-set-00364"},
+        {"bind-descriptor-sets-dynamic-offsets",
+            "vkCmdBindDescriptorSets refused: VUID-vkCmdBindDescriptorSets-dynamicOffsetCount-00359"},
+        {"bind-descriptor-sets-of-another-layout",
+            "vkCmdBindDescriptorSets refused: VUID-vkCmdBindDescriptorSets-pDescriptorSets-00358"},
+        {"push-descriptor-set-write-binding",
+            "vkCmdPushDescriptorSet refused: VUID-VkWriteDescriptorSet-dstBinding-00316"},
+        {"update-descriptor-sets-write-binding",
+            "vkUpdateDescriptorSets refused: VUID-VkWriteDescriptorSet-dstBinding-00316"},
+        {"push-descriptor-set-write-element",
+            "vkCmdPushDescriptorSet refused: VUID-VkWriteDescriptorSet-dstArrayElement-00321"},
+        {"push-descriptor-set-write-to-an-empty-set-number",
+            "vkCmdPushDescriptorSet refused: VUID-vkCmdPushDescriptorSet-set-00365"},
+        {"push-descriptor-set-write-image-past-immutable-samplers",
+            "vkCmdPushDescriptorSet refused: VUID-VkWriteDescriptorSet-dstArrayElement-00321"},
+        {"push-descriptor-set-write-sampler-past-immutable-samplers",
+            "vkCmdPushDescriptorSet refused: VUID-VkWriteDescriptorSet-descriptorType-00319"},
+        {"update-descriptor-sets-write-image-past-immutable-samplers",
+            "vkUpdateDescriptorSets refused: VUID-VkWriteDescriptorSet-dstArrayElement-00321"},
+        {"push-descriptor-set-write-sampler-handle-null",
+            "vkCmdPushDescriptorSet refused: VUID-VkWriteDescriptorSet-descriptorType-00319"},
+        {"push-descriptor-set-write-without-image-infos",
+            "vkCmdPushDescriptorSet refused: VUID-vkCmdPushDescriptorSet-pDescriptorWrites-06494"},
+        {"update-descriptor-sets-write-without-image-infos",
+            "vkUpdateDescriptorSets refused: VUID-vkUpdateDescriptorSets-pDescriptorWrites-06493"},
+        {"update-descriptor-sets-write-two-elements-without-image-infos",
+            "vkUpdateDescriptorSets refused: VUID-vkUpdateDescriptorSets-pDescriptorWrites-06493"},
+        {"push-descriptor-set-write-without-buffer-infos",
+            "vkCmdPushDescriptorSet refused: VUID-VkWriteDescriptorSet-descriptorType-00324"},
         {"clear-attachments-layers",
             "vkCmdClearAttachments refused: VUID-vkCmdClearAttachments-pRects-06937"},
         {"render-pass-sample-locations",
             "vkCmdBeginRenderPass2 refused: "
             "VUID-VkAttachmentSampleLocationsEXT-attachmentIndex-01531"},
         {"push-constants", "vkCmdPushConstants refused: VUID-vkCmdPushConstants-size-00371"},
+        {"query-begin-end", "vkCmdBeginQuery refused: VUID-vkCmdBeginQuery-query-00802"},
+        {"query-reset-records",
+            "vkCmdResetQueryPool refused: VUID-vkCmdResetQueryPool-firstQuery-09437"},
+        {"query-write-timestamp",
+            "vkCmdWriteTimestamp2 refused: VUID-vkCmdWriteTimestamp2-query-04903"},
+        {"query-reset-by-the-host",
+            "vkResetQueryPool refused: VUID-vkResetQueryPool-firstQuery-09437"},
+        {"query-reset-by-the-host-timestamps",
+            "vkResetQueryPool refused: VUID-vkResetQueryPool-firstQuery-09437"},
+        {"query-results-past-the-pool",
+            "vkGetQueryPoolResults refused: VUID-vkGetQueryPoolResults-firstQuery-09437"},
+        {"query-results-stride-past-the-data",
+            "vkGetQueryPoolResults refused: VUID-vkGetQueryPoolResults-dataSize-00817"},
+        {"query-copy-results-in-the-pool",
+            "vkCmdCopyQueryPoolResults refused: VUID-vkCmdCopyQueryPoolResults-firstQuery-09437"},
+        {"query-copy-results-past-the-buffer-one-result-seven-bytes-short",
+            "vkCmdCopyQueryPoolResults refused: VUID-vkCmdCopyQueryPoolResults-flags-00823"},
+        {"query-copy-results-past-the-buffer-stride-at-the-top",
+            "vkCmdCopyQueryPoolResults refused: VUID-vkCmdCopyQueryPoolResults-queryCount-12255"},
+        {"query-copy-results-past-the-buffer-offset-at-the-top",
+            "vkCmdCopyQueryPoolResults refused: VUID-vkCmdCopyQueryPoolResults-flags-00823"},
+        {"transform-feedback-query-stream",
+            "vkCmdBeginQueryIndexedEXT refused: VUID-vkCmdBeginQueryIndexedEXT-queryType-02339"},
+        {"render-pass-next-subpass",
+            "vkCmdNextSubpass refused: VUID-vkCmdNextSubpass-None-00909"},
+        {"render-pass-subpasses-outside-a-render-pass",
+            "vkCmdNextSubpass refused: VUID-vkCmdNextSubpass-renderpass"},
     };
     return all;
 }
@@ -3205,8 +3282,14 @@ Row rowOf(const Plan& plan) {
                     ": the context was lost on a call of first " + std::to_string(call.first) +
                     " and count " + std::to_string(call.count);
                 if (plan.answers) {
-                    requireAnswered(session.ask(stream), plan.answers->command,
-                        plan.answers->result,
+                    const Answer answer = session.ask(stream);
+                    if (!answer.submitted) {
+                        const char* const line = refusalOf(plan.name);
+                        require(line != nullptr, where);
+                        requireRefused(plan.name, line, device);
+                        return;
+                    }
+                    requireAnswered(answer, plan.answers->command, plan.answers->result,
                         (where + ", or the command did not answer as the row expects").c_str());
                 } else if (!session.send(stream)) {
                     const char* const line = refusalOf(plan.name);
