@@ -356,10 +356,14 @@ controls are gated on runtime `Capabilities`.
   insufficient address space for a VM) display a persistent `EntitlementNotice`
   card linking to sideloading setup. A start the host refuses for memory on
   such an installation ends on the failure screen under the same notice: its
-  title and How to fix button, a text that points at the button to install
-  again (`EntitlementNotice.explaining`), and a report line that names the
+  title, a text for this installation (`Installation`), the How to fix button
+  except in the AltStore PAL build, and a report line that names the
   capability. The failure screen's column scrolls where the text size makes
   it taller than the screen.
+- **Start failures.** `StartCause` is what the application knows stopped a
+  start, and `EndCard` chooses what the failure screen says for it: a cause a
+  person can act on has its own words, and every other end keeps the general
+  ones. Only the failure screen reports a restart loop.
 - **Virtual machines.** A process runs one virtual machine. The ordinary one
   keeps `Library/Guest/` and the install's earlier keys and records; each
   other one (`VirtualMachines.swift`, a name of up to 24 characters in any

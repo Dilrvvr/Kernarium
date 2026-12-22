@@ -45,17 +45,21 @@ public struct HostDevice: Equatable, Sendable {
     /// states it where it builds the host; a host that does not say is not one.
     public var isiOSAppOnVision: Bool
 
+    /// How the application was installed, which decides what the notes of a
+    /// missing capability ask the person to do.
+    public var installation: Installation
+
     public enum Idiom: Equatable, Sendable { case phone, pad, mac }
 
     /// `processorCount` is the vCPU limit. Whoever builds a host says what kind
-    /// of device it is, whether it has haptics, a compass and a camera, and
-    /// what its signing gave it: a default would let a host claim "an iPhone
+    /// of device it is, whether it has haptics, a compass and a camera, how
+    /// the application was installed and what its signing gave it: a default would let a host claim "an iPhone
     /// without a camera" or "signed with everything" by leaving the argument
     /// out, and its notes, rows and notices would silently go missing.
     public init(
         name: String, processorCount: Int, memory: MemoryPolicy, freeStorageBytes: UInt64,
         runsGuestGraphics: Bool = true, supportsPointer: Bool = true, idiom: Idiom, hasHaptics: Bool,
-        hasCompass: Bool, hasCamera: Bool, memoryEntitlements: MemoryEntitlements,
+        hasCompass: Bool, hasCamera: Bool, memoryEntitlements: MemoryEntitlements, installation: Installation,
         supportsPictureInPicture: Bool = false, isiOSAppOnVision: Bool = false
     ) {
         self.name = name
@@ -69,6 +73,7 @@ public struct HostDevice: Equatable, Sendable {
         self.hasCompass = hasCompass
         self.hasCamera = hasCamera
         self.memoryEntitlements = memoryEntitlements
+        self.installation = installation
         self.supportsPictureInPicture = supportsPictureInPicture
         self.isiOSAppOnVision = isiOSAppOnVision
     }
@@ -82,6 +87,17 @@ public struct HostDevice: Equatable, Sendable {
         GuestApplicationHost.hasStylusDevice(
             isPad: idiom == .pad, isiOSAppOnMac: idiom == .mac, isiOSAppOnVision: isiOSAppOnVision)
     }
+}
+
+/// How the application was installed.
+public enum Installation: Equatable, Sendable {
+    /// Signed as its own application: sideloaded, or run from Xcode.
+    case standalone
+    /// Running inside another application, such as LiveContainer, whose
+    /// signing it has.
+    case hosted
+    /// The build distributed through AltStore PAL.
+    case altStorePAL
 }
 
 /// What Home says on a device that cannot draw the guest. The requirement is

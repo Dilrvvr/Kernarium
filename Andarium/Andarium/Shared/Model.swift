@@ -3409,7 +3409,10 @@ final class AppModel {
         // The run changed the data disk: what Home states of the storage is
         // what the disk holds now, not what it held when the guest loaded.
         if let driver { lifecycle.guest?.usedBytes = driver.measuredUsedBytes() }
+        // The failure screen says of a failed start with root that it paused Root.
+        let rootWasPaused = guest?.root.paused == true
         rootRunEnded(end)
+        runEnd.rootPaused = !rootWasPaused && guest?.root.paused == true
         persistNow()
         refreshPlan()
     }

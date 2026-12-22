@@ -700,13 +700,20 @@ public struct InstanceFiles: Sendable {
         do {
             try CloneFile.clone(source, to: temporary)
         } catch let failure as CloneFile.Failure {
-            throw InstanceError.cannotClone(String(cString: strerror(failure.code)))
+            throw cloneError(failure)
         }
         guard rename(temporary.path, destination.path) == 0 else {
             let message = String(cString: strerror(errno))
             try? FileManager.default.removeItem(at: temporary)
             throw InstanceError.cannotClone(message)
         }
+    }
+
+    /// What a failed clone of the data is: a full volume is not one that cannot
+    /// clone, and keeps its number for whoever words it (`isOutOfSpace`).
+    static func cloneError(_ failure: CloneFile.Failure) -> any Error {
+        failure.code == ENOSPC || failure.code == EDQUOT
+            ? failure : InstanceError.cannotClone(String(cString: strerror(failure.code)))
     }
 
     public static func timestamp(_ date: Date = Date()) -> String {

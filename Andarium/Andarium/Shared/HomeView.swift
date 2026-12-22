@@ -125,11 +125,19 @@ struct HomeView: View {
             Text(KeyStoreWords.words(for: pending.refusal).body)
         }
         .alert(StartSpaceWords.title, isPresented: $model.startBlocked) {
+            // Snapshots hold space: where there are some, managing them is the way to more.
+            if !model.snapshots.isEmpty {
+                Button(SnapshotWords.manageAccessibility) {
+                    model.sheet = model.machines == nil ? .snapshots : .profiles
+                }
+            }
             Button("OK", role: .cancel) {}
         } message: {
-            Text(StartSpaceWords.message(
-                neededBytes: model.startBlockedNeededBytes, freeBytes: model.host.freeStorageBytes,
-                device: model.host.name).keepingTogether)
+            Text(
+                SnapshotWords.lowSpaceText(
+                    hasSnapshots: !model.snapshots.isEmpty,
+                    startReserve: Formats.size(bytes: model.startBlockedNeededBytes), device: model.host.name
+                ).keepingTogether)
         }
         .alert(StorageSizeWords.largest(gib: model.largestStorageGiB), isPresented: $model.largestStorageSizeShowing) {
             Button("OK", role: .cancel) {}

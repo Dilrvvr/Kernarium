@@ -24,8 +24,39 @@ extension EntitlementNotice {
         }
     }
 
-    /// The effect and the way out. No figure of memory: the System sheet shows
-    /// the range this installation offers.
+    /// The effect and the way out as `installation` can take it: in another
+    /// application the capability is that application's, and an installation
+    /// from AltStore PAL is one AltStore PAL updates.
+    public func text(installation: Installation) -> String {
+        switch installation {
+        case .standalone: text
+        case .hosted:
+            switch self {
+            case .increasedMemoryLimit:
+                String(
+                    localized:
+                        "The app running Andarium lacks this capability, so Android gets less memory. Install Andarium on its own, or sign the host app with it.",
+                    bundle: .module)
+            case .extendedVirtualAddressing:
+                String(
+                    localized:
+                        "The app running Andarium lacks this capability, leaving no room for the virtual machine. Install Andarium on its own, or sign the host app with it.",
+                    bundle: .module)
+            }
+        case .altStorePAL:
+            String(
+                localized:
+                    "Android may get less memory or fail to start. Update or reinstall Andarium from AltStore PAL.",
+                bundle: .module)
+        }
+    }
+
+    /// Whether the notes on sideloading, which "How to fix" opens, say
+    /// anything for `installation`.
+    public static func offersHowToFix(installation: Installation) -> Bool { installation != .altStorePAL }
+
+    /// The effect and the way out of an installation of its own. No figure of
+    /// memory: the System sheet shows the range this installation offers.
     public var text: String {
         switch self {
         case .increasedMemoryLimit:
@@ -58,16 +89,38 @@ extension EntitlementNotice {
     /// `buttonLabel`) to install Andarium again with the capability, and, where
     /// a smaller size is offered (`canLowerMemory`), names lowering the memory
     /// from `refusedMiB` as the other way to a start.
-    public func refusalText(refusedMiB: Int, canLowerMemory: Bool) -> String {
-        canLowerMemory
-            ? String(
+    public func refusalText(refusedMiB: Int, canLowerMemory: Bool, installation: Installation = .standalone) -> String {
+        switch installation {
+        case .standalone:
+            if canLowerMemory {
+                String(
+                    localized:
+                        "The virtual machine couldn’t get \(Formats.size(mib: refusedMiB)) of memory. See How to fix to install Andarium again with this capability. Or close Andarium in the App Switcher, reopen it and lower memory with Edit under Virtual machine.",
+                    bundle: .module)
+            } else {
+                String(
+                    localized:
+                        "The virtual machine couldn’t get enough memory to start. See How to fix to install Andarium again with this capability.",
+                    bundle: .module)
+            }
+        case .hosted:
+            if canLowerMemory {
+                String(
+                    localized:
+                        "The virtual machine couldn’t get \(Formats.size(mib: refusedMiB)) of memory inside this host app. See How to fix, or reopen the app and lower memory with Edit under Virtual machine.",
+                    bundle: .module)
+            } else {
+                String(
+                    localized:
+                        "The app running Andarium lacks this capability, so the virtual machine couldn’t start. See How to fix to install Andarium on its own or sign the host app with it.",
+                    bundle: .module)
+            }
+        case .altStorePAL:
+            String(
                 localized:
-                    "The virtual machine couldn’t get \(Formats.size(mib: refusedMiB)) of memory. See How to fix to install Andarium again with this capability. Or close Andarium in the App Switcher, reopen it and lower memory with Edit under Virtual machine.",
+                    "The virtual machine couldn’t get enough memory to start. Update or reinstall Andarium from AltStore PAL.",
                 bundle: .module)
-            : String(
-                localized:
-                    "The virtual machine couldn’t get enough memory to start. See How to fix to install Andarium again with this capability.",
-                bundle: .module)
+        }
     }
 
     /// The clause of the failure screen's report where this installation is

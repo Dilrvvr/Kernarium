@@ -129,7 +129,7 @@ struct EntitlementNoticeTests {
         let host = HostDevice(
             name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]),
             freeStorageBytes: 40_000_000_000, idiom: .phone, hasHaptics: true, hasCompass: true, hasCamera: true,
-            memoryEntitlements: missing)
+            memoryEntitlements: missing, installation: .standalone)
         #expect(host.memoryEntitlements == missing)
     }
 }

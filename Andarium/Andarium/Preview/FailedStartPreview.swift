@@ -4,17 +4,21 @@ import AndariumCore
 import Foundation
 
 /// The preview's states of Android not starting that need no runtime: a copy
-/// with no system, a chip with no Metal 4, a first start with no room, and the
-/// ends a start itself makes before the runtime runs the guest, or a guest
-/// the restart guard stopped. `FailedStartUITests` and
-/// `StartPreconditionsUITests` hold their words.
+/// with no system, settings that cannot be read, a chip with no Metal 4, a
+/// start with no room, and the ends of a run that the failure screen words each
+/// in its own way. `FailedStartUITests` and `StartPreconditionsUITests` hold
+/// their words.
 @MainActor
 enum FailedStartPreview {
     /// The screens whose Home has the guest the preview made; the others open at Welcome (`welcomeScreens`).
-    static let welcomeScreens: Set<String> = ["welcome-no-system", "welcome-no-metal"]
+    static let welcomeScreens: Set<String> = [
+        "welcome-no-system", "welcome-no-metal", "welcome-unreadable-settings",
+    ]
 
     /// The screens that state a device with little free space (`PreviewData.host(lowSpace:)`).
-    static let lowSpaceScreens: Set<String> = ["home-first-start-low-space"]
+    static let lowSpaceScreens: Set<String> = [
+        "home-first-start-low-space", "home-storage-refused", "home-storage-refused-none",
+    ]
 
     static func apply(screen: String, to model: AppModel) {
         switch screen {
@@ -23,11 +27,24 @@ enum FailedStartPreview {
             model.carriesNoSystem = true
             model.alert = AppAlert(
                 title: String(localized: "Andarium is incomplete"),
-                message: String(localized: "This copy of Andarium does not carry a system."))
+                message: String(
+                    localized: "This copy of Andarium is missing files it needs to start. Reinstall Andarium to fix it."
+                ))
         case "home-no-metal", "welcome-no-metal":
             model.host.runsGuestGraphics = false
         case "home-first-start-low-space":
             model.plan = .firstStart
+        case "welcome-unreadable-settings":
+            model.incompleteStorage = IncompleteStorage(
+                refusal: .unreadableSettings, guest: Guest.fresh(on: model.host))
+        case "home-storage-refused", "home-storage-refused-none":
+            // A Start the free space refuses. The snapshot list is read first, as Home has read it by the
+            // time a person presses Start, so the alert offers to manage what there is.
+            Task {
+                await model.snapshots.reload()
+                model.startBlockedNeededBytes = model.nextStartReserveBytes
+                model.startBlocked = true
+            }
         case "failed-before-runtime":
             // A start that ended before the runtime ran the guest: here, the display was not ready.
             model.fail(
@@ -36,6 +53,27 @@ enum FailedStartPreview {
         case "failed-loop":
             // The guest the loop guard stopped for restarting too early: the runtime's restart-loop result (-100).
             model.fail(RunEnd(result: -100, restartedInALoop: true), uptimeSeconds: 12)
+        case "failed-damaged-app":
+            model.fail(
+                RunEnd(
+                    result: -1, startFailure: "the runtime could not be loaded", beforeRuntime: true,
+                    cause: .damagedApp),
+                uptimeSeconds: nil)
+        case "failed-files":
+            model.fail(RunEnd(result: -104, cause: .unpreparedFiles), uptimeSeconds: nil)
+        case "failed-no-space":
+            model.fail(RunEnd(result: -103, cause: .noSpace), uptimeSeconds: nil)
+        case "failed-camera-memory":
+            model.fail(RunEnd(result: -106, cause: .cameraMemory), uptimeSeconds: nil)
+        case "failed-root-paused":
+            model.fail(RunEnd(result: -100, restartedInALoop: true, rootPaused: true), uptimeSeconds: 12)
+        case "failed-memory-minimum":
+            // The device would not give the smallest size the ruler offers.
+            model.fail(
+                RunEnd(
+                    result: -101,
+                    memoryRefusedMiB: model.host.memory.minimumMiB(vCPUs: model.guest?.cores ?? 1)),
+                uptimeSeconds: nil)
         default:
             break
         }

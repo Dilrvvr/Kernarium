@@ -230,5 +230,12 @@ private struct Word: Sendable {
         let earlier = KeyStoreWords.words(for: .firstReleaseDisk)
         #expect(earlier.title == KeyStoreWords.earlierVersionTitle)
         #expect(earlier.body == KeyStoreWords.earlierVersionBody)
+        let settings = KeyStoreWords.words(for: .unreadableSettings)
+        #expect(settings.title == "Virtual machine settings can’t be read")
+        #expect(
+            settings.body
+                == "Repair keeps your data and writes new settings, or erase the virtual machine to start over.")
+        #expect(settings.title == KeyStoreWords.unreadableSettingsTitle)
+        #expect(settings.body == KeyStoreWords.unreadableSettingsBody)
     }
 }

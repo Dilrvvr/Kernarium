@@ -36,7 +36,7 @@ struct WhatsNewTests {
             name: idiom == .pad ? "iPad" : "iPhone", processorCount: 6,
             memory: MemoryPolicy(maximumsMiB: [maximumMiB]), freeStorageBytes: 40_000_000_000,
             idiom: idiom, hasHaptics: hasHaptics, hasCompass: false, hasCamera: hasCamera,
-            memoryEntitlements: .notApplicable)
+            memoryEntitlements: .notApplicable, installation: .standalone)
     }
 
     private func withDefaultsReturning<Result>(_ body: (UserDefaults) -> Result) -> Result {

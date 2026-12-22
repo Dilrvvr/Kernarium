@@ -39,7 +39,10 @@ final class StartPreconditionsUITests: XCTestCase {
         let app = launch("home-no-system")
         let alert = app.alerts["Andarium is incomplete"]
         XCTAssertTrue(alert.waitForExistence(timeout: 20), "the launch's alert")
-        XCTAssertTrue(alert.staticTexts["This copy of Andarium does not carry a system."].exists)
+        XCTAssertTrue(
+            alert.staticTexts[
+                "This copy of Andarium is missing files it needs to start. Reinstall Andarium to fix it."
+            ].exists)
         alert.buttons["OK"].tap()
         let start = app.buttons["Start"]
         XCTAssertTrue(start.waitForExistence(timeout: 20))

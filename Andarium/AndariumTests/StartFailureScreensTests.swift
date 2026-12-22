@@ -7,18 +7,21 @@ import Testing
 import UIKit
 @testable import Andarium
 
-/// What the person sees for each way Android can fail to start, as the screens say it today, so that a change
-/// of words or routing shows as a failing row: the failure screen of a start that never reached the runtime
-/// (the disk, the display, the runtime library, a memory the host does not admit), of every status the
-/// runtime returns, and the card of a device with no Metal 4. Where two causes share a screen, both rows pin
-/// the same words.
+/// What the person sees for each way Android can fail to start, so that a change of words or routing shows
+/// as a failing row: the failure screen's card of every cause (the disk, the display, the runtime library,
+/// memory, the statuses the runtime returns, root), and the card of a device with no Metal 4. Where two causes
+/// share a card, both rows pin the same words.
 @MainActor
 @Suite(.serialized)
 struct StartFailureScreensTests {
-    private func model(runsGuestGraphics: Bool = true) -> (AppModel, StubDriver) {
+    private func model(
+        runsGuestGraphics: Bool = true, entitlements: MemoryEntitlements = .notApplicable,
+        installation: Installation = .standalone
+    ) -> (AppModel, StubDriver) {
         let host = HostDevice(
             name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]),
-            freeStorageBytes: 40 * Limits.bytesPerGiB, runsGuestGraphics: runsGuestGraphics)
+            freeStorageBytes: 40 * Limits.bytesPerGiB, runsGuestGraphics: runsGuestGraphics,
+            memoryEntitlements: entitlements, installation: installation)
         let model = AppModel(
             guest: Guest.fresh(on: host), host: host,
             system: SystemInfo(
@@ -61,57 +64,184 @@ struct StartFailureScreensTests {
 
     // MARK: A status the runtime returned
 
-    /// The runtime's statuses all land on one screen: the guest "stopped unexpectedly", and the status is the
-    /// report's only word of the cause. (C11 library out of memory, C16 and C17 disk, release or GPU pool,
-    /// C18 per-boot setup, C19 engine or translated libraries, C20 the kernel loader, C21 a kernel that
-    /// returned.)
-    @Test func everyRuntimeStatusIsAGuestThatStoppedAndNamesOnlyItsStatus() {
-        for (cause, status): (String, Int32) in [
-            ("C11", -2), ("C16/C17", -1), ("C19", -3), ("C18", -4), ("C20", 126), ("C21", 7), ("signal", -11),
+    /// The library's own statuses (C11 out of memory, C16 and C17 disk, release or GPU pool, C18 per-boot setup,
+    /// C19 engine or translated libraries) are a start that failed until Android booted and a guest that stopped
+    /// after it. The loader's status (C20) before the kernel ran is a damaged copy, and a kernel that returned
+    /// (C21) or a signal is a guest that stopped. The report names the status in every row.
+    @Test func theRuntimesStatusesSayWhetherAndroidEverStarted() {
+        let damaged = "This copy of Andarium couldn’t load what it needs. Reinstalling Andarium may help."
+        for (cause, status, boot, headline, advice): (String, Int32, BootMilestone, String, String) in [
+            ("C11", -2, .kernelRunning, Self.couldNotStart, Self.again),
+            ("C16/C17", -1, .starting, Self.couldNotStart, Self.again),
+            ("C19", -3, .starting, Self.couldNotStart, Self.again),
+            ("C18", -4, .androidStarting, Self.couldNotStart, Self.again),
+            ("C11 later", -2, .ready, Self.stopped, Self.again),
+            ("C20", 126, .starting, Self.couldNotStart, damaged),
+            ("C20 later", 126, .ready, Self.stopped, Self.again),
+            ("C21", 7, .starting, Self.stopped, Self.again),
+            ("signal", -11, .starting, Self.stopped, Self.again),
         ] {
             let (model, _) = model()
             model.runEnded(
-                LiveRuntime.runEnd(result: status, memoryMiB: 2560, stoppedByUser: false), uptimeSeconds: 30)
+                LiveRuntime.runEnd(result: status, memoryMiB: 2560, stoppedByUser: false, boot: boot),
+                uptimeSeconds: 30)
             #expect(model.phase == .failed, "\(cause)")
             let words = EndWords(model.runEnd, leastOfferedMiB: 1536)
-            #expect(words.headline == Self.stopped, "\(cause)")
-            #expect(words.advice == Self.again, "\(cause)")
-            #expect(words.fix == nil, "\(cause)")
+            #expect(words.headline == headline, "\(cause)")
+            #expect(words.advice == advice, "\(cause)")
+            #expect(!words.howToFix, "\(cause)")
             #expect(model.runReport.contains("Virtual machine ended: runtime result \(status)"), "\(cause): \(model.runReport)")
         }
     }
 
-    /// The restart loop the guard stopped (C27): its own words in the report, the same headline.
-    @Test func aRestartLoopTheGuardStoppedSaysSoInTheReport() {
-        let (model, _) = model()
-        model.runEnded(
-            LiveRuntime.runEnd(
-                result: Int32(KERNARIUM_RUNTIME_RESULT_RESTART_LOOP), memoryMiB: 2560, stoppedByUser: false),
-            uptimeSeconds: 12)
-        #expect(model.phase == .failed)
-        #expect(EndWords(model.runEnd, leastOfferedMiB: 1536).headline == Self.stopped)
-        #expect(model.runReport.contains("the virtual machine kept restarting"))
+    // MARK: The cards on the screen
+
+    /// Every card of the failure screen, over the real screen: its headline, its words, and whether it offers
+    /// How to fix, which opens the sideloading notes. The numbers are the cards of the study's words.
+    @Test func everyCardIsOnTheScreenWithItsWordsAndButtons() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let unsigned = MemoryEntitlements(increasedMemoryLimit: .missing, extendedVirtualAddressing: .missing)
+        let unreadable = MemoryEntitlements(increasedMemoryLimit: .unknown, extendedVirtualAddressing: .unknown)
+        func runtime(_ result: Int32, boot: BootMilestone = .starting, memoryMiB: Int = 2560) -> RunEnd {
+            LiveRuntime.runEnd(result: result, memoryMiB: memoryMiB, stoppedByUser: false, boot: boot)
+        }
+        func host(_ failure: String, cause: StartCause? = nil) -> RunEnd {
+            RunEnd(result: -1, startFailure: failure, beforeRuntime: true, cause: cause)
+        }
+        func refused(_ mib: Int) -> RunEnd {
+            RunEnd(
+                result: -1, startFailure: MemoryRefusal.reason(memoryMiB: mib, ceilingMiB: 0),
+                memoryRefusedMiB: mib, beforeRuntime: true)
+        }
+        let damaged = "This copy of Andarium couldn’t load what it needs. Reinstalling Andarium may help."
+        let files =
+            "Its files couldn’t be prepared. Close Andarium in the App Switcher and reopen it, then restore a snapshot or erase the virtual machine."
+        let space =
+            "Free up space in Settings › General › iPhone Storage, then close Andarium in the App Switcher and open it again."
+        let noRoom =
+            "This device couldn’t make enough memory room for the virtual machine. Closing other apps or reinstalling Andarium with its memory capabilities may help."
+        let atLeast =
+            "This device couldn’t give it enough memory. Closing other apps, or reopening Andarium and choosing fewer processors or turning off Camera, may help."
+        let camera =
+            "Camera and the virtual machine need more graphics memory than this device allows. Close Andarium in the App Switcher, reopen it and turn off Camera in Capabilities or lower memory with Edit under Virtual machine."
+        let paused =
+            "Root has been paused for the next start. Close Andarium in the App Switcher and open it again to choose how to start."
+        let loop =
+            "Close Andarium in the App Switcher and open it again. If it happens again, restore a snapshot or erase the virtual machine."
+        struct Row {
+            let card: String
+            let end: RunEnd
+            let headline: String
+            let advice: String
+            var howToFix = false
+            var entitlements = MemoryEntitlements.notApplicable
+            var installation = Installation.standalone
+            var rooted = false
+        }
+        let least = MemoryPolicy(maximumsMiB: [4096]).minimumMiB(vCPUs: 1)
+        let rows: [Row] = [
+            Row(
+                card: "K02 library", end: host("the runtime could not be loaded", cause: .damagedApp),
+                headline: Self.couldNotStart, advice: damaged),
+            Row(card: "K02 loader", end: runtime(126), headline: Self.couldNotStart, advice: damaged),
+            Row(
+                card: "K04", end: host("the disk could not be prepared: x", cause: .unpreparedFiles),
+                headline: Self.couldNotStart, advice: files),
+            Row(
+                card: "K04 runtime", end: runtime(Int32(KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE)),
+                headline: Self.couldNotStart, advice: files),
+            Row(
+                card: "K06", end: host("the disk could not be prepared: x", cause: .noSpace),
+                headline: "Not enough free space", advice: space),
+            Row(
+                card: "K06 runtime", end: runtime(Int32(KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_NO_SPACE)),
+                headline: "Not enough free space", advice: space),
+            Row(card: "K09", end: refused(0), headline: Self.couldNotStart, advice: noRoom),
+            Row(
+                card: "K09 unsigned", end: refused(0), headline: Self.couldNotStart, advice: noRoom, howToFix: true,
+                entitlements: unreadable),
+            Row(
+                card: "K09 PAL", end: refused(0), headline: Self.couldNotStart, advice: noRoom,
+                entitlements: unreadable, installation: .altStorePAL),
+            Row(card: "K10", end: refused(least), headline: Self.couldNotStart, advice: atLeast),
+            Row(
+                card: "K11", end: runtime(Int32(KERNARIUM_RUNTIME_RESULT_ANDROID_CAMERA_GPU_MEMORY)),
+                headline: Self.couldNotStart, advice: camera),
+            Row(
+                card: "K12", end: runtime(Int32(KERNARIUM_RUNTIME_RESULT_ANDROID_ROOT_IMAGE)),
+                headline: Self.couldNotStart,
+                advice: paused, rooted: true),
+            Row(
+                card: "K13", end: runtime(Int32(KERNARIUM_RUNTIME_RESULT_RESTART_LOOP)),
+                headline: "The virtual machine kept restarting", advice: loop),
+            Row(card: "K14", end: runtime(-4), headline: Self.couldNotStart, advice: Self.again),
+            Row(
+                card: "K14 display", end: host("the display is not ready"), headline: Self.couldNotStart,
+                advice: Self.again),
+            Row(
+                card: "sideload", end: refused(2560), headline: "Installed without Increased Memory Limit",
+                advice: "The virtual machine couldn’t get 2.5 GiB of memory.", howToFix: true, entitlements: unsigned),
+            Row(
+                card: "K07", end: refused(2560), headline: "Installed without Increased Memory Limit",
+                advice: "inside this host app", howToFix: true, entitlements: unsigned, installation: .hosted),
+            Row(
+                card: "K08", end: refused(2560), headline: "Installed without Increased Memory Limit",
+                advice: "Update or reinstall Andarium from AltStore PAL.", entitlements: unsigned,
+                installation: .altStorePAL),
+        ]
+        for row in rows {
+            let (model, _) = model(entitlements: row.entitlements, installation: row.installation)
+            if row.rooted { model.guest?.root.on = true }
+            var opened: [URL] = []
+            model.openAddress = { opened.append($0) }
+            let controller = home(model, in: lease)
+            model.runEnded(row.end, uptimeSeconds: nil)
+            #expect(model.phase == .failed, "\(row.card)")
+            let headline = await eventually { element(containing: row.headline, in: controller.view) }
+            #expect(
+                headline != nil,
+                "\(row.card): the failure screen is not up: is application accessibility on in this Simulator?")
+            #expect(element(containing: row.advice, in: controller.view) != nil, "\(row.card): the words")
+            #expect(element(containing: "Copy report", in: controller.view) != nil, "\(row.card)")
+            let fix = ScreenTree.button(labelled: "How to fix", in: controller.view)
+            #expect((fix != nil) == row.howToFix, "\(row.card): How to fix")
+            if let fix, row.howToFix {
+                #expect(fix.accessibilityActivate(), "\(row.card)")
+                let page = await eventually { opened.first }
+                #expect(page == EntitlementNotice.guideURL(in: InfoSheet.projectURL), "\(row.card)")
+            }
+        }
     }
 
     // MARK: A start that never reached the runtime
 
     /// The ends of the start itself (C13 the disk could not be prepared, C14 the display was not ready, C15
     /// the runtime library did not load, C09 a size the host does not admit) all say the machine could not
-    /// start, and the report names which. The screen is the real one, over a model the run ended.
+    /// start, each with the words of its cause, and the report names which. The screen is the real one, over a
+    /// model the run ended.
     @Test func aStartThatNeverReachedTheRuntimeShowsCouldNotStartAndNamesItsCauseInTheReport() async throws {
         let lease = try await HostWindow.take()
         defer { lease.give() }
-        let rows: [(String, String, Int?)] = [
-            ("C13", "the disk could not be prepared: The file couldn’t be saved.", nil),
-            ("C14", "the display is not ready", nil),
-            ("C15", "the runtime could not be loaded", nil),
-            ("C09", MemoryRefusal.reason(memoryMiB: 2560, ceilingMiB: 2048), 2560),
+        let rows: [(String, String, Int?, StartCause?, String)] = [
+            (
+                "C13", "the disk could not be prepared: The file couldn’t be saved.", nil, .unpreparedFiles,
+                "Its files couldn’t be prepared."
+            ),
+            ("C14", "the display is not ready", nil, nil, Self.again),
+            ("C15", "the runtime could not be loaded", nil, .damagedApp, "couldn’t load what it needs"),
+            (
+                "C09", MemoryRefusal.reason(memoryMiB: 2560, ceilingMiB: 2048), 2560, nil,
+                "This device couldn’t give it 2.5 GiB of memory."
+            ),
         ]
-        for (cause, failure, refused) in rows {
+        for (cause, failure, refused, startCause, advice) in rows {
             let (model, _) = model()
             let controller = home(model, in: lease)
             model.runEnded(
-                RunEnd(result: -1, startFailure: failure, memoryRefusedMiB: refused, beforeRuntime: true),
+                RunEnd(
+                    result: -1, startFailure: failure, memoryRefusedMiB: refused, beforeRuntime: true,
+                    cause: startCause),
                 uptimeSeconds: nil)
             #expect(model.phase == .failed, "\(cause)")
             let headline = await eventually { element(containing: Self.couldNotStart, in: controller.view) }
@@ -123,7 +253,6 @@ struct StartFailureScreensTests {
                 element(containing: "Virtual machine ended: it could not start (\(failure))", in: controller.view) != nil,
                 "\(cause): the report does not name the cause")
             #expect(element(containing: "Copy report", in: controller.view) != nil, "\(cause)")
-            let advice = refused == nil ? Self.again : "This device couldn’t give it 2.5 GiB of memory."
             #expect(element(containing: advice, in: controller.view) != nil, "\(cause): the advice")
         }
     }

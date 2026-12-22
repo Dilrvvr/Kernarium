@@ -780,6 +780,9 @@
         }
       }
     },
+    "Android may get less memory or fail to start. Update or reinstall Andarium from AltStore PAL." : {
+
+    },
     "Android needs %@ free and has %@. Free some up in Android, or add storage with Resize." : {
       "localizations" : {
         "ar" : {
@@ -2281,6 +2284,9 @@
         }
       }
     },
+    "Repair keeps your data and writes new settings, or erase the virtual machine to start over." : {
+      "comment" : "Text of the alert at launch when the virtual machine's settings file cannot be read. Repair and Erase Virtual Machine are its buttons."
+    },
     "Repairing virtual machine" : {
       "comment" : "Title of the busy overlay while Repair writes new settings.",
       "localizations" : {
@@ -2620,6 +2626,15 @@
         }
       }
     },
+    "The app running Andarium lacks this capability, leaving no room for the virtual machine. Install Andarium on its own, or sign the host app with it." : {
+
+    },
+    "The app running Andarium lacks this capability, so Android gets less memory. Install Andarium on its own, or sign the host app with it." : {
+
+    },
+    "The app running Andarium lacks this capability, so the virtual machine couldn’t start. See How to fix to install Andarium on its own or sign the host app with it." : {
+
+    },
     "The virtual machine cannot start from %@: its name has a space, comma, colon or quotation mark." : {
       "localizations" : {
         "ar" : {
@@ -2688,6 +2703,9 @@
           }
         }
       }
+    },
+    "The virtual machine couldn’t get %@ of memory inside this host app. See How to fix, or reopen the app and lower memory with Edit under Virtual machine." : {
+
     },
     "The virtual machine couldn’t get %@ of memory. See How to fix to install Andarium again with this capability. Or close Andarium in the App Switcher, reopen it and lower memory with Edit under Virtual machine." : {
       "comment" : "The text of the end screen when the virtual machine could not start with the memory it has because this copy of Andarium was installed without a capability its memory needs, and a smaller memory is offered. The title above it, \"Installed without ...\", names the capability; \"this capability\" is that one. \"How to fix\" is the label of the button below it, and is translated as that button is. %@ is the memory, such as 2.5 GiB.",
@@ -2758,6 +2776,9 @@
           }
         }
       }
+    },
+    "The virtual machine couldn’t get enough memory to start. Update or reinstall Andarium from AltStore PAL." : {
+
     },
     "the virtual machine kept restarting" : {
       "comment" : "A clause of the line the end screen offers to copy, after \"Virtual machine ended:\".",
@@ -3742,6 +3763,9 @@
           }
         }
       }
+    },
+    "Virtual machine settings can’t be read" : {
+      "comment" : "Title of the alert at launch when the virtual machine's settings file cannot be read."
     },
     "Virtual Machine Settings Missing" : {
       "comment" : "Title of the alert at Set Up when the virtual machine's data is in its folder and its settings are missing.",

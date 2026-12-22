@@ -251,10 +251,11 @@ struct AppEntry {
                 system = try SystemInfo(manifest: manifest, appVersion: version, packagedKernel: packagedKernel)
                 carried = try SystemFolder.release(in: systemFolder)
             } catch {
-                problem = String(localized: "This copy of Andarium does not carry a usable system: \(error.localizedDescription)")
+                print("Andarium: this copy carries no usable system: \(error.localizedDescription)")
+                problem = Self.missingFilesText
             }
         } else {
-            problem = String(localized: "This copy of Andarium does not carry a system.")
+            problem = Self.missingFilesText
         }
 
         let locations = GuestLocations(directory: guestFolder)
@@ -284,10 +285,12 @@ struct AppEntry {
             print("Andarium: the snapshots could not be recovered: \(error.localizedDescription)")
         }
         var guest: Guest?
+        var settingsUnreadable = false
         do {
             guest = try storage.load()
         } catch {
-            problem = problem ?? String(localized: "The virtual machine\u{2019}s settings could not be read: \(error.localizedDescription)")
+            print("Andarium: the virtual machine's settings could not be read: \(error.localizedDescription)")
+            settingsUnreadable = true
         }
         // A stored memory size above the bound of its vCPU count comes down to
         // it; a size the launch states stays as stated.
@@ -493,8 +496,16 @@ struct AppEntry {
         model.appUpdate = makeAppUpdate(on: model)
         if let problem {
             model.alert = AppAlert(title: String(localized: "Andarium is incomplete"), message: problem)
+        } else if settingsUnreadable {
+            // Repair needs the system this copy carries; without it the alert above says what to do.
+            model.incompleteStorage = IncompleteStorage(refusal: .unreadableSettings, guest: Guest.fresh(on: host))
         }
         return model
+    }
+
+    /// The text of the alert at launch for a copy with no system it can use.
+    private static var missingFilesText: String {
+        String(localized: "This copy of Andarium is missing files it needs to start. Reinstall Andarium to fix it.")
     }
 
     /// The model of a UI test's launch of the hardware keyboard and mouse
@@ -728,6 +739,12 @@ struct AppEntry {
         // What this installation was signed with is read once, here at launch,
         // before any run has reserved address space of its own.
         let entitlements = memoryEntitlements()
+        // The notes of a missing capability say what this installation can do about it.
+        #if ALTSTORE
+        let installation = Installation.altStorePAL
+        #else
+        let installation: Installation = HostedRun.current ? .hosted : .standalone
+        #endif
         return HostDevice(
             name: name, processorCount: limit,
             memory: memoryPolicy(processorCount: limit),
@@ -736,7 +753,7 @@ struct AppEntry {
             supportsPointer: UIDevice.current.userInterfaceIdiom != .phone,
             idiom: idiom, hasHaptics: DeviceHaptics.isAvailable,
             hasCompass: MotionSensors().compassAvailable, hasCamera: (camera ?? .system).hasCamera,
-            memoryEntitlements: entitlements,
+            memoryEntitlements: entitlements, installation: installation,
             supportsPictureInPicture: systemSupportsPictureInPicture,
             // The iPad app on a Vision Pro has the iPad's idiom and no Pencil.
             isiOSAppOnVision: IPadAppHost.system.isiOSAppOnVision

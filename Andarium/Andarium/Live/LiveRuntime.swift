@@ -835,7 +835,9 @@ final class LiveRuntime: RuntimeDriver {
         } catch {
             if launchWasStopped(generation) { return }
             preparing = false
-            end(startFailure: "the disk could not be prepared: \(error.localizedDescription)")
+            end(
+                startFailure: "the disk could not be prepared: \(error.localizedDescription)",
+                cause: isOutOfSpace(error) ? .noSpace : .unpreparedFiles)
             return
         }
         if launchWasStopped(generation) { return }
@@ -983,7 +985,7 @@ final class LiveRuntime: RuntimeDriver {
         model.diskProgress = fraction
     }
 
-    private func end(startFailure: String, memoryRefusedMiB: Int? = nil) {
+    private func end(startFailure: String, memoryRefusedMiB: Int? = nil, cause: StartCause? = nil) {
         print("Andarium: cannot start the guest: \(startFailure)")
         // The start is over: nothing owns the launch any more.
         preparing = false
@@ -992,7 +994,8 @@ final class LiveRuntime: RuntimeDriver {
         // root choices, is put back as a Stop on the JIT question puts it back.
         model?.runEnded(
             RunEnd(
-                result: -1, startFailure: startFailure, memoryRefusedMiB: memoryRefusedMiB, beforeRuntime: true),
+                result: -1, startFailure: startFailure, memoryRefusedMiB: memoryRefusedMiB, beforeRuntime: true,
+                cause: cause),
             uptimeSeconds: nil)
     }
 
@@ -1029,7 +1032,7 @@ final class LiveRuntime: RuntimeDriver {
         _ run: PendingRun, view: GuestMetalView, geometry: GuestDisplayGeometry, extras: StartExtras
     ) {
         guard kernarium_runtime_loader_select(Self.androidFlavor) == 0 else {
-            end(startFailure: "the runtime could not be loaded")
+            end(startFailure: "the runtime could not be loaded", cause: .damagedApp)
             return
         }
         let timeline = model?.startTimeline
@@ -2040,20 +2043,42 @@ final class LiveRuntime: RuntimeDriver {
         let stopped = userStopped
         userStopped = false
         model?.runEnded(
-            Self.runEnd(result: result, memoryMiB: runMemoryMiB, stoppedByUser: stopped), uptimeSeconds: uptime)
+            Self.runEnd(
+                result: result, memoryMiB: runMemoryMiB, stoppedByUser: stopped,
+                boot: model?.bootTracker.milestone ?? .starting),
+            uptimeSeconds: uptime)
     }
 
     /// How a run that returned `result` ended, as the screens tell it.
-    /// `memoryMiB` is the size the run asked for. The runtime says the host
-    /// would not give the guest's memory with a result of its own: the run
-    /// never started its kernel, and a smaller size is what starts. A bare
-    /// out-of-memory status of the library (-2) is not that.
-    static func runEnd(result: Int32, memoryMiB: Int, stoppedByUser: Bool) -> RunEnd {
+    /// `memoryMiB` is the size the run asked for, and `boot` how far the last
+    /// boot got. The runtime says the host would not give the guest's memory
+    /// with a result of its own: the run never started its kernel, and a
+    /// smaller size is what starts. A bare out-of-memory status of the library
+    /// (-2) is not that.
+    static func runEnd(result: Int32, memoryMiB: Int, stoppedByUser: Bool, boot: BootMilestone) -> RunEnd {
         RunEnd(
             result: result,
             restartedInALoop: result == Int32(KERNARIUM_RUNTIME_RESULT_RESTART_LOOP),
             stoppedByUser: stoppedByUser,
-            memoryRefusedMiB: result == Int32(KERNARIUM_RUNTIME_RESULT_MEMORY_REFUSED) ? memoryMiB : nil)
+            memoryRefusedMiB: result == Int32(KERNARIUM_RUNTIME_RESULT_MEMORY_REFUSED) ? memoryMiB : nil,
+            cause: startCause(result: result, stoppedByUser: stoppedByUser, boot: boot))
+    }
+
+    /// What the start that returned `result` met, where the failure screen says
+    /// something of its own for it.
+    private static func startCause(result: Int32, stoppedByUser: Bool, boot: BootMilestone) -> StartCause? {
+        switch result {
+        case Int32(KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_NO_SPACE): .noSpace
+        case Int32(KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE): .unpreparedFiles
+        case Int32(KERNARIUM_RUNTIME_RESULT_ANDROID_CAMERA_GPU_MEMORY): .cameraMemory
+        case Int32(KERNARIUM_RUNTIME_RESULT_ANDROID_ROOT_IMAGE): .rootImage
+        // The loader refused the kernel, which then never ran: the same status later is the guest's own.
+        case 126 where boot == .starting: .damagedApp
+        // The library's own statuses (UML_EMULATOR_INVALID_ARGUMENT to UML_EMULATOR_RUNTIME_ERROR of
+        // uml/emulator.h, negated): before Android booted they are a start that failed.
+        case -4 ... -1 where boot != .ready && !stoppedByUser: .unexplained
+        default: nil
+        }
     }
 
     // MARK: Keys

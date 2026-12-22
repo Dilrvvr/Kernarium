@@ -7183,6 +7183,9 @@
         }
       }
     },
+    "Camera and the virtual machine need more graphics memory than this device allows. Close Andarium in the App Switcher, reopen it and turn off Camera in Capabilities or lower memory with Edit under Virtual machine." : {
+
+    },
     "Camera is off" : {
       "localizations" : {
         "ar" : {
@@ -8210,6 +8213,9 @@
           }
         }
       }
+    },
+    "Close Andarium in the App Switcher and open it again. If it happens again, restore a snapshot or erase the virtual machine." : {
+
     },
     "Close What’s New" : {
       "localizations" : {
@@ -11196,6 +11202,9 @@
         }
       }
     },
+    "Free up space in Settings › General › %@ Storage, then close Andarium in the App Switcher and open it again." : {
+
+    },
     "Free up space on this %@, then tap Start." : {
       "localizations" : {
         "ar" : {
@@ -13085,6 +13094,9 @@
           }
         }
       }
+    },
+    "Its files couldn’t be prepared. Close Andarium in the App Switcher and reopen it, then restore a snapshot or erase the virtual machine." : {
+
     },
     "Its storage isn’t ready yet. The files appear here in a moment." : {
       "localizations" : {
@@ -19881,6 +19893,9 @@
         }
       }
     },
+    "Root has been paused for the next start. Close Andarium in the App Switcher and open it again to choose how to start." : {
+
+    },
     "Root is on" : {
       "comment" : "Title of Home's card under System image updated, for a virtual machine that starts with root.",
       "localizations" : {
@@ -22678,40 +22693,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "啟動需要%1$@可用空間。請在「設定」>「一般」>「%2$@儲存空間」中釋出空間。"
-          }
-        }
-      }
-    },
-    "Starting needs %@ free. This %@ has %@." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "يحتاج البدء إلى ⁨%@⁩ من المساحة المتوفرة. المتوفر على هذا الـ ⁨%@⁩ هو ⁨%@⁩."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Para iniciar se necesitan %@ libres. Este %@ tiene %@ disponibles."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "起動には%1$@の空き容量が必要です。この%2$@の空きは%3$@です。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "启动需要%1$@可用空间。此%2$@目前有%3$@可用。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "啟動需要%1$@可用空間。此%2$@目前有%3$@可用。"
           }
         }
       }
@@ -25871,6 +25852,9 @@
         }
       }
     },
+    "The virtual machine kept restarting" : {
+
+    },
     "The virtual machine refused to install the app." : {
       "localizations" : {
         "ar" : {
@@ -26173,40 +26157,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "無法讀取虛擬機器的記錄。"
-          }
-        }
-      }
-    },
-    "The virtual machine’s settings could not be read: %@" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تعذرت قراءة إعدادات الجهاز الافتراضي: ⁨%@⁩"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No se pudo leer la configuración de la máquina virtual: %@"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンの設定を読み取れませんでした: %@"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "无法读取虚拟机的设置：%@"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "無法讀取虛擬機器的設定：%@"
           }
         }
       }
@@ -26721,73 +26671,11 @@
         }
       }
     },
-    "This copy of Andarium does not carry a system." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "لا تتضمن هذه النسخة من Andarium صورة نظام."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Esta copia de Andarium no incluye una imagen del sistema."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このAndariumにはシステムが含まれていません。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此Andarium副本不含系统。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此Andarium拷貝不含系統。"
-          }
-        }
-      }
+    "This copy of Andarium couldn’t load what it needs. Reinstalling Andarium may help." : {
+
     },
-    "This copy of Andarium does not carry a usable system: %@" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "لا تتضمن نسخة Andarium هذه صورة نظام صالحة للاستخدام: ⁨%@⁩"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Esta copia de Andarium no incluye una imagen del sistema utilizable: %@"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このAndariumには使用可能なシステムが含まれていません: %@"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此Andarium副本不含可用的系统：%@"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此Andarium拷貝不含可用的系統：%@"
-          }
-        }
-      }
+    "This copy of Andarium is missing files it needs to start. Reinstall Andarium to fix it." : {
+
     },
     "This device couldn’t give it %@ of memory. Close Andarium in the App Switcher and reopen it, then lower the memory with Edit under Virtual machine." : {
       "localizations" : {
@@ -26822,6 +26710,12 @@
           }
         }
       }
+    },
+    "This device couldn’t give it enough memory. Closing other apps, or reopening Andarium and choosing fewer processors or turning off Camera, may help." : {
+
+    },
+    "This device couldn’t make enough memory room for the virtual machine. Closing other apps or reinstalling Andarium with its memory capabilities may help." : {
+
     },
     "This device gets hotter, the battery drains faster, and iOS may close Andarium." : {
       "comment" : "The warning of what turning the frame rate limit off costs, in the footnote of the Performance section while the choice is Full frame rate. The alert from the notice says it too, followed by the way back (its own string).",
