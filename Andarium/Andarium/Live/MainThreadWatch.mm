@@ -372,8 +372,7 @@ struct Watch {
 
     void readImagesOf(const dyld_all_image_infos& all) {
         const uint64_t list = reinterpret_cast<uint64_t>(all.infoArray);
-        size_t folder = 0;
-        char ours[sizeof(room->path)] = {};
+        char executable[sizeof(room->path)] = {};
         for (uint32_t index = 0; index < all.infoArrayCount; ++index) {
             if (room->imageCount == room->images.size()) {
                 break;
@@ -418,14 +417,10 @@ struct Watch {
                 reinterpret_cast<uint64_t>(entry.imageFilePath), room->path, sizeof(room->path));
             const char* slash = strrchr(room->path, '/');
             strlcpy(image.name, slash == nullptr ? room->path : slash + 1, sizeof(image.name));
-            // The executable is the application's; what lies in its folder is too.
-            if (header.filetype == MH_EXECUTE && slash != nullptr) {
-                folder = static_cast<size_t>(slash + 1 - room->path);
-                memcpy(ours, room->path, folder);
-                image.ours = true;
-            } else {
-                image.ours = folder != 0 && strncmp(room->path, ours, folder) == 0;
+            if (header.filetype == MH_EXECUTE) {
+                memcpy(executable, room->path, sizeof(executable));
             }
+            image.ours = andarium_main_thread_ours(executable, room->path);
             ++room->imageCount;
         }
         std::sort(room->images.begin(), room->images.begin() + room->imageCount,
@@ -690,6 +685,17 @@ AndariumMainThreadSystem andarium_main_thread_system(void) {
     system.write = write;
     system.synchronize = fsync;
     return system;
+}
+
+bool andarium_main_thread_ours(const char* executable, const char* image) {
+    // A device's list has the executable without the "/private" that its frameworks have.
+    const auto plain = [](const char* path) {
+        return strncmp(path, "/private/", 9) == 0 ? path + 8 : path;
+    };
+    executable = plain(executable);
+    const char* const slash = strrchr(executable, '/');
+    return slash != nullptr &&
+        strncmp(executable, plain(image), static_cast<size_t>(slash + 1 - executable)) == 0;
 }
 
 size_t andarium_main_thread_walk(uint64_t counter, uint64_t link, uint64_t frame, uint64_t start,

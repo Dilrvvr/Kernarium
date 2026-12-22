@@ -166,6 +166,18 @@ nonisolated private enum Refusing {
         #expect(walk([signed, signed, 9], link: signed, mark: 1 << 60) == [1, code, code, 9])
     }
 
+    /// A device's list of images has the executable's path in one spelling and the frameworks' in the other.
+    @Test(arguments: ["", "/private"], ["", "/private"])
+    func whatIsInTheApplicationsFolderIsItsOwn(executable: String, image: String) {
+        func ours(_ path: String) -> Bool {
+            andarium_main_thread_ours(executable + "/var/A.app/A", image + path)
+        }
+        #expect(ours("/var/A.app/A") && ours("/var/A.app/Frameworks/B.framework/B"))
+        #expect(!ours("/var/A.app2/B") && !ours("/usr/lib/B.dylib"))
+        #expect(!ours("/usr/lib/var/A.app/B.dylib"), "the folder's name in a system library's path")
+        #expect(!andarium_main_thread_ours("", image + "/var/A.app/A"), "no executable is known")
+    }
+
     private func file() -> URL {
         FileManager.default.temporaryDirectory.appendingPathComponent("main-thread-\(UUID().uuidString).txt")
     }
@@ -243,6 +255,9 @@ nonisolated private enum Refusing {
         #expect(stack.count > 5)
         #expect(lines.contains { $0.hasPrefix("name ") && $0.contains("semaphore_wait_trap") }, "\(stack)")
         #expect(lines.contains { $0.hasPrefix("name ") && $0.contains("waitForReport") }, "\(stack)")
+        // An image is its file's name: the folders before it identify the installation.
+        #expect(!lines.contains { $0.contains("/") })
+        #expect(lines.contains { $0.hasPrefix("image Andarium") }, "and the application's own is there")
         // Every image of a stack has its load address and identifier.
         let images = Set(lines.filter { $0.hasPrefix("image ") }.map { $0.split(separator: " ")[1] })
         #expect(

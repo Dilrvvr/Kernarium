@@ -46,6 +46,10 @@ enum {
     ANDARIUM_MAIN_THREAD_FRAMES = 64,
 };
 
+/// Whether the image at one path is the application's: its executable, at the
+/// other, or in that one's folder.
+FOUNDATION_EXPORT bool andarium_main_thread_ours(const char* executable, const char* image);
+
 /// A waiting thread's call stack from its program counter, link register and
 /// frame pointer: the count of `addresses`, which has room for
 /// `ANDARIUM_MAIN_THREAD_FRAMES`. Only frame records from `start` to `end`, the
