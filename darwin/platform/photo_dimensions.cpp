@@ -759,19 +759,25 @@ bool putBackTiming(const DeviceTiming& held, const TimingSteps& steps)
 
 Resizing resizeStream(const ResizeSteps& steps)
 {
-    steps.begin();
+    // The size is the video output's, which the session's configuration changes; the durations are the device's own, which
+    // its lock is enough to change: a rate alone leaves the session's capture running.
+    const bool configures = static_cast<bool>(steps.setVideoSize);
+    const auto commit = [&] {
+        if (configures) steps.commit();
+    };
+    if (configures) steps.begin();
     if (steps.setDurations && steps.snapshotTiming) steps.snapshotTiming();
     if (steps.setDurations && !steps.setDurations()) {
         if (steps.restoreTiming) steps.restoreTiming();
-        steps.commit();
+        commit();
         return Resizing::durationsRefused;
     }
     if (steps.setVideoSize && !steps.setVideoSize()) {
         if (steps.setDurations && steps.restoreTiming) steps.restoreTiming();
-        steps.commit();
+        commit();
         return Resizing::sizeRefused;
     }
-    steps.commit();
+    commit();
     return Resizing::resized;
 }
 

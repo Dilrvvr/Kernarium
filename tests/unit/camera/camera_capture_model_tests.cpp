@@ -982,6 +982,13 @@ void aResizeSetsTheDurationsThenTheSizeAndRestoresTheOldTimingOnARefusal()
             "a resize that does not change the rate has no timing to restore");
     FakeStream rateOnly;
     require(resizeStream(rateOnly.steps(true, false)) == Resizing::resized && rateOnly.size == 640, "a rate alone");
+    require(rateOnly.log == std::vector<std::string> {"snapshot", "durations"} && rateOnly.device.timing.minimum == FakeDevice::fps(15),
+            "a rate alone is the device's durations, with no configuration of the session");
+    FakeStream rateRefused;
+    rateRefused.refuseDurations = true;
+    require(resizeStream(rateRefused.steps(true, false)) == Resizing::durationsRefused && rateRefused.device.timing == before &&
+                rateRefused.log == std::vector<std::string> {"snapshot", "durations", "restore"},
+            "and a refusal of it puts the timing back with none either");
 }
 
 // R4 (recheck7): what the backend remembers of a camera's stream and settings. A change the device refused is undone
