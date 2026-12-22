@@ -39,12 +39,6 @@ public enum KeyBar {
     /// screen off.
     public static let powerGap: CGFloat = 12
 
-    /// Whether Overview is sent as the key device's KEY_APPSELECT (`GuestKey.overview`) rather
-    /// than through the guest's shell. The key device advertises the key, and Android takes it
-    /// as APP_SWITCH only once the key device's layout in the system image carries
-    /// `key 580 APP_SWITCH`; until an accepted image does, Overview goes through the shell
-    /// (`input keyevent KEYCODE_APP_SWITCH`).
-    public static let overviewByKey = false
     /// Between two keys.
     public static let spacing: CGFloat = 4
     /// Between the bar's ends and the first and last key.
@@ -77,6 +71,21 @@ public enum KeyBar {
         var cut = area
         cut.size.height = max(0, foot - area.minY)
         return cut
+    }
+
+    /// What the open text message bar takes of the window from the keys under it: its own frame `bar`, all
+    /// that lies below its space, which ends at `bottom` (on top of a docked keyboard, where one is up), and
+    /// an undocked keyboard where it is. All in the window's coordinates.
+    public static func textBarCovers(bar: CGRect, bottom: CGFloat, keyboard: CGRect?) -> [CGRect] {
+        let reach: CGFloat = 100_000
+        let below = CGRect(x: -reach, y: bottom, width: 2 * reach, height: reach)
+        return [bar, below] + (keyboard.map { [$0] } ?? [])
+    }
+
+    /// Whether a key at `frame` is out of sight, its centre under one of `covers`. Such a key leaves the
+    /// accessibility tree.
+    public static func isCovered(_ frame: CGRect, by covers: [CGRect]) -> Bool {
+        covers.contains { $0.contains(CGPoint(x: frame.midX, y: frame.midY)) }
     }
 
     /// The keys' frames in `bar`, left to right as `keys(recovery:)` lists them: the
