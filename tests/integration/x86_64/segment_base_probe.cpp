@@ -44,6 +44,8 @@ constexpr long ptrace_pokeuser = 6;
 constexpr long ptrace_kill = 8;
 constexpr long ptrace_getregs = 12;
 constexpr long ptrace_setregs = 13;
+constexpr long ptrace_setregset = 0x4205;
+constexpr long nt_prstatus = 1;
 constexpr long user_fs_base = 21 * 8;
 constexpr long user_gs_base = 22 * 8;
 constexpr unsigned user_registers = 27;
@@ -362,6 +364,23 @@ void tracer_cases() {
     registers[user_fs_base / 8] = task_size_max - 1;
     check("PTRACE_SETREGS with fs_base TASK_SIZE_MAX - 1",
         static_cast<u64>(ptrace_call(ptrace_setregs, pid, 0, reinterpret_cast<long>(registers))),
+        0);
+
+    static struct {
+        u64* base;
+        u64 length;
+    } vector;
+    vector.base = registers;
+    vector.length = sizeof(registers);
+    registers[user_fs_base / 8] = 1UL << 47;
+    check("PTRACE_SETREGSET with fs_base 1 << 47",
+        static_cast<u64>(
+            ptrace_call(ptrace_setregset, pid, nt_prstatus, reinterpret_cast<long>(&vector))),
+        static_cast<u64>(eio));
+    registers[user_fs_base / 8] = block(2);
+    check("PTRACE_SETREGSET with a user fs_base",
+        static_cast<u64>(
+            ptrace_call(ptrace_setregset, pid, nt_prstatus, reinterpret_cast<long>(&vector))),
         0);
     ptrace_call(ptrace_kill, pid, 0, 0);
     syscall6(nr_wait4, pid, reinterpret_cast<long>(&status), 0, 0);
