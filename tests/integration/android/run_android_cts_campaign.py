@@ -17,7 +17,10 @@ campaign (cts/cts_verdict.py).
 
 --output is the campaign folder. It holds every job and result: the same
 command resumes a campaign that stopped, and refuses one whose release,
-launcher, suite or settings differ. --place restricts it to the modules of one
+launcher, suite, settings or evidence version differ. One process holds the
+folder at a time. An attempt is recorded before its guest and tradefed run, so
+that a resume first counts what an attempt that was cut off saw, and it stops
+while the tradefed of one still runs. --place restricts it to the modules of one
 place (a Mac folder and a device folder, one each, give the release verdict).
 --shard K/N runs one of N balanced shares (K,K.../N several, for a host with
 more guests), each in its own folder on any host, and --merge DIR... gives the
@@ -42,9 +45,12 @@ usage: run_android_cts_campaign.py --output DIR --cts DIR [--release DIR] [--gue
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
+import fcntl
 import functools
 import hashlib
+import itertools
 import json
 import os
 import pathlib
@@ -56,7 +62,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -77,7 +83,9 @@ import slot_ports  # noqa: E402
 
 boot_android = android_test_launcher.boot_android
 android_instance = boot_android.android_instance
-SCHEMA = 1
+# What a folder's results were checked against; only a folder of this version
+# resumes or merges.
+SCHEMA = 2
 PLATFORM = "macos"
 # The place whose jobs a run's guests carry when --place names none.
 PLACE = "mac"
@@ -135,6 +143,44 @@ def write_json(path: pathlib.Path, value: Any) -> None:
     os.replace(temporary, path)
 
 
+def check_version(state: dict[str, Any], name: str) -> None:
+    if state.get("schema") != SCHEMA:
+        raise CampaignError(
+            f"{name} holds evidence of version {state.get('schema')} and this runner reads version "
+            f"{SCHEMA}: its results were not checked as they are now; run the campaign again in a "
+            "new --output"
+        )
+
+
+def check_filters(
+    jobs: Sequence[cts_plan.Job], modules: Sequence[cts_list.Module], name: str
+) -> None:
+    """A folder's planned jobs ask for the tests its rows ask for now."""
+    planned = cts_plan.row_filters(jobs)
+    differs = [m.key for m in modules if m.key in planned and planned[m.key] != list(m.filters)]
+    if differs:
+        raise CampaignError(
+            f"{name} was planned with another choice of tests for {', '.join(differs)}; "
+            "give a new --output"
+        )
+
+
+@contextlib.contextmanager
+def held(folder: pathlib.Path) -> Iterator[None]:
+    """`folder` for this process alone: a second campaign in it would claim the
+    same jobs and write over their results. The lock goes with the process."""
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(folder / "campaign.lock", "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise CampaignError(
+                f"another campaign process is using {folder.name} (its report.md is kept up to "
+                "date); wait for it or stop it"
+            ) from None
+        yield
+
+
 def check_suite(cts: pathlib.Path, suite: cts_list.Suite) -> None:
     """The package at `cts` is the one the module list is for."""
     try:
@@ -175,11 +221,8 @@ class Campaign:
         stored = directory / "campaign.json"
         if stored.is_file():
             state = json.loads(stored.read_text())
-            differs = [
-                k
-                for k in SAME_RUN
-                if state.get("schema") != SCHEMA or state["identity"].get(k) != identity.get(k)
-            ]
+            check_version(state, "this folder")
+            differs = [k for k in SAME_RUN if state["identity"].get(k) != identity.get(k)]
             if not differs:
                 # A stored job keeps the size it was planned with, so a row's
                 # own memory is a setting of the folder too.
@@ -194,6 +237,7 @@ class Campaign:
                 raise CampaignError(
                     f"this folder holds a campaign with another {', '.join(differs)}; give a new --output"
                 )
+            check_filters(state["jobs"], modules, "this folder")
             self.jobs: list[cts_plan.Job] = state["jobs"]
             for job in self.jobs:
                 path = self.result_path(job["id"])
@@ -203,6 +247,7 @@ class Campaign:
             self.jobs = cts_plan.plan_main(modules, identity["aot"])
             directory.mkdir(parents=True, exist_ok=True)
             self.save_jobs()
+        self.recover()
         if any(e["final"] and e["final"]["sigill"] for e in self.results.values()):
             self.note("this folder holds a guest illegal instruction; no job runs")
             self.stop.set()
@@ -224,6 +269,77 @@ class Campaign:
             for name, entry in self.results.items()
             if (record := cts_plan.record_of(entry))
         }
+
+    def mark(self, identifier: str, **known: Any) -> None:
+        """What is known of the attempt a worker is making, on disk before what
+        it names starts."""
+        with self.lock:
+            entry = self.results.setdefault(identifier, {"attempts": [], "final": None})
+            entry["running"] = {**entry.get("running", {}), **known}
+            write_json(self.result_path(identifier), entry)
+
+    def recover(self) -> None:
+        """An attempt still recorded as running was cut off before the campaign
+        looked at it: its failures and guest illegal instructions count before
+        anything runs again. Nothing runs while its tradefed does."""
+        cut = {
+            name: entry["running"] for name, entry in self.results.items() if entry.get("running")
+        }
+        if not cut:
+            return
+        groups = [launch["pid"] for launch in cut.values() if "pid" in launch]
+        if alive := cts_tradefed.living(self.directory, groups):
+            raise CampaignError(
+                f"the campaign was cut off and its tradefed still runs (pid "
+                f"{', '.join(map(str, alive))}), writing into this folder: stop it (kill), and "
+                "its guest, then run the same command again"
+            )
+        jobs = {job["id"]: job for job in self.jobs}
+        for name, launch in cut.items():
+            self.finish(jobs[name], self.left_by(jobs[name], launch))
+
+    def left_by(self, job: cts_plan.Job, launch: dict[str, Any]) -> dict[str, Any]:
+        """The attempt that `launch` records, from what it left on disk."""
+        modules: list[dict[str, Any]] = []
+        sigill: list[str] = []
+        complete = False
+        folders = []
+        if "folder" in launch:
+            attempt = self.directory / launch["folder"]
+            folders.append(attempt)
+            modules, sigill, problems, _ = cts_tradefed.collect(
+                attempt,
+                suite_root=self.directory / launch["suite"],
+                line=launch["line"],
+                since=launch["since"],
+            )
+            for problem in problems:
+                self.note(f"{job['id']}: {problem}")
+            log = attempt / "tradefed.log"
+            complete = (
+                not problems
+                and log.is_file()
+                and bool(cts_tradefed.REPORT.search(log.read_text(errors="replace")))
+                and cts_plan.covered(job, modules)
+            )
+        if "session" in launch:
+            folders.append(self.directory / "sessions" / launch["session"])
+        # The log, and the guest's console and crash records.
+        for folder in folders:
+            for name in ("tradefed.log", "guest.log", "crash.txt", "dropbox.txt"):
+                if (folder / name).is_file():
+                    sigill += cts_results.illegal_instructions(
+                        (folder / name).read_text(errors="replace")
+                    )
+        sigill = list(dict.fromkeys(sigill))[:50]
+        self.note(
+            f"{job['id']}: an attempt was cut off: {len(cts_results.failures(modules))} "
+            f"failure(s) and {len(sigill)} illegal-instruction line(s) in what it left"
+        )
+        # A job with a signal never runs again, so a report tradefed had
+        # finished writing is all there will be of it; any other job runs again.
+        status = "ok" if sigill and complete else "interrupted"
+        return {"status": status, "modules": modules, "sigill": sigill}
 
     def queue_followups(self) -> None:
         new = cts_plan.followups(self.jobs, self.records, self.known)
@@ -252,8 +368,10 @@ class Campaign:
                 if self.stop.is_set():
                     return None
                 for job in self.jobs:
-                    final = self.results.get(job["id"], {}).get("final")
-                    if job["where"] == self.place and job["id"] not in self.running and not final:
+                    entry = self.results.get(job["id"], {})
+                    # An attempt nothing looked at waits for the next resume.
+                    done = entry.get("final") or "running" in entry
+                    if job["where"] == self.place and job["id"] not in self.running and not done:
                         self.running.add(job["id"])
                         return job
                 if not self.running:
@@ -277,9 +395,13 @@ class Campaign:
             self.stop.set()
             self.write_report()
 
-    def finish(self, job: cts_plan.Job, attempt: dict[str, Any]) -> None:
+    def finish(self, job: cts_plan.Job, attempt: dict[str, Any], *, looked_at: bool = True) -> None:
+        """Stores what a job's attempt showed. Its record as running goes only
+        when the attempt was looked at: a resume looks at the others."""
         with self.lock:
             self.running.discard(job["id"])
+            stored = self.results.get(job["id"], {})
+            launched = stored.pop("running", None) if looked_at else None
             # An interrupted run is not an attempt, but what it saw fail stays.
             if attempt["status"] != "interrupted" or attempt["sigill"]:
                 entry = self.results.setdefault(job["id"], {"attempts": [], "final": None})
@@ -303,6 +425,8 @@ class Campaign:
                 attempts = [*entry["attempts"], attempt]
                 entry["observed"] = cts_plan.observed({**entry, "attempts": attempts})
                 write_json(self.result_path(job["id"]), entry)
+            elif launched is not None:
+                write_json(self.result_path(job["id"]), stored)
             self.write_report()
             self.lock.notify_all()
 
@@ -438,12 +562,14 @@ class Worker(threading.Thread):
             )
             self.sessions += 1
             guest = self.new_guest(directory, job)
+            self.campaign.mark(job["id"], session=directory.name)
             guest.job, guest.on_sigill = job["id"], functools.partial(self.publish, guest)
             self.campaign.note(f"{self.name}: starting a guest ({directory.name})")
             self.starting = guest
             guest.start(self.campaign.stop)
             self.guest, self.used = guest, 0
         self.guest.job = job["id"]
+        self.campaign.mark(job["id"], session=self.guest.directory.name)
         return self.guest
 
     def attempt(self, job: cts_plan.Job) -> dict[str, Any]:
@@ -469,9 +595,15 @@ class Worker(threading.Thread):
             return {"status": status, "modules": [], "sigill": sigill, "error": why}
         self.campaign.boot_failures = 0
         self.used += 1
-        number = self.campaign.attempts(job["id"]) + 1
-        directory = self.campaign.directory / "runs" / job["id"] / f"attempt-{number}"
-        directory.mkdir(parents=True, exist_ok=True)
+        # A folder no earlier launch used, whatever became of that one.
+        runs = self.campaign.directory / "runs" / job["id"]
+        for number in itertools.count(1):
+            directory = runs / f"attempt-{number}"
+            try:
+                directory.mkdir(parents=True)
+                break
+            except FileExistsError:
+                pass
         crashes = directory / "crash.txt"
         # What the guest did while it booted, or since its last job.
         guest.scan_console()
@@ -491,7 +623,20 @@ class Worker(threading.Thread):
             guest.collect_crashes(crashes)
             guest.stop()
 
+        # Guest illegal instructions any report shows.
+        reported: list[str] = []
+        suite_root = pathlib.Path(self.environment["CTS_ROOT"])
+        line = cts_tradefed.invocation(job, guest.serial, self.options.media)
+        launched = time.time()
         try:
+            self.campaign.mark(
+                job["id"],
+                session=guest.directory.name,
+                folder=str(directory.relative_to(self.campaign.directory)),
+                suite=str(suite_root.relative_to(self.campaign.directory)),
+                line=line,
+                since=launched,
+            )
             status = cts_tradefed.run(
                 job,
                 directory,
@@ -505,27 +650,33 @@ class Worker(threading.Thread):
                 note=self.campaign.note,
                 abort=self.aborted,
                 ready=guest.usable,
+                started=lambda pid: self.campaign.mark(job["id"], pid=pid),
             )
             status = self.ended(guest, status)
-            modules = cts_tradefed.collect(directory / "tradefed.log", directory)
+            modules, reported, problems, remarks = cts_tradefed.collect(
+                directory, suite_root=suite_root, line=line, since=launched
+            )
+            # These name report folders and nothing of the device.
+            for text in (*problems, *remarks):
+                self.campaign.note(f"{self.name}: {job['id']}: {text}")
         except (OSError, ValueError, SyntaxError) as error:
-            status, modules = "runner-error", []
+            status, modules, problems = "runner-error", [], []
             self.campaign.note(f"{self.name}: {job['id']}: {self.describe(error)}")
         if guest.alive():
             guest.collect_crashes(crashes)
         (directory / "console.log").write_text(guest.scan_console())
-        sigill = list(guest.sigill)
+        sigill = list(guest.sigill) + reported
         log = directory / "tradefed.log"
         if log.is_file():
             sigill += cts_results.illegal_instructions(log.read_text(errors="replace"))
-        for module in modules:
-            sigill += [f"{module['module']} {line}" for line in module["sigill"]]
         if status == cts_tradefed.UNCLEAN:
             for module in modules:
                 module["done"] = False
                 module["reason"] = module["reason"] or "tradefed ended with an error"
             status = "ok"
-        if status == "ok" and not cts_plan.covered(job, modules):
+        if status == "ok" and problems:
+            status = "runner-error"
+        elif status == "ok" and not cts_plan.covered(job, modules):
             status = "no-result"
         self.campaign.note(
             f"{self.name}: {job['id']}: {status}, {int(time.monotonic() - started)} s"
@@ -542,10 +693,12 @@ class Worker(threading.Thread):
         try:
             while (job := self.campaign.claim(self.stop_guest)) is not None:
                 attempt = {"status": "runner-error", "modules": [], "sigill": []}
+                looked_at = False
                 try:
                     attempt = self.attempt(job)
+                    looked_at = True
                 finally:
-                    self.campaign.finish(job, attempt)
+                    self.campaign.finish(job, attempt, looked_at=looked_at)
                     if job["own_guest"] or attempt["status"] != "ok":
                         self.stop_guest()
         finally:
@@ -666,12 +819,14 @@ class DeviceWorker(Worker):
                 self.campaign.note(f"{self.name}: NOT RUN: {error.reason}")
             while (job := self.campaign.claim(self.stop_guest)) is not None:
                 attempt = {"status": "runner-error", "modules": [], "sigill": []}
+                looked_at = False
                 try:
                     attempt = (
                         self.not_run(self.unavailable) if self.unavailable else self.attempt(job)
                     )
+                    looked_at = True
                 finally:
-                    self.campaign.finish(job, attempt)
+                    self.campaign.finish(job, attempt, looked_at=looked_at)
                     if job["own_guest"] or attempt["status"] != "ok":
                         self.stop_guest()
         finally:
@@ -1003,6 +1158,8 @@ def merge(options: argparse.Namespace, suite: cts_list.Suite, known: cts_list.Kn
     unerased_why: list[str] = []
     for directory in options.merge:
         state = json.loads((directory / "campaign.json").read_text())
+        check_version(state, directory.name)
+        check_filters(state["jobs"], suite.modules, directory.name)
         identity = state["identity"]
         if identities:
             differs = [k for k in SAME_VERDICT if identity[k] != identities[0][k]]
@@ -1034,11 +1191,9 @@ def merge(options: argparse.Namespace, suite: cts_list.Suite, known: cts_list.Kn
         "set": options.set,
         "restricted": bool(options.module or options.place),
     }
-    result = write_verdict(
-        options.output,
-        cts_verdict.evaluate(modules, folders, known, unerased, unerased_why),
-        [first, *identities[1:]],
-    )
+    verdict = cts_verdict.evaluate(modules, folders, known, unerased, unerased_why)
+    with held(options.output):
+        result = write_verdict(options.output, verdict, [first, *identities[1:]])
     print(f"{result['verdict']}: {options.output / 'report.md'}")
     return EXIT[result["verdict"]]
 
@@ -1106,7 +1261,26 @@ def run_campaign(
     release = boot_android.release_path(options.release)
     modules = chosen_modules(options, suite)
     identity = identity_of(options, suite, modules, release)
-    campaign = Campaign(options.output.resolve(), identity, modules, known)
+    output = options.output.resolve()
+    if not options.report:
+        # cts-tradefed splits its own paths at a space, and every job would fail.
+        for name, path in (("--output", output), ("--cts", options.cts)):
+            if path and len(str(path.resolve()).split()) > 1:
+                raise CampaignError(f"{name} holds a space, which cts-tradefed cannot run from")
+    with held(output):
+        return run_folder(options, suite, known, release, modules, identity, output)
+
+
+def run_folder(
+    options: argparse.Namespace,
+    suite: cts_list.Suite,
+    known: cts_list.KnownFailures,
+    release: pathlib.Path,
+    modules: Sequence[cts_list.Module],
+    identity: dict[str, Any],
+    output: pathlib.Path,
+) -> int:
+    campaign = Campaign(output, identity, modules, known)
     if options.report:
         result = campaign.write_report()
         print(f"{result['verdict']}: {campaign.directory / 'report.md'}")
@@ -1134,7 +1308,7 @@ def run_campaign(
     if missing:
         raise CampaignError(f"missing local media below --media: {', '.join(missing)}")
     adb = str(boot_android.resolve_executable(options.adb, sdk_fallback=True))
-    tools = cts_tradefed.install_tools(campaign.directory, adb, options.cts)
+    tools = (cts_tradefed.install_tools(campaign.directory, adb), options.cts)
 
     def interrupt(signum: int, _frame: object) -> None:
         campaign.stop.set()
