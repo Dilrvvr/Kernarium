@@ -3704,6 +3704,39 @@ void compat32_x87_environment_through_ss()
 	}
 }
 
+/* FXSAVE writes the image's reserved bytes as zeros. */
+void execute_fxsave_clears_reserved_bytes()
+{
+	using namespace uml::cpu::x86_64;
+	for (const auto mode : {ExecutionMode::long64, ExecutionMode::compat32}) {
+		TestMemory memory;
+		memory.load(0, {0x0f, 0xae, 0x07}); /* fxsave [(r/e)di] */
+		const std::array<std::byte, 512> filled = [] {
+			std::array<std::byte, 512> bytes{};
+			bytes.fill(std::byte{0xaa});
+			return bytes;
+		}();
+		memory.fill(0x1000, std::span{filled});
+		CpuState cpu{};
+		cpu.execution_mode = mode;
+		if (mode == ExecutionMode::compat32) {
+			cpu.segment_selectors = {0x2b, 0x23, 0x2b, 0x2b, 0, 0};
+			require(!enter_segments(cpu), "the segments did not load");
+		}
+		cpu.gpr(Register::rdi) = 0x1000;
+		const auto block = require_built(
+			gadgets::build(memory, 0, mode, 1), "FXSAVE did not build");
+		const auto result = gadgets::execute(block.program, cpu, memory, 1);
+		require(result.event == uml::cpu::EngineEvent::continued &&
+			result.retired_instructions == 1, "FXSAVE did not retire");
+		require(memory.byte(0x1005) == 0, "FXSAVE left byte 5");
+		for (const std::size_t reg : {0U, 7U})
+			for (std::size_t at = 10; at < 16; ++at)
+				require(memory.byte(0x1020 + 16 * reg + at) == 0,
+					"FXSAVE left a register's rest");
+	}
+}
+
 /* The alignment check of ENTER and LEAVE follows the operand size. */
 void compat32_16_bit_frames_check_two_bytes()
 {
@@ -13989,6 +14022,7 @@ int main(int argc, char **argv)
 	compat32_near_branches_take_ip();
 	compat32_x87_images_wrap_between_fields();
 	compat32_x87_environment_through_ss();
+	execute_fxsave_clears_reserved_bytes();
 	compat32_16_bit_frames_check_two_bytes();
 	execute_compat32_test_greater_after_syscall();
 	execute_compat32_futex_result_validator();

@@ -1427,6 +1427,17 @@ void record_subtract(CpuState &cpu, std::uint64_t left, std::uint64_t right,
 	return operand_bytes(operand.width);
 }
 
+/* An x87 environment or state, which under the address-size prefix wraps
+ * between its fields, the limit applying to each. */
+[[nodiscard]] bool x87_image(const Instruction &instruction) noexcept
+{
+	const auto reg = (instruction.vector_control >> 3U) & 7U;
+	return instruction.operation == Operation::x87 &&
+		(instruction.vector_opcode == 0xd9 ||
+			instruction.vector_opcode == 0xdd) &&
+		(reg == 4 || reg == 6);
+}
+
 } // namespace
 
 std::uint64_t tls_descriptor(std::uint64_t head, std::uint64_t tail) noexcept
@@ -1600,8 +1611,9 @@ namespace {
 		put(2, status);
 		put(4, tags);
 		/* The opcode and instruction/data pointers are zero in the
-		 * embedded model, including the legacy selector bytes. */
-		if (!add(0, 5) || !add(6, 18))
+		 * embedded model, including the legacy selector bytes. FXSAVE
+		 * writes its reserved bytes as zeros, as Intel does. */
+		if (legacy ? !add(0, 24) : !add(0, 5) || !add(6, 18))
 			return accesses.result();
 	}
 	if ((mask & 6U) != 0) {
@@ -1616,7 +1628,7 @@ namespace {
 			const auto start = 32 + 16 * i;
 			put(start, value.significand);
 			put(start + 8, value.sign_exponent);
-			if (!add(start, 10))
+			if (!add(start, legacy ? 16 : 10))
 				return accesses.result();
 		}
 	}
@@ -1943,6 +1955,19 @@ SegmentResult prepare_segment_step(CpuState &cpu, SegmentMemory &memory,
 			offset = static_cast<std::uint32_t>(offset +
 				operand_bytes(operand->width));
 		std::uint64_t address{};
+		if (operand->memory.address_16 && x87_image(instruction)) {
+			const auto image = static_cast<std::uint32_t>(size);
+			const auto segment = operand_segment(operand->memory);
+			for (std::uint32_t start = 0; start < image;) {
+				const auto field = x87_field_size(image, start);
+				if (!accesses.linear(segment,
+					(offset + start) & 0xffffU, field, write,
+					address))
+					return accesses.result();
+				start += field;
+			}
+			continue;
+		}
 		if (!accesses.linear(operand_segment(operand->memory), offset,
 			size, write, address))
 			return accesses.result();

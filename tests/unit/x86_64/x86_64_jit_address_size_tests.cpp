@@ -407,6 +407,76 @@ void x87_images_through_ss()
 	}
 }
 
+/* Through an FS with a limit of 0xffff, the limit applies to each field of
+ * an x87 image under 67h, so FNSAVE and FNSTENV run across the top; FXSAVE
+ * writes its reserved bytes as zeros. */
+void images_through_a_64k_fs()
+{
+	constexpr std::uint64_t segment = 0x1000;
+	const auto run = [](const std::string &label,
+		std::initializer_list<std::uint8_t> program, bool allowed,
+		auto &&check) {
+		Machine machine{program, 0x14000};
+		std::memset(machine.data + segment, 0xaa, 0x400);
+		std::memset(machine.data + segment + 0xff00, 0xaa, 0x200);
+		auto cpu = state_of({0, 0, 0, 0});
+		cpu.execution_mode = x86_64::ExecutionMode::compat32;
+		cpu.segment_selectors = {0x2b, 0x23, 0x2b, 0x2b, 0x63, 0};
+		cpu.tls_descriptors[0] = 0x0040'f300'1000'ffffULL;
+		expect(!x86_64::enter_segments(cpu), label, "segment load");
+		cpu.fs_base = segment;
+		cpu.x87_control = 0x0c7f;
+		const auto result = machine.run(cpu);
+		if (allowed)
+			expect(result.reason == ExitReason::system_call, label,
+				"reason");
+		else
+			expect(result.reason == ExitReason::breakpoint &&
+				result.syndrome == 13, label, "#GP",
+				result.syndrome, 13);
+		check(machine);
+	};
+	const auto byte = [](const Machine &machine, std::uint64_t at) {
+		return static_cast<std::uint8_t>(machine.data[segment + at]);
+	};
+	const auto across = [&](const std::string &label) {
+		return [&, label](const Machine &machine) {
+			const auto word = machine.get32(segment + 0xfff0);
+			expect((word & 0xffff) == 0x0c7f, label, "control word",
+				word, 0x0c7f);
+			expect(byte(machine, 0x0c) == 0, label,
+				"a field past the top", byte(machine, 0x0c), 0);
+		};
+	};
+	run("fnsave fs: across the top", {0x64, 0x67, 0xdd, 0x36, 0xf0, 0xff},
+		true, across("fnsave fs: across the top"));
+	run("fnstenv fs: across the top", {0x64, 0x67, 0xd9, 0x36, 0xf0, 0xff},
+		true, [&](const Machine &machine) {
+			const auto word = machine.get32(segment + 0xfff0);
+			expect((word & 0xffff) == 0x0c7f,
+				"fnstenv fs: across the top", "control word",
+				word, 0x0c7f);
+		});
+	run("fnsave fs: a field past the limit",
+		{0x64, 0x67, 0xdd, 0x36, 0xfd, 0xff}, false,
+		[&](const Machine &machine) {
+			expect(byte(machine, 0xfffd) == 0xaa,
+				"fnsave fs: a field past the limit",
+				"nothing stored", byte(machine, 0xfffd), 0xaa);
+		});
+	run("fxsave through fs", {0x64, 0x0f, 0xae, 0x05, 0x00, 0x02, 0, 0},
+		true, [&](const Machine &machine) {
+			expect(byte(machine, 0x205) == 0, "fxsave through fs",
+				"reserved byte 5", byte(machine, 0x205), 0);
+			for (const std::uint64_t reg : {0U, 7U})
+				for (std::uint64_t at = 10; at < 16; ++at)
+					expect(byte(machine,
+							0x220 + 16 * reg + at) == 0,
+						"fxsave through fs",
+						"a register's rest");
+		});
+}
+
 /* Where the bytes of an x87 image from `offset` lie in a 64 KiB segment
  * under the address-size prefix: each field starts within it, and its bytes
  * run on past its end. FNSAVE's registers are an 8- and a 2-byte field. */
@@ -810,6 +880,7 @@ int main()
 	stores_through_fs();
 	x87_images_through_ss();
 	x87_images_wrap_between_fields();
+	images_through_a_64k_fs();
 	stack_operands_through_ss();
 	gather_fault_through_a_high_fs();
 	near_branches_take_ip();

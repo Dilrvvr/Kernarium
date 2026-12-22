@@ -606,11 +606,9 @@ constexpr std::uint32_t largest_x87_image = 108;
 {
 	if (size > largest_x87_image)
 		return static_cast<std::uint32_t>(room);
-	const std::uint32_t environment = size > 80U ? size - 80U : size;
 	std::uint32_t start = 0;
 	while (start < room && start < size)
-		start += start < environment ? environment / 7U :
-			(start - environment) % 10U == 0U ? 8U : 2U;
+		start += x87_field_size(size, start);
 	return start;
 }
 

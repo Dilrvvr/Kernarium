@@ -20,6 +20,18 @@
  * them or raises their fault. */
 namespace uml::cpu::x86_64 {
 
+/* The size of the field `start` bytes into an x87 environment or state of
+ * `size` bytes: seven environment fields of two or four bytes, then each
+ * register's 8- and 2-byte parts. Under the address-size prefix each field
+ * wraps on its own. */
+[[nodiscard]] constexpr std::uint32_t x87_field_size(std::uint32_t size,
+	std::uint32_t start) noexcept
+{
+	const std::uint32_t environment = size > 80U ? size - 80U : size;
+	return start < environment ? environment / 7U :
+		(start - environment) % 10U == 0U ? 8U : 2U;
+}
+
 enum class SegmentRegister : std::uint8_t {
 	es,
 	cs,
