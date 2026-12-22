@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * Freestanding x86-64 guest probe for the "mm is shared" dispatch flag
- * (DARWIN_UML_DISPATCH_MM_SHARED). It prints its own code range and the
+ * Freestanding x86-64 and i386 guest probe for the "mm is shared" dispatch
+ * flag (DARWIN_UML_DISPATCH_MM_SHARED). It prints its own code range and the
  * return addresses of the system calls that start and end its sharing, then
  * runs the mode its first argument names:
  *
@@ -41,30 +41,11 @@
  * ends the probe's sharing returns to share_return or unshare_return.
  */
 
+#include "probe_linux.hpp"
+
 namespace {
 
-using u64 = unsigned long;
-
-constexpr long nr_write = 1;
-constexpr long nr_close = 3;
-constexpr long nr_mmap = 9;
-constexpr long nr_munmap = 11;
-constexpr long nr_mremap = 25;
-constexpr long nr_sched_yield = 24;
-constexpr long nr_madvise = 28;
-constexpr long nr_shmget = 29;
-constexpr long nr_shmat = 30;
-constexpr long nr_shmctl = 31;
-constexpr long nr_nanosleep = 35;
-constexpr long nr_getpid = 39;
-constexpr long nr_fork = 57;
-constexpr long nr_vfork = 58;
-constexpr long nr_exit = 60;
-constexpr long nr_wait4 = 61;
-constexpr long nr_shmdt = 67;
-constexpr long nr_ftruncate = 77;
-constexpr long nr_memfd_create = 319;
-constexpr long nr_io_uring_setup = 425;
+using namespace linux_abi;
 
 constexpr long prot_none = 0;
 constexpr long prot_read = 1;
@@ -78,27 +59,15 @@ constexpr long mremap_fixed = 2;
 constexpr long madv_dontfork = 10;
 constexpr long page_size = 4096;
 
-constexpr u64 clone_thread_flags = 0x00000100 | 0x00000200 | 0x00000400 | 0x00000800 | 0x00010000 |
+constexpr word clone_thread_flags = 0x00000100 | 0x00000200 | 0x00000400 | 0x00000800 | 0x00010000 |
     0x00040000; /* VM FS FILES SIGHAND THREAD SYSVSEM */
 /* VM FS FILES, and SIGCHLD at its exit: a task on the probe's mm that wait4()
  * reaps once it has left the mm. */
-constexpr u64 clone_task_flags = 0x00000100 | 0x00000200 | 0x00000400 | 17;
+constexpr word clone_task_flags = 0x00000100 | 0x00000200 | 0x00000400 | 17;
 
 inline long sys(
     long number, long a0 = 0, long a1 = 0, long a2 = 0, long a3 = 0, long a4 = 0, long a5 = 0) {
-    long result;
-    register long r10 __asm__("r10") = a3;
-    register long r8 __asm__("r8") = a4;
-    register long r9 __asm__("r9") = a5;
-    __asm__ volatile("syscall"
-        : "=a"(result)
-        : "a"(number), "D"(a0), "S"(a1), "d"(a2), "r"(r10), "r"(r8), "r"(r9)
-        : "rcx", "r11", "memory");
-    return result;
-}
-
-bool failed(long result) {
-    return result < 0 && result > -4096;
+    return raw_syscall(number, a0, a1, a2, a3, a4, a5);
 }
 
 void write_text(const char* text) {
@@ -108,7 +77,7 @@ void write_text(const char* text) {
     sys(nr_write, 1, reinterpret_cast<long>(text), length);
 }
 
-void write_hex(u64 value) {
+void write_hex(unsigned long long value) {
     char text[19] = "0x";
     for (int index = 0; index < 16; index++)
         text[2 + index] = "0123456789abcdef"[(value >> (60 - 4 * index)) & 15];
@@ -140,9 +109,9 @@ struct UringParams {
     unsigned flags;
     unsigned rest[7];
     unsigned sq_off[8];
-    unsigned long sq_user_addr;
+    unsigned long long sq_user_addr;
     unsigned cq_off[8];
-    unsigned long cq_user_addr;
+    unsigned long long cq_user_addr;
 };
 static_assert(sizeof(UringParams) == 120);
 constexpr unsigned uring_setup_no_mmap = 1U << 14;
@@ -165,12 +134,11 @@ extern const char etext[];
 extern const char share_return[];
 extern const char unshare_return[];
 long fork_exit(long number);
-long clone_thread(u64 flags, void* stack, int (*function)());
+long clone_thread(word flags, void* stack, int (*function)());
 /* System calls that return to share_return and unshare_return. */
 long sys_share(long number, long a0, long a1 = 0, long a2 = 0, long a3 = 0, long a4 = 0);
 long sys_unshare(long number, long a0, long a1 = 0, long a2 = 0, long a3 = 0, long a4 = 0);
 int thread_main();
-[[noreturn]] void probe_main(long argc, char** argv);
 }
 
 int thread_main() {
@@ -180,6 +148,7 @@ int thread_main() {
     return 0;
 }
 
+#if defined(__x86_64__)
 __asm__(R"(
 	.text
 	.globl fork_exit
@@ -236,15 +205,92 @@ sys_unshare:
 	.globl unshare_return
 unshare_return:
 	ret
-
-	.globl _start
-_start:
-	mov	(%rsp), %rdi
-	lea	8(%rsp), %rsi
-	and	$-16, %rsp
-	call	probe_main
-	hlt
 )");
+#else
+__asm__(R"(
+	.text
+	.globl fork_exit
+fork_exit:			# fork or vfork; the child exits at once
+	mov	4(%esp), %eax
+	int	$0x80
+	test	%eax, %eax
+	jnz	1f
+	mov	$1, %eax
+	xor	%ebx, %ebx
+	int	$0x80
+1:	ret
+
+	.globl clone_thread
+clone_thread:			# flags, stack, function
+	push	%ebx
+	push	%esi
+	push	%edi
+	mov	16(%esp), %ebx
+	mov	20(%esp), %ecx
+	mov	24(%esp), %eax
+	sub	$16, %ecx
+	mov	%eax, (%ecx)	# the child calls it from its own stack
+	xor	%edx, %edx
+	xor	%esi, %esi
+	xor	%edi, %edi
+	mov	$120, %eax
+	int	$0x80
+	test	%eax, %eax
+	jnz	1f
+	call	*(%esp)
+	mov	%eax, %ebx
+	mov	$1, %eax
+	int	$0x80
+1:	pop	%edi
+	pop	%esi
+	pop	%ebx
+	ret
+
+	.globl sys_share
+sys_share:			# number, then five arguments; EBP is mmap2's offset
+	push	%ebx
+	push	%esi
+	push	%edi
+	push	%ebp
+	mov	20(%esp), %eax
+	mov	24(%esp), %ebx
+	mov	28(%esp), %ecx
+	mov	32(%esp), %edx
+	mov	36(%esp), %esi
+	mov	40(%esp), %edi
+	xor	%ebp, %ebp
+	int	$0x80
+	.globl share_return
+share_return:
+	pop	%ebp
+	pop	%edi
+	pop	%esi
+	pop	%ebx
+	ret
+
+	.globl sys_unshare
+sys_unshare:
+	push	%ebx
+	push	%esi
+	push	%edi
+	push	%ebp
+	mov	20(%esp), %eax
+	mov	24(%esp), %ebx
+	mov	28(%esp), %ecx
+	mov	32(%esp), %edx
+	mov	36(%esp), %esi
+	mov	40(%esp), %edi
+	xor	%ebp, %ebp
+	int	$0x80
+	.globl unshare_return
+unshare_return:
+	pop	%ebp
+	pop	%edi
+	pop	%esi
+	pop	%ebx
+	ret
+)");
+#endif
 
 namespace {
 
@@ -385,18 +431,19 @@ long run_unshare_mode(const char* mode) {
 
 } // namespace
 
-void probe_main(long argc, char** argv) {
-    const char* mode = argc > 1 ? argv[1] : "single";
+int probe_main(long* stack) {
+    const long argc = stack[0];
+    const char* mode = argc > 1 ? reinterpret_cast<const char*>(stack[2]) : "single";
     write_text("mm-shared-probe: mode=");
     write_text(mode);
     write_text(" range=");
-    write_hex(reinterpret_cast<u64>(__ehdr_start));
+    write_hex(reinterpret_cast<word>(__ehdr_start));
     write_text("-");
-    write_hex(reinterpret_cast<u64>(etext));
+    write_hex(reinterpret_cast<word>(etext));
     write_text(" share=");
-    write_hex(reinterpret_cast<u64>(share_return));
+    write_hex(reinterpret_cast<word>(share_return));
     write_text(" unshare=");
-    write_hex(reinterpret_cast<u64>(unshare_return));
+    write_hex(reinterpret_cast<word>(unshare_return));
     write_text("\n");
     long status = 0;
     if (same(mode, "fork") || same(mode, "vfork")) {

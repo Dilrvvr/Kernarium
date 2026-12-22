@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* Freestanding x86-64 Linux guest probe: what the kernel's flush after a write
+/* Freestanding x86-64 and i386 Linux guest probe: what the kernel's flush after a write
  * into a mapped page costs, and breaks, for memory that holds no code.
  *
  * The x86_64 kernel names to the host every page-cache or memfd frame it
@@ -30,32 +30,17 @@
  *				named its frames.
  *
  * Prints "page-cache-flush: mode=... " and a verdict. */
+#include "probe_linux.hpp"
+
 namespace {
 
-using word = unsigned long;
+using namespace linux_abi;
 
-constexpr long nr_write = 1, nr_open = 2, nr_close = 3, nr_mmap = 9, nr_ioctl = 16, nr_pread64 = 17,
-               nr_pwrite64 = 18, nr_nanosleep = 35, nr_socket = 41, nr_sendto = 44, nr_bind = 49,
-               nr_setsockopt = 54, nr_fork = 57, nr_wait4 = 61, nr_unlink = 87, nr_ftruncate = 77,
-               nr_io_setup = 206, nr_exit_group = 231, nr_memfd_create = 319, nr_mprotect = 10;
 constexpr long prot_read = 1, prot_write = 2, prot_exec = 4;
 constexpr long o_rdonly = 0;
 constexpr long map_shared = 0x01, map_private = 0x02, map_anonymous = 0x20;
 constexpr long o_wronly = 1, o_rdwr = 2, o_creat = 0100, o_excl = 0200;
 constexpr word page = 4096;
-
-long raw_syscall(
-    long number, long a0 = 0, long a1 = 0, long a2 = 0, long a3 = 0, long a4 = 0, long a5 = 0) {
-    register long r10 __asm__("r10") = a3;
-    register long r8 __asm__("r8") = a4;
-    register long r9 __asm__("r9") = a5;
-    long result;
-    __asm__ volatile("syscall"
-        : "=a"(result)
-        : "a"(number), "D"(a0), "S"(a1), "d"(a2), "r"(r10), "r"(r8), "r"(r9)
-        : "rcx", "r11", "memory", "cc");
-    return result;
-}
 
 long address_of(const void* pointer) {
     return reinterpret_cast<long>(pointer);
@@ -111,8 +96,8 @@ void sleep_milliseconds(long milliseconds) {
 }
 
 unsigned char* map(long length, long protection, long flags, long fd = -1) {
-    const long result = raw_syscall(nr_mmap, 0, length, protection, flags, fd, 0);
-    if (result < 0 && result > -4096) {
+    const long result = map_memory(static_cast<word>(length), protection, flags, fd);
+    if (failed(result)) {
         fail("mmap failed", result);
         return nullptr;
     }
@@ -302,11 +287,10 @@ long marked(const void* address) {
     unsigned long long entry = 0;
     unsigned long long bits = 0;
     long result = -1;
-    const long at = static_cast<long>(reinterpret_cast<word>(address) / page * 8);
-    if (pagemap >= 0 && flags >= 0 &&
-        raw_syscall(nr_pread64, pagemap, address_of(&entry), 8, at) == 8 && (entry >> 63) != 0) {
-        const long frame = static_cast<long>(entry & ((1ULL << 55) - 1));
-        if (raw_syscall(nr_pread64, flags, address_of(&bits), 8, frame * 8) == 8)
+    const word at = reinterpret_cast<word>(address) / page * 8;
+    if (pagemap >= 0 && flags >= 0 && read_at(pagemap, &entry, 8, at) == 8 && (entry >> 63) != 0) {
+        const unsigned long long frame = entry & ((1ULL << 55) - 1);
+        if (read_at(flags, &bits, 8, frame * 8) == 8)
             result = static_cast<long>((bits >> 38) & 1);
     }
     raw_syscall(nr_close, pagemap);
@@ -354,10 +338,11 @@ void exercise(long fd) {
         bytes[index] = 0xc3;
     for (int round = 0; round < file_writes; ++round) {
         const long offset = static_cast<long>((round % file_pages) * page);
-        if (raw_syscall(nr_pwrite64, fd, address_of(bytes), page, offset) !=
+        if (write_at(fd, bytes, page, static_cast<unsigned long long>(offset)) !=
             static_cast<long>(page))
             fail("pwrite failed", round);
-        if (raw_syscall(nr_pread64, fd, address_of(bytes), page, offset) != static_cast<long>(page))
+        if (read_at(fd, bytes, page, static_cast<unsigned long long>(offset)) !=
+            static_cast<long>(page))
             fail("pread failed", round);
     }
 }
@@ -414,7 +399,7 @@ void case_marks() {
     raw_syscall(nr_ftruncate, fd, 4 * page);
     unsigned char ret = 0xc3;
     for (long number = 0; number < 4; ++number)
-        raw_syscall(nr_pwrite64, fd, address_of(&ret), 1, number * static_cast<long>(page));
+        write_at(fd, &ret, 1, static_cast<unsigned long long>(number) * page);
     auto* anonymous = map(page, prot_read | prot_write, map_private | map_anonymous);
     auto* data = map(4 * page, prot_read | prot_write, map_shared, fd);
     auto* code = map(4 * page, prot_read | prot_exec, map_shared, fd);
@@ -430,7 +415,7 @@ void case_marks() {
         return;
     }
     raw_syscall(nr_ftruncate, other, page);
-    raw_syscall(nr_pwrite64, other, address_of(&ret), 1, 0);
+    write_at(other, &ret, 1, 0);
     auto* later = map(page, prot_read | prot_write, map_shared, other);
     if (later == nullptr) {
         fail("mmap failed");
@@ -496,7 +481,7 @@ void case_code() {
         return;
     raw_syscall(nr_ftruncate, fd, file_pages * page);
     unsigned char ret = 0xc3;
-    raw_syscall(nr_pwrite64, fd, address_of(&ret), 1, 0);
+    write_at(fd, &ret, 1, 0);
     auto* code = map(file_pages * page, prot_read | prot_exec, map_shared, fd);
     if (code == nullptr)
         return;
@@ -511,37 +496,7 @@ void case_code() {
 
 } // namespace
 
-extern "C" {
-
-void* memset(void* destination, int value, word count) {
-    auto* bytes = static_cast<unsigned char*>(destination);
-    for (word index = 0; index < count; ++index)
-        bytes[index] = static_cast<unsigned char>(value);
-    return destination;
-}
-
-void* memcpy(void* destination, const void* source, word count) {
-    auto* to = static_cast<unsigned char*>(destination);
-    const auto* from = static_cast<const unsigned char*>(source);
-    for (word index = 0; index < count; ++index)
-        to[index] = from[index];
-    return destination;
-}
-
-int probe_main(long* stack);
-
-__asm__(".text\n"
-        ".global _start\n"
-        "_start:\n"
-        "	xor %ebp, %ebp\n"
-        "	mov %rsp, %rdi\n"
-        "	and $-16, %rsp\n"
-        "	call probe_main\n"
-        "	mov %eax, %edi\n"
-        "	mov $231, %eax\n"
-        "	syscall\n");
-
-int probe_main(long* stack) {
+extern "C" int probe_main(long* stack) {
     const long argc = stack[0];
     mode_name = argc > 1 ? reinterpret_cast<const char*>(stack[2]) : "";
     if (same(mode_name, "ring1"))
@@ -568,5 +523,4 @@ int probe_main(long* stack) {
     print(failures == 0 ? "ok" : "fail");
     print("\n");
     return failures == 0 ? 0 : 2;
-}
 }

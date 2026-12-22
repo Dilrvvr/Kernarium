@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* Freestanding x86-64 Linux guest probe: a kernel read that lands in a page
+/* Freestanding x86-64 and i386 Linux guest probe: a kernel read that lands in a page
  * the process has pinned and runs.
  *
  * A read from /dev/ubdb opened with O_DIRECT is written by the kernel into the
@@ -35,18 +35,17 @@
  * control, must still take effect (97).
  *
  * Prints "pinned-code-write: mode=... " and a verdict. */
+#include "probe_linux.hpp"
+
 namespace {
 
-using word = unsigned long;
+using namespace linux_abi;
+
 using u8 = unsigned char;
 using u16 = unsigned short;
 using u32 = unsigned int;
 using u64 = unsigned long long;
 
-constexpr long nr_write = 1, nr_open = 2, nr_close = 3, nr_mmap = 9, nr_ioctl = 16, nr_pread64 = 17,
-               nr_pwrite64 = 18, nr_nanosleep = 35, nr_fork = 57, nr_wait4 = 61, nr_kill = 62,
-               nr_prctl = 157, nr_ftruncate = 77, nr_memfd_create = 319, nr_io_uring_setup = 425,
-               nr_io_uring_enter = 426, nr_io_uring_register = 427;
 constexpr long prot_read = 1, prot_write = 2, prot_exec = 4;
 constexpr long map_shared = 0x01, map_private = 0x02, map_anonymous = 0x20;
 constexpr long o_rdwr = 2, o_direct = 040000;
@@ -57,19 +56,6 @@ constexpr int old_value = 41, new_value = 83, control_value = 97;
 constexpr u8 op_read_fixed = 4;
 constexpr u32 enter_getevents = 1;
 constexpr long register_buffers = 0;
-
-long raw_syscall(
-    long number, long a0 = 0, long a1 = 0, long a2 = 0, long a3 = 0, long a4 = 0, long a5 = 0) {
-    register long r10 __asm__("r10") = a3;
-    register long r8 __asm__("r8") = a4;
-    register long r9 __asm__("r9") = a5;
-    long result;
-    __asm__ volatile("syscall"
-        : "=a"(result)
-        : "a"(number), "D"(a0), "S"(a1), "d"(a2), "r"(r10), "r"(r8), "r"(r9)
-        : "rcx", "r11", "memory", "cc");
-    return result;
-}
 
 long address_of(const void* pointer) {
     return reinterpret_cast<long>(pointer);
@@ -119,9 +105,9 @@ void fail(const char* what, long detail = 0) {
     print("\n");
 }
 
-u8* map(long length, long protection, long flags, long fd = -1, long offset = 0) {
-    const long result = raw_syscall(nr_mmap, 0, length, protection, flags, fd, offset);
-    if (result < 0 && result > -4096) {
+u8* map(long length, long protection, long flags, long fd = -1, word offset = 0) {
+    const long result = map_memory(static_cast<word>(length), protection, flags, fd, offset);
+    if (failed(result)) {
         fail("mmap failed", result);
         return nullptr;
     }
@@ -210,7 +196,8 @@ long read_fixed(long disk, u8* buffer, const u8* executable, int& before) {
     entries[0] = op_read_fixed;
     *reinterpret_cast<int*>(entries + 4) = static_cast<int>(disk);
     *reinterpret_cast<u64*>(entries + 8) = 0;
-    *reinterpret_cast<u64*>(entries + 16) = static_cast<u64>(address_of(buffer));
+    /* Zero extended: a 32-bit address may have its top bit set. */
+    *reinterpret_cast<u64*>(entries + 16) = reinterpret_cast<word>(buffer);
     *reinterpret_cast<u32*>(entries + 24) = page;
     *reinterpret_cast<u16*>(entries + 40) = 0;
     *reinterpret_cast<u32*>(sq + params.sq.array) = 0;
@@ -249,7 +236,7 @@ void exercise_concurrent() {
         return;
     }
     raw_syscall(nr_ftruncate, memfd, page);
-    raw_syscall(nr_pwrite64, memfd, address_of(first), page, 0);
+    write_at(memfd, first, page, 0);
     u8* writable = map(page, prot_read | prot_write, map_shared, memfd);
     u8* executable = map(page, prot_read | prot_exec, map_shared, memfd);
     auto* flag = reinterpret_cast<volatile int*>(
@@ -274,7 +261,7 @@ void exercise_concurrent() {
             *flag = function();
     }
     const int before = seen_by(flag);
-    const long done = raw_syscall(nr_pread64, disk, address_of(writable), page, 0);
+    const long done = read_at(disk, writable, page, 0);
     const int after = seen_by(flag);
     const int data = data_value(writable);
     /* One byte, so that the page is a function whenever the other process
@@ -371,7 +358,7 @@ void exercise_file(bool loop) {
         return;
     }
     raw_syscall(nr_ftruncate, memfd, page);
-    raw_syscall(nr_pwrite64, memfd, address_of(second), page, 0);
+    write_at(memfd, second, page, 0);
     long source = memfd;
     if (loop) {
         source = open_loop(memfd);
@@ -428,7 +415,7 @@ void exercise(bool shared, bool fixed) {
             return;
         }
         raw_syscall(nr_ftruncate, memfd, page);
-        raw_syscall(nr_pwrite64, memfd, address_of(first), page, 0);
+        write_at(memfd, first, page, 0);
         writable = map(page, prot_read | prot_write, map_shared, memfd);
         executable = map(page, prot_read | prot_exec, map_shared, memfd);
     } else {
@@ -451,7 +438,7 @@ void exercise(bool shared, bool fixed) {
         done = read_fixed(disk, writable, executable, before);
     } else {
         before = run(executable);
-        done = raw_syscall(nr_pread64, disk, address_of(writable), page, 0);
+        done = read_at(disk, writable, page, 0);
     }
     const int after = run(executable);
     const int data = data_value(writable);
@@ -484,37 +471,6 @@ void exercise(bool shared, bool fixed) {
 }
 
 }
-
-extern "C" {
-
-void* memset(void* destination, int value, word count) {
-    auto* bytes = static_cast<unsigned char*>(destination);
-    for (word index = 0; index < count; ++index)
-        bytes[index] = static_cast<unsigned char>(value);
-    return destination;
-}
-
-void* memcpy(void* destination, const void* source, word count) {
-    auto* to = static_cast<unsigned char*>(destination);
-    const auto* from = static_cast<const unsigned char*>(source);
-    for (word index = 0; index < count; ++index)
-        to[index] = from[index];
-    return destination;
-}
-}
-
-extern "C" int probe_main(long* stack);
-
-__asm__(".text\n"
-        ".global _start\n"
-        "_start:\n"
-        "	xor %ebp, %ebp\n"
-        "	mov %rsp, %rdi\n"
-        "	and $-16, %rsp\n"
-        "	call probe_main\n"
-        "	mov %eax, %edi\n"
-        "	mov $231, %eax\n"
-        "	syscall\n");
 
 extern "C" int probe_main(long* stack) {
     const long argc = stack[0];
