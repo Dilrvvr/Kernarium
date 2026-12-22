@@ -33,6 +33,7 @@
 #include <memory>
 #include <span>
 #include <sys/mman.h>
+#include <algorithm>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -1033,12 +1034,8 @@ void test_a_kernel_write_publishes_once_x86_code_may_run()
 	require(darwin_uml_static_vm_destroy(generation) == 0);
 }
 
-/* The history ring on its own: one generation's counter and records, driven
- * one step of a publication at a time. A publisher is stopped between its
- * reservation and its claim, or between its claim and its seal, while others
- * go on, which no thread timing can promise and the whole publisher cannot be
- * made to do. `kept` is what every record a publication sealed holds, by
- * sequence. */
+/* The history ring on its own: one generation's counter and records. `kept`
+ * is what every record a publication sealed holds, by sequence. */
 class Ring final {
 public:
 	Ring() : ring_{std::make_unique<uml::memory::CodeChangeRing>()} {}
@@ -1063,40 +1060,10 @@ public:
 				ranges[index].address, ranges[index].length};
 	}
 
-	[[nodiscard]] std::uint64_t reserve()
+	/* A writer stopped after it claimed the record of the next change. */
+	void claim_next()
 	{
-		return uml::memory::reserve_code_changes(changes_, 1);
-	}
-
-	[[nodiscard]] bool claim(std::uint64_t sequence)
-	{
-		return uml::memory::claim_code_change(*ring_, sequence);
-	}
-
-	void fill(std::uint64_t sequence, std::uint64_t address,
-		std::uint64_t length)
-	{
-		uml::memory::fill_code_change(*ring_, sequence, {address, length});
-	}
-
-	void seal(std::uint64_t sequence)
-	{
-		uml::memory::seal_code_change(*ring_, sequence);
-	}
-
-	/* The rest of a publication whose sequence was reserved earlier. */
-	[[nodiscard]] bool publish_reserved(std::uint64_t sequence,
-		std::uint64_t address, std::uint64_t length)
-	{
-		return uml::memory::publish_reserved_code_change(
-			*ring_, sequence, {address, length});
-	}
-
-	/* A record sealed by hand is as kept as a published one. */
-	void note(std::uint64_t sequence, std::uint64_t address,
-		std::uint64_t length)
-	{
-		kept_[sequence] = {address, length};
+		uml::memory::claim_code_change(*ring_, current() + 1);
 	}
 
 	/* What the record that `sequence` indexes holds. */
@@ -1104,13 +1071,6 @@ public:
 	{
 		const auto *record = ring_->record(uml::memory::code_change_index(sequence), false);
 		return record ? record->sequence.load(std::memory_order_acquire) : 0;
-	}
-
-	[[nodiscard]] Range record(std::uint64_t sequence) const
-	{
-		const auto &held = *ring_->record(uml::memory::code_change_index(sequence), false);
-		return {held.address.load(std::memory_order_relaxed),
-			held.length.load(std::memory_order_relaxed)};
 	}
 
 	[[nodiscard]] std::uint64_t current() const
@@ -1133,9 +1093,8 @@ public:
 	/* Every reader within a lap and a bit of the counter is told what
 	 * changed, whole and in order, or is told to retire everything: never a
 	 * range no publication kept, never another publication's range, and never
-	 * nothing about a change it has not seen. A sequence in `lost` kept no
-	 * record, so a reader that needs it is told to retire everything. */
-	void require_every_reader(std::span<const std::uint64_t> lost = {}) const
+	 * nothing about a change it has not seen. */
+	void require_every_reader() const
 	{
 		const auto now = current();
 		std::vector<Range> told;
@@ -1146,18 +1105,11 @@ public:
 				require(count == 0, "a reader up to date was told a change");
 				continue;
 			}
-			bool needs_lost = false;
-			for (const auto sequence : lost)
-				needs_lost = needs_lost ||
-					(sequence > after && sequence <= now);
-			if (needs_lost) {
-				require(count == -1,
-					"a reader that needed a lost record was not told to "
-					"retire everything");
+			if (count < 0) {
+				require(now - after > ring_length,
+					"a reader within a lap was told to retire everything");
 				continue;
 			}
-			if (count < 0)
-				continue;
 			require(static_cast<std::uint64_t>(count) == now - after,
 				"a reader was told the wrong number of changes");
 			for (int index = 0; index < count; ++index) {
@@ -1211,13 +1163,16 @@ void test_ring_residency()
 	const auto range = ring.mapped_bytes_for_testing();
 	const auto cold = resident_bytes(range.data(), range.size());
 	require(cold == 0, "creating a generation dirtied its code history");
-	require(uml::memory::publish_reserved_code_change(ring, 2, {0x10000, page}),
-		"the first record was not published");
+	std::atomic_uint64_t changes{1};
+	const auto publish = [&](std::uint64_t address) {
+		const uml::memory::CodeChangeRange change{address, page};
+		uml::memory::publish_code_changes(changes, ring, {&change, 1});
+	};
+	publish(0x10000);
 	const auto first_write = resident_bytes(range.data(), range.size());
 	require(first_write == host_page, "one publication dirtied more than one page");
 	for (std::size_t index = 0; index < ring_length; ++index)
-		(void)uml::memory::publish_reserved_code_change(ring,
-			index + ring_length, {0x10000, page});
+		publish(0x10000 + index * page);
 	const auto full = resident_bytes(range.data(), range.size());
 	const auto new_billed = uml::memory::testing::frame_metadata_bytes() - before - eager_billed;
 	require(full == range.size() && new_billed == 0);
@@ -1227,90 +1182,144 @@ void test_ring_residency()
 		eager_billed / 1024, new_billed / 1024);
 }
 #endif
-constexpr std::uint64_t poison = 0xdead'0000;
-
-/* A publisher that was reserved a lap before a newer one cannot overwrite the
- * newer record, and cannot make its own fields readable under the newer
- * stamp. It reserves and is stopped; a whole lap of others publish, the last
- * of them into the record it is about to write. When it goes on it finds a
- * newer stamp and keeps nothing, so readers see the newer record, and the
- * reader that needed its own change is a lap behind and is told to retire
- * everything. */
-void test_a_late_publisher_cannot_overwrite_a_newer_record()
+/* A writer's changes are counted when its turn ends, with their records
+ * already sealed: a reader meanwhile is told nothing of them, and never to
+ * retire everything on their account. */
+void test_a_reader_meanwhile_sees_nothing_of_a_publication()
 {
-	Ring ring;
-	const auto late = ring.reserve();
-	for (std::uint64_t index = 1; index <= ring_length; ++index)
-		(void)ring.publish(0x4000'0000 + index * 0x1000, 0x1000);
-	const auto newer = late + ring_length;
-	require(ring.current() == newer && ring.stamp(newer) == newer);
-	const auto kept = ring.record(newer);
-
-	require(!ring.publish_reserved(late, poison, poison));
-	require(ring.stamp(newer) == newer,
-		"a late publisher moved the stamp of a newer record");
-	require(ring.record(newer).address == kept.address &&
-		ring.record(newer).length == kept.length,
-		"a late publisher overwrote a newer record");
-
-	std::vector<Range> told;
-	require(ring.since(newer - 1, told) == 1 && told.size() == 1 &&
-		told[0].address == kept.address && told[0].length == kept.length);
-	require(ring.since(late - 1, told) == -1);
-	const std::uint64_t lost[] = {late};
-	ring.require_every_reader(lost);
+	std::atomic_uint64_t changes{1};
+	auto ring = std::make_unique<uml::memory::CodeChangeRing>();
+	std::array<uml::memory::CodeChangeRange, 4> told{};
+	std::uint64_t current = 0;
+	const auto since = [&](std::uint64_t after) {
+		return uml::memory::code_changes_since(changes, *ring, after,
+			told.data(), told.size(), &current);
+	};
+	{
+		uml::memory::CodeChangePublication publication{changes, *ring};
+		require(publication.next_sequence() == 2);
+		publication.add({0x1000, 0x1000});
+		publication.add({0x8000, 0x2000});
+		require(changes.load() == 1, "a change was counted early");
+		require(since(1) == 0 && current == 1);
+	}
+	require(since(1) == 2 && current == 3 && told[0].address == 0x1000 &&
+		told[1].address == 0x8000 && told[1].length == 0x2000);
 }
 
-/* A publisher that holds a record and is stopped (preempted between its claim
- * and its fields) keeps it: a newer publisher of the same record loses without
- * waiting for it and writes nothing, so the fields the holder writes when it
- * goes on are never read under the newer stamp. Every reader that needs the
- * newer record is told to retire everything, whether the holder is still
- * stopped, has written its fields, or has sealed them, and the publisher of
- * the lap after finds the record sealed and older, and keeps its own. */
-void test_a_publisher_that_holds_a_record_is_neither_overwritten_nor_waited_for()
+/* Writers take turns: a second one moves neither the count nor a record until
+ * the first has ended its turn. */
+void test_a_second_writer_waits_for_the_first()
+{
+	std::atomic_uint64_t changes{1};
+	auto ring = std::make_unique<uml::memory::CodeChangeRing>();
+	std::atomic_bool asked{};
+	std::atomic_bool published{};
+	std::thread second;
+	{
+		uml::memory::CodeChangePublication publication{changes, *ring};
+		publication.add({0x1000, 0x1000});
+		second = std::thread{[&] {
+			asked.store(true);
+			const uml::memory::CodeChangeRange change{0x2000, 0x1000};
+			uml::memory::publish_code_changes(changes, *ring, {&change, 1});
+			published.store(true);
+		}};
+		require(uml::testing::waitUntil([&] { return asked.load(); },
+			std::chrono::seconds{10}),
+			"the second writer never started");
+		std::this_thread::sleep_for(std::chrono::milliseconds{20});
+		require(!published.load() && changes.load() == 1,
+			"a writer did not wait for its turn");
+	}
+	second.join();
+	std::array<uml::memory::CodeChangeRange, 4> told{};
+	require(uml::memory::code_changes_since(changes, *ring, 1, told.data(),
+		told.size(), nullptr) == 2);
+	require(told[0].address == 0x1000 && told[1].address == 0x2000);
+}
+
+/* A writer a lap ahead takes the record a reader that far behind still needs:
+ * that reader retires everything, and one a single change short of it does
+ * not. */
+void test_a_record_being_overwritten_retires_only_the_reader_a_lap_behind()
 {
 	Ring ring;
-	const auto held = ring.reserve();
-	require(ring.claim(held));
-	require(ring.stamp(held) == uml::memory::code_change_claimed);
-	require(!ring.claim(held), "a record was claimed twice");
-
-	for (std::uint64_t index = 1; index < ring_length; ++index)
+	for (std::uint64_t index = 0; index < ring_length; ++index)
 		(void)ring.publish(0x4000'0000 + index * 0x1000, 0x1000);
-	const auto newer = ring.reserve();
-	require(newer == held + ring_length);
-	require(!ring.publish_reserved(newer, 0x4100'0000, 0x1000),
-		"a newer publisher took a record another holds");
-	require(ring.stamp(held) == uml::memory::code_change_claimed,
-		"a newer publisher moved the stamp of a record another holds");
-
+	const auto now = ring.current();
 	std::vector<Range> told;
-	const std::uint64_t lost[] = {held, newer};
-	require(ring.since(newer - 1, told) == -1);
-	ring.require_every_reader(lost);
+	require(ring.since(now - ring_length, told) == static_cast<int>(ring_length));
+	ring.claim_next();
+	require(ring.stamp(now + 1) == uml::memory::code_change_claimed);
+	require(ring.since(now - ring_length, told) == -1,
+		"a record being written was handed out");
+	require(ring.since(now - ring_length + 1, told) ==
+		static_cast<int>(ring_length - 1));
+}
 
-	/* The holder goes on: its fields are its own, and no reader takes them
-	 * for the newer record. */
-	ring.fill(held, 0x5000'0000, 0x1000);
-	require(ring.since(newer - 1, told) == -1,
-		"a holder's fields were read as a newer record");
-	ring.require_every_reader(lost);
-	ring.seal(held);
-	ring.note(held, 0x5000'0000, 0x1000);
-	require(ring.stamp(held) == held);
-	require(ring.since(newer - 1, told) == -1,
-		"a reader that needed a lost record was told nothing");
-	const std::uint64_t still_lost[] = {newer};
-	ring.require_every_reader(still_lost);
+/* A reader that keeps up with its writers is told every change, whole and in
+ * order, and never to retire everything because a writer was in the middle of
+ * one; a publication that has returned is in what it is told next. */
+void test_a_reader_that_keeps_up_is_never_told_to_retire_everything()
+{
+	constexpr std::uint64_t per_publisher = 40000;
+	constexpr std::uint64_t publishers = 2;
+	std::atomic_uint64_t changes{1};
+	auto ring = std::make_unique<uml::memory::CodeChangeRing>();
+	std::atomic_uint64_t consumed{1};
+	std::array<std::atomic_uint64_t, publishers> returned{};
+	const auto deadline =
+		std::chrono::steady_clock::now() + std::chrono::seconds{60};
 
-	const auto lap = held + 2 * ring_length;
-	while (ring.current() + 1 < lap)
-		(void)ring.publish(0x6000'0000 + ring.current() * 0x1000, 0x1000);
-	require(ring.publish(0x7000'0000, 0x2000) == lap && ring.stamp(lap) == lap);
-	require(ring.since(lap - 1, told) == 1 && told.size() == 1 &&
-		told[0].address == 0x7000'0000 && told[0].length == 0x2000);
-	ring.require_every_reader(still_lost);
+	const auto publisher = [&](std::uint64_t who) {
+		for (std::uint64_t index = 0; index < per_publisher; ++index) {
+			/* Never far enough ahead to take a record the reader
+			 * still needs. */
+			while (changes.load() - consumed.load() > ring_length / 2) {
+				require(std::chrono::steady_clock::now() < deadline,
+					"the reader stopped");
+				std::this_thread::yield();
+			}
+			const uml::memory::CodeChangeRange change{
+				(who + 1) << 40 | index * 0x1000, 0x1000};
+			uml::memory::publish_code_changes(
+				changes, *ring, {&change, 1});
+			returned[who].store(index + 1, std::memory_order_release);
+		}
+	};
+	std::thread first{publisher, 0}, second{publisher, 1};
+
+	std::vector<uml::memory::CodeChangeRange> told(ring_length);
+	std::array<std::uint64_t, publishers> next{};
+	std::uint64_t cursor = 1;
+	while (next[0] < per_publisher || next[1] < per_publisher) {
+		require(std::chrono::steady_clock::now() < deadline,
+			"the writers stopped");
+		std::array<std::uint64_t, publishers> finished{};
+		for (std::uint64_t who = 0; who < publishers; ++who)
+			finished[who] = returned[who].load(std::memory_order_acquire);
+		std::uint64_t current = 0;
+		const auto count = uml::memory::code_changes_since(changes, *ring,
+			cursor, told.data(), told.size(), &current);
+		require(count >= 0,
+			"a reader that keeps up was told to retire everything");
+		for (int index = 0; index < count; ++index) {
+			const auto who = (told[index].address >> 40) - 1;
+			require(who < publishers && told[index].length == 0x1000 &&
+				(told[index].address & ((1ULL << 40) - 1)) ==
+					next[who] * 0x1000,
+				"a change was lost, repeated or torn");
+			++next[who];
+		}
+		for (std::uint64_t who = 0; who < publishers; ++who)
+			require(next[who] >= finished[who],
+				"a finished change was not told");
+		cursor = current;
+		consumed.store(cursor);
+	}
+	first.join();
+	second.join();
 }
 
 /* Publications are read back in order across the end of the ring, and a
@@ -1381,10 +1390,8 @@ void test_publishers_and_a_reader_lapping_the_ring_accept_only_sealed_pairs()
 			std::chrono::steady_clock::duration::zero()),
 			"the publishers were never started");
 		for (std::uint64_t index = 0; index < per_publisher; ++index) {
-			const auto sequence =
-				uml::memory::reserve_code_changes(changes, 1);
-			(void)uml::memory::publish_reserved_code_change(
-				*ring, sequence, sealed_by(sequence));
+			uml::memory::CodeChangePublication publication{changes, *ring};
+			publication.add(sealed_by(publication.next_sequence()));
 		}
 		finished.fetch_add(1, std::memory_order_release);
 	};
@@ -1463,8 +1470,10 @@ int main()
 	test_a_named_kernel_write_moves_the_stamp_of_its_frame();
 	test_the_count_of_unnamed_publications_fails_closed_at_its_limit();
 	test_a_kernel_write_publishes_once_x86_code_may_run();
-	test_a_late_publisher_cannot_overwrite_a_newer_record();
-	test_a_publisher_that_holds_a_record_is_neither_overwritten_nor_waited_for();
+	test_a_reader_meanwhile_sees_nothing_of_a_publication();
+	test_a_second_writer_waits_for_the_first();
+	test_a_record_being_overwritten_retires_only_the_reader_a_lap_behind();
+	test_a_reader_that_keeps_up_is_never_told_to_retire_everything();
 	test_publications_are_read_back_across_the_ring();
 	test_a_batch_wider_than_the_ring_keeps_its_last_lap();
 	test_publishers_and_a_reader_lapping_the_ring_accept_only_sealed_pairs();
