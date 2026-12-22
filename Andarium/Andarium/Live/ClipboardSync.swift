@@ -204,7 +204,7 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
         ) -> Void
 
     nonisolated private static let lookQueue = DispatchQueue(label: "andarium.pasteboard", qos: .userInitiated)
-    static let offMainThread: LookRunner = { look, found in
+    nonisolated static let offMainThread: LookRunner = { look, found in
         lookQueue.async {
             let result = look()
             DispatchQueue.main.async { MainActor.assumeIsolated { found(result) } }
