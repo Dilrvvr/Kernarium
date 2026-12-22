@@ -122,9 +122,12 @@ Simulator, and `camera_authorization.hpp` handles system permission.
   yet answered, or where it was taken before the lock latched and states
   another exposure); a write that is not answered ends its wait after a bound
   that grows with the exposure and the frame duration, and states what the
-  device holds. The same bound ends a device's flag that it is adjusting its
-  exposure or white balance, where its readings stay at rest: within a few
-  percent of the first of their run for 100 ms. An automatic exposure is not at
+  device holds. The first frames of a video that starts are held back while a
+  manual exposure is not in them, to the same bound; frames of a running video
+  and of a start with no manual exposure are not held, and the device layer's
+  wait for a first picture covers the hold. The same bound ends a device's flag
+  that it is adjusting its exposure or white balance, where its readings stay at
+  rest: within a few percent of the first of their run for 100 ms. An automatic exposure is not at
   rest in the 200 ms after a manual one, or after the camera is opened or its
   streams are configured anew, and a lock that a bias moves is waited for
   longer, since a phone ramps over seconds. A frame

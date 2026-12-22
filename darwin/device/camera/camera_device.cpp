@@ -2,6 +2,7 @@
 #include "camera_device.hpp"
 
 #include "camera_controls.hpp"
+#include "exposure_control.hpp"
 #include "guest_buffers.hpp"
 #include "jpeg_gap.hpp"
 #include "nv12_transform.hpp"
@@ -63,7 +64,7 @@ constexpr std::uint64_t sessionRetryNanoseconds = 1'000'000'000;
 /* How long a capture that is only starting waits for its first picture before the guest gets black stand-ins for it
  * (`quietStart`): the platform's first frame comes within a few hundred milliseconds, and a stand-in that comes before it
  * is a picture the guest's camera layer takes for a frame (a photo of it is black, and a real one that follows it is
- * older than it). */
+ * older than it). A manual exposure adds the platform's wait for it (`exposureWaitOf`). */
 constexpr std::uint64_t startQuietNanoseconds = 1'500'000'000;
 /* A lost camera's first failed video buffer waits this long for the guest to have read the camera's interrupted record
  * (`lossRecordDelivered`); the buffers fail after it whether the guest has read it or not. */
@@ -449,7 +450,7 @@ public:
     }
 
     /* A capture that is only starting, with nothing else keeping its pictures black, gives the guest no stand-in until its
-     * first real picture comes or `startQuietNanoseconds` have passed: the black frames of the wait are the guest's first
+     * first real picture comes or the wait for it (`quietUntil`) has passed: the black frames of the wait are the guest's first
      * pictures otherwise, and the real ones that follow are older than they are. */
     [[nodiscard]] bool quietStart(const Runtime& runtime) const
     {
@@ -793,7 +794,7 @@ public:
             // starts (`quietStart`); a camera that was down, or whose last start failed, gives its stand-ins at once.
             runtime.resuming = true;
             runtime.quietUntil = !runtime.told && !wasFailedBefore && runtime.interruption == Interruption::none && !runtime.lost
-                ? now() + startQuietNanoseconds : 0;
+                ? now() + startQuietNanoseconds + exposureWaitOf(runtime, rate) : 0;
             applySettings(runtime, true);
             // A capture that failed is not told to be back until it delivers
             // (pump): a start that fails again and again would otherwise tell
@@ -802,6 +803,15 @@ public:
         } else {
             markDown(runtime, VIRTIO_VIDEO_EVENT_CAMERA_INTERRUPTED);
         }
+    }
+
+    /* How long the platform may hold the frames of a start back for the manual exposure the guest set (the platform's
+     * exposure_control.hpp); none for an automatic or locked one. */
+    [[nodiscard]] static std::uint64_t exposureWaitOf(const Runtime& runtime, std::uint32_t rate) noexcept
+    {
+        const auto settings = runtime.controls.settings(runtime.values);
+        if (settings.exposureMode != uml::platform::CameraExposureMode::manual) return 0;
+        return uml::platform::ExposureTracker::waitBound(settings.exposureNanoseconds, 1'000'000'000ull / std::max(rate, 1u));
     }
 
     [[nodiscard]] static std::uint32_t rateOf(const Stream& stream) noexcept

@@ -305,6 +305,8 @@ struct ExposureDecision {
     CameraControlState ae {CameraControlState::inactive};
     // Never shorter than the exposure the reading states: a frame lasts as long as its exposure.
     std::uint64_t frameDurationNanoseconds {};
+    // The frame is not to be shown: one of the first of a video that waits for its manual exposure.
+    bool held {};
 };
 
 // What the guest is told of a camera's exposure, from its own writes and what the device and its frames say: one model
@@ -330,6 +332,8 @@ struct ExposureDecision {
 //     reading where it was read before the change applied, and not by the standard step of a frame's attachment.
 //   - A photo reads the target in force at its own capture time and changes nothing of it. A photo taken before the lock
 //     was latched states its own exposure unless that is the one the lock holds.
+// The first frames of a video that starts are held back while the manual exposure the newest write asks for is not in
+// them, to the wait's bound from the first one held (videoStarts); the first frame shown ends it.
 // A write is answered by the ticket the call gave: an answer that no call waits for (a second one, one for a target
 // given up, one from before a reset) counts for nothing. Frames and the handlers are on different threads. A handler that
 // never comes (a device that went away) lets go of the wait after a bound, and a target written after that starts afresh.
@@ -349,6 +353,14 @@ public:
     // The frames of a target with a bias kept for the exposure it moves from: two seconds of them at 30 a second.
     static constexpr std::size_t samplesKept = 64;
     using Ticket = std::uint64_t;
+
+    // A video output has been added: the frames it delivers are held back while a manual exposure is not in them.
+    void videoStarts()
+    {
+        std::lock_guard lock(mutex_);
+        starting_ = true;
+        heldSince_.reset();
+    }
 
     // The guest's exposure is about to be written anew: a target of `kind` begins (before the first call, so that no
     // handler comes first). `asked` is the manual exposure that the device is told to hold.
@@ -449,13 +461,16 @@ public:
         targets_.clear();
         lastSettled_.reset();
         adjusting_.end();
+        starting_ = false;
+        heldSince_.reset();
     }
 
     // The exposure of a video frame, and whether it is converged, locked or still searching. Settles the target.
     [[nodiscard]] ExposureDecision resolveFrame(const ExposureFrameInput& in)
     {
         std::lock_guard lock(mutex_);
-        const ExposureDecision decision = decideFrame(in);
+        ExposureDecision decision = decideFrame(in);
+        decision.held = holdAtStart(in);
         if (in.captureNanoseconds && (decision.ae == CameraControlState::converged || decision.ae == CameraControlState::locked))
             lastSettled_ = Seen {reconcileExposure(in.attachment, in.device), exposureAgreesWithAttachment(in.device, in.attachment)};
         return decision;
@@ -620,6 +635,36 @@ private:
         return decided(in, current, latest.settled ? CameraControlState::converged : CameraControlState::searching);
     }
 
+    // Whether a frame of a video that starts is held back: a manual exposure is awaited, within the wait from the first
+    // frame held. The first frame that is shown ends the start: no frame of a video that runs is held.
+    bool holdAtStart(const ExposureFrameInput& in) noexcept
+    {
+        if (!starting_) return false;
+        if (const std::optional<ExposureReading> awaited = manualAwaited(in)) {
+            if (!heldSince_) heldSince_ = in.nowNanoseconds;
+            if (in.nowNanoseconds < *heldSince_ + waitBound(awaited->nanoseconds, in.frameDurationNanoseconds)) return true;
+        }
+        starting_ = false;
+        return false;
+    }
+
+    // The manual exposure the newest write asks for, where this frame does not show it: a call is not answered, the frame
+    // is from before the sync time, the device holds another mode, or the frame reads another exposure.
+    std::optional<ExposureReading> manualAwaited(const ExposureFrameInput& in) const noexcept
+    {
+        if (targets_.empty()) return std::nullopt;
+        const Target& latest = targets_.back();
+        if (latest.kind != CameraExposureMode::manual || !latest.asked) return std::nullopt;
+        const ExposureReading shown = reconcileExposure(in.attachment, in.device);
+        // A time that was let go of (frameDurationCapped) is not compared.
+        const auto matches = [](std::uint64_t reading, std::uint64_t asked) { return asked == 0 || exposureNearAsked(reading, asked); };
+        if (latest.pending.empty() && latest.answered > 0 && in.captureNanoseconds && *in.captureNanoseconds >= latest.sync &&
+            in.deviceMode == CameraExposureMode::manual && matches(shown.nanoseconds, latest.asked->nanoseconds) &&
+            matches(shown.iso, latest.asked->iso))
+            return std::nullopt;
+        return latest.asked;
+    }
+
     // A frame that the change of a locked target with a bias has not reached, or may not have (its answer is awaited): kept to the
     // bound, with what the device read, to place against the sync time when the answer is in. A frame that is of the target
     // after the lock was latched, or a target with no bias, is none of it.
@@ -727,6 +772,8 @@ private:
     Ticket last_ {};
     std::optional<Seen> lastSettled_;  // the latest frame stated converged or locked
     AdjustmentRun adjusting_;          // the device's flag that it adjusts its exposure, for a frame no target waits on
+    bool starting_ {};                 // a video output has delivered no frame that was shown
+    std::optional<std::uint64_t> heldSince_;  // the clock at the first frame held
 };
 
 // The white balance a camera states: a device that says it adjusts it is searching for the wait of a write, and has

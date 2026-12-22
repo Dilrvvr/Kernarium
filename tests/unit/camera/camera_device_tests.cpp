@@ -2198,6 +2198,21 @@ void testACaptureThatOnlyStartsGivesNoStandInPicture()
     require(late.waitFor([&] { return late.done(c); }) && late.result(c).base.flags == (blackFlag | resumingFlag),
             "black and resuming once the bound has passed");
 
+    // A start with a manual exposure: the platform holds its first frames back until the exposure is in them (bounded by
+    // 1 s and twice the exposure), and the device's wait covers that.
+    Rig manual;
+    videoStream(manual, 1, 0, 640, 480, 4);
+    manual.setOk(1, {{UML_V4L2_CID_EXPOSURE_AUTO, UML_V4L2_EXPOSURE_MANUAL, {}},
+                     {VIRTIO_VIDEO_CAMERA_CID_EXPOSURE_NS, 100'000'000, {}}});
+    const auto d = manual.queue(1, 1);
+    letTheTimersTick(manual);
+    manual.camera->advanceClock(startQuiet + 1'100'000'000);
+    letTheTimersTick(manual);
+    require(!manual.done(d), "nothing while the exposure may still be waited for");
+    manual.camera->advanceClock(200'000'000);
+    require(manual.waitFor([&] { return manual.done(d); }) && manual.result(d).base.flags == (blackFlag | resumingFlag),
+            "black and resuming once that wait has passed too");
+
     // A camera that was down is not given the wait: its stand-ins come at once.
     Rig down;
     videoStream(down, 1, 0, 640, 480, 4);

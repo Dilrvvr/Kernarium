@@ -1830,6 +1830,10 @@ public:
         // while it is under way or failed, and nothing made before it took effect afterwards (ratioAdmitsSample); the device's
         // own stand-in frames bridge the gap as they do at a session's start.
         if (!ratioAdmitsSample(camera, nanosecondsOf(presentation), CVPixelBufferGetWidth(pixels), CVPixelBufferGetHeight(pixels))) return;
+        bool held = false;
+        const CameraExposure exposure = exposureOf(camera, sample, held);
+        // A video that starts shows no frame without the manual exposure the guest set.
+        if (held) return;
         if (CVPixelBufferLockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) return;
         CFRetain(sample);
         CameraFrame frame;
@@ -1847,7 +1851,7 @@ public:
             CFRelease(held);
         });
         frame.timestampNanoseconds = capturedAt;
-        frame.exposure = exposureOf(camera, sample);
+        frame.exposure = exposure;
         noteFirstFrame(camera, frame.width, frame.height);
         delegate_.cameraFrame(camera, std::move(frame));
     }
@@ -1993,7 +1997,8 @@ public:
 #endif
     }
 
-    CameraExposure exposureOf(std::size_t camera, CMSampleBufferRef sample) const
+    // `held` is set where the frame is not to be shown (exposure_control.hpp).
+    CameraExposure exposureOf(std::size_t camera, CMSampleBufferRef sample, bool& held) const
     {
         DeviceExposureState state;
         CameraExposure exposure = deviceExposureOf(camera, &state);
@@ -2029,7 +2034,9 @@ public:
         exposure.ae = decision.ae;
         exposure.frameDurationNanoseconds = decision.frameDurationNanoseconds;
         exposure.awb = whiteBalanceStateOf(camera, exposure);
+        held = decision.held;
 #else
+        (void)held;
         exposure.exposureNanoseconds = attachment.nanoseconds;
         exposure.iso = attachment.iso;
 #endif
@@ -2774,6 +2781,11 @@ private:
             running.input = nil;
             running.format = nil;
         };
+#if TARGET_OS_IOS
+        // The frames of a video that starts are held back while a manual exposure is not in them (exposure_control.hpp):
+        // armed before the commit, for a running session delivers from it.
+        if (plan.addVideo) entry.exposureTracker->videoStarts();
+#endif
         const Admission result = admit(plan, steps);
 #if TARGET_OS_IOS
         noteAdmission(camera, videoConnection, photoFacts, photoMaximumSet, ratioFacts, video ? CameraStillSize {width, height} : CameraStillSize {},
