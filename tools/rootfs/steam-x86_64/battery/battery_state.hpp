@@ -247,4 +247,19 @@ using Value = std::variant<bool, std::int32_t, std::uint32_t, std::int64_t, std:
     return changed;
 }
 
+// Both of the battery's objects, or neither: the error of the one that could
+// not be added, with the other removed again.
+template <typename Object, typename Add, typename Remove>
+[[nodiscard]] int addBoth(Object& first, Object& second, Add add, Remove remove) {
+    int error = add(first);
+    if (error < 0)
+        return error;
+    error = add(second);
+    if (error < 0) {
+        remove(first);
+        return error;
+    }
+    return 0;
+}
+
 } // namespace kernarium::battery

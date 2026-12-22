@@ -6,10 +6,12 @@
 #include "require.hpp"
 
 #include <array>
+#include <cerrno>
 #include <cstdint>
 #include <optional>
 #include <span>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 using namespace kernarium::battery;
@@ -166,6 +168,42 @@ void require_the_properties_of_the_devices() {
     }
 }
 
+// The warning levels as UPower numbers them (1 none, 3 low, 4 critical), so
+// that a changed constant does not change what is asked for with it.
+void require_the_numbers_upower_clients_read() {
+    for (const Device device : {Device::display, Device::battery}) {
+        const auto warning = [device](std::uint8_t percent) {
+            return field<std::uint32_t>(
+                device, "WarningLevel", Reading{percent, Charge::discharging});
+        };
+        require(warning(5) == 4, "critical at 5 %");
+        require(warning(0) == 4, "critical at 0 %");
+        require(warning(6) == 3, "low at 6 %");
+        require(warning(21) == 1, "none at 21 %");
+    }
+}
+
+void require_an_export_is_whole_or_none() {
+    const auto exported = [](int failing) {
+        std::vector<int> objects;
+        int first = 1;
+        int second = 2;
+        const int error = addBoth(
+            first, second,
+            [&](int& object) {
+                if (object == failing)
+                    return -ENOMEM;
+                objects.push_back(object);
+                return 0;
+            },
+            [&](int& object) { std::erase(objects, object); });
+        return std::pair{error, objects};
+    };
+    require(exported(0) == std::pair{0, std::vector{1, 2}}, "both");
+    require(exported(1) == std::pair{-ENOMEM, std::vector<int>{}}, "none, the first failing");
+    require(exported(2) == std::pair{-ENOMEM, std::vector<int>{}}, "none, the second failing");
+}
+
 bool names(const std::vector<const char*>& changed, std::string_view name) {
     for (const char* entry : changed)
         if (entry == name)
@@ -210,5 +248,7 @@ int main() {
     require_the_upower_values();
     require_the_properties_of_the_devices();
     require_only_what_changed_is_announced();
+    require_the_numbers_upower_clients_read();
+    require_an_export_is_whole_or_none();
     return 0;
 }

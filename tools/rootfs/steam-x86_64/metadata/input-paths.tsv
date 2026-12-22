@@ -24,7 +24,7 @@ input	android/lineage-24/overlay/gamepad/gamepad_protocol.hpp	the shared control
 input	android/lineage-24/overlay/gamepad/main.cpp	the shared controller relay entry point
 input	tools/rootfs/producer.sh	the helpers every rootfs producer shares
 input	tools/rootfs/steam-x86_64/arch_repo.py	reads the pinned repository lists and resolves the package lists against them
-input	tools/rootfs/steam-x86_64/battery	builds the battery service
+input	tools/rootfs/steam-x86_64/battery	builds the battery service; the application reads its entry as the image having the service
 input	tools/rootfs/steam-x86_64/build-graphics.sh	builds the guest graphics runtime
 input	tools/rootfs/steam-x86_64/build.sh	assembles the system root and its images
 input	tools/rootfs/steam-x86_64/enabled-units.txt	the units the image enables

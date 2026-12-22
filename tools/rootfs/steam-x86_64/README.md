@@ -539,17 +539,18 @@ a copy there only when its text is one an image shipped.
 
 The app feeds the device's battery to [`battery/`](battery), which the builder
 root compiles into `kernarium-battery`. It owns `org.freedesktop.UPower` in
-place of UPower's own daemon, and Steam, Plasma and games read the battery
-there. `kernarium-battery.socket` listens on vsock port 5559 and serves the
-host CID only; the socket and the bus each start the service, nothing enables
-it, and it sleeps until the host or a client speaks. It runs as its own
+place of UPower's own daemon, and UPower's clients (seen: `upower`, KDE's Solid
+and SDL) read the battery there; Steam's interface and a Plasma session have not
+been checked with it. `kernarium-battery.socket` listens on vsock port 5559 and
+serves the host CID only; the socket and the bus each start the service, nothing
+enables it, and it sleeps until the host or a client speaks. It runs as its own
 unprivileged user.
 
 The host sends the level and the charge on connecting and at each change, in
 the frame [`battery_state.hpp`](battery/battery_state.hpp) reads. While no host
-is connected there is no battery, so an application without the feed shows no
-battery icon. A low battery never ends the guest: the critical action is
-`Ignore` and Plasma's is off (`/etc/xdg/powerdevilrc`).
+is connected there is no battery. Nothing in the image is set to act on a low
+battery: the service answers `Ignore` as UPower's critical action, and
+`/etc/xdg/powerdevilrc` turns PowerDevil's off.
 
 ## Video decode
 

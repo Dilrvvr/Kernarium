@@ -3012,6 +3012,14 @@ class Overlay(unittest.TestCase):
             [("kernarium-battery", [("allow", {"own": "org.freedesktop.UPower"})])],
         )
 
+    def test_a_release_lists_the_battery_service_among_its_inputs(self) -> None:
+        # The application feeds a battery only to an image whose manifest has this entry.
+        rows = (ROOT / PRODUCER / "metadata/input-paths.tsv").read_text().splitlines()
+        self.assertEqual(
+            [row.split("\t")[:2] for row in rows if "\ttools/rootfs/steam-x86_64/battery\t" in row],
+            [["input", "tools/rootfs/steam-x86_64/battery"]],
+        )
+
     def test_the_build_compiles_the_battery_service_and_makes_its_account(self) -> None:
         build = (ROOT / PRODUCER / "build.sh").read_text()
         self.assertIn(
