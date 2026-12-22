@@ -59,7 +59,8 @@ struct SessionView: View {
                     if !model.keyBarShown {
                         SideKeysOverlay(
                             mode: mode, lit: true, open: $model.session.sideKeysOpen,
-                            tip: SideKeysTip(offersInstall: model.capabilities.offersApkInstall(in: mode)), actions: actions
+                            tip: SideKeysTip(offersInstall: model.capabilities.offersApkInstall(in: mode)),
+                            actions: actions
                         )
                     }
                 }
@@ -76,10 +77,12 @@ struct SessionView: View {
         }
     }
 
-    private var runtime: LiveRuntime? { model.driver as? LiveRuntime }
+    private var actions: SideKeyActions { Self.actions(of: model) }
 
-    private var actions: SideKeyActions {
-        SideKeyActions(
+    /// What the keys do in a run of `model`, on the runtime that drives it at the moment of each press.
+    static func actions(of model: AppModel) -> SideKeyActions {
+        var runtime: LiveRuntime? { model.driver as? LiveRuntime }
+        return SideKeyActions(
             power: { runtime?.press(.power) },
             powerHold: { runtime?.hold(.power) },
             volumeUp: { runtime?.press(.volumeUp) },
