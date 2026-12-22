@@ -821,6 +821,45 @@ struct TalkBackSwitchTests {
         #expect(!model.displayMayTakeFocus)
     }
 
+    /// The sheets and questions of the screens stand over the display too, and so does the text message bar:
+    /// while a person is in one of them, the display asks VoiceOver for no focus.
+    @Test func theDisplayTakesNoFocusFromASheetAQuestionOrTheTextMessageBar() async throws {
+        let (model, _) = started(voiceOver: true, guestState: reading([talkBack]))
+        _ = await read(model)
+        func covered(_ what: String, sourceLocation: SourceLocation = #_sourceLocation) {
+            #expect(!model.displayUncovered, "\(what)", sourceLocation: sourceLocation)
+            #expect(GuestLayer.accessibility(of: model)?.takesFocus == false, "\(what)", sourceLocation: sourceLocation)
+        }
+        #expect(model.displayUncovered)
+        #if FEEDBACK_MAIL
+        model.feedbackSheetOpen = true
+        #expect(model.feedbackSheetOpen)
+        covered("Send feedback")
+        model.feedbackSheetOpen = false
+        model.feedbackFromBoot = true
+        #expect(model.feedbackFromBoot)
+        covered("Send feedback from the boot screen")
+        model.feedbackFromBoot = false
+        #endif
+        model.shareSheetUp = true
+        covered("the share sheet of a bug report")
+        model.shareSheetUp = false
+        model.previewThermalNotice()
+        model.askToTurnOffHeatLimit()
+        #expect(model.askingToTurnOffHeatLimit)
+        covered("the heat question")
+        model.cancelTurnOffHeatLimit()
+        model.legacyInstallQuestion = LegacyInstallQuestion(target: LegacyTarget(appLevel: 7, requiredLevel: 24))
+        covered("the question about an older app")
+        model.legacyInstallQuestion = nil
+        #expect(model.displayUncovered)
+        model.session.textMessage.open(sender: "Andarium")
+        #expect(model.session.textMessage.isOpen)
+        covered("the text message bar")
+        model.session.textMessage.close()
+        #expect(model.displayUncovered)
+    }
+
     // MARK: The key bar's sentence
 
     /// VoiceOver comes on in a run that has been going: the sentence that says what the keys are now goes

@@ -24,18 +24,19 @@ guest Mesa -> Virtio-GPU/Virgl -> vhost-user -> virglrenderer
   [CPU renderers](#ios-simulator-software-renderer) because KosmicKrisp
   requires Metal 4: llvmpipe for GL and lavapipe for Vulkan. Destroying a GL context frees its Metal pipelines and MSL;
   contexts share one Zink screen and shader cache.
-- **Contexts:** Each Virgl context renders on a driver thread of its own, so
-  one client's first-use shader compile does not hold up another's frames. A
-  context's fence and release do not wait for its queued work. What another
-  context reads of its output is ordered on the reader's own driver thread
+- **Contexts:** Each Virgl context renders on a driver thread of its own. A
+  context's fence does not wait for its queued work, but a switch to another
+  context does, a first-use shader compile included, because a driver thread
+  works on objects that the next context may change. What another context
+  reads of its output is ordered on the reader's own driver thread
   (`u_threaded_context` epochs), and a map or upload of an idle texture that
   the calling thread runs itself waits for the writer's work to reach the GPU
   first; an explicit flush of a mapped range and an unsynchronized unmap are
   that work too. That wait is for the other context's epoch alone: never for
   the caller's own later work, such as a compile, and never on a buffer that
-  only one context has used. A
-  texture's copy to its shared-memory segment rides the fence of the context
-  that wrote it, so one client's export never waits behind another's draw.
+  only one context has used. A texture's copy to its shared-memory segment
+  rides the fence of the context that wrote it, and one context's unfinished
+  fence holds back no other context's.
   Host pages a driver reads in place (a coherent buffer, an image over an
   exporter's segment) are counted: the driver drops its reference when it
   destroys what it made over them (`EGL_MESA_host_memory_release`), so
@@ -59,16 +60,15 @@ guest Mesa -> Virtio-GPU/Virgl -> vhost-user -> virglrenderer
   driver thread. An
   image uploaded to a busy texture, in a render pass or not, goes through a
   staging buffer of the size it reads and is ordered on the driver thread, so
-  no upload waits for another context's compile; a context holds at most
-  32 MiB of staging buffers for its driver thread, and an upload past that
+  the upload itself waits for no other context's compile; a context holds at
+  most 32 MiB of staging buffers for its driver thread, and an upload past that
   waits as it would without the topic. An upload to a texture that more
   than one context uses is never written unsynchronized: it is staged or
   waits. Naming a texture for display answers
-  "busy" while the work that writes it has not reached the GPU, including a
-  flush that still sits in the driver's submit queue. The blitter's own GL
-  context joins what every other context takes part in: a guest context's
-  next fence signals after the blits drawn for it, and the background hold,
-  a reset and a reclaim visit it. A query result or
+  "busy" until the GPU has finished the work that writes it. The blitter's own
+  GL context joins what every other context takes part in: a guest context's
+  next fence signals after the blits drawn for it, and the background hold, a
+  reset and a reclaim visit it. A query result or
   readback the caller waits for orders only through the context's whole
   queue. A bindless handle is not stamped: a context that reads through one
   sees another context's work only once the application orders it with a
@@ -84,8 +84,8 @@ guest Mesa -> Virtio-GPU/Virgl -> vhost-user -> virglrenderer
   keeps the previous picture and is presented, with no readback, once the
   texture is ready; a picture held back for 100 ms while flushes of it keep
   arriving makes the next flush wait for the GPU to finish it, for a frame
-  (about 16 ms) at most and never for work still on a driver thread: a
-  picture not done by then stays held, and the next wait is 100 ms away. iOS presents on guest flush at 60 Hz,
+  (about 16 ms) at most: a picture not done by then stays held, and the next
+  wait is 100 ms away. iOS presents on guest flush at 60 Hz,
   or display-link paced at 120 Hz when granted (`present_pacer.hpp`,
   [Display refresh rate](../Kernarium/README.md#display-refresh-rate)). VNC is
   a macOS diagnostic consumer with asynchronous readback when connected;
