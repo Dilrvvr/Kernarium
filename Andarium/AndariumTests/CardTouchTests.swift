@@ -95,7 +95,8 @@ struct CardTouchTests {
             }
         }
 
-        /// The display's frame once it has been the same for a second.
+        /// The display's frame once it has been the same for a second. Just after the window is laid out it is still
+        /// where the display was, so it is the frame at rest that the tests keep as the whole display.
         func frameAtRest() async -> CGRect? {
             var last: CGRect?
             var since = ContinuousClock.now
@@ -246,7 +247,7 @@ struct CardTouchTests {
     func androidsScreenReaderLeavesTheCardsTheirTouches(_ turn: AndroidTurn) async throws {
         let run = try await Run(readerOn: true, turn: turn)
         defer { run.lease.give() }
-        let whole = try #require(await ScreenTree.eventually { run.display?.accessibilityFrame })
+        let whole = try #require(await run.frameAtRest(), "no display at rest")
         #expect(run.display?.accessibilityTraits == .allowsDirectInteraction)
         Card.faceID.show(on: run.model)
         let (card, _) = try #require(await run.parts(of: .faceID), "no card")
@@ -259,7 +260,7 @@ struct CardTouchTests {
         #expect(frame.width * frame.height > whole.width * whole.height / 2, "the display kept \(frame) of \(whole)")
         try await expectTheCardIsTouched(.faceID, run, "reader on, \(turn)")
         run.model.faceID.request = nil
-        #expect(await run.wholeAgain(whole), "the display did not get its frame back")
+        #expect(await run.wholeAgain(whole), "no frame back: \(String(describing: run.display?.accessibilityFrame))")
     }
 
     /// A finger beside a card, at each edge and in the corners finds Android's screen, in every turn, and on the card's
@@ -355,7 +356,7 @@ struct CardTouchTests {
 
         let on = try await Run(readerOn: true)
         defer { on.lease.give() }
-        let whole = try #require(await ScreenTree.eventually { on.display?.accessibilityFrame })
+        let whole = try #require(await on.frameAtRest(), "no display at rest")
         Card.faceID.show(on: on.model)
         let (shown, _) = try #require(await on.parts(of: .faceID), "no card")
         let frame = try #require(await on.frame(after: whole), "the display kept \(whole)")
@@ -369,7 +370,7 @@ struct CardTouchTests {
     @Test func theReadersDisplayKeepsOutOfEveryCard() async throws {
         let run = try await Run(readerOn: true)
         defer { run.lease.give() }
-        let whole = try #require(await ScreenTree.eventually { run.display?.accessibilityFrame })
+        let whole = try #require(await run.frameAtRest(), "no display at rest")
         Card.faceID.show(on: run.model)
         Card.network.show(on: run.model)
         let (first, _) = try #require(await run.parts(of: .faceID), "no Face ID card")
@@ -386,7 +387,7 @@ struct CardTouchTests {
     @Test func theOpeningPillTakesNothingFromTheReader() async throws {
         let run = try await Run(readerOn: true)
         defer { run.lease.give() }
-        let whole = try #require(await ScreenTree.eventually { run.display?.accessibilityFrame })
+        let whole = try #require(await run.frameAtRest(), "no display at rest")
         let app = ScriptedAndroidApps.installedApps[0]
         _ = run.model.androidApps.open.request(
             app.component, label: app.label,
@@ -405,7 +406,7 @@ struct CardTouchTests {
     @Test func theMessageBarKeepsItsTouchesFromTheReader() async throws {
         let run = try await Run(readerOn: true)
         defer { run.lease.give() }
-        let whole = try #require(await ScreenTree.eventually { run.display?.accessibilityFrame })
+        let whole = try #require(await run.frameAtRest(), "no display at rest")
         run.model.session.textMessage.open(sender: "Andarium")
         let send = try #require(await run.element(starting: "text-message-send"), "no message bar")
         _ = try #require(await run.frame(after: whole), "the display kept \(whole)")
@@ -417,7 +418,7 @@ struct CardTouchTests {
             #expect(!frame.intersects(part.accessibilityFrame), "the display's \(frame) is under \(prefix)")
         }
         _ = run.model.session.textMessage.close()
-        #expect(await run.wholeAgain(whole), "the display did not get its frame back")
+        #expect(await run.wholeAgain(whole), "no frame back: \(String(describing: run.display?.accessibilityFrame))")
     }
 
     /// Over Settings, an alert and the reader's own card the reader's display has no room at all, and it has its frame
@@ -427,7 +428,7 @@ struct CardTouchTests {
         defer { run.lease.give() }
         // The alert waits while the run's start is still being spoken.
         run.model.endRunSentenceHold()
-        let whole = try #require(await ScreenTree.eventually { run.display?.accessibilityFrame })
+        let whole = try #require(await run.frameAtRest(), "no display at rest")
         // The element is kept while it is covered, and a card that keeps VoiceOver's focus leaves it out of the tree:
         // its frame is read from the element itself, so that a display that lost it would fail here.
         let display = try #require(run.display)
@@ -448,7 +449,9 @@ struct CardTouchTests {
             }
             #expect(gone == true, "\(name): the display keeps \(display.accessibilityFrame)")
             hide(run.model)
-            #expect(await run.wholeAgain(whole), "\(name): the display did not get its frame back")
+            #expect(
+                await run.wholeAgain(whole),
+                "\(name): no frame back: \(String(describing: run.display?.accessibilityFrame))")
         }
     }
 
