@@ -143,8 +143,9 @@ PLURAL_CATEGORIES = {
 # ملف واحد, ملفان) and so may leave the counted number out of the text.
 NUMBER_IN_WORDS_CATEGORIES = {"ar": {"zero", "one", "two"}}
 # What a language may also write, never has to: Spanish has "many" (for millions), which Xcode may write beside
-# "one" and "other".
-OPTIONAL_PLURAL_CATEGORIES = {"es": {"many"}}
+# "one" and "other". Portuguese's "one" covers 0, where Brazil writes the plural: Foundation takes a "zero" form for
+# the number 0 in any language.
+OPTIONAL_PLURAL_CATEGORIES = {"es": {"many"}, "pt-BR": {"zero"}}
 
 CORE_CATALOG = "Andarium/AndariumCore/Sources/AndariumCore/Resources/Localizable.xcstrings"
 GUEST_HOST_CATALOG = "GuestHost/Core/Sources/GuestHostCore/Resources/Localizable.xcstrings"

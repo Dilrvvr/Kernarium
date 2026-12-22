@@ -12,7 +12,9 @@ private final class Anchor {}
 /// ships: a language whose catalog did not make it into the package fails
 /// here.
 private enum Say {
-    static let languages = ["en", "ja", "zh-Hans", "zh-Hant", "es", "ar"]
+    /// The languages besides English; a language joins here in the commit that adds its catalog.
+    static let translated = ["ja", "zh-Hans", "zh-Hant", "es", "ar"]
+    static let languages = ["en"] + translated
 
     /// The package's resource bundle: SwiftPM and Xcode both put it beside the
     /// test bundle.
@@ -48,7 +50,7 @@ private enum Say {
         }
     }
 
-    @Test(arguments: ["ja", "zh-Hans", "zh-Hant", "es", "ar"])
+    @Test(arguments: Say.translated)
     func aWordOfTheModelIsTranslated(language: String) {
         let english = Say.text("This virtual machine cannot start", in: "en")
         #expect(english == "This virtual machine cannot start")

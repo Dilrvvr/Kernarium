@@ -546,6 +546,19 @@ class CheckTests(unittest.TestCase):
                 self.assertEqual(len(found), 1, found)
                 self.assertIn("uses the plural category 'two'", found[0])
 
+    def test_portuguese_may_write_a_form_for_zero_and_need_not(self) -> None:
+        forms = {case: unit(f"%lld X {case}") for case in ("zero", "one", "many", "other")}
+        self.assertEqual(
+            self.found_in("pt-BR", {"variations": {"plural": forms}}, "%lld files"), []
+        )
+        found = self.found_in(
+            "de",
+            {"variations": {"plural": {c: unit(f"%lld X {c}") for c in ("zero", "one", "other")}}},
+            "%lld files",
+        )
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("uses the plural category 'zero'", found[0])
+
     def test_a_word_a_chosen_glossary_retired(self) -> None:
         for language, value, term in (
             ("ru", "Гость подключён", "гость"),
