@@ -21,14 +21,15 @@ class FlatMemory final : public ::uml::memory::GuestAddressSpace {
 public:
 	static constexpr std::size_t page_size = 4096;
 
-	/* A region of `size` bytes (a multiple of the page) at `base`. */
+	/* A region of `size` bytes (a multiple of the page) at `base`. An
+	 * executable one refuses stores unless `writable`. */
 	std::byte *add_region(std::uint64_t base, std::size_t size,
-		bool executable)
+		bool executable, bool writable = false)
 	{
 		auto *bytes = static_cast<std::byte *>(
 			std::aligned_alloc(page_size, size));
 		std::memset(bytes, 0, size);
-		regions_.push_back({base, size, executable,
+		regions_.push_back({base, size, executable, writable || !executable,
 			std::unique_ptr<std::byte, Free>{bytes}});
 		return bytes;
 	}
@@ -47,7 +48,7 @@ public:
 		std::span<const std::byte> source) override
 	{
 		auto *destination = locate(address, source.size());
-		if (destination == nullptr || is_executable(address))
+		if (destination == nullptr || !is_writable(address))
 			return false;
 		std::memcpy(destination, source.data(), source.size());
 		return true;
@@ -57,7 +58,7 @@ public:
 		std::size_t size, ::uml::memory::MemoryAccess access) override
 	{
 		if (access == ::uml::memory::MemoryAccess::write &&
-			is_executable(address))
+			!is_writable(address))
 			return nullptr;
 		return locate(address, size);
 	}
@@ -72,6 +73,15 @@ public:
 	}
 
 private:
+	[[nodiscard]] bool is_writable(std::uint64_t address) const noexcept
+	{
+		for (const auto &region : regions_)
+			if (address >= region.base &&
+				address - region.base < region.size)
+				return region.writable;
+		return true;
+	}
+
 	struct Free {
 		void operator()(std::byte *bytes) const noexcept { std::free(bytes); }
 	};
@@ -79,6 +89,7 @@ private:
 		std::uint64_t base;
 		std::size_t size;
 		bool executable;
+		bool writable;
 		std::unique_ptr<std::byte, Free> bytes;
 	};
 

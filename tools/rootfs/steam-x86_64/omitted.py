@@ -29,7 +29,7 @@ KINDS = ("package", "file", "library")
 LIBRARY = re.compile(r"[A-Za-z0-9_+-][A-Za-z0-9_+.-]*\.so(?:\.[0-9]+)*")
 VERSION = re.compile(r"\S+")
 DATABASE = "var/lib/pacman/local"
-PT_LOAD, PT_DYNAMIC, DT_NULL, DT_NEEDED, DT_STRTAB = 1, 2, 0, 1, 5
+PT_LOAD, PT_DYNAMIC, DT_NULL, DT_NEEDED, DT_STRTAB, DT_RPATH, DT_RUNPATH = 1, 2, 0, 1, 5, 15, 29
 
 
 @dataclass(frozen=True)
@@ -166,53 +166,70 @@ def apply(root: Path, installed: list, entries: list[Entry]) -> None:
             path.unlink()
 
 
-def needed(path: Path) -> list[str]:
-    """The sonames an x86-64 ELF file names as needed (`readelf -d`'s NEEDED), none for a file that is not
-    one or has no dynamic section."""
+def dynamic(path: Path, elf_class: int) -> tuple[list[str], list[str]]:
+    """What the dynamic section of a little-endian ELF file of class `elf_class` (1 for i386, 2 for x86-64) names
+    (`readelf -d`): the NEEDED sonames, and the directories of its RPATH and RUNPATH. Both are empty for a file
+    that is not one or has no dynamic section."""
     if path.stat().st_size < 64:
-        return []
+        return [], []
     with path.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
         try:
-            if data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
-                return []
-            (phoff,) = struct.unpack_from("<Q", data, 32)
-            phentsize, phnum = struct.unpack_from("<HH", data, 54)
-            loads, dynamic = [], None
+            if data[:4] != b"\x7fELF" or data[4] != elf_class or data[5] != 1:
+                return [], []
+            if elf_class == 2:
+                (phoff,) = struct.unpack_from("<Q", data, 32)
+                phentsize, phnum = struct.unpack_from("<HH", data, 54)
+                header, order, entry = "<IIQQQQQQ", (0, 2, 3, 5), "<qQ"
+            else:
+                (phoff,) = struct.unpack_from("<I", data, 28)
+                phentsize, phnum = struct.unpack_from("<HH", data, 42)
+                header, order, entry = "<IIIIIIII", (0, 1, 2, 4), "<iI"
+            loads, section = [], None
             for index in range(phnum):
-                kind, _, offset, vaddr, _, filesz, _, _ = struct.unpack_from(
-                    "<IIQQQQQQ", data, phoff + index * phentsize
-                )
+                fields = struct.unpack_from(header, data, phoff + index * phentsize)
+                kind, offset, vaddr, filesz = (fields[position] for position in order)
                 if kind == PT_LOAD:
                     loads.append((vaddr, filesz, offset))
                 elif kind == PT_DYNAMIC:
-                    dynamic = (offset, filesz)
-            if dynamic is None:
-                return []
-            wanted, strtab = [], None
-            for position in range(dynamic[0], dynamic[0] + dynamic[1], 16):
-                tag, value = struct.unpack_from("<qQ", data, position)
+                    section = (offset, filesz)
+            if section is None:
+                return [], []
+            wanted, searched, strtab = [], [], None
+            for position in range(section[0], section[0] + section[1], struct.calcsize(entry)):
+                tag, value = struct.unpack_from(entry, data, position)
                 if tag == DT_NULL:
                     break
                 if tag == DT_NEEDED:
                     wanted.append(value)
+                elif tag in (DT_RPATH, DT_RUNPATH):
+                    searched.append(value)
                 elif tag == DT_STRTAB:
                     strtab = value
-            if not wanted:
-                return []
+            if not wanted and not searched:
+                return [], []
             base = next(
                 offset + strtab - vaddr
                 for vaddr, filesz, offset in loads
                 if strtab is not None and vaddr <= strtab < vaddr + filesz
             )
-            names = []
-            for value in wanted:
+
+            def text(value: int) -> str:
                 end = data.find(b"\0", base + value)
                 if end < 0:
                     raise ValueError("unterminated name")
-                names.append(data[base + value : end].decode("ascii"))
-            return names
+                return data[base + value : end].decode("ascii")
+
+            return (
+                [text(value) for value in wanted],
+                [part for value in searched for part in text(value).split(":") if part],
+            )
         except (struct.error, ValueError, StopIteration) as error:
             raise ValueError(f"{path.name}: unreadable dynamic section") from error
+
+
+def needed(path: Path) -> list[str]:
+    """The sonames an x86-64 ELF file names as needed."""
+    return dynamic(path, 2)[0]
 
 
 def check_tree(root: Path, installed: list, entries: list[Entry], observed: list[str]) -> None:

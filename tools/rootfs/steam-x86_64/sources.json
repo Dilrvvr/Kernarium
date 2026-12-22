@@ -1,9 +1,10 @@
 {
-  "schema": 6,
+  "schema": 7,
   "arch_snapshot": "2026/10/15",
   "arch_repositories": {
     "core": "6934bca80575ac127e105be771203e79c2eb52728520e23ecaf3f319d7ba9c87",
-    "extra": "06d0136d06b713b2be141efb0c121b2e10e1a2c5bdc1a5bf44e7f32d4b9756f8"
+    "extra": "06d0136d06b713b2be141efb0c121b2e10e1a2c5bdc1a5bf44e7f32d4b9756f8",
+    "multilib": "ce990dcc4bcc26fda7064a9cadd7c1744a1ca4c10f1b0b941ab9fb9f6ee7187a"
   },
   "arch_keyring": {
     "master_keys": [

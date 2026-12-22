@@ -182,6 +182,15 @@ uml_add_tooling_test(
     TIMEOUT 240
 )
 
+# The manifest of the pinned packages' files that the image audit compares the tree with.
+uml_add_tooling_test(
+    NAME rootfs-steam-x86-64-package-files
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_package_files.py
+    LABELS rootfs;steam;x86_64;audit
+    TIMEOUT 60
+)
+
 # The Arch repository lists: the version comparison, the dependency matching
 # and the closure of a package list.
 uml_add_tooling_test(

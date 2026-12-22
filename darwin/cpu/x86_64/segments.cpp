@@ -178,6 +178,15 @@ constexpr std::uint64_t ldt_system_descriptor = 0x000082000000ffffULL;
 	return static_cast<std::uint64_t>(cache.attributes) << 40U;
 }
 
+/* Whether a segment refuses no access: a writable data segment that is not
+ * expand-down and spans all 4 GiB of offsets. */
+[[nodiscard]] bool admits_every_offset(const SegmentCache &cache) noexcept
+{
+	const auto d = cache_descriptor(cache);
+	return cache.usable && descriptor_writable(d) &&
+		(descriptor_type(d) & 4U) == 0 && cache.limit == 0xffffffffU;
+}
+
 void compute_check(SegmentCache &cache) noexcept
 {
 	cache.check_low = never_low;
@@ -189,7 +198,7 @@ void compute_check(SegmentCache &cache) noexcept
 		return;
 	/* A segment spanning all 4 GiB of offsets refuses none: the i386 TLS
 	 * sequences address their variables at offsets just below 4 GiB. */
-	if ((descriptor_type(d) & 4U) == 0 && cache.limit == 0xffffffffU) {
+	if (admits_every_offset(cache)) {
 		cache.check_low = 0;
 		cache.check_span = ~std::uint64_t{};
 		return;
@@ -213,10 +222,7 @@ void compute_check(SegmentCache &cache) noexcept
 
 [[nodiscard]] bool flat_data(const SegmentCache &cache) noexcept
 {
-	const auto d = cache_descriptor(cache);
-	return cache.usable && descriptor_writable(d) &&
-		(descriptor_type(d) & 4U) == 0 && cache.base == 0 &&
-		cache.limit == 0xffffffffU;
+	return admits_every_offset(cache) && cache.base == 0;
 }
 
 [[nodiscard]] ExecutionMode mode_of(const SegmentCache &code) noexcept
@@ -365,6 +371,19 @@ public:
 		return cpu_.execution_mode == ExecutionMode::compat32;
 	}
 
+	/* The offset bits an operand's address size keeps. A part of an
+	 * operand that is read or written on its own -- a far pointer's
+	 * selector, a field of a state image -- is truncated to them too. */
+	[[nodiscard]] static std::uint64_t address_mask(
+		const Operand &operand) noexcept
+	{
+		if (operand.memory.address_16)
+			return 0xffffU;
+		if (operand.memory.address_32)
+			return 0xffffffffU;
+		return ~std::uint64_t{};
+	}
+
 	/* The offset a memory operand names, at its address size. */
 	[[nodiscard]] std::uint64_t offset(const Operand &operand) const noexcept
 	{
@@ -386,11 +405,7 @@ public:
 				address += cpu_.registers[memory.index & 15U] *
 					memory.scale;
 		}
-		if (memory.address_16)
-			return address & 0xffffU;
-		if (memory.address_32)
-			return address & 0xffffffffU;
-		return address;
+		return address & address_mask(operand);
 	}
 
 	/* Checks an access of `size` bytes at `offset` through `reg`, and
@@ -667,8 +682,8 @@ void commit_code(CpuState &cpu, std::uint16_t selector,
 		const auto at = accesses.offset(instruction.source);
 		if (!accesses.read_value(segment, at, bytes, offset))
 			return accesses.result();
-		const auto selector_at = accesses.compat() ?
-			static_cast<std::uint32_t>(at + bytes) : at + bytes;
+		const auto selector_at = (at + bytes) &
+			Accesses::address_mask(instruction.source);
 		if (!accesses.read_value(segment, selector_at, 2, selector))
 			return accesses.result();
 	}
@@ -841,8 +856,8 @@ void commit_code(CpuState &cpu, std::uint16_t selector,
 	std::uint64_t selector{};
 	if (!accesses.read_value(segment, at, bytes, offset))
 		return accesses.result();
-	const auto selector_at = accesses.compat() ?
-		static_cast<std::uint32_t>(at + bytes) : at + bytes;
+	const auto selector_at = (at + bytes) &
+		Accesses::address_mask(instruction.source);
 	if (!accesses.read_value(segment, selector_at, 2, selector))
 		return accesses.result();
 	if (const auto fault = load_selector(cpu, reg,
@@ -1232,27 +1247,33 @@ void record_subtract(CpuState &cpu, std::uint64_t left, std::uint64_t right,
 	}
 	case Operation::call:
 	case Operation::call_indirect: {
+		/* The 16-bit form (decoder.cpp) pushes and takes IP. */
+		const bool narrow = instruction.destination.width ==
+			OperandWidth::word;
+		const unsigned bytes = narrow ? 2U : 4U;
 		std::uint64_t target{};
 		if (instruction.operation == Operation::call) {
 			target = static_cast<std::uint32_t>(next +
 				instruction.source.immediate);
-		} else if (!accesses.operand_value(instruction.source, 4,
+		} else if (!accesses.operand_value(instruction.source, bytes,
 			target)) {
 			return accesses.result();
 		}
-		if (!push(next, 4))
+		if (!push(next & width_mask(bytes), bytes))
 			return accesses.result();
 		cpu.gpr(Register::rsp) = rsp();
-		next = static_cast<std::uint32_t>(target);
+		next = static_cast<std::uint32_t>(target & width_mask(bytes));
 		break;
 	}
 	case Operation::ret: {
-		if (!pop(value, 4))
+		const unsigned bytes = instruction.destination.width ==
+			OperandWidth::word ? 2U : 4U;
+		if (!pop(value, bytes))
 			return accesses.result();
 		sp += static_cast<std::int64_t>(instruction.source.immediate &
 			0xffffU);
 		cpu.gpr(Register::rsp) = rsp();
-		next = static_cast<std::uint32_t>(value);
+		next = static_cast<std::uint32_t>(value & width_mask(bytes));
 		break;
 	}
 	case Operation::enter: {
@@ -1294,6 +1315,33 @@ void record_subtract(CpuState &cpu, std::uint64_t left, std::uint64_t right,
 	}
 	cpu.rip = next;
 	return {SegmentOutcome::retired, {}, trap};
+}
+
+/* The offset of the unit a bit string instruction accesses: a register bit
+ * offset moves it from the memory operand's offset, at the address size. */
+[[nodiscard]] std::uint64_t bit_string_unit(const CpuState &cpu,
+	const Instruction &instruction, std::uint64_t offset) noexcept
+{
+	switch (instruction.operation) {
+	case Operation::bit_test:
+	case Operation::bit_set:
+	case Operation::bit_reset:
+	case Operation::bit_complement:
+		break;
+	default:
+		return offset;
+	}
+	if (instruction.source.kind != OperandKind::reg)
+		return offset;
+	const auto value = cpu.registers[instruction.source.reg.index & 15U];
+	const bool word = instruction.destination.width == OperandWidth::word;
+	const std::int32_t bit = word ?
+		static_cast<std::int16_t>(value) :
+		static_cast<std::int32_t>(value);
+	const std::int32_t unit = (bit >> (word ? 4 : 5)) * (word ? 2 : 4);
+	return (offset + static_cast<std::uint64_t>(std::int64_t{unit})) &
+		(instruction.destination.memory.address_16 ?
+			0xffffU : 0xffffffffU);
 }
 
 /* The bytes an explicit memory operand of `instruction` covers, and
@@ -1379,6 +1427,17 @@ void record_subtract(CpuState &cpu, std::uint64_t left, std::uint64_t right,
 	return operand_bytes(operand.width);
 }
 
+/* An x87 environment or state, which under the address-size prefix wraps
+ * between its fields, the limit applying to each. */
+[[nodiscard]] bool x87_image(const Instruction &instruction) noexcept
+{
+	const auto reg = (instruction.vector_control >> 3U) & 7U;
+	return instruction.operation == Operation::x87 &&
+		(instruction.vector_opcode == 0xd9 ||
+			instruction.vector_opcode == 0xdd) &&
+		(reg == 4 || reg == 6);
+}
+
 } // namespace
 
 std::uint64_t tls_descriptor(std::uint64_t head, std::uint64_t tail) noexcept
@@ -1436,6 +1495,14 @@ void refresh_segment_checks(CpuState &cpu) noexcept
 			flat_data(cpu.segments[index_of(SegmentRegister::ds)]));
 }
 
+std::uint32_t checked_segments(const CpuState &cpu) noexcept
+{
+	return (admits_every_offset(
+			cpu.segments[index_of(SegmentRegister::fs)]) ? 0U : 1U) |
+		(admits_every_offset(
+			cpu.segments[index_of(SegmentRegister::gs)]) ? 0U : 2U);
+}
+
 SegmentFault enter_segments(CpuState &cpu) noexcept
 {
 	auto &selectors = cpu.segment_selectors;
@@ -1491,17 +1558,19 @@ namespace {
 	const auto offset = accesses.offset(destination);
 	const auto segment = operand_segment(destination.memory);
 	const std::uint64_t alignment = legacy ? 16 : 64;
-	std::array<::uml::memory::GuestWriteFragment, 15> fragments{};
+	const auto mask_of_offset = Accesses::address_mask(destination);
+	/* Fields, and one split by each of the two wraps. */
+	std::array<::uml::memory::GuestWriteFragment, 16> fragments{};
 	std::size_t count{};
-	const auto add = [&](std::size_t start, std::size_t size, bool merge = false) {
+	const auto piece = [&](std::uint64_t at,
+		std::span<const std::byte> bytes, bool merge) {
 		std::uint64_t address{};
-		if (!accesses.linear(segment, offset + start, size, true, address))
+		if (!accesses.linear(segment, at, bytes.size(), true, address))
 			return false;
-		auto bytes = std::span<const std::byte>{image}.subspan(start, size);
 		if (compat) {
 			const auto before_wrap = std::min<std::uint64_t>(
-				size, (std::uint64_t{1} << 32) - address);
-			if (before_wrap < size) {
+				bytes.size(), (std::uint64_t{1} << 32) - address);
+			if (before_wrap < bytes.size()) {
 				fragments[count++] = {address, bytes.first(before_wrap), merge};
 				address = 0;
 				bytes = bytes.subspan(before_wrap);
@@ -1510,11 +1579,24 @@ namespace {
 		fragments[count++] = {address, bytes, merge};
 		return true;
 	};
+	/* The image's fields wrap at the address size, each at its own
+	 * offset. */
+	const auto add = [&](std::size_t start, std::size_t size, bool merge = false) {
+		const auto bytes = std::span<const std::byte>{image}.subspan(start, size);
+		const auto at = (offset + start) & mask_of_offset;
+		if (size - 1U <= mask_of_offset - at)
+			return piece(at, bytes, merge);
+		const auto first_size = static_cast<std::size_t>(
+			mask_of_offset - at + 1U);
+		return piece(at, bytes.first(first_size), merge) &&
+			piece(0, bytes.subspan(first_size), merge);
+	};
 	/* Check the alignment of the image, including a segment base, at a
 	 * byte belonging to its first selected field. */
 	const auto first = (mask & 1U) != 0 ? 0U : (mask & 6U) != 0 ? 24U : 512U;
 	std::uint64_t linear{};
-	if (!accesses.linear(segment, offset + first, 1, true, linear))
+	if (!accesses.linear(segment, (offset + first) & mask_of_offset, 1,
+		true, linear))
 		return accesses.result();
 	if ((linear - first) % alignment != 0)
 		return {SegmentOutcome::fault, general_protection(), false};
@@ -1529,8 +1611,9 @@ namespace {
 		put(2, status);
 		put(4, tags);
 		/* The opcode and instruction/data pointers are zero in the
-		 * embedded model, including the legacy selector bytes. */
-		if (!add(0, 5) || !add(6, 18))
+		 * embedded model, including the legacy selector bytes. FXSAVE
+		 * writes its reserved bytes as zeros, as Intel does. */
+		if (legacy ? !add(0, 24) : !add(0, 5) || !add(6, 18))
 			return accesses.result();
 	}
 	if ((mask & 6U) != 0) {
@@ -1545,7 +1628,7 @@ namespace {
 			const auto start = 32 + 16 * i;
 			put(start, value.significand);
 			put(start + 8, value.sign_exponent);
-			if (!add(start, 10))
+			if (!add(start, legacy ? 16 : 10))
 				return accesses.result();
 		}
 	}
@@ -1856,20 +1939,47 @@ SegmentResult prepare_segment_step(CpuState &cpu, SegmentMemory &memory,
 	Accesses accesses{cpu, memory, instruction};
 	for (const auto *operand : {&instruction.destination,
 		&instruction.source, &instruction.auxiliary}) {
-		if (operand->kind != OperandKind::memory ||
-			operand->memory.vector_index)
+		if (operand->kind != OperandKind::memory)
 			continue;
+		if (operand->memory.vector_index) {
+			/* A refused element faults before the gather loads any. */
+			const auto shape = gather_shape(instruction);
+			const auto segment = operand_segment(operand->memory);
+			for (std::size_t element = 0; element < shape.count; ++element) {
+				std::uint64_t address{};
+				if (gather_enabled(cpu, instruction, element) &&
+					!accesses.linear(segment, gather_offset(cpu, instruction, element),
+						shape.data, false, address))
+					return accesses.result();
+			}
+			continue;
+		}
 		bool write{};
 		const auto size = operand_access(cpu, instruction, *operand, write);
 		if (size == 0)
 			continue;
 		auto offset = accesses.offset(*operand);
+		if (operand == &instruction.destination)
+			offset = bit_string_unit(cpu, instruction, offset);
 		/* POP to memory addresses through the incremented ESP. */
 		if (instruction.operation == Operation::pop &&
 			operand->memory.base == 4)
 			offset = static_cast<std::uint32_t>(offset +
 				operand_bytes(operand->width));
 		std::uint64_t address{};
+		if (operand->memory.address_16 && x87_image(instruction)) {
+			const auto image = static_cast<std::uint32_t>(size);
+			const auto segment = operand_segment(operand->memory);
+			for (std::uint32_t start = 0; start < image;) {
+				const auto field = x87_field_size(image, start);
+				if (!accesses.linear(segment,
+					(offset + start) & 0xffffU, field, write,
+					address))
+					return accesses.result();
+				start += field;
+			}
+			continue;
+		}
 		if (!accesses.linear(operand_segment(operand->memory), offset,
 			size, write, address))
 			return accesses.result();

@@ -19,7 +19,7 @@ in 64 bits before splitting it into EAX and EDX.
  5 files changed, 27 insertions(+), 17 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Context/Context.h b/FEXCore/Source/Interface/Context/Context.h
-index 77faf75a28ff075c6e4e68b0e678c79974f4a848..154dd7a6e2c9ad7cad61f168ab420114bd72f152 100644
+index 3af9282c281614431d1ca5f1c4b16e983c4d1b80..36e59d00dc7a648b00fb7c98a3f14376ba4f612d 100644
 --- a/FEXCore/Source/Interface/Context/Context.h
 +++ b/FEXCore/Source/Interface/Context/Context.h
 @@ -182,6 +182,9 @@ public:
@@ -71,7 +71,7 @@ index 4f8c077fc2e68989c240ceaa82e2bbf5eb4ad707..183029a1f0ba9b4982e9a7b4bcea5202
      // Start with a larger code buffer to avoid resizes that would discard code
      StartMaximalCodeBuffer();
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index a4781982f32c60b54335dbce3f6999ee5d1ddc3f..e60603840d423296717b14929bffff04415322f6 100644
+index e0511966671169cf1f8f083e0b8234cc8928ef4f..8e0bd9397a741539e6c4f8dcf80c1024a015b50a 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 @@ -3463,16 +3463,16 @@ void OpDispatchBuilder::SLDTOp(OpcodeArgs) {
@@ -100,7 +100,7 @@ index a4781982f32c60b54335dbce3f6999ee5d1ddc3f..e60603840d423296717b14929bffff04
    return {
      .CounterLow = CounterLow,
 diff --git a/FEXCore/include/FEXCore/Core/Context.h b/FEXCore/include/FEXCore/Core/Context.h
-index e44fea5826dedd24fcd1c3dbb269d1302bf9c67a..9697c8c9ccb936190edce8b3b99dce0cfc67272a 100644
+index c929de5ac62a7c481d8d5576f967ed3e3d046a01..38b54b7b3897577a1e2aa398184ee3554bbeeef2 100644
 --- a/FEXCore/include/FEXCore/Core/Context.h
 +++ b/FEXCore/include/FEXCore/Core/Context.h
 @@ -80,6 +80,9 @@ public:

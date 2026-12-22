@@ -790,6 +790,18 @@ if(TARGET uml_x86_64_jit)
             COMMAND uml_x86_64_jit_fp_mode_tests${_t}
             LABELS cpu;x86-64
         )
+        # 64-bit mode ignores 0x66 on a near branch.
+        uml_add_x86_64_test_binary(
+            uml_x86_64_jit_branch_size_tests${_t}
+            x86_64_jit_branch_size_tests.cpp
+            JIT
+            ${_region}
+        )
+        uml_add_unit_test(
+            NAME x86-64-jit-branch-size${_n}
+            COMMAND uml_x86_64_jit_branch_size_tests${_t}
+            LABELS cpu;x86-64
+        )
         # VPDPBUSD and its relatives under every lowering the host can run.
         uml_add_x86_64_test_binary(
             uml_x86_64_jit_vnni_tests${_t}
@@ -802,6 +814,44 @@ if(TARGET uml_x86_64_jit)
             COMMAND uml_x86_64_jit_vnni_tests${_t}
             LABELS cpu;x86-64
             TIMEOUT 300
+        )
+        # The ES string forms under the address-size prefix in compatibility
+        # mode, which wrap at 64 KiB.
+        uml_add_x86_64_test_binary(
+            uml_x86_64_jit_address_size_tests${_t}
+            x86_64_jit_address_size_tests.cpp
+            JIT
+            ${_region}
+        )
+        uml_add_unit_test(
+            NAME x86-64-jit-address-size${_n}
+            COMMAND uml_x86_64_jit_address_size_tests${_t}
+            LABELS cpu;x86-64
+        )
+        # FS and GS limits in compatibility mode, over one engine so that the
+        # translations of earlier descriptors are still there.
+        uml_add_x86_64_test_binary(
+            uml_x86_64_jit_segment_limit_tests${_t}
+            x86_64_jit_segment_limit_tests.cpp
+            JIT
+            ${_region}
+        )
+        uml_add_unit_test(
+            NAME x86-64-jit-segment-limit${_n}
+            COMMAND uml_x86_64_jit_segment_limit_tests${_t}
+            LABELS cpu;x86-64
+        )
+        # The gather encodings that raise #UD, and one that loads.
+        uml_add_x86_64_test_binary(
+            uml_x86_64_jit_gather_tests${_t}
+            x86_64_jit_gather_tests.cpp
+            JIT
+            ${_region}
+        )
+        uml_add_unit_test(
+            NAME x86-64-jit-gather${_n}
+            COMMAND uml_x86_64_jit_gather_tests${_t}
+            LABELS cpu;x86-64
         )
         # What one whole-process budget gives every engine on an iOS device, each
         # named limit at its edges, the budget published once and the engines
