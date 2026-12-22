@@ -170,9 +170,17 @@ class CommandLine(Fixtures):
         self.assertNotIn("Traceback", done.stderr)
 
     def test_the_command_and_the_in_process_run_agree(self) -> None:
-        for app in (self.app(), self.app(**{HANDLE_KEY: "with space"}), self.root / "missing"):
-            with self.subTest(app=app.name):
-                command, inside = run_command(app), run(app)
+        background = self.app(UIBackgroundModes=["audio"])
+        for app, options, expected_nonzero in (
+            (self.app(), (), False),
+            (self.app(**{HANDLE_KEY: "with space"}), (), True),
+            (self.root / "missing", (), True),
+            (background, ("--configuration", "Release"), False),
+            (background, ("--configuration", "AltStore"), True),
+        ):
+            with self.subTest(app=app.name, options=options):
+                command, inside = run_command(app, *options), run(app, *options)
+                self.assertEqual(command.returncode != 0, expected_nonzero, command.stderr)
                 self.assertEqual(
                     (command.returncode, command.stdout, command.stderr),
                     (inside.returncode, inside.stdout, inside.stderr),
