@@ -254,7 +254,7 @@ private struct BarVolumeKey: View {
                 let up = turn.towardPersonTop(dx: value.translation.width, dy: value.translation.height)
                 let steps = touch.steps(for: up, from: value.startLocation)
                 for _ in 0..<abs(steps) { counted() }
-                pacer.take(steps, from: value.startLocation, shell: shell(), press: press)
+                pacer.take(steps, from: value.startLocation, shell: shell()) { press($0) }
             }
             .onEnded { _ in touch = KeyBarSlide() }
     }
