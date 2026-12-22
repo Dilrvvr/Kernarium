@@ -117,11 +117,11 @@ nonisolated enum ScreenReaderWords {
     static var displayHintDirect: String { String(localized: "Touches go to Android.") }
     /// While no screen reader is on: the display's action turns it on.
     static var displayHintOff: String {
-        String(localized: "An action here turns on Android\u{2019}s screen reader.", comment: "Spoken hint of the display that shows Android, while no screen reader of Android is on. \"An action here\" is VoiceOver's custom action on this element, which turns the screen reader on.")
+        String(localized: "Use Actions to turn on Android\u{2019}s screen reader.", comment: "Spoken hint of the display that shows Android, while no screen reader of Android is on. \"Use Actions\" names VoiceOver's Actions rotor on this element, whose custom action turns the screen reader on.")
     }
     /// The same while Android's setup wizard runs.
     static var displayHintSetup: String {
-        String(localized: "Setup needs the built-in screen reader. An action here turns it on. You can switch to your own later.", comment: "Spoken hint of the display that shows Android, while Android's first-run setup runs and no screen reader of Android is on. The built-in screen reader is TalkBack. \"An action here\" is VoiceOver's custom action on this element, which turns the screen reader on. Your own is another screen reader the person installs in Android.")
+        String(localized: "Setup needs the built-in screen reader. Use Actions to turn it on. You can switch to your own later.", comment: "Spoken hint of the display that shows Android, while Android's first-run setup runs and no screen reader of Android is on. The built-in screen reader is TalkBack. \"Use Actions\" names VoiceOver's Actions rotor on this element, whose custom action turns the screen reader on. Your own is another screen reader the person installs in Android.")
     }
 
     /// What the display says of the screen reader, from the session's state.

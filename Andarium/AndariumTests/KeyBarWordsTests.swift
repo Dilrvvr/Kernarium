@@ -93,11 +93,11 @@ struct KeyBarWordsTests {
 
     @Test func theDisplaysHintsNameAnActionAndTheWayBackNamesTheKeysAtTheBottom() async {
         let off = ScreenReaderWords.displayHintOff
-        #expect(off == "An action here turns on Android\u{2019}s screen reader.")
+        #expect(off == "Use Actions to turn on Android\u{2019}s screen reader.")
         let setup = ScreenReaderWords.displayHintSetup
         #expect(
             setup
-                == "Setup needs the built-in screen reader. An action here turns it on. You can switch to your own later."
+                == "Setup needs the built-in screen reader. Use Actions to turn it on. You can switch to your own later."
         )
         for (setupDone, hint) in [(true, off), (false, setup)] {
             let state = ScreenReaderState(
