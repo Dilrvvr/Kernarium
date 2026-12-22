@@ -53817,16 +53817,70 @@
             "value" : "يتطلب الإعداد قارئ الشاشة المدمج. يمكن استخدام الإجراءات لتشغيله. يمكن التبديل لاحقًا إلى قارئ الشاشة الخاص بك."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Für die Einrichtung ist der integrierte Screenreader erforderlich. Verwende „Aktionen“, um ihn zu aktivieren. Du kannst später zu deinem eigenen wechseln."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Para configurar Android necesitas el lector de pantalla integrado. Usa Acciones para activarlo. Después puedes cambiar al tuyo."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La configuration nécessite le lecteur d’écran intégré. Utilisez Actions pour l’activer. Vous pourrez passer au vôtre plus tard."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "セットアップには内蔵のスクリーンリーダーが必要です。アクションを使ってオンにしてください。あとでほかのスクリーンリーダーに切り替えられます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "초기 설정에는 내장 스크린 리더가 필요합니다. ‘동작’을 사용하여 켜십시오. 나중에 원하는 스크린 리더로 전환할 수 있습니다."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Konfiguracja wymaga wbudowanego czytnika ekranu. Użyj opcji Czynności, aby go włączyć. Później możesz przełączyć się na własny."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A configuração precisa do leitor de tela integrado. Use Ações para ativá-lo. Você pode mudar para o seu depois."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Для настройки нужна встроенная программа чтения с экрана. Используйте «Действия», чтобы включить ее. Позже можно перейти на свою."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kurulum için yerleşik ekran okuyucu gerekiyor. Açmak için Eylemler’i kullanın. Daha sonra kendi ekran okuyucunuza geçebilirsiniz."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Для налаштування потрібен вбудований читач екрана. Скористайтеся «Діями», щоб увімкнути його. Пізніше можна перейти на власний."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quá trình thiết lập cần trình đọc màn hình tích hợp sẵn. Dùng Tác vụ để bật. Sau này, bạn có thể chuyển sang trình đọc màn hình của riêng mình."
           }
         },
         "zh-Hans" : {
@@ -71494,16 +71548,70 @@
             "value" : "إيقاف قارئ الشاشة في Android"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Screenreader von Android deaktivieren"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Desactivar el lector de pantalla de Android"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Désactiver le lecteur d’écran d’Android"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Androidのスクリーンリーダーをオフにする"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android의 스크린 리더 끄기"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wyłącz czytnik ekranu Androida"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desativar o leitor de tela do Android"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Выключить программу чтения с экрана в Android"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android’in ekran okuyucusunu kapat"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вимкнути читач екрана Android"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tắt trình đọc màn hình của Android"
           }
         },
         "zh-Hans" : {
@@ -72061,16 +72169,70 @@
             "value" : "تشغيل قارئ الشاشة في Android"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Screenreader von Android aktivieren"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Activar el lector de pantalla de Android"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Activer le lecteur d’écran d’Android"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Androidのスクリーンリーダーをオンにする"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android의 스크린 리더 켜기"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Włącz czytnik ekranu Androida"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ativar o leitor de tela do Android"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Включить программу чтения с экрана в Android"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android’in ekran okuyucusunu aç"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Увімкнути читач екрана Android"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bật trình đọc màn hình của Android"
           }
         },
         "zh-Hans" : {
@@ -74477,16 +74639,70 @@
             "value" : "يمكن استخدام الإجراءات لتشغيل قارئ الشاشة في Android."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verwende „Aktionen“, um den Screenreader von Android zu aktivieren."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Usa Acciones para activar el lector de pantalla de Android."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Utilisez Actions pour activer le lecteur d’écran d’Android."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "アクションを使ってAndroidのスクリーンリーダーをオンにしてください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android의 스크린 리더를 켜려면 ‘동작’을 사용하십시오."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Użyj opcji Czynności, aby włączyć czytnik ekranu Androida."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use Ações para ativar o leitor de tela do Android."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Используйте «Действия», чтобы включить программу чтения с экрана в Android."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android’in ekran okuyucusunu açmak için Eylemler’i kullanın."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Скористайтеся «Діями», щоб увімкнути читач екрана Android."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dùng Tác vụ để bật trình đọc màn hình của Android."
           }
         },
         "zh-Hans" : {
