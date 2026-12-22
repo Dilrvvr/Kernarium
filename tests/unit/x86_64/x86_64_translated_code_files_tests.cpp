@@ -970,6 +970,32 @@ void folder_purged_between_runs()
 	std::puts("translated files purged folder passed");
 }
 
+/* Nor may a folder that goes under a run stop it: what is mapped is served,
+ * and writing ends. */
+void folder_purged_under_a_run()
+{
+	const auto key = random_key();
+	const std::array earlier{make_piece(610)};
+	const auto directory = filled("purge-live", key, earlier);
+	auto store = open_files(config(directory, key));
+	require(hit(*store, earlier[0]), "the folder did not serve");
+	fs::remove_all(directory);
+	require(hit(*store, earlier[0]), "a removed folder took what was mapped with it");
+	for (unsigned n = 611; n < 620; ++n) {
+		append(*store, make_piece(n));
+		store->flush();
+	}
+	const auto before = store->counts();
+	append(*store, make_piece(620));
+	store->flush();
+	require(store->counts().appended == before.appended && store->counts().dropped == before.dropped + 1 &&
+		store->counts().buffers == 0, "writing into a removed folder did not end");
+	require(hit(*store, earlier[0]), "the end of writing stopped the serving");
+	store.reset();
+	require(!fs::exists(directory), "a removed folder came back under the run");
+	std::puts("translated files folder removed under a run passed");
+}
+
 /* A measurement sets the limit in the environment. The index follows it, and
  * the store gives up exactly what the files take. */
 void limit_set_for_a_measurement()
@@ -1745,6 +1771,7 @@ int main(int argc, char **argv)
 		Case{"admission", &admission},
 		Case{"full", &full_disk},
 		Case{"purge", &folder_purged_between_runs},
+		Case{"purge-live", &folder_purged_under_a_run},
 		Case{"limit-setting", &limit_set_for_a_measurement},
 		Case{"read-only", &read_only_folder},
 		Case{"stall", &a_stalled_writer_drops},
