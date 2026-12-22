@@ -46,8 +46,13 @@ Rules for changing the region:
 
 The ordinary bank handles every decoded shape; the register-baked bank
 (`engine/generate_baked.py`, `native_baked.hpp` — enumeration orders must
-change together) handles plain 64-bit forms without segment, address-size or
-`LOCK` overrides.
+change together) handles plain forms without segment, address-size or `LOCK`
+overrides, in long mode and in compatibility mode. A 32-bit program's address
+wraps at 4 GiB, whatever 64-bit code left above bit 31 of a register: a fused
+entry it can name has a second entry 16 bytes before it that sums in 32 bits
+(`compat32_entry` in `engine/common.inc`), and its indexed addresses, `PUSH`
+and `POP` have entries of their own. A task whose `DS`, `ES` or `SS` has a base
+keeps the ordinary bank.
 
 ## Stream and block contracts
 

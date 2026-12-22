@@ -4522,12 +4522,14 @@ struct StackForm final {
 	return forms;
 }
 
-/* The stack twins are the bank's last group, behind the unrecorded twins,
- * whose last entry is XOR's at 64 bits from an immediate into R15. */
+/* The stack twins are the group behind the unrecorded twins, whose last entry
+ * is XOR's at 64 bits from an immediate into R15, and ahead of the 32-bit
+ * programs' entries, which start at their first address entry. */
 [[nodiscard]] bool is_stack_twin(std::uintptr_t word) noexcept
 {
-	return word >
-		uml::cpu::x86_64::gadgets::baked::uml_x86_64_baked_xor_64_ri_unrecorded[15];
+	namespace baked = uml::cpu::x86_64::gadgets::baked;
+	return word > baked::uml_x86_64_baked_xor_64_ri_unrecorded[15] &&
+		word < baked::uml_x86_64_baked_ea32[0];
 }
 
 /* The data pages of the stack-twin runs follow the code page. */
@@ -5166,11 +5168,12 @@ void a_stack_twin_store_into_its_block_leaves_after_itself()
 
 /* What the builder keeps off the twins, each reading what its address names:
  * an access with an index, one with a segment override, a 32-bit address in
- * long mode, a locked update, and any access in compatibility mode, whose
- * address wraps at 4 GiB. */
+ * long mode and a locked update; a compatibility-mode access takes the second
+ * entry of its twin, whose address wraps at 4 GiB. */
 void stack_operands_without_a_twin_keep_their_addresses()
 {
 	using namespace uml::cpu::x86_64;
+	namespace baked = uml::cpu::x86_64::gadgets::baked;
 	struct Case final {
 		const char *name;
 		std::vector<std::uint8_t> code;
@@ -5212,8 +5215,16 @@ void stack_operands_without_a_twin_keep_their_addresses()
 		const auto built = require_built(
 			gadgets::build(memory, test.memory_base, test.mode),
 			std::string{test.name} + " did not build");
-		require(!is_stack_twin(built.program.native_stream().front()),
-			std::string{test.name} + " took a stack twin");
+		const auto first = built.program.native_stream().front();
+		if (test.mode == ExecutionMode::compat32)
+			require(is_stack_twin(first + baked::compat32_entry_bytes) &&
+					first + baked::compat32_entry_bytes ==
+						baked::uml_x86_64_baked_move_32_rm[4],
+				std::string{test.name} +
+					" did not take its twin's second entry");
+		else
+			require(!is_stack_twin(first),
+				std::string{test.name} + " took a stack twin");
 		CpuState cpu{};
 		cpu.execution_mode = test.mode;
 		cpu.rip = test.memory_base;
@@ -5233,6 +5244,287 @@ void stack_operands_without_a_twin_keep_their_addresses()
 					before & 0xffffffffU : before),
 				std::string{test.name} + " read another address");
 	}
+}
+
+/* A compatibility-mode access takes the baked bank's entries for a 32-bit
+ * address: the second entry of a fused one with a base, the `ea32` entry of an
+ * indexed one, the plain entry of one with no base, whose address the stream
+ * holds, and the 32-bit PUSH and POP. Each reads and writes its 32-bit address
+ * whatever 64-bit code left above bit 31 of its registers. 16-bit addressing,
+ * and long mode, keep what they had. */
+void compat32_accesses_take_their_32_bit_entries()
+{
+	using namespace uml::cpu::x86_64;
+	namespace baked = uml::cpu::x86_64::gadgets::baked;
+	constexpr std::uint64_t data = 0x2000;
+	constexpr std::uint64_t high = std::uint64_t{0xfedc'ba98} << 32U;
+	const auto second = [](std::uintptr_t entry) {
+		return entry - baked::compat32_entry_bytes;
+	};
+	const auto fused = [](const std::uintptr_t *table, unsigned value,
+			unsigned base) {
+		return table[value * baked::base_slots + base];
+	};
+	struct Case final {
+		const char *name;
+		std::vector<std::uint8_t> code;
+		std::uintptr_t first;
+		/* The dword the run leaves at data + 8, and EAX. */
+		std::uint32_t stored;
+		std::uint32_t eax;
+	};
+	/* EAX 0x11, ECX 2, EDX 0x2004, EBX, ESI and EDI the data, ESP its page's
+	 * end; data + 8 holds 0x99887766, data + 16 the same. */
+	const Case cases[] = {
+		{"mov eax,[ebx+8]", {0x8b, 0x43, 0x08},
+			second(fused(baked::uml_x86_64_baked_move_32_rm, 0, 3)),
+			0x99887766, 0x99887766},
+		{"mov [edx+4],cl", {0x88, 0x4a, 0x04},
+			second(fused(baked::uml_x86_64_baked_move_8_mr, 1, 2)),
+			0x99887702, 0x11},
+		{"mov word [esi+8],0x1234", {0x66, 0xc7, 0x46, 0x08, 0x34, 0x12},
+			second(baked::uml_x86_64_baked_move_16_mi[6]),
+			0x99881234, 0x11},
+		{"add [edi+8],eax", {0x01, 0x47, 0x08},
+			second(fused(baked::uml_x86_64_baked_add_32_mr, 0, 7)),
+			0x99887777, 0x11},
+		{"add eax,[ebx+8]", {0x03, 0x43, 0x08},
+			second(fused(baked::uml_x86_64_baked_add_32_rm, 0, 3)),
+			0x99887766, 0x99887777},
+		{"movzx eax,byte [edi+9]", {0x0f, 0xb6, 0x47, 0x09},
+			second(fused(baked::uml_x86_64_baked_zext_8_32_rm, 0, 7)),
+			0x99887766, 0x77},
+		{"mov eax,[esp-0xff8]", {0x8b, 0x84, 0x24, 0x08, 0xf0, 0xff, 0xff},
+			second(fused(baked::uml_x86_64_baked_move_32_rm, 0, 4)),
+			0x99887766, 0x99887766},
+		{"mov eax,[ebx+ecx*4]", {0x8b, 0x04, 0x8b},
+			baked::uml_x86_64_baked_ea32[(3U * 8U + 1U) * 4U + 2U],
+			0x99887766, 0x99887766},
+		{"mov [ecx*4+0x2000],eax", {0x89, 0x04, 0x8d, 0x00, 0x20, 0x00, 0x00},
+			baked::uml_x86_64_baked_ea32[(8U * 8U + 1U) * 4U + 2U],
+			0x11, 0x11},
+		{"mov eax,[0x2008]", {0x8b, 0x05, 0x08, 0x20, 0x00, 0x00},
+			fused(baked::uml_x86_64_baked_move_32_rm, 0,
+				baked::no_base_slot),
+			0x99887766, 0x99887766},
+		{"lea eax,[ebx+8]", {0x8d, 0x43, 0x08},
+			fused(baked::uml_x86_64_baked_lea_32, 0, 3),
+			0x99887766, 0x2008},
+		{"push eax", {0x50}, baked::uml_x86_64_baked_push_32_r[0],
+			0x99887766, 0x11},
+		{"pop eax", {0x58}, baked::uml_x86_64_baked_pop_32_r[0],
+			0x99887766, 0x55667788},
+	};
+	for (const auto &test : cases) {
+		TestMemory memory;
+		auto code = test.code;
+		code.insert(code.end(), {0xcd, 0x80}); // int 80h
+		memory.fill(0, std::as_bytes(std::span{code}));
+		memory.load(data + 8U, {0x66, 0x77, 0x88, 0x99});
+		memory.load(data + 16U, {0x66, 0x77, 0x88, 0x99});
+		memory.load(0x3000, {0x88, 0x77, 0x66, 0x55});
+		const auto built = require_built(
+			gadgets::build(memory, 0, ExecutionMode::compat32),
+			std::string{test.name} + " did not build");
+		require(built.program.native_stream().front() == test.first,
+			std::string{test.name} + " took another entry");
+		CpuState cpu{};
+		cpu.execution_mode = ExecutionMode::compat32;
+		cpu.gpr(Register::rax) = high | 0x11U;
+		cpu.gpr(Register::rcx) = high | 2U;
+		cpu.gpr(Register::rdx) = high | (data + 4U);
+		cpu.gpr(Register::rbx) = high | data;
+		cpu.gpr(Register::rsi) = high | data;
+		cpu.gpr(Register::rdi) = high | data;
+		cpu.gpr(Register::rsp) = high | 0x3000U;
+		gadgets::Executor executor;
+		executor.prepare(memory);
+		const auto result = gadgets::execute(built.program, cpu, memory,
+			executor, 8);
+		require(result.retired_instructions == 2,
+			std::string{test.name} + " did not run");
+		require(memory.dword(data + 8U) == test.stored &&
+				(cpu.gpr(Register::rax) & 0xffffffffU) == test.eax,
+			std::string{test.name} + " reached another address");
+		if (test.code.front() == 0x50)
+			require(cpu.gpr(Register::rsp) == 0x2ffcU &&
+					memory.dword(0x2ffc) == 0x11U,
+				"compat32 push eax moved ESP or stored wrongly");
+		if (test.code.front() == 0x58)
+			require(cpu.gpr(Register::rsp) == 0x3004U,
+				"compat32 pop eax moved ESP wrongly");
+	}
+
+	TestMemory memory;
+	memory.load(0, {0x67, 0x8b, 0x07, 0xcd, 0x80}); // mov eax,[bx]
+	memory.load(0x100, {0x8b, 0x43, 0x08, 0x0f, 0x05}); // mov eax,[rbx+8]
+	const auto narrow = require_built(
+		gadgets::build(memory, 0, ExecutionMode::compat32),
+		"compat32 mov eax,[bx] did not build");
+	const auto first = narrow.program.native_stream().front();
+	const auto ordinary =
+		fused(baked::uml_x86_64_baked_move_32_rm, 0, 3);
+	require(first != ordinary && first != second(ordinary),
+		"16-bit addressing took a baked entry");
+	const auto wide = require_built(
+		gadgets::build(memory, 0x100, ExecutionMode::long64),
+		"mov eax,[rbx+8] did not build");
+	require(wide.program.native_stream().front() == ordinary,
+		"long mode took a 32-bit entry");
+}
+
+/* The layout of a 32-bit program's second entries, for every access such a
+ * program can name with a base register: the builder takes the entry 16 bytes
+ * before the one long mode takes for the same bytes, and those 16 bytes read
+ * the stream word, sum the base's low half and the displacement in 32 bits and
+ * branch past that entry's own address arithmetic, to its `mov x25, x7`. */
+void compat32_second_entries_sit_before_their_gadgets()
+{
+	using namespace uml::cpu::x86_64;
+	namespace baked = uml::cpu::x86_64::gadgets::baked;
+	struct Form final {
+		std::vector<std::uint8_t> opcode;
+		/* The ModRM digit of an immediate form, or -1 for a register
+		 * field, which takes every register. */
+		int digit;
+		std::vector<std::uint8_t> immediate;
+	};
+	/* MOV in each direction and from an immediate, MOVZX, MOVSX and TEST. */
+	std::vector<Form> forms{
+		{{0x8a}, -1, {}}, {{0x8b}, -1, {}}, {{0x66, 0x8b}, -1, {}},
+		{{0x88}, -1, {}}, {{0x89}, -1, {}}, {{0x66, 0x89}, -1, {}},
+		{{0xc6}, 0, {1}}, {{0xc7}, 0, {1, 0, 0, 0}},
+		{{0x66, 0xc7}, 0, {1, 0}},
+		{{0x0f, 0xb6}, -1, {}}, {{0x0f, 0xb7}, -1, {}},
+		{{0x0f, 0xbe}, -1, {}}, {{0x0f, 0xbf}, -1, {}},
+		{{0x84}, -1, {}}, {{0x85}, -1, {}}, {{0x66, 0x85}, -1, {}},
+		{{0xf6}, 0, {1}}, {{0xf7}, 0, {1, 0, 0, 0}},
+		{{0x66, 0xf7}, 0, {1, 0}},
+	};
+	/* ADD, OR, AND, SUB, XOR and CMP. */
+	for (const int digit : {0, 1, 4, 5, 6, 7}) {
+		const auto opcode = static_cast<std::uint8_t>(digit * 8);
+		for (unsigned direction = 0; direction < 4U; ++direction)
+			forms.push_back({{static_cast<std::uint8_t>(
+				opcode + direction)}, -1, {}});
+		forms.push_back({{0x66, static_cast<std::uint8_t>(opcode + 1U)},
+			-1, {}});
+		forms.push_back({{0x66, static_cast<std::uint8_t>(opcode + 3U)},
+			-1, {}});
+		forms.push_back({{0x80}, digit, {1}});
+		forms.push_back({{0x81}, digit, {1, 0, 0, 0}});
+		forms.push_back({{0x66, 0x81}, digit, {1, 0}});
+		forms.push_back({{0x83}, digit, {1}});
+		forms.push_back({{0x66, 0x83}, digit, {1}});
+	}
+	/* ldr x23, [x28], #8; ldr w10, [x20, #0]; add w7, w10, w23 */
+	constexpr std::uint32_t stream_word = 0xf840'8797U;
+	constexpr std::uint32_t load_low = 0xb940'028aU;
+	constexpr std::uint32_t add_low = 0x0b17'0147U;
+	/* sxtw x14, w23; ldr x10, [x20, #0]; add x7, x14, x10; mov x25, x7 */
+	constexpr std::uint32_t sign_extend = 0x9340'7eeeU;
+	constexpr std::uint32_t load_wide = 0xf940'028aU;
+	constexpr std::uint32_t add_wide = 0x8b0a'01c7U;
+	constexpr std::uint32_t keep_address = 0xaa07'03f9U;
+	TestMemory memory;
+	for (const auto &form : forms) {
+		for (unsigned field = 0; field < 8U; ++field) {
+			if (form.digit >= 0 &&
+			    field != static_cast<unsigned>(form.digit))
+				continue;
+			for (unsigned base = 0; base < 8U; ++base) {
+				auto code = form.opcode;
+				code.push_back(static_cast<std::uint8_t>(
+					0x40U | (field << 3U) | base));
+				if (base == 4U)
+					code.push_back(0x24);
+				code.push_back(0x10);
+				code.insert(code.end(), form.immediate.begin(),
+					form.immediate.end());
+				code.push_back(0xc3);
+				memory.fill(0, std::as_bytes(std::span{code}));
+				const auto name = "base " + std::to_string(base) +
+					" field " + std::to_string(field) +
+					" opcode " +
+					std::to_string(form.opcode.back());
+				const auto compat = require_built(
+					gadgets::build(memory, 0,
+						ExecutionMode::compat32),
+					name + " did not build");
+				const auto wide = require_built(
+					gadgets::build(memory, 0,
+						ExecutionMode::long64),
+					name + " did not build in long mode");
+				const auto first =
+					compat.program.native_stream().front();
+				require(first + baked::compat32_entry_bytes ==
+						wide.program.native_stream()
+							.front(),
+					name + " took no second entry");
+				std::array<std::uint32_t, 9> words{};
+				std::memcpy(words.data(),
+					reinterpret_cast<const void *>(first),
+					sizeof(words));
+				const auto offset = words[3] & 0x03ff'ffffU;
+				require(words[0] == stream_word &&
+						words[1] == (load_low |
+							(base * 2U) << 10U) &&
+						words[2] == add_low &&
+						(words[3] & 0xfc00'0000U) ==
+							0x1400'0000U &&
+						offset == 5U &&
+						words[4] == stream_word &&
+						words[5] == sign_extend &&
+						words[6] == (load_wide |
+							base << 10U) &&
+						words[7] == add_wide &&
+						words[8] == keep_address,
+					name + " has another second entry");
+			}
+		}
+	}
+}
+
+/* A compatibility-mode task whose DS, ES or SS has a base runs by the segment
+ * step, whose operands add the base: none of them may take a 32-bit program's
+ * baked entry, which would leave it out. */
+void compat32_segment_bases_stay_off_the_32_bit_entries()
+{
+	using namespace uml::cpu::x86_64;
+	constexpr std::uint32_t code = 0x10000;
+	constexpr std::uint32_t base = 0x1000;
+	TestMemory memory{code, 0x4000};
+	memory.load(code, {
+		0x8b, 0x43, 0x08,       // mov eax,[ebx+8]
+		0x89, 0x43, 0x0c,       // mov [ebx+12],eax
+		0x01, 0x04, 0x8b,       // add [ebx+ecx*4],eax
+		0x8b, 0x54, 0x24, 0x08, // mov edx,[esp+8]
+	});
+	memory.load(code + 0x2000 + 8, {0x66, 0x77, 0x88, 0x99});
+	CpuState cpu{};
+	cpu.execution_mode = ExecutionMode::compat32;
+	cpu.segment_selectors = {0x2b, 0x23, 0x6b, 0x6b, 0, 0};
+	cpu.tls_descriptors[1] = 0x00cf'f300'1000'ffffULL;
+	require(!enter_segments(cpu), "the based DS and SS did not load");
+	cpu.rip = code;
+	constexpr std::uint32_t offset = code + 0x2000 - base;
+	cpu.gpr(Register::rbx) = 0xffff'ffff'0000'0000ULL | offset;
+	cpu.gpr(Register::rcx) = 1;
+	cpu.gpr(Register::rsp) = offset;
+	gadgets::Executor stepper;
+	stepper.prepare(memory, 1, 1, 1);
+	const uml::cpu::InterruptToken interrupt{};
+	for (unsigned step = 0; step < 4U; ++step) {
+		const auto result = gadgets::segment_step(cpu, memory, stepper,
+			interrupt, 0, 1);
+		require(result.retired_instructions == 1,
+			"a based access did not run");
+	}
+	require(cpu.gpr(Register::rax) == 0x99887766U &&
+			memory.dword(code + 0x2000 + 12) == 0x99887766U &&
+			memory.dword(code + 0x2000 + 4) == 0x99887766U &&
+			cpu.gpr(Register::rdx) == 0x99887766U,
+		"a based access left its segment base out");
 }
 
 /* An entry of `executor`'s table that sends `page` to `buffer`, for reads
@@ -13782,6 +14074,9 @@ int main(int argc, char **argv)
 	a_stack_twin_store_to_a_read_only_page_faults();
 	a_stack_twin_store_into_its_block_leaves_after_itself();
 	stack_operands_without_a_twin_keep_their_addresses();
+	compat32_accesses_take_their_32_bit_entries();
+	compat32_second_entries_sit_before_their_gadgets();
+	compat32_segment_bases_stay_off_the_32_bit_entries();
 	execute_byte_sign_masks();
 	execute_call_and_return();
 	decode_compat32_defaults();
