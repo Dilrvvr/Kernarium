@@ -591,4 +591,75 @@ extern "C" std::uint32_t uml_x86_64_gadget_bulk_store(
 	return 0;
 }
 
+namespace {
+
+/* The two parts of an image whose offset reaches `boundary`, the end of a
+ * narrowed address size's space: the bytes from `offset` on lie at `address`,
+ * the rest from offset zero. Only compatibility mode addresses with 16 bits,
+ * and its linear addresses wrap at 4 GiB. */
+struct WrappedImage {
+	std::uint64_t second;
+	std::uint32_t first_size;
+};
+
+[[nodiscard]] WrappedImage wrapped_image(std::uint64_t address,
+	std::uint64_t offset, std::uint64_t boundary) noexcept
+{
+	auto second = address - offset;
+	if (boundary == 0x10000U)
+		second = static_cast<std::uint32_t>(second);
+	return {second, static_cast<std::uint32_t>(boundary - offset)};
+}
+
+} // namespace
+
+extern "C" std::uint32_t uml_x86_64_gadget_bulk_load_wrapped(
+	NativeExecutionContext *context, std::uint64_t address,
+	void *destination, std::uint32_t size, std::uint64_t offset,
+	std::uint64_t boundary) noexcept
+{
+	if (offset + size <= boundary)
+		return uml_x86_64_gadget_bulk_load(context, address,
+			destination, size);
+	const auto parts = wrapped_image(address, offset, boundary);
+	auto *bytes = static_cast<std::byte *>(destination);
+	if (uml_x86_64_gadget_bulk_load(context, address, bytes,
+		parts.first_size) == 0U)
+		return 0;
+	return uml_x86_64_gadget_bulk_load(context, parts.second,
+		bytes + parts.first_size, size - parts.first_size);
+}
+
+extern "C" std::uint32_t uml_x86_64_gadget_bulk_store_wrapped(
+	NativeExecutionContext *context, std::uint64_t address,
+	const void *source, std::uint32_t size, std::uint64_t offset,
+	std::uint64_t boundary) noexcept
+{
+	if (offset + size <= boundary)
+		return uml_x86_64_gadget_bulk_store(context, address, source,
+			size);
+	if (context == nullptr || context->memory == nullptr ||
+		source == nullptr || size == 0U || size > maximum_bulk_size)
+		return 0;
+	const auto parts = wrapped_image(address, offset, boundary);
+	const auto *bytes = static_cast<const std::byte *>(source);
+	const std::array<::uml::memory::GuestWriteFragment, 2> fragments{{
+		{address, {bytes, parts.first_size}, false},
+		{parts.second, {bytes + parts.first_size,
+			size - parts.first_size}, false}}};
+	try {
+		if (context->memory->write_image(fragments)) {
+			for (const auto &fragment : fragments)
+				publish_code_write(*context, fragment.address,
+					fragment.bytes.size());
+			/* The gadget leaves the block, whatever was written. */
+			context->write_reached = 0;
+			return 2;
+		}
+	} catch (...) {
+	}
+	record_fault(*context, address, ::uml::memory::MemoryAccess::write);
+	return 0;
+}
+
 } // namespace uml::cpu::x86_64::gadgets

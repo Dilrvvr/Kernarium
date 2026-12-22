@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Check that a kernel read into a page the process runs reaches the code.
 
-Cross-builds the freestanding pinned_code_write_probe.cpp for x86-64 and boots
-an x86-64 image on an emulator built with the macos-x86_64 preset, with a second
+Cross-builds the freestanding pinned_code_write_probe.cpp for x86-64 and i386 and
+boots an x86-64 image on an emulator built with the macos-x86_64 preset, with a second
 disk (/dev/ubdb) that holds a function returning 83. The probe runs a function
 that returns 41 from an anonymous page and from a shared memfd page, reads the
 disk into the page with a plain O_DIRECT pread() and with an io_uring READ_FIXED
@@ -37,6 +37,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from guest import Guest  # noqa: E402
 from probe_runner import (  # noqa: E402
     GUEST_DIRECTORY,
+    I386,
     X86_64,
     build_probes,
     parse_arguments,
@@ -44,8 +45,10 @@ from probe_runner import (  # noqa: E402
 
 
 PROBE = pathlib.Path(__file__).with_name("pinned_code_write_probe.cpp")
-PROBES = {"pinned-code-write-probe": ("x86-64", X86_64)}
-GUEST_PROBE = f"{GUEST_DIRECTORY}/pinned-code-write-probe"
+PROBES = {
+    "pinned-code-write-probe": ("x86-64", X86_64),
+    "pinned-code-write-probe32": ("i386", I386),
+}
 MODES = (
     "direct-anon",
     "direct-shared",
@@ -65,11 +68,7 @@ DISK_PAGE = bytes([0xB8, 83, 0, 0, 0, 0xC3]) + bytes(PAGE - 6)
 
 
 def main() -> int:
-    arguments = parse_arguments(
-        __doc__,
-        compiler_help="clang driver with an x86-64 Linux target and ld.lld",
-        timeout_help="boot timeout",
-    )
+    arguments = parse_arguments(__doc__, timeout_help="boot timeout")
     payloads = build_probes(arguments.compiler, PROBE, PROBES)
     failures = []
     with tempfile.TemporaryDirectory(prefix="uml-pinned-code-write-") as scratch:
@@ -87,23 +86,27 @@ def main() -> int:
             payloads=payloads,
         ) as guest:
             guest.boot_to_shell(arguments.timeout)
-            for mode in MODES:
+            runs = [(name, abi, mode) for name, (abi, _) in PROBES.items() for mode in MODES]
+            for name, abi, mode in runs:
                 try:
-                    result = guest.run_command(f"{GUEST_PROBE} {mode}", PROBE_TIMEOUT_SECONDS)
+                    result = guest.run_command(
+                        f"{GUEST_DIRECTORY}/{name} {mode}", PROBE_TIMEOUT_SECONDS
+                    )
                 except Exception as error:  # a guest that panicked takes its console with it
                     print(
-                        f"FAIL {mode}: the guest did not finish the probe: {type(error).__name__}",
+                        f"FAIL {abi} {mode}: the guest did not finish the probe: "
+                        f"{type(error).__name__}",
                         flush=True,
                     )
-                    failures.append(f"{mode}: the probe did not finish")
+                    failures.append(f"{abi} {mode}: the probe did not finish")
                     break
                 for line in result.output.splitlines():
                     if line.startswith("pinned-code-write:"):
-                        print(line, flush=True)
+                        print(f"{abi} {line}", flush=True)
                 match = VERDICT.search(result.output)
                 if result.return_code != 0 or match is None or match.group(3) != "ok":
-                    print(f"FAIL {mode}: exit {result.return_code}", flush=True)
-                    failures.append(f"{mode}: the mode failed")
+                    print(f"FAIL {abi} {mode}: exit {result.return_code}", flush=True)
+                    failures.append(f"{abi} {mode}: the mode failed")
             console = guest.output()
             reported = sorted(
                 {line.strip() for line in console.splitlines() if KERNEL_FAILURE.search(line)}

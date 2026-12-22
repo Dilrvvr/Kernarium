@@ -3327,6 +3327,40 @@ void zero_conditional_moves_preserve_pending_flags()
 	}
 }
 
+/* A 32-bit LEAVE pops four bytes: what follows the saved EBP, here the return
+ * address a frame holds there, does not reach RBP, within a page or across
+ * one. A 16-bit LEAVE after it takes its stack address from that EBP.
+ */
+void compat32_leave_pops_four_bytes()
+{
+	using namespace uml::cpu::x86_64;
+	for (const std::uint64_t frame : {0x800ULL, 0xffeULL}) {
+		TestMemory memory;
+		memory.load(0, {0xc9, 0x66, 0xc9});
+		memory.load(frame, {0x00, 0x09, 0x00, 0x00, 0xef, 0xbe, 0xad, 0xde});
+		memory.load(0x900, {0x70, 0x17});
+		const auto block = require_built(
+			gadgets::build(memory, 0, ExecutionMode::compat32, 2),
+			"compat32 LEAVE pair did not build");
+		CpuState cpu{};
+		cpu.execution_mode = ExecutionMode::compat32;
+		cpu.gpr(Register::rbp) = frame;
+		const auto first = gadgets::execute(block.program, cpu, memory, 1);
+		require(first.retired_instructions == 1 &&
+			cpu.gpr(Register::rbp) == 0x900 &&
+			cpu.gpr(Register::rsp) == frame + 4,
+			"compat32 LEAVE took more than the saved EBP");
+		const auto rest = require_built(
+			gadgets::build(memory, cpu.rip, ExecutionMode::compat32, 1),
+			"compat32 16-bit LEAVE did not build");
+		const auto second = gadgets::execute(rest.program, cpu, memory, 1);
+		require(second.retired_instructions == 1 &&
+			cpu.gpr(Register::rbp) == 0x1770 &&
+			cpu.gpr(Register::rsp) == 0x902,
+			"compat32 16-bit LEAVE did not follow the loaded EBP");
+	}
+}
+
 /* glibc's i386 futex wait rejects a positive syscall result with this exact
  * TEST EAX,EAX; JG sequence.  The kernel bridge stores syscall returns in the
  * 64-bit backing slot, so retain upper garbage here and prove that compat32
@@ -5587,6 +5621,52 @@ void execute_compat32_enter_frames()
 		"compat32 nested ENTER did not set EBP and ESP");
 }
 
+/* With the address-size prefix a repeated compare takes SI, DI and CX alone
+ * and still tells REPE from REPNE: CX is stored back between elements without
+ * losing the prefix. */
+void execute_compat32_address16_repeated_strings() {
+    using namespace uml::cpu::x86_64;
+    struct Case {
+        const char* what;
+        std::uint8_t repeat;
+        std::uint8_t opcode;
+        std::uint32_t accumulator;
+        std::uint32_t esi;
+        std::uint32_t edi;
+        std::uint32_t ecx;
+        std::uint8_t stored; // the byte at 0x5005 afterwards
+    };
+    const Case cases[] = {
+        {"REPE CMPSB", 0xf3, 0xa6, 0, 0x12344006, 0x56785006, 0x9abc000a, 0x00},
+        {"REPE CMPSD", 0xf3, 0xa7, 0, 0x12344008, 0x56785008, 0x9abc000e, 0x00},
+        {"REPE SCASB", 0xf3, 0xae, 0x41, 0x12344000, 0x56785006, 0x9abc000a, 0x00},
+        {"REPNE SCASB", 0xf2, 0xae, 0, 0x12344000, 0x56785006, 0x9abc000a, 0x00},
+        {"REP MOVSB", 0xf3, 0xa4, 0, 0x12344010, 0x56785010, 0x9abc0000, 0xee},
+        {"REP STOSD", 0xf3, 0xab, 0x55555555, 0x12344000, 0x56785040, 0x9abc0000, 0x55},
+    };
+    for (const Case& one : cases) {
+        TestMemory memory{0, 32768};
+        memory.load(0, {0x67, one.repeat, one.opcode});
+        memory.load(0x4000, {0x41, 0x41, 0x41, 0x41, 0x41, 0xee, 0x41, 0x42});
+        memory.load(0x5000, {0x41, 0x41, 0x41, 0x41, 0x41, 0x00, 0x41, 0x42});
+        CpuState cpu{};
+        cpu.execution_mode = ExecutionMode::compat32;
+        cpu.gpr(Register::rax) = one.accumulator;
+        cpu.gpr(Register::rsi) = 0x12344000;
+        cpu.gpr(Register::rdi) = 0x56785000;
+        cpu.gpr(Register::rcx) = 0x9abc0010;
+        const auto built =
+            require_built(gadgets::build(memory, 0, ExecutionMode::compat32, 1), one.what);
+        const auto result = gadgets::execute(built.program, cpu, memory, 1);
+        require(result.retired_instructions == 1 && cpu.rip == 3 &&
+                cpu.gpr(Register::rsi) == one.esi && cpu.gpr(Register::rdi) == one.edi &&
+                cpu.gpr(Register::rcx) == one.ecx,
+            one.what);
+        std::array<std::byte, 1> stored{};
+        require(memory.read(0x5005, stored) && stored[0] == std::byte{one.stored}, one.what);
+    }
+}
+
 void execute_compat32_pushfd_popfd()
 {
 	using namespace uml::cpu::x86_64;
@@ -5744,6 +5824,54 @@ void a_compat32_pop_through_fs_leaves_esp_for_the_exact_check()
 				"a faulting compat32 POP through FS changed ESP");
 		}
 	}
+}
+
+/* A bit string's register offset moves the unit the instruction accesses, and
+ * the segment limit applies to that unit, not to the operand the instruction
+ * names (SDM vol. 2, BT, BTS). */
+void a_compat32_bit_string_through_fs_is_checked_at_its_unit() {
+    using namespace uml::cpu::x86_64;
+    struct Case {
+        const char* what;
+        std::array<std::uint8_t, 8> code;
+        std::uint8_t length;
+        std::uint32_t offset; // the bit offset in EAX
+        std::uint32_t linear; // the unit written, or 0 for #GP(0)
+    };
+    const Case cases[] = {
+        {"BTS past the limit", {0x64, 0x0f, 0xab, 0x05, 0, 0, 0, 0}, 8, 0x8000, 0},
+        {"BTS back inside the limit", {0x64, 0x0f, 0xab, 0x05, 0, 0x12, 0, 0}, 8, 0xffff'e000,
+            0x1e00},
+        {"BTS wrapping at 16 bits", {0x64, 0x67, 0x0f, 0xab, 0x06, 0xf0, 0xff}, 7, 0x100, 0x1010},
+    };
+    for (const Case& one : cases) {
+        TestMemory memory{0, 16384};
+        std::array<std::byte, 8> code{};
+        for (std::size_t at = 0; at < code.size(); ++at)
+            code[at] = std::byte{one.code[at]};
+        require(memory.write(0, std::span{code}.first(one.length)), one.what);
+        CpuState cpu{};
+        linux_user_segments(cpu, ExecutionMode::compat32);
+        cpu.segment_selectors[4] = 0x63;
+        cpu.tls_descriptors[0] = 0x0040'f300'1000'0fffULL; // base 0x1000, limit 0xfff
+        require(!enter_segments(cpu), "the compat32 FS segment did not load");
+        cpu.fs_base = 0x1000; // as the kernel loads it for the descriptor
+        cpu.gpr(Register::rax) = one.offset;
+        const auto built =
+            require_built(gadgets::build(memory, 0, ExecutionMode::compat32, 1), one.what);
+        const auto result = gadgets::execute(built.program, cpu, memory, 1);
+        if (one.linear == 0) {
+            require(result.event == uml::cpu::EngineEvent::general_protection &&
+                    result.vector == 13 && result.error == 0 && cpu.rip == 0 &&
+                    memory.dword(0x2000) == 0,
+                one.what);
+        } else {
+            require(result.event == uml::cpu::EngineEvent::continued &&
+                    result.retired_instructions == 1 && cpu.rip == one.length &&
+                    memory.dword(one.linear) == 1,
+                one.what);
+        }
+    }
 }
 
 void execute_long64_interrupt_return_stack_switch()
@@ -13457,6 +13585,7 @@ int main(int argc, char **argv)
 	execute_absolute_memory_test_branch();
 	execute_lazy_zero_branches();
 	zero_conditional_moves_preserve_pending_flags();
+	compat32_leave_pops_four_bytes();
 	execute_compat32_test_greater_after_syscall();
 	execute_compat32_futex_result_validator();
 	shifts_overlay_lazy_arithmetic_flags();
@@ -13486,6 +13615,8 @@ int main(int argc, char **argv)
 	execute_compat32_stack_and_int80();
 	execute_compat32_pushfd_popfd();
 	execute_compat32_enter_frames();
+    execute_compat32_address16_repeated_strings();
+    a_compat32_bit_string_through_fs_is_checked_at_its_unit();
 	execute_compat32_legacy_segment_stack();
 	a_compat32_pop_through_fs_leaves_esp_for_the_exact_check();
 	execute_long64_interrupt_return_stack_switch();

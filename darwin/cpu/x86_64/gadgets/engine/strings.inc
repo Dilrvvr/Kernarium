@@ -320,9 +320,10 @@ Lx86_string_store_count_64\@:
 	str x24, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 1 * 8)]
 	b Lx86_string_count_stored\@
 Lx86_string_store_count_16\@:
-	ldr x8, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 1 * 8)]
-	bfi x8, x24, #0, #16
-	str x8, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 1 * 8)]
+	/* Not x8, which holds the repeat prefix for a compare's condition. */
+	ldr x9, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 1 * 8)]
+	bfi x9, x24, #0, #16
+	str x9, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 1 * 8)]
 Lx86_string_count_stored\@:
 	cbz x24, Lx86_string_finish\@
 	.ifc \operation,compare

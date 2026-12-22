@@ -1,0 +1,1125 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 20:02:55 +0900
+Subject: [PATCH] x86: honor the address-size prefix on implicit operands
+
+Under the address-size prefix a string instruction takes SI, DI and CX
+in compatibility mode and ESI, EDI and ECX in long mode. MOVS and STOS
+refused the prefix in both modes and CMPS, LODS and SCAS in
+compatibility mode, which ended the guest with an illegal instruction.
+XLAT, MASKMOVQ and MASKMOVDQU used the whole register, a repeated CMPS,
+LODS or SCAS in long mode counted in RCX, LOOP left the upper half of
+RCX in place, and a bit test's register offset joined the address after
+the segment's base, outside the address size.
+
+Take the count, the pointers, the table base and a bit offset's operand
+unit at the address size, and write them back as a register of that
+width is written. A repeated MOVS or STOS under the prefix runs an
+element at a time, because MemCpy and MemSet take the mode's whole
+registers, and a fault between two elements finds the elements done.
+
+Some operands are several accesses to the processor, and each takes
+its own offset at the address size: MASKMOVDQU's second quadword, the
+fields of the images FXRSTOR, XRSTOR, FLDENV, FRSTOR, FNSTENV and
+FNSAVE move, and a gather's elements, which long mode truncates ahead
+of FS's or GS's base. A 256-bit operand is one access, so its halves
+run on from the operand's truncated start.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ .../Interface/Core/OpcodeDispatcher.cpp       | 250 +++++++++++++-----
+ .../Source/Interface/Core/OpcodeDispatcher.h  |  39 +++
+ .../Core/OpcodeDispatcher/AVX_128.cpp         |  67 ++++-
+ .../Core/OpcodeDispatcher/Vector.cpp          |  71 ++++-
+ .../Interface/Core/OpcodeDispatcher/X87.cpp   |  99 +++++--
+ 5 files changed, 412 insertions(+), 114 deletions(-)
+
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+index f0c09332648bc1d19bc21912f6a534c5e3aab52d..71ff49452b5be9f1a9018ea0c41191013f6e81f0 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+@@ -894,7 +894,7 @@ void OpDispatchBuilder::LoopOp(OpcodeArgs) {
+ 
+   Ref CondReg = LoadGPRRegister(X86State::REG_RCX, SrcSize);
+   CondReg = Sub(OpSize, CondReg, 1);
+-  StoreGPRRegister(X86State::REG_RCX, CondReg, SrcSize);
++  StoreGPRResultWithZExtSemantics(X86State::REG_RCX, CondReg, SrcSize);
+ 
+   // If LOOPE then jumps to target if RCX != 0 && ZF == 1
+   // If LOOPNE then jumps to target if RCX != 0 && ZF == 0
+@@ -2770,6 +2770,21 @@ void OpDispatchBuilder::BTOp(OpcodeArgs, uint32_t SrcIndex, BTAction Action) {
+     // Extract Signed offset
+     Src = Src.Sbfe(3, Size - 3);
+ 
++    // Under the address-size prefix the offset of the operand unit that holds
++    // the bit joins the effective address, which truncates before the
++    // segment's base; the byte within the unit does not.
++    if (IsNonconstant && (Op->Flags & X86Tables::DecodeFlags::FLAG_ADDRESS_SIZE)) {
++      const auto AddrSize = GetStringOpSize(Op);
++      Ref UnitOffset = Src.And(~uint64_t {Size / 8 - 1}).Ref();
++      Ref Offset = LoadSourceGPR_WithOpSize(Op, Op->Dest, GetGPROpSize(), Op->Flags, {.LoadData = false});
++      Offset = Add(std::max(OpSize::i32Bit, AddrSize), Offset, UnitOffset);
++      if (AddrSize == OpSize::i16Bit) {
++        Offset = _Bfe(OpSize::i32Bit, 16, 0, Offset);
++      }
++      Dest = AppendSegmentOffset(Offset, Op->Flags, EmbedderDefaultSegment(Op->Dest));
++      Src = Src.And(Size / 8 - 1);
++    }
++
+     // Get the address offset by shifting out the size of the op (To shift out the bit selection)
+     // Then use that to index in to the memory location by size of op
+     AddressMode Address = {.Base = Dest, .Index = Src.Ref(), .AddrSize = OpSize::i64Bit};
+@@ -3258,11 +3273,15 @@ void OpDispatchBuilder::AADOp(OpcodeArgs) {
+ }
+ 
+ void OpDispatchBuilder::XLATOp(OpcodeArgs) {
+-  Ref Src = MakeSegmentAddress(X86State::REG_RBX, Op->Flags, X86Tables::DecodeFlags::FLAG_DS_PREFIX);
+-  Ref Offset = LoadGPRRegister(X86State::REG_RAX, OpSize::i8Bit);
+-
+-  AddressMode A = {.Base = Src, .Index = Offset, .AddrSize = OpSize::i64Bit};
+-  auto Res = _LoadMemGPRAutoTSO(OpSize::i8Bit, A, OpSize::i8Bit);
++  // BX, EBX or RBX plus AL at the address size, and the segment's base on that.
++  const auto AddrSize = GetStringOpSize(Op);
++  Ref Offset =
++    Add(std::max(OpSize::i32Bit, AddrSize), LoadGPRRegister(X86State::REG_RBX, AddrSize), LoadGPRRegister(X86State::REG_RAX, OpSize::i8Bit));
++  if (AddrSize == OpSize::i16Bit) {
++    Offset = _Bfe(OpSize::i32Bit, 16, 0, Offset);
++  }
++  Ref Address = AppendSegmentOffset(Offset, Op->Flags, X86Tables::DecodeFlags::FLAG_DS_PREFIX);
++  auto Res = _LoadMemGPRAutoTSO(OpSize::i8Bit, Address, OpSize::i8Bit);
+ 
+   StoreGPRRegister(X86State::REG_RAX, Res, OpSize::i8Bit);
+ }
+@@ -3612,22 +3631,84 @@ void OpDispatchBuilder::DECOp(OpcodeArgs) {
+   }
+ }
+ 
+-void OpDispatchBuilder::STOSOp(OpcodeArgs) {
+-  if (Op->Flags & FEXCore::X86Tables::DecodeFlags::FLAG_ADDRESS_SIZE) {
+-    LogMan::Msg::EFmt("STOSOp: Can't handle address size override (OP: 0x{:04X}, Flags: 0x{:08X})", Op->OP, Op->Flags);
+-    DecodeFailure = true;
+-    return;
++// MemCpy and MemSet take the mode's whole registers, so under the address-size
++// prefix an element goes at a time: the count and the pointers are read at the
++// address size and updated after each element, which is what a fault or an
++// interrupt between two elements finds. A zero count touches nothing.
++void OpDispatchBuilder::RepeatAtAddressSize(OpcodeArgs, bool Move) {
++  const auto Size = OpSizeFromSrc(Op);
++  const auto AddrSize = GetStringOpSize(Op);
++  const int ElementSize = IR::OpSizeToSize(Size);
++  CalculateDeferredFlags();
++
++  Ref Counter = LoadGPRRegister(X86State::REG_RCX, AddrSize);
++  auto OuterJump = CondJump(Counter, CondClass::EQ);
++
++  auto BeforeLoop = CreateNewCodeBlockAfter(GetCurrentBlock());
++  SetFalseJumpTarget(OuterJump, BeforeLoop);
++  SetCurrentCodeBlock(BeforeLoop);
++  StartNewBlock();
++
++  auto JumpIntoLoop = Jump();
++  auto LoopHeader = CreateNewCodeBlockAfter(GetCurrentBlock());
++  SetCurrentCodeBlock(LoopHeader);
++  StartNewBlock();
++  SetJumpTarget(JumpIntoLoop, LoopHeader);
++
++  Ref RDI = LoadGPRRegister(X86State::REG_RDI, AddrSize);
++  Ref Dest = AppendSegmentOffset(RDI, 0, X86Tables::DecodeFlags::FLAG_ES_PREFIX, true);
++  Ref RSI {};
++  Ref Src {};
++  if (Move) {
++    RSI = LoadGPRRegister(X86State::REG_RSI, AddrSize);
++    Ref Source = AppendSegmentOffset(RSI, Op->Flags, X86Tables::DecodeFlags::FLAG_DS_PREFIX);
++    Src = _LoadMemGPRAutoTSO(Size, Source, Size);
++  } else {
++    Src = LoadGPRRegister(X86State::REG_RAX, Size, 0, true);
+   }
++  _StoreMemGPRAutoTSO(Size, Dest, Src, Size);
+ 
++  if (Move) {
++    StoreGPRResultWithZExtSemantics(X86State::REG_RSI, OffsetByDir(RSI, ElementSize), AddrSize);
++  }
++  StoreGPRResultWithZExtSemantics(X86State::REG_RDI, OffsetByDir(RDI, ElementSize), AddrSize);
++  Ref TailCounter = Sub(OpSize::i64Bit, LoadGPRRegister(X86State::REG_RCX, AddrSize), 1);
++  StoreGPRResultWithZExtSemantics(X86State::REG_RCX, TailCounter, AddrSize);
++
++  auto InnerJump = CondJump(TailCounter, CondClass::NEQ);
++  SetTrueJumpTarget(InnerJump, LoopHeader);
++
++  auto LoopEnd = CreateNewCodeBlockAfter(GetCurrentBlock());
++  SetFalseJumpTarget(InnerJump, LoopEnd);
++  SetCurrentCodeBlock(LoopEnd);
++  StartNewBlock();
++
++  auto Jump_ = Jump();
++  auto Exit = CreateNewCodeBlockAfter(GetCurrentBlock());
++  SetJumpTarget(Jump_, Exit);
++  SetTrueJumpTarget(OuterJump, Exit);
++  SetCurrentCodeBlock(Exit);
++  StartNewBlock();
++}
++
++void OpDispatchBuilder::STOSOp(OpcodeArgs) {
+   const auto Size = OpSizeFromSrc(Op);
+   const bool Repeat = (Op->Flags & (FEXCore::X86Tables::DecodeFlags::FLAG_REP_PREFIX | FEXCore::X86Tables::DecodeFlags::FLAG_REPNE_PREFIX)) != 0;
+ 
++  if (Repeat && (Op->Flags & FEXCore::X86Tables::DecodeFlags::FLAG_ADDRESS_SIZE)) {
++    RepeatAtAddressSize(Op, false);
++    return;
++  }
++
+   if (!Repeat) {
++    const auto AddrSize = GetStringOpSize(Op);
++
+     // Src is used only for a store of the same size so allow garbage
+     Ref Src = LoadGPRRegister(X86State::REG_RAX, Size, 0, true);
+ 
+     // Only ES prefix
+-    Ref Dest = MakeSegmentAddress(X86State::REG_RDI, 0, X86Tables::DecodeFlags::FLAG_ES_PREFIX, true);
++    Ref RDI = LoadGPRRegister(X86State::REG_RDI, AddrSize);
++    Ref Dest = AppendSegmentOffset(RDI, 0, X86Tables::DecodeFlags::FLAG_ES_PREFIX, true);
+ 
+     // Store to memory where RDI points
+     if (CTX->IsMemcpyAtomicTSOEnabled()) {
+@@ -3637,8 +3718,7 @@ void OpDispatchBuilder::STOSOp(OpcodeArgs) {
+     }
+ 
+     // Offset the pointer
+-    Ref TailDest = LoadGPRRegister(X86State::REG_RDI);
+-    StoreGPRRegister(X86State::REG_RDI, OffsetByDir(TailDest, IR::OpSizeToSize(Size)));
++    StoreGPRResultWithZExtSemantics(X86State::REG_RDI, OffsetByDir(RDI, IR::OpSizeToSize(Size)), AddrSize);
+   } else {
+     // FEX doesn't support partial faulting REP instructions.
+     // Converting this to a `MemSet` IR op optimizes this quite significantly in our codegen.
+@@ -3658,16 +3738,16 @@ void OpDispatchBuilder::STOSOp(OpcodeArgs) {
+ }
+ 
+ void OpDispatchBuilder::MOVSOp(OpcodeArgs) {
+-  if (Op->Flags & FEXCore::X86Tables::DecodeFlags::FLAG_ADDRESS_SIZE) {
+-    LogMan::Msg::EFmt("MOVSOp: Can't handle address size override (OP: 0x{:04X}, Flags: 0x{:08X})", Op->OP, Op->Flags);
+-    DecodeFailure = true;
+-    return;
+-  }
+-
+   // RA now can handle these to be here, to avoid DF accesses
+   const auto Size = OpSizeFromSrc(Op);
++  const bool Repeat = (Op->Flags & (FEXCore::X86Tables::DecodeFlags::FLAG_REP_PREFIX | FEXCore::X86Tables::DecodeFlags::FLAG_REPNE_PREFIX)) != 0;
++
++  if (Repeat && (Op->Flags & FEXCore::X86Tables::DecodeFlags::FLAG_ADDRESS_SIZE)) {
++    RepeatAtAddressSize(Op, true);
++    return;
++  }
+ 
+-  if (Op->Flags & (FEXCore::X86Tables::DecodeFlags::FLAG_REP_PREFIX | FEXCore::X86Tables::DecodeFlags::FLAG_REPNE_PREFIX)) {
++  if (Repeat) {
+     auto SrcAddr = LoadGPRRegister(X86State::REG_RSI);
+     auto DstAddr = LoadGPRRegister(X86State::REG_RDI);
+     auto Counter = LoadGPRRegister(X86State::REG_RCX);
+@@ -3699,8 +3779,11 @@ void OpDispatchBuilder::MOVSOp(OpcodeArgs) {
+     StoreGPRRegister(X86State::REG_RDI, Result_Dst);
+     StoreGPRRegister(X86State::REG_RSI, Result_Src);
+   } else {
+-    Ref RSI = MakeSegmentAddress(X86State::REG_RSI, Op->Flags, X86Tables::DecodeFlags::FLAG_DS_PREFIX);
+-    Ref RDI = MakeSegmentAddress(X86State::REG_RDI, 0, X86Tables::DecodeFlags::FLAG_ES_PREFIX, true);
++    const auto AddrSize = GetStringOpSize(Op);
++    Ref SrcReg = LoadGPRRegister(X86State::REG_RSI, AddrSize);
++    Ref DstReg = LoadGPRRegister(X86State::REG_RDI, AddrSize);
++    Ref RSI = AppendSegmentOffset(SrcReg, Op->Flags, X86Tables::DecodeFlags::FLAG_DS_PREFIX);
++    Ref RDI = AppendSegmentOffset(DstReg, 0, X86Tables::DecodeFlags::FLAG_ES_PREFIX, true);
+ 
+     if (CTX->IsMemcpyAtomicTSOEnabled()) {
+       auto Src = _LoadMemGPRAutoTSO(Size, RSI, Size);
+@@ -3713,14 +3796,65 @@ void OpDispatchBuilder::MOVSOp(OpcodeArgs) {
+     }
+ 
+     // The pointers move without the segment bases the addresses added.
+-    StoreGPRRegister(X86State::REG_RSI, OffsetByDir(LoadGPRRegister(X86State::REG_RSI), IR::OpSizeToSize(Size)));
+-    StoreGPRRegister(X86State::REG_RDI, OffsetByDir(LoadGPRRegister(X86State::REG_RDI), IR::OpSizeToSize(Size)));
++    StoreGPRResultWithZExtSemantics(X86State::REG_RSI, OffsetByDir(SrcReg, IR::OpSizeToSize(Size)), AddrSize);
++    StoreGPRResultWithZExtSemantics(X86State::REG_RDI, OffsetByDir(DstReg, IR::OpSizeToSize(Size)), AddrSize);
++  }
++}
++
++void OpDispatchBuilder::BeginImage(X86Tables::DecodedOp Op, const X86Tables::DecodedOperand& Operand) {
++  if (Op->Flags & FEXCore::X86Tables::DecodeFlags::FLAG_ADDRESS_SIZE) {
++    NarrowImageOp = Op;
++    NarrowImageOperand = &Operand;
++  }
++}
++
++void OpDispatchBuilder::EndImage() {
++  NarrowImageOp = {};
++  NarrowImageOperand = nullptr;
++}
++
++Ref OpDispatchBuilder::NarrowField(Ref Field) {
++  const auto Op = NarrowImageOp;
++  const auto AddrSize = GetStringOpSize(Op);
++  Ref Offset = LoadSourceGPR(Op, *NarrowImageOperand, Op->Flags, {.LoadData = false});
++  Offset = Add(std::max(OpSize::i32Bit, AddrSize), Offset, Field);
++  if (AddrSize == OpSize::i16Bit) {
++    Offset = _Bfe(OpSize::i32Bit, 16, 0, Offset);
++  }
++  return AppendSegmentOffset(Offset, Op->Flags, EmbedderDefaultSegment(*NarrowImageOperand));
++}
++
++OpDispatchBuilder::ImageRef OpDispatchBuilder::ImageAt(Ref Start, uint32_t Field) {
++  if (NarrowImageOperand) {
++    return {NarrowField(Constant(Field)), Invalid()};
++  }
++  return {Start, Constant(Field)};
++}
++
++void OpDispatchBuilder::ImageProbe(Ref Start, uint32_t Bytes) {
++  if (NarrowImageOperand) {
++    // An image is shorter than a page: its first and last byte are on every
++    // page it reaches.
++    _EmbedderProbe(Start, 1);
++    _EmbedderProbe(NarrowField(Constant(Bytes - 1)), 1);
++    return;
+   }
++  _EmbedderProbe(Start, Bytes);
++}
++
++OpDispatchBuilder::RefPair OpDispatchBuilder::LoadImagePairFPR(Ref Start, uint32_t Field) {
++  if (NarrowImageOperand) {
++    return {
++      .Low = _LoadMemFPR(OpSize::i128Bit, NarrowField(Constant(Field)), OpSize::i8Bit),
++      .High = _LoadMemFPR(OpSize::i128Bit, NarrowField(Constant(Field + 16)), OpSize::i8Bit),
++    };
++  }
++  return LoadMemPairFPR(OpSize::i128Bit, Start, Field);
+ }
+ 
+ IR::OpSize OpDispatchBuilder::GetStringOpSize(X86Tables::DecodedOp Op) const {
+-  LOGMAN_THROW_A_FMT(Is64BitMode || !(Op->Flags & FEXCore::X86Tables::DecodeFlags::FLAG_ADDRESS_SIZE), "Invalid modifier on 32bit address");
+-  return !Is64BitMode || (Op->Flags & FEXCore::X86Tables::DecodeFlags::FLAG_ADDRESS_SIZE) ? OpSize::i32Bit : OpSize::i64Bit;
++  const auto GPRSize = GetGPROpSize();
++  return (Op->Flags & FEXCore::X86Tables::DecodeFlags::FLAG_ADDRESS_SIZE) ? (GPRSize >> 1) : GPRSize;
+ }
+ 
+ // 1 when Value is zero and 0 when it is not, and the reverse, without
+@@ -3734,12 +3868,6 @@ Ref OpDispatchBuilder::NonZero01(Ref Value) {
+ }
+ 
+ void OpDispatchBuilder::CMPSOp(OpcodeArgs) {
+-  if (!Is64BitMode && (Op->Flags & FEXCore::X86Tables::DecodeFlags::FLAG_ADDRESS_SIZE)) {
+-    LogMan::Msg::EFmt("CMPSOp: Address size override (0x67) not supported in 32-bit mode (OP: 0x{:04X}).", Op->OP);
+-    DecodeFailure = true;
+-    return;
+-  }
+-
+   const auto Size = OpSizeFromSrc(Op);
+   OpSize AddrSize = GetStringOpSize(Op);
+ 
+@@ -3782,7 +3910,7 @@ void OpDispatchBuilder::CMPSOp(OpcodeArgs) {
+     const bool REPE = Op->Flags & FEXCore::X86Tables::DecodeFlags::FLAG_REP_PREFIX;
+ 
+     // If rcx = 0, skip the whole loop.
+-    Ref Counter = LoadGPRRegister(X86State::REG_RCX);
++    Ref Counter = LoadGPRRegister(X86State::REG_RCX, AddrSize);
+     auto OuterJump = CondJump(Counter, CondClass::EQ);
+ 
+     auto BeforeLoop = CreateNewCodeBlockAfter(GetCurrentBlock());
+@@ -3810,10 +3938,10 @@ void OpDispatchBuilder::CMPSOp(OpcodeArgs) {
+       _StoreContextGPR(OpSize::i64Bit, Src1, EmbedderStringOperands);
+       _StoreContextGPR(OpSize::i64Bit, Src2, EmbedderStringOperands + 8);
+ 
+-      Ref TailCounter = Sub(OpSize::i64Bit, LoadGPRRegister(X86State::REG_RCX), 1);
+-      StoreGPRRegister(X86State::REG_RCX, TailCounter);
++      Ref TailCounter = Sub(OpSize::i64Bit, LoadGPRRegister(X86State::REG_RCX, AddrSize), 1);
++      StoreGPRResultWithZExtSemantics(X86State::REG_RCX, TailCounter, AddrSize);
+ 
+-      Dest_RDI = Add(AddrSize, Src_RDI, PtrDir * static_cast<int32_t>(IR::OpSizeToSize(Size)));
++      Dest_RDI = Add(std::max(OpSize::i32Bit, AddrSize), Src_RDI, PtrDir * static_cast<int32_t>(IR::OpSizeToSize(Size)));
+       if (Is64BitMode && AddrSize == OpSize::i32Bit) {
+         Dest_RDI = _Bfe(OpSize::i64Bit, 32, 0, Dest_RDI);
+         StoreGPRRegister(X86State::REG_RDI, Dest_RDI);
+@@ -3821,7 +3949,7 @@ void OpDispatchBuilder::CMPSOp(OpcodeArgs) {
+         StoreGPRRegister(X86State::REG_RDI, Dest_RDI, AddrSize);
+       }
+ 
+-      Dest_RSI = Add(AddrSize, Src_RSI, PtrDir * static_cast<int32_t>(IR::OpSizeToSize(Size)));
++      Dest_RSI = Add(std::max(OpSize::i32Bit, AddrSize), Src_RSI, PtrDir * static_cast<int32_t>(IR::OpSizeToSize(Size)));
+       if (Is64BitMode && AddrSize == OpSize::i32Bit) {
+         Dest_RSI = _Bfe(OpSize::i64Bit, 32, 0, Dest_RSI);
+         StoreGPRRegister(X86State::REG_RSI, Dest_RSI);
+@@ -3862,7 +3990,7 @@ void OpDispatchBuilder::CMPSOp(OpcodeArgs) {
+     bool REPE = Op->Flags & FEXCore::X86Tables::DecodeFlags::FLAG_REP_PREFIX;
+ 
+     // If rcx = 0, skip the whole loop.
+-    Ref Counter = LoadGPRRegister(X86State::REG_RCX);
++    Ref Counter = LoadGPRRegister(X86State::REG_RCX, AddrSize);
+     auto OuterJump = CondJump(Counter, CondClass::EQ);
+ 
+     auto BeforeLoop = CreateNewCodeBlockAfter(GetCurrentBlock());
+@@ -3895,15 +4023,15 @@ void OpDispatchBuilder::CMPSOp(OpcodeArgs) {
+         StoreRegister(Core::CPUState::PF_AS_GREG, false, Src1);
+         StoreRegister(Core::CPUState::AF_AS_GREG, false, Src2);
+ 
+-        Ref TailCounter = LoadGPRRegister(X86State::REG_RCX);
++        Ref TailCounter = LoadGPRRegister(X86State::REG_RCX, AddrSize);
+ 
+         // Decrement counter
+         TailCounter = SubWithFlags(OpSize::i64Bit, TailCounter, 1);
+ 
+         // Store the counter since we don't have phis
+-        StoreGPRRegister(X86State::REG_RCX, TailCounter);
++        StoreGPRResultWithZExtSemantics(X86State::REG_RCX, TailCounter, AddrSize);
+ 
+-        Dest_RDI = Add(AddrSize, Src_RDI, PtrDir * static_cast<int32_t>(IR::OpSizeToSize(Size)));
++        Dest_RDI = Add(std::max(OpSize::i32Bit, AddrSize), Src_RDI, PtrDir * static_cast<int32_t>(IR::OpSizeToSize(Size)));
+         if (Is64BitMode && AddrSize == OpSize::i32Bit) {
+           Dest_RDI = _Bfe(OpSize::i64Bit, 32, 0, Dest_RDI);
+           StoreGPRRegister(X86State::REG_RDI, Dest_RDI);
+@@ -3911,7 +4039,7 @@ void OpDispatchBuilder::CMPSOp(OpcodeArgs) {
+           StoreGPRRegister(X86State::REG_RDI, Dest_RDI, AddrSize);
+         }
+ 
+-        Dest_RSI = Add(AddrSize, Src_RSI, PtrDir * static_cast<int32_t>(IR::OpSizeToSize(Size)));
++        Dest_RSI = Add(std::max(OpSize::i32Bit, AddrSize), Src_RSI, PtrDir * static_cast<int32_t>(IR::OpSizeToSize(Size)));
+         if (Is64BitMode && AddrSize == OpSize::i32Bit) {
+           Dest_RSI = _Bfe(OpSize::i64Bit, 32, 0, Dest_RSI);
+           StoreGPRRegister(X86State::REG_RSI, Dest_RSI);
+@@ -3955,12 +4083,6 @@ void OpDispatchBuilder::CMPSOp(OpcodeArgs) {
+ }
+ 
+ void OpDispatchBuilder::LODSOp(OpcodeArgs) {
+-  if (!Is64BitMode && (Op->Flags & FEXCore::X86Tables::DecodeFlags::FLAG_ADDRESS_SIZE)) {
+-    LogMan::Msg::EFmt("LODSOp: Address size override (0x67) not supported in 32-bit mode (OP: 0x{:04X}).", Op->OP);
+-    DecodeFailure = true;
+-    return;
+-  }
+-
+   const auto Size = OpSizeFromSrc(Op);
+   OpSize AddrSize = GetStringOpSize(Op);
+ 
+@@ -4000,7 +4122,7 @@ void OpDispatchBuilder::LODSOp(OpcodeArgs) {
+       SetCurrentCodeBlock(LoopStart);
+       StartNewBlock();
+ 
+-      Ref Counter = LoadGPRRegister(X86State::REG_RCX);
++      Ref Counter = LoadGPRRegister(X86State::REG_RCX, AddrSize);
+ 
+       // Can we end the block?
+ 
+@@ -4021,17 +4143,17 @@ void OpDispatchBuilder::LODSOp(OpcodeArgs) {
+ 
+         StoreGPRResultWithZExtSemantics(X86State::REG_RAX, Src, Size);
+ 
+-        Ref TailCounter = LoadGPRRegister(X86State::REG_RCX);
++        Ref TailCounter = LoadGPRRegister(X86State::REG_RCX, AddrSize);
+         Ref TailDest_RSI = LoadGPRRegister(X86State::REG_RSI);
+ 
+         // Decrement counter
+         TailCounter = Sub(OpSize::i64Bit, TailCounter, 1);
+ 
+         // Store the counter since we don't have phis
+-        StoreGPRRegister(X86State::REG_RCX, TailCounter);
++        StoreGPRResultWithZExtSemantics(X86State::REG_RCX, TailCounter, AddrSize);
+ 
+         // Offset the pointer
+-        TailDest_RSI = Add(AddrSize, TailDest_RSI, PtrDir * static_cast<int32_t>(IR::OpSizeToSize(Size)));
++        TailDest_RSI = Add(std::max(OpSize::i32Bit, AddrSize), TailDest_RSI, PtrDir * static_cast<int32_t>(IR::OpSizeToSize(Size)));
+         if (Is64BitMode && AddrSize == OpSize::i32Bit) {
+           TailDest_RSI = _Bfe(OpSize::i64Bit, 32, 0, TailDest_RSI);
+           StoreGPRRegister(X86State::REG_RSI, TailDest_RSI);
+@@ -4052,12 +4174,6 @@ void OpDispatchBuilder::LODSOp(OpcodeArgs) {
+ }
+ 
+ void OpDispatchBuilder::SCASOp(OpcodeArgs) {
+-  if (!Is64BitMode && (Op->Flags & FEXCore::X86Tables::DecodeFlags::FLAG_ADDRESS_SIZE)) {
+-    LogMan::Msg::EFmt("SCASOp: Address size override (0x67) not supported in 32-bit mode (OP: 0x{:04X}).", Op->OP);
+-    DecodeFailure = true;
+-    return;
+-  }
+-
+   const auto Size = OpSizeFromSrc(Op);
+   OpSize AddrSize = GetStringOpSize(Op);
+   const bool Repeat = (Op->Flags & (FEXCore::X86Tables::DecodeFlags::FLAG_REPNE_PREFIX | FEXCore::X86Tables::DecodeFlags::FLAG_REP_PREFIX)) != 0;
+@@ -4087,7 +4203,7 @@ void OpDispatchBuilder::SCASOp(OpcodeArgs) {
+     const bool REPE = Op->Flags & FEXCore::X86Tables::DecodeFlags::FLAG_REP_PREFIX;
+ 
+     // If rcx = 0, skip the whole loop.
+-    Ref Counter = LoadGPRRegister(X86State::REG_RCX);
++    Ref Counter = LoadGPRRegister(X86State::REG_RCX, AddrSize);
+     auto OuterJump = CondJump(Counter, CondClass::EQ);
+ 
+     auto BeforeLoop = CreateNewCodeBlockAfter(GetCurrentBlock());
+@@ -4111,10 +4227,10 @@ void OpDispatchBuilder::SCASOp(OpcodeArgs) {
+ 
+       _StoreContextGPR(OpSize::i64Bit, Src2, EmbedderStringOperands);
+ 
+-      Ref TailCounter = Sub(OpSize::i64Bit, LoadGPRRegister(X86State::REG_RCX), 1);
+-      StoreGPRRegister(X86State::REG_RCX, TailCounter);
++      Ref TailCounter = Sub(OpSize::i64Bit, LoadGPRRegister(X86State::REG_RCX, AddrSize), 1);
++      StoreGPRResultWithZExtSemantics(X86State::REG_RCX, TailCounter, AddrSize);
+ 
+-      Ref TailDest_RDI = Add(AddrSize, Src_RDI, Dir * static_cast<int32_t>(IR::OpSizeToSize(Size)));
++      Ref TailDest_RDI = Add(std::max(OpSize::i32Bit, AddrSize), Src_RDI, Dir * static_cast<int32_t>(IR::OpSizeToSize(Size)));
+       if (Is64BitMode && AddrSize == OpSize::i32Bit) {
+         TailDest_RDI = _Bfe(OpSize::i64Bit, 32, 0, TailDest_RDI);
+         StoreGPRRegister(X86State::REG_RDI, TailDest_RDI);
+@@ -4162,7 +4278,7 @@ void OpDispatchBuilder::SCASOp(OpcodeArgs) {
+       SetCurrentCodeBlock(LoopStart);
+       StartNewBlock();
+ 
+-      Ref Counter = LoadGPRRegister(X86State::REG_RCX);
++      Ref Counter = LoadGPRRegister(X86State::REG_RCX, AddrSize);
+ 
+       // Can we end the block?
+       // We leave if RCX = 0
+@@ -4187,16 +4303,16 @@ void OpDispatchBuilder::SCASOp(OpcodeArgs) {
+         // Calculate flags early.
+         CalculateDeferredFlags();
+ 
+-        Ref TailCounter = LoadGPRRegister(X86State::REG_RCX);
++        Ref TailCounter = LoadGPRRegister(X86State::REG_RCX, AddrSize);
+         Ref Src_RDI_Tail = LoadGPRRegister(X86State::REG_RDI, AddrSize);
+ 
+         // Decrement counter
+         TailCounter = Sub(OpSize::i64Bit, TailCounter, 1);
+ 
+         // Store the counter since we don't have phis
+-        StoreGPRRegister(X86State::REG_RCX, TailCounter);
++        StoreGPRResultWithZExtSemantics(X86State::REG_RCX, TailCounter, AddrSize);
+ 
+-        Ref TailDest_RDI = Add(AddrSize, Src_RDI_Tail, Dir * static_cast<int32_t>(IR::OpSizeToSize(Size)));
++        Ref TailDest_RDI = Add(std::max(OpSize::i32Bit, AddrSize), Src_RDI_Tail, Dir * static_cast<int32_t>(IR::OpSizeToSize(Size)));
+         if (Is64BitMode && AddrSize == OpSize::i32Bit) {
+           TailDest_RDI = _Bfe(OpSize::i64Bit, 32, 0, TailDest_RDI);
+           StoreGPRRegister(X86State::REG_RDI, TailDest_RDI);
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
+index b803d82e31ac7b53fe8e258a664b7daa7b8b4755..f8ac38e04a06f02fc478b85f854820422ac4c7ea 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
+@@ -912,6 +912,9 @@ public:
+     Ref BaseAddr;
+     int32_t Displacement;
+     uint8_t Scale;
++    // The indexes are whole offsets already truncated at the address size, so
++    // the address-size prefix no longer applies to their sum with BaseAddr.
++    bool Truncated {};
+   };
+ 
+   RefVSIB LoadVSIB(const X86Tables::DecodedOp& Op, const X86Tables::DecodedOperand& Operand, uint32_t Flags);
+@@ -1602,6 +1605,8 @@ private:
+   void EmbedderCacheLineProbe(Ref Addr);
+   // Embedded: MASKMOVQ and MASKMOVDQU write checks, in x86's order.
+   void EmbedderProbeMaskedBytes(Ref Addr, IR::OpSize Size);
++  // MASKMOVDQU under the address-size prefix.
++  void MaskedMoveAtAddressSize(X86Tables::DecodedOp Op, Ref Mask, Ref Source);
+   // The operands of the last element of an embedded repeated compare, which
+   // wait in the frame until the loop sets the flags.
+   static constexpr auto EmbedderStringOperands = offsetof(FEXCore::Core::CpuStateFrame, Embedder.StringOperands);
+@@ -1659,6 +1664,23 @@ private:
+   void SaveAVXState(Ref MemBase);
+ 
+   void XRstorOpImpl(OpcodeArgs);
++  // Under the address-size prefix every field of a state image takes its own
++  // offset at the address size. Set while such an instruction translates.
++  X86Tables::DecodedOp NarrowImageOp {};
++  const X86Tables::DecodedOperand* NarrowImageOperand {};
++  void BeginImage(X86Tables::DecodedOp Op, const X86Tables::DecodedOperand& Operand);
++  void EndImage();
++  struct ImageRef {
++    Ref Base, Index;
++  };
++  // A field's linear address under the prefix.
++  Ref NarrowField(Ref Field);
++  // A field's base and offset operands, given the image's linear start.
++  ImageRef ImageAt(Ref Start, uint32_t Field);
++  // Reads the image's pages ahead of loading any of it.
++  void ImageProbe(Ref Start, uint32_t Bytes);
++  RefPair LoadImagePairFPR(Ref Start, uint32_t Field);
++
+   void RestoreX87State(OpcodeArgs, Ref MemBase);
+   void RestoreSSEState(Ref MemBase);
+   void RestoreMXCSRState(Ref MXCSR);
+@@ -1841,9 +1863,14 @@ private:
+     return IR::SizeToOpSize(GetSrcSize(Op));
+   }
+ 
++  // The address size: the mode's, or with the address-size prefix the one half
++  // as wide. It selects an implicit operand's count and pointers.
+   [[nodiscard]]
+   IR::OpSize GetStringOpSize(X86Tables::DecodedOp Op) const;
+ 
++  // A repeated MOVS or STOS under the address-size prefix.
++  void RepeatAtAddressSize(X86Tables::DecodedOp Op, bool Move);
++
+   // Set flag tracking to prepare for an operation that directly writes NZCV.
+   void HandleNZCVWrite() {
+     CachedNZCV = nullptr;
+@@ -2810,7 +2837,16 @@ private:
+     return LoadMemPair(RegClass::FPR, Size, Base, Offset);
+   }
+ 
++  // The whole address of an operand whose address size is narrower than the
++  // mode's. An operand's parts run on from it, outside the address size.
++  AddressMode WholeAddress(const AddressMode& A) {
++    return {.Base = LoadEffectiveAddress(this, A, GetGPROpSize(), true, false), .AddrSize = GetGPROpSize(), .NonTSO = A.NonTSO};
++  }
++
+   RefPair _LoadMemPairAutoTSO(RegClass Class, OpSize Size, const AddressMode& A, OpSize Align = OpSize::i8Bit) {
++    if (A.AddrSize < GetGPROpSize()) {
++      return _LoadMemPairAutoTSO(Class, Size, WholeAddress(A), Align);
++    }
+     const bool AtomicTSO = IsTSOEnabled(Class) && !A.NonTSO;
+ 
+     // Use ldp if possible, otherwise fallback on two loads.
+@@ -2849,6 +2885,9 @@ private:
+   }
+ 
+   void _StoreMemPairAutoTSO(RegClass Class, OpSize Size, const AddressMode& A, Ref Value1, Ref Value2, OpSize Align = OpSize::i8Bit) {
++    if (A.AddrSize < GetGPROpSize()) {
++      return _StoreMemPairAutoTSO(Class, Size, WholeAddress(A), Value1, Value2, Align);
++    }
+     const auto SizeInt = IR::OpSizeToSize(Size);
+     const bool AtomicTSO = IsTSOEnabled(Class) && !A.NonTSO;
+ 
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/AVX_128.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/AVX_128.cpp
+index 840919bef5ee2cf8312ec4348c89f3eaf156d9bc..dda18c14c6c398ff37c4f848b5071d0862893516 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/AVX_128.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/AVX_128.cpp
+@@ -1732,8 +1732,13 @@ void OpDispatchBuilder::AVX128_MASKMOV(OpcodeArgs) {
+   // Vector that will overwrite byte elements.
+   auto VectorSrc = AVX128_LoadSource_WithOpSize(Op, Op->Dest, Op->Flags, !Is128Bit);
+ 
++  if (Size == OpSize::i128Bit && (Op->Flags & X86Tables::DecodeFlags::FLAG_ADDRESS_SIZE)) {
++    MaskedMoveAtAddressSize(Op, MaskSrc.Low, VectorSrc.Low);
++    return;
++  }
++
+   // RDI source (DS prefix by default)
+-  auto MemDest = MakeSegmentAddress(X86State::REG_RDI, Op->Flags, X86Tables::DecodeFlags::FLAG_DS_PREFIX);
++  auto MemDest = AppendSegmentOffset(LoadGPRRegister(X86State::REG_RDI, GetStringOpSize(Op)), Op->Flags, X86Tables::DecodeFlags::FLAG_DS_PREFIX);
+   EmbedderProbeMaskedBytes(MemDest, Size);
+ 
+   Ref XMMReg = _LoadMemFPR(Size, MemDest, OpSize::i8Bit);
+@@ -1788,7 +1793,7 @@ void OpDispatchBuilder::AVX128_RestoreAVXState(Ref MemBase) {
+   const auto NumRegs = Is64BitMode ? 16U : 8U;
+ 
+   for (uint32_t i = 0; i < NumRegs; i += 2) {
+-    auto YMMHRegs = LoadMemPairFPR(OpSize::i128Bit, MemBase, i * 16 + 576);
++    auto YMMHRegs = LoadImagePairFPR(MemBase, i * 16 + 576);
+ 
+     AVX128_StoreXMMRegister(i, YMMHRegs.Low, true);
+     AVX128_StoreXMMRegister(i + 1, YMMHRegs.High, true);
+@@ -2194,7 +2199,7 @@ OpDispatchBuilder::RefPair OpDispatchBuilder::AVX128_VPGatherImpl(OpcodeArgs, Op
+   }
+ 
+   const auto GPRSize = GetGPROpSize();
+-  auto AddrSize = (Op->Flags & X86Tables::DecodeFlags::FLAG_ADDRESS_SIZE) != 0 ? (GPRSize >> 1) : GPRSize;
++  auto AddrSize = !VSIB.Truncated && (Op->Flags & X86Tables::DecodeFlags::FLAG_ADDRESS_SIZE) != 0 ? (GPRSize >> 1) : GPRSize;
+ 
+   RefPair Result {};
+   ///< Calculate the low-half.
+@@ -2281,7 +2286,7 @@ OpDispatchBuilder::RefPair OpDispatchBuilder::AVX128_VPGatherQPSImpl(OpcodeArgs,
+   RefPair Result {};
+ 
+   const auto GPRSize = GetGPROpSize();
+-  auto AddrSize = (Op->Flags & X86Tables::DecodeFlags::FLAG_ADDRESS_SIZE) != 0 ? (GPRSize >> 1) : GPRSize;
++  auto AddrSize = !VSIB.Truncated && (Op->Flags & X86Tables::DecodeFlags::FLAG_ADDRESS_SIZE) != 0 ? (GPRSize >> 1) : GPRSize;
+ 
+   ///< Calculate the low-half.
+   Result.Low =
+@@ -2311,7 +2316,14 @@ void OpDispatchBuilder::AVX128_VPGATHER(OpcodeArgs, OpSize AddrElementSize) {
+   const bool NeedsHighAddrBytes = NumAddrElementBytes > IR::OpSizeToSize(OpSize::i128Bit);
+ 
+   auto Dest = AVX128_LoadSource_WithOpSize(Op, Op->Dest, Op->Flags, !Is128Bit);
+-  auto VSIB = AVX128_LoadVSIB(Op, Op->Src[0], Op->Flags, NeedsHighAddrBytes);
++  // In long mode the address-size prefix truncates each element's offset ahead
++  // of FS's or GS's base, so the base stays apart from the offsets.
++  Ref Segment {};
++  if (Is64BitMode && (Op->Flags & X86Tables::DecodeFlags::FLAG_ADDRESS_SIZE)) {
++    Segment = GetSegment(Op->Flags);
++  }
++  const auto VSIBFlags = Segment ? Op->Flags & ~X86Tables::DecodeFlags::FLAG_SEGMENTS : Op->Flags;
++  auto VSIB = AVX128_LoadVSIB(Op, Op->Src[0], VSIBFlags, NeedsHighAddrBytes);
+   auto Mask = AVX128_LoadSource_WithOpSize(Op, Op->Src[1], Op->Flags, !Is128Bit);
+ 
+   // Check if the mask was computed from a self comparison, which indicates an all-ones mask.
+@@ -2335,7 +2347,50 @@ void OpDispatchBuilder::AVX128_VPGATHER(OpcodeArgs, OpSize AddrElementSize) {
+     CTX->HostFeatures.SupportsSVE128() && AddrElementSize == OpSize::i32Bit && ElementLoadSize == OpSize::i32Bit && NeedsSVEScale;
+ 
+   RefPair Result {};
+-  if (NeedsExplicitSVEPath) {
++  if (Segment) {
++    Ref Start = VSIB.BaseAddr;
++    if (VSIB.Displacement) {
++      Start = Start ? Add(OpSize::i64Bit, Start, VSIB.Displacement) : Constant(VSIB.Displacement);
++    }
++    Ref StartVector = Start ? _VDupFromGPR(OpSize::i128Bit, OpSize::i64Bit, Start) : LoadZeroVector(OpSize::i128Bit);
++    Ref Low32 = _VDupFromGPR(OpSize::i128Bit, OpSize::i64Bit, Constant(0xFFFF'FFFFULL));
++    const uint32_t Shift = FEXCore::ilog2(VSIB.Scale);
++
++    // Two offsets to a vector: the scaled index and the start, truncated.
++    const auto Offsets = [this, StartVector, Low32](Ref Scaled) -> Ref {
++      return _VAnd(OpSize::i128Bit, _VAdd(OpSize::i128Bit, OpSize::i64Bit, Scaled, StartVector), Low32);
++    };
++    const auto Scaled64 = [this, Shift](Ref Index) -> Ref {
++      return Shift ? _VShlI(OpSize::i128Bit, OpSize::i64Bit, Index, Shift) : Index;
++    };
++    const auto Gather = [Segment](Ref Low, Ref High) {
++      return RefVSIB {.Low = Low, .High = High, .BaseAddr = Segment, .Displacement = 0, .Scale = 1, .Truncated = true};
++    };
++
++    Ref First {}, Second = Invalid();
++    if (AddrElementSize == OpSize::i32Bit) {
++      First = Offsets(_VSSHLL(OpSize::i128Bit, OpSize::i32Bit, VSIB.Low, Shift));
++      Second = Offsets(_VSSHLL2(OpSize::i128Bit, OpSize::i32Bit, VSIB.Low, Shift));
++    } else {
++      First = Offsets(Scaled64(VSIB.Low));
++      if (NeedsHighAddrBytes) {
++        Second = Offsets(Scaled64(VSIB.High));
++      }
++    }
++
++    if (ElementLoadSize == OpSize::i64Bit) {
++      Result = AVX128_VPGatherImpl(Op, Size, ElementLoadSize, OpSize::i64Bit, Dest, Mask, Gather(First, Is128Bit ? Invalid() : Second),
++                                   MaskAllOnesLow, MaskAllOnesHigh);
++    } else {
++      Result = AVX128_VPGatherQPSImpl(Op, Dest.Low, Mask.Low, Gather(First, Second), MaskAllOnesLow);
++      if (AddrElementSize == OpSize::i32Bit && NeedsHighAddrBytes) {
++        Ref Third = Offsets(_VSSHLL(OpSize::i128Bit, OpSize::i32Bit, VSIB.High, Shift));
++        Ref Fourth = Offsets(_VSSHLL2(OpSize::i128Bit, OpSize::i32Bit, VSIB.High, Shift));
++        auto Res = AVX128_VPGatherQPSImpl(Op, Dest.High, Mask.High, Gather(Third, Fourth), MaskAllOnesHigh);
++        Result.High = Res.Low;
++      }
++    }
++  } else if (NeedsExplicitSVEPath) {
+     // Special case for VGATHERDPS/VPGATHERDD (32-bit addresses loading 32-bit elements) that can't use the SVE codepath.
+     // The problem is due to the scale not matching SVE limitations, we need to prescale the addresses to be 64-bit.
+     auto ScaleVSIBHalf = [this](Ref VSIB, Ref BaseAddr, int32_t Displacement, uint8_t Scale) -> RefVSIB {
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
+index 8cd99456437a35da3c3a074e949381ccfca34072..e9e9887d177c0cc1d4253418d7ae6891aea758bb 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
+@@ -3054,6 +3054,30 @@ void OpDispatchBuilder::EmbedderProbeMaskedBytes(Ref Addr, IR::OpSize Size) {
+   _EmbedderProbe(Addr, 8, true);
+ }
+ 
++// Under the address-size prefix MASKMOVDQU's operand is two quadwords, the
++// second at the first's offset plus eight at the address size. Each runs on
++// from where it starts.
++void OpDispatchBuilder::MaskedMoveAtAddressSize(OpcodeArgs, Ref Mask, Ref Source) {
++  const auto AddrSize = GetStringOpSize(Op);
++  Ref Offset = LoadGPRRegister(X86State::REG_RDI, AddrSize);
++  Ref HighOffset = Add(std::max(OpSize::i32Bit, AddrSize), Offset, 8);
++  if (AddrSize == OpSize::i16Bit) {
++    HighOffset = _Bfe(OpSize::i32Bit, 16, 0, HighOffset);
++  }
++  Ref Low = AppendSegmentOffset(Offset, Op->Flags, X86Tables::DecodeFlags::FLAG_DS_PREFIX);
++  Ref High = AppendSegmentOffset(HighOffset, Op->Flags, X86Tables::DecodeFlags::FLAG_DS_PREFIX);
++  if (CTX->Embedded) {
++    _EmbedderProbe(High, 8, true);
++    _EmbedderProbe(Low, 8, true);
++  }
++  Ref LowValue = _VBSL(OpSize::i64Bit, Mask, Source, _LoadMemFPR(OpSize::i64Bit, Low, OpSize::i8Bit));
++  Ref HighMask = _VDupElement(OpSize::i128Bit, OpSize::i64Bit, Mask, 1);
++  Ref HighSource = _VDupElement(OpSize::i128Bit, OpSize::i64Bit, Source, 1);
++  Ref HighValue = _VBSL(OpSize::i64Bit, HighMask, HighSource, _LoadMemFPR(OpSize::i64Bit, High, OpSize::i8Bit));
++  _StoreMemFPR(OpSize::i64Bit, Low, LowValue, OpSize::i8Bit);
++  _StoreMemFPR(OpSize::i64Bit, High, HighValue, OpSize::i8Bit);
++}
++
+ void OpDispatchBuilder::MASKMOVOp(OpcodeArgs) {
+   const auto Size = OpSizeFromSrc(Op);
+ 
+@@ -3064,8 +3088,13 @@ void OpDispatchBuilder::MASKMOVOp(OpcodeArgs) {
+   // Vector that will overwrite byte elements.
+   Ref VectorSrc = LoadSourceFPR(Op, Op->Dest, Op->Flags);
+ 
++  if (Size == OpSize::i128Bit && (Op->Flags & X86Tables::DecodeFlags::FLAG_ADDRESS_SIZE)) {
++    MaskedMoveAtAddressSize(Op, MaskSrc, VectorSrc);
++    return;
++  }
++
+   // RDI source (DS prefix by default)
+-  auto MemDest = MakeSegmentAddress(X86State::REG_RDI, Op->Flags, X86Tables::DecodeFlags::FLAG_DS_PREFIX);
++  auto MemDest = AppendSegmentOffset(LoadGPRRegister(X86State::REG_RDI, GetStringOpSize(Op)), Op->Flags, X86Tables::DecodeFlags::FLAG_DS_PREFIX);
+   EmbedderProbeMaskedBytes(MemDest, Size);
+ 
+   Ref XMMReg = _LoadMemFPR(Size, MemDest, OpSize::i8Bit);
+@@ -3556,17 +3585,20 @@ void OpDispatchBuilder::FXRStoreOp(OpcodeArgs) {
+   EmbedderRequireAlignment(Op, MakeSegmentAddress(Op, Op->Src[0]), 16);
+   Ref Mem = MakeSegmentAddress(Op, Op->Src[0]);
+   EmbedderAlignmentCheck(Mem, 1, true);
++  BeginImage(Op, Op->Src[0]);
+   if (CTX->Embedded) {
+     // The whole area is read before any of it is loaded.
+-    _EmbedderProbe(Mem, 512);
++    ImageProbe(Mem, 512);
+   }
+ 
+-  Ref MXCSR = _LoadMemGPR(OpSize::i32Bit, Mem, Constant(24), OpSize::i32Bit, MemOffsetType::SXTX, 1);
++  const auto [MXCSRBase, MXCSRIndex] = ImageAt(Mem, 24);
++  Ref MXCSR = _LoadMemGPR(OpSize::i32Bit, MXCSRBase, MXCSRIndex, OpSize::i32Bit, MemOffsetType::SXTX, 1);
+   EmbedderCheckMXCSR(MXCSR);
+ 
+   RestoreX87State(Op, Mem);
+   RestoreSSEState(Mem);
+   RestoreMXCSRState(MXCSR);
++  EndImage();
+   EmbedderFPModeCheck(Op);
+ }
+ 
+@@ -3574,16 +3606,19 @@ void OpDispatchBuilder::XRstorOpImpl(OpcodeArgs) {
+   const auto OpSize = GetGPROpSize();
+   EmbedderRequireAlignment(Op, XSaveBase(Op), 64);
+   EmbedderAlignmentCheck(XSaveBase(Op), 1, true);
++  BeginImage(Op, Op->Dest);
+   if (CTX->Embedded) {
+     // XRSTOR reads the legacy area and the header, and the AVX state when
+     // RFBM selects it, before it loads any of them or checks MXCSR. RFBM is
+     // EAX masked by XCR0, whose bits are the x87, SSE and, with AVX, AVX
+     // components.
+     Ref Base = XSaveBase(Op);
+-    _EmbedderProbe(Base, 576);
++    ImageProbe(Base, 576);
+     if (CTX->HostFeatures.SupportsAVX()) {
+       Ref AVXBytes = _Lshl(OpSize::i64Bit, _And(OpSize::i64Bit, LoadGPRRegister(X86State::REG_RAX), Constant(4)), Constant(6));
+-      _EmbedderProbe(Add(OpSize::i64Bit, _Add(OpSize::i64Bit, Base, AVXBytes), 575), 1);
++      Ref Last = NarrowImageOperand ? NarrowField(Add(OpSize::i64Bit, AVXBytes, 575)) :
++                                      Add(OpSize::i64Bit, _Add(OpSize::i64Bit, Base, AVXBytes), 575);
++      _EmbedderProbe(Last, 1);
+     }
+ 
+     // The image's MXCSR is checked, whatever XSTATE_BV says, whenever RFBM
+@@ -3594,7 +3629,8 @@ void OpDispatchBuilder::XRstorOpImpl(OpcodeArgs) {
+     if (CTX->HostFeatures.SupportsAVX()) {
+       Selected = _Lshr(OpSize::i32Bit, _Add(OpSize::i32Bit, Selected, Constant(3)), Constant(2));
+     }
+-    EmbedderCheckMXCSR(_LoadMemGPR(OpSize::i32Bit, Base, Constant(24), OpSize::i32Bit, MemOffsetType::SXTX, 1), Selected);
++    const auto [MXCSRBase, MXCSRIndex] = ImageAt(Base, 24);
++    EmbedderCheckMXCSR(_LoadMemGPR(OpSize::i32Bit, MXCSRBase, MXCSRIndex, OpSize::i32Bit, MemOffsetType::SXTX, 1), Selected);
+   }
+ 
+   // RFBM selects the components XRSTOR loads. A selected component whose
+@@ -3617,7 +3653,8 @@ void OpDispatchBuilder::XRstorOpImpl(OpcodeArgs) {
+     StartNewBlock();
+ 
+     Ref Base = XSaveBase(Op);
+-    Ref Mask = _LoadMemGPR(OpSize::i64Bit, Base, Constant(512), OpSize::i64Bit, MemOffsetType::SXTX, 1);
++    const auto [HeaderBase, HeaderIndex] = ImageAt(Base, 512);
++    Ref Mask = _LoadMemGPR(OpSize::i64Bit, HeaderBase, HeaderIndex, OpSize::i64Bit, MemOffsetType::SXTX, 1);
+ 
+     Ref BitFlag = _Bfe(OpSize, 1, BitIndex, Mask);
+     auto CondJump_ = CondJump(BitFlag, CondClass::NEQ);
+@@ -3666,7 +3703,8 @@ void OpDispatchBuilder::XRstorOpImpl(OpcodeArgs) {
+     SetTrueJumpTarget(SelectedJump, LoadBlock);
+     SetCurrentCodeBlock(LoadBlock);
+     StartNewBlock();
+-    Ref MXCSR = _LoadMemGPR(OpSize::i32Bit, XSaveBase(Op), Constant(24), OpSize::i32Bit, MemOffsetType::SXTX, 1);
++    const auto [MXCSRBase, MXCSRIndex] = ImageAt(XSaveBase(Op), 24);
++    Ref MXCSR = _LoadMemGPR(OpSize::i32Bit, MXCSRBase, MXCSRIndex, OpSize::i32Bit, MemOffsetType::SXTX, 1);
+     RestoreMXCSRState(MXCSR);
+     auto LoadExitJump = Jump();
+ 
+@@ -3676,6 +3714,7 @@ void OpDispatchBuilder::XRstorOpImpl(OpcodeArgs) {
+     SetCurrentCodeBlock(ExitBlock);
+     StartNewBlock();
+   }
++  EndImage();
+   EmbedderFPModeCheck(Op);
+ }
+ 
+@@ -3687,19 +3726,22 @@ void OpDispatchBuilder::RestoreX87State(OpcodeArgs, Ref MemBase) {
+ 
+   Ref Top {};
+   {
+-    auto NewFSW = _LoadMemGPR(OpSize::i16Bit, MemBase, Constant(2), OpSize::i16Bit, MemOffsetType::SXTX, 1);
++    const auto [Base, Index] = ImageAt(MemBase, 2);
++    auto NewFSW = _LoadMemGPR(OpSize::i16Bit, Base, Index, OpSize::i16Bit, MemOffsetType::SXTX, 1);
+     Top = ReconstructX87StateFromFSW_Helper(NewFSW);
+   }
+ 
+   if (!CTX->Embedded) {
+     auto FIPSize = Op->Flags & X86Tables::DecodeFlags::FLAG_REX_WIDENING ? OpSize::i64Bit : OpSize::i32Bit;
+-    auto FIP = _LoadMemGPR(FIPSize, MemBase, Constant(8), FIPSize, MemOffsetType::SXTX, 1);
++    const auto [Base, Index] = ImageAt(MemBase, 8);
++    auto FIP = _LoadMemGPR(FIPSize, Base, Index, FIPSize, MemOffsetType::SXTX, 1);
+     _StoreContextGPR(OpSize::i64Bit, FIP, offsetof(FEXCore::Core::CPUState, FIP));
+   }
+ 
+   {
+     // Abridged FTW
+-    auto NewFTW = _LoadMemGPR(OpSize::i8Bit, MemBase, Constant(4), OpSize::i8Bit, MemOffsetType::SXTX, 1);
++    const auto [Base, Index] = ImageAt(MemBase, 4);
++    auto NewFTW = _LoadMemGPR(OpSize::i8Bit, Base, Index, OpSize::i8Bit, MemOffsetType::SXTX, 1);
+     _StoreContextGPR(OpSize::i8Bit, NewFTW, offsetof(FEXCore::Core::CPUState, AbridgedFTW));
+   }
+ 
+@@ -3709,7 +3751,8 @@ void OpDispatchBuilder::RestoreX87State(OpcodeArgs, Ref MemBase) {
+   Ref Mask = _VLoadTwoGPRs(low, high);
+   const auto StoreSize = ReducedPrecisionMode ? OpSize::i64Bit : OpSize::i128Bit;
+   for (uint32_t i = 0; i < Core::CPUState::NUM_MMS; ++i) {
+-    Ref Reg = _LoadMemFPR(OpSize::i128Bit, MemBase, Constant(16 * i + 32), OpSize::i8Bit, MemOffsetType::SXTX, 1);
++    const auto [Base, Index] = ImageAt(MemBase, 16 * i + 32);
++    Ref Reg = _LoadMemFPR(OpSize::i128Bit, Base, Index, OpSize::i8Bit, MemOffsetType::SXTX, 1);
+     // Mask off the top bits
+     Reg = _VAnd(OpSize::i128Bit, Reg, Mask);
+     if (ReducedPrecisionMode) {
+@@ -3725,7 +3768,7 @@ void OpDispatchBuilder::RestoreSSEState(Ref MemBase) {
+   const auto NumRegs = Is64BitMode ? 16U : 8U;
+ 
+   for (uint32_t i = 0; i < NumRegs; i += 2) {
+-    auto XMMRegs = LoadMemPairFPR(OpSize::i128Bit, MemBase, i * 16 + 160);
++    auto XMMRegs = LoadImagePairFPR(MemBase, i * 16 + 160);
+ 
+     StoreXMMRegister(i, XMMRegs.Low);
+     StoreXMMRegister(i + 1, XMMRegs.High);
+@@ -3752,7 +3795,7 @@ void OpDispatchBuilder::RestoreAVXState(Ref MemBase) {
+   for (uint32_t i = 0; i < NumRegs; i += 2) {
+     Ref XMMReg0 = LoadXMMRegister(i + 0);
+     Ref XMMReg1 = LoadXMMRegister(i + 1);
+-    auto YMMHRegs = LoadMemPairFPR(OpSize::i128Bit, MemBase, i * 16 + 576);
++    auto YMMHRegs = LoadImagePairFPR(MemBase, i * 16 + 576);
+     StoreXMMRegister(i + 0, _VInsElement(OpSize::i256Bit, OpSize::i128Bit, 1, 0, XMMReg0, YMMHRegs.Low));
+     StoreXMMRegister(i + 1, _VInsElement(OpSize::i256Bit, OpSize::i128Bit, 1, 0, XMMReg1, YMMHRegs.High));
+   }
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87.cpp
+index c79ccd76fdd4495a1371789e5bd721f7aeeaa01d..a3b7095faf2f419b1ebd279eee56c6a14ddeb033 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87.cpp
+@@ -428,41 +428,49 @@ void OpDispatchBuilder::X87FNSTENV(OpcodeArgs) {
+   Mem = AppendSegmentOffset(Mem, Op->Flags);
+   // The image wants the alignment of its fields.
+   EmbedderAlignmentCheck(Mem, IR::OpSizeToSize(Size), true);
++  BeginImage(Op, Op->Dest);
+ 
+   {
+     auto FCW = _LoadContextGPR(OpSize::i16Bit, offsetof(FEXCore::Core::CPUState, FCW));
+     _StoreMemGPR(Size, Mem, FCW, Size);
+   }
+ 
+-  { _StoreMemGPR(Size, ReconstructFSW_Helper(), Mem, Constant(IR::OpSizeToSize(Size) * 1), Size, MemOffsetType::SXTX, 1); }
++  { const auto [Base1, Index1] = ImageAt(Mem, IR::OpSizeToSize(Size) * 1);
++    _StoreMemGPR(Size, ReconstructFSW_Helper(), Base1, Index1, Size, MemOffsetType::SXTX, 1); }
+ 
+   auto ZeroConst = Constant(0);
+ 
+   {
+     // FTW
+-    _StoreMemGPR(Size, GetX87FTW_Helper(), Mem, Constant(IR::OpSizeToSize(Size) * 2), Size, MemOffsetType::SXTX, 1);
++    const auto [Base2, Index2] = ImageAt(Mem, IR::OpSizeToSize(Size) * 2);
++    _StoreMemGPR(Size, GetX87FTW_Helper(), Base2, Index2, Size, MemOffsetType::SXTX, 1);
+   }
+ 
+   {
+     // Instruction Offset
+     auto FIP = CTX->Embedded ? ZeroConst : _LoadContextGPR(OpSize::i64Bit, offsetof(FEXCore::Core::CPUState, FIP));
+-    _StoreMemGPR(Size, FIP, Mem, Constant(IR::OpSizeToSize(Size) * 3), Size, MemOffsetType::SXTX, 1);
++    const auto [Base3, Index3] = ImageAt(Mem, IR::OpSizeToSize(Size) * 3);
++    _StoreMemGPR(Size, FIP, Base3, Index3, Size, MemOffsetType::SXTX, 1);
+   }
+ 
+   {
+     // Instruction CS selector (+ Opcode)
+-    _StoreMemGPR(Size, ZeroConst, Mem, Constant(IR::OpSizeToSize(Size) * 4), Size, MemOffsetType::SXTX, 1);
++    const auto [Base4, Index4] = ImageAt(Mem, IR::OpSizeToSize(Size) * 4);
++    _StoreMemGPR(Size, ZeroConst, Base4, Index4, Size, MemOffsetType::SXTX, 1);
+   }
+ 
+   {
+     // Data pointer offset
+-    _StoreMemGPR(Size, ZeroConst, Mem, Constant(IR::OpSizeToSize(Size) * 5), Size, MemOffsetType::SXTX, 1);
++    const auto [Base5, Index5] = ImageAt(Mem, IR::OpSizeToSize(Size) * 5);
++    _StoreMemGPR(Size, ZeroConst, Base5, Index5, Size, MemOffsetType::SXTX, 1);
+   }
+ 
+   {
+     // Data pointer selector
+-    _StoreMemGPR(Size, ZeroConst, Mem, Constant(IR::OpSizeToSize(Size) * 6), Size, MemOffsetType::SXTX, 1);
++    const auto [Base6, Index6] = ImageAt(Mem, IR::OpSizeToSize(Size) * 6);
++    _StoreMemGPR(Size, ZeroConst, Base6, Index6, Size, MemOffsetType::SXTX, 1);
+   }
++  EndImage();
+ }
+ 
+ Ref OpDispatchBuilder::ReconstructX87StateFromFSW_Helper(Ref FSW) {
+@@ -497,23 +505,27 @@ void OpDispatchBuilder::X87LDENV(OpcodeArgs) {
+   Ref Mem = LoadSourceGPR(Op, Op->Src[0], Op->Flags, {.LoadData = false});
+   Mem = AppendSegmentOffset(Mem, Op->Flags);
+   EmbedderAlignmentCheck(Mem, IR::OpSizeToSize(Size), true);
++  BeginImage(Op, Op->Src[0]);
+   if (CTX->Embedded) {
+     // The whole environment is read before any of it is loaded.
+-    _EmbedderProbe(Mem, Size == OpSize::i16Bit ? 14 : 28);
++    ImageProbe(Mem, Size == OpSize::i16Bit ? 14 : 28);
+   }
+ 
+   auto NewFCW = _LoadMemGPR(OpSize::i16Bit, Mem, OpSize::i16Bit);
+   _StoreContextGPR(OpSize::i16Bit, NewFCW, offsetof(FEXCore::Core::CPUState, FCW));
+ 
+-  Ref MemLocation = Add(OpSize::i64Bit, Mem, IR::OpSizeToSize(Size) * 1);
+-  auto NewFSW = _LoadMemGPR(Size, MemLocation, Size);
++  const auto Field = [this, Mem, Size](unsigned Place) -> Ref {
++    const uint32_t At = IR::OpSizeToSize(Size) * Place;
++    return NarrowImageOperand ? NarrowField(Constant(At)) : Add(OpSize::i64Bit, Mem, At);
++  };
++  auto NewFSW = _LoadMemGPR(Size, Field(1), Size);
+   ReconstructX87StateFromFSW_Helper(NewFSW);
+ 
+   {
+     // FTW
+-    Ref MemLocation = Add(OpSize::i64Bit, Mem, IR::OpSizeToSize(Size) * 2);
+-    SetX87FTW(_LoadMemGPR(Size, MemLocation, Size));
++    SetX87FTW(_LoadMemGPR(Size, Field(2), Size));
+   }
++  EndImage();
+   EmbedderFPModeCheck(Op);
+ }
+ 
+@@ -544,39 +556,46 @@ void OpDispatchBuilder::X87FNSAVE(OpcodeArgs) {
+   // registers, ten bytes each, are part of it.
+   EmbedderAlignmentCheck(Mem, IR::OpSizeToSize(Size), true);
+   Ref Top = GetX87Top();
++  BeginImage(Op, Op->Dest);
+   {
+     auto FCW = _LoadContextGPR(OpSize::i16Bit, offsetof(FEXCore::Core::CPUState, FCW));
+     _StoreMemGPR(Size, Mem, FCW, Size);
+   }
+ 
+-  { _StoreMemGPR(Size, ReconstructFSW_Helper(), Mem, Constant(IR::OpSizeToSize(Size) * 1), Size, MemOffsetType::SXTX, 1); }
++  { const auto [Base1, Index1] = ImageAt(Mem, IR::OpSizeToSize(Size) * 1);
++    _StoreMemGPR(Size, ReconstructFSW_Helper(), Base1, Index1, Size, MemOffsetType::SXTX, 1); }
+ 
+   auto ZeroConst = Constant(0);
+ 
+   {
+     // FTW
+-    _StoreMemGPR(Size, GetX87FTW_Helper(), Mem, Constant(IR::OpSizeToSize(Size) * 2), Size, MemOffsetType::SXTX, 1);
++    const auto [Base2, Index2] = ImageAt(Mem, IR::OpSizeToSize(Size) * 2);
++    _StoreMemGPR(Size, GetX87FTW_Helper(), Base2, Index2, Size, MemOffsetType::SXTX, 1);
+   }
+ 
+   {
+     // Instruction Offset
+     auto FIP = CTX->Embedded ? ZeroConst : _LoadContextGPR(OpSize::i64Bit, offsetof(FEXCore::Core::CPUState, FIP));
+-    _StoreMemGPR(Size, FIP, Mem, Constant(IR::OpSizeToSize(Size) * 3), Size, MemOffsetType::SXTX, 1);
++    const auto [Base3, Index3] = ImageAt(Mem, IR::OpSizeToSize(Size) * 3);
++    _StoreMemGPR(Size, FIP, Base3, Index3, Size, MemOffsetType::SXTX, 1);
+   }
+ 
+   {
+     // Instruction CS selector (+ Opcode)
+-    _StoreMemGPR(Size, ZeroConst, Mem, Constant(IR::OpSizeToSize(Size) * 4), Size, MemOffsetType::SXTX, 1);
++    const auto [Base4, Index4] = ImageAt(Mem, IR::OpSizeToSize(Size) * 4);
++    _StoreMemGPR(Size, ZeroConst, Base4, Index4, Size, MemOffsetType::SXTX, 1);
+   }
+ 
+   {
+     // Data pointer offset
+-    _StoreMemGPR(Size, ZeroConst, Mem, Constant(IR::OpSizeToSize(Size) * 5), Size, MemOffsetType::SXTX, 1);
++    const auto [Base5, Index5] = ImageAt(Mem, IR::OpSizeToSize(Size) * 5);
++    _StoreMemGPR(Size, ZeroConst, Base5, Index5, Size, MemOffsetType::SXTX, 1);
+   }
+ 
+   {
+     // Data pointer selector
+-    _StoreMemGPR(Size, ZeroConst, Mem, Constant(IR::OpSizeToSize(Size) * 6), Size, MemOffsetType::SXTX, 1);
++    const auto [Base6, Index6] = ImageAt(Mem, IR::OpSizeToSize(Size) * 6);
++    _StoreMemGPR(Size, ZeroConst, Base6, Index6, Size, MemOffsetType::SXTX, 1);
+   }
+ 
+   auto SevenConst = Constant(7);
+@@ -586,7 +605,15 @@ void OpDispatchBuilder::X87FNSAVE(OpcodeArgs) {
+     if (ReducedPrecisionMode) {
+       data = _F80CVTTo(data, OpSize::i64Bit);
+     }
+-    _StoreMemFPR(OpSize::i128Bit, data, Mem, Constant((IR::OpSizeToSize(Size) * 7) + (10 * i)), OpSize::i8Bit, MemOffsetType::SXTX, 1);
++    const uint32_t At = (IR::OpSizeToSize(Size) * 7) + (10 * i);
++    if (NarrowImageOperand) {
++      // Sixteen bytes would run past a register that ends at the address
++      // size's end.
++      _StoreMemFPR(OpSize::i64Bit, NarrowField(Constant(At)), data, OpSize::i8Bit);
++      _StoreMemFPR(OpSize::i16Bit, NarrowField(Constant(At + 8)), _VDupElement(OpSize::i128Bit, OpSize::i16Bit, data, 4), OpSize::i8Bit);
++    } else {
++      _StoreMemFPR(OpSize::i128Bit, data, Mem, Constant(At), OpSize::i8Bit, MemOffsetType::SXTX, 1);
++    }
+     Top = _And(OpSize::i32Bit, Add(OpSize::i32Bit, Top, 1), SevenConst);
+   }
+ 
+@@ -598,9 +625,12 @@ void OpDispatchBuilder::X87FNSAVE(OpcodeArgs) {
+   // ST7 broken in to two parts
+   // Lower 64bits [63:0]
+   // upper 16 bits [79:64]
+-  _StoreMemFPR(OpSize::i64Bit, data, Mem, Constant((IR::OpSizeToSize(Size) * 7) + (7 * 10)), OpSize::i8Bit, MemOffsetType::SXTX, 1);
++  const auto [LowBase, LowIndex] = ImageAt(Mem, (IR::OpSizeToSize(Size) * 7) + (7 * 10));
++  _StoreMemFPR(OpSize::i64Bit, data, LowBase, LowIndex, OpSize::i8Bit, MemOffsetType::SXTX, 1);
+   auto topBytes = _VDupElement(OpSize::i128Bit, OpSize::i16Bit, data, 4);
+-  _StoreMemFPR(OpSize::i16Bit, topBytes, Mem, Constant((IR::OpSizeToSize(Size) * 7) + (7 * 10) + 8), OpSize::i8Bit, MemOffsetType::SXTX, 1);
++  const auto [HighBase, HighIndex] = ImageAt(Mem, (IR::OpSizeToSize(Size) * 7) + (7 * 10) + 8);
++  _StoreMemFPR(OpSize::i16Bit, topBytes, HighBase, HighIndex, OpSize::i8Bit, MemOffsetType::SXTX, 1);
++  EndImage();
+ 
+   // reset to default
+   FNINIT(Op);
+@@ -611,9 +641,10 @@ void OpDispatchBuilder::X87FRSTOR(OpcodeArgs) {
+   const auto Size = OpSizeFromSrc(Op);
+   Ref Mem = MakeSegmentAddress(Op, Op->Src[0]);
+   EmbedderAlignmentCheck(Mem, IR::OpSizeToSize(Size), true);
++  BeginImage(Op, Op->Src[0]);
+   if (CTX->Embedded) {
+     // The whole image is read before any of it is loaded.
+-    _EmbedderProbe(Mem, Size == OpSize::i16Bit ? 94 : 108);
++    ImageProbe(Mem, Size == OpSize::i16Bit ? 94 : 108);
+   }
+ 
+   auto NewFCW = _LoadMemGPR(OpSize::i16Bit, Mem, OpSize::i16Bit);
+@@ -629,16 +660,19 @@ void OpDispatchBuilder::X87FRSTOR(OpcodeArgs) {
+     _SetRoundingMode(roundingMode, false, roundingMode);
+   }
+ 
+-  auto NewFSW = _LoadMemGPR(Size, Mem, Constant(IR::OpSizeToSize(Size) * 1), Size, MemOffsetType::SXTX, 1);
++  const auto [FSWBase, FSWIndex] = ImageAt(Mem, IR::OpSizeToSize(Size) * 1);
++  auto NewFSW = _LoadMemGPR(Size, FSWBase, FSWIndex, Size, MemOffsetType::SXTX, 1);
+   Ref Top = ReconstructX87StateFromFSW_Helper(NewFSW);
+   {
+     // FTW
+-    SetX87FTW(_LoadMemGPR(Size, Mem, Constant(IR::OpSizeToSize(Size) * 2), Size, MemOffsetType::SXTX, 1));
++    const auto [FTWBase, FTWIndex] = ImageAt(Mem, IR::OpSizeToSize(Size) * 2);
++    SetX87FTW(_LoadMemGPR(Size, FTWBase, FTWIndex, Size, MemOffsetType::SXTX, 1));
+   }
+ 
+   if (!CTX->Embedded) {
+     // FIP
+-    auto FIP = _LoadMemGPR(Size, Mem, Constant(IR::OpSizeToSize(Size) * 3), Size, MemOffsetType::SXTX, 1);
++    const auto [FIPBase, FIPIndex] = ImageAt(Mem, IR::OpSizeToSize(Size) * 3);
++    auto FIP = _LoadMemGPR(Size, FIPBase, FIPIndex, Size, MemOffsetType::SXTX, 1);
+     _StoreContextGPR(OpSize::i64Bit, FIP, offsetof(FEXCore::Core::CPUState, FIP));
+   }
+ 
+@@ -648,7 +682,15 @@ void OpDispatchBuilder::X87FRSTOR(OpcodeArgs) {
+   Ref Mask = _VLoadTwoGPRs(low, high);
+   const auto StoreSize = ReducedPrecisionMode ? OpSize::i64Bit : OpSize::i128Bit;
+   for (int i = 0; i < 7; ++i) {
+-    Ref Reg = _LoadMemFPR(OpSize::i128Bit, Mem, Constant((IR::OpSizeToSize(Size) * 7) + (10 * i)), OpSize::i8Bit, MemOffsetType::SXTX, 1);
++    const uint32_t At = (IR::OpSizeToSize(Size) * 7) + (10 * i);
++    Ref Reg {};
++    if (NarrowImageOperand) {
++      Ref Low = _LoadMemFPR(OpSize::i64Bit, NarrowField(Constant(At)), OpSize::i8Bit);
++      Ref High = _LoadMemFPR(OpSize::i16Bit, NarrowField(Constant(At + 8)), OpSize::i8Bit);
++      Reg = _VInsElement(OpSize::i128Bit, OpSize::i16Bit, 4, 0, Low, High);
++    } else {
++      Reg = _LoadMemFPR(OpSize::i128Bit, Mem, Constant(At), OpSize::i8Bit, MemOffsetType::SXTX, 1);
++    }
+     // Mask off the top bits
+     Reg = _VAnd(OpSize::i128Bit, Reg, Mask);
+     if (ReducedPrecisionMode) {
+@@ -664,8 +706,11 @@ void OpDispatchBuilder::X87FRSTOR(OpcodeArgs) {
+   // ST7 broken in to two parts
+   // Lower 64bits [63:0]
+   // upper 16 bits [79:64]
+-  Ref Reg = _LoadMemFPR(OpSize::i64Bit, Mem, Constant((IR::OpSizeToSize(Size) * 7) + (10 * 7)), OpSize::i8Bit, MemOffsetType::SXTX, 1);
+-  Ref RegHigh = _LoadMemFPR(OpSize::i16Bit, Mem, Constant((IR::OpSizeToSize(Size) * 7) + (10 * 7) + 8), OpSize::i8Bit, MemOffsetType::SXTX, 1);
++  const auto [LowBase, LowIndex] = ImageAt(Mem, (IR::OpSizeToSize(Size) * 7) + (10 * 7));
++  Ref Reg = _LoadMemFPR(OpSize::i64Bit, LowBase, LowIndex, OpSize::i8Bit, MemOffsetType::SXTX, 1);
++  const auto [HighBase, HighIndex] = ImageAt(Mem, (IR::OpSizeToSize(Size) * 7) + (10 * 7) + 8);
++  Ref RegHigh = _LoadMemFPR(OpSize::i16Bit, HighBase, HighIndex, OpSize::i8Bit, MemOffsetType::SXTX, 1);
++  EndImage();
+   Reg = _VInsElement(OpSize::i128Bit, OpSize::i16Bit, 4, 0, Reg, RegHigh);
+   if (ReducedPrecisionMode) {
+     Reg = _F80CVT(OpSize::i64Bit, Reg); // Convert to double precision

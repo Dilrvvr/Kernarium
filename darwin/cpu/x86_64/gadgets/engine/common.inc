@@ -49,6 +49,8 @@ Lveneer_\symbol:
 	veneer uml_x86_64_gadget_cross_page_vector_store
 	veneer uml_x86_64_gadget_bulk_load
 	veneer uml_x86_64_gadget_bulk_store
+	veneer uml_x86_64_gadget_bulk_load_wrapped
+	veneer uml_x86_64_gadget_bulk_store_wrapped
 	veneer uml_x86_64_gadget_publish_code_write
 	veneer uml_x86_64_gadget_invalidate_code
 	veneer uml_x86_64_gadget_code_link_safe
@@ -972,7 +974,12 @@ Lx86_lazy_ready\@:
  * Followed by the folded displacement/absolute address. Every CpuState
  * offset a descriptor names is below 1024, which the builder checks.
  */
-.macro effective_address segment_exit=Lx86_segment_check
+/* `preadd` names a register that joins the offset before the address size
+ * truncates it and the segment's base adds, as a bit string's unit does.
+ * `offset` names a register that takes the truncated offset, for an operand
+ * whose later parts wrap at the address size; only a narrowed address
+ * reaches it, so it is for the gadgets of such operands. */
+.macro effective_address segment_exit=Lx86_segment_check, preadd, offset
 	ldp x23, x14, [_stream], #16
 	ubfx x9, x23, #16, #10
 	ubfx x11, x23, #26, #10
@@ -982,6 +989,9 @@ Lx86_lazy_ready\@:
 	lsl x13, x13, x12
 	add x7, x14, x10
 	add x7, x7, x13
+	.ifnb \preadd
+	add x7, x7, \preadd
+	.endif
 	/* A long-mode address with no segment override is finished here. The
 	 * builder proves that from the operand, because what remains costs a
 	 * load of the selected segment base through a computed address -- a form
@@ -1008,6 +1018,9 @@ Lx86_address_general\@:
 Lx86_address_16\@:
 	uxth w7, w7
 Lx86_address_ready\@:
+	.ifnb \offset
+	mov \offset, x7
+	.endif
 	ubfx x9, x23, #50, #2
 	cbnz x9, Lx86_address_segment\@
 	/* Field 0 with bit 55 is a stepped instruction's ES. */

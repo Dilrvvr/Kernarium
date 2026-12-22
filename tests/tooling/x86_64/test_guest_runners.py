@@ -72,9 +72,11 @@ def options(*lines: str) -> str:
 RUNNERS = {
     "smoke": (options(TIMEOUT), "timeout must be positive", None),
     "fenv": (
-        options(TIMEOUT).replace(ROOTFS, f"{ROOTFS}       x86-64 image with g++ and glibc"),
+        options(compiler(BOTH), TIMEOUT).replace(
+            ROOTFS, f"{ROOTFS}       x86-64 image with g++ and glibc"
+        ),
         "timeout must be positive",
-        None,
+        ("fp_env_probe.cpp", (("fp-env-probe", X86_64), ("fp-env-probe32", I386))),
     ),
     "code_change": (
         options(compiler(BOTH), f"{TIMEOUT}     boot timeout"),
@@ -96,15 +98,31 @@ RUNNERS = {
         "timeout must be positive",
         ("guest_fork_flush.cpp", (("fork-flush-probe", X86_64),)),
     ),
-    "page_cache_flush": (
-        options(compiler(ONE), f"{TIMEOUT}     boot timeout"),
+    "i386_abi": (
+        options(compiler(BOTH), f"{TIMEOUT}     boot timeout"),
         "timeout must be positive",
-        ("page_cache_flush_probe.cpp", (("page-cache-flush-probe", X86_64),)),
+        ("i386_abi_probe.cpp", (("i386-abi-probe", I386),)),
+    ),
+    "smc": (
+        options(compiler(BOTH), f"{TIMEOUT}     boot timeout"),
+        "timeout must be positive",
+        ("smc_probe.cpp", (("smc-probe", X86_64), ("smc-probe32", I386))),
+    ),
+    "page_cache_flush": (
+        options(compiler(BOTH), f"{TIMEOUT}     boot timeout"),
+        "timeout must be positive",
+        (
+            "page_cache_flush_probe.cpp",
+            (("page-cache-flush-probe", X86_64), ("page-cache-flush-probe32", I386)),
+        ),
     ),
     "pinned_code_write": (
-        options(compiler(ONE), f"{TIMEOUT}     boot timeout"),
+        options(compiler(BOTH), f"{TIMEOUT}     boot timeout"),
         "timeout must be positive",
-        ("pinned_code_write_probe.cpp", (("pinned-code-write-probe", X86_64),)),
+        (
+            "pinned_code_write_probe.cpp",
+            (("pinned-code-write-probe", X86_64), ("pinned-code-write-probe32", I386)),
+        ),
     ),
     "int80": (
         options(compiler(BOTH), TIMEOUT),
@@ -126,10 +144,10 @@ RUNNERS = {
         ),
     ),
     "mm_shared": (
-        options(compiler(ONE), TIMEOUT),
+        options(compiler(BOTH), TIMEOUT),
         "timeout must be positive",
-        # No -mno-red-zone: the probe has always been built without it.
-        ("mm_shared_probe.cpp", (("mm-shared-probe", X86_64[:1]),)),
+        # No -mno-red-zone: the x86-64 probe has always been built without it.
+        ("mm_shared_probe.cpp", (("mm-shared-probe", X86_64[:1]), ("mm-shared-probe32", I386))),
     ),
     "vnni": (
         options(compiler(ONE), TIMEOUT),

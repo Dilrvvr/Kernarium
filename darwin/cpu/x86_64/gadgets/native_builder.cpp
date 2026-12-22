@@ -74,6 +74,8 @@ public:
 
 	void push_back(std::uintptr_t word) { words_->push_back(word); }
 
+	[[nodiscard]] ExecutionMode mode() const noexcept { return mode_; }
+
 	/* Whether the stream is a block's own, from which the runtime recovers
 	 * an instruction by a stream word it left with. */
 	[[nodiscard]] bool block() const noexcept
@@ -2146,6 +2148,17 @@ template<typename Entry>
 	return true;
 }
 
+/* Whether the address size is narrower than the mode's own: 16-bit
+ * addressing in compatibility mode, 32-bit addressing in long mode. An
+ * operand in two parts then wraps between them, short of the mode's linear
+ * address space. */
+[[nodiscard]] bool narrowed_address(
+	const StreamWords &stream, const MemoryOperand &memory) noexcept
+{
+	return memory.address_16 || (memory.address_32 &&
+		stream.mode() == ExecutionMode::long64);
+}
+
 [[nodiscard]] bool append_vector_mask_store(
 	StreamWords &stream, const Gadget &gadget) noexcept
 {
@@ -2159,7 +2172,9 @@ template<typename Entry>
 	if (instruction.source.width == OperandWidth::qword)
 		entry = native::uml_x86_64_gadget_vector_mask_store_64;
 	else if (instruction.source.width == OperandWidth::xmm)
-		entry = native::uml_x86_64_gadget_vector_mask_store_128;
+		entry = narrowed_address(stream, instruction.destination.memory) ?
+			native::uml_x86_64_gadget_vector_mask_store_128_narrow :
+			native::uml_x86_64_gadget_vector_mask_store_128;
 	else
 		return false;
 	const auto encoded = encode_memory(
@@ -3763,6 +3778,22 @@ inline void note_vector_result(const Instruction &instruction,
 	return append_vector_map2_half(stream, gadget);
 }
 
+[[nodiscard]] NativeEntry narrow_vector_gather_entry(
+	std::uint8_t group) noexcept
+{
+	switch (group & 7U) {
+	case 0: return native::uml_x86_64_gadget_vector_gather_d4_i4_r16_narrow;
+	case 1: return native::uml_x86_64_gadget_vector_gather_d8_i4_r16_narrow;
+	case 2: return native::uml_x86_64_gadget_vector_gather_d4_i8_r16_narrow;
+	case 3: return native::uml_x86_64_gadget_vector_gather_d8_i8_r16_narrow;
+	case 4: return native::uml_x86_64_gadget_vector_gather_d4_i4_r32_narrow;
+	case 5: return native::uml_x86_64_gadget_vector_gather_d8_i4_r32_narrow;
+	case 6: return native::uml_x86_64_gadget_vector_gather_d4_i8_r32_narrow;
+	case 7: return native::uml_x86_64_gadget_vector_gather_d8_i8_r32_narrow;
+	default: return nullptr;
+	}
+}
+
 [[nodiscard]] NativeEntry vector_gather_entry(std::uint8_t group) noexcept
 {
 	switch (group & 7U) {
@@ -3796,8 +3827,15 @@ inline void note_vector_result(const Instruction &instruction,
 	const auto index = static_cast<std::uint16_t>(
 		offsetof(CpuState, vectors) + addressing.memory.index *
 		sizeof(CpuState::vectors[0]));
-	append_memory_words(stream, entry_address(vector_gather_entry(
-		instruction.vector_group)), *encoded, gadget);
+	/* A segment base joins an element's address after the address size
+	 * truncates it, which only long mode tells apart. */
+	const bool narrow = stream.mode() == ExecutionMode::long64 &&
+		addressing.memory.address_32 &&
+		addressing.memory.segment != Segment::none;
+	append_memory_words(stream, entry_address(narrow ?
+		narrow_vector_gather_entry(instruction.vector_group) :
+		vector_gather_entry(instruction.vector_group)), *encoded,
+		gadget);
 	stream.push_back(pack_offsets(*mask, index));
 	return true;
 }
@@ -5001,14 +5039,45 @@ struct FlagState final {
 	const auto encoded = encode_memory(gadget, instruction.destination, 0);
 	if (!encoded)
 		return false;
+	const bool narrow = narrowed_address(
+		stream, instruction.destination.memory);
 	NativeEntry entry{};
 	switch (instruction.vector_group) {
-	case 1: entry = native::uml_x86_64_gadget_extended_state_fxrstor; break;
-	case 5: entry = native::uml_x86_64_gadget_extended_state_xrstor; break;
+	case 1:
+		entry = narrow ? native::uml_x86_64_gadget_extended_state_fxrstor_narrow
+			       : native::uml_x86_64_gadget_extended_state_fxrstor;
+		break;
+	case 5:
+		entry = narrow ? native::uml_x86_64_gadget_extended_state_xrstor_narrow
+			       : native::uml_x86_64_gadget_extended_state_xrstor;
+		break;
 	default: return false;
 	}
 	append_memory_words(stream, entry_address(entry), *encoded, gadget);
 	return true;
+}
+
+/* FLDENV, FRSTOR, FNSTENV and FNSAVE; `full` is the image with the eight
+ * registers, `compact` the 16-bit operand size's. */
+[[nodiscard]] NativeEntry x87_environment_entry(
+	bool restore, bool full, bool compact, bool narrow) noexcept
+{
+#define UML_X86_X87_ENVIRONMENT(direction, image) \
+	(narrow ? \
+		native::uml_x86_64_gadget_x87_environment_##direction##_##image##_narrow : \
+		native::uml_x86_64_gadget_x87_environment_##direction##_##image)
+	if (restore && full)
+		return compact ? UML_X86_X87_ENVIRONMENT(restore, state94) :
+			UML_X86_X87_ENVIRONMENT(restore, state108);
+	if (restore)
+		return compact ? UML_X86_X87_ENVIRONMENT(restore, env14) :
+			UML_X86_X87_ENVIRONMENT(restore, env28);
+	if (full)
+		return compact ? UML_X86_X87_ENVIRONMENT(save, state94) :
+			UML_X86_X87_ENVIRONMENT(save, state108);
+	return compact ? UML_X86_X87_ENVIRONMENT(save, env14) :
+		UML_X86_X87_ENVIRONMENT(save, env28);
+#undef UML_X86_X87_ENVIRONMENT
 }
 
 [[nodiscard]] bool append_x87(
@@ -5035,25 +5104,9 @@ struct FlagState final {
 			entry = native::uml_x86_64_gadget_x87_store_status;
 		} else if ((opcode == 0xd9 || opcode == 0xdd) &&
 			(group == 4 || group == 6)) {
-			const bool compact = instruction.vector_prefix != 0;
-			const bool full = opcode == 0xdd;
-			const bool restore = group == 4;
-			if (restore && full)
-				entry = compact ?
-					native::uml_x86_64_gadget_x87_environment_restore_state94 :
-					native::uml_x86_64_gadget_x87_environment_restore_state108;
-			else if (restore)
-				entry = compact ?
-					native::uml_x86_64_gadget_x87_environment_restore_env14 :
-					native::uml_x86_64_gadget_x87_environment_restore_env28;
-			else if (full)
-				entry = compact ?
-					native::uml_x86_64_gadget_x87_environment_save_state94 :
-					native::uml_x86_64_gadget_x87_environment_save_state108;
-			else
-				entry = compact ?
-					native::uml_x86_64_gadget_x87_environment_save_env14 :
-					native::uml_x86_64_gadget_x87_environment_save_env28;
+			entry = x87_environment_entry(group == 4, opcode == 0xdd,
+				instruction.vector_prefix != 0,
+				narrowed_address(stream, instruction.source.memory));
 		} else if (opcode == 0xd9 && group == 0) {
 			entry = native::uml_x86_64_gadget_x87_load_f32;
 		} else if (opcode == 0xdb && group == 0) {

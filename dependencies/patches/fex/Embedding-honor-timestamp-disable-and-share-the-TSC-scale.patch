@@ -71,7 +71,7 @@ index 4f8c077fc2e68989c240ceaa82e2bbf5eb4ad707..183029a1f0ba9b4982e9a7b4bcea5202
      // Start with a larger code buffer to avoid resizes that would discard code
      StartMaximalCodeBuffer();
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index a4781982f32c60b54335dbce3f6999ee5d1ddc3f..e60603840d423296717b14929bffff04415322f6 100644
+index 964f20e13c9843691094fb7b75e6702449fc3f06..27648cc58c5cc1106888de8913c78645640d8306 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 @@ -3463,16 +3463,16 @@ void OpDispatchBuilder::SLDTOp(OpcodeArgs) {

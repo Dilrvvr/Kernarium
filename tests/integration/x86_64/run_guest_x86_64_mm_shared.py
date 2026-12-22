@@ -8,9 +8,10 @@ count its waiting parent), while it maps memory another address space may
 map too (MAP_SHARED of any kind, SysV shm), or while io_uring keeps a ring in
 its memory. The host reads the mark from each dispatch
 (DARWIN_UML_DISPATCH_MM_SHARED), and the x86-64 JIT keeps x86's store order
-for a marked dispatch only. Cross-builds the freestanding mm_shared_probe.cpp,
-boots an x86-64 image on an emulator built with the macos-x86_64 preset with
-UML_X86_MM_SHARED_LOG set, and runs the probe in each mode. The host logs
+for a marked dispatch only. Cross-builds the freestanding mm_shared_probe.cpp
+for x86-64 and i386, boots an x86-64 image on an emulator built with the
+macos-x86_64 preset with UML_X86_MM_SHARED_LOG set, and runs each probe in each
+mode. The host logs
 each change of an address space's mark with the RIP of the dispatch that saw
 it; in the probe's code each mode must mark the address spaces it shares and
 no other, and a mode that ends its sharing must see the mark go again. Where
@@ -54,6 +55,7 @@ from mm_shared_log import (  # noqa: E402
 )
 from probe_runner import (  # noqa: E402
     GUEST_DIRECTORY,
+    I386,
     X86_64,
     build_probes,
     parse_arguments,
@@ -62,8 +64,10 @@ from probe_runner import (  # noqa: E402
 
 PROBE = pathlib.Path(__file__).with_name("mm_shared_probe.cpp")
 # Unlike the other probes, this one is built without -mno-red-zone.
-PROBES = {"mm-shared-probe": ("x86-64", X86_64[:1])}
-GUEST_PROBE = f"{GUEST_DIRECTORY}/mm-shared-probe"
+PROBES = {
+    "mm-shared-probe": ("x86-64", X86_64[:1]),
+    "mm-shared-probe32": ("i386", I386),
+}
 
 
 # Each mode: the number of address spaces it marks shared (the probe's own,
@@ -178,9 +182,7 @@ def check_mode(
 
 
 def main() -> int:
-    arguments = parse_arguments(
-        __doc__, compiler_help="clang driver with an x86-64 Linux target and ld.lld"
-    )
+    arguments = parse_arguments(__doc__)
 
     tiered = arguments.engine == "jit" and int(os.environ.get("UML_TEST_JIT_TIER") or "0") > 0
     payloads = build_probes(arguments.compiler, PROBE, PROBES)
@@ -199,30 +201,37 @@ def main() -> int:
             payloads=payloads,
         ) as guest:
             guest.boot_to_shell(arguments.timeout)
-            for mode, expect in MODES.items():
-                before = len(logged(log))
-                result = guest.run_command(f"{GUEST_PROBE} {mode}", PROBE_TIMEOUT_SECONDS)
-                output = result.output.strip()
-                print(output)
-                match = RANGE.search(output)
-                if result.return_code != 0 or match is None or match.group(1) != mode:
-                    raise RuntimeError(f"{mode}: the probe failed: {output!r}")
-                start, end, share, unshare = (int(match.group(index), 16) for index in range(2, 6))
-                hits = [entry for entry in logged(log)[before:] if start <= entry.rip < end]
-                problem = check_mode(expect, hits, arguments.engine, share, unshare, tiered=tiered)
-                failures += problem is not None
-                ending = ", ended again" if expect.ends else ""
-                for event, by_generation in (
-                    (MARK, changes(hits, MARK)),
-                    (ORDERING, changes(hits, ORDERING)),
-                ):
-                    for generation, changed in by_generation.items():
-                        print(f"  {event} generation={generation}: {history(changed)}")
-                print(
-                    f"FAIL {mode}: {problem}"
-                    if problem
-                    else f"PASS {mode}: {expect.shared} shared address space(s){ending}"
-                )
+            for name, (abi, _) in PROBES.items():
+                for mode, expect in MODES.items():
+                    before = len(logged(log))
+                    result = guest.run_command(
+                        f"{GUEST_DIRECTORY}/{name} {mode}", PROBE_TIMEOUT_SECONDS
+                    )
+                    output = result.output.strip()
+                    print(output)
+                    match = RANGE.search(output)
+                    if result.return_code != 0 or match is None or match.group(1) != mode:
+                        raise RuntimeError(f"{abi} {mode}: the probe failed: {output!r}")
+                    start, end, share, unshare = (
+                        int(match.group(index), 16) for index in range(2, 6)
+                    )
+                    hits = [entry for entry in logged(log)[before:] if start <= entry.rip < end]
+                    problem = check_mode(
+                        expect, hits, arguments.engine, share, unshare, tiered=tiered
+                    )
+                    failures += problem is not None
+                    ending = ", ended again" if expect.ends else ""
+                    for event, by_generation in (
+                        (MARK, changes(hits, MARK)),
+                        (ORDERING, changes(hits, ORDERING)),
+                    ):
+                        for generation, changed in by_generation.items():
+                            print(f"  {event} generation={generation}: {history(changed)}")
+                    print(
+                        f"FAIL {abi} {mode}: {problem}"
+                        if problem
+                        else f"PASS {abi} {mode}: {expect.shared} shared address space(s){ending}"
+                    )
         unordered = [entry for entry in logged(log) if entry.event == UNORDERED_SHARED]
         for entry in unordered:
             print(

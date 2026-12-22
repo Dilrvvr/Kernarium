@@ -12,7 +12,7 @@ gets the fault through EmbedderRequireAlignment.
  1 file changed, 6 insertions(+)
 
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index 54f8a1eee4aab9f9305c5248e9cfb40eb67333b6..29ee20649123ce1c5ad6472b76fe9c7fdd3f2867 100644
+index 1a9877bca275805a0ea90d42637e0766aceb7c9d..adad543025937a6e03bec154b70f8af943ec1c52 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 @@ -4370,6 +4370,12 @@ void OpDispatchBuilder::CMPXCHGPairOp(OpcodeArgs) {
