@@ -2224,6 +2224,8 @@ void test_a_console_the_record_does_not_quote()
 		"signal=11");
 	require_fault("Darwin host fault: signal=1234 pc=0x1\n", 0, "");
 	require_fault("Darwin host fault: signal=SecretTitle\n", 0, "");
+	/* A signal number is decimal, though a register value is hex. */
+	require_fault("Darwin host fault: signal=abc pc=0x1\n", 0, "");
 
 	/* The loader's reason carries the system's words and symbol names. */
 	begin(false);
