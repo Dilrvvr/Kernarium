@@ -3497,6 +3497,213 @@ void compat32_near_branches_take_ip()
 		"a loop of 16-bit near branches went astray");
 }
 
+/* Where the bytes of an x87 image from `offset` lie in a 64 KiB segment
+ * under the address-size prefix: each field starts within it, and its bytes
+ * run on past its end. FNSAVE's registers are an 8- and a 2-byte field. */
+std::vector<std::uint32_t> x87_image_offsets(std::uint32_t offset, bool word,
+	bool registers)
+{
+	std::vector<std::uint32_t> fields(7, word ? 2U : 4U);
+	if (registers)
+		for (unsigned i = 0; i < 8; ++i) {
+			fields.push_back(8);
+			fields.push_back(2);
+		}
+	std::vector<std::uint32_t> offsets;
+	for (const auto size : fields) {
+		for (std::uint32_t byte = 0; byte < size; ++byte)
+			offsets.push_back((offset & 0xffffU) + byte);
+		offset += size;
+	}
+	return offsets;
+}
+
+uml::cpu::x86_64::CpuState x87_image_state()
+{
+	using namespace uml::cpu::x86_64;
+	CpuState cpu{};
+	/* FS based at 0x1000 with a limit of 0xfffff. */
+	cpu.segment_selectors = {0x2b, 0x23, 0x2b, 0x2b, 0x63, 0};
+	cpu.tls_descriptors[0] = 0x004f'f300'1000'ffffULL;
+	require(!enter_segments(cpu), "the FS segment did not load");
+	cpu.x87_control = 0x0c7f;
+	cpu.x87_status = 0x4100;
+	cpu.x87_top = 3;
+	cpu.x87_tag = 0x1234;
+	for (unsigned i = 0; i < 8; ++i) {
+		cpu.x87[i].significand = 0x8877'6655'4433'2211ULL + i;
+		cpu.x87[i].sign_exponent =
+			static_cast<std::uint16_t>(0x3ffa + i);
+	}
+	return cpu;
+}
+
+/* FNSTENV, FNSAVE, FLDENV and FRSTOR under 67h, at offsets of FS where a
+ * field straddles 64 KiB. With memory past it the field runs on; without, the
+ * instruction faults there, as on an Intel processor. */
+void compat32_x87_images_wrap_between_fields()
+{
+	using namespace uml::cpu::x86_64;
+	constexpr std::uint64_t segment = 0x1000;
+	struct Case {
+		std::uint8_t opcode;
+		bool word;
+		std::uint16_t offset;
+	};
+	for (const auto &test : {Case{0xd9, false, 0xffff},
+		Case{0xd9, false, 0xfffd}, Case{0xd9, false, 0xfff9},
+		Case{0xd9, false, 0xffe7}, Case{0xd9, true, 0xffff},
+		Case{0xdd, false, 0xfff9}, Case{0xdd, false, 0xffdd},
+		Case{0xdd, false, 0xffe1}})
+	for (const bool load : {false, true}) {
+		const bool registers = test.opcode == 0xdd;
+		const auto offsets = x87_image_offsets(test.offset, test.word,
+			registers);
+		const auto run = [&](TestMemory &memory, CpuState &cpu,
+			std::uint16_t offset) {
+			std::vector<std::uint8_t> code{0x64};
+			if (test.word)
+				code.push_back(0x66);
+			code.insert(code.end(), {0x67, test.opcode,
+				static_cast<std::uint8_t>(load ? 0x26 : 0x36),
+				static_cast<std::uint8_t>(offset),
+				static_cast<std::uint8_t>(offset >> 8)});
+			memory.fill(0, std::as_bytes(std::span{code}));
+			const auto block = require_built(
+				gadgets::build(memory, 0, ExecutionMode::compat32, 1),
+				"an x87 image did not build");
+			cpu.fs_base = segment;
+			return gadgets::execute(block.program, cpu, memory, 1);
+		};
+		/* The image as it lies where nothing wraps. */
+		constexpr std::uint16_t plain = 0x2000;
+		std::vector<std::uint8_t> image(offsets.size());
+		auto reference = x87_image_state();
+		TestMemory unwrapped{0, 0x14000};
+		if (load) {
+			auto source = x87_image_state();
+			source.x87_control = 0x027f;
+			source.x87_status = 0x0200;
+			source.x87_top = 5;
+			for (auto &value : source.x87)
+				value.significand ^= 0x0101'0101'0101'0101ULL;
+			TestMemory saved{0, 0x14000};
+			std::vector<std::uint8_t> code{0x64};
+			if (test.word)
+				code.push_back(0x66);
+			code.insert(code.end(),
+				{0x67, test.opcode, 0x36, 0x00, 0x20});
+			saved.fill(0, std::as_bytes(std::span{code}));
+			const auto block = require_built(
+				gadgets::build(saved, 0, ExecutionMode::compat32, 1),
+				"an x87 image did not build");
+			source.fs_base = segment;
+			(void)gadgets::execute(block.program, source, saved, 1);
+			require(saved.read(segment + plain,
+					std::as_writable_bytes(std::span{image})),
+				"no image");
+			unwrapped.fill(segment + plain,
+				std::as_bytes(std::span{image}));
+		}
+		const auto first = run(unwrapped, reference, plain);
+		require(first.event == uml::cpu::EngineEvent::continued,
+			"an x87 image did not run");
+		if (!load)
+			require(unwrapped.read(segment + plain,
+					std::as_writable_bytes(std::span{image})),
+				"no image");
+
+		TestMemory memory{0, 0x14000};
+		std::vector<std::uint8_t> expected(0x10100, 0xaa);
+		for (std::size_t k = 0; k < image.size(); ++k)
+			expected[offsets[k]] = image[k];
+		std::vector<std::uint8_t> before(expected.size(), 0xaa);
+		if (load) {
+			/* Where a byte-wise wrap would read, something else. */
+			before = expected;
+			for (std::size_t k = 0; k < image.size(); ++k) {
+				const auto wrapped =
+					(test.offset + k) & 0xffffU;
+				if (wrapped != offsets[k])
+					before[wrapped] =
+						static_cast<std::uint8_t>(~image[k]);
+			}
+		}
+		memory.fill(segment, std::as_bytes(std::span{before}));
+		auto cpu = x87_image_state();
+		const auto result = run(memory, cpu, test.offset);
+		require(result.event == uml::cpu::EngineEvent::continued &&
+			result.retired_instructions == 1,
+			"an x87 image that wraps did not retire");
+		if (load) {
+			require(cpu.x87_control == reference.x87_control &&
+				cpu.x87_status == reference.x87_status &&
+				cpu.x87_top == reference.x87_top &&
+				cpu.x87_tag == reference.x87_tag,
+				"an x87 environment did not wrap "
+				"between fields");
+			for (unsigned i = 0; registers && i < 8; ++i)
+				require(cpu.x87[i].significand ==
+						reference.x87[i].significand &&
+					cpu.x87[i].sign_exponent ==
+						reference.x87[i].sign_exponent,
+					"an x87 register did not wrap "
+					"between fields");
+		} else {
+			std::vector<std::uint8_t> stored(expected.size());
+			require(memory.read(segment,
+				std::as_writable_bytes(std::span{stored})) &&
+				stored == expected,
+				"an x87 image did not wrap between fields");
+		}
+
+		/* The memory ends at 64 KiB of the segment. */
+		TestMemory ends{0, segment + 0x10000};
+		auto faulting = x87_image_state();
+		const auto fault = run(ends, faulting, test.offset);
+		require(fault.event == uml::cpu::EngineEvent::memory_fault &&
+			fault.retired_instructions == 0,
+			"a field across 64 KiB did not fault past it");
+	}
+}
+
+/* FNSTENV and FLDENV without the prefix reach [ebp] and [esp] through SS. */
+void compat32_x87_environment_through_ss()
+{
+	using namespace uml::cpu::x86_64;
+	struct Case {
+		std::array<std::uint8_t, 3> code;
+		bool load;
+	};
+	for (const auto &test : {Case{{0xd9, 0x75, 0x00}, false},
+		Case{{0xd9, 0x34, 0x24}, false},
+		Case{{0xd9, 0x65, 0x00}, true}}) {
+		TestMemory memory{0, 0x4000};
+		memory.fill(0, std::as_bytes(std::span{test.code}));
+		memory.load(0x1200, {0x7f, 0x02, 0, 0});
+		CpuState cpu = x87_image_state();
+		cpu.segment_selectors = {0x2b, 0x23, 0x6b, 0x2b, 0x63, 0};
+		cpu.tls_descriptors[1] = 0x00cf'f300'1000'ffffULL;
+		require(!enter_segments(cpu), "the based SS did not load");
+		cpu.gpr(Register::rbp) = 0x200;
+		cpu.gpr(Register::rsp) = 0x200;
+		gadgets::Executor stepper;
+		stepper.prepare(memory, 1, 1, 1);
+		const uml::cpu::InterruptToken interrupt{};
+		const auto result = gadgets::segment_step(cpu, memory, stepper,
+			interrupt, 0, 1);
+		require(result.retired_instructions == 1,
+			"an x87 environment through SS did not retire");
+		if (test.load)
+			require(cpu.x87_control == 0x027f,
+				"FLDENV did not read through SS");
+		else
+			require((memory.dword(0x1200) & 0xffffU) == 0x0c7fU &&
+				memory.dword(0x200) == 0,
+				"FNSTENV did not store through SS");
+	}
+}
+
 /* The alignment check of ENTER and LEAVE follows the operand size. */
 void compat32_16_bit_frames_check_two_bytes()
 {
@@ -13780,6 +13987,8 @@ int main(int argc, char **argv)
 	zero_conditional_moves_preserve_pending_flags();
 	compat32_leave_pops_four_bytes();
 	compat32_near_branches_take_ip();
+	compat32_x87_images_wrap_between_fields();
+	compat32_x87_environment_through_ss();
 	compat32_16_bit_frames_check_two_bytes();
 	execute_compat32_test_greater_after_syscall();
 	execute_compat32_futex_result_validator();

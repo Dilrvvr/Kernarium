@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 02:04:19 +0900
+Subject: [PATCH] Embedding: XADD and the x87 environment reach a stack operand
+ through SS
+
+In a segmented compatibility-mode context an operand based on ESP or
+EBP with no override is in SS. XADD's memory form and FNSTENV and FLDENV
+took DS there, so a task whose SS base differs from DS's added at the
+wrong place.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp     | 2 +-
+ FEXCore/Source/Interface/Core/OpcodeDispatcher.h       | 4 ----
+ FEXCore/Source/Interface/Core/OpcodeDispatcher/X87.cpp | 8 ++------
+ 3 files changed, 3 insertions(+), 11 deletions(-)
+
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+index 4e849e21cbeac6db976d9a912e06f142a96a6d3e..cbaa42d502d649a0603085cdf3f21e3c7ba3b464 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+@@ -3157,7 +3157,7 @@ void OpDispatchBuilder::XADDOp(OpcodeArgs) {
+     StoreResultGPR(Op, Result);
+   } else {
+     HandledLock = Op->Flags & FEXCore::X86Tables::DecodeFlags::FLAG_LOCK;
+-    Dest = AppendSegmentOffset(Dest, Op->Flags);
++    Dest = AppendSegmentOffset(Dest, Op->Flags, EmbedderDefaultSegment(Op->Dest));
+     auto Before = _AtomicFetchAdd(OpSizeFromSrc(Op), Src, Dest);
+     CalculateFlags_ADD(OpSizeFromSrc(Op), Before, Src);
+     StoreResultGPR(Op, Op->Src[0], Before);
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
+index d77a560e93fac6039b11423306b704288be7f224..577916ebe23e0a94701d64375d2a657e55bea602 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
+@@ -1671,10 +1671,6 @@ private:
+   void BeginImage(X86Tables::DecodedOp Op, const X86Tables::DecodedOperand& Operand);
+   // The default segment of an image whose start is formed apart from its
+   // fields: theirs under the prefix, and none of the image's own without it.
+-  uint32_t NarrowImageDefault(X86Tables::DecodedOp Op, const X86Tables::DecodedOperand& Operand) const {
+-    return (Op->Flags & X86Tables::DecodeFlags::FLAG_ADDRESS_SIZE) ? EmbedderDefaultSegment(Operand) :
+-                                                                 X86Tables::DecodeFlags::FLAG_NO_PREFIX;
+-  }
+   void EndImage();
+   struct ImageRef {
+     Ref Base, Index;
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87.cpp
+index 33c825ad98adaca1123a160527c2b61125a19c53..868adfc7ef5662c14c27acf7fdc7fad5832a4510 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87.cpp
+@@ -424,10 +424,7 @@ void OpDispatchBuilder::X87FNSTENV(OpcodeArgs) {
+   _SyncStackToSlow();
+ 
+   const auto Size = OpSizeFromSrc(Op);
+-  Ref Mem = LoadSourceGPR(Op, Op->Dest, Op->Flags, {.LoadData = false});
+-  // Under the address-size prefix the first field takes the other fields'
+-  // default segment, SS for an operand based on BP.
+-  Mem = AppendSegmentOffset(Mem, Op->Flags, NarrowImageDefault(Op, Op->Dest));
++  Ref Mem = MakeSegmentAddress(Op, Op->Dest);
+   // The image wants the alignment of its fields.
+   EmbedderAlignmentCheck(Mem, IR::OpSizeToSize(Size), true);
+   BeginImage(Op, Op->Dest);
+@@ -508,8 +505,7 @@ void OpDispatchBuilder::X87LDENV(OpcodeArgs) {
+   _StackForceSlow();
+ 
+   const auto Size = OpSizeFromSrc(Op);
+-  Ref Mem = LoadSourceGPR(Op, Op->Src[0], Op->Flags, {.LoadData = false});
+-  Mem = AppendSegmentOffset(Mem, Op->Flags, NarrowImageDefault(Op, Op->Src[0]));
++  Ref Mem = MakeSegmentAddress(Op, Op->Src[0]);
+   EmbedderAlignmentCheck(Mem, IR::OpSizeToSize(Size), true);
+   BeginImage(Op, Op->Src[0]);
+   if (CTX->Embedded) {

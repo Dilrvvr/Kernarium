@@ -63,12 +63,20 @@ struct Machine {
 		x86_64::ExecutionMode execution_mode =
 			x86_64::ExecutionMode::compat32,
 		std::uint64_t data_base = 0)
+		: Machine{std::vector<std::uint8_t>{program}, data_size,
+			execution_mode, data_base}
+	{
+	}
+
+	Machine(std::vector<std::uint8_t> bytes, std::size_t data_size,
+		x86_64::ExecutionMode execution_mode =
+			x86_64::ExecutionMode::compat32,
+		std::uint64_t data_base = 0)
 		: engine{uml::platform::apple::probed_host_capabilities(), {}},
 		  mode{execution_mode}
 	{
 		auto *code = memory.add_region(code_base, 0x1000, true);
 		data = memory.add_region(data_base, data_size, false);
-		std::vector<std::uint8_t> bytes{program};
 		bytes.insert(bytes.end(), {0xcd, 0x80});
 		std::memcpy(code, bytes.data(), bytes.size());
 		std::uint64_t seen_mapping = 0;
@@ -399,6 +407,222 @@ void x87_images_through_ss()
 	}
 }
 
+/* Where the bytes of an x87 image from `offset` lie in a 64 KiB segment
+ * under the address-size prefix: each field starts within it, and its bytes
+ * run on past its end. FNSAVE's registers are an 8- and a 2-byte field. */
+std::vector<std::uint32_t> x87_image_offsets(std::uint32_t offset, bool word,
+	bool registers)
+{
+	std::vector<std::uint32_t> fields(7, word ? 2U : 4U);
+	if (registers)
+		for (unsigned i = 0; i < 8; ++i) {
+			fields.push_back(8);
+			fields.push_back(2);
+		}
+	std::vector<std::uint32_t> offsets;
+	for (const auto size : fields) {
+		for (std::uint32_t byte = 0; byte < size; ++byte)
+			offsets.push_back((offset & 0xffffU) + byte);
+		offset += size;
+	}
+	return offsets;
+}
+
+x86_64::CpuState x87_image_state()
+{
+	x86_64::CpuState cpu{};
+	cpu.execution_mode = x86_64::ExecutionMode::compat32;
+	cpu.segment_selectors = {0x2b, 0x23, 0x2b, 0x2b, 0x63, 0};
+	/* FS based at 0x1000 with a limit of 0xfffff. */
+	cpu.tls_descriptors[0] = 0x004f'f300'1000'ffffULL;
+	cpu.fs_base = 0x1000;
+	cpu.x87_control = 0x0c7f;
+	cpu.x87_status = 0x4100;
+	cpu.x87_top = 3;
+	cpu.x87_tag = 0x1234;
+	for (unsigned i = 0; i < 8; ++i) {
+		cpu.x87[i].significand = 0x8877'6655'4433'2211ULL + i;
+		cpu.x87[i].sign_exponent =
+			static_cast<std::uint16_t>(0x3ffa + i);
+	}
+	return cpu;
+}
+
+/* FNSTENV, FNSAVE, FLDENV and FRSTOR under 67h, at offsets of FS where a
+ * field straddles 64 KiB. With memory past it the field runs on; without, the
+ * instruction faults there, as on an Intel processor. */
+void x87_images_wrap_between_fields()
+{
+	constexpr std::uint64_t segment = 0x1000;
+	constexpr std::uint16_t plain = 0x2000;
+	struct Case {
+		std::uint8_t opcode;
+		bool word;
+		std::uint16_t offset;
+	};
+	for (const auto &test : {Case{0xd9, false, 0xffff},
+		Case{0xd9, false, 0xfffd}, Case{0xd9, false, 0xfff9},
+		Case{0xd9, false, 0xffe7}, Case{0xd9, true, 0xffff},
+		Case{0xdd, false, 0xfff9}, Case{0xdd, false, 0xffdd},
+		Case{0xdd, false, 0xffe1}})
+	for (const bool load : {false, true}) {
+		const std::string label =
+			std::string{load ? "load " : "store "} +
+			(test.opcode == 0xdd ? "addr16 x87 state" :
+				"addr16 x87 environment") +
+			(test.word ? " (16-bit)" : "") + " at " +
+			std::to_string(test.offset);
+		const bool registers = test.opcode == 0xdd;
+		const auto offsets = x87_image_offsets(test.offset, test.word,
+			registers);
+		const auto program = [&](bool loading, std::uint16_t offset) {
+			std::vector<std::uint8_t> code{0x64};
+			if (test.word)
+				code.push_back(0x66);
+			code.insert(code.end(), {0x67, test.opcode,
+				static_cast<std::uint8_t>(
+					loading ? 0x26 : 0x36),
+				static_cast<std::uint8_t>(offset),
+				static_cast<std::uint8_t>(offset >> 8)});
+			return code;
+		};
+		const auto enter = [&](x86_64::CpuState &cpu) {
+			expect(!x86_64::enter_segments(cpu), label,
+				"segment load");
+			cpu.fs_base = segment;
+		};
+		std::vector<std::uint8_t> image(offsets.size());
+		if (load) {
+			auto source = x87_image_state();
+			source.x87_control = 0x027f;
+			source.x87_status = 0x0200;
+			source.x87_top = 5;
+			for (auto &value : source.x87)
+				value.significand ^= 0x0101'0101'0101'0101ULL;
+			Machine saved{program(false, plain), 0x14000};
+			enter(source);
+			(void)saved.run(source);
+			std::memcpy(image.data(), saved.data + segment + plain,
+				image.size());
+		}
+		Machine unwrapped{program(load, plain), 0x14000};
+		if (load)
+			std::memcpy(unwrapped.data + segment + plain,
+				image.data(), image.size());
+		auto reference = x87_image_state();
+		enter(reference);
+		const auto plain_run = unwrapped.run(reference);
+		expect(plain_run.reason == ExitReason::system_call, label,
+			"unwrapped");
+		if (!load)
+			std::memcpy(image.data(),
+				unwrapped.data + segment + plain, image.size());
+
+		Machine machine{program(load, test.offset), 0x14000};
+		std::vector<std::uint8_t> expected(0x10100, 0xaa);
+		for (std::size_t k = 0; k < image.size(); ++k)
+			expected[offsets[k]] = image[k];
+		std::vector<std::uint8_t> before(expected.size(), 0xaa);
+		if (load) {
+			/* Where a byte-wise wrap would read, something else. */
+			before = expected;
+			for (std::size_t k = 0; k < image.size(); ++k) {
+				const auto wrapped =
+					(test.offset + k) & 0xffffU;
+				if (wrapped != offsets[k])
+					before[wrapped] =
+						static_cast<std::uint8_t>(~image[k]);
+			}
+		}
+		std::memcpy(machine.data + segment, before.data(),
+			before.size());
+		auto cpu = x87_image_state();
+		enter(cpu);
+		const auto ran = machine.run(cpu);
+		expect(ran.reason == ExitReason::system_call, label, "reason");
+		if (load) {
+			expect(cpu.x87_control == reference.x87_control, label,
+				"control word", cpu.x87_control,
+				reference.x87_control);
+			expect(cpu.x87_status == reference.x87_status &&
+				cpu.x87_top == reference.x87_top &&
+				cpu.x87_tag == reference.x87_tag, label,
+				"environment",
+				cpu.x87_status, reference.x87_status);
+			for (unsigned i = 0; registers && i < 8; ++i)
+				expect(cpu.x87[i].significand ==
+						reference.x87[i].significand &&
+					cpu.x87[i].sign_exponent ==
+						reference.x87[i].sign_exponent,
+					label,
+					"register", cpu.x87[i].significand,
+					reference.x87[i].significand);
+		} else {
+			std::size_t at = 0;
+			while (at < expected.size() &&
+				static_cast<std::uint8_t>(
+					machine.data[segment + at]) ==
+					expected[at])
+				++at;
+			expect(at == expected.size(), label,
+				"first byte wrong", at, expected.size());
+		}
+
+		/* The data ends at 64 KiB of the segment. FEXCore reads
+		 * FLDENV's control, status and tag words alone, none past it at
+		 * 0xffe7. */
+		if (load && test.opcode == 0xd9 && test.offset == 0xffe7)
+			continue;
+		Machine ends{program(load, test.offset), segment + 0x10000};
+		auto faulting = x87_image_state();
+		enter(faulting);
+		const auto faulted = ends.run(faulting);
+		expect(faulted.reason == ExitReason::memory_fault, label,
+			"fault past 64 KiB");
+	}
+}
+
+/* FNSTENV, FLDENV and XADD reach [ebp] and [esp] through SS without the
+ * address-size prefix too. */
+void stack_operands_through_ss()
+{
+	enum class Kind { store, load, add };
+	const auto check = [](const std::string &name, Kind kind,
+		std::initializer_list<std::uint8_t> code) {
+		Machine machine{code, whole};
+		machine.put(0x1200, {0x7f, 0x02});
+		auto cpu = state_of({1, 0, 0, 0});
+		load_segments(cpu, true, name);
+		cpu.gpr(Register::rbp) = 0x200;
+		cpu.gpr(Register::rsp) = 0x200;
+		cpu.x87_control = 0x0c7f;
+		const auto result = machine.run(cpu);
+		expect(result.reason == ExitReason::system_call, name,
+			"reason");
+		expect(machine.get32(0x200) == 0, name, "nothing through DS",
+			machine.get32(0x200), 0);
+		if (kind == Kind::add)
+			expect(machine.get32(0x1200) == 0x280 &&
+				cpu.gpr(Register::rax) == 0x27f, name,
+				"added through SS", machine.get32(0x1200),
+				0x280);
+		else if (kind == Kind::load)
+			expect(cpu.x87_control == 0x027f, name,
+				"read through SS",
+				cpu.x87_control, 0x027f);
+		else
+			expect((machine.get32(0x1200) & 0xffff) == 0x0c7f, name,
+				"stored through SS", machine.get32(0x1200),
+				0x0c7f);
+	};
+	check("fnstenv [ebp]", Kind::store, {0xd9, 0x75, 0x00});
+	check("fnstenv [esp]", Kind::store, {0xd9, 0x34, 0x24});
+	check("fldenv [ebp]", Kind::load, {0xd9, 0x65, 0x00});
+	check("xadd [ebp], eax", Kind::add, {0x0f, 0xc1, 0x45, 0x00});
+	check("lock xadd [ebp], eax", Kind::add,
+		{0xf0, 0x0f, 0xc1, 0x45, 0x00});
+}
+
 /* A 64-bit gather under the address-size prefix adds the segment's base after
  * cutting the address to 32 bits, also where it replays from a fault. */
 void gather_fault_through_a_high_fs()
@@ -585,6 +809,8 @@ int main()
 	bit_strings_through_a_limited_fs();
 	stores_through_fs();
 	x87_images_through_ss();
+	x87_images_wrap_between_fields();
+	stack_operands_through_ss();
 	gather_fault_through_a_high_fs();
 	near_branches_take_ip();
 	std::printf("x86-64 JIT address size: %d checks, %d failed\n", cases, failures);
