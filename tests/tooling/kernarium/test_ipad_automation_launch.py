@@ -305,11 +305,13 @@ class ActivationTests(unittest.TestCase):
 # The operations that act through the application, with arguments that parse.
 ACTING = {
     "tap": ["--id", "home-jit-turn-on"],
+    "double-tap": ["--x", "10", "--y", "20"],
     "wait": ["--id", "home-jit-status"],
     "exists": ["--label", "Start"],
     "drag": ["10", "20", "30", "40"],
     "type": ["text"],
     "key": ["return"],
+    "keys": ["tab", "return"],
     "tree": [],
 }
 # The operations that leave the application alone, or name it to start it.

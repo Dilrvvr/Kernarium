@@ -33,8 +33,8 @@ keeps the phone silent by stating ANDARIUM_HAPTICS=0; `launch --haptics` leaves
 that out for a run that tests haptics. `activate` of an Andarium that is not
 running is refused, since the host starts it with no environment: use `launch`
 (`activate --ordinary-vm --haptics` starts the ordinary virtual machine for a
-run that tests haptics). The same goes for tap, wait, exists, drag, type, key
-and tree while it is not running; `terminate`, `screenshot`, `orientation`,
+run that tests haptics). The same goes for tap, double-tap, wait, exists, drag,
+type, key, keys and tree while it is not running; `terminate`, `screenshot`, `orientation`,
 `siri` and every other application go through as they were. `state` reads the
 device's process list, which starts and resumes nothing, and prints whether the
 main executable of the application installed as the bundle runs, and its pids;
@@ -57,6 +57,16 @@ application's frame, which `tree` prints; springboard's frame is the whole
 screen. A drag presses its start for the given seconds before moving, which is
 what picks up a window's resize handle. `orientation` rotates the device and
 reports the orientation it reached; without a name it only reports.
+
+`double-tap` touches one point or element twice in one XCTest gesture: two
+`tap` commands lie seconds apart, which no double tap survives. `keys` presses
+several hardware-keyboard keys in one command (`keys tab tab command+a`), for an
+application that takes a keyboard away some seconds after its last key. It
+first presses Shift alone and waits `--lead` seconds, so that a new keyboard is
+ready before the first key named; then it pauses `--gap` seconds between keys,
+and reports `longestGap`, the longest time it took from one press to the next.
+Both need a host built from a checkout that has them; an older one answers that
+it does not know the operation.
 
 No command ends the host: a failed command reports its error, and the host
 prints it to its log. If every command starts taking about 60 s, a system
@@ -567,8 +577,20 @@ STARTING_COMMANDS = ("launch", "activate")
 # starts an application that is not running before the first of them, with no
 # launch environment. `screenshot`, `orientation` and `siri` use the screen
 # or the device and never touch it.
-ACTING_COMMANDS = ("tap", "wait", "exists", "drag", "type", "key", "tree")
-APPROVAL_GUARDED_COMMANDS = (*STARTING_COMMANDS, "tap")
+ACTING_COMMANDS = (
+    "tap",
+    "double-tap",
+    "wait",
+    "exists",
+    "drag",
+    "type",
+    "key",
+    "keys",
+    "tree",
+)
+APPROVAL_GUARDED_COMMANDS = (*STARTING_COMMANDS, "tap", "double-tap")
+# The modifiers a key press can hold.
+KEY_MODIFIERS = ("shift", "control", "option", "command")
 
 # XCTest types a key from the character it produces. On a device it delivers
 # nothing for the characters of XCUIKeyboardKey.return ("\r"), .delete
@@ -5442,6 +5464,19 @@ def key_character(key):
     return key
 
 
+def key_press(spec):
+    """The host's key and modifiers for one `keys` argument: a key name or one
+    character, after any modifiers joined with "+" (shift+tab, command+a)."""
+    modifiers = []
+    while True:
+        name, plus, rest = spec.partition("+")
+        if not plus or not rest or name not in KEY_MODIFIERS:
+            break
+        modifiers.append(name)
+        spec = rest
+    return {"key": key_character(spec), "modifiers": modifiers}
+
+
 def build_command(options):
     """The host command for an application operation."""
     op = options.command
@@ -5453,9 +5488,9 @@ def build_command(options):
             environment[andarium.HAPTICS_SETTING] = andarium.HAPTICS_OFF
         command["environment"] = environment
         command["arguments"] = options.arg
-    elif op in ("tap", "wait", "exists"):
+    elif op in ("tap", "double-tap", "wait", "exists"):
         command.update(element_fields(options))
-        if op == "tap" and options.x is not None:
+        if op in ("tap", "double-tap") and options.x is not None:
             command.update(x=options.x, y=options.y)
         if op == "wait":
             command["gone"] = options.gone
@@ -5465,6 +5500,14 @@ def build_command(options):
     elif op == "key":
         command["key"] = key_character(options.key)
         command["modifiers"] = [item for item in options.modifiers.split(",") if item]
+    elif op == "keys":
+        # An application that unplugs an unused keyboard does so within a few
+        # seconds: longer pauses would lose what one command is for.
+        if not 0 <= options.gap <= 2 or not 0 <= options.lead <= 2:
+            raise ValueError("--gap and --lead are 0 to 2 seconds")
+        command["keys"] = [key_press(spec) for spec in options.keys]
+        command["gap"] = options.gap
+        command["lead"] = options.lead
     elif op == "orientation":
         if options.orientation is not None:
             command["orientation"] = options.orientation
@@ -5823,6 +5866,7 @@ def parse(argv):
             ios_device_reports.add_arguments(sub)
     for name, text in (
         ("tap", "tap an element or a point in the application"),
+        ("double-tap", "tap an element or a point twice, as one gesture"),
         ("wait", "wait for an element to appear or disappear"),
         ("exists", "report whether an element exists"),
     ):
@@ -5830,7 +5874,7 @@ def parse(argv):
         sub.add_argument("--id", help="accessibility identifier")
         sub.add_argument("--label", help="accessibility label")
         sub.add_argument("--element-timeout", type=float, default=10)
-        if name == "tap":
+        if name in ("tap", "double-tap"):
             sub.add_argument("--x", type=float, help="point offset from the application's origin")
             sub.add_argument("--y", type=float)
         if name == "wait":
@@ -5876,6 +5920,23 @@ def parse(argv):
     key.add_argument(
         "--modifiers", default="", help="comma list of shift, control, option, command"
     )
+    keys = commands.add_parser("keys", help="press several hardware-keyboard keys in one command")
+    keys.add_argument(
+        "keys",
+        nargs="+",
+        metavar="KEY",
+        help="a key as for `key`, after any modifiers joined with + (shift+tab, command+a)",
+    )
+    keys.add_argument(
+        "--gap", type=float, default=0.1, help="seconds to pause between keys (default: 0.1)"
+    )
+    keys.add_argument(
+        "--lead",
+        type=float,
+        default=1.0,
+        help="seconds to wait after a first press of Shift alone, before the first key "
+        "(default: 1; 0 presses no Shift)",
+    )
     shot = commands.add_parser("screenshot", help="save a screenshot of the device")
     shot.add_argument("-o", "--output", required=True)
 
@@ -5886,8 +5947,8 @@ def parse(argv):
     options.argv = list(argv)
     if not options.device:
         parser.error("name the device with --device or $KERNARIUM_AUTOMATION_DEVICE")
-    if options.command == "tap" and (options.x is None) != (options.y is None):
-        parser.error("tap needs both --x and --y")
+    if options.command in ("tap", "double-tap") and (options.x is None) != (options.y is None):
+        parser.error(f"{options.command} needs both --x and --y")
     if options.command == "launch" and any(
         item.partition("=")[0] == andarium.HAPTICS_SETTING for item in options.env
     ):

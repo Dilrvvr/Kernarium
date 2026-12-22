@@ -113,6 +113,27 @@ class CoordinateTapTests(unittest.TestCase):
         self.assertTrue(refused_by_parser("tap", "--x", "12"))
 
 
+class DoubleTapTests(unittest.TestCase):
+    """One command is both touches: two `tap` commands lie seconds apart,
+    which no double tap survives."""
+
+    def test_a_coordinate_double_tap_is_one_operation_of_its_own(self) -> None:
+        # A host that does not know it refuses it, where a count on `tap`
+        # would have been dropped and one touch sent.
+        sent = command("double-tap", "--x", "12", "--y", "34")
+        self.assertEqual((sent["op"], sent["x"], sent["y"]), ("double-tap", 12.0, 34.0))
+
+    def test_an_element_double_tap_names_the_element(self) -> None:
+        sent = command("double-tap", "--id", "button", "--element-timeout", "3")
+        self.assertEqual(sent, {"op": "double-tap", "id": "button", "timeout": 3.0})
+
+    def test_a_coordinate_double_tap_needs_both_offsets(self) -> None:
+        self.assertTrue(refused_by_parser("double-tap", "--y", "12"))
+
+    def test_it_waits_for_an_approval_as_a_tap_does(self) -> None:
+        self.assertIn("double-tap", automation.APPROVAL_GUARDED_COMMANDS)
+
+
 class SiriTests(unittest.TestCase):
     def test_a_siri_request_carries_its_typed_text(self) -> None:
         self.assertEqual(

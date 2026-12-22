@@ -87,5 +87,49 @@ class KeyCommandTests(unittest.TestCase):
         self.assertEqual(key_command("\u00e9")["key"], "\u00e9")
 
 
+def keys_command(*arguments: str) -> dict:
+    return automation.build_command(automation.parse([*DEVICE, "keys", *arguments]))
+
+
+class KeysCommandTests(unittest.TestCase):
+    """`keys` presses several keys in one command, each with its own modifiers."""
+
+    def test_each_key_carries_its_modifiers(self) -> None:
+        self.assertEqual(
+            keys_command("tab", "shift+tab", "control+option+space", "return", "a"),
+            {
+                "op": "keys",
+                "keys": [
+                    {"key": "\t", "modifiers": []},
+                    {"key": "\t", "modifiers": ["shift"]},
+                    {"key": " ", "modifiers": ["control", "option"]},
+                    {"key": "\n", "modifiers": []},
+                    {"key": "a", "modifiers": []},
+                ],
+                "gap": 0.1,
+                "lead": 1.0,
+            },
+        )
+
+    def test_a_plus_is_a_key_too(self) -> None:
+        self.assertEqual(
+            keys_command("+", "shift++")["keys"],
+            [{"key": "+", "modifiers": []}, {"key": "+", "modifiers": ["shift"]}],
+        )
+
+    def test_a_wrong_key_refuses_the_whole_command(self) -> None:
+        for spec in ("delete", "command+escape", "meta+a", "shift+", "ab"):
+            with self.subTest(spec=spec):
+                with self.assertRaises(ValueError):
+                    keys_command("tab", spec)
+
+    def test_the_pauses_stay_short_enough_to_keep_the_keyboard(self) -> None:
+        self.assertEqual(keys_command("a", "--gap", "0", "--lead", "2")["lead"], 2.0)
+        for arguments in (("--gap", "2.5"), ("--lead", "3"), ("--gap", "-1"), ("--lead", "nan")):
+            with self.subTest(arguments=arguments):
+                with self.assertRaises(ValueError):
+                    keys_command("a", *arguments)
+
+
 if __name__ == "__main__":
     unittest.main()

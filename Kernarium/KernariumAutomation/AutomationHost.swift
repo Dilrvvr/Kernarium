@@ -409,6 +409,32 @@ private struct Executor {
         throw Failure(message: "the command names no element (id or label)")
     }
 
+    /// One hardware-keyboard press as `entry` names it: a `key` and its `modifiers`.
+    private func keyPress(
+        _ entry: [String: Any]
+    ) throws -> (key: String, flags: XCUIElement.KeyModifierFlags) {
+        guard let key = entry["key"] as? String else {
+            throw Failure(message: "the command names no key")
+        }
+        // typeKey raises for anything but one UTF-16 code unit.
+        guard key.utf16.count == 1 else {
+            throw Failure(
+                message:
+                    "a key is one UTF-16 character, not \(key.debugDescription); type text with the type command")
+        }
+        var flags: XCUIElement.KeyModifierFlags = []
+        for name in entry["modifiers"] as? [String] ?? [] {
+            switch name {
+            case "shift": flags.insert(.shift)
+            case "control": flags.insert(.control)
+            case "option": flags.insert(.option)
+            case "command": flags.insert(.command)
+            default: throw Failure(message: "unknown modifier \(name.debugDescription)")
+            }
+        }
+        return (key, flags)
+    }
+
     private mutating func perform(
         _ command: [String: Any],
         id: String,
@@ -450,6 +476,22 @@ private struct Executor {
                 throw Failure(message: "no such element")
             }
             target.tap()
+            return ["label": target.label]
+
+        case "double-tap":
+            // Two touches at one point in one XCTest gesture, so that no time
+            // between two commands lies between them: a screen reader that
+            // waits for a double tap takes them as one.
+            let app = application(command)
+            if let x = command["x"] as? Double, let y = command["y"] as? Double {
+                point(app, x: x, y: y).doubleTap()
+                return [:]
+            }
+            let target = try element(command, in: app)
+            guard target.waitForExistence(timeout: timeout(command, default: 5)) else {
+                throw Failure(message: "no such element")
+            }
+            target.doubleTap()
             return ["label": target.label]
 
         case "drag":
@@ -513,28 +555,45 @@ private struct Executor {
             return [:]
 
         case "key":
-            guard let key = command["key"] as? String else {
-                throw Failure(message: "the command names no key")
-            }
-            // typeKey raises for anything but one UTF-16 code unit.
-            guard key.utf16.count == 1 else {
-                throw Failure(
-                    message:
-                        "a key is one UTF-16 character, not \(key.debugDescription); type text with the type command")
-            }
-            var flags: XCUIElement.KeyModifierFlags = []
-            for name in command["modifiers"] as? [String] ?? [] {
-                switch name {
-                case "shift": flags.insert(.shift)
-                case "control": flags.insert(.control)
-                case "option": flags.insert(.option)
-                case "command": flags.insert(.command)
-                default: throw Failure(message: "unknown modifier \(name.debugDescription)")
-                }
-            }
+            let press = try keyPress(command)
             // The script resolves key names to characters XCTest delivers.
-            application(command).typeKey(key, modifierFlags: flags)
+            application(command).typeKey(press.key, modifierFlags: press.flags)
             return [:]
+
+        case "keys":
+            // Several presses in one command: an application that takes a
+            // hardware keyboard away some seconds after its last key keeps it
+            // over all of them, which separate commands cannot promise.
+            guard let entries = command["keys"] as? [[String: Any]], !entries.isEmpty else {
+                throw Failure(message: "the command names no keys")
+            }
+            // Every entry is read before the first key is pressed.
+            let presses = try entries.map(keyPress)
+            let gap = command["gap"] as? Double ?? 0
+            let app = application(command)
+            if let lead = command["lead"] as? Double, lead > 0 {
+                // Shift alone, so that an application that takes a keyboard
+                // only when a key goes down has it before the first of the
+                // keys named. XCTest has no press of a modifier by itself,
+                // and perform(withKeyModifiers:) keeps it for seconds; F19
+                // does not reach an application, so only the Shift does.
+                app.typeKey(XCUIKeyboardKey.F19, modifierFlags: .shift)
+                Thread.sleep(forTimeInterval: lead)
+            }
+            var last: Date?
+            var longest: TimeInterval = 0
+            for press in presses {
+                if last != nil {
+                    Thread.sleep(forTimeInterval: gap)
+                }
+                app.typeKey(press.key, modifierFlags: press.flags)
+                let now = Date()
+                if let last {
+                    longest = max(longest, now.timeIntervalSince(last))
+                }
+                last = now
+            }
+            return ["pressed": presses.count, "longestGap": (longest * 1000).rounded() / 1000]
 
         case "tree":
             return ["tree": application(command).debugDescription]
