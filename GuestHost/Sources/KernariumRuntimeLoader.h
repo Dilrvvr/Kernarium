@@ -65,9 +65,9 @@ extern "C" {
  * guest pages. */
 int kernarium_runtime_loader_select(uint32_t guest_flavor);
 
-/* The step at which the selection above failed, for an application that
+/* The step at which a selection above last failed, for an application that
  * records it without the message the loader prints, which carries paths and
- * system text. KERNARIUM_RUNTIME_LOAD_OK when none failed. */
+ * system text. KERNARIUM_RUNTIME_LOAD_OK when none has. */
 enum {
     KERNARIUM_RUNTIME_LOAD_OK = 0,
     KERNARIUM_RUNTIME_LOAD_UNSUPPORTED_FLAVOR = 1,

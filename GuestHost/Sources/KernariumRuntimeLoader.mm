@@ -579,8 +579,7 @@ extern "C" int kernarium_runtime_loader_select(uint32_t guestFlavor)
             stderr,
             "Kernarium: unsupported guest flavour %u\n",
             guestFlavor);
-        if (api() == nullptr)
-            loadFailure.store(KERNARIUM_RUNTIME_LOAD_UNSUPPORTED_FLAVOR);
+        loadFailure.store(KERNARIUM_RUNTIME_LOAD_UNSUPPORTED_FLAVOR);
         return -1;
     }
 
@@ -590,7 +589,6 @@ extern "C" int kernarium_runtime_loader_select(uint32_t guestFlavor)
     if (selectionAttempted)
         return -1;
     selectionAttempted = true;
-    loadFailure.store(KERNARIUM_RUNTIME_LOAD_OK);
     return loadRuntime(prefix, guestFlavor);
 }
 
