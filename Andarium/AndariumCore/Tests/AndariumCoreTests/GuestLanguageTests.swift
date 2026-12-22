@@ -155,7 +155,11 @@ struct GuestLanguageTests {
             }
         }
         // Every language Andarium itself is in.
-        for key in ["en", "zh-Hans", "zh-Hant", "ja", "es", "ar"] { #expect(keys.contains(key), "\(key)") }
+        for language in ShippedLanguages.all {
+            // The table is of languages and scripts: Brazil is a region of Portuguese.
+            let key = language == "pt-BR" ? "pt" : language
+            #expect(keys.contains(key), "\(key)")
+        }
         // The languages the Setup Wizard has no text in, which the framework has.
         for key in [
             "fi", "nb", "hi", "th", "sr-Latn", "sr-Cyrl", "af", "hr", "lt", "lv", "ur", "gl", "eu", "kk", "fil",
