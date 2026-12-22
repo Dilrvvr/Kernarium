@@ -347,7 +347,9 @@ std::optional<std::vector<std::uint8_t>> cname_target(
 std::uint16_t sibling_query_type(const Query &query, unsigned int aliases,
 				 std::uint16_t rcode) noexcept
 {
-	if (aliases != 0 || rcode != rcode_noerror || query.klass != class_in)
+	/* A name of one byte, the terminating label alone, is the root. */
+	if (aliases != 0 || rcode != rcode_noerror || query.klass != class_in ||
+	    query.name.size() == 1)
 		return 0;
 	if (query.type == type_a)
 		return type_aaaa;

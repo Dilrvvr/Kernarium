@@ -117,8 +117,9 @@ struct Record final {
  * the asked record, so a negative answer (`rcode` with no records, after
  * `aliases` CNAMEs) to an A or AAAA question in class IN is told apart by
  * asking for the other address type: the type to ask, or zero for an answer
- * that needs no such question. An alias leaves it out because the name exists,
- * and any rcode but NOERROR already says what the name is.
+ * that needs no such question. The root name and a name that led to an alias
+ * are left out because they exist, and any rcode but NOERROR already says what
+ * the name is.
  */
 [[nodiscard]] std::uint16_t sibling_query_type(const Query &query,
 					       unsigned int aliases,
