@@ -231,8 +231,9 @@ private:
 	std::atomic_bool history_lost_{};
 };
 
-/* Set while this thread publishes a code change. */
-inline thread_local bool publishing_code_change{};
+/* Set while this thread publishes a code change. Atomic, so that a signal
+ * handler on the thread may read it. */
+inline thread_local std::atomic_bool publishing_code_change{};
 
 struct GenerationState final {
 #if DARWIN_UML_X86_64_GUEST
@@ -326,24 +327,26 @@ static_assert((CodeChangeRing::capacity & (CodeChangeRing::capacity - 1U)) == 0,
  * its copy, takes a whole record or none. A stale record cannot impersonate a
  * live one: sequences never repeat, and the ring index is the sequence itself.
  *
- * The claim is a compare-and-swap of the stamp from a sealed older sequence
- * (or the zero of a record never written) to code_change_claimed, which no
- * sequence equals. A writer that finds a newer stamp or a claim, which only
- * one reserved a whole lap ago or in another such writer's way can, loses and
- * writes nothing, and a reader that needs its record retires everything.
+ * The claim puts code_change_claimed, which no sequence equals, in the stamp
+ * before a field changes.
  *
  * Where writers do not take turns, a publication reserves its sequences by
  * moving the count and then writes their records, and nothing waits. A reader
  * that arrives in between finds a counted change without its record and
- * retires everything.
+ * retires everything. There the claim is a compare-and-swap of the stamp from
+ * a sealed older sequence (or the zero of a record never written): a writer
+ * that finds a newer stamp or a claim, which only one reserved a whole lap
+ * ago or in another such writer's way can, loses and writes nothing, and a
+ * reader that needs its record retires everything.
  *
  * Where they do (writers_take_turns), a writer takes the ring's turn, writes
  * records and page marks, and only then moves the count, past all of its
- * sequences at once. The move releases them, and the turn's release and
- * acquire put those of every earlier writer before them, so each sequence a
- * reader saw counted has a sealed record. A sequence published without a
- * record keeps another stamp, which sends its readers to the page marks. A
- * publication that has returned is in the count.
+ * sequences at once. Only that writer writes records meanwhile, so its claim
+ * is a plain store. The move releases records and marks, and the turn's
+ * release and acquire put those of every earlier writer before them, so each
+ * sequence a reader saw counted has a sealed record. A sequence published
+ * without a record keeps another stamp, which sends its readers to the page
+ * marks. A publication that has returned is in the count.
  *
  * Nothing asks for a turn it holds: the kernel does not preempt its own code,
  * and nothing it runs in an interrupt, which can land on a writer's thread,
@@ -381,6 +384,16 @@ inline constexpr std::uint64_t code_change_claimed = ~std::uint64_t{0};
 	return false;
 }
 
+/* The claim of the writer with the turn, which no other writer contends. */
+inline void claim_code_change_in_turn(
+	CodeChangeRing &ring, std::uint64_t sequence) noexcept
+{
+	ring.record(code_change_index(sequence), true)->sequence.store(
+		code_change_claimed, std::memory_order_relaxed);
+	/* The claim is visible before any field is written. */
+	std::atomic_thread_fence(std::memory_order_release);
+}
+
 inline void fill_code_change(CodeChangeRing &ring, std::uint64_t sequence,
 	const CodeChangeRange &range) noexcept
 {
@@ -412,11 +425,12 @@ class CodeChangePublication final {
 public:
 	CodeChangePublication(
 		std::atomic_uint64_t &changes, CodeChangeRing &ring) noexcept
-		: changes_{changes}, ring_{ring}, within_{publishing_code_change}
+		: changes_{changes}, ring_{ring},
+		  within_{publishing_code_change.load(std::memory_order_relaxed)}
 	{
 		if (within_)
 			return;
-		publishing_code_change = true;
+		publishing_code_change.store(true, std::memory_order_relaxed);
 		/* A handler on this thread sees the flag before the turn is taken. */
 		std::atomic_signal_fence(std::memory_order_seq_cst);
 		ring_.lock_writers();
@@ -433,7 +447,7 @@ public:
 			return;
 		ring_.unlock_writers();
 		std::atomic_signal_fence(std::memory_order_seq_cst);
-		publishing_code_change = false;
+		publishing_code_change.store(false, std::memory_order_relaxed);
 	}
 
 	CodeChangePublication(const CodeChangePublication &) = delete;
@@ -452,7 +466,9 @@ public:
 		++added_;
 		if (within_)
 			return;
-		(void)publish_reserved_code_change(ring_, sequence, range);
+		claim_code_change_in_turn(ring_, sequence);
+		fill_code_change(ring_, sequence, range);
+		seal_code_change(ring_, sequence);
 		ring_.mark(range.address, range.length, sequence);
 	}
 

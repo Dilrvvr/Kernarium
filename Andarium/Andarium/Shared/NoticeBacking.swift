@@ -5,7 +5,8 @@ import UIKit
 
 /// Where the application's cards and keys that take their own touches over Android's picture are, in the window's
 /// coordinates: each gives its own frame (`View.takesTouchesFromAndroid`), and the session hands them to the model,
-/// for while Android's screen reader is on VoiceOver would give their touches to Android (`AppModel.touchCovers`).
+/// for VoiceOver would find Android's screen under a finger on them, and give their touches to Android while its
+/// screen reader is on (`AppModel.touchCovers`).
 struct TouchCoverKey: PreferenceKey {
     static let defaultValue: [CGRect] = []
 
@@ -127,7 +128,8 @@ extension View {
             .takesTouchesFromAndroid()
     }
 
-    /// The view's frame is out of Android's screen reader's reach (`TouchCoverKey`).
+    /// A finger on the view finds the view, not Android's screen, and Android's screen reader leaves it out
+    /// (`TouchCoverKey`).
     func takesTouchesFromAndroid() -> some View {
         background {
             GeometryReader { proxy in

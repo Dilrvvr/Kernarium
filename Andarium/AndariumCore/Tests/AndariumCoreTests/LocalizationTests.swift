@@ -12,8 +12,6 @@ private final class Anchor {}
 /// ships: a language whose catalog did not make it into the package fails
 /// here.
 private enum Say {
-    static let languages = ["en", "ja", "zh-Hans", "zh-Hant", "es", "ar"]
-
     /// The package's resource bundle: SwiftPM and Xcode both put it beside the
     /// test bundle.
     static let resources: URL = Bundle(for: Anchor.self).bundleURL
@@ -43,12 +41,12 @@ private enum Say {
     @Test func theResourceBundleCarriesEveryLanguage() throws {
         let bundle = try #require(Bundle(url: Say.resources))
         let found = Set(bundle.localizations)
-        for language in Say.languages where language != "en" {
+        for language in ShippedLanguages.all where language != "en" {
             #expect(found.contains(language), "\(language) is not in \(found.sorted())")
         }
     }
 
-    @Test(arguments: ["ja", "zh-Hans", "zh-Hant", "es", "ar"])
+    @Test(arguments: ShippedLanguages.translated)
     func aWordOfTheModelIsTranslated(language: String) {
         let english = Say.text("This virtual machine cannot start", in: "en")
         #expect(english == "This virtual machine cannot start")

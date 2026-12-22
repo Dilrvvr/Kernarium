@@ -76,7 +76,8 @@ extension AppModel {
     func switchScreenReaderFromAction(_ on: Bool) {
         setScreenReader(on)
         guard session.reader.changing == on else { return }
-        announce(on ? ScreenReaderWords.turningOn : ScreenReaderWords.turningOff)
+        // The open side keys close after it, and VoiceOver speaks of where it goes then.
+        announce(on ? ScreenReaderWords.turningOn : ScreenReaderWords.turningOff, highPriority: true)
     }
 
     // MARK: Reading

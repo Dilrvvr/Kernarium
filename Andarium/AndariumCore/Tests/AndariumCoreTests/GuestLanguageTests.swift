@@ -22,6 +22,13 @@ struct GuestLanguageTests {
             ("zh-Hant", "zh-Hant-TW"), ("zh-Hant-TW", "zh-Hant-TW"), ("zh-TW", "zh-Hant-TW"),
             ("ja", "ja"), ("ja-JP", "ja"),
             ("es", "es-ES"), ("es-ES", "es-ES"),
+            // Russian, Turkish, Ukrainian, German, French, Vietnamese, Polish and Korean, the same way; the
+            // region of a language Android lists with one is left out, and a region of the person's own that
+            // Android has no pair for gives the language's usual one.
+            ("ru-RU", "ru-RU"), ("ru-KZ", "ru-KZ"), ("ru-JP", "ru-RU"), ("tr-TR", "tr-TR"), ("tr-US", "tr-TR"),
+            ("uk-UA", "uk"), ("uk-US", "uk"), ("de-DE", "de-DE"), ("de-JP", "de-DE"), ("fr-FR", "fr-FR"),
+            ("fr-BE", "fr-BE"), ("fr-JP", "fr-FR"), ("vi-VN", "vi"), ("vi-US", "vi"), ("pl", "pl"),
+            ("pl-DE", "pl"), ("ko-US", "ko-KR"),
             // Chinese: the script decides, the region only when Android lists the pair.
             ("zh-HK", "zh-Hant-HK"), ("zh-Hant-HK", "zh-Hant-HK"), ("zh-MO", "zh-Hant-MO"),
             ("zh-Hans-SG", "zh-Hans-SG"), ("zh-Hans-HK", "zh-Hans-HK"), ("zh-SG", "zh-Hans-SG"),
@@ -148,7 +155,11 @@ struct GuestLanguageTests {
             }
         }
         // Every language Andarium itself is in.
-        for key in ["en", "zh-Hans", "zh-Hant", "ja", "es", "ar"] { #expect(keys.contains(key), "\(key)") }
+        for language in ShippedLanguages.all {
+            // The table is of languages and scripts: Brazil is a region of Portuguese.
+            let key = language == "pt-BR" ? "pt" : language
+            #expect(keys.contains(key), "\(key)")
+        }
         // The languages the Setup Wizard has no text in, which the framework has.
         for key in [
             "fi", "nb", "hi", "th", "sr-Latn", "sr-Cyrl", "af", "hr", "lt", "lv", "ur", "gl", "eu", "kk", "fil",

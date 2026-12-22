@@ -636,6 +636,8 @@ void test_drop_of_a_return_target(unsigned long generation)
 	machine.changed(code_page);
 	expect(machine.finish(), name, "the program did not reach its system call");
 	expect(edx() == 2, name, "dropped code ran");
+	expect(machine.selective_drops() == 1, name,
+		"the pages that did not change were dropped as well");
 	if (failures == failed_before)
 		std::printf("ok %.*s\n", static_cast<int>(name.size()), name.data());
 }
