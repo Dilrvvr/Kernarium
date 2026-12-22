@@ -2,7 +2,9 @@
 import AndariumCore
 import AndariumCoreTestSupport
 import Foundation
+import SwiftUI
 import Testing
+import UIKit
 
 @testable import Andarium
 
@@ -314,6 +316,51 @@ struct FaceIDLinkSyncTests {
         #expect(rig.link.lastOutcome == .cancel)
         #expect(rig.model.faceID.request == nil)
         #expect(rig.asker.asked == 0)
+    }
+
+    /// Android's lock screen asks again about half a second after a close. A touch on Android's screen and the
+    /// Power key are the person's own asking.
+    @Test func aScanAskedAgainAfterACloseWaitsForATouchOnAndroidOrThePowerKey() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let rig = Rig()
+        defer { rig.finish() }
+        rig.model.voiceOverRunning = { true }
+        rig.model.followVoiceOver()
+        rig.bringUp()
+        rig.enrol()
+        await rig.tap()
+        #expect(await rig.eventually { rig.link.results.count == 1 })
+        let tag = try #require(rig.issuedTag)
+        let controller = ScreenTree.host(
+            ZStack {
+                GuestLayer()
+                SessionView(mode: .normal)
+            }, model: rig.model, in: lease)
+        func display(in view: UIView) -> GuestMetalView? {
+            view as? GuestMetalView ?? view.subviews.lazy.compactMap { display(in: $0) }.first
+        }
+        let picture = try #require(
+            await ScreenTree.eventually { display(in: controller.view) }, "no picture of Android")
+        let power = try #require(
+            await ScreenTree.eventually {
+                ScreenTree.nodes(in: controller.view).first {
+                    $0.isAccessibilityElement && $0.accessibilityLabel == KeyBar.Key.power.label
+                }
+            }, "no Power key: is ApplicationAccessibilityEnabled set?")
+        func close() { rig.model.cancelFaceIDRequest(expected: rig.model.faceID.request?.shown ?? -1) }
+
+        rig.auth(tag: tag)
+        close()
+        rig.auth(tag: tag)
+        #expect(rig.model.faceID.request == nil, "Android asked again by itself")
+        #expect(power.accessibilityActivate())
+        #expect(rig.model.faceID.request?.stage == .waiting)
+
+        close()
+        picture.touchesBegan([], with: nil)
+        rig.auth(tag: tag)
+        #expect(rig.model.faceID.request?.stage == .waiting)
     }
 
     @Test func aCheckThatIOSCancelsIsACancelAndAWithdrawnRequestClosesTheSheet() async throws {

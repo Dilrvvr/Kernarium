@@ -84,7 +84,10 @@ struct SideKeysBar: View {
         } else {
             BarKey(
                 key: key, face: BarFace(key: key), recovery: recovery, holdsForMenu: withoutVoiceOver,
-                focus: $focusedKey, press: { press(key) }, hold: actions.powerHold)
+                focus: $focusedKey, press: { press(key) }, hold: actions.powerHold,
+                menu: { if model?.offerScreenReaderForPowerMenu() != true { actions.powerHold() } },
+                reader: key == .settings ? model?.screenReaderAction : nil,
+                switchReader: { model?.switchScreenReaderFromAction($0) })
         }
     }
 
@@ -198,11 +201,20 @@ private struct BarKey: View {
     let focus: AccessibilityFocusState<KeyBar.Key?>.Binding
     let press: () -> Void
     let hold: () -> Void
+    /// VoiceOver's "Power menu" action.
+    let menu: () -> Void
+    /// On the Settings key, VoiceOver's action that switches Android's screen
+    /// reader (`AppModel.screenReaderAction`).
+    let reader: (turningOn: Bool, name: String)?
+    let switchReader: (Bool) -> Void
 
     var body: some View {
         control
             .accessibilityLabel(key.label)
-            .power(key, recovery: recovery, hold: hold)
+            .power(key, recovery: recovery, menu: menu)
+            .accessibilityActions {
+                if let reader { Button(reader.name) { switchReader(reader.turningOn) } }
+            }
             .accessibilityIdentifier(key.identifier)
             .accessibilityFocused(focus, equals: key)
     }
@@ -285,12 +297,12 @@ private struct BarVolumeKey: View {
 private extension View {
     /// Power's hint, and in Android its Power menu as an action; nothing on the other keys.
     @ViewBuilder
-    func power(_ key: KeyBar.Key, recovery: Bool, hold: @escaping () -> Void) -> some View {
+    func power(_ key: KeyBar.Key, recovery: Bool, menu: @escaping () -> Void) -> some View {
         if key == .power, recovery {
             accessibilityHint(String(localized: "Chooses the highlighted item"))
         } else if key == .power {
             accessibilityHint(KeyBarWords.powerHint)
-                .accessibilityAction(named: String(localized: "Power menu"), hold)
+                .accessibilityAction(named: String(localized: "Power menu"), menu)
         } else {
             self
         }
@@ -299,8 +311,8 @@ private extension View {
 
 /// What VoiceOver's focus notice (`UIAccessibility.elementFocusedNotification`) says of where it landed.
 enum KeyBarFocus {
-    /// Whether `element` is Android's screen, by its name: the display itself, or the direct-touch
-    /// element it holds while Android's screen reader is on.
+    /// Whether `element` is Android's screen, by its name: the one element the display holds, plain or, while
+    /// Android's screen reader is on, direct-touch.
     static func isDisplay(_ element: Any?) -> Bool {
         (element as? NSObject)?.accessibilityLabel == ScreenReaderWords.displayLabel
     }

@@ -37,6 +37,7 @@ struct HomeView: View {
                                 scrollOnAppear(proxy)
                             }
                         }
+                        .readAfterStart()
                         .safeAreaBar(edge: .bottom) { startBar(wide: wide) }
                     } else {
                         WelcomeView()
@@ -161,6 +162,7 @@ struct HomeView: View {
             .padding(.top, 8)
             .padding(.bottom, 20)
         }
+        .readAfterStart()
         .safeAreaBar(edge: .bottom) { startBar(wide: false) }
         let second = ScrollViewReader { proxy in
             ScrollView {
@@ -182,6 +184,7 @@ struct HomeView: View {
                 scrollOnAppear(proxy)
             }
         }
+        .readAfterStart()
         if pages.upright {
             // The fold is the display's own: the left page is `pages.first` wide in every language. A language
             // that reads right to left puts the page read first on the right, so the pages swap places.
@@ -428,6 +431,9 @@ struct HomeView: View {
                 .transition(
                     reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity)
                 )
+                // VoiceOver reads it after the content, as it did before Start came first.
+                .accessibilityElement(children: .contain)
+                .accessibilitySortPriority(-2)
             }
             StartButton()
         }
@@ -452,6 +458,14 @@ struct HomeView: View {
             .ignoresSafeArea(edges: .bottom)
             .allowsHitTesting(false)
         }
+    }
+}
+
+private extension View {
+    /// VoiceOver reads this part of Home after Start, which follows the title in its order: the
+    /// button stays at the foot of the screen, and a person who opens Home reaches it first.
+    func readAfterStart() -> some View {
+        accessibilityElement(children: .contain).accessibilitySortPriority(-1)
     }
 }
 
