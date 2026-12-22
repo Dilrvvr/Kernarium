@@ -63,6 +63,27 @@ struct GuestDisplayAccessibilityTests {
         #expect(!element.accessibilityDirectTouchOptions.contains(.requiresActivation))
     }
 
+    @Test func theElementOffersTheActionItIsGivenAndRunsItOnce() throws {
+        let view = display()
+        var runs = 0
+        view.accessibilityActionHandler = { runs += 1 }
+        var accessibility = words
+        accessibility.actionName = "Turn on Android\u{2019}s screen reader"
+        view.applyAccessibility(accessibility)
+        let element = try #require(view.accessibilityElements?.first as? UIAccessibilityElement)
+        let actions = try #require(element.accessibilityCustomActions)
+        #expect(actions.map(\.name) == ["Turn on Android\u{2019}s screen reader"])
+        // The same name again keeps the action VoiceOver is on.
+        view.applyAccessibility(accessibility)
+        #expect(element.accessibilityCustomActions?.first === actions.first)
+        #expect(actions[0].actionHandler?(actions[0]) == true)
+        #expect(runs == 1)
+        // Without a name there is none.
+        accessibility.actionName = nil
+        view.applyAccessibility(accessibility)
+        #expect((element.accessibilityCustomActions ?? []).isEmpty)
+    }
+
     @Test func theTextsAreTheElementsAndTheContainerHasNone() throws {
         let view = display()
         view.applyAccessibility(direct())

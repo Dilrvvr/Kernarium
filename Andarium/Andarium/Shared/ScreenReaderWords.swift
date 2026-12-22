@@ -51,6 +51,14 @@ nonisolated enum ScreenReaderWords {
         on ? String(localized: "Didn\u{2019}t turn on") : String(localized: "Didn\u{2019}t turn off")
     }
 
+    // MARK: VoiceOver's action
+
+    /// The name of the action that switches Android's screen reader.
+    static func actionName(turningOn on: Bool) -> String {
+        on ? String(localized: "Turn on Android\u{2019}s screen reader", comment: "Name of a VoiceOver custom action, on the screen that shows Android and on the Settings key: it turns on the screen reader of the Android system, TalkBack or another one the person installed.")
+            : String(localized: "Turn off Android\u{2019}s screen reader", comment: "Name of a VoiceOver custom action on the Settings key: it turns off the screen reader of the Android system, TalkBack or another one.")
+    }
+
     // MARK: What VoiceOver says of a change
 
     /// What VoiceOver says when the screen reader is on (or has been found on):
@@ -107,19 +115,13 @@ nonisolated enum ScreenReaderWords {
 
     static var displayLabel: String { String(localized: "Android screen") }
     static var displayHintDirect: String { String(localized: "Touches go to Android.") }
+    /// While no screen reader is on: the display's action turns it on.
     static var displayHintOff: String {
-        String(localized: "Open Settings from the side keys to turn on Android\u{2019}s screen reader.")
+        String(localized: "An action here turns on Android\u{2019}s screen reader.", comment: "Spoken hint of the display that shows Android, while no screen reader of Android is on. \"An action here\" is VoiceOver's custom action on this element, which turns the screen reader on.")
     }
-    /// The same hints where the key bar is up (`KeysEdge.bottom`).
-    static var displayHintOffKeyBar: String {
-        String(localized: "Open Settings from the keys at the bottom of the screen to turn on Android\u{2019}s screen reader.")
-    }
-    static var displayHintSetupKeyBar: String {
-        String(localized: "Setup needs the built-in screen reader, so open Settings from the keys at the bottom of the screen to turn it on. You can switch to your own later.", comment: "Spoken hint of the display that shows Android, while Android's first-run setup runs and no screen reader of Android is on, and the keys are in a row at the bottom of the screen. The built-in screen reader is TalkBack; Settings is one of Andarium's keys. Your own is another screen reader the person installs in Android.")
-    }
-    /// While Android's setup wizard runs and no screen reader is on.
+    /// The same while Android's setup wizard runs.
     static var displayHintSetup: String {
-        String(localized: "Setup needs the built-in screen reader: use the on-screen side keys to open Settings and turn it on. You can switch to your own later.", comment: "Spoken hint of the display that shows Android, while Android's first-run setup runs and no screen reader of Android is on. The built-in screen reader is TalkBack; the side keys are Andarium's keys on the screen's edge; Settings is Andarium's Settings. Your own is another screen reader the person installs in Android.")
+        String(localized: "Setup needs the built-in screen reader. An action here turns it on. You can switch to your own later.", comment: "Spoken hint of the display that shows Android, while Android's first-run setup runs and no screen reader of Android is on. The built-in screen reader is TalkBack. \"An action here\" is VoiceOver's custom action on this element, which turns the screen reader on. Your own is another screen reader the person installs in Android.")
     }
 
     /// What the display says of the screen reader, from the session's state.
@@ -139,14 +141,13 @@ nonisolated enum ScreenReaderWords {
     }
 
     /// The display's hint: what touching it does now and how to come back to
-    /// VoiceOver, or where to turn the screen reader on, and that Android's own
-    /// setup needs it; nothing where the image has none.
-    @MainActor static func displayHint(_ reader: ScreenReaderSession, edge: KeysEdge?) -> String? {
+    /// VoiceOver, or that an action on it turns the screen reader on, and that
+    /// Android's own setup needs it. `offersAction` says whether that action
+    /// is there (`AppModel.screenReaderAction`); without it there is no hint.
+    @MainActor static func displayHint(_ reader: ScreenReaderSession, edge: KeysEdge?, offersAction: Bool) -> String? {
         guard let state = reader.state else { return nil }
         if state.isOn { return sentences(displayHintDirect, wayBack(edge)) }
-        guard state.isInstalled else { return nil }
-        let setup = state.bootCompleted && !state.setupComplete
-        if edge == .bottom { return setup ? displayHintSetupKeyBar : displayHintOffKeyBar }
-        return setup ? displayHintSetup : displayHintOff
+        guard offersAction else { return nil }
+        return state.bootCompleted && !state.setupComplete ? displayHintSetup : displayHintOff
     }
 }

@@ -90,6 +90,9 @@ struct GuestLayer: View {
         }
         // An Apple Pencil is the guest's stylus where the guest has one.
         display.stylus = (model.driver as? LiveRuntime)?.stylus
+        // VoiceOver's action on the display is there only to turn the screen
+        // reader on: once it is on, the display takes touches directly.
+        display.accessibilityAction = { [model] in model.switchScreenReaderFromAction(true) }
         return display
     }
 
@@ -105,13 +108,16 @@ struct GuestLayer: View {
     static func accessibility(of model: AppModel) -> GuestDisplayAccessibility? {
         guard case .running = model.phase else { return nil }
         let reader = model.session.reader
+        let action = reader.isOn ? nil : model.screenReaderAction
         return GuestDisplayAccessibility(
             label: ScreenReaderWords.displayLabel,
             value: model.offersScreenReader && !reader.displayWaitsForRead ? ScreenReaderWords.displayValue(reader) : nil,
-            hint: model.offersScreenReader ? ScreenReaderWords.displayHint(reader, edge: model.session.keysEdge) : nil,
+            hint: model.offersScreenReader
+                ? ScreenReaderWords.displayHint(reader, edge: model.session.keysEdge, offersAction: action != nil) : nil,
             directTouch: reader.isOn,
             takesFocus: reader.isOn && model.displayUncovered, focusKept: reader.focusKeptOnKeyBar,
-            covers: reader.isOn ? model.touchCovers : [])
+            covers: reader.isOn ? model.touchCovers : [],
+            actionName: action?.name)
     }
 
     private var showsGuest: Bool { model.phase.showsGuestDisplay }

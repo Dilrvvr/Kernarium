@@ -60,6 +60,25 @@ extension AppModel {
             && session.reader.canChange(channelBusy: screenReaderChannelBusy, choices: screenReaderChoices)
     }
 
+    /// VoiceOver's action that switches Android's screen reader, on Android's
+    /// screen and on the Settings key: which way, and its name; nil where the
+    /// switch would not take, and without VoiceOver, so that Switch Control
+    /// lists none.
+    var screenReaderAction: (turningOn: Bool, name: String)? {
+        guard voiceOverIsOn, screenReaderCanChange else { return nil }
+        let on = !session.reader.isOn
+        return (on, ScreenReaderWords.actionName(turningOn: on))
+    }
+
+    /// That action: the switch in Settings, pressed from where the person is,
+    /// which says that the change is under way as the line under the switch
+    /// shows it.
+    func switchScreenReaderFromAction(_ on: Bool) {
+        setScreenReader(on)
+        guard session.reader.changing == on else { return }
+        announce(on ? ScreenReaderWords.turningOn : ScreenReaderWords.turningOff)
+    }
+
     // MARK: Reading
 
     /// Reads Android's state, so the switch and the display show what Android's

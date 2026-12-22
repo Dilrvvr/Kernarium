@@ -91,40 +91,27 @@ struct KeyBarWordsTests {
         #expect(model.keyBarShown && model.session.keysEdge == .bottom)
     }
 
-    @Test func theDisplaysHintsNameTheKeysAtTheBottom() async {
-        let bar = ScreenReaderWords.displayHintOffKeyBar
-        #expect(
-            bar == "Open Settings from the keys at the bottom of the screen to turn on Android\u{2019}s screen reader.")
-        let setup = ScreenReaderWords.displayHintSetupKeyBar
+    @Test func theDisplaysHintsNameAnActionAndTheWayBackNamesTheKeysAtTheBottom() async {
+        let off = ScreenReaderWords.displayHintOff
+        #expect(off == "An action here turns on Android\u{2019}s screen reader.")
+        let setup = ScreenReaderWords.displayHintSetup
         #expect(
             setup
-                == "Setup needs the built-in screen reader, so open Settings from the keys at the bottom of the screen to turn it on. You can switch to your own later."
+                == "Setup needs the built-in screen reader. An action here turns it on. You can switch to your own later."
         )
-        // Off, in setup, and on, for the bar and for the side keys.
-        for (state, withBar, side) in [
-            (
-                ScreenReaderState(
-                    installedService: talkBack, enabledServices: [], bootCompleted: true, setupComplete: true), bar,
-                ScreenReaderWords.displayHintOff
-            ),
-            (
-                ScreenReaderState(
-                    installedService: talkBack, enabledServices: [], bootCompleted: true, setupComplete: false), setup,
-                ScreenReaderWords.displayHintSetup
-            ),
-        ] {
+        for (setupDone, hint) in [(true, off), (false, setup)] {
+            let state = ScreenReaderState(
+                installedService: talkBack, enabledServices: [], bootCompleted: true, setupComplete: setupDone)
             let (model, _) = started(voiceOver: true, state: state)
             await model.refreshScreenReader()
-            let reader = model.session.reader
-            #expect(ScreenReaderWords.displayHint(reader, edge: .bottom) == withBar)
-            #expect(ScreenReaderWords.displayHint(reader, edge: .right) == side)
-            #expect(ScreenReaderWords.displayHint(reader, edge: model.session.keysEdge) == withBar)
+            #expect(GuestLayer.accessibility(of: model)?.hint == hint)
+            #expect(GuestLayer.accessibility(of: model)?.actionName == ScreenReaderWords.actionName(turningOn: true))
         }
         let (model, _) = started(
             voiceOver: true, state: ScreenReaderState(installedService: talkBack, enabledServices: [talkBack]))
         await model.refreshScreenReader()
         #expect(
-            ScreenReaderWords.displayHint(model.session.reader, edge: model.session.keysEdge)
+            GuestLayer.accessibility(of: model)?.hint
                 == "Touches go to Android. To come back to VoiceOver, touch the keys at the bottom of the screen.")
     }
 
@@ -171,7 +158,8 @@ struct KeyBarWordsTests {
     @Test func theNewWordsKeepTalkBackAndTheGuestOutOfTheExplanations() {
         let texts = [
             ScreenReaderWords.wayBack(.bottom), ScreenReaderWords.announcement(on: true, edge: .bottom),
-            ScreenReaderWords.displayHintOffKeyBar, ScreenReaderWords.displayHintSetupKeyBar,
+            ScreenReaderWords.displayHintOff, ScreenReaderWords.displayHintSetup,
+            ScreenReaderWords.actionName(turningOn: true), ScreenReaderWords.actionName(turningOn: false),
             RootView.spoken(.running(.normal), keyBar: true) ?? "",
             RootView.spoken(.running(.recovery), keyBar: true) ?? "",
             String(localized: SendFeedbackSteps.lastStep(keyBar: true)),

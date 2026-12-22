@@ -781,11 +781,13 @@ authorized via `android_adb_public_key`.
   without being forgotten. Under VoiceOver with no reader on, a card offers to
   turn one on; declining holds for this run or for this guest. VoiceOver's
   Power menu action raises that card in place of Android's menu while no reader
-  is on. The run's start sentence, and the key bar's where the bar comes up in
-  a run, are spoken at high priority, and the card, the news that a reader is
-  on, Android's alerts and the display's focus wait until VoiceOver has spoken
-  them. During Android's setup the display's hint says setup needs the built-in
-  reader
+  is on. While VoiceOver runs and the switch can change, an action on Android's
+  screen turns the reader on, and one on the Settings key switches it either way
+  (`AppModel.screenReaderAction`). The run's start sentence, and the key bar's
+  where the bar comes up in a run, are spoken at high priority, and the card,
+  the news that a reader is on, Android's alerts and the display's focus wait
+  until VoiceOver has spoken them. During Android's setup the display's hint
+  says setup needs the built-in reader
   ([Android README](../android/lineage-24/README.md#accessibility)).
 - **Create bug report and Install APK.** Bug reports append container-scrubbed
   session and MetricKit records under `andarium/` (`BugReportAttachments`).

@@ -253,6 +253,54 @@ struct KeyBarAccessibilityTests {
         #expect(!keys.open, "\(reader): the keys stayed open")
     }
 
+    /// While VoiceOver runs the Settings key switches Android's screen reader from where it is.
+    @Test(arguments: Reader.allCases, [true, false])
+    func theSettingsKeySwitchesTheReader(_ reader: Reader, voiceOver: Bool) async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let model = running(reader: reader, voiceOver: voiceOver)
+        model.followVoiceOver()
+        guard let found = await elements(recovery: false, log: Log(), model: model, in: lease),
+            let settings = found.first(where: { $0.accessibilityLabel == KeyBar.Key.settings.label })
+        else {
+            Issue.record("the bar published no accessibility elements: is ApplicationAccessibilityEnabled set?")
+            return
+        }
+        let switches = voiceOver && (reader == .off || reader == .on)
+        let actions = settings.accessibilityCustomActions ?? []
+        #expect(
+            actions.map(\.name) == (switches ? [ScreenReaderWords.actionName(turningOn: reader == .off)] : []),
+            "\(reader), VoiceOver \(voiceOver)")
+        guard switches, let action = actions.first else { return }
+        #expect(action.actionHandler?(action) == true)
+        #expect(model.session.reader.changing == (reader == .off), "\(reader)")
+    }
+
+    /// The same on the Settings key of the side keys.
+    @Test func theSideKeysSettingsKeySwitchesTheReader() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let model = running(reader: .off, voiceOver: true)
+        model.followVoiceOver()
+        let overlay = SideKeysOverlay(
+            mode: .normal, lit: true, open: .constant(true), tip: SideKeysTip(offersInstall: false),
+            actions: actions(Log())
+        )
+        .frame(width: 390, height: 700)
+        let controller = ScreenTree.host(overlay, model: model, in: lease)
+        let name = ScreenReaderWords.actionName(turningOn: true)
+        let found = await ScreenTree.eventually {
+            ScreenTree.first(in: controller.view) {
+                $0.accessibilityCustomActions?.contains { $0.name == name } == true
+            }
+        }
+        let settings = try #require(found, "no screen reader action: is ApplicationAccessibilityEnabled set?")
+        #expect(settings.accessibilityLabel == "Settings")
+        let action = try #require(settings.accessibilityCustomActions?.first { $0.name == name })
+        #expect(action.actionHandler?(action) == true)
+        #expect(model.session.reader.changing == true)
+    }
+
     @Test func powerSaysWhatItDoesAndOffersThePowerMenu() async throws {
         let lease = try await HostWindow.take()
         defer { lease.give() }

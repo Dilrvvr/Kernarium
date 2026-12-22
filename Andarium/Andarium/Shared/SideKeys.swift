@@ -560,6 +560,8 @@ struct SettingsKey: View {
     var size = CGSize(width: KeyMetrics.width, height: KeyMetrics.keyHeight)
     let action: () -> Void
 
+    @Environment(AppModel.self) private var model: AppModel?
+
     var body: some View {
         Button(action: action) {
             Image(systemName: "gearshape")
@@ -573,6 +575,11 @@ struct SettingsKey: View {
         .accessibilityLabel("Settings")
         .accessibilityHint(
             recovery ? "Reboot, ADB, stats and options" : "Install apps, ADB, stats and options")
+        .accessibilityActions {
+            if let reader = model?.screenReaderAction {
+                Button(reader.name) { model?.switchScreenReaderFromAction(reader.turningOn) }
+            }
+        }
     }
 }
 

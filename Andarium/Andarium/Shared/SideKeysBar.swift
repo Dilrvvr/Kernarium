@@ -85,7 +85,9 @@ struct SideKeysBar: View {
             BarKey(
                 key: key, face: BarFace(key: key), recovery: recovery, holdsForMenu: withoutVoiceOver,
                 focus: $focusedKey, press: { press(key) }, hold: actions.powerHold,
-                menu: { if model?.offerScreenReaderForPowerMenu() != true { actions.powerHold() } })
+                menu: { if model?.offerScreenReaderForPowerMenu() != true { actions.powerHold() } },
+                reader: key == .settings ? model?.screenReaderAction : nil,
+                switchReader: { model?.switchScreenReaderFromAction($0) })
         }
     }
 
@@ -201,11 +203,18 @@ private struct BarKey: View {
     let hold: () -> Void
     /// VoiceOver's "Power menu" action.
     let menu: () -> Void
+    /// On the Settings key, VoiceOver's action that switches Android's screen
+    /// reader (`AppModel.screenReaderAction`).
+    let reader: (turningOn: Bool, name: String)?
+    let switchReader: (Bool) -> Void
 
     var body: some View {
         control
             .accessibilityLabel(key.label)
             .power(key, recovery: recovery, menu: menu)
+            .accessibilityActions {
+                if let reader { Button(reader.name) { switchReader(reader.turningOn) } }
+            }
             .accessibilityIdentifier(key.identifier)
             .accessibilityFocused(focus, equals: key)
     }
