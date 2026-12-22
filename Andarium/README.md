@@ -532,11 +532,14 @@ wait).
   the system Paste control on a card over the session, which offers each new
   copy made on the device (found from the pasteboard's change count and
   whether it holds text, never by reading it; a copy made before the run is
-  not offered). The card goes after 8 seconds (not while VoiceOver or Switch
-  Control runs), on a tap or a close, when the next copy brings its own, or
-  when the app leaves the front. iOS pastes without a prompt only from an
-  opaque, uncovered control, so nothing over or around the card fades, covers
-  or scales it, and an offer closes open side keys. A card for whose control
+  not offered, unless the run's first look came too late to tell). That look
+  runs off the main thread: iOS's pasteboard service answers it without a time
+  limit, so a silent service holds back only the card. The card goes after 8
+  seconds (not while VoiceOver or Switch Control runs), on a tap or a close,
+  when the next copy brings its own, or when the app leaves the front. iOS
+  pastes without a prompt only from an opaque, uncovered control, so nothing
+  over or around the card fades, covers or scales it, and an offer closes open
+  side keys. A card for whose control
   iOS reports no size goes, as iOS draws that control blank. A paste that cannot be made and a tap of the control that went
   through each show a short notice. Command-V is not claimed: keys go to
   Android as typed. While Android is turned the card turns with the others and
@@ -775,7 +778,11 @@ wait).
   In-session notices use opaque high-contrast cards (`Shared/NoticeBacking.swift`).
   `PreviousSession`, `ExitReports` (MetricKit), `StallRecord`,
   `GraphicsWaitRecord` and `GuestProcFiles` attach bounded, identifier-masked
-  records to bug reports.
+  records to bug reports, and so does `MainThreadWatch`: the call stacks, as
+  addresses and names of code alone, of a main thread that stops answering for
+  three seconds while the app is in front. It stops no thread.
+  Release and AltStore carry it (`MAIN_THREAD_WATCH_CONDITION` in
+  `Config/Release.xcconfig`).
 
 ## Android operations
 
