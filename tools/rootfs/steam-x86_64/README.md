@@ -19,8 +19,8 @@ records its identity as provenance) and the `uml-darwin` emulator.
 ## Inputs
 
 [`sources.json`](sources.json) pins one Arch Linux Archive day by the SHA-256
-of its `core` and `extra` lists and of the `archlinux-keyring` package (with
-the five master key fingerprints that package must carry), the Debian snapshot
+of its `core`, `extra` and `multilib` lists and of the `archlinux-keyring`
+package (with the five master key fingerprints it must carry), the Debian snapshot
 that supplies the four host packages running pacman, and the guest graphics
 source list (`../vulkan/sources.tsv`). [`packages/`](packages) lists the
 packages the image (`base.txt`) and its builder root (`builder.txt`) name;
@@ -37,7 +37,7 @@ and of the sealed image refuses a package or file that is still there and any
 ELF file that needs a listed library; the package inventory of a release may
 not name an omitted package. [`omitted.py`](omitted.py) is the one reader.
 
-`prepare-inputs.py` fetches the two lists first, checks them against the
+`prepare-inputs.py` fetches the pinned lists first, checks them against the
 lock, resolves both package lists against them and writes `packages.tsv`
 (name, version, repository, download and installed size, SHA-256, licences and
 root of every package) before it fetches anything else, the guest graphics

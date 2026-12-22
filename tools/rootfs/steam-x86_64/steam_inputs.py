@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Pins, package lists and parsers the Steam x86-64 image's input tools share.
 
-`sources.json` is the lock: one Arch Linux Archive day (the SHA-256 of its `core` and `extra` lists and of the
-keyring package), the Debian snapshot that supplies the four host packages running pacman, and the digest of the guest
-graphics source list. `prepare-inputs.py` fetches what the lock names, `resolve-pins.py` proposes a new lock, and the
-tests read both through this module.
+`sources.json` is the lock: one Arch Linux Archive day (the SHA-256 of its `core`, `extra` and `multilib` lists and
+of the keyring package), the Debian snapshot that supplies the four host packages running pacman, and the digest of the
+guest graphics source list. `prepare-inputs.py` fetches what the lock names, `resolve-pins.py` proposes a new lock,
+and the tests read both through this module.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ GRAPHICS_COMPONENTS = ("venus-protocol", "mesa", "vulkan-headers", "vulkan-loade
 
 ARCHIVE = "https://archive.archlinux.org/repos"
 DEBIAN_SNAPSHOT = "https://snapshot.debian.org/archive/debian"
-ARCH_REPOSITORIES = ("core", "extra")
+ARCH_REPOSITORIES = ("core", "extra", "multilib")
 ARCH_DAY = re.compile(r"^[0-9]{4}/[0-9]{2}/[0-9]{2}$")
 TIMESTAMP = re.compile(r"^[0-9]{8}T[0-9]{6}Z$")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
@@ -47,7 +47,7 @@ PACKAGE_NAME = re.compile(r"[a-z0-9@_+][a-z0-9@._+-]*")
 HOST_PACKAGES = ("pacman-package-manager", "libalpm15", "libgpgme11t64", "makepkg")
 KEYRING_PACKAGE = "archlinux-keyring"
 GAMESCOPE_SERIES = "3.16."
-LOCK_SCHEMA = 6
+LOCK_SCHEMA = 7
 LOCK_KEYS = (
     "schema", "arch_snapshot", "arch_repositories", "arch_keyring", "debian_snapshot", "host_packages",
     "guest_graphics_sources_sha256",

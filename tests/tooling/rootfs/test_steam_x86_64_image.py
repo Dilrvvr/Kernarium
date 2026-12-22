@@ -5514,8 +5514,8 @@ class Lock(unittest.TestCase):
     def test_the_lock_names_the_arch_day_the_keyring_and_the_host_packages(self) -> None:
         self.assertEqual(tuple(self.lock), lockfile.LOCK_KEYS)
         self.assertEqual(self.lock["schema"], lockfile.LOCK_SCHEMA)
-        self.assertEqual(lockfile.LOCK_SCHEMA, 6)
-        self.assertEqual(list(self.lock["arch_repositories"]), ["core", "extra"])
+        self.assertEqual(lockfile.LOCK_SCHEMA, 7)
+        self.assertEqual(list(self.lock["arch_repositories"]), ["core", "extra", "multilib"])
         self.assertEqual(sorted(self.lock["arch_keyring"]), sorted(lockfile.KEYRING_KEYS))
         self.assertEqual(self.lock["arch_keyring"]["package"], "archlinux-keyring")
         self.assertEqual(len(set(self.lock["arch_keyring"]["master_keys"])), 5)
@@ -5545,7 +5545,7 @@ class Lock(unittest.TestCase):
         with self.assertRaises(ValueError):
             lockfile.host_package_url({"debian_snapshot": "latest"}, entry)
         with self.assertRaises(ValueError):
-            lockfile.arch_repository_url(lock, "multilib")
+            lockfile.arch_repository_url(lock, "testing")
         with self.assertRaises(ValueError):
             lockfile.arch_repository_url({"arch_snapshot": "2026-12-15"}, "core")
 
@@ -5579,7 +5579,7 @@ class Lock(unittest.TestCase):
         self.refused({**self.lock, "debian_inrelease_sha256": {}}, "keys differ")
 
     def test_a_lock_of_another_schema_is_refused(self) -> None:
-        for schema in (5, 7, 0, "6", None):
+        for schema in (6, 8, 0, "7", None):
             with self.subTest(schema=schema):
                 self.refused(self.changed(schema=schema), "describes another product")
 
@@ -5592,11 +5592,16 @@ class Lock(unittest.TestCase):
 
     def test_the_lock_names_exactly_the_pinned_lists_with_sha256_digests(self) -> None:
         lists = self.lock["arch_repositories"]
+
+        def without(name: str) -> dict:
+            return {key: value for key, value in lists.items() if key != name}
+
         for name, change in {
-            "no extra": {"core": lists["core"]},
-            "no core": {"extra": lists["extra"]},
-            "multilib": {**lists, "multilib": lists["core"]},
-            "another name": {"core": lists["core"], "testing": lists["extra"]},
+            "no extra": without("extra"),
+            "no core": without("core"),
+            "no multilib": without("multilib"),
+            "testing": {**lists, "testing": lists["core"]},
+            "another name": {**without("multilib"), "testing": lists["multilib"]},
             "none": {},
         }.items():
             with self.subTest(name):
@@ -5604,7 +5609,7 @@ class Lock(unittest.TestCase):
                     self.changed(arch_repositories=change),
                     "must name exactly the pinned repositories",
                 )
-        for name in ("core", "extra"):
+        for name in lockfile.ARCH_REPOSITORIES:
             for bad in ("a" * 63, "A" * 64, "a" * 65, "", None, 5, ["a" * 64]):
                 with self.subTest(name=name, bad=bad):
                     self.refused(
@@ -6283,6 +6288,7 @@ class VerifyInputs(ArchiveCase):
         required = [
             "arch/core.db",
             "arch/extra.db",
+            "arch/multilib.db",
             "packages.tsv",
             self.wayland,
             *inputs.ROOT_FILES,
@@ -6307,7 +6313,7 @@ class VerifyInputs(ArchiveCase):
         self.verify()
 
     def test_a_cached_list_that_differs_from_the_lock_is_refused_before_it_is_read(self) -> None:
-        for repository in ("core", "extra"):
+        for repository in lockfile.ARCH_REPOSITORIES:
             with self.subTest(repository=repository):
                 path = self.root / f"arch/{repository}.db"
                 original = path.read_bytes()
@@ -6406,6 +6412,7 @@ class VerifyInputs(ArchiveCase):
         for file, message in (
             ("arch/core.db", "receipt differs from its pin: .*core.db"),
             ("arch/extra.db", "receipt differs from its pin: .*extra.db"),
+            ("arch/multilib.db", "receipt differs from its pin: .*multilib.db"),
             (self.file_of("glibc"), "receipt differs from its pin: .*glibc"),
             (self.file_of("bash", ".sig"), "receipt differs from its pin: .*bash"),
             ("host/libalpm15_15.0.0-1+b1_amd64.deb", "receipt differs from its pin: .*libalpm15"),
@@ -6456,7 +6463,7 @@ class VerifyInputs(ArchiveCase):
 
 
 class ListPackages(ArchiveCase):
-    """`prepare-inputs.py --list-packages` fetches the two lists and nothing else."""
+    """`prepare-inputs.py --list-packages` fetches the pinned lists and nothing else."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -6470,7 +6477,7 @@ class ListPackages(ArchiveCase):
     def list_packages(self) -> None:
         self.prepare("--list-packages", str(self.tsv))
 
-    def test_only_the_two_lists_are_requested_and_the_package_list_is_written(self) -> None:
+    def test_only_the_pinned_lists_are_requested_and_the_package_list_is_written(self) -> None:
         self.list_packages()
         self.assertEqual(self.requested(), self.archive.list_urls())
         self.assertEqual(self.package_requests(), [])
@@ -6481,7 +6488,7 @@ class ListPackages(ArchiveCase):
                 for path in self.root.rglob("*")
                 if path.is_file()
             ),
-            [".prepare.lock", "arch/core.db", "arch/extra.db"],
+            [".prepare.lock", "arch/core.db", "arch/extra.db", "arch/multilib.db"],
         )
         for name in ("inputs.json", "base.pkgs", "builder.pkgs", "first.pkgs", "packages.tsv"):
             self.assertFalse((self.root / name).exists(), name)
@@ -6631,7 +6638,7 @@ class ListPackages(ArchiveCase):
     def test_a_list_that_differs_from_the_lock_is_refused_before_any_package_is_fetched(
         self,
     ) -> None:
-        for repository in ("core", "extra"):
+        for repository in lockfile.ARCH_REPOSITORIES:
             with self.subTest(repository=repository):
                 shutil.rmtree(self.root, ignore_errors=True)
                 self.archive.requested.clear()
@@ -6720,8 +6727,7 @@ class PrepareFlow(ArchiveCase):
         expected = {
             "packages.tsv",
             self.wayland,
-            "arch/core.db",
-            "arch/extra.db",
+            *(f"arch/{name}.db" for name in lockfile.ARCH_REPOSITORIES),
             *inputs.ROOT_FILES,
             *(
                 self.file_of(name, suffix)
@@ -6754,6 +6760,7 @@ class PrepareFlow(ArchiveCase):
             self.wayland_url,
             f"{repos}/core/os/x86_64/core.db",
             f"{repos}/extra/os/x86_64/extra.db",
+            f"{repos}/multilib/os/x86_64/multilib.db",
             # The epoch of bash's version is the colon of its file name, which the archive's URL spells %3A.
             f"{repos}/core/os/x86_64/bash-1%3A5.3-2-x86_64.pkg.tar.zst",
             f"{repos}/core/os/x86_64/bash-1%3A5.3-2-x86_64.pkg.tar.zst.sig",
@@ -6796,7 +6803,9 @@ class PrepareFlow(ArchiveCase):
         for text, before in seen:
             self.assertEqual(text, written)
             self.assertTrue(set(self.archive.list_urls()) <= before)
-        self.assertEqual(self.requested()[:2], self.archive.list_urls())
+        self.assertEqual(
+            self.requested()[: len(self.archive.list_urls())], self.archive.list_urls()
+        )
 
     def test_nothing_is_requested_or_fetched_before_the_lists_and_the_package_table(self) -> None:
         self.prepare()
@@ -6806,7 +6815,8 @@ class PrepareFlow(ArchiveCase):
             before_table, [("request", url, False) for url in self.archive.list_urls()]
         )
         self.assertEqual(
-            [url for kind, url, _ in self.trace[:2] if kind == "request"], self.archive.list_urls()
+            [url for kind, url, _ in self.trace[: len(before_table)] if kind == "request"],
+            self.archive.list_urls(),
         )
         after_table = self.trace[len(before_table) :]
         self.assertTrue(all(written for _, _, written in after_table))
@@ -7149,6 +7159,7 @@ class PrepareFlow(ArchiveCase):
             self.wayland,
             "arch/core.db",
             "arch/extra.db",
+            "arch/multilib.db",
             self.file_of("glibc"),
             self.file_of("systemd", ".sig"),
             self.file_of("archlinux-keyring"),

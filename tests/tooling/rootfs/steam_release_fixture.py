@@ -50,12 +50,12 @@ INSTALLER = {
 DIRECTORY = f"{image_release.DIRECTORY_PREFIX}{RELEASE_ID}"
 LEGACY_DIRECTORY = f"{image_release.LEGACY_DIRECTORY_PREFIX}{RELEASE_ID}"
 ARCH_SNAPSHOT = "2026/12/15"
-# The fixture's own lock: the keys a schema 6 lock has, with synthetic values. Its graphics
+# The fixture's own lock: the keys a schema 7 lock has, with synthetic values. Its graphics
 # digest is that of the fixture's copy of the pinned sources, added when the repository is made.
 LOCK = {
-    "schema": 6,
+    "schema": 7,
     "arch_snapshot": ARCH_SNAPSHOT,
-    "arch_repositories": {"core": "01" * 32, "extra": "02" * 32},
+    "arch_repositories": {"core": "01" * 32, "extra": "02" * 32, "multilib": "06" * 32},
     "arch_keyring": {
         "package": "archlinux-keyring",
         "version": "20261204-1",

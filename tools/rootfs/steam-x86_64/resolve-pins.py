@@ -4,7 +4,7 @@
 
 This is one of two network tools of the Steam x86-64 producer (the other is
 `prepare-inputs.py`). It writes nothing outside --work and --out and needs no
-privilege. It reads the `core` and `extra` lists of one Arch Linux Archive day
+privilege. It reads the `core`, `extra` and `multilib` lists of one Arch Linux Archive day
 and the Debian snapshot's index of the four packages that run pacman, and asks
 each guest graphics repository whether the pinned base commit is still where
 its release tag says. It also totals the download a build would make. Its
@@ -100,9 +100,9 @@ def resolve_arch(
     report: Report,
     day: str | None = None,
 ) -> tuple[dict, arch_repo.Repository]:
-    """The newest eligible day that has both lists, the lists' digests and the keyring row.
+    """The newest eligible day that has every pinned list, the lists' digests and the keyring row.
 
-    `day` names one day instead; that day must have both lists.
+    `day` names one day instead; that day must have every pinned list.
     """
     days = [day] if day else candidate_days(now)
     for candidate in days:
@@ -128,7 +128,7 @@ def resolve_arch(
         keyring = repository.packages.get(inputs.KEYRING_PACKAGE)
         if keyring is None:
             raise RuntimeError(f"the lists of {candidate} have no {inputs.KEYRING_PACKAGE}")
-        report.say(f"arch day {candidate}: {len(repository.packages)} packages in the two lists")
+        report.say(f"arch day {candidate}: {len(repository.packages)} packages in the pinned lists")
         return {
             "day": candidate,
             "lists": {name: digest for name, (_, digest) in found.items()},
@@ -140,7 +140,7 @@ def resolve_arch(
                 "master_keys": list(current["arch_keyring"]["master_keys"]),
             },
         }, repository
-    raise RuntimeError(f"no Arch Linux Archive day with both lists among {', '.join(days)}")
+    raise RuntimeError(f"no Arch Linux Archive day with every pinned list among {', '.join(days)}")
 
 
 def resolve_snapshot(fetcher: Fetcher, now: datetime.datetime, report: Report) -> str:
@@ -392,7 +392,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     report.say(
         f"estimated download: {pins['estimate']['download_bytes'] / MEBIBYTE:.0f} MiB "
-        "(builder-root packages and signatures, keyring, host packages; the two lists and "
+        "(builder-root packages and signatures, keyring, host packages; the pinned lists and "
         "the guest graphics sources, which are shallow Git fetches, are not counted)"
     )
     report.say(
