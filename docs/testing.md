@@ -389,6 +389,13 @@ and LED state without exposing Bluetooth names or addresses. The
 `kernarium-bluetooth-keyboard-report` tooling test exercises the encoder,
 cleanup, and trace attribution without BlueZ.
 
+### Ear checks by automation
+
+[`tools/ear-checks`](../tools/ear-checks/README.md) judges the sound of a
+device check from a recording, with a model that accepts audio. Its tooling
+CTests (`ctest -R '^ear-checks-'`) use synthetic sound and stand-ins; a run
+against a device or a model is opt-in.
+
 ### Edge gestures (device only)
 
 The Simulator shows which edges a run defers (`AndariumPreview -screen
