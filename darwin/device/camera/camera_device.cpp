@@ -1433,10 +1433,6 @@ public:
         admit(*found, runtime);
     }
 
-    /* Whether the first still of this lens also teaches its colour data: it has
-     * RAW stills, the store has none of its colour data yet, the capture is at
-     * unit zoom and it has not been tried three times. The capture then asks for
-     * a RAW with the JPEG, whatever the layout lists. */
     /* Whether the host may get a crop of the size asked for a still of this camera, which it then scales up and encodes: a
      * video runs and its picture is to be stabilized. */
     [[nodiscard]] static bool stillIsScaled(const Runtime& runtime) noexcept
@@ -1444,6 +1440,10 @@ public:
         return runtime.videoRunning && runtime.controls.settings(runtime.values).stabilization;
     }
 
+    /* Whether the first still of this lens also teaches its colour data: it has
+     * RAW stills, the store has none of its colour data yet, the capture is at
+     * unit zoom and it has not been tried three times. The capture then asks for
+     * a RAW with the JPEG, whatever the layout lists. */
     [[nodiscard]] bool teachesColour(const Runtime& runtime) const
     {
         // Not with a scaled still: the Bayer still it would ask for is not scaled, and the capture would fail.
