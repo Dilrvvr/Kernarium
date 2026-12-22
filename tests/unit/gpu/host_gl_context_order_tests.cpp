@@ -3,14 +3,15 @@
 // Each guest context renders on a driver thread of its own, and the guest
 // orders what one context reads after what another wrote only by submission
 // order: it sends the writer's commands, then the reader's, and the host used
-// to run them one after the other on one thread. A context's fence and its
-// release no longer wait for the context's work to run, so a reader's first
-// use of what another context wrote waits, on its own driver thread, until
-// the writer's work has been handed to the GPU.
+// to run them one after the other on one thread. A context's fence no longer
+// waits for its work to run, but a switch to another context does, so on the
+// renderer's thread the writer's work has left its driver thread when the
+// reader's commands arrive; a reader on a thread of its own waits, on its own
+// driver thread, until that work has been handed to the GPU.
 //
 // The contract under test: what a context wrote and flushed is what another
-// context reads, whichever way the reader reads it, with the writer's work
-// still compiling when the reader's commands arrive. The writer's draw is
+// context reads, whichever way the reader reads it, with the writer's draw
+// still behind a compile when the reader's turn comes. The writer's draw is
 // the first use of a fresh fragment shader, which takes the writer's driver
 // thread a hundred milliseconds or more, and the reader's commands, already
 // compiled, would run ahead of it without the wait. A texture's own zero
@@ -28,15 +29,15 @@
 // many such textures at once while the writer's driver thread is making views
 // of them also does not die.
 //
-// The other half of the contract is that nothing waits that need not: a
-// context's fence retires with that context's own work, whatever another
-// context still has queued, and the copy of a texture to the shared-memory
-// segment of its importer is carried by the fence of the context that wrote it,
-// so one application's export is never queued behind another's work. Naming
-// the Metal texture of a resource the writer's queued draw still has to write
-// answers "not yet" at once, because it comes from the thread that serves every
-// context. A case that leaves the writer's fence busy first requires it to be
-// busy when the reader submits, or it would order nothing.
+// The other half of the contract is that fences and exports wait for no more:
+// one context's unfinished fence holds back no other context's, and the copy of
+// a texture to the shared-memory segment of its importer is carried by the
+// fence of the context that wrote it, so one application's export is never
+// queued behind another's work. Naming the Metal texture of a resource the GPU
+// has not finished writing answers "not yet" without waiting for the GPU,
+// because it comes from the thread that serves every context. A case that
+// orders one context after another first requires the writer's work to be
+// outstanding when the reader's turn comes, or it would order nothing.
 
 #include "host_gl_child_stats.hpp"
 #include "host_gl_stream_support.hpp"
@@ -354,6 +355,8 @@ private:
  * copies between two large buffers. */
 constexpr std::uint32_t loadBytes = 64U << 20U;
 constexpr unsigned loadCopies = 96;
+/* Loads that keep the GPU busy for a few hundred milliseconds. */
+constexpr unsigned longLoad = 32;
 
 class GpuLoad final {
 public:
@@ -369,16 +372,19 @@ public:
     }
 
     /* The copies go into the context's queue: what the context does after
-     * them ends on the GPU after they do. */
-    void queue()
+     * them ends on the GPU after they do. `times` of them keep it busy as
+     * many times as long. */
+    void queue(unsigned times = 1)
     {
-        Commands commands;
-        for (unsigned copy = 0; copy < loadCopies; ++copy) {
-            commands.add(commandResourceCopyRegion, 0,
-                {id_ + 1, 0, 0, 0, 0, id_, 0, 0, 0, 0, loadBytes, 1, 1});
+        for (unsigned time = 0; time < times; ++time) {
+            Commands commands;
+            for (unsigned copy = 0; copy < loadCopies; ++copy) {
+                commands.add(commandResourceCopyRegion, 0,
+                    {id_ + 1, 0, 0, 0, 0, id_, 0, 0, 0, 0, loadBytes, 1, 1});
+            }
+            require(commands.submit(env_.renderer, context_) == 0,
+                "the load could not be queued");
         }
-        require(commands.submit(env_.renderer, context_) == 0,
-            "the load could not be queued");
     }
 
 private:
@@ -915,7 +921,10 @@ void writerDestroyed(Env& env)
  * it then starts no visit, its time being up, and has put no fence anywhere.
  * Once the work is done a quiesce succeeds.
  * (One batch: the writer's draws are three compiles in it.)
- * Mutant: a quiesce whose time is over says it succeeded. */
+ * With nothing to compile the walk is quick, and the time runs out while the
+ * fences are polled, behind a load on the GPU.
+ * Mutants: a quiesce whose time is over says it succeeded; the poll waits for
+ * the GPU (glFinish), or does not look at the time. */
 void quiesceReportsItsTimeAsSpent(Env& env)
 {
     Scene scene(env, env.writer, writerContext);
@@ -941,6 +950,20 @@ void quiesceReportsItsTimeAsSpent(Env& env)
         "a quiesce with no time left did not say so");
     require(env.renderer.quiesce(std::chrono::milliseconds {5000}) == 0,
         "a quiesce of work that had finished did not succeed");
+
+    GpuLoad load(env, 64200);
+    load.queue(longLoad);
+    const std::uint64_t loaded = asyncFence(env, writerContext);
+    const auto polling = Clock::now();
+    const int behind = env.renderer.quiesce(std::chrono::milliseconds {50});
+    const auto polled = Clock::now() - polling;
+    require(behind == ETIMEDOUT,
+        "a quiesce of work the GPU had not done did not say it timed out");
+    require(polled < std::chrono::milliseconds {200},
+        "a quiesce waited for the GPU past its time");
+    require(fenceBusy(env, writerContext, loaded),
+        "the GPU had done the load, so the case orders nothing");
+    awaitFence(env, writerContext, loaded);
 }
 
 using Clock = std::chrono::steady_clock;
@@ -953,14 +976,13 @@ using Clock = std::chrono::steady_clock;
 struct Churn {
     unsigned pinned {};
     Clock::duration longest {};
-    /* The writer's draws were still behind their compile when the churn was
-     * done, which is what lets the case order anything. A churn of another
-     * context than the writer's starts by waiting for it, as its switch does. */
+    /* The writer's work was still unfinished when the churn was done, which
+     * is what lets the case order anything. */
     bool behind {};
 };
 
 constexpr const char* ordersNothing =
-    "the writer's draws were done before the churn was, so the case orders nothing";
+    "the writer's work was done before the churn was, so the case orders nothing";
 
 struct Step {
     unsigned rounds {};
@@ -968,23 +990,29 @@ struct Step {
 };
 
 /* Creates, takes as a blob and releases `rounds` buffers of `bytes` bytes, for
- * each step, that the guest maps, while the writer's six fresh draws compile.
- * With `held` the buffers are the compiling context's own: their release is
- * queued behind its compile, and the host memory stays retired until that is
- * over, which only the bound of the kind allows for. With `settle` the memory
+ * each step, that the guest maps. Without a `load` the buffers are the writer's
+ * own while its six fresh draws compile: their release is queued behind the
+ * compile, and the host memory stays retired until that is over, which only the
+ * bound of the kind allows for. With a `load` they are the reader's, while the
+ * GPU does the writer's copies and nothing compiles. With `settle` the memory
  * the driver has finished with is given back around the churn, as a guest's
  * idle time does; without it the churn is all the host is asked. */
 [[nodiscard]] Churn churn(Env& env, Scene& scene, std::uint32_t& next,
-    std::initializer_list<Step> steps, bool held, bool settle)
+    std::initializer_list<Step> steps, GpuLoad* load, bool settle)
 {
     if (settle) {
         for (const Step& step : steps)
             awaitReleased(step.bytes);
     }
-    const std::uint32_t context = held ? writerContext : readerContext;
+    const std::uint32_t context = load ? readerContext : writerContext;
     std::uint64_t last = 0;
-    for (unsigned draw = 0; draw < 6; ++draw)
-        last = scene.draw(false, 1000U + 100U * draw + static_cast<unsigned>(next));
+    if (load) {
+        load->queue(longLoad);
+        last = asyncFence(env, writerContext);
+    } else {
+        for (unsigned draw = 0; draw < 6; ++draw)
+            last = scene.draw(false, 1000U + 100U * draw + static_cast<unsigned>(next));
+    }
     Churn result;
     unsigned rounds = 0;
     const auto started = Clock::now();
@@ -993,17 +1021,14 @@ struct Step {
             const auto began = Clock::now();
             if (pinnedBufferRoundTrip(env, context, next++, step.bytes))
                 ++result.pinned;
-            /* The first round is the first command of the reader after the
-             * writer's draws, which waits for them to reach the GPU, as the
-             * ordering of the contexts requires. */
-            if (rounds != 0)
-                result.longest = std::max(result.longest, Clock::now() - began);
+            result.longest = std::max(result.longest, Clock::now() - began);
         }
     }
-    result.behind = outstanding(env, writerContext, last);
+    result.behind = load ? fenceBusy(env, writerContext, last)
+                         : outstanding(env, writerContext, last);
     std::fprintf(stderr, "pinned memory: %u rounds took %lld ms, the writer %s\n", rounds,
         milliseconds(Clock::now() - started),
-        result.behind ? "was still behind its compile" : "was done");
+        result.behind ? "had not finished" : "was done");
     scene.finish(last);
     if (settle) {
         for (const Step& step : steps)
@@ -1012,20 +1037,22 @@ struct Step {
     return result;
 }
 
-/* While one context compiles for a long time and another keeps creating and
- * releasing buffers the guest maps, buffers are pinned and no creation
- * waits for the compile: the host memory the compiling context may still
- * read is kept by the driver's own count, and what the reader's own finished
- * batches hold is given back before a buffer that the guest maps is refused
- * a pin. A buffer the guest maps cannot be copied, so none of them loses its
- * map when the memory released behind the compile (160 MiB, past the ceiling
- * of 128 MiB that the other pages stop at and within the bound of this kind)
- * is more than a trim can give back; once the work is done the memory is all
+/* While one context's work is unfinished and buffers the guest maps are created
+ * and released, buffers are pinned and no creation waits for that work: another
+ * context's creations do not wait for the GPU, and the compiling context's own
+ * do not wait for its compile. The host memory the compiling context may still
+ * read is kept by the driver's own count, and what a context's own finished
+ * batches hold is given back before a buffer that the guest maps is refused a
+ * pin. A buffer the guest maps cannot be copied, so none of them loses its map
+ * when the memory released behind the compile (160 MiB, past the ceiling of
+ * 128 MiB that the other pages stop at and within the bound of this kind) is
+ * more than a trim can give back; once the work is done the memory is all
  * released and buffers are pinned again.
- * Mutants: a creation waits for the GPU (glFinish), a buffer is bound by the
- * ceiling of the other pages (the 160 MiB case, with the renderer relinked),
- * or the memory is not released. */
-void pinnedMemoryIsNotRefusedWhileAnotherContextCompiles(Env& env)
+ * Mutants: a creation waits for the GPU (glFinish in the context that creates,
+ * or in every context), a buffer is bound by the ceiling of the other pages
+ * (the 160 MiB case, with the renderer relinked), or the memory is not
+ * released. */
+void pinnedMemoryIsNotRefusedBehindUnfinishedWork(Env& env)
 {
     Scene scene(env, env.writer, writerContext);
     constexpr std::uint32_t firstId = 40000;
@@ -1036,19 +1063,24 @@ void pinnedMemoryIsNotRefusedWhileAnotherContextCompiles(Env& env)
         return;
     }
 
-    /* Three host pages at a time, many of them. */
-    const auto small = churn(env, scene, next, {{120, 3U * 16384U}}, false, true);
+    /* Three host pages at a time, many of them, behind enough of the GPU's
+     * work that a creation that waits for it shows. */
+    GpuLoad load(env, 64300);
+    const auto small =
+        churn(env, scene, next, {{120, 3U * 16384U}}, &load, true);
     std::fprintf(stderr, "pinned memory: %u of 120 buffers of 48 KiB pinned, longest creation %lld ms\n",
         small.pinned, milliseconds(small.longest));
     require(small.longest < std::chrono::milliseconds {250},
         "a buffer's creation waited for the other context's work");
     require(small.pinned == 120,
-        "a buffer of another context than the compiling one was not pinned");
+        "a buffer of another context than the writing one was not pinned");
+    require(small.behind, ordersNothing);
     /* Eight MiB at a time, twenty of them, the compiling context's own:
      * 160 MiB, which is past the ceiling of the others and within this kind's
      * own. Every one of them is mapped by the guest, and every map has a
      * buffer to be made over. */
-    const auto large = churn(env, scene, next, {{20, 8U << 20U}}, true, true);
+    const auto large =
+        churn(env, scene, next, {{20, 8U << 20U}}, nullptr, true);
     std::fprintf(stderr, "pinned memory: %u of 20 buffers of 8 MiB pinned, longest creation %lld ms\n",
         large.pinned, milliseconds(large.longest));
     require(large.longest < std::chrono::milliseconds {250},
@@ -1078,7 +1110,8 @@ void creationsAboveTheCeilingDoNotWaitForTheCompile(Env& env)
             stderr);
         return;
     }
-    const auto many = churn(env, scene, next, {{80, 4U << 20U}}, true, true);
+    const auto many =
+        churn(env, scene, next, {{80, 4U << 20U}}, nullptr, true);
     std::fprintf(stderr, "pinned memory: %u of 80 buffers of 4 MiB pinned, longest creation %lld ms\n",
         many.pinned, milliseconds(many.longest));
     require(many.longest < std::chrono::milliseconds {250},
@@ -1159,7 +1192,7 @@ void creationsAboveTheCeiling(Env& env)
     /* 160 MiB, the compiling context's own, then forty-eight more buffers of
      * three pages, all above the ceiling of 128 MiB. */
     const auto made = churn(env, scene, next,
-        {{20, 8U << 20U}, {48, 3U * 16384U}}, true, false);
+        {{20, 8U << 20U}, {48, 3U * 16384U}}, nullptr, false);
     require(made.pinned == 20 + 48, "a buffer above the ceiling was not pinned");
     require(made.behind, ordersNothing);
     std::fprintf(stderr, "pinned memory: longest creation above the ceiling %lld ms\n",
@@ -1858,8 +1891,8 @@ int main()
             quiesceReportsItsTimeAsSpent},
         {"the trim is asked once per excursion above the ceiling",
             theTrimIsAskedOncePerExcursion},
-        {"pinned memory not refused while another context compiles",
-            pinnedMemoryIsNotRefusedWhileAnotherContextCompiles},
+        {"pinned memory not refused behind unfinished work",
+            pinnedMemoryIsNotRefusedBehindUnfinishedWork},
         {"a creation above the ceiling does not wait for the compile",
             creationsAboveTheCeilingDoNotWaitForTheCompile},
         {"creations above the ceiling ask for one trim",
