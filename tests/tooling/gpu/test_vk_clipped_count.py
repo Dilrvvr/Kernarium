@@ -631,6 +631,7 @@ IMAGE_HARNESS = r"""
 #include <stdlib.h>
 
 #define MAX2(a, b) ((a) > (b) ? (a) : (b))
+#define MIN2(a, b) ((a) < (b) ? (a) : (b))
 static inline uint32_t u_minify(uint32_t value, uint32_t levels)
 {
    return MAX2(1u, value >> levels);
@@ -739,10 +740,15 @@ int main(void)
             .imageOffset = {axis[x].offset, axis[y].offset, axis[z].offset},
             .imageExtent = {axis[x].extent, axis[y].extent, axis[z].extent},
          };
-         const bool got = kk_image_region_in_image(&image, &plane, &r);
+         VkExtent3D texels;
+         const bool got = kk_image_region_in_image(&image, &plane, &r, &texels);
          const bool want = oracle_region(&image, &plane, &r);
          cases++;
          accepted += want;
+         /* Texels of one block: a copy is cut to nothing but what it names. */
+         if (got && (texels.width != r.imageExtent.width || texels.height != r.imageExtent.height ||
+                     texels.depth != r.imageExtent.depth))
+            FAIL("image %u level %u: the texels of the copy are not the extent\n", i, levels[a]);
          if (got != want)
             FAIL("image %u level %u offset %d %d %d extent %u %u %u layers %u + %u: %d, expected %d\n", i,
                  levels[a], r.imageOffset.x, r.imageOffset.y, r.imageOffset.z, r.imageExtent.width,
@@ -780,12 +786,12 @@ IMAGE_MUTANTS = {
         "",
     ),
     "the width is of the first mip level": (
-        "u_minify(plane->layout.width_px, level)",
-        "plane->layout.width_px",
+        "width = u_minify(plane->layout.width_px, level)",
+        "width = plane->layout.width_px",
     ),
     "the height is of the first mip level": (
-        "u_minify(plane->layout.height_px, level)",
-        "plane->layout.height_px",
+        "height = u_minify(plane->layout.height_px, level)",
+        "height = plane->layout.height_px",
     ),
     "the depth is of the first mip level": (
         "u_minify(plane->layout.depth_px, level)",
@@ -895,6 +901,14 @@ def image_side_functions(patch: str) -> str:
             c_function(
                 post_image(patch, "src/kosmickrisp/vulkan/kk_cmd_copy.c"),
                 "kk_image_texels_in_image",
+            ),
+            c_function(
+                post_image(patch, "src/kosmickrisp/vulkan/kk_cmd_copy.c"),
+                "kk_image_copy_blocks",
+            ),
+            c_function(
+                post_image(patch, "src/kosmickrisp/vulkan/kk_cmd_copy.c"),
+                "kk_image_copy_texels",
             ),
             c_function(
                 post_image(patch, "src/kosmickrisp/vulkan/kk_cmd_copy.c"),

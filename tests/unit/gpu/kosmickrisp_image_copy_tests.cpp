@@ -369,6 +369,67 @@ public:
         destroy(image);
     }
 
+    // Copies a region from the buffer into an image and back, whose extent
+    // ends inside blocks of a compressed format short of the edge: the blocks
+    // it reaches are taken whole and every other block stays.
+    void copiesInsideBlocks(
+        const Shape& shape, VkOffset3D offset, VkExtent3D extent, const std::string& what) {
+        const Image image = makeImage(shape);
+        const Format& format = shape.format;
+        const std::uint32_t across = blocks(extent.width, format.width);
+        const std::uint32_t down = blocks(extent.height, format.height);
+        const std::size_t row = std::size_t{across} * format.bytes;
+        const std::uint32_t seed = 31 * ++cases_;
+        const Contents first = pattern(shape, seed);
+        Contents expected = first;
+
+        std::size_t at = 0;
+        const std::vector<VkBufferImageCopy> whole = stage(shape, first, at);
+        const std::size_t from = (at + 15) / 16 * 16;
+        const std::size_t back = (from + row * down + 15) / 16 * 16;
+        const std::size_t after = (back + row * down + 15) / 16 * 16;
+        require(after + shape.levelBytes(0) <= kBufferBytes, what + ": the buffer is too small");
+        for (std::size_t byte = 0; byte < row * down; ++byte)
+            mapped_[from + byte] = static_cast<std::uint8_t>(seed + 7 * byte + 1);
+
+        VkBufferImageCopy region{};
+        region.bufferOffset = from;
+        region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        region.imageOffset = offset;
+        region.imageExtent = extent;
+        const VkResult ended = record([&](VkCommandBuffer cmd) {
+            transition(cmd, image.image);
+            copyBufferToImage(cmd, image.image, whole);
+            barrier(cmd);
+            copyBufferToImage(cmd, image.image, {region});
+            barrier(cmd);
+            VkBufferImageCopy copy = region;
+            copy.bufferOffset = back;
+            copyImageToBuffer(cmd, image.image, copy);
+            copy = whole.at(0);
+            copy.bufferOffset = after;
+            copyImageToBuffer(cmd, image.image, copy);
+            barrier(cmd);
+        });
+        require(
+            ended == VK_SUCCESS, what + ": the copy was refused (" + std::to_string(ended) + ")");
+        submit();
+
+        for (std::uint32_t y = 0; y < down; ++y) {
+            const std::size_t block =
+                std::size_t{static_cast<std::uint32_t>(offset.y) / format.height + y} *
+                    shape.grid(0).width +
+                static_cast<std::uint32_t>(offset.x) / format.width;
+            std::memcpy(
+                expected.at(0).data() + block * format.bytes, mapped_ + from + y * row, row);
+        }
+        require(std::memcmp(mapped_ + back, mapped_ + from, row * down) == 0,
+            what + ": the blocks did not come back");
+        require(std::memcmp(mapped_ + after, expected.at(0).data(), expected.at(0).size()) == 0,
+            what + ": the image does not hold the blocks of the copy alone");
+        destroy(image);
+    }
+
     // Blits the box with the corners `from` to the whole of another image of
     // the shape, with the nearest filter. A direction the box is flat in lies
     // at an edge of the level, whose texels every texel written then holds; in
@@ -1061,6 +1122,57 @@ void longRows(Device& device) {
     device.rows(shaped(VK_IMAGE_TYPE_3D, kRgba8, {5, 3, 2}, 1, 1), 5, "slices far apart", 8192);
 }
 
+// An extent of a compressed format that ends inside a block, short of the edge
+// of the level. Vulkan does not allow it; a conformance test copies 64 texels
+// of astc5x5 into a row of 65, and the copy takes the blocks whole. So it does
+// for a level smaller than a block, and between two images.
+void insideBlocks(Device& device) {
+    device.copiesInsideBlocks(shaped(VK_IMAGE_TYPE_1D, kAstc[2].srgb, {65, 1, 1}, 1, 1), {0, 0, 0},
+        {64, 1, 1}, "64 texels of astc5x5srgb in a 1d image of 65");
+    for (const Format& format :
+        {kBc1, kBc3, kEtc2, kAstc[2].unorm, kAstc[11].unorm, kAstc[13].unorm}) {
+        const std::uint32_t w = format.width;
+        const std::uint32_t h = format.height;
+        const Shape line = shaped(VK_IMAGE_TYPE_1D, format, {5 * w, 1, 1}, 1, 1);
+        const Shape square = shaped(VK_IMAGE_TYPE_2D, format, {5 * w, 4 * h, 1}, 1, 1);
+        const std::string tag = std::string{format.name} + " inside blocks of a ";
+        const auto x = static_cast<std::int32_t>(w);
+        const auto y = static_cast<std::int32_t>(h);
+        device.copiesInsideBlocks(line, {x, 0, 0}, {2 * w + 1, 1, 1}, tag + "1d image");
+        device.copiesInsideBlocks(square, {x, y, 0}, {2 * w + 1, h + 1, 1}, tag + "2d image");
+        device.copiesInsideBlocks(square, {0, 0, 0}, {3 * w - 1, 2 * h - 1, 1}, tag + "2d corner");
+        const Shape small = shaped(VK_IMAGE_TYPE_2D, format, {w - 1, h - 1, 1}, 1, 1);
+        device.copiesInsideBlocks(small, {0, 0, 0}, {w, h, 1}, tag + "level smaller than a block");
+
+        // Both images end inside a block: Metal copies the one size.
+        Region region;
+        region.src.offset = {x, y, 0};
+        region.extent = {2 * w + 1, h + 1, 1};
+        device.copies(square, square, region, tag + "2d image into another");
+        // One image ends at its edge and the other does not.
+        const Shape edge = shaped(VK_IMAGE_TYPE_2D, format, {3 * w - 1, 2 * h - 1, 1}, 1, 1);
+        region = {};
+        region.extent = {3 * w - 1, 2 * h - 1, 1};
+        device.copies(edge, square, region, tag + "whole image into a larger one");
+        device.copies(square, edge, region, tag + "larger image into the whole of one");
+        const Shape levels = shaped(VK_IMAGE_TYPE_2D, format, {2 * w, 2 * h, 1}, 3, 1);
+        region = {};
+        region.dst.level = 2;
+        region.extent = {w, h, 1};
+        device.copies(square, levels, region, tag + "level smaller than a block, from an image");
+        region = {};
+        region.src.offset.x = x;
+        region.dst.offset.y = y;
+        region.extent = {2 * w + 1, 1, 1};
+        device.copies(line, square, region, tag + "1d image into a 2d one");
+        const Shape counted =
+            shaped(VK_IMAGE_TYPE_2D, format.bytes == 8 ? kRgba16 : kRgba32, {3, 2, 1}, 1, 1);
+        region = {};
+        region.extent = {2 * w + 1, h + 1, 1};
+        device.copies(square, counted, region, tag + "image into one of blocks");
+    }
+}
+
 void refused(Device& device) {
     for (const Astc& format : kAstc) {
         for (const VkExtent3D& size : sizes(format.unorm)) {
@@ -1213,6 +1325,7 @@ int main(int argc, char** argv) {
         {"astc", astc},
         {"one-row", oneRow},
         {"rows-of-blocks", rowsOfBlocks},
+        {"inside-blocks", insideBlocks},
         {"long-rows", longRows},
         {"blit-flat", blitFlat},
         {"resolve-empty", resolveEmpty},

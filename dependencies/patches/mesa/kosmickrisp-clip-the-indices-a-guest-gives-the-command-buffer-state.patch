@@ -125,7 +125,11 @@ they name:
   and the remaining layers after the first). The row and slice sizes of
   Metal's copy no longer wrap in 32 bits. The update and the copy of
   memory by address take the size they write from the data and the
-  source, not from a range the destination claims.
+  source, not from a range the destination claims. An extent of a
+  compressed format that ends inside a block, whether short of the edge
+  of the level or of a level smaller than a block, is taken as whole
+  blocks of the level: Vulkan does not allow it, a conformance test
+  gives it, and Metal is told the blocks as far as the edge.
 - Binding a buffer or an image to memory it does not fit is refused, for
   the host pointer memory too, which gives the buffer all of its Metal
   buffer from the offset; every plane fits before one is bound, and a
@@ -149,8 +153,10 @@ they name:
 - A copy between two images is held to what a copy of a buffer is: the
   aspect, mip level, layers, offset and extent of each side lie in its
   image (a 3D image has one layer, whatever it is made to be seen as),
-  the samples match, and the regions of a compressed image are whole
-  blocks, of any size, or end at its edge. Images of any two types copy,
+  the samples match, and the regions of a compressed image start at a
+  block and reach whole blocks of its level, as in a copy of a buffer;
+  where those end at the edge of one image and not of the other, the
+  copy goes through a buffer. Images of any two types copy,
   as maintenance5 allows, a 1D one as a 2D one of height 1, and a copy
   between a 1D image and another type that names a row or a slice one
   of them has not is refused. A copy through a staging buffer, because
@@ -247,9 +253,9 @@ Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
  src/kosmickrisp/vulkan/kk_cmd_buffer.c        |  319 ++++-
  src/kosmickrisp/vulkan/kk_cmd_buffer.h        |   64 +
  src/kosmickrisp/vulkan/kk_cmd_clear.c         |   45 +-
- src/kosmickrisp/vulkan/kk_cmd_copy.c          | 1111 ++++++++++++-----
+ src/kosmickrisp/vulkan/kk_cmd_copy.c          | 1161 ++++++++++++-----
  src/kosmickrisp/vulkan/kk_cmd_dispatch.c      |    5 +
- src/kosmickrisp/vulkan/kk_cmd_draw.c          |  361 +++++-
+ src/kosmickrisp/vulkan/kk_cmd_draw.c          |  361 ++++-
  src/kosmickrisp/vulkan/kk_cmd_meta.c          |  172 ++-
  src/kosmickrisp/vulkan/kk_descriptor_set.c    |  197 ++-
  src/kosmickrisp/vulkan/kk_device.h            |    4 +
@@ -276,14 +282,14 @@ Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
  .../vulkan/tests/test_device_address.c        |  265 ++++
  .../vulkan/tests/test_image_range.c           |  382 ++++++
  src/vulkan/runtime/vk_buffer.h                |   18 +-
- src/vulkan/runtime/vk_command_buffer.c        |  213 +++-
+ src/vulkan/runtime/vk_command_buffer.c        |  213 ++-
  src/vulkan/runtime/vk_graphics_state.c        |   93 +-
- src/vulkan/runtime/vk_limits.h                |  142 +++
+ src/vulkan/runtime/vk_limits.h                |  142 ++
  src/vulkan/runtime/vk_meta_blit_resolve.c     |    1 -
  src/vulkan/runtime/vk_meta_clear.c            |  122 +-
  src/vulkan/runtime/vk_render_pass.c           |   16 +-
  src/vulkan/util/vk_cmd_queue_gen.py           |   10 +
- 42 files changed, 4901 insertions(+), 848 deletions(-)
+ 42 files changed, 4951 insertions(+), 848 deletions(-)
  create mode 100644 src/kosmickrisp/vulkan/kk_as_ranges.h
  create mode 100644 src/kosmickrisp/vulkan/kk_image_range.h
  create mode 100644 src/kosmickrisp/vulkan/tests/test_as_ranges.c
@@ -2250,7 +2256,7 @@ index f64e82142a569eeb3fb75fe6402d0e6a53eff622..3c92db19d5864ee6819a33a4fc5e38ff
                 rangeCount, pRanges);
  }
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_copy.c b/src/kosmickrisp/vulkan/kk_cmd_copy.c
-index a15a6360723b527b0bcc2e7315155b9bf56736a2..8e9818fe9cbfeec14258c291bf3f94ceab55def9 100644
+index a15a6360723b527b0bcc2e7315155b9bf56736a2..b7991a5c5bb83671f094a703417d61551830856d 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_copy.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_copy.c
 @@ -12,6 +12,7 @@
@@ -2325,7 +2331,7 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..8e9818fe9cbfeec14258c291bf3f94ce
           return;
  
        mtl_copy_from_buffer_to_buffer(encoder, src.buffer, src.offset,
-@@ -103,87 +124,354 @@ kk_CmdCopyMemoryKHR(VkCommandBuffer commandBuffer,
+@@ -103,87 +124,394 @@ kk_CmdCopyMemoryKHR(VkCommandBuffer commandBuffer,
  struct kk_buffer_image_copy_info {
     struct mtl_buffer_image_copy mtl_data;
     size_t buffer_slice_size_B;
@@ -2425,7 +2431,7 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..8e9818fe9cbfeec14258c291bf3f94ce
 +        (extent->height % block_height != 0 &&
 +         (uint64_t)offset->y + extent->height != height)))
 +      return false;
-+
+ 
 +   if (subresource->layerCount == VK_REMAINING_ARRAY_LAYERS)
 +      return subresource->baseArrayLayer <= image->vk.array_layers;
 +
@@ -2433,14 +2439,53 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..8e9818fe9cbfeec14258c291bf3f94ce
 +          image->vk.array_layers;
 +}
 +
++/* The extent along one axis of a copy, in whole blocks. Vulkan has an extent
++ * of a compressed format end at a block boundary or at the edge of the level;
++ * a conformance test gives one that ends inside a block, and 1.3 took it. It
++ * has the same blocks, which Metal takes whole or to the edge. An extent whose
++ * blocks are not all inside the level is left as it is, to be refused. */
++static uint32_t
++kk_image_copy_blocks(int32_t offset, uint32_t extent, uint32_t block,
++                     uint32_t level_size)
++{
++   if (offset < 0 || (uint32_t)offset >= level_size ||
++       (uint64_t)offset + extent > ALIGN_NPOT(level_size, block))
++      return extent;
++
++   return MIN2(ALIGN_NPOT(extent, block), level_size - offset);
++}
++
++/* The texels of a level that a copy of the extent at the offset reaches. */
++static VkExtent3D
++kk_image_copy_texels(const struct kk_image *image,
++                     const struct kk_image_plane *plane, uint32_t level,
++                     const VkOffset3D *offset, VkExtent3D extent)
++{
++   if (level < image->vk.mip_levels) {
++      extent.width = kk_image_copy_blocks(
++         offset->x, extent.width,
++         util_format_get_blockwidth(plane->layout.format.pipe),
++         u_minify(plane->layout.width_px, level));
++      extent.height = kk_image_copy_blocks(
++         offset->y, extent.height,
++         util_format_get_blockheight(plane->layout.format.pipe),
++         u_minify(plane->layout.height_px, level));
++   }
++   return extent;
++}
++
++/* The texels of the image that a region of a copy between a buffer and the
++ * image reaches, or false when the image does not have the region. */
 +static bool
 +kk_image_region_in_image(const struct kk_image *image,
 +                         const struct kk_image_plane *plane,
-+                         const VkBufferImageCopy2 *region)
++                         const VkBufferImageCopy2 *region, VkExtent3D *texels)
 +{
++   *texels = kk_image_copy_texels(image, plane,
++                                  region->imageSubresource.mipLevel,
++                                  &region->imageOffset, region->imageExtent);
 +   return kk_image_texels_in_image(image, plane, &region->imageSubresource,
-+                                   &region->imageOffset, &region->imageExtent,
-+                                   false);
++                                   &region->imageOffset, texels, false);
 +}
 +
 +/* The plane of the image that the aspects of a copy name, or -1 when they
@@ -2466,7 +2511,7 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..8e9818fe9cbfeec14258c291bf3f94ce
 +                                                              : 0;
 +   return index < image->plane_count ? index : -1;
 +}
- 
++
 +/* The format and the Metal option of the aspect of a plane that a copy
 + * reads or writes: the depth or the stencil of a combined format, or the
 + * format of the plane. */
@@ -2506,8 +2551,9 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..8e9818fe9cbfeec14258c291bf3f94ce
 +   /* A copy between a buffer and an image takes the texels of an image of
 +    * one sample (VUID-vkCmdCopyBufferToImage2-dstImage-07973); Metal does not
 +    * lay the samples of a texture out in a buffer. */
++   VkExtent3D texels;
 +   if (plane->layout.sample_count_sa != 1 ||
-+       !kk_image_region_in_image(image, plane, region))
++       !kk_image_region_in_image(image, plane, region, &texels))
 +      return false;
 +
 +   const uint32_t row_texels =
@@ -2552,7 +2598,7 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..8e9818fe9cbfeec14258c291bf3f94ce
 -   copy.mtl_data.image_level = region->imageSubresource.mipLevel;
 -   copy.buffer_slice_size_B = buffer_size_2d_B;
 +   copy.mtl_data.buffer_2d_image_size_B = is_3d ? layout.slice_stride_B : 0u;
-+   copy.mtl_data.image_size = vk_extent_3d_to_mtl_size(extent);
++   copy.mtl_data.image_size = vk_extent_3d_to_mtl_size(&texels);
 +   copy.mtl_data.image_origin = vk_offset_3d_to_mtl_origin(&region->imageOffset);
 +   copy.mtl_data.image_level = subresource->mipLevel;
 +   copy.buffer_slice_size_B = layout.slice_stride_B;
@@ -2571,7 +2617,8 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..8e9818fe9cbfeec14258c291bf3f94ce
 +   *out = copy;
 +   return true;
 +}
-+
+ 
+-   return copy;
 +/* Whether a region of a copy between the buffer and an image lies inside the
 + * buffer. A region that does not leaves the command out for that region and
 + * fails the command buffer, as a region of a copy of buffers does. */
@@ -2584,8 +2631,7 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..8e9818fe9cbfeec14258c291bf3f94ce
 +   if (likely(vk_range_fits(buffer->vk.size, region->bufferOffset,
 +                            info->buffer_bytes_B)))
 +      return true;
- 
--   return copy;
++
 +   vk_command_buffer_set_error(&cmd->vk, VK_ERROR_VALIDATION_FAILED_EXT);
 +   return false;
  }
@@ -2607,7 +2653,7 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..8e9818fe9cbfeec14258c291bf3f94ce
 +                                    ? VK_IMAGE_TYPE_3D
 +                                    : VK_IMAGE_TYPE_2D);
 +}
- 
++
 +/* Encodes the copy of one layer of a region. A region that lies further apart
 + * in the buffer than Metal takes, which Vulkan allows, is copied a row of
 + * blocks of a slice at a time, each with its own bytes for a stride. */
@@ -2624,7 +2670,7 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..8e9818fe9cbfeec14258c291bf3f94ce
 +         mtl_copy_from_texture_to_buffer(encoder, whole);
 +      return;
 +   }
-+
+ 
 +   for (size_t z = 0; z < whole->image_size.z; z++) {
 +      for (size_t y = 0; y < whole->image_size.y; y += info->block_height) {
 +         struct mtl_buffer_image_copy row = *whole;
@@ -2738,7 +2784,7 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..8e9818fe9cbfeec14258c291bf3f94ce
  VKAPI_ATTR void VKAPI_CALL
  kk_CmdCopyImageToBuffer2(VkCommandBuffer commandBuffer,
                           const VkCopyImageToBufferInfo2 *pCopyImageToBufferInfo)
-@@ -192,33 +480,9 @@ kk_CmdCopyImageToBuffer2(VkCommandBuffer commandBuffer,
+@@ -192,33 +520,9 @@ kk_CmdCopyImageToBuffer2(VkCommandBuffer commandBuffer,
     VK_FROM_HANDLE(kk_image, image, pCopyImageToBufferInfo->srcImage);
     VK_FROM_HANDLE(kk_buffer, buffer, pCopyImageToBufferInfo->dstBuffer);
  
@@ -2775,7 +2821,7 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..8e9818fe9cbfeec14258c291bf3f94ce
  }
  
  static VkBufferImageCopy2
-@@ -251,34 +515,63 @@ kk_cmd_copy_memory_image(VkCommandBuffer commandBuffer,
+@@ -251,34 +555,63 @@ kk_cmd_copy_memory_image(VkCommandBuffer commandBuffer,
     if (!encoder)
        return;
  
@@ -2854,7 +2900,7 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..8e9818fe9cbfeec14258c291bf3f94ce
           buffer_offset += info.buffer_slice_size_B;
        }
     }
-@@ -352,16 +645,22 @@ kk_cmd_fill_buffer(struct kk_cmd_buffer *cmd, struct kk_device_address dst,
+@@ -352,16 +685,22 @@ kk_cmd_fill_buffer(struct kk_cmd_buffer *cmd, struct kk_device_address dst,
  
  /* Use the Metal buffer view for buffer commands. It can have a different GPU
   * address from the allocation's backing buffer, especially under validation.
@@ -2878,7 +2924,7 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..8e9818fe9cbfeec14258c291bf3f94ce
     *address = (struct kk_device_address){
        .buffer = buffer->metal.handle,
        .offset = kk_buffer_mtl_offset(buffer, offset),
-@@ -377,7 +676,8 @@ kk_CmdUpdateBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
+@@ -377,7 +716,8 @@ kk_CmdUpdateBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
     VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
     VK_FROM_HANDLE(kk_buffer, dst, dstBuffer);
     struct kk_device_address address;
@@ -2888,7 +2934,7 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..8e9818fe9cbfeec14258c291bf3f94ce
        kk_cmd_update_buffer(cmd, address, dataSize, pData);
  }
  
-@@ -387,9 +687,14 @@ kk_CmdFillBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
+@@ -387,9 +727,14 @@ kk_CmdFillBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
  {
     VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
     VK_FROM_HANDLE(kk_buffer, dst, dstBuffer);
@@ -2904,7 +2950,7 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..8e9818fe9cbfeec14258c291bf3f94ce
        kk_cmd_fill_buffer(cmd, address, bytes, data);
  }
  
-@@ -403,8 +708,11 @@ kk_CmdUpdateMemoryKHR(VkCommandBuffer commandBuffer,
+@@ -403,8 +748,11 @@ kk_CmdUpdateMemoryKHR(VkCommandBuffer commandBuffer,
        return;
  
     VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
@@ -2917,7 +2963,7 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..8e9818fe9cbfeec14258c291bf3f94ce
        return;
  
     kk_cmd_update_buffer(cmd, dst, dataSize, pData);
-@@ -426,273 +734,422 @@ kk_CmdFillMemoryKHR(VkCommandBuffer commandBuffer,
+@@ -426,273 +774,432 @@ kk_CmdFillMemoryKHR(VkCommandBuffer commandBuffer,
     kk_cmd_fill_buffer(cmd, dst, pDstRange->size, data);
  }
  
@@ -3071,17 +3117,27 @@ index a15a6360723b527b0bcc2e7315155b9bf56736a2..8e9818fe9cbfeec14258c291bf3f94ce
 +      vk_image_sanitize_offset(&src->vk, region->srcOffset);
 +   const VkOffset3D dst_offset =
 +      vk_image_sanitize_offset(&dst->vk, region->dstOffset);
-+   const VkExtent3D src_extent = {sanitized.width, sanitized.height,
-+                                  src_3d ? depth : 1u};
++   const VkExtent3D src_extent = kk_image_copy_texels(
++      src, src_plane, region->srcSubresource.mipLevel, &src_offset,
++      (VkExtent3D){sanitized.width, sanitized.height, src_3d ? depth : 1u});
++   const VkExtent3D dst_given = {sanitized.width, sanitized.height,
++                                 dst_3d ? depth : 1u};
++   VkExtent3D dst_extent = kk_image_copy_texels(
++      dst, dst_plane, region->dstSubresource.mipLevel, &dst_offset, dst_given);
 +
++   /* Metal copies the images by one size. A copy whose blocks end at the edge
++    * of one image and not of the other goes through a buffer, which has a size
++    * for each. */
 +   plan.through_buffer =
-+      !kk_image_copy_direct(src, src_plane, dst, dst_plane);
++      !kk_image_copy_direct(src, src_plane, dst, dst_plane) ||
++      dst_extent.width != src_extent.width ||
++      dst_extent.height != src_extent.height;
 +
 +   /* The destination's texels are the source's when Metal copies the images,
 +    * and when it goes through a buffer, the blocks of the source in the
 +    * texels of a format that has none or the other size of them. */
-+   VkExtent3D dst_extent = {sanitized.width, sanitized.height,
-+                            dst_3d ? depth : 1u};
++   if (plan.through_buffer)
++      dst_extent = dst_given;
 +   enum mtl_blit_options src_options, dst_options;
 +   const enum pipe_format src_format = kk_image_copy_format(
 +      src_plane, region->srcSubresource.aspectMask, &src_options);

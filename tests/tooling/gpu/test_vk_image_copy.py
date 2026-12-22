@@ -715,6 +715,29 @@ int main(void)
          FAIL("%s: %u calls (want %u), %u errors, %u violations: %s", g->name, calls, g->calls, errors, violations - v,
               first_violation);
    }
+   /* kk_image_texels_in_image by itself: a copy is cut to whole blocks and to
+    * the edge of the level before the function sees it. */
+   static const struct {
+      int32_t x, y;
+      uint32_t width, height;
+      bool whole_blocks, in;
+   } texel_rows[] = {
+      {0, 0, 30, 22, false, true}, {28, 20, 2, 2, false, true},  {0, 0, 32, 24, true, true},
+      {0, 0, 32, 20, false, false}, {0, 0, 28, 24, false, false}, {0, 0, 6, 8, false, false},
+      {0, 0, 8, 6, false, false},
+   };
+   unsigned odd = 0;
+   while (strcmp(image_names[odd], "bc1 odd") != 0)
+      odd++;
+   for (unsigned i = 0; i < sizeof texel_rows / sizeof *texel_rows; i++) {
+      const VkImageSubresourceLayers layers = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+      const VkOffset3D offset = {texel_rows[i].x, texel_rows[i].y, 0};
+      const VkExtent3D extent = {texel_rows[i].width, texel_rows[i].height, 1};
+      if (kk_image_texels_in_image(&images[odd], &images[odd].planes[0], &layers, &offset, &extent,
+                                   texel_rows[i].whole_blocks) != texel_rows[i].in)
+         FAIL("texels %d %d %u %u whole %d: not %d", offset.x, offset.y, extent.width, extent.height,
+              texel_rows[i].whole_blocks, texel_rows[i].in);
+   }
    for (unsigned i = 0; i < sizeof bad_images / sizeof *bad_images; i++) {
       const struct bad_image *b = &bad_images[i];
       const unsigned v = violations;
@@ -878,6 +901,8 @@ def functions(patch: str) -> str:
             whole_function(limits, "vk_buffer_image_footprint"),
             shared.c_text(copy, r"struct kk_buffer_image_copy_info \{.*?\n\};\n"),
             whole_function(copy, "kk_image_texels_in_image"),
+            whole_function(copy, "kk_image_copy_blocks"),
+            whole_function(copy, "kk_image_copy_texels"),
             whole_function(copy, "kk_image_region_in_image"),
             whole_function(copy, "kk_image_copy_plane"),
             whole_function(copy, "kk_image_copy_format"),
@@ -1233,6 +1258,63 @@ GOOD_IMAGES = [
         "64, 48, 1",
         0,
     ),
+    # An extent of a compressed format that ends inside a block is the blocks
+    # it reaches, as far as the edge of the level.
+    (
+        "a block that is not whole in the extent",
+        BC1,
+        BC1,
+        sub(1, 0, 0, 1),
+        "0, 0, 0",
+        sub(1, 0, 0, 1),
+        "0, 0, 0",
+        "6, 8, 1",
+        1,
+    ),
+    (
+        "a block that is not whole in the height",
+        BC1,
+        BC1,
+        sub(1, 0, 0, 1),
+        "0, 0, 0",
+        sub(1, 0, 0, 1),
+        "0, 4, 0",
+        "8, 6, 1",
+        1,
+    ),
+    (
+        "the blocks of a level that is no block wide, not at its edge",
+        BC1,
+        BC1_ODD,
+        sub(1, 0, 0, 1),
+        "0, 0, 0",
+        sub(1, 0, 0, 1),
+        "0, 0, 0",
+        "32, 24, 1",
+        2,
+    ),
+    (
+        "a width past a level that is no block wide",
+        BC1,
+        BC1_ODD,
+        sub(1, 0, 0, 1),
+        "0, 0, 0",
+        sub(1, 0, 0, 1),
+        "0, 0, 0",
+        "32, 20, 1",
+        2,
+    ),
+    (
+        "a height past a level that is no block wide",
+        BC1,
+        BC1_ODD,
+        sub(1, 0, 0, 1),
+        "0, 0, 0",
+        sub(1, 0, 0, 1),
+        "0, 0, 0",
+        "28, 24, 1",
+        2,
+    ),
 ]
 
 # A region the images do not have: no call, and the command buffer fails.
@@ -1539,26 +1621,6 @@ BAD_IMAGES = [
         "8, 8, 1",
     ),
     (
-        "a block that is not whole in the extent",
-        BC1,
-        BC1,
-        sub(1, 0, 0, 1),
-        "0, 0, 0",
-        sub(1, 0, 0, 1),
-        "0, 0, 0",
-        "6, 8, 1",
-    ),
-    (
-        "a block that is not whole in the height",
-        BC1,
-        BC1,
-        sub(1, 0, 0, 1),
-        "0, 0, 0",
-        sub(1, 0, 0, 1),
-        "0, 4, 0",
-        "8, 6, 1",
-    ),
-    (
         "an offset in the middle of a block row",
         BC1,
         BC1,
@@ -1577,16 +1639,6 @@ BAD_IMAGES = [
         sub(1, 0, 0, 1),
         "2, 0, 0",
         "4, 4, 1",
-    ),
-    (
-        "the blocks of a level that is no block wide, not at its edge",
-        BC1,
-        BC1_ODD,
-        sub(1, 0, 0, 1),
-        "0, 0, 0",
-        sub(1, 0, 0, 1),
-        "0, 0, 0",
-        "32, 24, 1",
     ),
     (
         "the blocks of 64 bits to compressed past the level",
@@ -1669,26 +1721,6 @@ BAD_IMAGES = [
         "2147483648, 1, 2147483648",
     ),
     (
-        "a width past a level that is no block wide",
-        BC1,
-        BC1_ODD,
-        sub(1, 0, 0, 1),
-        "0, 0, 0",
-        sub(1, 0, 0, 1),
-        "0, 0, 0",
-        "32, 20, 1",
-    ),
-    (
-        "a height past a level that is no block wide",
-        BC1,
-        BC1_ODD,
-        sub(1, 0, 0, 1),
-        "0, 0, 0",
-        sub(1, 0, 0, 1),
-        "0, 0, 0",
-        "28, 24, 1",
-    ),
-    (
         "a row of 2 to the power of 33 bytes",
         VAST,
         VAST_R32,
@@ -1737,6 +1769,26 @@ BAD_IMAGES = [
         sub(1, 0, 0, 1),
         "0, 1, 0",
         "8, 1, 1",
+    ),
+    (
+        "an extent past the blocks of a level of no whole block",
+        BC1,
+        BC1_ODD,
+        sub(1, 0, 0, 1),
+        "0, 0, 0",
+        sub(1, 0, 0, 1),
+        "0, 0, 0",
+        "33, 8, 1",
+    ),
+    (
+        "a height past the blocks of a level of no whole block",
+        BC1,
+        BC1_ODD,
+        sub(1, 0, 0, 1),
+        "0, 0, 0",
+        sub(1, 0, 0, 1),
+        "0, 0, 0",
+        "8, 25, 1",
     ),
 ]
 
@@ -1938,6 +1990,20 @@ GOOD_BUFFERS = [
         f"{{0, 2049, 0, {sub(1, 0, 0, 1)}, {{0, 0, 0}}, {{8, 8, 1}}}}",
         1,
     ),
+    (
+        "a block that is not whole in the extent",
+        BC1,
+        1 << 20,
+        f"{{0, 0, 0, {sub(1, 0, 0, 1)}, {{0, 0, 0}}, {{6, 8, 1}}}}",
+        1,
+    ),
+    (
+        "a block past the edge of a level of no whole block",
+        BC1_ODD,
+        1 << 20,
+        f"{{0, 0, 0, {sub(1, 0, 0, 1)}, {{0, 0, 0}}, {{32, 24, 1}}}}",
+        1,
+    ),
 ]
 
 BAD_BUFFERS = [
@@ -2051,18 +2117,6 @@ BAD_BUFFERS = [
         f"{{0, 0, 0, {sub(1, 0, 0, 1)}, {{2, 0, 0}}, {{8, 8, 1}}}}",
     ),
     (
-        "a block that is not whole in the extent",
-        BC1,
-        1 << 20,
-        f"{{0, 0, 0, {sub(1, 0, 0, 1)}, {{0, 0, 0}}, {{6, 8, 1}}}}",
-    ),
-    (
-        "a block past the edge of a level of no whole block",
-        BC1_ODD,
-        1 << 20,
-        f"{{0, 0, 0, {sub(1, 0, 0, 1)}, {{0, 0, 0}}, {{32, 24, 1}}}}",
-    ),
-    (
         "a row shorter than the extent",
         RGBA8,
         1 << 20,
@@ -2073,6 +2127,18 @@ BAD_BUFFERS = [
         UNBOUND,
         1 << 20,
         f"{{0, 0, 0, {sub(1, 0, 0, 1)}, {{0, 0, 0}}, {{8, 8, 1}}}}",
+    ),
+    (
+        "a width past the blocks of a level of no whole block",
+        BC1_ODD,
+        1 << 20,
+        f"{{0, 0, 0, {sub(1, 0, 0, 1)}, {{0, 0, 0}}, {{33, 22, 1}}}}",
+    ),
+    (
+        "a height past the blocks of a level of no whole block",
+        BC1_ODD,
+        1 << 20,
+        f"{{0, 0, 0, {sub(1, 0, 0, 1)}, {{0, 0, 0}}, {{30, 25, 1}}}}",
     ),
 ]
 
@@ -2275,8 +2341,8 @@ MUTANTS = {
         "!kk_image_region_in_image",
     ),
     "the region is not looked at in the image": (
-        "plane->layout.sample_count_sa != 1 ||\n       !kk_image_region_in_image(image, plane, region))",
-        "plane->layout.sample_count_sa != 1)",
+        "plane->layout.sample_count_sa != 1 ||\n       !kk_image_region_in_image(image, plane, region, &texels))",
+        "plane->layout.sample_count_sa != 1 ||\n       (texels = region->imageExtent, false))",
     ),
     "a row shorter than the extent is copied": (
         "if (row_texels < extent->width || slice_rows < extent->height)",
@@ -2357,10 +2423,8 @@ MUTANTS = {
         "||\n       !kk_image_texels_in_image(dst, dst_plane, &region->dstSubresource,\n                                 &dst_offset, &dst_extent, whole_blocks))",
         ")",
     ),
-    "the destination is in whole blocks always": (
-        "&dst_offset, &dst_extent, whole_blocks)",
-        "&dst_offset, &dst_extent, true)",
-    ),
+    # A destination that Metal copies to is cut to the edge of its level before
+    # it is looked at, so whole blocks for it always would change nothing.
     "the layers of the images may differ": (
         "if (src_layers != dst_layers)\n         return false;",
         "",
@@ -2370,8 +2434,37 @@ MUTANTS = {
         "",
     ),
     "an image of two layers that is 3D": (
-        "src_3d ? depth : 1u};\n\n   plan.through_buffer",
-        "depth};\n\n   plan.through_buffer",
+        "src_3d ? depth : 1u});\n   const VkExtent3D dst_given",
+        "depth});\n   const VkExtent3D dst_given",
+    ),
+    # kk_image_copy_blocks, kk_image_copy_texels and the plan's use of them
+    "an extent that ends inside a block is left": (
+        "return MIN2(ALIGN_NPOT(extent, block), level_size - offset);",
+        "return extent;",
+    ),
+    "the whole blocks go past the edge of the level": (
+        "return MIN2(ALIGN_NPOT(extent, block), level_size - offset);",
+        "return ALIGN_NPOT(extent, block);",
+    ),
+    "an extent past the blocks of the level is cut to it": (
+        "(uint64_t)offset + extent > ALIGN_NPOT(level_size, block))",
+        "false)",
+    ),
+    "the width is not taken in whole blocks": (
+        "util_format_get_blockwidth(plane->layout.format.pipe),\n         u_minify(plane->layout.width_px, level));",
+        "1u,\n         u_minify(plane->layout.width_px, level));",
+    ),
+    "the height is not taken in whole blocks": (
+        "util_format_get_blockheight(plane->layout.format.pipe),\n         u_minify(plane->layout.height_px, level));",
+        "1u,\n         u_minify(plane->layout.height_px, level));",
+    ),
+    "images whose blocks end apart are copied straight": (
+        "dst_extent.width != src_extent.width ||\n      dst_extent.height != src_extent.height;",
+        "false;",
+    ),
+    "the blocks through a buffer are the destination's": (
+        "if (plan.through_buffer)\n      dst_extent = dst_given;",
+        "",
     ),
     "the texels of other sizes through a buffer": (
         "util_format_get_blocksize(src_format) !=\n          util_format_get_blocksize(dst_format)",
