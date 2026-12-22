@@ -472,12 +472,7 @@ final class AudioActivityBridge {
         self.tell = tell
     }
 
-    static func runtimeState() -> (stream: Int32, silence: Int32)? {
-        var stream: Int32 = 0
-        var silence: Int32 = 0
-        guard kernarium_runtime_loader_audio_activity(&stream, &silence) == 0 else { return nil }
-        return (stream, silence)
-    }
+    static func runtimeState() -> (stream: Int32, silence: Int32)? { LiveMedia.runtimeAudioState() }
 
     /// Receives the runtime's events, which the loader delivers on the main
     /// queue in the order they happened.
