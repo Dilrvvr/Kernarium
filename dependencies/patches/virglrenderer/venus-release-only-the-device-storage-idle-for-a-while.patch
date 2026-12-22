@@ -59,10 +59,10 @@ index a5815912cb918406ace6dd96c1a6242db51df57d..da6106e3dc0098750896116d68e72089
  uint64_t
  vkr_renderer_release_cached_memory(void);
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index d455f151c2e8304ccd711760d0f5d833a8a3021e..95ebb2e113b07e7d501d4eddf457db072a2cb34e 100644
+index 9dbb44055066f4e2cb46f455da604c717d8ca2ff..5922ccbc5517db1e7f02601d30551e774009e4f8 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
-@@ -13697,7 +13697,10 @@ static void vrend_reclaim_trim(void)
+@@ -13713,7 +13713,10 @@ static void vrend_reclaim_trim(void)
   * finish that work, trims every context so the driver drops the references
   * its completed batches kept, frees the shared-memory segments that were
   * waiting behind a fence (the GPU is idle now, as that drain requires), and

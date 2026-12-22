@@ -205,8 +205,11 @@ of an extension the guest was not offered answers an empty result, or marks the
 context lost when it has none, and a mesh draw of a device that did not enable
 `VK_EXT_mesh_shader`, or the creation of an acceleration structure by one that
 did not enable `VK_KHR_acceleration_structure`, marks it lost, because the host
-runtime forwards such a command to an entry the device lacks. Host image copies
-validate extents and memory bounds without leaking unwritten host bytes.
+runtime forwards such a command to an entry the device lacks. A counter, wait
+or signal command on a semaphore that is not a timeline one, and the creation
+of a semaphore whose type is neither binary nor timeline, mark it lost too.
+Host image copies validate extents and memory bounds without leaking unwritten
+host bytes.
 The Metal driver's command paths use only the part of a first, a count, an
 index or an offset that lies inside what it names and ignore the rest, because
 the host builds compile its assertions out: the fixed-size arrays of command
@@ -216,7 +219,10 @@ attachments and the locations a command or a pipeline gives them, descriptor
 sets, dynamic buffers, push constants), the bindings
 and elements of a descriptor write or copy, the layers of a clear, the queries
 a command names in a pool, and the attachments and subpasses of a render pass.
-A descriptor write that carries no array of its descriptors writes none. A
+A descriptor set layout of more dynamic buffers than the driver holds (64), or
+whose highest binding number leaves no count of bindings in 32 bits, is
+refused when it is created. A descriptor write that carries no array of its
+descriptors writes none. A
 command that makes the GPU read or write a buffer fails the command buffer, and
 does not reach the GPU, when the buffer is the null handle or has no memory (a
 fill and an update included) or the bytes the command names do not lie in it:
@@ -327,9 +333,11 @@ inheritance info of a primary command buffer, of one that continues no render
 pass, or of one that names a render pass. A valid call pays integer compares on
 values its handler already reads; the limits are the physical device's, copied
 when the device is created.
-`vkCreatePipelineCache` ignores guest data and `vkGetPipelineCacheData` returns
-an empty cache so guests cannot feed serialized pipelines to the host driver
-(guest SPIR-V still enters SPIR-V-to-NIR).
+`vkCreatePipelineCache` ignores guest data, so guests cannot feed serialized
+pipelines to the host driver (guest SPIR-V still enters SPIR-V-to-NIR), and
+`vkGetPipelineCacheData` returns the host driver's data for the cache: only
+what the host's own compiles put there, growing as pipelines are compiled
+through it, so a guest that stores the blob has something new to store.
 
 ### Host-visible memory is bounded by the blob aperture
 

@@ -371,6 +371,11 @@ def main() -> int:
         default="0/1",
         help="INDEX/COUNT: configure every COUNTth graph from INDEX; the COUNT shards run each once",
     )
+    parser.add_argument(
+        "--list",
+        action="store_true",
+        help="print the graph indices selected by --shard without running cmake",
+    )
     options = parser.parse_args()
     module = options.audit.parent.parent / "cmake" / "UmlArchitecture.cmake"
     try:
@@ -383,7 +388,13 @@ def main() -> int:
 
     def mine() -> bool:
         """Whether this process configures the next graph, in the one order every shard walks."""
-        return next(graphs_seen) % count == index
+        graph = next(graphs_seen)
+        selected = graph % count == index
+        if options.list:
+            if selected:
+                print(f"graph:{graph}")
+            return False
+        return selected
 
     failures: list[str] = []
     accepted = rejected = 0
@@ -1519,6 +1530,8 @@ def main() -> int:
                 if audited.returncode == 0 or prefix not in output or message not in output:
                     failures.append(f"accepted {label}:\n{audited.stdout}")
 
+    if options.list:
+        return 0
     if failures:
         raise SystemExit("\n".join(failures))
     if accepted + rejected == 0:
