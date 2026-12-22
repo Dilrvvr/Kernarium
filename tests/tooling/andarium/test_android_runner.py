@@ -32,7 +32,7 @@ import sys
 import tempfile
 import time  # noqa: E402
 import unittest
-from collections.abc import Callable  # noqa: E402
+from collections.abc import Callable, Iterator  # noqa: E402
 from unittest import mock
 
 REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
@@ -67,12 +67,55 @@ SCENARIO = {
 }
 
 
-def free_port() -> int:
+@contextlib.contextmanager
+def reserve_port() -> Iterator[int]:
+    """Selects an unused loopback port and holds a per-port lock until exit.
+
+    Two concurrent shards cannot both pick the same port before either fake
+    iproxy binds it.
+    """
+    import fcntl
+
+    lock_dir = pathlib.Path(tempfile.gettempdir()) / "uml-andarium-runner-ports"
+    lock_dir.mkdir(exist_ok=True)
     while True:
         port = random.randrange(30000, 40000)
-        with socket.socket() as probe:
-            if probe.connect_ex(("127.0.0.1", port)) != 0:
-                return port
+        lock_path = lock_dir / f"{port}.lock"
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        held = False
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                continue
+            try:
+                current = os.stat(lock_path)
+            except FileNotFoundError:
+                continue
+            if current.st_ino != os.fstat(fd).st_ino:
+                continue
+            with socket.socket() as probe:
+                try:
+                    probe.bind(("127.0.0.1", port))
+                except OSError:
+                    continue
+            with socket.socket() as probe:
+                if probe.connect_ex(("127.0.0.1", port)) == 0:
+                    continue
+            held = True
+        finally:
+            if not held:
+                os.close(fd)
+        try:
+            yield port
+        finally:
+            try:
+                with contextlib.suppress(FileNotFoundError):
+                    if os.stat(lock_path).st_ino == os.fstat(fd).st_ino:
+                        lock_path.unlink()
+            finally:
+                os.close(fd)
+        return
 
 
 class Outcome:
@@ -166,7 +209,6 @@ class Scratch:
         port: bool = True,
         instance: list[str] = INSTANCE,
     ) -> Outcome:
-        host_port = free_port()
         self.runs += 1
         artifacts = self.root / f"artifacts-{self.runs}"
         (self.root / "home").mkdir(exist_ok=True)
@@ -195,20 +237,21 @@ class Scratch:
             *instance,
             *arguments,
         ]
-        if port:
-            variables["GUEST_SLOT_PORT_BASE"] = str(host_port)
-        out, err = io.StringIO(), io.StringIO()
-        with (
-            mock.patch.dict(os.environ, variables),
-            contextlib.redirect_stdout(out),
-            contextlib.redirect_stderr(err),
-        ):
-            if not port:
-                os.environ.pop("GUEST_SLOT_PORT_BASE", None)
-            # Whatever the runner's adb sees of the server selection is the
-            # runner's own doing, not the developer's shell.
-            os.environ.pop("ANDROID_ADB_SERVER_PORT", None)
-            status = runner.main(argv)
+        with reserve_port() as host_port:
+            if port:
+                variables["GUEST_SLOT_PORT_BASE"] = str(host_port)
+            out, err = io.StringIO(), io.StringIO()
+            with (
+                mock.patch.dict(os.environ, variables),
+                contextlib.redirect_stdout(out),
+                contextlib.redirect_stderr(err),
+            ):
+                if not port:
+                    os.environ.pop("GUEST_SLOT_PORT_BASE", None)
+                # Whatever the runner's adb sees of the server selection is the
+                # runner's own doing, not the developer's shell.
+                os.environ.pop("ANDROID_ADB_SERVER_PORT", None)
+                status = runner.main(argv)
         return Outcome(status, out.getvalue(), err.getvalue(), self, artifacts, host_port)
 
 
@@ -1175,13 +1218,13 @@ class AndroidRunnerTests(unittest.TestCase):
         self.assertIn("--host-port", outcome.err)
         self.assertEqual(outcome.commands, [])
         self.assertFalse(outcome.artifacts.exists())
-        explicit = free_port()
-        outcome = self.run_android("--host-port", str(explicit), port=False)
-        self.assertEqual(outcome.status, 0, outcome.err)
-        (launch,) = outcome.tool("launch")
-        self.assertEqual(
-            launch["environment"]["KERNARIUM_HOST_FORWARD"], f"tcp:127.0.0.1:{explicit}-5555"
-        )
+        with reserve_port() as explicit:
+            outcome = self.run_android("--host-port", str(explicit), port=False)
+            self.assertEqual(outcome.status, 0, outcome.err)
+            (launch,) = outcome.tool("launch")
+            self.assertEqual(
+                launch["environment"]["KERNARIUM_HOST_FORWARD"], f"tcp:127.0.0.1:{explicit}-5555"
+            )
 
     def test_a_release_runtime_is_refused_before_anything_boots(self) -> None:
         outcome = self.run_android("--app", str(self.scratch.app(automation=False)))
@@ -1455,14 +1498,13 @@ class AndroidRunnerTests(unittest.TestCase):
 
     def test_the_tunnel_is_not_started_for_a_device_reached_over_the_network(self) -> None:
         scratch = self.scratch
-        port = free_port()
         log = scratch.root / "iproxy.log"
         environment = {
             "PATH": os.pathsep.join([str(scratch.bin), "/usr/bin", "/bin"]),
             "FAKE_STATE": str(scratch.state),
             "FAKE_TRANSPORT": "localNetwork",
         }
-        with mock.patch.dict(os.environ, environment):
+        with reserve_port() as port, mock.patch.dict(os.environ, environment):
             tunnel = runner.Iproxy(
                 "iproxy", DEVICE, port, log, runner.ios_device.device_pattern(DEVICE)
             )
@@ -1875,59 +1917,77 @@ class FakeToolsEndWithTheirParent(unittest.TestCase):
         with contextlib.suppress(ProcessLookupError):
             os.kill(pid, signal.SIGKILL)
 
+    def test_reserve_port_skips_a_port_held_by_another_caller(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="reserve-port-test-") as tmp:
+            fake_sock = mock.MagicMock()
+            fake_sock.__enter__.return_value = fake_sock
+            fake_sock.connect_ex.return_value = 1
+            with (
+                mock.patch.object(tempfile, "gettempdir", return_value=tmp),
+                mock.patch.object(socket, "socket", return_value=fake_sock),
+                mock.patch.object(random, "randrange", side_effect=[39123, 39123, 39124]),
+            ):
+                with reserve_port() as first:
+                    self.assertEqual(first, 39123)
+                    with reserve_port() as second:
+                        self.assertEqual(second, 39124)
+            lock_dir = pathlib.Path(tmp) / "uml-andarium-runner-ports"
+            self.assertFalse((lock_dir / "39123.lock").exists())
+            self.assertFalse((lock_dir / "39124.lock").exists())
+
     def test_a_tunnel_ends_when_its_parent_does(self) -> None:
-        port = free_port()
+        with reserve_port() as port:
 
-        def listening() -> bool:
-            # The tunnel records its command before it binds the port.
-            try:
-                socket.create_connection(("127.0.0.1", port), timeout=1).close()
-            except OSError:
-                return False
-            return True
+            def listening() -> bool:
+                # The tunnel records its command before it binds the port.
+                try:
+                    socket.create_connection(("127.0.0.1", port), timeout=1).close()
+                except OSError:
+                    return False
+                return True
 
-        self.assertTrue(
-            self.end_of_the_parent(
-                "iproxy", "-u", DEVICE, f"{port}:{port}", started="iproxy", ready=listening
+            self.assertTrue(
+                self.end_of_the_parent(
+                    "iproxy", "-u", DEVICE, f"{port}:{port}", started="iproxy", ready=listening
+                )
             )
-        )
 
     def test_a_fake_whose_parent_was_gone_before_it_started_ends_too(self) -> None:
         # The stand-in parent ends at once; its shell starts the fake half a
         # second later, so that the fake's parent is init when it reads it.
-        port = free_port()
-        parent = subprocess.run(
-            [
-                sys.executable,
-                "-S",
-                "-B",
-                "-c",
-                "import subprocess, sys; "
-                "child = subprocess.Popen(['/bin/sh', '-c', 'sleep 0.5; exec \"$0\" \"$@\"', "
-                "sys.executable, '-S', '-B', *sys.argv[1:]], stdin=subprocess.DEVNULL, "
-                "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); print(child.pid)",
-                str(HERE / "fake_device_tools.py"),
-                "iproxy",
-                "-u",
-                DEVICE,
-                f"{port}:{port}",
-            ],
-            stdout=subprocess.PIPE,
-            text=True,
-            timeout=30,
-            check=True,
-        )
-        pid = int(parent.stdout)
-        self.addCleanup(self.end_process, pid)
-        record = self.state / "commands.jsonl"
-        deadline = time.monotonic() + 10
-        while not (record.exists() and "iproxy" in record.read_text()):
-            self.assertLess(time.monotonic(), deadline, "the fake did not start")
-            time.sleep(0.02)
-        deadline = time.monotonic() + 10
-        while self.alive(pid) and time.monotonic() < deadline:
-            time.sleep(0.05)
-        self.assertFalse(self.alive(pid))
+        with reserve_port() as port:
+            parent = subprocess.run(
+                [
+                    sys.executable,
+                    "-S",
+                    "-B",
+                    "-c",
+                    "import subprocess, sys; "
+                    "child = subprocess.Popen(['/bin/sh', '-c', 'sleep 0.5; exec \"$0\" \"$@\"', "
+                    "sys.executable, '-S', '-B', *sys.argv[1:]], stdin=subprocess.DEVNULL, "
+                    "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); print(child.pid)",
+                    str(HERE / "fake_device_tools.py"),
+                    "iproxy",
+                    "-u",
+                    DEVICE,
+                    f"{port}:{port}",
+                ],
+                stdout=subprocess.PIPE,
+                text=True,
+                timeout=30,
+                check=True,
+            )
+            pid = int(parent.stdout)
+            self.addCleanup(self.end_process, pid)
+            record = self.state / "commands.jsonl"
+            deadline = time.monotonic() + 10
+            while not (record.exists() and "iproxy" in record.read_text()):
+                self.assertLess(time.monotonic(), deadline, "the fake did not start")
+                time.sleep(0.02)
+            deadline = time.monotonic() + 10
+            while self.alive(pid) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertFalse(self.alive(pid))
 
     def test_a_console_ends_when_its_parent_does(self) -> None:
         self.assertTrue(
