@@ -41,6 +41,7 @@ ELF_BPF = 247
 BPF_OBJECT_DIRECTORY = "usr/lib/udev/rc_keymaps/"
 REQUIRED_ELF = (
     "usr/local/libexec/kernarium-gamepad",
+    "usr/local/libexec/kernarium-battery",
     "usr/bin/blockdev",
     "usr/bin/dumpe2fs",
     "usr/bin/resize2fs",
@@ -137,6 +138,9 @@ PROGRAM_DIRECTORIES = ("usr/bin", "usr/sbin", "usr/games", "usr/libexec", "usr/l
 # What the build puts in the tree that no package, the overlay or the Vulkan runtime's record names.
 BUILD_OUTPUTS = (
     *(path for path, _, _ in licences.LOCAL_COMPONENTS.values() if path is not None),
+    # The battery service is compiled from this repository under the licence of the producer's own
+    # image files, so their inventory row covers it.
+    "usr/local/libexec/kernarium-battery",
     "usr/share/uml-steam/data-layout",
     *(f"{HOME_PATHS[1]}/{file}" for file in (".bash_logout", ".bash_profile", ".bashrc")),
     "usr/share/uml-vulkan/guest-runtime.json",
@@ -583,6 +587,7 @@ def check_contract(root: Path) -> None:
             raise RuntimeError(f"the image lacks the {label} notice")
     check_login(root)
     check_relay(root)
+    check_battery(root)
     progress = "kernarium-steam-progress.path"
     unit_dir = "/etc/systemd/system"
     wants = f"{unit_dir}/paths.target.wants"
@@ -644,6 +649,27 @@ def check_login(root: Path) -> None:
         home = root / relative
         if home.is_symlink() or not home.is_dir() or os.path.lexists(home.with_name(OLD_LOGIN_USER)):
             raise RuntimeError("the image has an unexpected login home")
+
+
+def check_battery(root: Path) -> None:
+    units = root / "etc/systemd/system"
+    if any(units.glob("*.wants/upower.service")) or any(units.glob("*.requires/upower.service")):
+        raise RuntimeError("the battery service must be started by its socket or the bus")
+    if "sockets.target.wants" not in enabled_through(root, "kernarium-battery.socket"):
+        raise RuntimeError("the battery service must be listening from sockets.target")
+    users = [line.split(":") for line in (root / "etc/passwd").read_text().splitlines()]
+    groups = [line.split(":") for line in (root / "etc/group").read_text().splitlines()]
+    service = [fields for fields in users if len(fields) == 7 and fields[0] == "kernarium-battery"]
+    own = [fields[2] for fields in groups if len(fields) == 4 and fields[0] == "kernarium-battery"]
+    if (len(service) != 1 or not service[0][2].isdecimal() or not 0 < int(service[0][2]) < SYSTEM_IDS
+            or own != [service[0][3]] or sum(len(fields) >= 3 and fields[2] == service[0][2]
+                                              for fields in users) != 1):
+        raise RuntimeError("the battery service needs a dedicated unprivileged user and group")
+    binary = root / "usr/local/libexec/kernarium-battery"
+    if not binary.is_file() or not binary.stat().st_mode & stat.S_IXOTH or any(
+            not directory.stat().st_mode & stat.S_IXOTH
+            for directory in (binary.parent, binary.parent.parent, root / "usr")):
+        raise RuntimeError("the battery service must be executable by its service user")
 
 
 def check_relay(root: Path) -> None:

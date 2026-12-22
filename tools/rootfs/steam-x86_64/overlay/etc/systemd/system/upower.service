@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Replaces upowerd's unit: UPower's name is owned by the image's own service,
+# which reports the host's battery (kernarium-battery.socket) and no other.
+[Unit]
+Description=Kernarium battery service
+Wants=kernarium-battery.socket
+After=kernarium-battery.socket
+
+[Service]
+Type=dbus
+BusName=org.freedesktop.UPower
+User=kernarium-battery
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_VSOCK
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+DevicePolicy=closed
+ExecStart=/usr/local/libexec/kernarium-battery
+Restart=on-failure
+RestartSec=2s

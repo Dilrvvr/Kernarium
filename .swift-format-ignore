@@ -22,6 +22,7 @@ tests/unit/arm64/aarch32_corpus/source/**
 tests/unit/arm64/corpus/source/**
 tests/unit/x86_64/corpus/source/**
 tests/unit/x86_64/masked_flags/source/**
+tools/rootfs/steam-x86_64/battery/**
 tools/rootfs/steam-x86_64/overlay/**
 tools/rootfs/steam-x86_64/packages/**
 tools/rootfs/steam-x86_64/relay/**

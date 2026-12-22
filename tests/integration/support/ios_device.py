@@ -40,6 +40,9 @@ import aot_start
 
 
 PROGRESS_INTERVAL_SECONDS = 60
+# What a launch gets to end by itself after the run's end, when its exit status
+# is asked for.
+LAUNCH_END_SECONDS = 60
 DEVICE_ID = (
     rb"(?<![0-9a-f])[0-9a-f]{8}-(?:[0-9a-f]{16}|(?:[0-9a-f]{4}-){3}[0-9a-f]{12})(?![0-9a-f])"
 )
@@ -662,6 +665,14 @@ class Console:
         self._output.finish()
         return False
 
+    def exit_status(self, timeout: float) -> int | None:
+        """The launch's exit status, if it ends by itself within ``timeout``."""
+        assert self._process is not None
+        try:
+            return self._process.wait(timeout)
+        except subprocess.TimeoutExpired:
+            return None
+
 
 def run_device_console(
     device: str,
@@ -674,12 +685,17 @@ def run_device_console(
     label: str,
     finished: Callable[[str], bool] | None = None,
     redact: Redact | None = None,
+    ended: Callable[[int], None] | None = None,
 ) -> str:
     """Launch the application and hold its console until the run ends.
 
     The run ends at the application's own runtime-result line or when
     ``finished`` accepts the transcript. The wait is bounded by an overall
     deadline and by a stall deadline that only a growing console resets.
+
+    With ``ended``, the launch then gets ``LAUNCH_END_SECONDS`` to end by
+    itself, ``ended`` is told the exit status of one that did, and the
+    transcript is the whole console.
     """
     console = Console(device, application, settings, log, redact=redact)
     started = time.monotonic()
@@ -694,9 +710,15 @@ def run_device_console(
             if result.search(transcript) is not None or (
                 finished is not None and finished(transcript)
             ):
-                return transcript
+                if ended is None:
+                    return transcript
+                status = console.exit_status(LAUNCH_END_SECONDS)
+                break
             if not console.running():
-                return console.transcript()
+                if ended is None:
+                    return console.transcript()
+                status = console.exit_status(0)
+                break
             now = time.monotonic()
             size = console.size()
             if size > observed:
@@ -715,3 +737,6 @@ def run_device_console(
                 )
                 next_update = now + PROGRESS_INTERVAL_SECONDS
             time.sleep(1.0)
+    if status is not None:
+        ended(status)
+    return console.final()[0]

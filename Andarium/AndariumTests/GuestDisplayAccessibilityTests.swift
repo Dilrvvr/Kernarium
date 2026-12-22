@@ -4,13 +4,12 @@ import Testing
 import UIKit
 @testable import Andarium
 
-/// How the guest's display presents itself to VoiceOver. With Android's screen
-/// reader off it is one element, as it always was. With it on, a touch must
-/// reach the guest with VoiceOver silent, which only a child element of the
-/// display does when it carries the direct-touch trait and `silentOnTouch`:
-/// the display is then a container of one element that covers it, and the
-/// texts are the child's. The Simulator has no VoiceOver, so this reads the
-/// structure and not the speech.
+/// How the guest's display presents itself to VoiceOver: a container of one
+/// element that covers it, and the texts are the child's. With Android's
+/// screen reader on, a touch must reach the guest with VoiceOver silent, which
+/// only a child element of the display does when it carries the direct-touch
+/// trait and `silentOnTouch`. The Simulator has no VoiceOver, so this reads
+/// the structure and not the speech.
 @MainActor
 struct GuestDisplayAccessibilityTests {
     private let words = GuestDisplayAccessibility(
@@ -27,15 +26,18 @@ struct GuestDisplayAccessibilityTests {
         return accessibility
     }
 
-    @Test func withTheScreenReaderOffTheDisplayIsOneElement() {
+    @Test func withTheScreenReaderOffTheDisplayIsAContainerOfOnePlainElement() throws {
         let view = display()
         view.applyAccessibility(words)
-        #expect(view.isAccessibilityElement)
-        #expect(view.accessibilityElements == nil)
-        #expect(view.accessibilityLabel == words.label)
-        #expect(view.accessibilityValue == words.value)
-        #expect(view.accessibilityHint == words.hint)
-        #expect(view.accessibilityTraits == .none)
+        #expect(!view.isAccessibilityElement)
+        #expect(view.accessibilityElements?.count == 1)
+        let element = try #require(view.accessibilityElements?.first as? UIAccessibilityElement)
+        #expect(element.accessibilityLabel == words.label)
+        #expect(element.accessibilityValue == words.value)
+        #expect(element.accessibilityHint == words.hint)
+        #expect(element.accessibilityTraits == .none)
+        #expect(element.accessibilityFrameInContainerSpace == view.bounds)
+        #expect(view.accessibilityLabel == nil)
     }
 
     @Test func withoutDescriptionTheDisplayIsNoElement() {
@@ -99,18 +101,54 @@ struct GuestDisplayAccessibilityTests {
         #expect(view.accessibilityElements?.count == 1)
     }
 
-    @Test func turningTheScreenReaderOffGivesTheDisplayBackAsOneElement() throws {
+    @Test func turningTheScreenReaderOffOrOnGivesTheDisplayAnotherElement() throws {
         let view = display()
         view.applyAccessibility(direct())
+        let on = try #require(view.accessibilityElements?.first as? UIAccessibilityElement)
         view.applyAccessibility(words)
-        #expect(view.isAccessibilityElement)
-        #expect(view.accessibilityElements == nil)
-        #expect(view.accessibilityLabel == words.label)
-        #expect(view.accessibilityTraits == .none)
+        let off = try #require(view.accessibilityElements?.first as? UIAccessibilityElement)
+        #expect(off !== on)
+        #expect(off.accessibilityLabel == words.label)
+        #expect(off.accessibilityTraits == .none)
         // And on again: a new element, not a stale one.
         view.applyAccessibility(direct())
-        #expect(!view.isAccessibilityElement)
+        let again = try #require(view.accessibilityElements?.first as? UIAccessibilityElement)
+        #expect(again !== on && again !== off)
+        #expect(again.accessibilityTraits == .allowsDirectInteraction)
         #expect(view.accessibilityElements?.count == 1)
+    }
+
+    // MARK: Beside the cards
+
+    @Test func onlyTheDirectTouchElementKeepsClearOfTheCards() throws {
+        let view = display(width: 400, height: 300)
+        var covered = direct()
+        covered.cards = CGRect(x: 50, y: 20, width: 300, height: 60)
+        view.applyAccessibility(covered)
+        let element = try #require(view.accessibilityElements?.first as? UIAccessibilityElement)
+        #expect(element.accessibilityFrameInContainerSpace == CGRect(x: 0, y: 80, width: 400, height: 220))
+        covered.cards = nil
+        view.applyAccessibility(covered)
+        #expect(element.accessibilityFrameInContainerSpace == view.bounds)
+        // Asked what is under a finger, the application answers for the plain element itself.
+        covered.cards = CGRect(x: 50, y: 20, width: 300, height: 60)
+        covered.directTouch = false
+        view.applyAccessibility(covered)
+        let plain = try #require(view.accessibilityElements?.first as? UIAccessibilityElement)
+        #expect(plain.accessibilityFrameInContainerSpace == view.bounds)
+    }
+
+    @Test func thePartBesideTheCardsIsTheLargestOnOneSideOfThem() {
+        let area = CGRect(x: 0, y: 0, width: 400, height: 300)
+        let sides: [(CGRect, CGRect)] = [
+            (CGRect(x: 50, y: -10, width: 300, height: 60), CGRect(x: 0, y: 50, width: 400, height: 250)),
+            (CGRect(x: 50, y: 250, width: 300, height: 90), CGRect(x: 0, y: 0, width: 400, height: 250)),
+            (CGRect(x: 0, y: 20, width: 80, height: 260), CGRect(x: 80, y: 0, width: 320, height: 300)),
+            (CGRect(x: 320, y: 20, width: 80, height: 260), CGRect(x: 0, y: 0, width: 320, height: 300)),
+            (CGRect(x: 50, y: 400, width: 300, height: 60), area),
+            (.zero, area),
+        ]
+        for (cards, part) in sides { #expect(GuestMetalView.largestPart(of: area, beside: cards) == part, "\(cards)") }
     }
 
     // MARK: Where VoiceOver's focus goes

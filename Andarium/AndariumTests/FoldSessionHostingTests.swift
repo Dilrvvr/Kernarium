@@ -368,13 +368,16 @@ struct FoldSessionHostingTests {
             FoldSessionHostingTests.labelled(in: controller.view, relativeTo: holder)
         }
 
-        /// `labelled()` for the application's own elements, and the guest display's own element apart: the
-        /// display view, found by identity and not by its label or its size. The guest's picture spans the fold by
-        /// design, and the element that stands for it is that picture, not one of the application's controls.
+        /// The guest display's own element, which the display view contains.
+        var guestElement: NSObject? { guest.accessibilityElements?.first as? NSObject }
+
+        /// `labelled()` for the application's own elements, and the guest display's own element apart, found by
+        /// identity and not by its label or its size. The guest's picture spans the fold by design, and the
+        /// element that stands for it is that picture, not one of the application's controls.
         func labelledApartFromDisplay() -> (
             controls: [(label: String, frame: CGRect)], display: [(node: NSObject, label: String, frame: CGRect)]
         ) {
-            FoldSessionHostingTests.labelled(in: controller.view, relativeTo: holder, apartFrom: guest)
+            FoldSessionHostingTests.labelled(in: controller.view, relativeTo: holder, apartFrom: guestElement ?? guest)
         }
 
         func reachesGuest(_ point: CGPoint) -> Bool {
@@ -593,7 +596,7 @@ struct FoldSessionHostingTests {
             // control that takes the display's label, is still found.
             let elements = rig.labelledApartFromDisplay()
             #expect(
-                elements.display.count == 1 && elements.display.first?.node === rig.guest,
+                elements.display.count == 1 && elements.display.first?.node === rig.guestElement,
                 "\(pose), keys open \(open): the display's own element is \(elements.display.map(\.label))")
             if let display = elements.display.first {
                 #expect(

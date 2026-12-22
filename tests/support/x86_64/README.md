@@ -2,14 +2,15 @@
 
 The instrumented FEX archives are test inputs. Build one with
 `build-store-test-fex.sh SOURCE_ROOT BUILD_ROOT ios observer` from the same
-replay as the verified device prefix. Configure
-`kernarium-ios-device-x86_64-measurement` with `UML_X86_TEST_FEX_ARCHIVE`
-pointing to its archive and `UML_IOS_X86_DEPENDENCY_PREFIX` to the production
-prefix. The measurement build preset builds `KernariumRuntimeMeasurements`.
-The x86 device packager selects it with
-`--sdk device --runtimes x86_64 --automation --jit-measurement`.
-A release archive rejects the observer. The reference compiler is host
-test-only and the packager rejects it even in measurement packages.
+replay as the verified device prefix. Package the device runtime with
+`package-ios-frameworks.sh --sdk device --runtimes x86_64 --automation
+--jit-measurement --configure-arg -DUML_X86_TEST_FEX_ARCHIVE=/path/to/archive`,
+which configures `kernarium-ios-device-x86_64-measurement`; a prefix other
+than its production default takes a second `--configure-arg` for
+`UML_IOS_X86_DEPENDENCY_PREFIX`. The measurement build preset builds
+`KernariumRuntimeMeasurements`. A release archive rejects the observer. The
+reference compiler is host test-only and the packager rejects it even in
+measurement packages.
 
 The Mac measurement build uses FEXCore's ordinary native geometry by
 default. Set `DARWIN_UML_X86_TRANSLATED_CODE_BOUNDED=1` in that build for a
