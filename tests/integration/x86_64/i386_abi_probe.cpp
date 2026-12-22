@@ -4,7 +4,8 @@
  * frame layouts with the floating-point state in them, threads with TLS, robust
  * lists and CLEARTID, the compat forms of calls that split arguments (socketcall,
  * ipc, mmap2, ftruncate64, _llseek), seccomp's architecture, addresses above
- * 2 GiB, the address space a task gets and the calls that must not be ENOSYS.
+ * 2 GiB, 16-bit addressing, which truncates at 64 KiB, the address space a task
+ * gets and the calls that must not be ENOSYS.
  *
  * Prints one "i386-abi: ok|BAD name value" line per check, "i386-abi: note ..."
  * lines for what is only reported, and at the end
@@ -287,6 +288,14 @@ extern "C" void on_fault(int signal, const u32* info, u32* context) {
 void install(int signal, void* handler, u32 flags, void (*restorer)()) {
     KernelSigaction action{handler, flags | sa_restorer, reinterpret_cast<void*>(restorer), {0, 0}};
     raw_syscall(nr_rt_sigaction, signal, argument(&action), 0, 8);
+}
+
+/* SIGILL, SIGBUS, SIGFPE and SIGSEGV end the task again. */
+void default_fault_signals() {
+    install(4, nullptr, 0, nullptr);
+    install(7, nullptr, 0, nullptr);
+    install(8, nullptr, 0, nullptr);
+    install(11, nullptr, 0, nullptr);
 }
 
 alignas(32) u8 ymm_in[32], ymm_out[32];
@@ -674,6 +683,188 @@ void check_high_addresses() {
     raw_syscall(nr_munmap, data, 8192);
 }
 
+/* ---- 16-bit addressing -------------------------------------------------- */
+
+/* The segment a 16-bit address is an offset in when FS overrides. */
+alignas(4096) u8 far_bytes[0x10000];
+
+u8 pattern(u32 offset) {
+    return static_cast<u8>(offset * 7 + (offset >> 8) + 1);
+}
+
+u32 low_dword(u32 offset) {
+    return *reinterpret_cast<volatile u32*>(offset);
+}
+
+/* With the address-size prefix the offset is the low 16 bits of the base,
+ * index and displacement, a string instruction takes SI, DI and CX alone, and
+ * the upper halves of the registers stay as they were. The data is in the
+ * first 64 KiB, which root may map. */
+constexpr u32 high_bx = 0xaaaaf000u, high_si = 0xcccc2345u, high_di = 0xddddfff0u;
+
+volatile u8* low_bytes() {
+    volatile u8* bytes = nullptr;
+    __asm__ volatile("" : "+r"(bytes));
+    return bytes;
+}
+
+void check_address16_accesses() {
+    u32 loaded, displaced, absolute, moffs;
+    __asm__ volatile("movl (%%bx,%%si), %0" : "=r"(loaded) : "b"(high_bx), "S"(high_si) : "memory");
+    check("address16: (bx,si) wraps", loaded == low_dword(0x1345), loaded);
+    __asm__ volatile("movl 0x8001(%%bx,%%di), %0"
+        : "=r"(displaced)
+        : "b"(high_bx), "D"(high_di)
+        : "memory");
+    check("address16: disp16(bx,di) wraps", displaced == low_dword(0x6ff1), displaced);
+    __asm__ volatile(".byte 0x67, 0x8b, 0x06, 0xdc, 0xfe" : "=a"(absolute) : : "memory");
+    __asm__ volatile(".byte 0x67, 0xa1, 0xdc, 0xfe" : "=a"(moffs) : : "memory");
+    check(
+        "address16: disp16 and moffs16", absolute == low_dword(0xfedc) && moffs == absolute, moffs);
+    const u32 stored = 0x600df00du;
+    __asm__ volatile("pushl %%ebp\n\tmovl %1, %%ebp\n\tmovl %0, (%%bp,%%di)\n\tpopl %%ebp"
+        :
+        : "a"(stored), "d"(0xbbbb9000u), "D"(high_di)
+        : "memory");
+    check("address16: a store through (bp,di)", low_dword(0x8ff0) == stored, low_dword(0x8ff0));
+    const u32 before = low_dword(0x2345);
+    __asm__ volatile("lock; addl $1, (%%si)" : : "S"(high_si) : "memory", "cc");
+    check("address16: LOCK ADD", low_dword(0x2345) == before + 1, low_dword(0x2345));
+    u32 popped;
+    __asm__ volatile("pushl -16(%%bx)\n\tpopl %0" : "=r"(popped) : "b"(high_bx) : "memory");
+    check("address16: PUSH of memory", popped == low_dword(0xeff0), popped);
+}
+
+void check_address16_xlat() {
+    u32 table = 0x20;
+    __asm__ volatile(".byte 0x67, 0xd7" : "+a"(table) : "b"(0x1234ffffu) : "memory");
+    check("address16: XLAT wraps", table == pattern(0x1f), table);
+}
+
+void check_address16_moves() {
+    volatile u8* bytes = low_bytes();
+    u32 source = 0x1234fffeu, destination = 0x56783000u, count = 0x9abc0004u;
+    __asm__ volatile("cld\n\taddr16 rep movsb"
+        : "+S"(source), "+D"(destination), "+c"(count)
+        :
+        : "memory");
+    const bool moved = bytes[0x3000] == pattern(0xfffe) && bytes[0x3001] == pattern(0xffff) &&
+        bytes[0x3002] == pattern(0) && bytes[0x3003] == pattern(1);
+    check("address16: REP MOVSB wraps SI and counts in CX",
+        moved && source == 0x12340002u && destination == 0x56783004u && count == 0x9abc0000u,
+        source);
+    destination = 0x5678fffcu;
+    count = 0x9abc0002u;
+    __asm__ volatile("cld\n\taddr16 rep stosl"
+        : "+D"(destination), "+c"(count)
+        : "a"(0x11223344u)
+        : "memory");
+    check("address16: REP STOSD wraps DI",
+        low_dword(0xfffc) == 0x11223344u && low_dword(0) == 0x11223344u &&
+            destination == 0x56780004u && count == 0x9abc0000u,
+        destination);
+    source = 0x12340000u;
+    u32 byte = 0;
+    __asm__ volatile("std\n\taddr16 lodsb\n\tcld" : "+S"(source), "+a"(byte) : : "memory", "cc");
+    check("address16: LODSB downwards from SI 0", byte == 0x44 && source == 0x1234ffffu, source);
+}
+
+void check_address16_compares() {
+    volatile u8* bytes = low_bytes();
+    bytes[0x4000 + 5] = 0xee;
+    for (u32 i = 0; i < 16; ++i)
+        bytes[0x5000 + i] = bytes[0x4000 + i];
+    bytes[0x5000 + 5] = 0;
+    u32 source = 0x12344000u, destination = 0x56785000u, count = 0x9abc0010u;
+    __asm__ volatile("cld\n\taddr16 repe cmpsb"
+        : "+S"(source), "+D"(destination), "+c"(count)
+        :
+        : "memory", "cc");
+    check("address16: REPE CMPSB stops at the difference",
+        source == 0x12344006u && destination == 0x56785006u && count == 0x9abc000au, count);
+    destination = 0x56784000u;
+    count = 0x9abc0010u;
+    __asm__ volatile("cld\n\taddr16 repne scasb"
+        : "+D"(destination), "+c"(count)
+        : "a"(0xeeu)
+        : "memory", "cc");
+    check("address16: REPNE SCASB finds the byte",
+        destination == 0x56784006u && count == 0x9abc000au, destination);
+}
+
+/* FS with a base: the same forms, as offsets in that segment. */
+void check_address16_segment() {
+    volatile u8* bytes = low_bytes();
+    for (u32 i = 0; i < 0x10000; ++i)
+        far_bytes[i] = static_cast<u8>(~pattern(i));
+    UserDescriptor descriptor{~0u, reinterpret_cast<u32>(far_bytes), 0xfffff, 0x51};
+    const long set = raw_syscall(nr_set_thread_area, argument(&descriptor));
+    check("address16: a segment for FS", set == 0, descriptor.entry);
+    if (set != 0)
+        return;
+    __asm__ volatile("movw %w0, %%fs" : : "r"(descriptor.entry * 8 + 3));
+    const u32 far_1345 = *reinterpret_cast<volatile u32*>(far_bytes + 0x1345);
+    u32 through;
+    __asm__ volatile("movl %%fs:(%%bx,%%si), %0"
+        : "=r"(through)
+        : "b"(high_bx), "S"(high_si)
+        : "memory");
+    check("address16: FS:(bx,si)", through == far_1345, through);
+    u32 source = 0x1234fffeu, destination = 0x56783100u, count = 0x9abc0004u;
+    __asm__ volatile("cld\n\trep movsb %%fs:(%%si), %%es:(%%di)"
+        : "+S"(source), "+D"(destination), "+c"(count)
+        :
+        : "memory");
+    const bool moved = bytes[0x3100] == far_bytes[0xfffe] && bytes[0x3101] == far_bytes[0xffff] &&
+        bytes[0x3102] == far_bytes[0] && bytes[0x3103] == far_bytes[1];
+    check("address16: REP MOVSB from FS",
+        moved && source == 0x12340002u && destination == 0x56783104u && count == 0x9abc0000u,
+        source);
+    u32 table = 0x20;
+    __asm__ volatile(".byte 0x64, 0x67, 0xd7" : "+a"(table) : "b"(0x1234ffffu) : "memory");
+    check("address16: XLAT through FS", table == static_cast<u8>(~pattern(0x1f)), table);
+}
+
+/* Runs one group in a child, so that an instruction that faults ends that
+ * group alone and is reported with its signal. The child's counts come back
+ * through `shared`. */
+void isolated(const char* name, void (*group)(), volatile u32* shared) {
+    const long child = raw_syscall(nr_fork);
+    if (child == 0) {
+        default_fault_signals();
+        group();
+        shared[0] = checks;
+        shared[1] = failures;
+        raw_syscall(nr_exit, 0);
+    }
+    const int status = wait_for(child);
+    if (child > 0 && status == 0) {
+        checks = shared[0];
+        failures = shared[1];
+    } else {
+        check(name, false, static_cast<u32>(status));
+    }
+}
+
+void check_address16() {
+    const long low = raw_syscall(nr_mmap, 0, 0x10000, 3, 0x32, -1, 0);
+    check("address16: the first 64 KiB mapped", low == 0, static_cast<u32>(low));
+    const long page = raw_syscall(nr_mmap, 0, 4096, 3, 0x21, -1, 0);
+    if (low != 0 || failed(page))
+        return;
+    volatile u32* shared = reinterpret_cast<volatile u32*>(page);
+    volatile u8* bytes = low_bytes();
+    for (u32 i = 0; i < 0x10000; ++i)
+        bytes[i] = pattern(i);
+    isolated("address16: loads and stores ended", check_address16_accesses, shared);
+    isolated("address16: XLAT ended", check_address16_xlat, shared);
+    isolated("address16: MOVS, STOS and LODS ended", check_address16_moves, shared);
+    isolated("address16: CMPS and SCAS ended", check_address16_compares, shared);
+    isolated("address16: the FS forms ended", check_address16_segment, shared);
+    raw_syscall(nr_munmap, 0, 0x10000);
+    raw_syscall(nr_munmap, page, 4096);
+}
+
 /* ---- the calls that must exist ----------------------------------------- */
 
 bool listed(const u16* list, u32 count, u32 number) {
@@ -748,6 +939,9 @@ extern "C" int probe_main(long* stack) {
     check_faults();
     install(4, reinterpret_cast<void*>(old_handler), 0, restore_old);
     check_old_frame();
+    /* No later check expects a fault here: one that comes ends the probe,
+     * rather than resuming inside an earlier check. */
+    default_fault_signals();
     check_threads();
     check_sockets();
     check_large_offsets();
@@ -755,6 +949,7 @@ extern "C" int probe_main(long* stack) {
     check_futex();
     check_seccomp();
     check_high_addresses();
+    check_address16();
     check_missing_calls();
     check_address_space();
     print("i386-abi: checks=");
