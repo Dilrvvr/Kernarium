@@ -251,6 +251,12 @@ closes the microphone and holds the GPU while the guest is away, and turns
 Android's background audio hardening off at each boot (`AudioHardeningOff`,
 which runs in every background setting).
 
+AltStore PAL reads the source `sideload/altstore-pal.json`, served from `main`.
+A version gets its entry, first in `versions`, after its alternative
+distribution package is released, every file unchanged, in the public
+`Kernarium-AltStore-PAL` repository; `assetURLs` names each file. A Kernarium
+release holds no package.
+
 On Release and AltStore install/archive actions, two gates run:
 
 - [`scripts/check-embedded-artifacts.py`](../scripts/check-embedded-artifacts.py)
