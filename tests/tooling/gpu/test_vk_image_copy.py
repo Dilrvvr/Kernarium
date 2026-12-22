@@ -52,6 +52,7 @@ HARNESS = r"""
 #define MAX2(a, b) ((a) > (b) ? (a) : (b))
 #define MIN2(a, b) ((a) < (b) ? (a) : (b))
 #define util_bitcount(x) __builtin_popcount(x)
+#define ALIGN_NPOT(x, a) (((x) + (a) - 1) / (a) * (a))
 #define VKAPI_ATTR
 #define VKAPI_CALL
 static inline uint32_t u_minify(uint32_t value, uint32_t levels) { return MAX2(1u, value >> levels); }
@@ -136,6 +137,10 @@ static uint32_t util_format_get_nblocksy(enum pipe_format f, uint32_t h)
 static uint32_t util_format_get_nblocksz(enum pipe_format f, uint32_t d)
 {
    return (uint32_t)(((uint64_t)d + util_format_get_blockdepth(f) - 1) / util_format_get_blockdepth(f));
+}
+static uint32_t util_format_get_stride(enum pipe_format f, uint32_t w)
+{
+   return util_format_get_nblocksx(f, w) * util_format_get_blocksize(f);
 }
 
 /* The model of Metal: a texture and a buffer know their size, and every call is held to it. */
@@ -247,9 +252,10 @@ static struct mtl_size vk_extent_3d_to_mtl_size(const VkExtent3D *e) { return (s
 /* ---- the model checks every call of Metal */
 static unsigned violations, calls_buffer_image, calls_texture, calls_through, calls_walk_z;
 static char first_violation[400];
-/* A region makes a handful of calls; one that makes thousands is a loop over the layers a guest named. */
+/* A region makes a handful of calls, or one for every row of blocks of every slice and layer when its rows lie further
+ * apart than Metal takes; one that makes more is a loop over what a guest named. */
 static unsigned run_calls;
-#define COUNT_CALL() do { if (++run_calls > 4096) { printf("the copies of one region do not end\n"); exit(1); } } while (0)
+#define COUNT_CALL() do { if (++run_calls > 1u << 18) { printf("the copies of one region do not end\n"); exit(1); } } while (0)
 #define VIOLATION(...) do { \
    if (violations++ == 0) snprintf(first_violation, sizeof first_violation, __VA_ARGS__); } while (0)
 
@@ -798,6 +804,14 @@ int main(void)
          r.imageSubresource = pick_layers(&images[im]);
          pick_extent(&images[im].planes[0], r.imageSubresource.mipLevel, &r.imageOffset, &r.imageExtent);
          if (coherent) coherent_buffer(im, &r);
+         /* No device makes an image wider than its type takes, and a copy whose rows are longer than that goes row by
+          * row: a region of such an image keeps to a few rows, slices and layers. */
+         if (images[im].planes[0].layout.width_px > MODEL_MAX_2D &&
+             (r.bufferRowLength ? r.bufferRowLength : r.imageExtent.width) > MODEL_MAX_3D) {
+            if (r.imageExtent.height > 64) r.imageExtent.height = 64;
+            if (r.imageExtent.depth > 64) r.imageExtent.depth = 64;
+            if (r.imageSubresource.layerCount > 8) r.imageSubresource.layerCount = 8;
+         }
          const uint64_t size = rnd() % 4 ? sizes[3 + rnd() % 3] : sizes[rnd() % 8];
          const unsigned v = violations;
          const unsigned calls = run_buffer_image(im, size, &r, rnd() % 2, &errors);
@@ -869,6 +883,7 @@ def functions(patch: str) -> str:
             whole_function(copy, "kk_image_copy_format"),
             whole_function(copy, "kk_buffer_image_copy_layout"),
             whole_function(copy, "kk_buffer_image_region_fits"),
+            whole_function(copy, "kk_cmd_encode_buffer_image"),
             whole_function(copy, "kk_cmd_copy_buffer_image"),
             whole_function(copy, "kk_image_copy_direct"),
             shared.c_text(copy, r"struct kk_image_copy_plan \{.*?\n\};\n"),
@@ -1196,6 +1211,28 @@ GOOD_IMAGES = [
         "16384, 16384, 1",
         6,
     ),
+    (
+        "a 1D image to a 2D image",
+        RGBA8_1D,
+        RGBA8,
+        sub(1, 0, 0, 1),
+        "0, 0, 0",
+        sub(1, 0, 0, 1),
+        "0, 0, 0",
+        "8, 1, 1",
+        1,
+    ),
+    (
+        "samples of two formats are left out",
+        RGBA8_X4,
+        R32_X4,
+        sub(1, 0, 0, 1),
+        "0, 0, 0",
+        sub(1, 0, 0, 1),
+        "0, 0, 0",
+        "64, 48, 1",
+        0,
+    ),
 ]
 
 # A region the images do not have: no call, and the command buffer fails.
@@ -1381,16 +1418,6 @@ BAD_IMAGES = [
         "8, 8, 3",
     ),
     (
-        "a 1D image to a 2D image",
-        RGBA8_1D,
-        RGBA8,
-        sub(1, 0, 0, 1),
-        "0, 0, 0",
-        sub(1, 0, 0, 1),
-        "0, 0, 0",
-        "8, 1, 1",
-    ),
-    (
         "a 2D image to a 3D image of the same depth in one layer",
         RGBA8,
         RGBA8_3D,
@@ -1572,16 +1599,6 @@ BAD_IMAGES = [
         "9, 6, 1",
     ),
     (
-        "a multisampled image through a buffer",
-        RGBA8_X4,
-        R32_X4,
-        sub(1, 0, 0, 1),
-        "0, 0, 0",
-        sub(1, 0, 0, 1),
-        "0, 0, 0",
-        "64, 48, 1",
-    ),
-    (
         "a plane that the aspects name and the image has not",
         THREE_ASPECTS,
         THREE_ASPECTS,
@@ -1700,6 +1717,26 @@ BAD_IMAGES = [
         sub(1, 0, 0, 1),
         "0, 0, 0",
         "8, 8, 1",
+    ),
+    (
+        "two rows of a 1D image to a 2D one",
+        RGBA8_1D,
+        RGBA8,
+        sub(1, 0, 0, 1),
+        "0, 0, 0",
+        sub(1, 0, 0, 1),
+        "0, 0, 0",
+        "8, 2, 1",
+    ),
+    (
+        "a second row of a 1D image from a 2D one",
+        RGBA8,
+        RGBA8_1D,
+        sub(1, 0, 0, 1),
+        "0, 0, 0",
+        sub(1, 0, 0, 1),
+        "0, 1, 0",
+        "8, 1, 1",
     ),
 ]
 
@@ -1873,6 +1910,34 @@ GOOD_BUFFERS = [
         f"{{0, 0, 0, {sub(0x20, 0, 0, 1)}, {{0, 0, 0}}, {{32, 24, 1}}}}",
         1,
     ),
+    (
+        "a row longer than the texture type takes",
+        RGBA8,
+        1 << 20,
+        f"{{0, 16385, 0, {sub(1, 0, 0, 1)}, {{0, 0, 0}}, {{8, 1, 1}}}}",
+        1,
+    ),
+    (
+        "a row of a 3D image longer than the texture type takes",
+        RGBA8_3D,
+        1 << 20,
+        f"{{0, 2049, 0, {sub(1, 0, 0, 1)}, {{0, 0, 0}}, {{8, 8, 2}}}}",
+        16,
+    ),
+    (
+        "a slice of more than 32 bits in a buffer of 64 bits",
+        RGBA8_3D,
+        0xFFFFFFFFFFFFFFFF,
+        f"{{0, 0, 0x40000000, {sub(1, 0, 0, 1)}, {{0, 0, 0}}, {{4, 4, 2}}}}",
+        8,
+    ),
+    (
+        "a row longer than a 3D texture takes of a 2D image",
+        RGBA8,
+        1 << 20,
+        f"{{0, 2049, 0, {sub(1, 0, 0, 1)}, {{0, 0, 0}}, {{8, 8, 1}}}}",
+        1,
+    ),
 ]
 
 BAD_BUFFERS = [
@@ -1893,24 +1958,6 @@ BAD_BUFFERS = [
         D32S8,
         1 << 20,
         f"{{2, 0, 0, {sub(2, 0, 0, 1)}, {{0, 0, 0}}, {{64, 48, 1}}}}",
-    ),
-    (
-        "a row longer than the texture type takes",
-        RGBA8,
-        1 << 20,
-        f"{{0, 16385, 0, {sub(1, 0, 0, 1)}, {{0, 0, 0}}, {{8, 1, 1}}}}",
-    ),
-    (
-        "a row of a 3D image longer than the texture type takes",
-        RGBA8_3D,
-        1 << 20,
-        f"{{0, 2049, 0, {sub(1, 0, 0, 1)}, {{0, 0, 0}}, {{8, 8, 2}}}}",
-    ),
-    (
-        "a slice of more than 32 bits in a buffer of 64 bits",
-        RGBA8_3D,
-        0xFFFFFFFFFFFFFFFF,
-        f"{{0, 0, 0x40000000, {sub(1, 0, 0, 1)}, {{0, 0, 0}}, {{4, 4, 2}}}}",
     ),
     (
         "a level past the image",
@@ -2165,12 +2212,12 @@ MUTANTS = {
         ")",
     ),
     "the blocks are always whole": (
-        "whole_blocks && block_width > 1 ? align64(width, block_width) : width",
-        "block_width > 1 ? align64(width, block_width) : width",
+        "whole_blocks && block_width > 1\n                              ? ALIGN_NPOT",
+        "block_width > 1\n                              ? ALIGN_NPOT",
     ),
     "the block rows are always whole": (
-        "whole_blocks && block_height > 1 ? align64(height, block_height) : height",
-        "block_height > 1 ? align64(height, block_height) : height",
+        "whole_blocks && block_height > 1\n                              ? ALIGN_NPOT",
+        "block_height > 1\n                              ? ALIGN_NPOT",
     ),
     "an offset in the middle of a block is in": ("offset->x % block_width != 0 ||\n        ", ""),
     "an offset in the middle of a block row is in": (
@@ -2248,12 +2295,12 @@ MUTANTS = {
         "} else if (false) {",
     ),
     "a slice of more than 32 bits in a buffer": (
-        "(is_3d && layout.slice_stride_B > UINT32_MAX) ||\n       ",
-        "",
+        " ||\n      (is_3d && layout.slice_stride_B > UINT32_MAX);",
+        ";",
     ),
     "a row longer than the texture type takes": (
-        "||\n       !kk_buffer_image_stride_valid(layout.row_stride_B, texel_B,\n                                     max_row_texels))",
-        ")",
+        "copy.by_rows =\n      !kk_buffer_image_stride_valid(",
+        "copy.by_rows =\n      false && !kk_buffer_image_stride_valid(",
     ),
     "an offset in the middle of a texel": (
         "||\n          !kk_buffer_image_offset_valid(\n             kk_buffer_mtl_offset(buffer, region->bufferOffset),\n             copy.texel_B)) {",
@@ -2293,13 +2340,15 @@ MUTANTS = {
     ),
     # kk_image_copy_plan
     "samples that differ are copied": (
-        "src_plane->layout.sample_count_sa != dst_plane->layout.sample_count_sa ||\n       (",
-        "(",
+        "if (src_plane->layout.sample_count_sa != dst_plane->layout.sample_count_sa)",
+        "if (false)",
     ),
-    "a 1D image is copied to a 2D one": (
-        "(!mixed || src->vk.image_type == VK_IMAGE_TYPE_1D ||\n         dst->vk.image_type == VK_IMAGE_TYPE_1D)",
-        "false",
+    "a 1D image is not copied to a 2D one": (
+        "if (src_1d != dst_1d) {",
+        "if (src_1d != dst_1d) {\n      return false;",
     ),
+    "a 1D source of several rows": ("region->extent.height != 1 ||\n                      ", ""),
+    "a row that a 1D destination has not": ("(dst_1d && region->dstOffset.y != 0))", "false)"),
     "the source is not looked at": (
         "!kk_image_texels_in_image(src, src_plane, &region->srcSubresource,\n                                 &src_offset, &src_extent, false) ||\n       ",
         "",
@@ -2325,12 +2374,16 @@ MUTANTS = {
         "depth};\n\n   plan.through_buffer",
     ),
     "the texels of other sizes through a buffer": (
-        "util_format_get_blocksize(src_format) !=\n             util_format_get_blocksize(dst_format)",
+        "util_format_get_blocksize(src_format) !=\n          util_format_get_blocksize(dst_format)",
         "false",
     ),
     "a multisampled image through a buffer": (
-        "if (src_plane->layout.sample_count_sa != 1 ||\n          ",
-        "if (",
+        "plan.copies = 0;",
+        ";",
+    ),
+    "samples of two formats fail the command buffer": (
+        "plan.copies = 0;",
+        "return false;",
     ),
     "a depth stencil image through a buffer without an aspect": (
         "(src_options == MTL_BLIT_OPTION_NONE &&\n           util_format_is_depth_or_stencil(src_format)) ||\n          ",

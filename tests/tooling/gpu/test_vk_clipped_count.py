@@ -308,9 +308,9 @@ SITES = {
         "if (address && !kk_cmd_range_is_memory(cmd, address, sizeof(uint32_t)))",
         1,
     ),
-    "the buffers of transform feedback and the vertex buffers, by address": (
+    "the buffers of transform feedback, by address": (
         "if (!kk_cmd_range_is_memory(cmd, range.address, range.size))",
-        2,
+        1,
     ),
     "the predicate of a conditional rendering, by address": (
         "cmd, pConditionalRenderingBegin->addressRange.address,",
@@ -356,7 +356,18 @@ SITES = {
         1,
     ),
     # The index and the vertex buffers by address, and the copies with an image.
-    "the index buffer by address": ("                               pInfo->addressRange.size))", 1),
+    "the index buffer by address": (
+        "if (!kk_cmd_fetch_range(cmd, pInfo->addressRange.address,",
+        1,
+    ),
+    "the vertex buffers by address": (
+        "if (!kk_cmd_fetch_range(cmd, range.address, range.size, &ranges[i],",
+        1,
+    ),
+    "the range of an index or a vertex buffer, in memory": (
+        "if (likely(kk_cmd_find_memory(cmd, address, size, &found)))",
+        1,
+    ),
     "the footprint of a copy with an image": ("if (!vk_buffer_image_footprint(", 1),
     "the footprint of a copy with a buffer": (
         "!kk_buffer_image_region_fits(cmd, buffer, region, &copy) ||",
@@ -503,6 +514,9 @@ LOOKUP_PRIMITIVES = (
 NOTING_CALLS = (
     "kk_cmd_range_is_memory(",
     "kk_cmd_find_memory(",
+    # The index and the vertex buffers go through it, which looks a range up with
+    # kk_cmd_find_memory.
+    "kk_cmd_fetch_range(",
     "kk_cmd_resolve_address(",
     "kk_cmd_fitting_draws(",
     # The builds of acceleration structures go through these, each of which
@@ -626,6 +640,7 @@ static inline uint32_t u_minify(uint32_t value, uint32_t levels)
 static inline uint32_t util_format_get_blockwidth(int format) { (void)format; return 1; }
 static inline uint32_t util_format_get_blockheight(int format) { (void)format; return 1; }
 static inline uint64_t align64(uint64_t value, uint64_t alignment) { return (value + alignment - 1) / alignment * alignment; }
+#define ALIGN_NPOT(x, a) (((x) + (a) - 1) / (a) * (a))
 
 #define VK_REMAINING_ARRAY_LAYERS (~0U)
 #define VK_IMAGE_TYPE_2D 1
