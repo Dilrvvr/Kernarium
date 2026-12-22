@@ -95,6 +95,17 @@ struct CardTouchTests {
             }
         }
 
+        /// The display's frame once it has been the same for a second.
+        func frameAtRest() async -> CGRect? {
+            var last: CGRect?
+            var since = ContinuousClock.now
+            return await ScreenTree.eventually {
+                let frame = display?.accessibilityFrame
+                if frame != last { (last, since) = (frame, .now) }
+                return since.duration(to: .now) >= .seconds(1) ? frame : nil
+            }
+        }
+
         /// Whether the display has `whole` again.
         func wholeAgain(_ whole: CGRect) async -> Bool {
             await ScreenTree.eventually { display?.accessibilityFrame == whole ? true : nil } == true
@@ -315,7 +326,9 @@ struct CardTouchTests {
         let whole = try #require(await ScreenTree.eventually { run.display?.accessibilityFrame })
         run.model.session.textMessage.open(sender: "Andarium")
         let send = try #require(await run.element(starting: "text-message-send"), "no message bar")
-        let frame = try #require(await run.frame(after: whole), "the display kept \(whole)")
+        _ = try #require(await run.frame(after: whole), "the display kept \(whole)")
+        // The bar is up before its keyboard, which lifts it a moment later.
+        let frame = try #require(await run.frameAtRest(), "the display's frame did not come to rest")
         #expect(frame.maxY <= send.accessibilityFrame.minY, "the display's \(frame) is under the bar")
         for prefix in ["text-message-close", "text-message-sender", "text-message-text", "text-message-send"] {
             let part = try #require(await run.element(starting: prefix))

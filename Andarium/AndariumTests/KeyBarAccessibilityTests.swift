@@ -77,6 +77,7 @@ struct KeyBarAccessibilityTests {
         #expect(await ScreenTree.eventuallyTrue { published(in: controller.view) == all })
         // Over the left third of the window: Back and Home are under it.
         let window = lease.window.bounds
+        model.session.textMessage.open(sender: "Andarium")
         model.session.textBarCovers = [
             CGRect(x: 0, y: 0, width: controller.view.bounds.midX - 65, height: window.height)
         ]
@@ -85,6 +86,14 @@ struct KeyBarAccessibilityTests {
         #expect(await ScreenTree.eventuallyTrue { published(in: controller.view).isEmpty })
         model.session.textBarCovers = []
         #expect(await ScreenTree.eventuallyTrue { published(in: controller.view) == all })
+        // A message bar that is closed covers nothing, whatever it left behind.
+        model.session.textBarCovers = [window]
+        #expect(await ScreenTree.eventuallyTrue { published(in: controller.view).isEmpty })
+        #expect(model.touchCovers == [window])
+        _ = model.session.textMessage.close()
+        #expect(await ScreenTree.eventuallyTrue { published(in: controller.view) == all })
+        #expect(model.session.textBarCovers == [window])
+        #expect(model.touchCovers.isEmpty)
     }
 
     @Test func theOpenMessageBarTakesTheKeysUnderItOutOfTheTree() async throws {
