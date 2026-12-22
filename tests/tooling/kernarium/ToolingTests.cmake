@@ -56,6 +56,64 @@ uml_add_tooling_test(
     TIMEOUT 120
 )
 
+# A device build of Andarium or Deckarium refuses a runtime that is not what the
+# inputs of the commit it builds make: the record the packaging script writes
+# into each framework, the check that reads it back from the built application,
+# the override, the list of inputs, and Andarium's build phase run from its own
+# text. The packaging script itself runs over tiny frameworks, with the phase run
+# from the application's folder below the checkout, in tests of their own.
+set(_packaged_runtime_tests ${PROJECT_SOURCE_DIR}/tests/tooling/kernarium/test_packaged_runtime.py)
+
+uml_add_tooling_test(
+    NAME kernarium-packaged-runtime-record
+    COMMAND ${Python3_EXECUTABLE} -B ${_packaged_runtime_tests}
+        StampTests PathDigestTests MachOTests InputListTests SourceTests OutputFolderTests
+    LABELS kernarium;package
+    TIMEOUT 240
+)
+
+uml_add_tooling_test(
+    NAME kernarium-packaged-runtime-check
+    COMMAND ${Python3_EXECUTABLE} -B ${_packaged_runtime_tests} CheckTests
+    LABELS kernarium;package
+    TIMEOUT 240
+)
+
+uml_add_tooling_test(
+    NAME kernarium-packaged-runtime-override
+    COMMAND ${Python3_EXECUTABLE} -B ${_packaged_runtime_tests}
+        OverrideTests SystemPythonTests AndariumBuildPhaseTests
+    LABELS kernarium;package
+    TIMEOUT 240
+)
+
+uml_add_tooling_shards(
+    NAME kernarium-package-runtime-record
+    SCRIPT ${_packaged_runtime_tests}
+    ARGS PackagingRecordTests
+    COUNT 6
+    LABELS kernarium;package
+    TIMEOUT 240
+)
+
+# The same script over a small real CMake and Ninja project: the checkout's own
+# incremental tree holds bytes that a fresh build of the commit would not make,
+# and the published runtime holds the commit's.
+uml_add_tooling_shards(
+    NAME kernarium-package-real-build
+    SCRIPT ${PROJECT_SOURCE_DIR}/tests/tooling/kernarium/test_package_real_build.py
+    COUNT 4
+    LABELS kernarium;package
+    TIMEOUT 240
+)
+
+uml_add_tooling_test(
+    NAME kernarium-package-runtime-nested
+    COMMAND ${Python3_EXECUTABLE} -B ${_packaged_runtime_tests} AndariumNestedPathTests
+    LABELS kernarium;package
+    TIMEOUT 240
+)
+
 uml_add_tooling_test(
     NAME kernarium-ipad-automation-keys
     COMMAND ${Python3_EXECUTABLE}

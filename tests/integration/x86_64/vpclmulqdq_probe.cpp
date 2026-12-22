@@ -133,7 +133,9 @@ alignas(64) u8 bench_out[4][32];
 
 #define XMM_CLOBBERS \
     "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8", "memory", "cc"
-#define YMM_CLOBBERS "ymm0", "ymm1", "ymm2", "ymm3", "ymm4", "ymm5", "ymm6", "ymm8", "memory", "cc"
+/* Named as xmm: this file is compiled without AVX, where clang drops a ymm
+ * clobber and keeps live values in registers the block writes. */
+#define YMM_CLOBBERS "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm8", "memory", "cc"
 
 /* out has room for 128 bytes: a ymm form's four accumulators, or, for the
  * xmm form, 16 bytes at every 32. */
@@ -235,8 +237,8 @@ void ghash_vpclmul(const u8* in, u8* out, u64 count, const u8* key) {
     "vpxor %%ymm" #data ", %%ymm" #a ", %%ymm" #a "\n\t"
 
 #define YMM_REGISTER_CLOBBERS \
-    "ymm0", "ymm1", "ymm2", "ymm3", "ymm4", "ymm5", "ymm6", "ymm8", "ymm10", "ymm11", "ymm12", \
-        "ymm13", "memory", "cc"
+    "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm8", "xmm10", "xmm11", "xmm12", \
+        "xmm13", "memory", "cc"
 
 /* The data of a step loaded into registers first, so the products and the
  * XORs name only registers. */
@@ -368,7 +370,7 @@ template <int Selector> void single_ymm(const u8* a, const u8* b, u8* out) {
                      "vzeroupper\n\t"
         :
         : [a] "r"(a), [b] "r"(b), [out] "r"(out), [imm] "i"(Selector)
-        : "ymm0", "ymm1", "ymm2", "memory");
+        : "xmm0", "xmm1", "xmm2", "memory");
 }
 
 template <int Selector> void single_xmm(const u8* a, const u8* b, u8* out) {
@@ -388,7 +390,7 @@ template <int Selector> void single_ymm_memory(const u8* a, const u8* b, u8* out
                      "vzeroupper\n\t"
         :
         : [a] "r"(a), [b] "r"(b), [out] "r"(out), [imm] "i"(Selector)
-        : "ymm0", "ymm2", "memory");
+        : "xmm0", "xmm2", "memory");
 }
 
 bool matches(const u8* a, const u8* b, const u8* got, int lanes, int selector) {

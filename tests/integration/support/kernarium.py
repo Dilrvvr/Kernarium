@@ -103,9 +103,15 @@ class Payload:
         """Replace the runtime's ``/boot.env``."""
         self._files["/boot.env"] = guest.GuestFile(parameters.encode())
 
+    def set_init(self, script: bytes) -> None:
+        """Replace the runtime's ``/init``, for a boot that needs no image
+        root; the replacement ends the run itself."""
+        self._files["/init"] = guest.GuestFile(script, 0o755)
+
     @property
     def files(self) -> Mapping[str, guest.GuestFile]:
-        """Archive paths and contents, ``/payload/...`` and ``/boot.env``."""
+        """Archive paths and contents, ``/payload/...``, ``/init`` and
+        ``/boot.env``."""
         return dict(self._files)
 
     def write(
