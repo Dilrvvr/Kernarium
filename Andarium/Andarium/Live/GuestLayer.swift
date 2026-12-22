@@ -74,7 +74,10 @@ struct GuestLayer: View {
             accessibility: accessibility,
             // A touch beside the side keys reaches the guest, and
             // puts the keys away.
-            touchDidBegin: { model.session.closeSideKeys() },
+            touchDidBegin: {
+                model.session.closeSideKeys()
+                model.faceIDPersonActed()
+            },
             // The hardware keyboard and mouse: the display takes the
             // keys and the system pointer, except while a sheet or an
             // alert needs them.

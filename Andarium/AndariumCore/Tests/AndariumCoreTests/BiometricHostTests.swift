@@ -939,6 +939,150 @@ struct BiometricHostTests {
         clean()
     }
 
+    // MARK: Android asking again after a close
+
+    /// A paired scan the person closed, and the tag Android asks with again.
+    private func closedScan() throws -> [UInt8] {
+        let tag = try h.pairedTag()
+        host.received(h.sensor.auth(tag: tag))
+        close()
+        return tag
+    }
+
+    @Test func aScanAndroidAsksAgainRightAfterTheCloseIsKeptNotShownAndNotAnswered() throws {
+        let tag = try closedScan()
+        let shown = env.shown.count
+        let answers = h.sensor.answers.count
+        let ended = env.ended
+        env.advance(450)
+        host.received(h.sensor.auth(tag: tag))
+        #expect(env.shown.count == shown)
+        #expect(h.sensor.answers.count == answers)
+        #expect(h.sensor.outstanding != 0)
+        // There is no control: an act for the closed one begins nothing.
+        #expect(h.begin() == .refused(.withdrawn))
+        #expect(env.ended == ended)
+        clean()
+    }
+
+    @Test func aScanAskedOnceTheQuietIsOverIsShown() throws {
+        let tag = try closedScan()
+        let shown = env.shown.count
+        env.advance(BiometricHost.quietMilliseconds)
+        host.received(h.sensor.auth(tag: tag))
+        #expect(env.shown.count == shown + 1)
+        clean()
+    }
+
+    @Test func aPersonWhoActsInAndroidIsShownWhatItAsksNext() throws {
+        let tag = try closedScan()
+        let shown = env.shown.count
+        host.personActed()
+        env.advance(450)
+        host.received(h.sensor.auth(tag: tag))
+        #expect(env.shown.count == shown + 1)
+        clean()
+    }
+
+    @Test func thePersonsAskShowsTheKeptScanAndItIsAnsweredAsAnyOther() throws {
+        let tag = try closedScan()
+        env.advance(450)
+        host.received(h.sensor.auth(tag: tag))
+        let shown = env.shown.count
+        host.personAsksAgain()
+        #expect(env.shown.count == shown + 1)
+        #expect(env.shown.last?.kind == .auth)
+        #expect(env.shown.last?.continuing == false)
+        host.finishCheck(serial: try tap(), result: .matched)
+        #expect(lastAnswer?.outcome == .match)
+        clean()
+    }
+
+    @Test func aPersonsAskWithNothingKeptShowsNothingAndEndsTheQuiet() throws {
+        let tag = try closedScan()
+        let shown = env.shown.count
+        host.personAsksAgain()
+        #expect(env.shown.count == shown)
+        host.received(h.sensor.auth(tag: tag))
+        #expect(env.shown.count == shown + 1)
+        clean()
+    }
+
+    @Test func aKeptScanAsksNothingOfTheControlWhenItEndsAndItsMinuteKeepsTheNextOne() throws {
+        let tag = try closedScan()
+        host.received(h.sensor.auth(tag: tag))
+        let ended = env.ended
+        let shown = env.shown.count
+        #expect(host.nextWake == env.now + BiometricHost.requestMilliseconds)
+        env.advance(BiometricHost.requestMilliseconds)
+        host.advance()
+        #expect(lastAnswer?.outcome == .timeout)
+        #expect(env.ended == ended)
+        // Android asks again by itself at once, as it did after the close.
+        env.advance(450)
+        host.received(h.sensor.auth(tag: tag))
+        #expect(env.shown.count == shown)
+        clean()
+    }
+
+    @Test func aKeptScanTheSensorWithdrawsLeavesTheNextOneToBeShown() throws {
+        let tag = try closedScan()
+        host.received(h.sensor.auth(tag: tag))
+        let ended = env.ended
+        let shown = env.shown.count
+        host.received(h.sensor.cancel())
+        #expect(env.ended == ended)
+        host.received(h.sensor.auth(tag: tag))
+        #expect(env.shown.count == shown + 1)
+        clean()
+    }
+
+    @Test func aScanIOSCancelledKeepsTheNextOneAsACloseDoes() throws {
+        let tag = try h.pairedTag()
+        host.received(h.sensor.auth(tag: tag))
+        host.finishCheck(serial: try tap(), result: .cancelled)
+        let shown = env.shown.count
+        host.received(h.sensor.auth(tag: tag))
+        #expect(env.shown.count == shown)
+        clean()
+    }
+
+    @Test func aSetupAfterACloseIsShownAndAClosedSetupKeepsNoScan() throws {
+        let tag = try closedScan()
+        var shown = env.shown.count
+        host.received(h.sensor.enrol())
+        #expect(env.shown.count == shown + 1)
+        clean()
+        // The quiet of an earlier close is over; a setup's close starts none.
+        env.advance(BiometricHost.quietMilliseconds)
+        close()
+        shown = env.shown.count
+        host.received(h.sensor.auth(tag: tag))
+        #expect(env.shown.count == shown + 1)
+        clean()
+    }
+
+    @Test func theCloseAfterAMissKeepsNothing() throws {
+        let tag = try h.pairedTag()
+        host.received(h.sensor.auth(tag: tag))
+        host.finishCheck(serial: try tap(), result: .notRecognized)
+        close()
+        let shown = env.shown.count
+        host.received(h.sensor.auth(tag: tag))
+        #expect(env.shown.count == shown + 1)
+        clean()
+    }
+
+    @Test func aPauseEndsTheQuiet() throws {
+        let tag = try closedScan()
+        host.setPaused(true)
+        host.setPaused(false)
+        let shown = env.shown.count
+        host.received(h.sensor.auth(tag: tag))
+        #expect(env.shown.count == shown + 1)
+        clean()
+    }
+
     // MARK: The application's edges
 
     @Test func theApplicationLeavingWhileAControlIsUpIsACancel() {

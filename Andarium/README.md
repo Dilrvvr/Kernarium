@@ -619,7 +619,11 @@ wait).
   showing it was drawn for), never on the request the model holds when it
   runs, and a request is shown, acted on and answered only where Android's
   picture is uncovered (no sheet, alert, Settings, busy or low-space screen,
-  or reader card) in the key window of an active scene. The pairing secret is an item of this device's Keychain
+  or reader card) in the key window of an active scene. A scan Android asks
+  again by itself within `BiometricHost.quietMilliseconds` of a close is kept
+  unshown until the person presses Power, and what it asks after a touch on
+  its picture is shown. The pairing secret is an item of this device's
+  Keychain
   (`KeychainPairingSecrets`, not synchronised, never replaced while
   unreadable) with a per-machine generation file (`PairingGenerations`)
   that Erase and deleting the machine retire (an Erase turns the switch off,

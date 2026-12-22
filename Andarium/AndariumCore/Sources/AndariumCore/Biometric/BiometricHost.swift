@@ -82,6 +82,9 @@ public protocol BiometricHostEnvironment: AnyObject {
 ///   "unavailable" at once; one nobody acts on is left to the sensor's own minute, which
 ///   ends it; one the person closes, or that the application's leaving withdraws, is
 ///   answered "cancel".
+/// - Android's lock screen asks again about half a second after a scan the person closed.
+///   For `quietMilliseconds` after a close, a new scan is kept and not shown, until the
+///   person asks for it (`personAsksAgain`) or the sensor's minute ends it.
 @MainActor
 public final class BiometricHost {
     public enum LinkState: Equatable, Sendable {
@@ -109,6 +112,8 @@ public final class BiometricHost {
     public static let missMilliseconds: Int64 = 2_000
     /// Between iOS's yes and the application being in front again.
     public static let returnMilliseconds: Int64 = 1_000
+    /// After a scan the person closed, a new one that comes this soon is Android asking again by itself.
+    public static let quietMilliseconds: Int64 = 2_000
 
     public private(set) var linkState = LinkState.idle
 
@@ -130,6 +135,8 @@ public final class BiometricHost {
     private var helloBy: Int64?
     /// This boot's loss of the sensor has been told.
     private var lossTold = false
+    /// Until when a new scan is kept and not shown, on the run's clock.
+    private var quietUntil: Int64?
 
     private struct Request {
         var number: UInt64
@@ -145,6 +152,8 @@ public final class BiometricHost {
 
     private enum Phase {
         case shown
+        /// Kept and not shown: the person just closed a scan (`quietUntil`).
+        case held
         case checking(Check)
         case afterMiss(until: Int64)
     }
@@ -187,7 +196,7 @@ public final class BiometricHost {
         if let helloBy { due.append(helloBy) }
         if let request {
             switch request.phase {
-            case .shown: due.append(request.arrived + Self.requestMilliseconds)
+            case .shown, .held: due.append(request.arrived + Self.requestMilliseconds)
             case .afterMiss(let until): due.append(until)
             case .checking(let check):
                 due.append(request.arrived + Self.requestMilliseconds)
@@ -219,6 +228,8 @@ public final class BiometricHost {
             return
         }
         if now >= current.arrived + Self.requestMilliseconds {
+            // A kept scan nobody asked for: what Android asks next is kept as well.
+            if case .held = current.phase { quietUntil = runNow + Self.quietMilliseconds }
             withdraw(answer: .timeout, why: "the minute is over")
             return
         }
@@ -233,6 +244,7 @@ public final class BiometricHost {
         if value {
             // What a person was looking at is gone with the pause (the application left the front).
             if request != nil { withdraw(answer: .cancel, why: "paused") }
+            quietUntil = nil
             paused = true
             pausedAt = environment.now
         } else {
@@ -252,6 +264,7 @@ public final class BiometricHost {
         retryAt = nil
         helloBy = nil
         lossTold = false
+        quietUntil = nil
         linkState = .waitingForBoot
     }
 
@@ -275,6 +288,7 @@ public final class BiometricHost {
     public func guestDidStop() {
         end(notify: true)
         closeLink()
+        quietUntil = nil
         linkState = .idle
     }
 
@@ -360,6 +374,12 @@ public final class BiometricHost {
         request = Request(
             number: frame.number, kind: frame.kind, subject: subject, arrived: runNow, phase: .shown,
             shown: nextShown, presentation: presentation)
+        // A setup is always shown, and so is the next try of a scan that missed.
+        if frame.kind == .auth, !continuing, let until = quietUntil, runNow < until {
+            request?.phase = .held
+            trace("request \(frame.number): a scan is kept, one was just closed")
+            return
+        }
         trace("request \(frame.number): \(frame.kind == .enrol ? "setup" : "scan") shown")
         environment.requestShown(kind: frame.kind, continuing: continuing, shown: nextShown)
     }
@@ -369,6 +389,8 @@ public final class BiometricHost {
         // The sensor withdrew the request: an answer already sent for it crossed this frame.
         guard let current = request, current.number == number else { return }
         trace("request \(number): withdrawn by the sensor")
+        // Android gave up a kept scan itself: what it asks next is a new occasion.
+        if case .held = current.phase { quietUntil = nil }
         withdraw(answer: nil, why: "withdrawn by the sensor")
     }
 
@@ -450,6 +472,7 @@ public final class BiometricHost {
             environment.checkResolved(serial: serial, .notRecognized)
         case .cancelled:
             answer(number: current.number, .cancel)
+            keepTheNextScan(after: current)
             request = nil
             environment.checkResolved(serial: serial, .cancelled)
         case .lockedOut, .denied, .notReady:
@@ -606,7 +629,30 @@ public final class BiometricHost {
     /// another meanwhile) is nobody's.
     public func personCancelled(shown: Int) {
         guard let current = request, current.shown == shown else { return }
+        if case .afterMiss = current.phase {} else { keepTheNextScan(after: current) }
         withdraw(answer: .cancel, why: "the person closed it")
+    }
+
+    /// The person did something in Android: what it asks from here on is shown.
+    public func personActed() {
+        quietUntil = nil
+    }
+
+    /// The person asked Android again on purpose (the Power key): a kept scan is shown now.
+    public func personAsksAgain() {
+        quietUntil = nil
+        guard let current = request, case .held = current.phase else { return }
+        guard holds(current) else { return withdraw(answer: .cancel, why: "nobody can act") }
+        nextShown += 1
+        request?.shown = nextShown
+        request?.phase = .shown
+        trace("request \(current.number): shown, the person asked again")
+        environment.requestShown(kind: current.kind, continuing: false, shown: nextShown)
+    }
+
+    /// The person closed a scan: Android may ask again by itself at once.
+    private func keepTheNextScan(after closed: Request) {
+        if closed.kind == .auth { quietUntil = runNow + Self.quietMilliseconds }
     }
 
     // MARK: The application's edges
@@ -674,6 +720,8 @@ public final class BiometricHost {
             environment.abandonCheck()
             environment.checkResolved(serial: check.serial, .withdrawn)
         }
+        // A kept scan has no control to take down.
+        if case .held = current.phase { return }
         if notify { environment.requestEnded() }
     }
 
@@ -682,6 +730,7 @@ public final class BiometricHost {
         guard linkState == .connecting || linkState == .awaitingHello || linkState == .ready else { return }
         end(notify: true)
         closeLink()
+        quietUntil = nil
         linkState = .over
         tellLoss()
     }

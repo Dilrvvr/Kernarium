@@ -312,6 +312,17 @@ extension AppModel {
         faceID.request = nil
     }
 
+    /// The person touched Android's screen: a scan it asks for from here on is shown.
+    func faceIDPersonActed() {
+        (faceIDChecker as? FaceIDLinking)?.personActed()
+    }
+
+    /// The person pressed Power, which asks Android's lock screen again: a scan that was kept after
+    /// a close is shown.
+    func faceIDPersonAsksAgain() {
+        (faceIDChecker as? FaceIDLinking)?.personAsksAgain()
+    }
+
     /// Android stopped asking (the PIN, the app, its own minute): the control goes.
     func faceIDRequestEnded() {
         faceID.request = nil

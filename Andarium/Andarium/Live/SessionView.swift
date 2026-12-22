@@ -86,7 +86,10 @@ struct SessionView: View {
 
     private var actions: SideKeyActions {
         SideKeyActions(
-            power: { runtime?.press(.power) },
+            power: {
+                model.faceIDPersonAsksAgain()
+                runtime?.press(.power)
+            },
             powerHold: { runtime?.hold(.power) },
             volumeUp: { runtime?.press(.volumeUp) },
             volumeDown: { runtime?.press(.volumeDown) },
