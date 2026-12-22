@@ -112,8 +112,8 @@ struct Registers {
     u64 rax, rbx, rcx, rdx, rsi, rdi, rbp;
 };
 
-constexpr u64 Registers::* argument_fields[] = {&Registers::rbx, &Registers::rcx,
-    &Registers::rdx, &Registers::rsi, &Registers::rdi, &Registers::rbp};
+constexpr u64 Registers::* argument_fields[] = {&Registers::rbx, &Registers::rcx, &Registers::rdx,
+    &Registers::rsi, &Registers::rdi, &Registers::rbp};
 constexpr const char* argument_names[] = {"RBX", "RCX", "RDX", "RSI", "RDI", "RBP"};
 
 /* Upper halves that tell the registers apart; `set` tells writers apart. */
@@ -351,8 +351,10 @@ void calls() {
         check_arguments("forked child", regs, want);
         syscall6(nr_exit_group, static_cast<long>(failures));
     }
+    /* The child's lines come first. */
+    const u64 status = static_cast<u64>(wait_status(static_cast<long>(regs.rax)));
     check_arguments("fork", regs, want);
-    check("fork", ": child status", static_cast<u64>(wait_status(static_cast<long>(regs.rax))), 0);
+    check("fork", ": child status", status, 0);
 }
 
 /* What the handlers of the signal cases saw and do. */
@@ -386,7 +388,8 @@ void on_alarm(int, void*, u64* frame) {
 
 /* Without SA_RESTART the frame is past INT 0x80, with -EINTR in RAX. */
 void on_alarm_eintr(int, void*, u64* frame) {
-    if (frame[frame_rip] != reinterpret_cast<u64>(probe_int80_insn) + 2 || frame[frame_rax] != eintr) {
+    if (frame[frame_rip] != reinterpret_cast<u64>(probe_int80_insn) + 2 ||
+        frame[frame_rax] != eintr) {
         if (++alarms == 200)
             syscall6(nr_write, spare_end, address("?"), 1);
         return;
@@ -403,7 +406,8 @@ void arm_timer() {
 
 void signals() {
     handle(sigusr1, on_usr1, 0);
-    Registers regs = registers(ia32_nr_kill, static_cast<u64>(syscall6(nr_getpid)), sigusr1, 3, 4, 5, 6);
+    Registers regs =
+        registers(ia32_nr_kill, static_cast<u64>(syscall6(nr_getpid)), sigusr1, 3, 4, 5, 6);
     const Registers want = regs;
     handled = 0;
     handler_replaces_rbx = high(0, 2) | 5;
@@ -554,7 +558,8 @@ void tracing() {
     bool ok = true;
 
     /* 1 */
-    Registers want = registers(ia32_nr_write, static_cast<u64>(traced_out.write_end), text, 2, 4, 5, 6);
+    Registers want =
+        registers(ia32_nr_write, static_cast<u64>(traced_out.write_end), text, 2, 4, 5, 6);
     ok = call_stop(pid, "write's entry");
     if (ok) {
         check("write's entry", ": orig_rax", user[user_orig_rax], ia32_nr_write);
@@ -571,8 +576,8 @@ void tracing() {
             1);
         check("write's entry", ": arch", info.arch, audit_arch_i386);
         check("write's entry", ": nr", info.nr, ia32_nr_write);
-        const Registers seen{0, info.args[0], info.args[1], info.args[2], info.args[3],
-            info.args[4], info.args[5]};
+        const Registers seen{
+            0, info.args[0], info.args[1], info.args[2], info.args[3], info.args[4], info.args[5]};
         check_arguments("write's SYSCALL_INFO", seen, want);
         user[user_rbx] = high(0, 4) | static_cast<u32>(traced_moved.write_end);
         want.rbx = user[user_rbx];
@@ -632,7 +637,8 @@ void tracing() {
         check("changed call's exit", ": RAX", user[user_rax], 0);
         check_arguments("changed call's exit", from_user(user), want);
         /* The tracee's copy of the name, which fork() did not share. */
-        const long machine = trace(ptrace_peekdata, pid, address(data.name) + 4 * 65, address(&info));
+        const long machine =
+            trace(ptrace_peekdata, pid, address(data.name) + 4 * 65, address(&info));
         check("changed call's exit", ": machine",
             machine == 0 ? *reinterpret_cast<u64*>(&info) & 0xffffffffffffUL : 0,
             0x34365f363878UL); // "x86_64"
@@ -641,8 +647,8 @@ void tracing() {
     /* 4 */
     ok = ok && call_stop(pid, "second getpid's entry");
     if (ok) {
-        const Registers set = registers(ia32_nr_getpid, static_cast<u64>(traced_out.write_end),
-            text, 4, 4, 5, 6, 6);
+        const Registers set =
+            registers(ia32_nr_getpid, static_cast<u64>(traced_out.write_end), text, 4, 4, 5, 6, 6);
         info = {};
         trace(ptrace_get_syscall_info, pid, sizeof(info), address(&info));
         info.nr = ia32_nr_write;
