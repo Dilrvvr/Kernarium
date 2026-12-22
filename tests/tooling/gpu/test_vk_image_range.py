@@ -562,8 +562,8 @@ static wide level_of(uint32_t size, uint32_t level)
    wide n = level >= 64 ? 0 : (wide)size >> level;
    return n < 1 ? 1 : n;
 }
-static bool span(wide a, wide b, wide size) { return a >= 0 && b >= 0 && a <= size && b <= size && a != b; }
-static bool box(wide offset, wide extent, wide size) { return offset >= 0 && extent >= 1 && offset + extent <= size; }
+static bool span(wide a, wide b, wide size) { return a >= 0 && b >= 0 && a <= size && b <= size; }
+static bool box(wide offset, wide extent, wide size) { return offset >= 0 && extent >= 0 && offset + extent <= size; }
 static bool layers_rule(const struct kk_image *image, const VkImageSubresourceLayers *sub)
 {
    const uint32_t a = sub->aspectMask;
@@ -590,10 +590,13 @@ static bool blit_side(const struct kk_image *image, const VkImageSubresourceLaye
       return false;
    return image->vk.image_type != VK_IMAGE_TYPE_3D || span(o[0].z, o[1].z, d);
 }
+/* Only the box written to needs a texel. */
 static bool blit_rule(const struct kk_image *src, const struct kk_image *dst, const VkImageBlit2 *r)
 {
+   const VkOffset3D *o = r->dstOffsets;
    return r->srcSubresource.aspectMask == r->dstSubresource.aspectMask &&
-          blit_side(src, &r->srcSubresource, r->srcOffsets) && blit_side(dst, &r->dstSubresource, r->dstOffsets);
+          blit_side(src, &r->srcSubresource, r->srcOffsets) && blit_side(dst, &r->dstSubresource, o) &&
+          o[0].x != o[1].x && o[0].y != o[1].y && (dst->vk.image_type != VK_IMAGE_TYPE_3D || o[0].z != o[1].z);
 }
 static bool resolve_rule(const struct kk_image *src, const struct kk_image *dst, const VkImageResolve2 *r)
 {
@@ -607,8 +610,10 @@ static bool resolve_rule(const struct kk_image *src, const struct kk_image *dst,
        !box(r->dstOffset.x, r->extent.width, level_of(dst->vk.extent.width, dm)) ||
        !box(r->dstOffset.y, r->extent.height, level_of(dst->vk.extent.height, dm)))
       return false;
+   /* A width or height of 0 writes nothing; the slices of a 3D image are written
+    * whatever the depth, which is therefore held to one at least. */
    return dst->vk.image_type != VK_IMAGE_TYPE_3D ||
-          box(r->dstOffset.z, r->extent.depth, level_of(dst->vk.extent.depth, dm));
+          (r->extent.depth >= 1 && box(r->dstOffset.z, r->extent.depth, level_of(dst->vk.extent.depth, dm)));
 }
 
 static const struct kk_image images[] = {
@@ -774,14 +779,22 @@ int main(void)
       if (begins != 1 || ends != 1)
          fail("the meta state is not begun and ended once", n);
       unsigned expect_runs = 0, expect_errors = 0;
+      /* A resolve leaves out a region of no width or height, which draws nothing. */
+      bool empty[8] = {false};
+      for (uint32_t i = 0; !is_blit && i < regions; i++)
+         empty[i] = !resolves[i].extent.width || !resolves[i].extent.height;
       for (uint32_t i = 0; i < regions;) {
          if (!valid[i]) {
             expect_errors++;
             i++;
             continue;
          }
+         if (empty[i]) {
+            i++;
+            continue;
+         }
          uint32_t len = 1;
-         while (i + len < regions && valid[i + len])
+         while (i + len < regions && valid[i + len] && !empty[i + len])
             len++;
          if (run_count <= expect_runs || runs[expect_runs].first != (const char *)first + i * stride ||
              runs[expect_runs].count != len)
@@ -842,6 +855,7 @@ def meta_functions(patch: str) -> str:
             "kk_image_dims_of",
             "kk_blit_region_valid",
             "kk_resolve_region_valid",
+            "kk_resolve_region_empty",
             "kk_CmdBlitImage2",
         )
     ]
@@ -1072,13 +1086,27 @@ HEADER_MUTANTS: dict[str, tuple[str, str]] = {
         "   if ((aspects & ~KK_TRANSFER_ASPECTS) != 0 ||\n       !kk_image_aspects_valid(image->aspects, aspects))",
         "   if (!kk_image_aspects_valid(image->aspects, aspects))",
     ),
-    "a flat span": ("(uint32_t)b <= size &&\n          a != b;", "(uint32_t)b <= size;"),
+    "a flat box written to in x": (" && to->x0 != to->x1 &&\n", " &&\n"),
+    "a flat box written to in y": ("to->y0 != to->y1 && ", ""),
+    "a flat box written to in z": (" && (!dst->is_3d || to->z0 != to->z1)", ""),
+    "the z of a 2D box written to is held flat": (
+        "(!dst->is_3d || to->z0 != to->z1)",
+        "to->z0 != to->z1",
+    ),
+    "a flat box read from is refused": (
+        "kk_image_blit_side_valid(dst, to) && to->x0 != to->x1 &&",
+        "kk_image_blit_side_valid(dst, to) && to->x0 != to->x1 && from->x0 != from->x1 &&",
+    ),
     "a span one past the end": ("(uint32_t)a <= size &&", "(uint32_t)a <= size + 1 &&"),
     "a span whose far end is not held": (
-        "(uint32_t)b <= size &&\n          a != b;",
-        "a != b;",
+        "(uint32_t)a <= size && (uint32_t)b <= size;",
+        "(uint32_t)a <= size;",
     ),
-    "a box of no texel": ("return offset >= 0 && extent != 0 && ", "return offset >= 0 && "),
+    "a box of no texel is refused": (
+        "return offset >= 0 && (uint64_t)offset + extent <= size;",
+        "return offset >= 0 && extent != 0 && (uint64_t)offset + extent <= size;",
+    ),
+    "a resolve of no slice of a 3D image": ("(r->depth != 0 &&\n", "(true &&\n"),
     "a box one past the end": (
         "(uint64_t)offset + extent <= size;",
         "(uint64_t)offset + extent <= (uint64_t)size + 1;",
@@ -1122,12 +1150,12 @@ HEADER_MUTANTS: dict[str, tuple[str, str]] = {
         "   if (src->is_3d ||",
     ),
     "the slices of a 3D resolve are not held": (
-        "   return !dst->is_3d ||\n          kk_image_box_valid(",
-        "   return true ||\n          kk_image_box_valid(",
+        "   return !dst->is_3d ||\n          (",
+        "   return true ||\n          (",
     ),
     "the depth of a 2D resolve is held": (
-        "   return !dst->is_3d ||\n          kk_image_box_valid(",
-        "   return false ||\n          kk_image_box_valid(",
+        "   return !dst->is_3d ||\n          (",
+        "   return false ||\n          (",
     ),
     "the box of a resolve is held to the source's width": (
         "kk_image_level_size(dst->width, r->dst_mip)",
@@ -1338,12 +1366,37 @@ def meta_mutants() -> dict[str, tuple[str, str, str]]:
             ".mip_levels = image->vk.mip_levels,",
             ".mip_levels = image->vk.array_layers,",
         ),
+        "a region of no height is not empty": (
+            "kk_resolve_region_empty(",
+            "region->extent.width == 0 || region->extent.height == 0",
+            "region->extent.width == 0",
+        ),
+        "a region of no width is not empty": (
+            "kk_resolve_region_empty(",
+            "region->extent.width == 0 || region->extent.height == 0",
+            "region->extent.height == 0",
+        ),
+        "a resolve runs an empty region": (
+            "kk_CmdResolveImage2(",
+            "if (kk_resolve_region_empty(&pResolveImageInfo->pRegions[i])) {",
+            "if (false) {",
+        ),
+        "a resolve's run goes over an empty region": (
+            "kk_CmdResolveImage2(",
+            "!kk_resolve_region_empty(&pResolveImageInfo->pRegions[i + n]) &&",
+            "",
+        ),
     }
     for entry, info, valid in (
         ("kk_CmdBlitImage2(", "pBlitImageInfo", "kk_blit_region_valid"),
         ("kk_CmdResolveImage2(", "pResolveImageInfo", "kk_resolve_region_valid"),
     ):
         name = "a blit" if "Blit" in entry else "a resolve"
+        skip = (
+            ""
+            if "Blit" in entry
+            else f"!kk_resolve_region_empty(&{info}->pRegions[i + n]) &&\n" + " " * 13
+        )
         set_error = (
             "vk_command_buffer_set_error(&cmd->vk,\n"
             "                                     VK_ERROR_VALIDATION_FAILED_EXT);\n"
@@ -1395,10 +1448,11 @@ def meta_mutants() -> dict[str, tuple[str, str, str]]:
                     scope,
                     f"while (i + n < {info}->regionCount &&\n"
                     + " " * 13
+                    + skip
                     + f"{valid}(&src_dims, &dst_dims,\n"
                     + " " * (34 if "Blit" in entry else 37)
                     + f"&{info}->pRegions[i + n]))",
-                    f"while (i + n < {info}->regionCount)",
+                    f"while (i + n < {info}->regionCount && {skip}true)",
                 ),
                 f"{name} runs a region short": (
                     scope,
