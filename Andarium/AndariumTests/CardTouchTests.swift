@@ -304,6 +304,10 @@ struct CardTouchTests {
         // The alert waits while the run's start is still being spoken.
         run.model.endRunSentenceHold()
         let whole = try #require(await ScreenTree.eventually { run.display?.accessibilityFrame })
+        // The element is kept while it is covered, and a card that keeps VoiceOver's focus leaves it out of the tree:
+        // its frame is read from the element itself, so that a display that lost it would fail here.
+        let display = try #require(run.display)
+        #expect(whole.width * whole.height > 0, "the display had no room to begin with")
         let covers: [(String, @MainActor (AppModel) -> Void, @MainActor (AppModel) -> Void)] = [
             // (`.ask` is put away while the reader is on; this one stays.)
             ("the reader's card", { $0.session.reader.card = .unavailable }, { $0.session.reader.card = nil }),
@@ -315,14 +319,10 @@ struct CardTouchTests {
         ]
         for (name, show, hide) in covers {
             show(run.model)
-            // A card that keeps VoiceOver's focus may leave no element at all; else its frame is empty.
             let gone = await ScreenTree.eventually { () -> Bool? in
-                guard let frame = run.display?.accessibilityFrame else { return true }
-                return frame.width * frame.height == 0 ? true : nil
+                display.accessibilityFrame.width * display.accessibilityFrame.height == 0 ? true : nil
             }
-            #expect(
-                gone == true,
-                "\(name): the display keeps \(String(describing: run.display?.accessibilityFrame))")
+            #expect(gone == true, "\(name): the display keeps \(display.accessibilityFrame)")
             hide(run.model)
             #expect(await run.wholeAgain(whole), "\(name): the display did not get its frame back")
         }
