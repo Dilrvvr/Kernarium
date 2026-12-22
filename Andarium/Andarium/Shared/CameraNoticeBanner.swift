@@ -25,6 +25,9 @@ struct CameraNoticeBanner: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(identifier)
         .turnedSlot(.camera)
+        .announcedNotice(
+            [CameraWords.noticeTitle(for: notice), CameraWords.noticeDetail(for: notice)].compactMap(\.self)
+                .joined(separator: ". "))
     }
 
     private var identifier: String {

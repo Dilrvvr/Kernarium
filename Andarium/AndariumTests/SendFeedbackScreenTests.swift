@@ -600,7 +600,7 @@ struct SendFeedbackScreenTests {
         #expect(request.body.contains("Virtual machine: \(Formats.vcpus(cores)), "))
         #expect(request.body.contains("Android: r2\n"))
         #expect(request.body.contains("Running: yes, for 2 min\n"))
-        #expect(request.body.contains("Free space: \(Formats.size(bytes: 41_000_000_000))\n"))
+        #expect(request.body.contains("Free space: \(Formats.size(bytes: 41_000_000_000, in: nil))\n"))
         #expect(
             request.body.contains(
                 "Memory capabilities: Increased Memory Limit not applicable, "

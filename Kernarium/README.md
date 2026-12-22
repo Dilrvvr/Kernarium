@@ -48,6 +48,50 @@ dSYM in its XCFramework (enriched with kernel ELF symbols by
 `strip -S` so build-host debug-map paths do not ship while keeping the matching
 UUID.
 
+For a device, `scripts/package-ios-frameworks.sh` builds from the commit. It
+resolves `HEAD` once, clones it into a folder of the run's own under `.build/`,
+configures and builds the device runtimes there, publishes the frameworks and
+removes the folder, so every device package is a full compile of its runtimes.
+From the checkout it takes only the ignored inputs it links into that folder
+(`.build/dependencies`, `.build/kernel`, `.build/android`, `.build/rootfs`),
+never a build tree.
+It refuses runtime inputs with uncommitted changes and names them;
+`--ignore-uncommitted` packages the commit without them, into a package no
+application build takes. The XCFrameworks replace the output folder as a whole,
+so packaging refuses a folder that holds anything else, or that is or lies above
+the checkout or the home folder.
+`--configure-arg -DNAME=VALUE` configures the device runtimes with a value of
+the developer's own, such as another kernel. Simulator slices come from the
+checkout's incremental Simulator trees.
+
+Each device slice records in `PackagedFrom.json` the executable's UUID and
+platform, a digest of the content of the runtime inputs of that runtime's
+family (`scripts/packaged_runtime.py` lists them: a runtime embeds its own
+accepted kernel, and only the x86-64 runtime links FEX), the commit, digests
+of the ignored inputs, the names given with `--configure-arg` and whether
+`--ignore-uncommitted` was used, never a file name. Packaging publishes nothing
+when the build changes a file of the commit, when the run is killed outright
+(its folder then stays under `.build/`), or when the checkout is not a Git work
+tree of its own. A device build of Andarium or Deckarium, an archive included,
+runs
+`scripts/check-packaged-runtime.py` on the frameworks it embeds (the "Check
+packaged runtime" build phase). It fails on a framework whose executable is not
+the one recorded, whose inputs now hold other content (a change, committed or
+not, a deletion, a move or a rename counts; a file only touched, or a change
+that was changed back, does not), or that has no record, and names the command
+that packages again. It also fails on a runtime packaged with
+`--ignore-uncommitted` or recorded in an older format, and an archive on one
+packaged with `--configure-arg`. A build that is not an archive may otherwise go
+on with
+`PACKAGED_RUNTIME_OVERRIDE='<id> <why>'`. The failure prints the id, which
+covers those frameworks, the current inputs and the findings, so a later change
+needs a new one; the reason is required, the build log carries the finding, and
+an archive never takes it, nor does any build for `--ignore-uncommitted` or an
+unreadable record. The check does not prove that nobody replaced a
+framework by hand with another file that keeps its executable's UUID, nor that
+a dependency prefix is current beyond what packaging verified. Simulator and
+test builds are not checked, and neither are Kernarium's own.
+
 Kernarium executes one run per launch on the `uml-launcher` thread, leaving the
 main thread to UIKit and MetalKit. Guest-initiated restarts reboot inside the
 same run (`set_restart_callback` re-applies kernel settings such as page-cache
@@ -397,11 +441,12 @@ Reload the watch with no manual start in flight.
 Script options live in each script's `--help` or header. Three non-obvious
 rules: `package-ios-frameworks.sh` overwrites one shared output directory, so
 re-run the full set after `--runtimes android` before building Kernarium;
-it packages the GPU prefix its runtime trees were configured with
-(`-DUML_APPLE_GPU_DEPENDENCY_PREFIX`, also for a rebuild of a tag), fails
-on a `KERNARIUM_DEVICE_GPU_PREFIX` or `KERNARIUM_SIMULATOR_GPU_PREFIX` that
-names another, and fails on a runtime whose build did not record that prefix
-as the one it linked (a configure alone relinks nothing: build the tree
-again); and `audio-interrupter.py build` signs using
+for a device it packages the preset's GPU prefix or the one
+`KERNARIUM_DEVICE_GPU_PREFIX` names, for the Simulator the prefix its runtime
+trees were configured with (`-DUML_APPLE_GPU_DEPENDENCY_PREFIX`), which
+`KERNARIUM_SIMULATOR_GPU_PREFIX` may only repeat, and it fails on a runtime
+whose build did not record that prefix as the one it linked (a configure alone
+relinks nothing: build the tree again); and `audio-interrupter.py build` signs
+using
 [`GuestHost/Config/Signing.local.xcconfig`](../GuestHost/README.md#signing) or
 `UML_DEVELOPMENT_TEAM`.

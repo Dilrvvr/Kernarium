@@ -200,10 +200,14 @@ extension AppModel {
     }
 }
 
-/// What the control's close reaches: the run's link to the sensor.
+/// What the person does to the run's link to the sensor, beside asking for a check.
 @MainActor
 protocol FaceIDLinking: AnyObject {
+    /// The control's close.
     func personCancelled(shown: Int)
+    /// Something done in Android, and the Power key, which asks it again.
+    func personActed()
+    func personAsksAgain()
 }
 
 // MARK: The run
@@ -260,6 +264,8 @@ final class FaceIDLinkSync: FaceIDChecking, FaceIDLinking {
     func stop() { run.stop() }
     func linkEvent(_ event: BiometricStream.Event) { run.linkEvent(event) }
     func personCancelled(shown: Int) { run.personCancelled(shown: shown) }
+    func personActed() { run.personActed() }
+    func personAsksAgain() { run.personAsksAgain() }
 
     func check(reason: String, shown: Int) async -> FaceIDCheckResult {
         switch await run.check(reason: reason, shown: shown) {

@@ -86,6 +86,89 @@ struct WhatsNewSheetTests {
         return look()
     }
 
+    /// What a device shows of the features that 1.4's notes ask about: at most one of them, and none
+    /// otherwise.
+    private nonisolated enum Showing: CaseIterable {
+        case nothing, faceID, faceIDNotEnrolled, insideAnotherApp, wideColor, keyBar
+
+        /// The made-up entry that the note has because of it.
+        var entry: String? {
+            switch self {
+            case .nothing, .insideAnotherApp: nil
+            case .faceID, .faceIDNotEnrolled: "made-up-face"
+            case .wideColor: "made-up-colour"
+            case .keyBar: "made-up-keys"
+            }
+        }
+    }
+
+    /// Made-up notes, an entry for each of the three features and one for every device.
+    private static let madeUpNotes = """
+        [{"build": 23, "version": "1.4 (23)", "entries": [
+            {"id": "made-up-face", "title": "A", "text": "B", "symbol": "star", "requirement": {"feature": "faceID"}},
+            {"id": "made-up-colour", "title": "C", "text": "D", "symbol": "star",
+             "requirement": {"feature": "wideColor"}},
+            {"id": "made-up-keys", "title": "E", "text": "F", "symbol": "star", "requirement": {"feature": "keyBar"}},
+            {"id": "made-up-plain", "title": "G", "text": "H", "symbol": "star"}]}]
+        """
+
+    /// A model in the state that `showing` names, set where each feature itself reads it.
+    private func model(_ showing: Showing) -> AppModel {
+        let model = AppModel(
+            guest: Guest.fresh(on: Self.host), host: Self.host,
+            system: SystemInfo(
+                version: "17", release: "test", kernel: "Linux", architecture: "arm64", appVersion: "1.4 (23)"),
+            capabilities: .device, createRequirementBytes: 1)
+        // None of the three: no sensor and no wide colour in the release, and a display that folds.
+        model.fold = ScreenFixtures.inner().fold
+        switch showing {
+        case .nothing: break
+        case .faceID, .faceIDNotEnrolled, .insideAnotherApp:
+            model.faceID.offered = true
+            model.faceID.biometry = .faceID
+            model.faceID.availability =
+                showing == .faceID ? .ready : showing == .faceIDNotEnrolled ? .notEnrolled : .install
+        case .wideColor:
+            model.releaseOffersWideColour = true
+            model.wideColourHostIsSimulator = false
+            model.screenDidChange(nativeScale: 3, displayGamutIsP3: true)
+        case .keyBar:
+            model.fold = nil
+        }
+        return model
+    }
+
+    /// The made-up entries that `view` draws once it is mounted.
+    private func mounted(_ view: some View) async throws -> [String] {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let controller = UIHostingController(rootView: view)
+        lease.window.rootViewController = controller
+        controller.view.layoutIfNeeded()
+        let found = await eventually { () -> [String]? in
+            let ids = entryIDs(in: controller.view)
+            return ids.contains("made-up-plain") ? ids : nil
+        }
+        let ids = try #require(found, "the notes are up: is application accessibility on in this Simulator?")
+        return ids.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
+    }
+
+    /// The ribbon and its notes have an entry about Face ID, wide color or VoiceOver's keys only where the device
+    /// shows the feature; Info's history lists all of them on every device.
+    @Test(arguments: Showing.allCases)
+    private func theNoteAndTheHistoryShowTheEntriesOfTheDevicesFeatures(_ showing: Showing) async throws {
+        let model = model(showing)
+        model.whatsNew.launch(
+            releases: try WhatsNewCatalog.decode(Data(Self.madeUpNotes.utf8)),
+            record: WhatsNewRecord(seenBuild: 22), currentBuild: 23, hasGuest: true, offers: { _ in true })
+        let told = (showing.entry.map { [$0] } ?? []) + ["made-up-plain"]
+        #expect(model.whatsNew.pendingEntries.map(\.id) == told, "the ribbon")
+        let sheet = try await mounted(WhatsNewSheet(opening: model.whatsNew).environment(model))
+        #expect(sheet == told, "the note")
+        let history = try await mounted(WhatsNewHistoryPage().environment(model))
+        #expect(history == ["made-up-face", "made-up-colour", "made-up-keys", "made-up-plain"], "the history")
+    }
+
     /// Info's history page as it is mounted draws an entry for each feature the build has, and none for a
     /// feature it lacks: the JIT's and the update notice's are left out of a build without them (the
     /// AltStore configuration), which still draws the entries that a device decides, as written.

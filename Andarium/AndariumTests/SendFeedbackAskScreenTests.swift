@@ -382,7 +382,7 @@ struct SendFeedbackAskScreenTests {
 
     /// Every string of the question, the card and the viewer is translated, and none says "guest" or names a
     /// company or a provider: the virtual machine is the virtual machine in each language.
-    @Test(arguments: ["en", "ja", "zh-Hans", "zh-Hant", "es", "ar"])
+    @Test(arguments: ShippedLanguages.all)
     func theWordsAreInEveryLanguage(language: String) {
         func words(in language: String) -> [String] {
             func text(_ key: String.LocalizationValue) -> String {
@@ -417,19 +417,27 @@ struct SendFeedbackAskScreenTests {
             #expect(strings[1].hasPrefix("Without one, a problem will most likely not get fixed."))
             #expect(strings[4] == "Without a bug report, a problem will most likely not get fixed.")
         } else {
-            // Arabic, Chinese and Japanese are not ASCII; Spanish is told from English by differing from it.
+            // A language written in Latin letters is told from English by differing from it, where it has no word
+            // that is the English one; the others are not ASCII.
+            let latin = ["es", "pt-BR", "tr", "de", "fr", "vi", "pl"].contains(language)
+            let asEnglish = ["de": ["Text", "Position"], "fr": ["Archive", "Position"]][language] ?? []
             let english = words(in: "en")
             for index in [0, 1, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23] {
-                if language == "es" {
-                    #expect(strings[index] != english[index], "es says it in English: \(strings[index])")
+                if latin {
+                    #expect(
+                        strings[index] != english[index] || asEnglish.contains(strings[index]),
+                        "\(language) says it in English: \(strings[index])")
                 } else {
                     let ascii = strings[index].unicodeScalars.allSatisfy { $0.isASCII }
                     #expect(!ascii, "\(language) says it in English: \(strings[index])")
                 }
             }
-            // The question's message and the card's first line say the same first thing.
-            let first = strings[4].dropLast()
-            #expect(strings[1].hasPrefix(first), "\(language): the message and the card do not start alike")
+            // Where they were approved to, the question's message and the card's first line say the same first
+            // thing. The English words them apart ("Without one", "Without a bug report"), and so may a language.
+            if ["ja", "zh-Hans", "zh-Hant", "es", "ar"].contains(language) {
+                let first = strings[4].dropLast()
+                #expect(strings[1].hasPrefix(first), "\(language): the message and the card do not start alike")
+            }
         }
     }
 

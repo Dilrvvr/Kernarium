@@ -16,6 +16,9 @@ struct SideKeyActions {
     var settings: () -> Void
     /// Android's Overview, which only the key bar has.
     var overview: () -> Void = {}
+    /// Whether something plays in Android now (`KeyBarSlidePacer.somethingPlays`), which the key bar's slide on
+    /// Volume asks; false where that is not known.
+    var androidPlays: () -> Bool = { false }
 }
 
 /// Where VoiceOver goes as the keys open and close.
@@ -159,6 +162,10 @@ struct SideKeysOverlay: View {
         .onChange(of: leading) { publishEdge() }
         // A turn of Android brings the faded keys back, so that the person sees where they are.
         .onChange(of: turn) { wake += 1 }
+        // A notice or card that comes up could not be reached from the open keys under VoiceOver: they close.
+        .onChange(of: model?.piecesOverAndroid ?? []) { old, new in
+            if open, modal, zip(old, new).contains(where: { !$0 && $1 }) { closeUnderVoiceOver() }
+        }
         .onChange(of: open) { _, isOpen in
             guard isOpen else { return }
             // The closed keys come back whole whenever they were faded: closing
@@ -169,6 +176,34 @@ struct SideKeysOverlay: View {
                 if open { focus = .power }
             }
         }
+    }
+
+    /// The keys close with VoiceOver on one of them: it goes to the closed keys, not to whatever is next on screen, so
+    /// that a double tap meant for a key opens them again. A card that takes the focus itself does so later.
+    private func closeUnderVoiceOver() {
+        setOpen(false)
+        focus = .closed
+    }
+
+    /// VoiceOver runs: its focus stays in the open keys.
+    private var modal: Bool { voiceOver || model?.voiceOverIsOn == true }
+
+    /// The height of the element that closes the open keys, and of its room with the gap to them.
+    private static let closeHeight: CGFloat = 44
+    private static let closeReach = closeHeight + KeyMetrics.rowGap
+
+    /// The element that closes the open keys, which nothing draws: above them, or below where there is no room.
+    private func closeElement(above: Bool) -> some View {
+        Color.clear
+            .frame(width: KeyMetrics.width, height: Self.closeHeight)
+            .allowsHitTesting(false)
+            .accessibilityElement()
+            .accessibilityLabel("Close")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityIdentifier("side-keys-close")
+            .accessibilitySortPriority(-1)
+            .accessibilityAction { closeUnderVoiceOver() }
+            .offset(y: above ? -Self.closeReach : Self.closeReach)
     }
 
     /// The place the keys were left in stays within the range their frame has now: a taller frame's (the inner
@@ -219,10 +254,15 @@ struct SideKeysOverlay: View {
                         }
                     }
                 }
-                .accessibilityAction(.escape) {
-                    setOpen(false)
-                    focus = .closed
+                // VoiceOver's focus stays in the open keys. Their escape gesture closes them, and so does an element
+                // of theirs that nothing draws, after the keys in VoiceOver's order.
+                .overlay(alignment: group.minY >= Self.closeReach ? .top : .bottom) {
+                    if modal { closeElement(above: group.minY >= Self.closeReach) }
                 }
+                .accessibilityElement(children: .contain)
+                .accessibilityAction(.escape) { closeUnderVoiceOver() }
+                .accessibilityAddTraits(modal ? .isModal : [])
+                .takesTouchesFromAndroid()
                 .position(x: group.midX, y: group.midY)
             } else {
                 ClosedKeys(
@@ -261,6 +301,7 @@ struct SideKeysOverlay: View {
                     .accessibilityFocused($focus, equals: .closed)
                     .accessibilityAction { setOpen(true) }
                     .accessibilityActions { closedKeysActions(in: size) }
+                    .takesTouchesFromAndroid()
                     .position(x: closed.midX, y: closed.midY)
                     .gesture(dragKeys(size: size))
                     .onTapGesture { setOpen(true) }
@@ -291,7 +332,7 @@ struct SideKeysOverlay: View {
             OpenKeys(
                 space: keysSpace, recovery: mode == .recovery,
                 lit: lit, focus: $focus,
-                power: { pressed(actions.power) }, powerHold: holdPower,
+                power: { pressed(actions.power) }, powerHold: holdPower, powerMenu: powerMenu,
                 volumeUp: { pressed(actions.volumeUp) }, volumeDown: { pressed(actions.volumeDown) }
             )
             if mode == .recovery {
@@ -305,6 +346,7 @@ struct SideKeysOverlay: View {
     private var guestColumn: some View {
         GuestKeys(
             settings: openSettings,
+            readerSwitched: { closeUnderVoiceOver() },
             back: { pressed(actions.back) },
             home: { pressed(actions.home) }
         )
@@ -330,6 +372,13 @@ struct SideKeysOverlay: View {
     private func holdPower() {
         guard mode == .normal else { return }
         actions.powerHold()
+        withAnimation(.snappy) { open = false }
+    }
+
+    /// VoiceOver's "Power menu": the card that offers Android's screen reader comes over the guest in its place
+    /// while that reader is off.
+    private func powerMenu() {
+        guard model?.offerScreenReaderForPowerMenu() == true else { return holdPower() }
         withAnimation(.snappy) { open = false }
     }
 
@@ -459,12 +508,13 @@ struct OpenKeys: View {
     var focus: AccessibilityFocusState<SideKeyFocus?>.Binding
     let power: () -> Void
     let powerHold: () -> Void
+    let powerMenu: () -> Void
     let volumeUp: () -> Void
     let volumeDown: () -> Void
 
     var body: some View {
         VStack(spacing: KeyMetrics.rowGap) {
-            PowerKey(recovery: recovery, lit: lit, power: power, powerHold: powerHold)
+            PowerKey(recovery: recovery, lit: lit, power: power, powerHold: powerHold, powerMenu: powerMenu)
                 .matchedGeometryEffect(id: "power", in: space)
                 .accessibilityFocused(focus, equals: .power)
 
@@ -486,6 +536,8 @@ struct PowerKey: View {
     var size = CGSize(width: KeyMetrics.width, height: KeyMetrics.keyHeight)
     let power: () -> Void
     let powerHold: () -> Void
+    /// VoiceOver's "Power menu" action.
+    let powerMenu: () -> Void
 
     var body: some View {
         ZStack {
@@ -510,7 +562,7 @@ struct PowerKey: View {
         .accessibilityHint(recovery ? "Chooses the highlighted item" : "Hold for the power menu")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { power() }
-        .accessibilityAction(named: "Power menu", powerHold)
+        .accessibilityAction(named: "Power menu", powerMenu)
         .accessibilityIdentifier("side-keys-power")
     }
 }
@@ -519,12 +571,14 @@ struct PowerKey: View {
 /// Settings across from Power, and Back above Home across from the rocker.
 struct GuestKeys: View {
     let settings: () -> Void
+    /// The Settings key switched Android's screen reader by VoiceOver's action.
+    var readerSwitched: () -> Void = {}
     let back: () -> Void
     let home: () -> Void
 
     var body: some View {
         VStack(spacing: KeyMetrics.rowGap) {
-            SettingsKey(action: settings)
+            SettingsKey(action: settings, readerSwitched: readerSwitched)
 
             KeyPair(
                 top: ("arrowtriangle.backward.fill", String(localized: "Back"), back),
@@ -541,6 +595,10 @@ struct SettingsKey: View {
     var recovery = false
     var size = CGSize(width: KeyMetrics.width, height: KeyMetrics.keyHeight)
     let action: () -> Void
+    /// Called after VoiceOver's action switched Android's screen reader.
+    var readerSwitched: () -> Void = {}
+
+    @Environment(AppModel.self) private var model: AppModel?
 
     var body: some View {
         Button(action: action) {
@@ -555,6 +613,14 @@ struct SettingsKey: View {
         .accessibilityLabel("Settings")
         .accessibilityHint(
             recovery ? "Reboot, ADB, stats and options" : "Install apps, ADB, stats and options")
+        .accessibilityActions {
+            if let reader = model?.screenReaderAction {
+                Button(reader.name) {
+                    model?.switchScreenReaderFromAction(reader.turningOn)
+                    readerSwitched()
+                }
+            }
+        }
     }
 }
 
@@ -623,7 +689,9 @@ struct KeyRail: View {
         let recovery = mode == .recovery
         let key = CGSize(width: KeyMetrics.width, height: KeyMetrics.railKeyHeight)
         VStack(spacing: KeyMetrics.railGap) {
-            PowerKey(recovery: recovery, lit: lit, size: key, power: { pressed(actions.power) }, powerHold: holdPower)
+            PowerKey(
+                recovery: recovery, lit: lit, size: key, power: { pressed(actions.power) }, powerHold: holdPower,
+                powerMenu: powerMenu)
             KeyPair(
                 top: (recovery ? "chevron.up" : "plus", recovery ? String(localized: "Up") : String(localized: "Volume up"), { pressed(actions.volumeUp) }),
                 bottom: (recovery ? "chevron.down" : "minus", recovery ? String(localized: "Down") : String(localized: "Volume down"), { pressed(actions.volumeDown) }),
@@ -653,6 +721,10 @@ struct KeyRail: View {
         guard mode == .normal else { return }
         actions.powerHold()
     }
+
+    private func powerMenu() {
+        if model?.offerScreenReaderForPowerMenu() != true { holdPower() }
+    }
 }
 
 /// The side keys on the lower half while the device stands turned, its
@@ -665,6 +737,7 @@ struct KeyDeck: View {
     let lit: Bool
     let actions: SideKeyActions
     @State private var keyPresses = 0
+    @Environment(AppModel.self) private var model: AppModel?
 
     var body: some View {
         let recovery = mode == .recovery
@@ -696,7 +769,7 @@ struct KeyDeck: View {
             .padding(.trailing, 14)
             PowerKey(
                 recovery: recovery, lit: lit, size: KeyMetrics.deckKey,
-                power: { pressed(actions.power) }, powerHold: holdPower)
+                power: { pressed(actions.power) }, powerHold: holdPower, powerMenu: powerMenu)
         }
         .foregroundStyle(.primary)
         .environment(\.colorScheme, .dark)
@@ -712,6 +785,10 @@ struct KeyDeck: View {
     private func holdPower() {
         guard mode == .normal else { return }
         actions.powerHold()
+    }
+
+    private func powerMenu() {
+        if model?.offerScreenReaderForPowerMenu() != true { holdPower() }
     }
 }
 

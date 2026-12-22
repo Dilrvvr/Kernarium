@@ -982,6 +982,13 @@ void aResizeSetsTheDurationsThenTheSizeAndRestoresTheOldTimingOnARefusal()
             "a resize that does not change the rate has no timing to restore");
     FakeStream rateOnly;
     require(resizeStream(rateOnly.steps(true, false)) == Resizing::resized && rateOnly.size == 640, "a rate alone");
+    require(rateOnly.log == std::vector<std::string> {"snapshot", "durations"} && rateOnly.device.timing.minimum == FakeDevice::fps(15),
+            "a rate alone is the device's durations, with no configuration of the session");
+    FakeStream rateRefused;
+    rateRefused.refuseDurations = true;
+    require(resizeStream(rateRefused.steps(true, false)) == Resizing::durationsRefused && rateRefused.device.timing == before &&
+                rateRefused.log == std::vector<std::string> {"snapshot", "durations", "restore"},
+            "and a refusal of it puts the timing back with none either");
 }
 
 // R4 (recheck7): what the backend remembers of a camera's stream and settings. A change the device refused is undone
@@ -1129,7 +1136,7 @@ struct FakeBackend {
         cache.width = width;
         cache.height = height;
         cache.frameRate = rate;
-        if (settingsWrittenAgain(applied, false, stale, plan.addInput)) apply(appliedExposure, true);
+        if (settingsWrittenAgain(applied, false, stale, plan.addInput || plan.addVideo)) apply(appliedExposure, true);
         return true;
     }
     bool start(std::uint32_t width, std::uint32_t height, std::uint32_t rate)
@@ -1219,8 +1226,8 @@ void aStreamStartedAgainAfterItWasStoppedWritesTheExposureAgain()
 
 // M2 of the review of the exposure work: what the backend tracks of a camera's exposure ends exactly when the camera's input
 // leaves the session. A stream that stops while a still is on its way leaves the input in, and the manual exposure the
-// device holds and the still reports stays: the stream started again adds no input and writes nothing, as the device holds
-// the exposure and the tracker still states it.
+// device holds and the still reports stays: the stream started again adds no input and the tracker still states the
+// exposure. Its video output is added with durations that may have cut the exposure short, so it is written again.
 void aStreamStoppedWhileAStillIsOnItsWayKeepsTheExposureItAsked()
 {
     constexpr std::uint64_t start = 10'000'000'000ull, millisecond = 1'000'000ull;
@@ -1241,12 +1248,12 @@ void aStreamStoppedWhileAStillIsOnItsWayKeepsTheExposureItAsked()
     require(backend.session.input && backend.session.photo && !backend.session.video, "the still keeps the camera's input in the session");
     require(stated(start + 100 * millisecond).reading.nanoseconds == 65'000'000, "and what was asked of the exposure is still what is stated");
     // The stream starts again at the same format while the still is on its way: the input is in, so none is added, and the
-    // device's exposure is not written again.
+    // device's exposure is written again for the video that is added.
     backend.device.writes.clear();
     require(backend.start(640, 480, 15), "the stream starts again");
     require(!backend.session.log.empty() && std::count(backend.session.log.begin(), backend.session.log.end(), "addInput") == 0,
             "no input is added: it never left");
-    require(backend.written("exposure") == 0, "nothing is written again, the device holds the exposure");
+    require(backend.written("exposure") == 1, "the exposure is written again for the video's durations");
     require(stated(start + 150 * millisecond).reading.nanoseconds == 65'000'000, "and the exposure asked is stated still");
     // The other order: the still is delivered with no stream running, and the camera leaves with its photo output.
     FakeBackend delivered;

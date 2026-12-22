@@ -13,6 +13,12 @@ struct SessionView: View {
     var body: some View {
         @Bindable var model = model
         content
+            // The cards and keys over Android's picture take their own touches also while Android's screen reader
+            // takes the picture's (`AppModel.touchCovers`).
+            .onPreferenceChange(TouchCoverKey.self) { [model] frames in
+                MainActor.assumeIsolated { model.touchCoverFrames = frames }
+            }
+            .onDisappear { model.touchCoverFrames = [] }
             // The text message bar, over Android and above the keyboard.
             .overlay(alignment: .bottom) { TextMessageBarOverlay() }
             .statusBarHidden(true)
@@ -59,7 +65,8 @@ struct SessionView: View {
                     if !model.keyBarShown {
                         SideKeysOverlay(
                             mode: mode, lit: true, open: $model.session.sideKeysOpen,
-                            tip: SideKeysTip(offersInstall: model.capabilities.offersApkInstall(in: mode)), actions: actions
+                            tip: SideKeysTip(offersInstall: model.capabilities.offersApkInstall(in: mode)),
+                            actions: actions
                         )
                     }
                 }
@@ -76,18 +83,24 @@ struct SessionView: View {
         }
     }
 
-    private var runtime: LiveRuntime? { model.driver as? LiveRuntime }
+    private var actions: SideKeyActions { Self.actions(of: model) }
 
-    private var actions: SideKeyActions {
-        SideKeyActions(
-            power: { runtime?.press(.power) },
+    /// What the keys do in a run of `model`, on the runtime that drives it at the moment of each press.
+    static func actions(of model: AppModel) -> SideKeyActions {
+        var runtime: LiveRuntime? { model.driver as? LiveRuntime }
+        return SideKeyActions(
+            power: {
+                model.faceIDPersonAsksAgain()
+                runtime?.press(.power)
+            },
             powerHold: { runtime?.hold(.power) },
             volumeUp: { runtime?.press(.volumeUp) },
             volumeDown: { runtime?.press(.volumeDown) },
             back: { runtime?.press(.back) },
             home: { runtime?.press(.home) },
             settings: { model.sessionSettingsOpen = true },
-            overview: { if KeyBar.overviewByKey { runtime?.press(.overview) } else { model.pressOverview() } }
+            overview: { runtime?.press(.overview) },
+            androidPlays: { runtime?.androidPlays ?? false }
         )
     }
 }

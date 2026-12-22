@@ -183,6 +183,11 @@ extension AppModel {
     /// device has Face ID or Touch ID.
     var faceIDRowShown: Bool { guest != nil && faceID.offered && faceID.biometry != nil }
 
+    /// The switch is shown and this install can use it, which the notes about it ask (`WhatsNewFeature.faceID`):
+    /// its row does not say that the install cannot pair (`FaceIDAvailability.install`, Andarium inside
+    /// another app).
+    var offersFaceID: Bool { faceIDRowShown && faceID.availability != .install }
+
     /// The switch, as the person turns it. On asks first, in a sheet that says
     /// what it means; off asks too, because apps that used it may sign the
     /// person out.
@@ -310,6 +315,17 @@ extension AppModel {
         guard let request = faceID.request, request.shown == expected else { return }
         (faceIDChecker as? FaceIDLinking)?.personCancelled(shown: expected)
         faceID.request = nil
+    }
+
+    /// The person touched Android's screen: a scan it asks for from here on is shown.
+    func faceIDPersonActed() {
+        (faceIDChecker as? FaceIDLinking)?.personActed()
+    }
+
+    /// The person pressed Power, which asks Android's lock screen again: a scan that was kept after
+    /// a close is shown.
+    func faceIDPersonAsksAgain() {
+        (faceIDChecker as? FaceIDLinking)?.personAsksAgain()
     }
 
     /// Android stopped asking (the PIN, the app, its own minute): the control goes.

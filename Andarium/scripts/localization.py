@@ -2,10 +2,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """The String Catalogs of Andarium: check them, and bring them up to date with the code.
 
-Andarium is localized in Simplified Chinese (zh-Hans), Traditional Chinese
-(zh-Hant), Japanese (ja), Spanish as spoken in Spain (es, the informal tú) and
-Modern Standard Arabic (ar, in Apple's iOS wording, with no gendered address).
-English is the development language and its text is the key. The strings live in:
+Andarium's languages besides English are ANDARIUM_LANGUAGES below; how each one
+is written is in Andarium/README.md#languages. English is the development
+language and its text is the key. The strings live in:
 
   Andarium/Localization/Localizable.xcstrings   the application's screens
   Andarium/Localization/InfoPlist.xcstrings     the permission explanations
@@ -30,10 +29,9 @@ English is the development language and its text is the key. The strings live in
 key with no value, or a value that is not marked translated, in a language; a
 stale key; a format specifier (compared by argument position) or plural category
 that does not fit the source or the language, or a plural that lacks a category
-its language has (Spanish: one and other, and it may add many; Arabic: zero,
-one, two, few, many and other, where the zero, one and two forms may leave out
-the number) or holds none as text, in any device branch it lies in, or that the English has and the
-language leaves out; an unescaped `%` (in the What's New table, whose notes are
+its language has (PLURAL_CATEGORIES below; Spanish may add many, and Arabic's
+zero, one and two forms may leave out the number) or holds none as text, in any
+device branch it lies in, or that the English has and the language leaves out; an unescaped `%` (in the What's New table, whose notes are
 shown as written, an escaped one instead); a Google name, but for the notice that
 Android has no Google apps, which names Google and Google Play services (below);
 the feedback line "That's on purpose. Why", which in every language is the first
@@ -54,7 +52,11 @@ glossary retired, in any capitalization (the guest is 虚拟机 and 虛擬機器
 客户机 or 客體; Chinese says 你, never 您; Spanish says ordenador, never
 computador or computadora, tú, never usted, and never calls the guest invitado
 or huésped; Arabic says الجهاز الافتراضي, never ضيف, آلة افتراضية or ملف شخصي, and
-never أنت); an Arabic value that does not read right to left: one that begins with
+never أنت; the languages of RETIRED_PATTERNS do not call the system a guest either,
+and address a person as iOS does); in a language of TYPOGRAPHIC_LANGUAGES, a
+straight quotation mark or apostrophe; a letter of the neighbouring alphabet in a
+Russian or Ukrainian value; an ordinary space before French high punctuation or
+inside « »; an Arabic value that does not read right to left: one that begins with
 Latin text, a digit or a placeholder without U+200F, a `%@` that is not isolated
 between U+2068 and U+2069, a number and then a Latin unit outside an isolate, an
 unbalanced isolate or a legacy bidi embedding, an
@@ -113,13 +115,25 @@ import typing
 import unicodedata
 
 # The languages of an application's catalogs, besides English: each application has its own set. The default is the
-# set of Deckarium's catalog (Kernarium has no catalog of its own); Andarium adds Spanish and Arabic, and `check`
-# holds its catalogs to that set.
+# set of Deckarium's catalog (Kernarium has no catalog of its own); Andarium adds more, and `check` holds its
+# catalogs to that set. A language joins the set in the change that gives every text in it, with the project's
+# language list; the rules below already know the languages that may join.
 LANGUAGES = ("ja", "zh-Hans", "zh-Hant")
-ANDARIUM_LANGUAGES = LANGUAGES + ("es", "ar")
+ANDARIUM_LANGUAGES = LANGUAGES + (
+    "es",
+    "ar",
+    "pt-BR",
+    "ru",
+    "tr",
+    "uk",
+    "de",
+    "fr",
+    "vi",
+    "pl",
+    "ko",
+)
 SOURCE_LANGUAGE = "en"
-# The plural categories each language (CLDR) must write wherever it varies by plural: Japanese and Chinese have only
-# "other"; Spanish has "one" and "other"; Arabic has all six.
+# The plural categories each language (CLDR) must write wherever it varies by plural.
 PLURAL_CATEGORIES = {
     "en": {"one", "other"},
     "ja": {"other"},
@@ -127,13 +141,23 @@ PLURAL_CATEGORIES = {
     "zh-Hant": {"other"},
     "es": {"one", "other"},
     "ar": {"zero", "one", "two", "few", "many", "other"},
+    "ru": {"one", "few", "many", "other"},
+    "tr": {"one", "other"},
+    "uk": {"one", "few", "many", "other"},
+    "de": {"one", "other"},
+    "fr": {"one", "many", "other"},
+    "vi": {"other"},
+    "pt-BR": {"one", "many", "other"},
+    "pl": {"one", "few", "many", "other"},
+    "ko": {"other"},
 }
 # The categories in which a language's form says the number in words ("no files", "one file", "two files": لا ملفات,
 # ملف واحد, ملفان) and so may leave the counted number out of the text.
 NUMBER_IN_WORDS_CATEGORIES = {"ar": {"zero", "one", "two"}}
 # What a language may also write, never has to: Spanish has "many" (for millions), which Xcode may write beside
-# "one" and "other".
-OPTIONAL_PLURAL_CATEGORIES = {"es": {"many"}}
+# "one" and "other". Portuguese's "one" covers 0, where Brazil writes the plural: Foundation takes a "zero" form for
+# the number 0 in any language.
+OPTIONAL_PLURAL_CATEGORIES = {"es": {"many"}, "pt-BR": {"zero"}}
 
 CORE_CATALOG = "Andarium/AndariumCore/Sources/AndariumCore/Resources/Localizable.xcstrings"
 GUEST_HOST_CATALOG = "GuestHost/Core/Sources/GuestHostCore/Resources/Localizable.xcstrings"
@@ -205,7 +229,8 @@ SYNC_SOURCES = {
 # words of Andarium do not name another company's products.
 GOOGLE_NAMES = re.compile(
     r"google|gboard|gmail|youtube|play\s*(?:store|services|protect)|\bgms\b|\bpixel\b|chromecast|"
-    r"グーグル|ググ|谷歌|古狗|جوجل|غوغل|يوتيوب|جيميل|جي\s*ميل",
+    r"グーグル|ググ|谷歌|古狗|جوجل|غوغل|يوتيوب|جيميل|جي\s*ميل|"
+    r"гугл|ґуґл|гуґл|ютуб|구글|유튜브|지메일|플레이\s*스토어",
     re.IGNORECASE,
 )
 
@@ -214,8 +239,9 @@ GOOGLE_NAMES = re.compile(
 # Andarium/README.md#runtime) names Google and Google Play services. Only
 # these keys may, and only by these two names, in Latin letters in every
 # language: "Google" not followed by another name ("Google Maps", "GoogleTV")
-# and "Google Play" followed by the word for services in the language. The rule
-# runs on what is left, so a Play Store, a Gmail, a "Google Play Store", a
+# and "Google Play" followed by the word for services in the language; Turkish
+# capitalises the word for apps in a title, which is no other product's name.
+# The rule runs on what is left, so a Play Store, a Gmail, a "Google Play Store", a
 # "Google Play商店" or a 谷歌 in them is still a problem.
 GOOGLE_NOTICE_KEYS = {
     "Localizable": {
@@ -231,7 +257,7 @@ GOOGLE_NOTICE_KEYS = {
     },
 }
 GOOGLE_NOTICE_NAMES = re.compile(
-    r"Google Play(?: services|服务|服務|開発者サービス)|Google(?! ?[A-Z])"
+    r"Google Play(?: services|服务|服務|開発者サービス)|Google(?! ?(?!Uygulama(?:ları|sı))[A-Z])"
 )
 
 
@@ -243,13 +269,86 @@ def names_google(text: str, notice: bool) -> bool:
 
 
 # Words the glossary retired, by language, and the person's pronoun: the app says 你 and tú, as iOS does. Spanish is
-# the Spanish of Spain: ordenador, not the Latin American computador or computadora.
+# the Spanish of Spain: ordenador, not the Latin American computador or computadora. These are found anywhere in a
+# value; a word that other words begin or end like is a pattern of RETIRED_PATTERNS.
 RETIRED_TERMS = {
     "zh-Hans": ("客户机", "您"),
     "zh-Hant": ("客體", "您"),
     "ja": ("ゲスト",),
     "es": ("computador", "invitado", "huésped", "usted"),
     "ar": (),
+    "ru": (),
+    "tr": (),
+    "uk": (),
+    "de": (),
+    "fr": (),
+    "vi": ("quý khách",),
+    "pt-BR": ("ecrã", "ficheiro", "telemóvel", "utilizador", "palavra-passe", "hóspede"),
+    "pl": (),
+    "ko": ("게스트", "당신", "가상 기계"),
+}
+
+
+def word(pattern: str, flags: int = re.IGNORECASE) -> re.Pattern[str]:
+    """A pattern that matches only whole words: no letter, digit or underscore touches either end."""
+    return re.compile(rf"(?<!\w)(?:{pattern})(?!\w)", flags)
+
+
+# The retired words that are found as whole words, by language: the system is never "the guest"; and a person is
+# addressed as iOS addresses them (вы, ви, siz, du, vous; pl without Pan or Pani).
+RETIRED_PATTERNS = {
+    "ru": (
+        ("гость", word("гост(?:ь|я|ю|ем|е|и|ей|ям|ями|ях)")),
+        ("гостевой", word(r"гостев\w*")),
+        ("ты", word("ты|тебя|тебе|тобой|тобою|тво(?:й|я|ё|е|ю|и|их|им|ими|его|ей|ему|ём|ем)")),
+    ),
+    "uk": (
+        ("гість", word("гість|гост(?:я|ю|ем|і|ей|ям|ями|ях)")),
+        ("гостьовий", word(r"гостьов\w*")),
+        ("ти", word("ти|тебе|тобі|тобою|твій|твого|тво(?:я|є|ї|ю|їй|їх|їм|їми|єї|єму|єю)")),
+        ("бокові (write бічні)", word(r"боков\w*\s+(?:кнопк|клавіш)\w*")),
+    ),
+    "tr": (
+        ("konuk", word(r"konu[kğ]\w*")),
+        ("misafir", word(r"misafir\w*")),
+        ("sen", word("sen|seni|sana|senin|sende|senden|seninle")),
+        ("makina (write makine)", word(r"sanal\s+makina\w*")),
+        ("yan anahtar (write yan düğme or yan tuş)", word(r"yan\s+anahtar\w*")),
+    ),
+    "de": (
+        ("Gast", word("Gast|Gastes|Gäste|Gästen|Gast-?(?:System|Betriebssystem)(?:e|en|s)?")),
+        # "Sie" begins a sentence as "she" or "they" too: the address is known by its capital inside one.
+        ("Sie", re.compile(r"(?<=[a-zäöüß,] )(?:Sie|Ihnen|Ihr(?:e|en|em|er|es)?)(?!\w)")),
+    ),
+    "fr": (
+        ("invité", word("invité(?:e|s|es)?")),
+        ("tu", word("tu|toi|tes")),
+    ),
+    "vi": (("máy khách", word("(?:máy|hệ|hệ điều hành) khách")),),
+    "pt-BR": (
+        ("convidado", word("convidad[oa]s?")),
+        # "compartilhar" is the word; "partilhar" alone is Portugal's.
+        ("partilhar", word(r"partilh\w*")),
+    ),
+    "pl": (
+        ("gość", word(r"gość|gości(?:a|owi|em|e)?|gościu|gośćmi|gościom|gościach|gościnn\w*")),
+        ("Pan, Pani", word("Pan|Pana|Panu|Panem|Pani|Panią|Panie|Państwo|Państwa|Państwu", 0)),
+    ),
+}
+# The languages that were written for their own quotation marks and apostrophes: no straight ' or " in a value.
+TYPOGRAPHIC_LANGUAGES = ("ru", "tr", "uk", "de", "fr", "vi", "pt-BR", "pl", "ko")
+STRAIGHT_QUOTES = re.compile("[\"']")
+# What else gives away a value that is not written as its language writes: a letter of the neighbouring alphabet, or
+# (French) an ordinary space, which a line breaks at, before a high punctuation mark or inside « ».
+MISWRITTEN = {
+    "ru": ((re.compile("[іїєґІЇЄҐ]"), "has a Ukrainian letter; Russian writes none"),),
+    "uk": ((re.compile("[ыъэёЫЪЭЁ]"), "has a Russian letter; Ukrainian writes none"),),
+    "fr": (
+        (
+            re.compile("(?<=\\S) [:;!?»]|« "),
+            "has an ordinary space where French writes a no-break space (U+00A0 or U+202F)",
+        ),
+    ),
 }
 # The retired Arabic words, as whole words (a prefix such as و ف ب ل ك ال may stand before one): the guest is never
 # ضيف, the machine is the جهاز افتراضي and never an آلة افتراضية, a profile of Andarium is a بيئة and never a ملف
@@ -269,6 +368,7 @@ ARABIC_DIACRITICS = re.compile("[\u064b-\u065f\u0670\u0640]")
 # What an Info.plist catalog may also hold: the names of the application, which no language translates.
 INFO_PLIST_NAMES = ("CFBundleName", "CFBundleDisplayName")
 CJK = r"\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff"
+HANGUL = r"\u1100-\u11ff\u3130-\u318f\uac00-\ud7a3"
 # Mixed text in Arabic: the line is right to left. FIRST STRONG ISOLATE (U+2068) and POP DIRECTIONAL ISOLATE (U+2069)
 # keep an argument that may be Latin, a version, an address or a signed number in its own order, and RIGHT-TO-LEFT
 # MARK (U+200F) makes a line that begins with Latin text, a digit or a placeholder right to left, as Apple's own Arabic
@@ -511,9 +611,10 @@ def english_counterpart(path: tuple, texts: dict[tuple, str], key: str) -> str:
     return texts[bare] if bare in texts else texts.get((), key)
 
 
-# A letter, digit or underscore that is not Chinese or Japanese: what a term must not touch. iOS writes no space
-# between Chinese or Japanese text and a Latin word, so a term may stand against that text.
-WORD_CHARACTER = rf"[^\W{CJK}]"
+# A letter, digit or underscore that is not Chinese, Japanese or Korean: what a term must not touch. iOS writes no
+# space between Chinese or Japanese text and a Latin word, and Korean writes its particles onto the word before them,
+# so a term may stand against that text.
+WORD_CHARACTER = rf"[^\W{CJK}{HANGUL}]"
 
 
 def holds_term(term: str, text: str) -> bool:
@@ -688,6 +789,17 @@ def check_value(
     for term in RETIRED_TERMS[language]:
         if term.casefold() in value.casefold():
             problems.add(tag, f"says {term}, which the glossary retired")
+    composed = unicodedata.normalize("NFC", value)
+    for term, pattern in RETIRED_PATTERNS.get(language, ()):
+        if pattern.search(composed):
+            problems.add(tag, f"says {term}, which the glossary retired")
+    for pattern, message in MISWRITTEN.get(language, ()):
+        if pattern.search(composed):
+            problems.add(tag, message)
+    if language in TYPOGRAPHIC_LANGUAGES and STRAIGHT_QUOTES.search(value):
+        problems.add(
+            tag, "has a straight quotation mark or apostrophe; write the language's own marks"
+        )
     if language == "ar":
         plain = ARABIC_DIACRITICS.sub("", value)
         for term, pattern in ARABIC_RETIRED:

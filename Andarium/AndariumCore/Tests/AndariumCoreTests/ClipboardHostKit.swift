@@ -5,6 +5,15 @@ import Foundation
 import Testing
 @testable import AndariumCore
 
+extension ClipboardHost {
+    /// The application's look at the pasteboard, and whether the offer is due by it.
+    func pasteOfferDue() -> Bool {
+        let count = env.pasteboardCount
+        lookedAtPasteboard(count: count)
+        return pasteOfferDue(count: count, hasStrings: env.pasteboardHasStrings)
+    }
+}
+
 /// What the clipboard host's tests share: a host that is Live, connected and
 /// eligible, the keys of the Cmd-V chord, and the key list a paste leaves.
 @MainActor

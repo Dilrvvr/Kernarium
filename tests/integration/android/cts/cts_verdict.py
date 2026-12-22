@@ -5,8 +5,9 @@ campaign folders (shards), and its report.
 A campaign fails on any guest illegal instruction, and on any failure that the
 known-failure list does not excuse and that fails again when the test is run
 alone, twice. It is incomplete while a module row has not finished or has a job
-that ended in an error, a failure has not passed or failed alone, or a
-follow-up job is due; only a campaign that is neither passes. A known failure
+that ended in an error, a failure has not passed or failed alone, a follow-up
+job is due, or a job showed a failure in a module it was not run for (until
+someone has looked at it); only a campaign that is neither passes. A known failure
 that passes is reported so that its entry can be removed.
 """
 
@@ -18,6 +19,7 @@ from typing import Any
 import cts_list
 import cts_plan
 import cts_results
+import cts_scene
 
 PASS, FAIL, INCOMPLETE, NOT_RUN = "PASS", "FAIL", "INCOMPLETE", "NOT RUN"
 # The platform a campaign folder records, per place a module list names. A
@@ -112,7 +114,7 @@ class Row:
         )
 
     def count(self, value: str) -> int:
-        return sum(union.count(value) for union in self.unions.values())
+        return sum(union.tally(value) for union in self.unions.values())
 
     def summary(self) -> dict[str, Any]:
         held = any(union.tests for union in self.unions.values())
@@ -168,15 +170,19 @@ def evaluate(
     known: cts_list.KnownFailures,
     unerased: Sequence[str] = (),
     unerased_why: Sequence[str] = (),
+    scenes: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """The verdict of the folders. `unerased` names the test guests their runs
     left on a device: the verdict does not pass before they are erased.
-    `unerased_why` says why the device would not erase them, when it said."""
+    `unerased_why` says why the device would not erase them, when it said, and
+    `scenes` what the cameras saw before the jobs (scenes_of)."""
     rows = [Row(module) for module in modules]
     # (module row, ABI, tradefed module name, test) -> its entry
     failures: dict[tuple[str, str, str, str], dict[str, Any]] = {}
     sigill: list[str] = []
     sigill_places: set[str] = set()
+    # (place, ABI, tradefed module name, test) -> a failure of no module row
+    outside: dict[tuple[str, str, str, str], dict[str, str]] = {}
     due = 0
     states = {"confirmed": 2, "pending": 1, "flaky": 0}
     for platform, jobs, records in folders:
@@ -208,6 +214,10 @@ def evaluate(
             if record and record.get("sigill"):
                 sigill += [f"{job['id']}: {line}" for line in record["sigill"]]
                 sigill_places.add(job["where"])
+            for item in cts_plan.unasked(job, record) if record else ():
+                name = (item["abi"], item["module"], item["test"])
+                if name not in known:
+                    outside.setdefault((job["where"], *name), {**item, "job": job["id"]})
 
     expected, fixed, flaky_known, unseen = [], [], [], []
     for (abi, module, test), reason in sorted(known.items()):
@@ -262,6 +272,8 @@ def evaluate(
         reasons.append(f"{len(not_run)} module row(s) NOT RUN: {'; '.join([*why, *refused])}")
     if by_state["pending"]:
         reasons.append(f"{len(by_state['pending'])} failure(s) not settled by running alone")
+    if outside:
+        reasons.append(f"{len(outside)} failure(s) outside the requested modules")
     if due:
         reasons.append(f"{due} follow-up job(s) due")
     why = sorted(set(unerased_why))
@@ -286,6 +298,7 @@ def evaluate(
         elif (
             keys & (absent | set(incomplete))
             or any(item["row"] in keys for item in by_state["pending"])
+            or any(where == place for where, *_ in outside)
             or (unerased and place != "mac")
         ):
             by_place[place] = INCOMPLETE
@@ -299,7 +312,9 @@ def evaluate(
         "confirmed": by_state["confirmed"],
         "pending": by_state["pending"],
         "flaky": by_state["flaky"],
+        "outside": [item for _, item in sorted(outside.items())],
         "sigill": sigill,
+        "scenes": list(scenes),
         "incomplete": incomplete,
         "unerased": list(unerased),
         "unerased_why": why,
@@ -321,6 +336,50 @@ def test_line(item: Mapping[str, str]) -> str:
     return line
 
 
+def scenes_of(
+    jobs: Sequence[Mapping[str, Any]], entries: Mapping[str, Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """What the cameras saw before the tests of each job of a folder, from its
+    result entry, one that has no final result included."""
+    found = []
+    for job in jobs:
+        rows = [unit["key"] for unit in job["units"]]
+        for scene in entries.get(job["id"], {}).get("scenes", ()):
+            dark = [lens["lens"] for lens in scene["lenses"] if lens["dark"]]
+            found.append({**scene, "job": job["id"], "rows": rows, "dark": dark})
+    return found
+
+
+def scene_summary(scenes: Sequence[Mapping[str, Any]]) -> str:
+    """What the looks at the camera scene came to, in one line."""
+    dark = [scene for scene in scenes if scene["dark"]]
+    words = [f"looked at {len(scenes)} time(s) before camera tests"]
+    if dark:
+        names = sorted({name for scene in dark for name in scene["dark"]})
+        words.append(f"DARK at {len(dark)}: {', '.join(names)}")
+    lenses = [lens for scene in scenes for lens in scene["lenses"]]
+    if blind := sorted({lens["lens"] for lens in lenses if lens["mean"] is None}):
+        words.append(f"no picture from {', '.join(blind)}")
+    if any(not scene["lenses"] for scene in scenes):
+        words.append("not every look was possible")
+    if any(scene["allowed"] for scene in scenes):
+        words.append("run with --allow-dark-scene")
+    return "; ".join(words)
+
+
+def scene_notes(scenes: Sequence[Mapping[str, Any]], row: str) -> list[str]:
+    """What the report says beside a module row whose tests ran on such a scene."""
+    notes = []
+    for scene in scenes:
+        if row not in scene["rows"]:
+            continue
+        if scene["dark"]:
+            notes.append(f"DARK SCENE before {scene['job']}: {', '.join(scene['dark'])}")
+        if scene["allowed"]:
+            notes.append("run with --allow-dark-scene")
+    return list(dict.fromkeys(notes))
+
+
 def render(result: Mapping[str, Any]) -> str:
     lines = [f"# Android CTS campaign: {result['verdict']}", ""]
     lines += [f"- modules on {place}: {value}" for place, value in result["by_place"].items()]
@@ -331,6 +390,9 @@ def render(result: Mapping[str, Any]) -> str:
         for row in result["modules"]
         if row["memory"]
     ]
+    scenes = result.get("scenes", [])
+    if scenes:
+        lines.append(f"- camera scene: {scene_summary(scenes)}")
     lines.append("")
     if result["reasons"]:
         lines += ["Why: " + "; ".join(result["reasons"]) + ".", ""]
@@ -360,6 +422,11 @@ def render(result: Mapping[str, Any]) -> str:
                 f"  {item['message']}",
             ]
         lines.append("")
+    if result["outside"]:
+        lines += ["## Failures outside the requested modules (open until someone looks)", ""]
+        for item in result["outside"]:
+            lines += [test_line(item) + f" (job {item['job']})", f"  {item['message']}"]
+        lines.append("")
     for title, key in (
         ("Not settled by running alone", "pending"),
         ("Passed when run alone (not a failure of the campaign)", "flaky"),
@@ -370,6 +437,11 @@ def render(result: Mapping[str, Any]) -> str:
         if result[key]:
             lines += [f"## {title}", ""] + [test_line(item) for item in result[key]] + [""]
     lines += [f"Known failures still failing: {len(result['known_still_failing'])}.", ""]
+    if scenes:
+        lines += ["## Camera scene", ""]
+        lines += [
+            f"- {scene['job']}: {cts_scene.describe(scene['lenses'])}" for scene in scenes
+        ] + [""]
     lines += [
         "## Modules",
         "",
@@ -381,5 +453,6 @@ def render(result: Mapping[str, Any]) -> str:
             f"| {row['key']} | {row['pass']} | {row['fail']} | {row['assumption']} | {row['ignored']} "
             f"| {row['not_run']} | {row['total']} | {'yes' if row['complete'] else 'NO'} |"
         )
-        lines += [f"| | {note} | | | | | | |" for note in (*row["errors"], *row["unfinished"])]
+        notes = (*row["errors"], *row["unfinished"], *scene_notes(scenes, row["key"]))
+        lines += [f"| | {note} | | | | | | |" for note in notes]
     return "\n".join(lines) + "\n"

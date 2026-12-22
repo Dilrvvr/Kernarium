@@ -74,7 +74,10 @@ struct GuestLayer: View {
             accessibility: accessibility,
             // A touch beside the side keys reaches the guest, and
             // puts the keys away.
-            touchDidBegin: { model.session.closeSideKeys() },
+            touchDidBegin: {
+                model.session.closeSideKeys()
+                model.faceIDPersonActed()
+            },
             // The hardware keyboard and mouse: the display takes the
             // keys and the system pointer, except while a sheet or an
             // alert needs them.
@@ -90,6 +93,9 @@ struct GuestLayer: View {
         }
         // An Apple Pencil is the guest's stylus where the guest has one.
         display.stylus = (model.driver as? LiveRuntime)?.stylus
+        // VoiceOver's action on the display is there only to turn the screen
+        // reader on: once it is on, the display takes touches directly.
+        display.accessibilityAction = { [model] in model.switchScreenReaderFromAction(true) }
         return display
     }
 
@@ -100,17 +106,22 @@ struct GuestLayer: View {
 
     /// How the display reads for VoiceOver, from the model: the state of the
     /// screen reader as its value, a hint that says what touching does and
-    /// how to come back, and direct touch exactly while the screen reader is
-    /// on.
+    /// how to come back, direct touch exactly while the screen reader is on,
+    /// and what takes its own touches over it, which VoiceOver finds there
+    /// whether the screen reader is on or off.
     static func accessibility(of model: AppModel) -> GuestDisplayAccessibility? {
         guard case .running = model.phase else { return nil }
         let reader = model.session.reader
+        let action = reader.isOn ? nil : model.screenReaderAction
         return GuestDisplayAccessibility(
             label: ScreenReaderWords.displayLabel,
             value: model.offersScreenReader && !reader.displayWaitsForRead ? ScreenReaderWords.displayValue(reader) : nil,
-            hint: model.offersScreenReader ? ScreenReaderWords.displayHint(reader, edge: model.session.keysEdge) : nil,
+            hint: model.offersScreenReader
+                ? ScreenReaderWords.displayHint(reader, edge: model.session.keysEdge, offersAction: action != nil) : nil,
             directTouch: reader.isOn,
-            takesFocus: reader.isOn && model.displayUncovered, focusKept: reader.focusKeptOnKeyBar)
+            takesFocus: reader.isOn && model.displayUncovered, focusKept: reader.focusKeptOnKeyBar,
+            covers: model.touchCovers,
+            actionName: action?.name)
     }
 
     private var showsGuest: Bool { model.phase.showsGuestDisplay }

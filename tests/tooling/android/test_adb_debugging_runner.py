@@ -351,6 +351,8 @@ class OwnedLauncherDeadlineTests(unittest.TestCase):
     def test_a_launch_beside_a_stuck_emulator_exit_starts_nothing(self) -> None:
         support = runner.android_test_launcher
         stuck = [(4242, 1, "?E", "(uml-darwin-android17)")]
+        # The refusal remembers the process id, and a real process may have it.
+        self.addCleanup(support.guest.STUCK_EXIT_PIDS.clear)
         with (
             mock.patch.object(support.guest, "process_states", return_value=stuck),
             mock.patch.object(support.guest, "EXIT_STUCK_SECONDS", 0.2),

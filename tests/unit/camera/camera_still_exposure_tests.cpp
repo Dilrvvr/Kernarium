@@ -22,6 +22,9 @@ using uml::testing::require;
 
 namespace {
 
+// Readings 33 ms apart that make a run at rest (RestingRun: 100 ms of them).
+constexpr unsigned restFrames = 4;
+
 // An owned CoreFoundation object, released with the scope.
 template <class Ref>
 class Owned {
@@ -379,7 +382,11 @@ void anAutomaticPhotoAndALockedOneStateTheirOwnAndTheLocks()
     ExposureTracker tracker;
     tracker.begin(CameraExposureMode::continuousAuto, start);
     tracker.reached(tracker.call(), start + 10 * millisecond);
-    const CameraExposure automatic = stillStatedBy(tracker, photo, std::int64_t(start + 200 * millisecond), start + 300 * millisecond,
+    const CameraExposure young = stillStatedBy(tracker, photo, std::int64_t(start + 200 * millisecond), start + 300 * millisecond,
+                                              {10'000'000, 550}, CameraExposureMode::continuousAuto, false);
+    require(young.ae == CameraControlState::searching && young.exposureNanoseconds == 40'000'000,
+            "a write that no frame has settled is searching, with the photo's own exposure");
+    const CameraExposure automatic = stillStatedBy(tracker, photo, std::int64_t(start + 200 * millisecond), start + 2 * second,
                                                   {10'000'000, 550}, CameraExposureMode::continuousAuto, false);
     require(automatic.exposureNanoseconds == 40'000'000 && automatic.iso == 500, "an automatic photo keeps its own exposure, not the preview's");
     require(automatic.ae == CameraControlState::converged, "it is converged while the device holds its exposure");
@@ -389,7 +396,7 @@ void anAutomaticPhotoAndALockedOneStateTheirOwnAndTheLocks()
             "and searching while the device is adjusting, with the photo's own exposure");
     tracker.begin(CameraExposureMode::locked, start + second);
     tracker.reached(tracker.call(), start + second + 10 * millisecond);
-    for (unsigned count = 0; count < ExposureTracker::stableFrames; ++count) {
+    for (unsigned count = 0; count < restFrames; ++count) {
         ExposureFrameInput in;
         in.captureNanoseconds = start + second + (20 + 33 * count) * millisecond;
         in.nowNanoseconds = *in.captureNanoseconds;
@@ -408,7 +415,7 @@ void anAutomaticPhotoAndALockedOneStateTheirOwnAndTheLocks()
                                                  {8'000'000, 100}, CameraExposureMode::continuousAuto, false);
     require(unlocked.exposureNanoseconds == 40'000'000 && unlocked.iso == 500 && unlocked.ae == CameraControlState::converged,
             "a photo after a write that was never answered is not stated from the lock before it");
-    const CameraExposure noTime = stillStatedBy(tracker, photo, std::nullopt, start + 2 * second, {20'000'000, 400}, CameraExposureMode::locked, false);
+    const CameraExposure noTime = stillStatedBy(tracker, photo, std::nullopt, start + 8 * second, {20'000'000, 400}, CameraExposureMode::locked, false);
     require(noTime.exposureNanoseconds == 40'000'000 && noTime.iso == 500 && noTime.ae == CameraControlState::converged, "a photo with no time states its own");
 }
 

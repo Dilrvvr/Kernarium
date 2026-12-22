@@ -242,6 +242,29 @@ void turnPlaneHalf(const std::uint8_t* source, std::size_t sourceStride, std::ui
     }
 }
 
+void convertNv12Bt709ToBt601(const Nv12Target& picture) noexcept
+{
+    // Y' = Y + 0.101579 Cb + 0.196076 Cr, Cb' = 0.989854 Cb - 0.110653 Cr, Cr' = -0.072453 Cb + 0.983398 Cr, with Cb and Cr
+    // about their centre, in 16-bit fixed point. A luma sample takes the chroma pair of its block before it is turned.
+    constexpr int half = 1 << 15;
+    const auto clamped = [](int value) { return std::uint8_t(std::clamp(value, 0, 255)); };
+    for (std::uint32_t row = 0; row + 1 < picture.height; row += 2) {
+        std::uint8_t* const chroma = picture.chroma + std::size_t(row / 2) * picture.chromaStride;
+        std::uint8_t* const upper = picture.luma + std::size_t(row) * picture.lumaStride;
+        std::uint8_t* const lower = upper + picture.lumaStride;
+        for (std::uint32_t column = 0; column + 1 < picture.width; column += 2) {
+            const int cb = chroma[column] - 128, cr = chroma[column + 1] - 128;
+            const int luma = (6657 * cb + 12850 * cr + half) >> 16;
+            upper[column] = clamped(upper[column] + luma);
+            upper[column + 1] = clamped(upper[column + 1] + luma);
+            lower[column] = clamped(lower[column] + luma);
+            lower[column + 1] = clamped(lower[column + 1] + luma);
+            chroma[column] = clamped(128 + ((64871 * cb - 7252 * cr + half) >> 16));
+            chroma[column + 1] = clamped(128 + ((-4748 * cb + 64448 * cr + half) >> 16));
+        }
+    }
+}
+
 void fillNv12Black(const Nv12Target& target) noexcept
 {
     for (std::uint32_t row = 0; row < target.height; ++row)

@@ -30,7 +30,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  6 files changed, 41 insertions(+), 14 deletions(-)
 
 diff --git a/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp b/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
-index d6b3e0a7959db45d363836410801207143476616..59d826da17c47a96b243cf4572e40f82415a751c 100644
+index 5b283e8ea19307206015181c23bf1df95bddc821..56c0b35dc21163bfc5c514742572f94725fe0ca5 100644
 --- a/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
 +++ b/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
 @@ -153,7 +153,6 @@ std::unique_ptr<V4l2FrameSource> V4l2FrameSource::Create(const LogicalCharacteri
@@ -68,7 +68,7 @@ index d6b3e0a7959db45d363836410801207143476616..59d826da17c47a96b243cf4572e40f82
    if (stream == nullptr) {
      return nullptr;
 diff --git a/devices/EmulatedCamera/hwl/V4l2FrameSource.h b/devices/EmulatedCamera/hwl/V4l2FrameSource.h
-index a396edff80720893606851536c32915a5c1b839c..c872129fa534742c54ff546b3c4abd013cdb31e5 100644
+index aca35b0aa090a291be3d169c7572a33b8144d85e..20c7568e36d51b41224af2bc8ebe0bb062076dc7 100644
 --- a/devices/EmulatedCamera/hwl/V4l2FrameSource.h
 +++ b/devices/EmulatedCamera/hwl/V4l2FrameSource.h
 @@ -70,6 +70,7 @@ class V4l2FrameSource : public IFrameSource {
@@ -79,7 +79,7 @@ index a396edff80720893606851536c32915a5c1b839c..c872129fa534742c54ff546b3c4abd01
    }
    status_t ProduceBlob(uint32_t camera_id, const SensorSettings& settings,
                         SensorBuffer* buffer, HalCameraMetadata* result_metadata,
-@@ -151,8 +152,9 @@ class V4l2FrameSource : public IFrameSource {
+@@ -153,8 +154,9 @@ class V4l2FrameSource : public IFrameSource {
      // its frames from then on, and the camera's other streams keep sharing theirs.
      // A new source (a reconfiguration) tries again.
      andarium::camera::DmabufRefusals<StreamKey> dmabuf_refusals;
@@ -91,7 +91,7 @@ index a396edff80720893606851536c32915a5c1b839c..c872129fa534742c54ff546b3c4abd01
      // The sizes the camera serves, with how each is made.
      andarium::camera::StreamSizes sizes;
      // The host ended the camera's video and the session goes on: its video streams are to be closed.
-@@ -169,6 +171,10 @@ class V4l2FrameSource : public IFrameSource {
+@@ -171,6 +173,10 @@ class V4l2FrameSource : public IFrameSource {
  
    V4l2FrameSource() = default;
  

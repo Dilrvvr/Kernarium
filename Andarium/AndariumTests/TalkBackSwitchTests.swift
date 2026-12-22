@@ -585,7 +585,7 @@ struct TalkBackSwitchTests {
         driver.screenReaderState = reading([talkBack])
         try await settle { model.session.reader.isOn }
         #expect(model.session.reader.isOn)
-        #expect(ScreenReaderWords.displayHint(model.session.reader, edge: nil)
+        #expect(ScreenReaderWords.displayHint(model.session.reader, edge: nil, offersAction: false)
             == ScreenReaderWords.sentences(ScreenReaderWords.displayHintDirect, ScreenReaderWords.wayBack(nil)))
     }
 
@@ -2149,7 +2149,9 @@ struct TalkBackSwitchTests {
         #expect(model.screenReaderCanChange)
         let reader = model.session.reader
         #expect(ScreenReaderWords.displayValue(reader) == String(localized: "Android\u{2019}s screen reader on"))
-        #expect(ScreenReaderWords.displayHint(reader, edge: .right)?.hasPrefix(ScreenReaderWords.displayHintDirect) == true)
+        #expect(
+            ScreenReaderWords.displayHint(reader, edge: .right, offersAction: false)?
+                .hasPrefix(ScreenReaderWords.displayHintDirect) == true)
         try await Task.sleep(for: .milliseconds(150))
         #expect(model.session.reader.card == nil)
         model.setScreenReader(false)
@@ -2504,30 +2506,125 @@ struct TalkBackSwitchTests {
         try await settle { model.session.reader.card == .ask }
     }
 
+    // MARK: The Power menu without a screen reader
+
+    @Test func thePowerMenuActionAsksAgainAfterDontAskAgain() async throws {
+        let (model, driver) = started(voiceOver: true, interval: .milliseconds(20))
+        try await settle { model.session.reader.card == .ask }
+        model.declineScreenReaderCard(forGood: true)
+        #expect(model.offerScreenReaderForPowerMenu())
+        #expect(model.session.reader.card == .ask)
+        // The answer given stands: no card comes by itself, after this one is put away either.
+        model.declineScreenReaderCard()
+        let reads = driver.screenReaderReads
+        try await settle { driver.screenReaderReads > reads + 2 }
+        #expect(model.session.reader.card == nil)
+        #expect(model.guest?.screenReader.cardDeclined == true)
+    }
+
+    @Test func thePowerMenuActionSaysThatTheReaderIsTurningOn() async throws {
+        let (model, _) = started(voiceOver: true, interval: .seconds(3))
+        try await settle { model.session.reader.card == .ask }
+        model.declineScreenReaderCard()
+        let said = listen(to: model)
+        #expect(model.session.reader.beginChange(turningOn: true))
+        #expect(model.offerScreenReaderForPowerMenu())
+        #expect(model.session.reader.card == nil)
+        #expect(said.lines == [ScreenReaderWords.turningOn])
+    }
+
     // MARK: While Android's setup wizard runs
 
     @Test func theSetupWizardsHintSaysAndroidNeedsItsScreenReader() async throws {
         let (model, driver) = started(voiceOver: true, guestState: guestWith([], setupDone: false))
+        model.followVoiceOver()
         _ = await read(model)
-        let reader = model.session.reader
-        #expect(ScreenReaderWords.displayHint(reader, edge: .right) == ScreenReaderWords.displayHintSetup)
         #expect(GuestLayer.accessibility(of: model)?.hint == ScreenReaderWords.displayHintSetup)
         // The wizard has ended: the hint is the ordinary one.
         driver.screenReaderState = guestWith([])
         _ = await read(model)
-        #expect(ScreenReaderWords.displayHint(reader, edge: .right) == ScreenReaderWords.displayHintOff)
+        #expect(GuestLayer.accessibility(of: model)?.hint == ScreenReaderWords.displayHintOff)
         // A screen reader on, the wizard's or the person's own: touches go through.
         for services in [[talkBack], [other]] {
             driver.screenReaderState = guestWith(services, setupDone: false)
             _ = await read(model)
-            #expect(ScreenReaderWords.displayHint(reader, edge: .right)?.hasPrefix(ScreenReaderWords.displayHintDirect) == true)
+            #expect(GuestLayer.accessibility(of: model)?.hint?.hasPrefix(ScreenReaderWords.displayHintDirect) == true)
         }
     }
 
     @Test func theSetupHintWaitsForAndroidToHaveBooted() async throws {
         let (model, _) = started(voiceOver: true, guestState: guestWith([], booted: false, setupDone: false))
+        model.followVoiceOver()
         _ = await read(model)
-        #expect(ScreenReaderWords.displayHint(model.session.reader, edge: .right) == ScreenReaderWords.displayHintOff)
+        #expect(model.screenReaderAction == nil)
+        #expect(GuestLayer.accessibility(of: model)?.actionName == nil)
+        #expect(GuestLayer.accessibility(of: model)?.hint == nil)
+    }
+
+    // MARK: VoiceOver's action on Android's screen and on the Settings key
+
+    @Test func voiceOversActionTurnsTheReaderOnAndThenOffSayingSo() async throws {
+        let (model, _) = started(voiceOver: true, guestState: guestWith([]))
+        model.followVoiceOver()
+        _ = await read(model)
+        let on = try #require(model.screenReaderAction)
+        #expect(on.turningOn)
+        #expect(on.name == ScreenReaderWords.actionName(turningOn: true))
+        #expect(GuestLayer.accessibility(of: model)?.actionName == on.name)
+        let said = listen(to: model)
+        model.switchScreenReaderFromAction(on.turningOn)
+        #expect(said.lines == [ScreenReaderWords.turningOn])
+        // None while the change runs.
+        #expect(model.screenReaderAction == nil)
+        try await settle { model.session.reader.changing == nil }
+        #expect(model.session.reader.isOn)
+        // On, the display takes touches directly and has no action; the Settings key's turns the
+        // screen reader off.
+        #expect(GuestLayer.accessibility(of: model)?.actionName == nil)
+        let off = try #require(model.screenReaderAction)
+        #expect(!off.turningOn)
+        #expect(off.name == ScreenReaderWords.actionName(turningOn: false))
+        said.lines = []
+        model.switchScreenReaderFromAction(off.turningOn)
+        #expect(said.lines == [ScreenReaderWords.turningOff])
+        try await settle { model.session.reader.changing == nil }
+        #expect(!model.session.reader.isOn)
+    }
+
+    @Test func thereIsNoActionWithoutVoiceOverOrWithoutAScreenReaderInTheImage() async throws {
+        for (voiceOver, state) in [
+            (false, guestWith([])), (true, ScreenReaderState(installedService: nil, enabledServices: [])),
+        ] {
+            let (model, _) = started(voiceOver: voiceOver, guestState: state)
+            model.followVoiceOver()
+            _ = await read(model)
+            #expect(model.screenReaderAction == nil, "VoiceOver \(voiceOver)")
+            #expect(GuestLayer.accessibility(of: model)?.actionName == nil, "VoiceOver \(voiceOver)")
+            #expect(GuestLayer.accessibility(of: model)?.hint == nil, "VoiceOver \(voiceOver)")
+        }
+    }
+
+    /// The action on Android's screen itself, as the session hosts it.
+    @Test func theActionOnAndroidsScreenTurnsTheReaderOn() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let (model, _) = started(voiceOver: true, guestState: guestWith([]))
+        model.followVoiceOver()
+        _ = await read(model)
+        let controller = ScreenTree.host(GuestLayer(), model: model, in: lease)
+        func display(in view: UIView) -> GuestMetalView? {
+            view as? GuestMetalView ?? view.subviews.lazy.compactMap { display(in: $0) }.first
+        }
+        let found = await ScreenTree.eventually { () -> UIAccessibilityCustomAction? in
+            let element = display(in: controller.view)?.accessibilityElements?.first as? NSObject
+            return element?.accessibilityCustomActions?.first
+        }
+        let action = try #require(found, "Android\u{2019}s screen has no action")
+        #expect(action.name == ScreenReaderWords.actionName(turningOn: true))
+        #expect(action.actionHandler?(action) == true)
+        #expect(model.session.reader.changing == true)
+        try await settle { model.session.reader.changing == nil }
+        #expect(model.session.reader.isOn)
     }
 
     @Test func aGuestThatIsNotRunningHasNoSwitchToTurn() async throws {
@@ -2542,15 +2639,16 @@ struct TalkBackSwitchTests {
     // MARK: The words
 
     @Test func theDisplaySaysWhatItHasAndOffersNoHintWhereThereIsNoScreenReader() async throws {
-        let (model, driver) = started()
+        let (model, driver) = started(voiceOver: true)
+        model.followVoiceOver()
         let reader = model.session.reader
         #expect(ScreenReaderWords.displayValue(reader) == String(localized: "Checking Android\u{2019}s screen reader\u{2026}"))
-        #expect(ScreenReaderWords.displayHint(reader, edge: .right) == nil)
+        #expect(GuestLayer.accessibility(of: model)?.hint == nil)
         _ = await read(model)
-        #expect(ScreenReaderWords.displayHint(reader, edge: .right) == ScreenReaderWords.displayHintOff)
+        #expect(GuestLayer.accessibility(of: model)?.hint == ScreenReaderWords.displayHintOff)
         driver.screenReaderState = ScreenReaderState(installedService: nil, enabledServices: [])
         _ = await read(model)
-        #expect(ScreenReaderWords.displayHint(reader, edge: .right) == nil)
+        #expect(GuestLayer.accessibility(of: model)?.hint == nil)
         #expect(ScreenReaderWords.displayValue(reader) == String(localized: "No screen reader for Android in this system image"))
     }
 
@@ -2565,6 +2663,7 @@ struct TalkBackSwitchTests {
             ScreenReaderWords.footer, ScreenReaderWords.cantRead, ScreenReaderWords.canRead,
             ScreenReaderWords.noReader, ScreenReaderWords.displayHintDirect, ScreenReaderWords.displayHintOff,
             ScreenReaderWords.displayHintSetup, ScreenReaderWords.turnOffInAndroid,
+            ScreenReaderWords.actionName(turningOn: true), ScreenReaderWords.actionName(turningOn: false),
             ScreenReaderWords.changeFailure(turningOn: true, reason: ""), ScreenReaderWords.notReady,
         ]
         for text in explanations {

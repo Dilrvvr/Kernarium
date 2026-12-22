@@ -71,13 +71,14 @@ struct SettingsOrderTests {
     /// Settings drawn in a view tall enough to draw every section, for as long
     /// as `body` runs.
     private func hosted<Result>(
-        _ model: AppModel, _ body: (UIView) async throws -> Result
+        _ model: AppModel, voiceOver: Bool = false, _ body: (UIView) async throws -> Result
     ) async throws -> Result {
         let lease = try await HostWindow.take()
         defer { lease.give() }
         let container = UIViewController()
         lease.window.rootViewController = container
-        let settings = UIHostingController(rootView: SessionSettingsSheet(large: true).environment(model))
+        let settings = UIHostingController(
+            rootView: SessionSettingsSheet(large: true, voiceOver: voiceOver).environment(model))
         container.addChild(settings)
         settings.view.frame = CGRect(x: 0, y: 0, width: 390, height: 2600)
         container.view.addSubview(settings.view)
@@ -142,6 +143,21 @@ struct SettingsOrderTests {
         neither.apkInstall = false
         neither.guestFiles = false
         #expect(try await rows(of: model(capabilities: neither)) == [.stats, .performance, .developer, .diagnostics])
+    }
+
+    /// While VoiceOver runs, the screen reader's switch follows the sections of the apps and files,
+    /// a few flicks in. Without it the switch stays below the diagnostics.
+    @Test(arguments: [true, false])
+    func theScreenReadersSwitchFollowsTheFirstSectionsWhileVoiceOverRuns(voiceOver: Bool) async throws {
+        let labels = try await hosted(model(), voiceOver: voiceOver) { try await settledElements(of: $0) }.map(\.label)
+        func index(_ text: String) throws -> Int {
+            try #require(labels.firstIndex { $0.contains(text) }, "no \(text) in \(labels)")
+        }
+        let files = try index(Row.files.rawValue)
+        let reader = try index(ScreenReaderWords.title)
+        let stats = try index(Row.stats.rawValue)
+        let diagnostics = try index(Row.diagnostics.rawValue)
+        #expect(voiceOver ? files < reader && reader < stats : diagnostics < reader, "Settings draws \(labels)")
     }
 
     /// Port forwarding is the first row of the developer options' second group,

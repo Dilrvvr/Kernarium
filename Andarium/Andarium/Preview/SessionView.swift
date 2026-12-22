@@ -22,6 +22,14 @@ struct SessionView: View {
     /// Android's own volume panel, shown after a volume key press.
     @State private var volumePanel = false
     @State private var volumeToken = 0
+    /// `-keyBarVolumeDrops YES`: the mock drops volume keys as Android does while nothing plays
+    /// (`KeyBarSlidePacer`): a key that finds the panel hidden only shows it, and so does every key of
+    /// the half second that follows.
+    private let dropsVolumeKeys = UserDefaults.standard.bool(forKey: "keyBarVolumeDrops")
+    /// `-keyBarAndroidPlays YES`: the app is told that something plays in Android (the mock's keys drop as above
+    /// all the same, so a slide shows by its level which way it sent its steps).
+    private let somethingPlays = UserDefaults.standard.bool(forKey: "keyBarAndroidPlays")
+    @State private var volumeKeysDroppedUntil: ContinuousClock.Instant?
     @State private var recovery = RecoveryState()
     @State private var prepared = false
 
@@ -56,7 +64,8 @@ struct SessionView: View {
             volumeUp: { pressVolume(up: true) }, volumeDown: { pressVolume(up: false) },
             back: pressBack, home: pressHome,
             settings: { settings = true },
-            overview: {}
+            overview: {},
+            androidPlays: { somethingPlays }
         )
     }
 
@@ -74,7 +83,7 @@ struct SessionView: View {
                     guest
                         .frame(width: plan.guest.width, height: plan.guest.height)
                         .clipped()
-                        .guestScreenAccessibility(model.session.reader, edge: model.session.keysEdge, offered: model.offersScreenReader)
+                        .guestScreenAccessibility(model)
                         // As on the device, a touch on the guest closes the keys
                         // and still reaches the guest.
                         .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in model.session.closeSideKeys() })
@@ -97,7 +106,7 @@ struct SessionView: View {
                     // The keyboard of the text message bar leaves the guest still.
                     .ignoresSafeArea(.keyboard)
                     .clipped()
-                    .guestScreenAccessibility(model.session.reader, edge: model.session.keysEdge, offered: model.offersScreenReader)
+                    .guestScreenAccessibility(model)
                     // As on the device, a touch on the guest closes the keys and
                     // still reaches the guest.
                     .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in model.session.closeSideKeys() })
@@ -216,8 +225,9 @@ struct SessionView: View {
         // Android answers with its own volume panel, which it hides again
         // after a moment; while its screen is off, it changes the volume
         // without one.
+        let dropped = androidDropsTheVolumeKey()
         withAnimation(.snappy) {
-            volume = min(15, max(0, volume + (up ? 1 : -1)))
+            if !dropped { volume = min(15, max(0, volume + (up ? 1 : -1))) }
             if screen != .off { volumePanel = true }
         }
         volumeToken += 1
@@ -226,6 +236,12 @@ struct SessionView: View {
             try? await Task.sleep(for: .seconds(2.5))
             if token == volumeToken { withAnimation(.easeOut(duration: 0.25)) { volumePanel = false } }
         }
+    }
+
+    private func androidDropsTheVolumeKey() -> Bool {
+        guard dropsVolumeKeys, screen != .off else { return false }
+        if !volumePanel { volumeKeysDroppedUntil = .now.advanced(by: .milliseconds(500)) }
+        return volumeKeysDroppedUntil.map { .now < $0 } ?? false
     }
 
     /// Android's Back: closes what is on top, as Android would. On the home
@@ -298,7 +314,12 @@ private extension View {
     /// activation (an action that does nothing, as the device's
     /// `accessibilityActivate`).
     @ViewBuilder
-    func guestScreenAccessibility(_ reader: ScreenReaderSession, edge: KeysEdge?, offered: Bool) -> some View {
+    func guestScreenAccessibility(_ model: AppModel) -> some View {
+        let reader = model.session.reader
+        let offered = model.offersScreenReader
+        let action = reader.isOn ? nil : model.screenReaderAction
+        let hint = offered
+            ? ScreenReaderWords.displayHint(reader, edge: model.session.keysEdge, offersAction: action != nil) ?? "" : ""
         if reader.isOn {
             accessibilityHidden(true)
                 .overlay {
@@ -309,7 +330,7 @@ private extension View {
                         .accessibilityElement()
                         .accessibilityLabel(ScreenReaderWords.displayLabel)
                         .accessibilityValue(offered && !reader.displayWaitsForRead ? ScreenReaderWords.displayValue(reader) : "")
-                        .accessibilityHint(offered ? ScreenReaderWords.displayHint(reader, edge: edge) ?? "" : "")
+                        .accessibilityHint(hint)
                         .accessibilityDirectTouch(true, options: .silentOnTouch)
                         .accessibilityAction(.default) {}
                         .accessibilityIdentifier("guest-display")
@@ -319,8 +340,11 @@ private extension View {
             accessibilityElement(children: .ignore)
                 .accessibilityLabel(ScreenReaderWords.displayLabel)
                 .accessibilityValue(offered && !reader.displayWaitsForRead ? ScreenReaderWords.displayValue(reader) : "")
-                .accessibilityHint(offered ? ScreenReaderWords.displayHint(reader, edge: edge) ?? "" : "")
+                .accessibilityHint(hint)
                 .accessibilityAction(.default) {}
+                .accessibilityActions {
+                    if let action { Button(action.name) { model.switchScreenReaderFromAction(action.turningOn) } }
+                }
                 .accessibilityIdentifier("guest-display")
         }
     }

@@ -113,13 +113,14 @@ prefix; changes crossing Venus or KosmicKrisp also run `check-integration`.
 
 ### Opt-in lanes
 
-Each lane registers only when its input is named; the runner's `--help` or the
-test's header holds the mechanics.
+A CTest lane registers only when its input is named; the runner's `--help` or
+the test's header holds the mechanics.
 
 | Lane | Entry point | Checks |
 | --- | --- | --- |
 | `dependency-kosmickrisp-spirv-regeneration` | `cmake --preset macos-tooling -DUML_KOSMICKRISP_SPIRV_BUILD_HOST=<host>` | prebuilt KosmicKrisp SPIR-V against a rebuild on the pinned Debian host |
 | `apple-ios-mac-vk-gl-cts` | `macos-integration` with `UML_IOS_MAC_CTS_ROOTFS`, `_ROOTFS_RECEIPT` and `_CAMPAIGN` | CTS campaign in the unmodified iOS device build on an Apple silicon Mac |
+| x86-64 phone pairs, a runner alone | [`x86_phone_pairs.py`](../tests/perf/README.md#x86-64-phone-pairs) on a connected iPhone (`--dry` without one) | a changed x86-64 engine against its control |
 | `apple-ios-device-vk-cts` | `macos-integration` with `UML_IOS_DEVICE_VK_CTS_DEVICE` and `_CAMPAIGN` | Vulkan CTS campaign on a connected iOS device |
 | `andarium-simulator-vulkan` | `macos-integration` with `UML_ANDARIUM_SIMULATOR_VULKAN_DEVICE` | Android's Vulkan presentation on lavapipe in Andarium's iOS Simulator build |
 | `guest-v4l2-decode`, `-gpu` | `UML_V4L2_PROBE_BINARY` | the [Virtio video decoder](../darwin/device/video/README.md) |
@@ -226,13 +227,15 @@ Kernarium runtime presets target arm64 Linux, Android, and x86-64 userspace on
 iOS device (`kernarium-ios-device*`) and Simulator (`kernarium-ios-simulator*`).
 The x86-64 runtime presets require the `ios-x86` dependency prefix.
 `Kernarium/scripts/package-ios-frameworks.sh --sdk device|simulator` packages
-slices for Xcode. Deckarium uses `--runtimes x86_64`. Pass `EXCLUDED_ARCHS=x86_64` for generic Simulator
-destinations. KosmicKrisp is device-only and Lavapipe Simulator-only
-(`Kernarium/scripts/embed-device-framework.sh`). Signing comes from the ignored
-`GuestHost/Config/Signing.local.xcconfig` ([setup](../GuestHost/README.md#signing));
-Simulator builds work unsigned without it. Apple builds validate the accepted
-kernel bundle's ABI, page profile, product family, and `6.18` series without
-building Linux or Android.
+slices for Xcode: device slices from the commit, in full
+([Kernarium](../Kernarium/README.md)), Simulator slices from the built Simulator
+trees. Deckarium uses `--runtimes x86_64`. Pass `EXCLUDED_ARCHS=x86_64` for
+generic Simulator destinations. KosmicKrisp is device-only and Lavapipe
+Simulator-only (`Kernarium/scripts/embed-device-framework.sh`). Signing comes
+from the ignored `GuestHost/Config/Signing.local.xcconfig`
+([setup](../GuestHost/README.md#signing)); Simulator builds work unsigned
+without it. Apple builds validate the accepted kernel bundle's ABI, page
+profile, product family, and `6.18` series without building Linux or Android.
 
 `Kernarium/scripts/run-ios-mac.sh` and `make-guest-bundle.py` (`--help`) launch
 and assemble bundles on an Apple silicon Mac via `xcodebuild test` (which
@@ -388,6 +391,13 @@ The protocol returns controller and registration status, report outcomes,
 and LED state without exposing Bluetooth names or addresses. The
 `kernarium-bluetooth-keyboard-report` tooling test exercises the encoder,
 cleanup, and trace attribution without BlueZ.
+
+### Ear checks by automation
+
+[`tools/ear-checks`](../tools/ear-checks/README.md) judges the sound of a
+device check from a recording, with a model that accepts audio. Its tooling
+CTests (`ctest -R '^ear-checks-'`) use synthetic sound and stand-ins; a run
+against a device or a model is opt-in.
 
 ### Edge gestures (device only)
 
@@ -637,6 +647,16 @@ test device. A release is qualified with every row of the list except the
 `unverified` ones, which have never run to a verdict.
 
 - The release boots with its ahead-of-time component, as a product runs it.
+- One process holds a campaign folder at a time. Every launch of tradefed is
+  recorded before it starts and has a log and results folder of its own: a
+  resume first counts the failures and guest `SIGILL` of a launch that was cut
+  off, and stops while its tradefed still runs. A report counts only when it
+  lies in its launch's results folder and records the job's own command line. A
+  report that does not, cannot be read or is missing makes the attempt a
+  tooling error; a guest `SIGILL` in any of them is recorded. A folder of an
+  older evidence version is neither resumed nor merged.
+- A failure in a module its job was not run for is listed and keeps the
+  campaign INCOMPLETE until someone has looked at it.
 - A module runs only in its place. `--place device:camera` runs the device rows
   on one connected test device, a fresh test guest at a time on the installed
   Andarium build, under the device lease and at thermal state nominal, which
@@ -658,6 +678,10 @@ test device. A release is qualified with every row of the list except the
   a test guest is left on the device; when the device refused its erase the
   report says why, and the worker runs no later row. The device report options and the
   report-slot exit status are those of the other device runners.
+- Before each camera job the device worker measures what every lens sees and
+  keeps only the numbers. A dark or covered lens, or a main lens without a
+  picture, at the first look ends the run before any camera test
+  (`--allow-dark-scene` starts anyway), and the report names a later one.
 - A failure that `cts/known-failures.tsv` does not excuse runs alone twice; if it
   fails both times, the campaign fails. A failure any attempt saw is one,
   whatever a retry showed. A guest `SIGILL` fails the campaign at once.

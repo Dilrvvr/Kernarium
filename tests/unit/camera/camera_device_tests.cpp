@@ -2198,6 +2198,79 @@ void testACaptureThatOnlyStartsGivesNoStandInPicture()
     require(late.waitFor([&] { return late.done(c); }) && late.result(c).base.flags == (blackFlag | resumingFlag),
             "black and resuming once the bound has passed");
 
+    // A start with a manual exposure: the platform holds its first frames back until the exposure is in them (bounded by
+    // 1 s and twice the exposure), and the device's wait covers that.
+    Rig manual;
+    videoStream(manual, 1, 0, 640, 480, 4);
+    manual.setOk(1, {{UML_V4L2_CID_EXPOSURE_AUTO, UML_V4L2_EXPOSURE_MANUAL, {}},
+                     {VIRTIO_VIDEO_CAMERA_CID_EXPOSURE_NS, 100'000'000, {}}});
+    const auto d = manual.queue(1, 1);
+    letTheTimersTick(manual);
+    manual.camera->advanceClock(startQuiet + 1'100'000'000);
+    letTheTimersTick(manual);
+    require(!manual.done(d), "nothing while the exposure may still be waited for");
+    manual.camera->advanceClock(200'000'000);
+    require(manual.waitFor([&] { return manual.done(d); }) && manual.result(d).base.flags == (blackFlag | resumingFlag),
+            "black and resuming once that wait has passed too");
+
+    // The wait never reaches past the start's limit: three seconds, and for an exposure of half a second or more its frame's
+    // time on top, less the interval of the stand-ins' timer.
+    constexpr std::uint64_t frameTime = 1'000'000'000 / 30;
+    for (const auto& [exposure, limit] : {std::pair<std::int64_t, std::uint64_t> {400'000'000, 3'000'000'000},
+                                          std::pair<std::int64_t, std::uint64_t> {500'000'000, 3'500'000'000},
+                                          std::pair<std::int64_t, std::uint64_t> {1'000'000'000, 4'000'000'000}}) {
+        Rig slow;
+        videoStream(slow, 1, 0, 640, 480, 4);
+        slow.setOk(1, {{UML_V4L2_CID_EXPOSURE_AUTO, UML_V4L2_EXPOSURE_MANUAL, {}},
+                       {VIRTIO_VIDEO_CAMERA_CID_EXPOSURE_NS, exposure, {}}});
+        const auto buffer = slow.queue(1, 1);
+        slow.camera->advanceClock(limit - frameTime - 10'000'000);
+        letTheTimersTick(slow);
+        require(!slow.done(buffer), "nothing before the limit");
+        slow.camera->advanceClock(20'000'000);
+        require(slow.waitFor([&] { return slow.done(buffer); }) && slow.result(buffer).base.flags == (blackFlag | resumingFlag),
+                "black from the limit on");
+    }
+    // A manual exposure set before the first frame of an automatic start is waited for too; a lock or the automatic mode set
+    // afterwards takes nothing of that wait back.
+    Rig changed;
+    videoStream(changed, 1, 0, 640, 480, 4);
+    const auto e = changed.queue(1, 1);
+    changed.camera->advanceClock(startQuiet - 300'000'000);
+    changed.setOk(1, {{UML_V4L2_CID_EXPOSURE_AUTO, UML_V4L2_EXPOSURE_MANUAL, {}},
+                      {VIRTIO_VIDEO_CAMERA_CID_EXPOSURE_NS, 100'000'000, {}}});
+    changed.setOk(1, {{UML_V4L2_CID_EXPOSURE_AUTO, UML_V4L2_EXPOSURE_AUTO, {}}});
+    changed.camera->advanceClock(400'000'000);
+    letTheTimersTick(changed);
+    require(!changed.done(e), "no stand-in while the exposure may be waited for");
+    changed.camera->advanceClock(1'500'000'000);
+    require(changed.waitFor([&] { return changed.done(e); }), "and black once that wait has passed");
+    // A manual exposure written late in the quiet time is waited for from that write on, to the start's limit: not from the
+    // start, whose quiet time would be over before the platform has a frame with the exposure.
+    Rig later;
+    videoStream(later, 1, 0, 640, 480, 4);
+    const auto h = later.queue(1, 1);
+    later.camera->advanceClock(startQuiet - 100'000'000);
+    later.setOk(1, {{UML_V4L2_CID_EXPOSURE_AUTO, UML_V4L2_EXPOSURE_MANUAL, {}},
+                    {VIRTIO_VIDEO_CAMERA_CID_EXPOSURE_NS, 28'000'000, {}}});
+    later.camera->advanceClock(1'300'000'000);
+    letTheTimersTick(later);
+    require(!later.done(h), "no stand-in 2.7 s after the start");
+    later.camera->advanceClock(300'000'000);
+    require(later.waitFor([&] { return later.done(h); }) && later.result(h).base.flags == (blackFlag | resumingFlag),
+            "black at the start's limit");
+    // Once the stand-ins have begun, a write does not quiet them again.
+    Rig begun;
+    videoStream(begun, 1, 0, 640, 480, 4);
+    const auto f = begun.queue(1, 1);
+    begun.passStartQuiet();
+    require(begun.waitFor([&] { return begun.done(f); }), "black");
+    begun.setOk(1, {{UML_V4L2_CID_EXPOSURE_AUTO, UML_V4L2_EXPOSURE_MANUAL, {}},
+                    {VIRTIO_VIDEO_CAMERA_CID_EXPOSURE_NS, 100'000'000, {}}});
+    const auto g = begun.queue(1, 2);
+    require(begun.waitFor([&] { return begun.done(g); }) && begun.result(g).base.flags == (blackFlag | resumingFlag),
+            "the stand-ins go on");
+
     // A camera that was down is not given the wait: its stand-ins come at once.
     Rig down;
     videoStream(down, 1, 0, 640, 480, 4);
@@ -3616,6 +3689,69 @@ void stillStream(Rig& rig, std::uint32_t stream, std::uint32_t camera, std::uint
     }
 }
 
+// While a video is stabilized the host scales a photo up and encodes it, which the capture is charged for; a photo with a
+// RAW is not scaled and is not charged. The smallest tier's budget holds the largest of either, without RAW too.
+void testTheLargestStillsDuringAStabilizedVideoAreAdmitted()
+{
+    const uml::platform::CameraStillSize twelve {4032, 3024};
+    auto store = std::make_shared<CalibrationStore>();
+    RigOptions options;
+    options.store = store;
+    options.workingBytes = uml::platform::systemCameraStillWorkingBytesPerPixel;
+    options.turnedWorkingBytes = uml::platform::systemCameraTurnedStillWorkingBytesPerPixel;
+    options.rawStillSize = twelve;
+    {
+        Rig learner(options);
+        stillStream(learner, 1, 0, 1008, 756, 1);
+        learner.queue(1, 1);
+        learner.camera->pump(0, 0);
+        learner.step();
+        // The synthetic lens's colour data says its RAW is small; this lens's RAW is 12 MP.
+        const auto info = learner.camera->cameras()[0];
+        auto data = store->load(learner.camera->hostModel(), CalibrationStore::lensKey(info));
+        require(data.has_value(), "the lens is learned");
+        data->rawWidth = twelve.width;
+        data->rawHeight = twelve.height;
+        store->save(learner.camera->hostModel(), CalibrationStore::lensKey(info), *data);
+    }
+    const auto recording = [](Rig& rig) {
+        videoStream(rig, 1, 0, 640, 480, 2);
+        rig.queue(1, 1);
+        require(rig.camera->videoRunning(0), "a video runs, stabilized as the guest asks by default");
+        stillStream(rig, 2, 0, 4032, 3024, 1);
+    };
+    {
+        Rig rig(options);
+        recording(rig);
+        rig.create(3, 0, stillKind);
+        require(Rig::type(rig.setParams(3, VIRTIO_VIDEO_FORMAT_CAMERA_RAW16_RGGB, twelve.width, twelve.height)) ==
+                    VIRTIO_VIDEO_RESP_OK_NODATA,
+                "a 12 MP RAW");
+        rig.bump = 16 * page;  // The buffers alias: the test reads none of the pictures.
+        rig.attach(3, 1, rig.params(3).plane_formats[0].plane_size);
+        const auto raw = rig.queue(3, 1, 9, VIRTIO_VIDEO_CAMERA_QUEUE_F_GROUP_MORE);
+        const auto jpeg = rig.queue(2, 1, 9);
+        require(rig.camera->stillsTaken() == 1 && !rig.done(raw) && !rig.done(jpeg), "RAW and JPEG at 12 MP reach the platform");
+    }
+    {
+        auto costly = options;
+        costly.turnedWorkingBytes = 1000;
+        Rig rig(costly);
+        recording(rig);
+        const auto jpeg = rig.queue(2, 1);
+        require(rig.camera->stillsTaken() == 0 && rig.done(jpeg) && (rig.result(jpeg).base.flags & errorFlag),
+                "the scaled photo is charged for its encoder");
+    }
+    {
+        auto noRaw = options;
+        noRaw.use = {1, false};
+        Rig rig(noRaw);
+        recording(rig);
+        (void)rig.queue(2, 1);
+        require(rig.camera->stillsTaken() == 1, "a layout without RAW holds the largest scaled photo");
+    }
+}
+
 // The guest's camera layer answers the application's departure by closing the video stream that was lost and opening
 // another, while the application is still away. The platform session that opens for it is held, interrupted, until the
 // application is back: one close for the departure and one opening, dark frames that say why meanwhile, a still that fails
@@ -3707,6 +3843,45 @@ void testARefusedChangeLeavesTheCaptureChargedUntilItStops()
     require(!rig.camera->videoRunning(1), "the capture the refused change left is still the camera's: no second camera");
     rig.destroy(1);
     require(!rig.camera->videoRunning(0), "and the stream's end stops it, whatever the last change did");
+}
+
+// A change of the rate alone of a capture that delivers goes to the platform as one start and nothing else: the settings are
+// not applied again (the guest writes the ones for the new rate next), and the stream is not told to be resuming, so no black
+// stand-in takes the place of a picture and the first frame after the change is an ordinary one. A change of the size is
+// a restart.
+void testARateChangeOfARunningVideoIsOneStartAndNoRestart()
+{
+    using Kind = WatchedCamera::PlatformCall::Kind;
+    const auto countOf = [](const Rig& rig, Kind kind) {
+        return std::count_if(rig.watched->calls.begin(), rig.watched->calls.end(), [kind](const auto& call) { return call.kind == kind; });
+    };
+    Rig rig;
+    videoStream(rig, 1, 0, 640, 480, 4);
+    const auto first = rig.queue(1, 1);
+    rig.camera->pump(0, 1);
+    rig.step();
+    require(rig.done(first) && rig.result(first).base.flags == 0, "the capture delivers");
+    rig.watched->calls.clear();
+    const auto second = rig.queue(1, 2);
+    require(Rig::type(rig.setInterval(1, 1, 15)) == VIRTIO_VIDEO_RESP_OK_NODATA && rig.params(1).frame_rate == 15, "the rate changes");
+    require(countOf(rig, Kind::startVideo) == 1 && countOf(rig, Kind::apply) == 0, "one start, and the settings are not applied again");
+    rig.passStartQuiet();
+    letTheTimersTick(rig);
+    require(!rig.done(second), "no stand-in picture takes the place of a frame that is coming");
+    rig.camera->pump(0, 1);
+    rig.step();
+    require(rig.done(second) && rig.result(second).base.flags == 0, "the next frame is an ordinary one");
+
+    // A stream of a larger size joins: the capture restarts, with its settings applied before it, and stands in
+    // for the picture it has not yet.
+    rig.watched->calls.clear();
+    const auto third = rig.queue(1, 3);
+    videoStream(rig, 2, 0, 1280, 720, 2);
+    (void)rig.queue(2, 1);
+    require(countOf(rig, Kind::startVideo) == 1 && countOf(rig, Kind::apply) == 1, "a change of the size restarts the capture");
+    rig.passStartQuiet();
+    require(rig.waitFor([&] { return rig.done(third); }) && rig.result(third).base.flags == (blackFlag | resumingFlag),
+            "and the pictures it has not yet are black and resuming");
 }
 
 // The guest's stabilization wish reaches the platform before the video starts, so the platform programs the new video
@@ -3992,10 +4167,10 @@ void testStillsAreAdmittedInTheOrderTheyAsked()
 void testATurnedStillHoldsTheEncodersBuffersBesideItsFile()
 {
     // The budget is the 12.7 MP ceiling with no working storage and no RAW: 38.1 MB, where one 2016x1512 JPEG capture is 9.1 MB
-    // and the encoder's four bytes a pixel add 12.2 MB to a turned one.
+    // and a turned one holds its file once and the encoder's four bytes a pixel: 16.8 MB.
     const auto run = [](bool presented, std::uint32_t turnedBytes) {
         RigOptions options;
-        options.use = {1, false, 0};
+        options.use = {1, false, 0, 0};
         options.workingBytes = 0;
         options.turnedWorkingBytes = turnedBytes;
         options.frontPresentedAt90 = presented;
@@ -4005,15 +4180,77 @@ void testATurnedStillHoldsTheEncodersBuffersBesideItsFile()
         return rig.camera->stillsTaken();
     };
     require(run(true, 0) == 4, "four 9.1 MB captures fit the budget while the encoder's buffers are not counted");
-    require(run(true, 4) == 1, "a turned still's buffers are counted: one capture of 21.3 MB fits, and the rest wait");
+    require(run(true, 4) == 2, "a turned still's buffers are counted: two captures of 16.8 MB fit, and the rest wait");
     require(run(false, 4) == 4, "a camera that is not turned is charged no more");
+
+    // A file the source makes is held twice, the platform's and the device's copy: 36.6 MB at 12 MP, one at a time. At a
+    // zoom no photo asks for colour data.
+    RigOptions options;
+    options.use = {1, false, 0, 0};
+    options.workingBytes = 0;
+    Rig rig(options);
+    stillStream(rig, 1, 0, 4032, 3024, 2);
+    rig.setOk(1, {{VIRTIO_VIDEO_CAMERA_CID_ZOOM_Q16, 2 * 65536, {}}});
+    (void)rig.queue(1, 1, 101);
+    (void)rig.queue(1, 2, 102);
+    require(rig.camera->stillsTaken() == 1, "a file the source makes is held twice");
+}
+
+// While a video is stabilized the host may get a crop for a still, which it scales and encodes: the capture is charged for
+// the encoder's buffers, and it asks for no colour data, whose Bayer still would not be scaled.
+void testAStillOfAStabilizedVideoIsEncodedByTheHost()
+{
+    // As for a turned still: one 2016x1512 JPEG capture is 9.1 MB, and one the host encodes 16.8 MB.
+    const auto held = [](bool running, bool stabilized) {
+        RigOptions options;
+        options.use = {1, false, 0, 0};
+        options.workingBytes = 0;
+        options.turnedWorkingBytes = 4;
+        Rig rig(options);
+        videoStream(rig, 1, 0, 640, 480, 2);
+        rig.setOk(1, {{UML_V4L2_CID_IMAGE_STABILIZATION, stabilized ? 1 : 0, {}}});
+        if (running) rig.queue(1, 1);
+        require(rig.camera->videoRunning(0) == running);
+        stillStream(rig, 2, 0, 2016, 1512, 4);
+        // At a zoom no photo asks for colour data, so a capture is its JPEG alone.
+        rig.setOk(2, {{VIRTIO_VIDEO_CAMERA_CID_ZOOM_Q16, 2 * 65536, {}}});
+        for (unsigned index = 1; index <= 4; ++index) (void)rig.queue(2, index, 100 + index);
+        return rig.camera->stillsTaken();
+    };
+    require(held(true, true) == 2, "a stabilized video's still is charged for the encoder's buffers, and holds its file once");
+    require(held(true, false) == 4, "a video that is not stabilized is not");
+    require(held(false, true) == 4, "nor is a camera whose video does not run");
+
+    auto store = std::make_shared<CalibrationStore>();
+    RigOptions options;
+    options.store = store;
+    Rig rig(options);
+    const auto model = rig.camera->hostModel();
+    const auto key = CalibrationStore::lensKey(rig.camera->cameras()[0]);
+    videoStream(rig, 1, 0, 640, 480, 2);
+    rig.setOk(1, {{UML_V4L2_CID_IMAGE_STABILIZATION, 1, {}}});
+    rig.queue(1, 1);
+    rig.create(2, 0, stillKind);
+    require(Rig::type(rig.setParams(2, VIRTIO_VIDEO_FORMAT_CAMERA_JPEG, 1008, 756)) == VIRTIO_VIDEO_RESP_OK_NODATA, "a size");
+    const auto take = [&](std::uint32_t resource) {
+        rig.attach(2, resource, rig.params(2).plane_formats[0].plane_size);
+        const auto still = rig.queue(2, resource, 500 + resource);
+        rig.camera->pump(0, 0);
+        rig.step();
+        require(rig.done(still) && rig.result(still).base.flags == 0, "the photo is delivered");
+    };
+    take(1);
+    require(!store->load(model, key), "no colour data is asked for while the video is stabilized");
+    rig.setOk(1, {{UML_V4L2_CID_IMAGE_STABILIZATION, 0, {}}});
+    take(2);
+    require(store->load(model, key).has_value(), "and it is learned from the next photo that is not");
 }
 
 // A capture that costs more than the device admits at all is refused before it starts, and is not admitted as the first.
 void testACaptureBeyondTheWholeBudgetIsRefusedBeforeItStarts()
 {
     RigOptions options;
-    options.use = {2, false, 0};
+    options.use = {2, false, 0, 0};
     options.workingBytes = 0;
     Rig rig(options);
     // A 12 MP JPEG, and the colour data the first still of an uncalibrated lens also asks for: more than a JPEG of that size.
@@ -4358,7 +4595,7 @@ void testAStillThatFailsSaysWhy()
     // A capture that is refused before it reaches the platform says so.
     {
         RigOptions options;
-        options.use = {2, false, 0};
+        options.use = {2, false, 0, 0};
         options.workingBytes = 0;
         Rig rig(options);
         stillStream(rig, 1, 0, 4032, 3024, 1);
@@ -4938,9 +5175,11 @@ int main()
     testTheDeviceRunsOnlyTheCamerasItsUseAllows();
     testASwitchWithTheTorchOnHoldsOneCamerasFrames();
     testStillsAreAdmittedByTheBytesTheyCost();
+    testTheLargestStillsDuringAStabilizedVideoAreAdmitted();
     testAnOversizedStillFailsItsCapture();
     testAFileWithinTheGuestsBufferIsTaken();
     testARefusedChangeLeavesTheCaptureChargedUntilItStops();
+    testARateChangeOfARunningVideoIsOneStartAndNoRestart();
     testALateFrameOfAStoppedCameraIsNotKept();
     testAnExpiredCaptureStaysChargedUntilThePlatformEndsIt();
     testAWaitingCapturesTimeRunsFromItsRequest();
@@ -4949,6 +5188,7 @@ int main()
     testAResultsPayloadIsFreedBeforeTheNextCaptureStarts();
     testStillsAreAdmittedInTheOrderTheyAsked();
     testATurnedStillHoldsTheEncodersBuffersBesideItsFile();
+    testAStillOfAStabilizedVideoIsEncodedByTheHost();
     testACaptureBeyondTheWholeBudgetIsRefusedBeforeItStarts();
     testBlackPicturesHoldNothingOfTheirOwn();
     testAStillThatFailsSaysWhy();
