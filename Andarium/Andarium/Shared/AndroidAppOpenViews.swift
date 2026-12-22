@@ -155,6 +155,7 @@ struct AppOpenFailureBanner: View {
             .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(words.title.keepingTogether).noticeTitleText()
+                    .fixedSize(horizontal: false, vertical: true)
                 Text(words.text.keepingTogether)
                     .noticeBodyText()
                     .fixedSize(horizontal: false, vertical: true)
