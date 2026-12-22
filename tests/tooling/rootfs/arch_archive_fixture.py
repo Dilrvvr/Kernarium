@@ -58,6 +58,7 @@ LISTS = {
     "base": ("bash", "systemd"),
     "desktop": (),
     "fonts": (),
+    "lib32": (),
     "builder": ("cmake",),
     "first": ("systemd",),
 }

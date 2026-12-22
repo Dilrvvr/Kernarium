@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Packages of the image's base root: [core] and [extra] of the pinned Arch Linux
-# Archive day, 64-bit only. One name per line; dependencies come with them, and a
-# dependency with several providers must be named here. `packages.tsv` of an
-# image lists the closure. This is the smallest set that reaches Steam's sign-in.
+# Archive day, 64-bit; the 32-bit libraries are in `lib32.txt`. One name per line;
+# dependencies come with them, and a dependency with several providers must be
+# named here. `packages.tsv` of an image lists the closure. This is the smallest
+# set that reaches Steam's sign-in.
 
 # The system.
 filesystem

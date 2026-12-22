@@ -39,7 +39,7 @@ SHA256 = re.compile(r"^[0-9a-f]{64}$")
 FINGERPRINT = re.compile(r"^[0-9A-F]{40}$")
 # The package lists whose names make the image's root; `builder` adds only the packages the builder root
 # needs on top of them, and `first` names what is installed in a transaction before the rest.
-IMAGE_LISTS = ("base", "desktop", "fonts")
+IMAGE_LISTS = ("base", "desktop", "fonts", "lib32")
 PACKAGE_NAME = re.compile(r"[a-z0-9@_+][a-z0-9@._+-]*")
 # The Debian packages that run pacman on the build host. The host has no pacman and nothing is installed
 # on it: they are unpacked into the build's own work directory. makepkg only supplies libmakepkg, which

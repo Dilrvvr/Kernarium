@@ -7543,15 +7543,22 @@ class Omitted(unittest.TestCase):
         write(self.list, (header or self.HEADER) + "".join(row + "\n" for row in rows))
         return omitted.read(self.list)
 
-    def test_the_tracked_list_is_read_and_names_the_four_packages_with_their_plug_ins(self) -> None:
+    def test_the_tracked_list_is_read_and_names_the_packages_left_out_with_their_plug_ins(
+        self,
+    ) -> None:
         entries = omitted.read()
+        names = omitted.package_names(entries)
         self.assertEqual(
-            omitted.package_names(entries),
+            [name for name in names if not name.startswith("lib32-")],
             ["kdsoap-ws-discovery-client", "libfdk-aac", "ripgrep", "ripgrep-all"],
         )
+        # What a list names stays: only what a named 32-bit package pulls in and nothing needs leaves.
+        self.assertFalse(set(names) & set(lockfile.image_packages()))
+        self.assertIn("lib32-mesa", names)
         by_kind = {kind: [e.name for e in entries if e.kind == kind] for kind in omitted.KINDS}
         self.assertIn("usr/lib/qt6/plugins/kf6/kio/smb.so", by_kind["file"])
         self.assertIn("usr/lib/spa-0.2/bluez5/libspa-codec-bluez5-aac.so", by_kind["file"])
+        self.assertIn("usr/lib32/libdrm_intel.so.1", by_kind["file"])
         self.assertEqual(by_kind["library"], ["libKDSoapWSDiscoveryClient.so.0", "libfdk-aac.so.2"])
         self.assertTrue(all(entry.reason for entry in entries))
 

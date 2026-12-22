@@ -23,7 +23,8 @@ of its `core`, `extra` and `multilib` lists and of the `archlinux-keyring`
 package (with the five master key fingerprints it must carry), the Debian snapshot
 that supplies the four host packages running pacman, and the guest graphics
 source list (`../vulkan/sources.tsv`). [`packages/`](packages) lists the
-packages the image (`base.txt`) and its builder root (`builder.txt`) name;
+packages the image (`base.txt`, `desktop.txt`, `fonts.txt` and the 32-bit
+libraries of `lib32.txt`) and its builder root (`builder.txt`) name;
 `first.txt` names the packages a first transaction installs before the rest,
 so the install scripts of the others find systemd and a shell. The Arch Linux
 Archive and the pinned Debian snapshot are the only package sources.

@@ -10,6 +10,7 @@ judges a signature by its bytes: a signature is good only over the file whose di
 
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import io
 import os
@@ -51,7 +52,11 @@ COMMANDS = (
     "agetty blkid e2fsck gamescope getent ldconfig ldd locale-gen mkfs.ext4 mount mountpoint passwd pgrep "
     "python3 runuser sudo systemctl timeout udevadm useradd usermod Xwayland xwininfo"
 ).split()
-EXTRACT = "usr/include/* usr/share/man/* usr/share/info/* usr/share/gtk-doc/*"
+EXTRACT = (
+    "usr/include/* usr/share/man/* usr/share/info/* usr/share/gtk-doc/* usr/bin/*-32 usr/lib32/*.a"
+    " usr/lib32/libgo.so* usr/lib32/libgphobos.so* usr/lib32/libgdruntime.so* usr/lib32/libgfortran.so*"
+    " usr/lib32/libquadmath.so* usr/lib32/libobjc.so* usr/lib32/lib*san.so*"
+)
 
 STUBS = {
     "sudo": """#!/bin/sh
@@ -581,6 +586,42 @@ class PrepareBase(PrepareBaseHarness):
         # The shipped root leaves out what only a build reads; the builder root keeps it.
         self.assertIn(f"NoExtract = {EXTRACT}", self.config("base"))
         self.assertFalse([line for line in self.config("builder") if line.startswith("NoExtract")])
+
+    def test_the_base_root_keeps_the_32_bit_libraries_a_program_can_load(self) -> None:
+        self.assertEqual(self.run_script().returncode, 0)
+        line = next(line for line in self.config("base") if line.startswith("NoExtract"))
+        patterns = line.partition(" = ")[2].split()
+
+        def left_out(path: str) -> bool:
+            # pacman matches a pattern as fnmatch does without FNM_PATHNAME, so `*` crosses `/`.
+            return any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns)
+
+        for name in (
+            "libgo.so.25",
+            "libgphobos.so.7",
+            "libgdruntime.so.7",
+            "libgfortran.so.5",
+            "libquadmath.so.0",
+            "libobjc.so.4",
+            "libasan.so.8",
+            "libubsan.so.1",
+            "libc.a",
+        ):
+            with self.subTest(left=name):
+                self.assertTrue(left_out(f"usr/lib32/{name}"))
+        for path in (
+            "usr/lib32/libgomp.so.1",
+            "usr/lib32/libgcc_s.so.1",
+            "usr/lib32/libstdc++.so.6",
+            "usr/lib32/libatomic.so.1",
+            "usr/lib32/ld-linux.so.2",
+            "usr/lib32/gconv/EUC-JP.so",
+            "usr/lib/libgfortran.so.5",
+            "usr/bin/bash",
+        ):
+            with self.subTest(kept=path):
+                self.assertFalse(left_out(path))
+        self.assertTrue(left_out("usr/bin/fc-cache-32"))
 
     def test_a_package_the_cache_lacks_or_a_missing_signature_is_refused_before_pacman_runs(
         self,
