@@ -141,6 +141,13 @@ struct ExposureWrite {
     return exposureModeChanged(held, wanted, applied, force) || exposureBiasChanged(held, wanted, applied, force);
 }
 
+// Whether a write switches the torch, which changes the light on the scene: an automatic exposure follows it, though nothing
+// of the exposure is written (ExposureTracker::configured).
+[[nodiscard]] inline bool torchSwitched(const CameraSettings& held, const CameraSettings& wanted, bool applied) noexcept
+{
+    return applied && wanted.torch != held.torch;
+}
+
 // What a frame was exposed with: a time in nanoseconds and a sensitivity. Zero is a reading not given.
 struct ExposureReading {
     std::uint64_t nanoseconds {};
@@ -319,9 +326,10 @@ struct ExposureDecision {
 //     asked wherever they agree with it within the device's steps.
 //   - A locked or an automatic exposure is settled when the device has stopped adjusting and its readings have been at rest
 //     (RestingRun) after the sync time. Until then it is searching and nothing is latched. A device that goes on saying it
-//     adjusts past the wait, with its readings at rest, has settled too. An automatic exposure after a manual one, or of
-//     a camera just opened or configured anew, is not at rest in its first `passOverNanoseconds`: the device may not have
-//     begun to move it. A lock latches the exposure
+//     adjusts past the wait, with its readings at rest, has settled too. An automatic exposure written after another one
+//     (a manual one, a lock, a bias or a region) is not at rest in the first `passOverNanoseconds` from the sync time, and
+//     that of a camera just opened or configured anew, or whose torch was switched, in as long from the first frame
+//     delivered: the device may not have begun to move it. A lock latches the exposure
 //     at the first settled frame and holds it for the life of the target: a frame taken while an output is added, or a
 //     sensor step of a few percent, is the same lock's. A lock that comes with a bias moves the locked exposure by it (the
 //     device does not say it adjusts under a lock): it is settled only where the readings have reached the exposure the bias
@@ -387,17 +395,18 @@ public:
         return callLocked();
     }
 
-    // The camera was opened, or its streams configured anew: an automatic exposure may move again before the device says
-    // that it adjusts, so it is waited for afresh and the frames of the next `passOverNanoseconds` settle nothing.
+    // The camera was opened, its streams configured anew, or its torch switched: an automatic exposure may move again before
+    // the device says that it adjusts, so it is waited for afresh, and the frames of `passOverNanoseconds` from the first
+    // that is delivered settle nothing (a session takes longer than that to start).
     void configured(std::uint64_t nowNanoseconds)
     {
         std::lock_guard lock(mutex_);
         if (targets_.empty() || targets_.back().kind != CameraExposureMode::continuousAuto) return;
         Target& latest = targets_.back();
         latest.settled = false;
-        latest.rest.end();
         latest.waitFrom = nowNanoseconds;
-        latest.restFrom = nowNanoseconds + passOverNanoseconds;
+        latest.opened = true;
+        latest.openedAt.reset();
         adjusting_.end();
     }
 
@@ -517,7 +526,8 @@ private:
         CameraExposureMode kind {CameraExposureMode::continuousAuto};
         std::uint64_t writtenAt {};
         std::uint64_t waitFrom {};    // the time the wait is bounded from: when written, or configured anew
-        std::uint64_t restFrom {};    // no frame before this one is of an exposure at rest
+        bool opened {};               // configured anew: no frame of `passOverNanoseconds` from the first delivered is at rest
+        std::optional<std::uint64_t> openedAt;  // the time of that frame
         bool passOver {};             // nor one of the first `passOverNanoseconds` from the sync time
         std::vector<Ticket> pending;  // the calls not answered
         unsigned answered {};         // the calls answered with a sync time
@@ -539,11 +549,13 @@ private:
         target.kind = kind;
         target.writtenAt = target.waitFrom = nowNanoseconds;
         target.asked = asked;
-        // From manual to automatic, or again before an automatic exposure that was passing over has settled.
-        target.passOver = kind == CameraExposureMode::continuousAuto && !targets_.empty() &&
-                          (targets_.back().kind == CameraExposureMode::manual || (targets_.back().passOver && !targets_.back().settled));
-        if (kind == CameraExposureMode::continuousAuto && !targets_.empty() && !targets_.back().settled)
-            target.restFrom = targets_.back().restFrom;
+        // An automatic exposure written after another one is one the device has yet to move to.
+        target.passOver = kind == CameraExposureMode::continuousAuto && !targets_.empty();
+        // A write before a configuration's frames have settled goes on passing them over.
+        if (kind == CameraExposureMode::continuousAuto && !targets_.empty() && !targets_.back().settled) {
+            target.opened = targets_.back().opened;
+            target.openedAt = targets_.back().openedAt;
+        }
         // The exposure the device held settled before this write: what a bias that comes with it moves from.
         target.baseline = lastSettled_;
         targets_.push_back(std::move(target));
@@ -573,6 +585,7 @@ private:
             return decided(in, current, in.deviceAdjusting && !adjustingPastBound(in, current) ? CameraControlState::searching : rest);
         }
         Target& latest = targets_.back();
+        if (latest.opened && !latest.openedAt) latest.openedAt = in.captureNanoseconds.value_or(in.nowNanoseconds);
         // Frames the target has not reached are of the old setting: nothing of the target is stated for them, and they
         // settle nothing, whatever the device already says. A frame before the sync time that the device gave is of the
         // old setting at any age: the wait ends for a call that is not answered, never for a frame it is answered ahead of.
@@ -698,14 +711,18 @@ private:
         return reading;
     }
 
+    // Whether `at` is short of `passOverNanoseconds` after `from`, told without a sum (which would wrap near the end of the
+    // count).
+    static bool passedOver(std::uint64_t from, std::uint64_t at) noexcept { return at < from || at - from < passOverNanoseconds; }
+
     // Adds a frame's reading to the target's run; whether it is at rest, or the wait has run out (a scene that flickers
     // does not hold the state back for ever).
     static bool settle(Target& target, const ExposureFrameInput& in, ExposureReading current, bool givenUp) noexcept
     {
         const std::uint64_t at = in.captureNanoseconds.value_or(in.nowNanoseconds);
         // Still short of the exposure the bias moves to, or too early to be at rest: the run does not begin.
-        if (!movedTo(target, current) || at < target.restFrom ||
-            (target.passOver && at >= target.sync && at - target.sync < passOverNanoseconds)) {
+        if (!movedTo(target, current) || (target.openedAt && passedOver(*target.openedAt, at)) ||
+            (target.passOver && passedOver(target.sync, at))) {
             target.rest.end();
             return givenUp;
         }

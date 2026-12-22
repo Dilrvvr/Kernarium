@@ -708,8 +708,12 @@ wait).
   is not asked for. Without VoiceOver a
   slide up or down on it presses the key
   device's volume key, a step for each stretch of the slide, and Android shows
-  its own volume panel (`KeyBarSlide`). Overview reaches Android through the
-  shell until the system image maps `KEY_APPSELECT` (`KeyBar.overviewByKey`).
+  its own volume panel (`KeyBarSlide`). While nothing plays, Android drops the
+  keys that come as its panel does, so the slide shows the panel first and
+  sends its steps once Android takes them; while something plays they go as the
+  slide counts them (`KeyBarSlidePacer`). The bar does not rise with the iOS
+  keyboard, and a key under the keyboard or the text message bar leaves the
+  accessibility tree (`KeyBar.isCovered`).
   When the bar first shows after a boot, one shell exchange records the attempt
   in a setting of Android's own and then switches Android to gesture navigation.
   It switches once: it acts only on answers it understood, only a refusal is

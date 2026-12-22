@@ -855,6 +855,21 @@ void aQuestionThatFollowedAnAliasIsNotChecked()
 	}
 }
 
+/* The root always exists and has no address of its own. */
+void theRootNameIsNotChecked()
+{
+	for (const std::uint16_t type : {dns::type_a, dns::type_aaaa}) {
+		auto question = questionOf(type, dns::class_in);
+		question.name = wire(".");
+		require(dns::sibling_query_type(question, 0,
+						dns::rcode_noerror) == 0);
+		/* A name of one label is a name like any other. */
+		question.name = wire("a.");
+		require(dns::sibling_query_type(question, 0,
+						dns::rcode_noerror) != 0);
+	}
+}
+
 void onlyAnAnswerWithoutAnErrorCodeIsChecked()
 {
 	for (const std::uint16_t code :
@@ -912,5 +927,6 @@ int main()
 	onlyAnAddressQuestionInClassInIsChecked();
 	aQuestionThatFollowedAnAliasIsNotChecked();
 	onlyAnAnswerWithoutAnErrorCodeIsChecked();
+	theRootNameIsNotChecked();
 	return EXIT_SUCCESS;
 }

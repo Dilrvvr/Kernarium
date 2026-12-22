@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 import Foundation
+import os
 import Testing
 @testable import AndariumCore
 
@@ -40,7 +41,11 @@ private enum NeedShape: Int, CaseIterable {
     /// a housing display's whole screen with a smaller top piece (the strip of the scene getting shorter).
     case C, Cb, I, W, O, Cs
 
-    var payload: EdgesPayload {
+    var payload: EdgesPayload { Self.payloads[rawValue] }
+
+    private static let payloads = allCases.map(\.stated)
+
+    private var stated: EdgesPayload {
         func body(top: EdgesBody.Top? = nil, band: EdgesBody.Band? = nil, rt: Int, rb: Int) -> EdgesPayload {
             .shape(EdgesBody(top: top, band: band, topRadius: rt, bottomRadius: rb, padding: 1))
         }
@@ -287,7 +292,30 @@ private struct LinkWorld {
     }
 }
 
+/// The states a search has seen, in parts that several threads fill at once.
+private final class SeenStates: Sendable {
+    private let parts: [OSAllocatedUnfairLock<Set<UInt64>>]
+
+    init(_ seen: Set<UInt64>) {
+        parts = (0..<256).map { _ in OSAllocatedUnfairLock(initialState: []) }
+        for key in seen { _ = insert(key) }
+    }
+
+    /// Whether the state was not seen before.
+    func insert(_ key: UInt64) -> Bool {
+        parts[Int(truncatingIfNeeded: (key &* 0x9e37_79b9_7f4a_7c15) >> 56)].withLock { $0.insert(key).inserted }
+    }
+
+    var count: Int { parts.reduce(0) { $0 + $1.withLock(\.count) } }
+}
+
 private struct LinkSearch {
+    /// How many states are followed at once. More threads end the search sooner, but the search on every core took 2.6 times the
+    /// processor time of four threads, which the other tests then lack.
+    static let threads = 4
+    /// How many of the states still to follow the threads are given at a time, the newest first: what waits then stays
+    /// near what one thread's search holds. A search level by level holds several times as much.
+    static let batch = 4096
     var failures: [String: Int] = [:]
     var examples: [String: String] = [:]
     var only: String?
@@ -682,6 +710,57 @@ private struct LinkSearch {
         return seen.count
     }
 
+    /// Follows every event from one state; returns 1 if the state does not converge.
+    private mutating func expand(_ w0: LinkWorld, isNew: (UInt64) -> Bool, into next: inout [LinkWorld]) -> Int {
+        var stuck = 0
+        if only == nil || only == "I10 ", let why = converges(w0) {
+            stuck = 1
+            check(false, "I10 does not converge", why)
+        }
+        for e in events {
+            guard let w = step(w0, e) else { continue }
+            transitions += 1
+            invariants(w0, e, w)
+            if let stopAfter, failures.count >= stopAfter { break }
+            if isNew(w.key) { next.append(w) }
+        }
+        return stuck
+    }
+
+    /// Follows every event from every state of `from`, on several threads, and appends the states first seen there to
+    /// `found`. The states and the transitions of a search do not depend on the order in which its states are taken.
+    private mutating func expandBatch(_ from: [LinkWorld], _ states: SeenStates, into found: inout [LinkWorld]) -> Int {
+        let parts = min(max(from.count / 256, 1), 4 * Self.threads)
+        var worker = self
+        worker.failures = [:]
+        worker.examples = [:]
+        worker.transitions = 0
+        let start = worker
+        let done = OSAllocatedUnfairLock(initialState: [(search: LinkSearch, next: [LinkWorld], stuck: Int)]())
+        let nextPart = OSAllocatedUnfairLock(initialState: 0)
+        DispatchQueue.concurrentPerform(iterations: min(parts, Self.threads)) { _ in
+            var search = start
+            var next: [LinkWorld] = []
+            var stuck = 0
+            while case let part = nextPart.withLock({ part in defer { part += 1 }; return part }), part < parts {
+                for i in (from.count * part / parts)..<(from.count * (part + 1) / parts) {
+                    stuck += search.expand(from[i], isNew: states.insert, into: &next)
+                }
+            }
+            let result = (search: search, next: next, stuck: stuck)
+            done.withLock { $0.append(result) }
+        }
+        var stuck = 0
+        for part in done.withLock({ $0 }) {
+            transitions += part.search.transitions
+            failures.merge(part.search.failures, uniquingKeysWith: +)
+            examples.merge(part.search.examples) { first, _ in first }
+            found += part.next
+            stuck += part.stuck
+        }
+        return stuck
+    }
+
     /// Runs the search; returns the numbers and the failures.
     mutating func run() -> (states: Int, transitions: Int, stuck: Int) {
         var totalStates = 0, totalStuck = 0
@@ -705,20 +784,21 @@ private struct LinkSearch {
                     if seen.insert(told.key).inserted { stack.append(told) }
                 }
             }
-            while let w0 = stack.popLast() {
-                if only == nil || only == "I10 ", let why = converges(w0) {
-                    totalStuck += 1
-                    check(false, "I10 does not converge", why)
+            guard stopAfter == nil else {
+                while let w0 = stack.popLast() {
+                    totalStuck += expand(w0, isNew: { seen.insert($0).inserted }, into: &stack)
+                    if failures.count >= stopAfter! { return (totalStates + seen.count, transitions, totalStuck) }
                 }
-                for e in events {
-                    guard let w = step(w0, e) else { continue }
-                    transitions += 1
-                    invariants(w0, e, w)
-                    if let stopAfter, failures.count >= stopAfter { return (totalStates + seen.count, transitions, totalStuck) }
-                    if seen.insert(w.key).inserted { stack.append(w) }
-                }
+                totalStates += seen.count
+                continue
             }
-            totalStates += seen.count
+            let states = SeenStates(seen)
+            while !stack.isEmpty {
+                let from = Array(stack.suffix(Self.batch))
+                stack.removeLast(from.count)
+                totalStuck += expandBatch(from, states, into: &stack)
+            }
+            totalStates += states.count
         }
         if !full { totalStates += afterTheLoss(depth: Self.afterTheLossDepth) }
         return (totalStates, transitions, totalStuck)

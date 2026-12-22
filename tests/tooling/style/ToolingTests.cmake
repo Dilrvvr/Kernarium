@@ -47,11 +47,18 @@ uml_add_tooling_test(NAME style-apple-metadata-fixtures
     WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" TIMEOUT 30
 )
 
+uml_add_tooling_shards(
+    NAME style-runner-formatting-fixtures
+    SCRIPT "${CMAKE_CURRENT_LIST_DIR}/test_style_formatting.py"
+    COUNT 3
+    ARGS --build-dir "${CMAKE_BINARY_DIR}"
+    TIMEOUT 120
+)
+
 foreach(
     _fixture
     IN
     ITEMS
-        runner-formatting-fixtures
         runner-lint-fixtures
         runner-lint-rekey-fixtures
         runner-lint-sweep-fixtures
@@ -59,14 +66,10 @@ foreach(
         reformat-branch-fixture
         workflow-isolation
 )
-    set(_fixture_timeout 55)
-    if(_fixture STREQUAL "runner-formatting-fixtures")
-        set(_fixture_timeout 120)
-    endif()
     uml_add_tooling_test(NAME style-${_fixture}
         COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_LIST_DIR}/test_style.py" "${_fixture}"
             "${CMAKE_BINARY_DIR}"
-        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" TIMEOUT ${_fixture_timeout}
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" TIMEOUT 55
     )
 endforeach()

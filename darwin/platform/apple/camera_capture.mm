@@ -1496,6 +1496,8 @@ public:
             else if (!settings.torch && device.torchMode != AVCaptureTorchModeOff)
                 device.torchMode = AVCaptureTorchModeOff;
         });
+        // The light on the scene changes: an automatic exposure follows it, though nothing of it was written.
+        if (info.torch && torchSwitched(running.settings, settings, running.applied)) entry.exposureTracker->configured(settleNow());
 #else
         (void)entry;
 #endif
@@ -2878,7 +2880,8 @@ private:
         refusals_.reset(camera);
         // Durations that were not known are written again, so are the settings the shorter ones may have cut.
         if (running.timingWritten() && running.applied) applyOnQueue(camera, running.settings, true);
-        entry.exposureTracker->configured(settleNow());
+        // A change of the rate alone leaves the exposure as it is.
+        if (sizeChanges) entry.exposureTracker->configured(settleNow());
         return true;
     }
 
