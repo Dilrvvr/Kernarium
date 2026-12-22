@@ -39,6 +39,7 @@ input	tools/rootfs/steam-x86_64/omitted.py	applies and checks that list
 input	tools/rootfs/steam-x86_64/overlay	the files the image carries
 input	tools/rootfs/steam-x86_64/packages	the Arch package lists of the image and its builder
 input	tools/rootfs/steam-x86_64/prepare-base.sh	builds the Arch roots from the pinned package files
+input	tools/rootfs/steam-x86_64/package_files.py	the files of the pinned packages the audit compares the tree with
 input	tools/rootfs/steam-x86_64/prepare-inputs.py	fetches and verifies the build's inputs
 input	tools/rootfs/steam-x86_64/provenance.py	writes the provenance the release carries
 input	tools/rootfs/steam-x86_64/publish-release.py	writes the manifest fields and assembles the release

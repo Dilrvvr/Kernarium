@@ -31,6 +31,7 @@ sys.path.insert(0, str(OVERLAY / "usr/local/libexec"))
 import steam_inputs as lockfile  # noqa: E402
 import licences  # noqa: E402
 import omitted  # noqa: E402
+import package_files  # noqa: E402
 import kernarium_system  # noqa: E402
 
 ELF_MACHINES = {3: "I386", 62: "AMD64", 183: "AArch64"}
@@ -117,6 +118,14 @@ USER_VAR = ("log", "cache", "tmp", "spool", "lib/systemd", "lib/private", "lib/d
 # The overlay's settings that turn a Vulkan layer off for the programs of Steam's own UI.
 VULKAN_LOADER_SETTINGS = "etc/vulkan/loader_settings.d/vk_loader_settings.json"
 
+# The files of a package that installing the roots and build.sh rewrite: the accounts and shells it makes, the
+# locales it generates and the files the guest's boot reads. Every other file of a package is the package's own.
+BUILD_EDITS = (
+    "etc/fstab", "etc/group", "etc/gshadow", "etc/hosts", "etc/locale.gen", "etc/passwd", "etc/resolv.conf",
+    "etc/shadow", "etc/shells", "etc/subgid", "etc/subuid",
+)
+# What the installation generates below /usr/lib32, which holds nothing else that no package or runtime carries.
+LIB32_GENERATED = ("usr/lib32/gconv/gconv-modules.cache",)
 # The setuid and setgid files Arch's packages ship, with their modes: any other is refused.
 PRIVILEGED = {
     "usr/bin/chage": 0o4755, "usr/bin/chfn": 0o4755, "usr/bin/chsh": 0o4755, "usr/bin/gpasswd": 0o4755,
@@ -704,8 +713,8 @@ def check_relay(root: Path) -> None:
         raise RuntimeError("the controller relay must be executable by its service user")
 
 
-def packaged_paths(root: Path) -> set[str]:
-    """Every path the installed packages list, with each parent directory resolved through the image's own links."""
+def resolver(root: Path):
+    """A function that resolves the parent directories of a path below `root` through the image's own links."""
     links: dict[tuple[str, ...], tuple[bool, list[str]] | None] = {}
 
     def link(directory: tuple[str, ...]) -> tuple[bool, list[str]] | None:
@@ -743,6 +752,12 @@ def packaged_paths(root: Path) -> set[str]:
             pending = [*components, *pending]
         return "/".join([*done, leaf])
 
+    return resolve
+
+
+def packaged_paths(root: Path) -> set[str]:
+    """Every path the installed packages list, with each parent directory resolved through the image's own links."""
+    resolve = resolver(root)
     paths: set[str] = set()
     try:
         packages = licences.installed_database(root)
@@ -825,6 +840,45 @@ def check_runtime(root: Path, relative: str, architecture: str) -> dict:
     return recorded
 
 
+def check_package_files(root: Path, files: package_files.Files, records: list[dict]) -> None:
+    """The tree holds the files of the pinned packages as they are (`files`): each of them, and no other that a
+    package's database entry names or that lies below /usr/lib32. What the overlay, the Vulkan runtimes (`records`)
+    and the installation (`BUILD_EDITS`) put in a package's place is theirs."""
+    resolve = resolver(root)
+    pinned = {resolve(path): entry for path, entry in files.items()}
+    runtimes = {path.lstrip("/") for recorded in records
+                for path in (*(record["path"] for record in recorded["installed_files"]), *recorded["symlinks"])}
+    replaced = runtimes | set(BUILD_EDITS)
+    replaced |= {path.relative_to(OVERLAY).as_posix() for path in OVERLAY.rglob("*") if not path.is_dir()}
+    for relative, (kind, value) in sorted(pinned.items()):
+        path = root / relative
+        if not os.path.lexists(path):
+            raise RuntimeError(f"a file of the pinned packages is missing: /{relative}")
+        if relative in replaced:
+            continue
+        if kind == "link":
+            same = path.is_symlink() and os.readlink(path) == value
+        else:
+            same = stat.S_ISREG(path.lstat().st_mode) and lockfile.sha256_file(path) == value
+        if not same:
+            raise RuntimeError(f"a file differs from its pinned package: /{relative}")
+    accounted = set(pinned) | replaced
+
+    def stray(relative: str) -> bool:
+        path = root / relative
+        return relative not in accounted and os.path.lexists(path) and not stat.S_ISDIR(path.lstat().st_mode)
+
+    listed = {resolve(line) for package in licences.installed_database(root) for line in package.files}
+    if strays := sorted(path for path in listed - {None} if stray(path)):
+        raise RuntimeError(f"the package database names files the pinned packages do not carry: {strays[:5]}")
+    below = [Path(directory, name).relative_to(root).as_posix()
+             for directory, directories, names in os.walk(root / LIB32, followlinks=False)
+             for name in (*names, *directories)]
+    if strays := sorted(path for path in below if path not in LIB32_GENERATED and stray(path)):
+        raise RuntimeError(f"files below /{LIB32} that neither the pinned packages nor the i386 runtime carry: "
+                           f"{strays[:5]}")
+
+
 def unaccounted_programs(root: Path, records: list[dict]) -> list[str]:
     """Regular files that are programs or libraries (ELF or executable, anywhere), or that sit in a program
     directory, and that no package, the tracked overlay, a Vulkan runtime's record or the build's own
@@ -899,8 +953,9 @@ def check_omitted(root: Path, elf_files: list[str]) -> None:
         raise RuntimeError(str(error)) from error
 
 
-def inventory(root: Path) -> list[tuple[str, str, str]]:
-    """Audit the system tree; return the rows of the binary inventory."""
+def inventory(root: Path, files: package_files.Files) -> list[tuple[str, str, str]]:
+    """Audit the system tree against the files of the pinned packages (`files`); return the rows of the binary
+    inventory."""
     observed = walk_elf(root)
     entries = [(relative, "ELF", machine) for relative, machine in observed.items()]
     check_omitted(root, sorted(observed))
@@ -934,6 +989,7 @@ def inventory(root: Path) -> list[tuple[str, str, str]]:
     except ValueError as error:
         raise RuntimeError(str(error)) from error
     check_lib32(root, observed, second)
+    check_package_files(root, files, [recorded, second])
     strays = unaccounted_programs(root, [recorded, second])
     if strays:
         raise RuntimeError(f"programs or libraries that no package, overlay file or build output accounts for: {strays[:5]}")
@@ -966,6 +1022,8 @@ def write_receipt(path: Path, image: Path, expected_sha256: str, output: Path, b
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True, type=Path, help="the system image's tree")
+    parser.add_argument("--inputs", required=True, type=Path,
+                        help="the prepared inputs, whose package files the tree's files are compared with")
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--sealed-image", type=Path,
                         help="the sealed image the tree was extracted from; with --sealed-image-sha256, "
@@ -978,7 +1036,7 @@ def main() -> None:
     if any(receipt_options) and not all(receipt_options):
         parser.error("--sealed-image, --sealed-image-sha256, --extractor and --receipt go together")
     root = args.root.resolve(strict=True)
-    entries = inventory(root)
+    entries = inventory(root, package_files.expected(args.inputs))
     args.output.write_text("path\tformat\tarchitecture\n" + "".join("\t".join(row) + "\n" for row in entries))
     if args.receipt:
         write_receipt(args.receipt, args.sealed_image, args.sealed_image_sha256, args.output, len(entries),

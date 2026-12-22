@@ -492,7 +492,8 @@ def prepare_inputs(root: Path, lock: dict, policy: str, descriptor: int, *, fetc
     (root / "first.pkgs").write_text("".join(
         f"{item.package.filename}\n" for item in selection if item.package.name in first))
     environment = {**os.environ, "ARCH_VERIFY_TIME": str(lockfile.arch_verify_time(lock)),
-                   "ARCH_MASTER_KEYS": " ".join(lock["arch_keyring"]["master_keys"])}
+                   "ARCH_MASTER_KEYS": " ".join(lock["arch_keyring"]["master_keys"]),
+                   "ARCH_NOT_UNPACKED": " ".join(lockfile.NOT_UNPACKED)}
     # The root builder keeps the lock if this process exits before it does.
     subprocess.run(["bash", str(HERE / "prepare-base.sh"), str(root), policy, *host_arguments(lock)], check=True,
                    pass_fds=(descriptor,), env=environment)

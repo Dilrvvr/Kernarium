@@ -7,7 +7,9 @@
 # Usage: prepare-base.sh INPUTS POLICY SHA256:DEB...
 # The environment names what the lock pins: ARCH_VERIFY_TIME (the epoch second
 # at which every signature is judged) and ARCH_MASTER_KEYS (the five master key
-# fingerprints). base.pkgs and builder.pkgs in INPUTS list the package files.
+# fingerprints); and ARCH_NOT_UNPACKED, what the base root leaves out
+# (steam_inputs.NOT_UNPACKED). base.pkgs and builder.pkgs in INPUTS list the
+# package files.
 # Each SHA256:DEB names one Debian package of INPUTS/host by the digest the lock
 # pins for it: prepare-inputs.py verified exactly those files, and nothing else
 # in INPUTS/host is read.
@@ -15,7 +17,7 @@ set -euo pipefail
 inputs=$1
 policy=$2
 shift 2
-: "${ARCH_VERIFY_TIME:?}" "${ARCH_MASTER_KEYS:?}"
+: "${ARCH_VERIFY_TIME:?}" "${ARCH_MASTER_KEYS:?}" "${ARCH_NOT_UNPACKED:?}"
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 base=$inputs/base-root
 builder=$inputs/builder-root
@@ -247,13 +249,7 @@ if [ "$(cat "$inputs/.base-policy" 2>/dev/null)" = "$policy" ] && intact .base-s
 	printf '%s\n' 'prepare-base.sh: the base root of this lock is already built'
 else
 	rm -f "$inputs/.base-policy" "$inputs/.base-sums" "$inputs/base.tar.zst" "$inputs/base.packages.tsv"
-	# Headers, manuals and documentation of the libraries are build-time matter: the builder root has them. No
-	# 32-bit program of the image needs the 32-bit tools beside the 64-bit ones, the 32-bit static libraries or
-	# the 32-bit gcc runtimes of languages and sanitizers that no compiler in the image produces.
-	unpacked='usr/include/* usr/share/man/* usr/share/info/* usr/share/gtk-doc/* usr/bin/*-32 usr/lib32/*.a'
-	unpacked+=' usr/lib32/libgo.so* usr/lib32/libgphobos.so* usr/lib32/libgdruntime.so* usr/lib32/libgfortran.so*'
-	unpacked+=' usr/lib32/libquadmath.so* usr/lib32/libobjc.so* usr/lib32/lib*san.so*'
-	install_root "$base" "$inputs/base.pkgs" "$unpacked"
+	install_root "$base" "$inputs/base.pkgs" "$ARCH_NOT_UNPACKED"
 	check_base_commands "$base"
 	seal_root "$base" "$inputs/base.packages.tsv"
 	sudo -n tar --zstd --xattrs --xattrs-include='*' --numeric-owner -cf "$inputs/base.tar.zst.partial" -C "$base" .

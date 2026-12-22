@@ -40,6 +40,16 @@ FINGERPRINT = re.compile(r"^[0-9A-F]{40}$")
 # The package lists whose names make the image's root; `builder` adds only the packages the builder root
 # needs on top of them, and `first` names what is installed in a transaction before the rest.
 IMAGE_LISTS = ("base", "desktop", "fonts", "lib32")
+# What pacman does not unpack into the shipped root (prepare-base.sh gives it as NoExtract), and so what the audit
+# does not expect of the pinned packages. Headers, manuals and documentation of the libraries are build-time matter:
+# the builder root has them. No 32-bit program of the image needs the 32-bit tools beside the 64-bit ones, the
+# 32-bit static libraries or the 32-bit gcc runtimes of languages and sanitizers that no compiler in the image
+# produces. pacman matches these as fnmatch does without FNM_PATHNAME: `*` crosses `/`.
+NOT_UNPACKED = (
+    "usr/include/*", "usr/share/man/*", "usr/share/info/*", "usr/share/gtk-doc/*", "usr/bin/*-32", "usr/lib32/*.a",
+    "usr/lib32/libgo.so*", "usr/lib32/libgphobos.so*", "usr/lib32/libgdruntime.so*", "usr/lib32/libgfortran.so*",
+    "usr/lib32/libquadmath.so*", "usr/lib32/libobjc.so*", "usr/lib32/lib*san.so*",
+)
 PACKAGE_NAME = re.compile(r"[a-z0-9@_+][a-z0-9@._+-]*")
 # The Debian packages that run pacman on the build host. The host has no pacman and nothing is installed
 # on it: they are unpacked into the build's own work directory. makepkg only supplies libmakepkg, which

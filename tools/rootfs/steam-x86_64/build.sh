@@ -255,7 +255,8 @@ stage=$staging_dir
 mkdir -p "$stage/common" "$stage/variants"
 # The tree is audited before it is sealed (a failure costs no sealing) and again,
 # below, as extracted from each sealed file.
-sudo -n python3 -B "$here/verify-image.py" --root "$root" --output "$stage/common/binaries.tsv"
+sudo -n python3 -B "$here/verify-image.py" --root "$root" --inputs "$inputs" \
+	--output "$stage/common/binaries.tsv"
 python3 -B "$here/licences.py" --root "$root" --write-packages "$stage/common/packages.tsv"
 python3 -B "$here/licences.py" --root "$root" --packages "$stage/common/packages.tsv" \
 	--output "$stage/common/licences.tsv" --copyrights "$stage/common/copyrights.tar.gz" \
@@ -289,7 +290,8 @@ audit_sealed_image()
 		tail -n 5 "$work_dir/extract.log" >&2
 		fail "the sealed image could not be extracted: $image"
 	}
-	sudo -n python3 -B "$here/verify-image.py" --root "$extraction" --output "$work_dir/sealed-binaries.tsv" \
+	sudo -n python3 -B "$here/verify-image.py" --root "$extraction" --inputs "$inputs" \
+		--output "$work_dir/sealed-binaries.tsv" \
 		--sealed-image "$image" --sealed-image-sha256 "$before" --extractor "$extractor" --receipt "$receipt"
 	cmp -s "$work_dir/sealed-binaries.tsv" "$stage/common/binaries.tsv" ||
 		fail "the sealed image's binary inventory differs from the tree's: $image"

@@ -27,7 +27,9 @@ __import__("sys").dont_write_bytecode = True
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.append(str(ROOT / "tests/tooling/kernarium"))
+sys.path.append(str(ROOT / "tools/rootfs/steam-x86_64"))
 import automation_shards  # noqa: E402
+import steam_inputs as lockfile  # noqa: E402
 
 SCRIPT = ROOT / "tools/rootfs/steam-x86_64/prepare-base.sh"
 POLICY = "a" * 64
@@ -385,6 +387,7 @@ class PrepareBaseHarness(unittest.TestCase):
             STUB_COMMANDS=" ".join(COMMANDS),
             ARCH_VERIFY_TIME=VERIFY_TIME,
             ARCH_MASTER_KEYS=" ".join(MASTER_KEYS),
+            ARCH_NOT_UNPACKED=" ".join(lockfile.NOT_UNPACKED),
         )
         for name, value in (environment or {}).items():
             if value is None:
@@ -557,6 +560,12 @@ class PrepareBase(PrepareBaseHarness):
         result = self.run_script(environment={"ARCH_MASTER_KEYS": None})
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("ARCH_MASTER_KEYS", result.stderr)
+        self.assertEqual(self.log_lines(), [])
+
+    def test_what_the_base_root_leaves_out_is_required(self) -> None:
+        result = self.run_script(environment={"ARCH_NOT_UNPACKED": None})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ARCH_NOT_UNPACKED", result.stderr)
         self.assertEqual(self.log_lines(), [])
 
     def test_the_package_manager_is_configured_for_the_root_and_requires_every_signature(

@@ -315,6 +315,28 @@ def write_package(
     return directory
 
 
+def pinned_files(root: Path) -> dict[str, tuple[str, str]]:
+    """What the pinned packages of a fixture tree carry: each file and link its package database names, as the
+    tree now holds it. A test of the comparison takes this before it changes the tree."""
+    try:
+        packages = licences.installed_database(root)
+    except ValueError:
+        return {}  # The audit refuses the database itself.
+    files = {}
+    resolve = image.resolver(root)
+    for package in packages:
+        for listed in package.files:
+            relative = resolve(listed)
+            if relative is None:
+                continue
+            path = root / relative
+            if path.is_symlink():
+                files[relative] = ("link", os.readlink(path))
+            elif path.is_file():
+                files[relative] = ("file", hashlib.sha256(path.read_bytes()).hexdigest())
+    return files
+
+
 def add_listed(root: Path, *relatives: str) -> None:
     """Make the fixture package own more paths (its `files` ends with its %FILES% section)."""
     with (root / "var/lib/pacman/local/fixture-1-1/files").open("a") as listing:
@@ -654,8 +676,8 @@ class ImageAudit(unittest.TestCase):
         self.owners = fake_owners(self)
         self.modes = fake_modes(self)
 
-    def audit(self):
-        return image.inventory(self.root)
+    def audit(self, files=None):
+        return image.inventory(self.root, pinned_files(self.root) if files is None else files)
 
     def test_complete_image_is_accepted(self) -> None:
         entries = self.audit()
@@ -703,9 +725,13 @@ class ImageAudit(unittest.TestCase):
         """An i386 library of the fixture's lib32- package below /usr/lib32."""
         relative = f"usr/lib32/{name}"
         write_elf32(self.root / relative, *needed, runpath=runpath)
+        self.list_lib32(relative)
+        return relative
+
+    def list_lib32(self, relative: str) -> None:
+        """Make the fixture's lib32- package own one more path."""
         listing = self.root / "var/lib/pacman/local/lib32-fixture-1-1/files"
         listing.write_text(listing.read_text() + relative + "\n")
-        return relative
 
     def test_a_32_bit_binary_outside_usr_lib32_is_refused(self) -> None:
         for relative in ("usr/lib/libfoo.so.1", "usr/share/stray/libsteam.so", "usr/bin/tool-32"):
@@ -831,6 +857,91 @@ class ImageAudit(unittest.TestCase):
         link.unlink()
         link.symlink_to("/usr/lib32/ld-linux.so.2")
         self.audit()
+
+    def packaged_library(self) -> str:
+        """A 32-bit library of the fixture's lib32- package that no other file needs."""
+        return self.add_lib32("gconv/module.so")
+
+    def test_a_missing_file_of_a_pinned_package_is_refused(self) -> None:
+        module = self.packaged_library()
+        write(self.root / "usr/share/fixture/data", "data\n")
+        add_listed(self.root, "usr/share/fixture/data")
+        files = pinned_files(self.root)
+        self.audit(files)
+        for relative in (module, "usr/share/fixture/data"):
+            with self.subTest(relative=relative):
+                path = self.root / relative
+                content = path.read_bytes()
+                path.unlink()
+                with self.assertRaisesRegex(RuntimeError, f"pinned packages is missing: /{relative}"):
+                    self.audit(files)
+                path.write_bytes(content)
+        self.audit(files)
+
+    def test_a_replaced_file_of_a_pinned_package_is_refused(self) -> None:
+        self.add_lib32("libother.so.1")
+        (self.root / "usr/lib32/libother.so").symlink_to("libother.so.1")
+        self.list_lib32("usr/lib32/libother.so")
+        files = pinned_files(self.root)
+        self.audit(files)
+        library = self.root / "usr/lib32/libGL.so.1"
+        content = library.read_bytes()
+        # Another 32-bit library whose needs the image meets: only its bytes tell it apart.
+        library.write_bytes(content + b"other")
+        with self.assertRaisesRegex(RuntimeError, "differs from its pinned package: /usr/lib32/libGL.so.1"):
+            self.audit(files)
+        library.write_bytes(content)
+        link = self.root / "usr/lib32/libother.so"
+        link.unlink()
+        link.symlink_to("libGL.so.1")
+        with self.assertRaisesRegex(RuntimeError, "differs from its pinned package: /usr/lib32/libother.so"):
+            self.audit(files)
+        link.unlink()
+        write_elf32(link)
+        with self.assertRaisesRegex(RuntimeError, "differs from its pinned package: /usr/lib32/libother.so"):
+            self.audit(files)
+
+    def test_a_file_the_pinned_packages_do_not_carry_is_refused_where_a_database_names_it(self) -> None:
+        files = pinned_files(self.root)
+        for relative in ("usr/lib32/gconv/extra.so", "usr/lib/extra.so", "usr/share/fixture/extra"):
+            with self.subTest(relative=relative):
+                if relative.startswith("usr/lib32/"):
+                    write_elf32(self.root / relative)
+                    self.list_lib32(relative)
+                else:
+                    write(self.root / relative, "extra\n")
+                    add_listed(self.root, relative)
+                with self.assertRaisesRegex(RuntimeError, "database names files the pinned packages do not carry"):
+                    self.audit(files)
+                (self.root / relative).unlink()
+        self.audit(files)
+
+    def test_usr_lib32_holds_only_the_packages_and_the_runtimes_files_and_what_is_generated(self) -> None:
+        files = pinned_files(self.root)
+        write(self.root / "usr/lib32/gconv/gconv-modules.cache", "cache\n")
+        self.audit(files)
+        for relative in ("usr/lib32/unlisted.conf", "usr/lib32/gconv/unlisted"):
+            with self.subTest(relative=relative):
+                write(self.root / relative, "x\n")
+                with self.assertRaisesRegex(RuntimeError, "neither the pinned packages nor the i386 runtime"):
+                    self.audit(files)
+                (self.root / relative).unlink()
+        # A link there is a file of its own too.
+        (self.root / "usr/lib32/alias.so").symlink_to("libc.so.6")
+        with self.assertRaisesRegex(RuntimeError, "neither the pinned packages nor the i386 runtime"):
+            self.audit(files)
+
+    def test_what_the_overlay_a_runtime_and_the_installation_put_in_a_packages_place_is_theirs(self) -> None:
+        overlay = "etc/xdg/autostart/gmenudbusmenuproxy.desktop"
+        record = json.loads((self.root / licences.RUNTIME_I386).read_text())
+        runtime = record["installed_files"][0]["path"].lstrip("/")
+        files = pinned_files(self.root)
+        for relative in (overlay, runtime, "etc/passwd", "etc/group"):
+            with self.subTest(relative=relative):
+                self.assertTrue((self.root / relative).is_file(), relative)
+                self.audit({**files, relative: ("file", "00" * 32)})
+        with self.assertRaisesRegex(RuntimeError, "differs from its pinned package"):
+            self.audit({**files, "usr/lib32/libc.so.6": ("file", "00" * 32)})
 
     def test_the_i386_runtime_is_required_and_is_held_to_its_record(self) -> None:
         metadata = self.root / licences.RUNTIME_I386
@@ -2079,6 +2190,8 @@ class SealedAudit(unittest.TestCase):
                         "verify-image.py",
                         "--root",
                         str(root),
+                        "--inputs",
+                        str(self.directory / "inputs"),
                         "--output",
                         str(self.output),
                         *partial,
@@ -2094,8 +2207,13 @@ class SealedAudit(unittest.TestCase):
         build_image(root)
         receipt = self.directory / "audit.json"
         output = self.directory / "out.tsv"
+        inputs = self.directory / "inputs"
+        asked: list[Path] = []
         with (
             mock.patch.object(image, "entry_ids", lambda *_: (0, 0)),
+            mock.patch.object(
+                image.package_files, "expected", lambda given: (asked.append(given), pinned_files(root))[1]
+            ),
             mock.patch.object(
                 sys,
                 "argv",
@@ -2103,6 +2221,8 @@ class SealedAudit(unittest.TestCase):
                     "verify-image.py",
                     "--root",
                     str(root),
+                    "--inputs",
+                    str(inputs),
                     "--output",
                     str(output),
                     "--sealed-image",
@@ -2118,6 +2238,7 @@ class SealedAudit(unittest.TestCase):
             mock.patch("builtins.print"),
         ):
             image.main()
+        self.assertEqual(asked, [inputs])
         recorded = json.loads(receipt.read_text())
         self.assertEqual(
             recorded["inventory"]["sha256"], hashlib.sha256(output.read_bytes()).hexdigest()
@@ -7224,6 +7345,7 @@ class PrepareFlow(ArchiveCase):
             build["env"]["ARCH_MASTER_KEYS"], " ".join(self.lock["arch_keyring"]["master_keys"])
         )
         self.assertEqual(len(build["env"]["ARCH_MASTER_KEYS"].split()), 5)
+        self.assertEqual(build["env"]["ARCH_NOT_UNPACKED"], " ".join(lockfile.NOT_UNPACKED))
         self.assertEqual(build["env"]["PATH"], os.environ["PATH"])
         self.assertTrue(build["holds_lock"], "the root builder keeps the cache lock")
 
@@ -7993,21 +8115,21 @@ class Omitted(unittest.TestCase):
         build_image(self.root)
         fake_owners(self)
         fake_modes(self)
-        image.inventory(self.root)
+        image.inventory(self.root, pinned_files(self.root))
         write_package(self.root, "stray", "1-1", ["usr/lib/stray.so"])
         write_needing(self.root / "usr/lib/stray.so", "libfdk-aac.so.2")
         with self.assertRaisesRegex(
             RuntimeError, "stray.so needs libfdk-aac.so.2, which libfdk-aac provided"
         ):
-            image.inventory(self.root)
+            image.inventory(self.root, pinned_files(self.root))
         write_needing(self.root / "usr/lib/stray.so", "libKDSoapWSDiscoveryClient.so.0")
         with self.assertRaisesRegex(RuntimeError, "needs libKDSoapWSDiscoveryClient.so.0"):
-            image.inventory(self.root)
+            image.inventory(self.root, pinned_files(self.root))
         write_needing(self.root / "usr/lib/stray.so", "libc.so.6")
-        image.inventory(self.root)
+        image.inventory(self.root, pinned_files(self.root))
         write_package(self.root, "ripgrep-all", "0.10.10-3", ["usr/bin/rga"])
         with self.assertRaisesRegex(RuntimeError, "ripgrep-all is installed"):
-            image.inventory(self.root)
+            image.inventory(self.root, pinned_files(self.root))
 
     def test_the_licence_inventory_refuses_a_package_inventory_that_names_an_omitted_package(
         self,
