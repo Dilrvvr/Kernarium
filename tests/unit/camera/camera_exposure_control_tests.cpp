@@ -1725,6 +1725,60 @@ void theTimeAfterAConfigurationCountsFromTheFirstFrame()
                 "no frame within 200 ms of the first is at rest");
 }
 
+// A held frame is not delivered, so it does not start the 200 ms that follow an open. An automatic exposure that the guest
+// writes while its manual start still holds frames counts them from the first frame shown, though its own write's time has
+// run by then.
+void theTimeAfterAnOpenCountsFromTheFirstFrameThatIsShown()
+{
+    const ExposureReading asked {20'000'000, 200}, live {8'333'333, 100};
+    ExposureTracker tracker;
+    const auto held = write(tracker, manual, start, asked);
+    tracker.reached(held, start + 100 * millisecond);
+    tracker.videoStarts();
+    tracker.configured(start);
+    for (std::uint64_t at = start + 120 * millisecond; at < start + 300 * millisecond; at += 33 * millisecond)
+        require(tracker.resolveFrame(frame(at, live, automatic)).held, "the manual exposure is not in the frames yet");
+    const auto back = write(tracker, automatic, start + 310 * millisecond);
+    tracker.reached(back, start + 310 * millisecond);
+    const std::uint64_t first = start + 700 * millisecond;
+    std::uint64_t taken = 0;
+    for (; taken < 1000; taken += 33) {
+        const auto shown = tracker.resolveFrame(frame(first + taken * millisecond, live, automatic));
+        require(!shown.held, "an automatic exposure holds no frame");
+        if (shown.ae == CameraControlState::converged) break;
+    }
+    require(taken == 330, "200 ms from the first frame shown, then 100 ms at rest");
+    // The end of the open forgets it: the next one's first write has nothing to pass over.
+    tracker.reset();
+    const auto next = write(tracker, automatic, start + 5 * second);
+    tracker.reached(next, start + 5 * second);
+    tracker.configured(start + 5 * second);
+    tracker.reset();
+    const auto again = write(tracker, automatic, start + 6 * second);
+    tracker.reached(again, start + 6 * second);
+    for (taken = 0; taken < 1000; taken += 33)
+        if (tracker.resolveFrame(frame(start + 6 * second + taken * millisecond, live, automatic)).ae == CameraControlState::converged) break;
+    require(taken == 99, "nothing is left of the open before the reset");
+}
+
+// A frame that is held back is not what the guest was shown: a lock that comes with a bias does not move from its exposure.
+void aHeldFrameIsNoExposureABiasMovesFrom()
+{
+    const ExposureReading asked {20'000'000, 400}, before {20'000'000, 100}, moved {20'000'000, 200};
+    ExposureTracker tracker;
+    const auto held = write(tracker, manual, start, asked);
+    tracker.reached(held, start);
+    tracker.videoStarts();
+    // The manual exposure is not in this frame: it is held.
+    require(tracker.resolveFrame(frame(start + 10 * millisecond, before, manual)).held, "held");
+    const auto lock = tracker.beginCall(locked, start + 20 * millisecond, std::nullopt, -1.0);
+    tracker.reached(lock, start + 20 * millisecond);
+    ExposureDecision shown;
+    for (unsigned count = 0; count < 8; ++count)
+        shown = tracker.resolveFrame(frame(start + second / 10 + count * 33 * millisecond, moved, locked));
+    require(shown.ae == CameraControlState::locked, "no exposure to move from: the lock is latched where it rests");
+}
+
 // The torch is no write of the exposure, but it changes the light on the scene: the backend starts the pass-over afresh.
 void aSwitchedTorchIsPassedOver()
 {
@@ -2042,6 +2096,8 @@ int main()
     aReadingThatIsNoneIsNeverAtRestAndNoBoundWraps();
     anAutomaticExposureWrittenAfterAnotherIsNotAtRestAtOnce();
     theTimeAfterAConfigurationCountsFromTheFirstFrame();
+    theTimeAfterAnOpenCountsFromTheFirstFrameThatIsShown();
+    aHeldFrameIsNoExposureABiasMovesFrom();
     aSwitchedTorchIsPassedOver();
     anExposureIsWaitedForAgainAfterTheCameraIsConfigured();
     aTargetBeginsWithItsCall();
