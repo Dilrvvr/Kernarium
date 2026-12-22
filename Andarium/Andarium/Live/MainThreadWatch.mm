@@ -20,7 +20,6 @@
 #include <mach-o/dyld_images.h>
 #include <mach-o/loader.h>
 #include <mach/mach.h>
-#include <mach/mach_time.h>
 #include <pthread.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -37,12 +36,7 @@ constexpr size_t kMaximumNamed = 512;
 constexpr uint64_t kDataAddress = 0x00FFFFFFFFFFFFFFULL;
 
 double seconds() {
-    static const double scale = [] {
-        mach_timebase_info_data_t base;
-        mach_timebase_info(&base);
-        return static_cast<double>(base.numer) / base.denom / 1e9;
-    }();
-    return static_cast<double>(mach_absolute_time()) * scale;
+    return static_cast<double>(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) / 1e9;
 }
 
 bool readMemory(uint64_t address, void* into, size_t size) {
