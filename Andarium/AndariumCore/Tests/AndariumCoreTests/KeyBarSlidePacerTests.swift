@@ -512,6 +512,45 @@ struct KeyBarSlidePacerTests {
         #expect(rig.android.level == 10)
     }
 
+    /// The application is suspended between one owed key and the next: what is left goes up to the same lateness as
+    /// after the first wait, and stays behind past it.
+    @Test(arguments: [(Duration.zero, true), (.milliseconds(1), false), (.seconds(600), false)])
+    func theRestOfTheStepsIsDroppedWhenItComesTooLate(over: Duration, goes: Bool) async throws {
+        let rig = Rig()
+        rig.take(5, from: here)
+        try await rig.wait { rig.time.sleeping > 0 }
+        rig.time.move(by: .milliseconds(650))
+        try await rig.wait { rig.time.span == KeyBarSlidePacer.spacing }
+        #expect(rig.android.keys == [true, false, true])
+        rig.time.move(by: KeyBarSlidePacer.spacing + KeyBarSlidePacer.lateness + over)
+        try await rig.wait { rig.time.sleeping > 0 || rig.pacer.waiting == nil }
+        #expect(rig.android.keys.count == (goes ? 4 : 3))
+        #expect((rig.pacer.waiting == nil) == !goes)
+        rig.pacer.cancel()
+    }
+
+    @Test(arguments: [false, true])
+    func stepsThatComeAfterALateRestDoNotCarryIt(playing: Bool) async throws {
+        let rig = Rig()
+        rig.take(5, from: here)
+        try await rig.wait { rig.time.sleeping > 0 }
+        rig.time.move(by: .milliseconds(650))
+        try await rig.wait { rig.time.span == KeyBarSlidePacer.spacing }
+        // The clock is past what the next key allows, and the sleep has not ended yet.
+        rig.time.moveWithoutWaking(by: .seconds(30))
+        rig.android.playing = playing
+        rig.take(-2, from: there)
+        if playing {
+            try await rig.wait { rig.time.span == KeyBarSlidePacer.spacing }
+            try await rig.next()
+        } else {
+            try await rig.pass(.seconds(1))
+        }
+        #expect(rig.pacer.waiting == nil)
+        // The first step of the old slide went, and nothing of its other four.
+        #expect(rig.android.keys == [true, false, true] + (playing ? [] : [false, true]) + [false, false])
+    }
+
     @Test func nothingGoesOnceTheKeyIsGone() async throws {
         let rig = Rig()
         rig.take(3, from: here)
