@@ -614,7 +614,7 @@ void aLockOnceHeldStaysUntilTheNextWrite()
     const auto automaticAgain = write(tracker, automatic, at);
     tracker.reached(automaticAgain, at + 10 * millisecond);
     at += 10 * millisecond;
-    for (int step = 0; step < 4; ++step) held = tracker.resolveFrame(frame(at += 33 * millisecond, {8'333'333, 500}, automatic));
+    for (int step = 0; step < 10; ++step) held = tracker.resolveFrame(frame(at += 33 * millisecond, {8'333'333, 500}, automatic));
     require(held.ae == CameraControlState::converged && held.reading.iso == 500, "the lock does not outlive the write that ended it");
 }
 
@@ -1115,7 +1115,7 @@ void aBiasOfAnAutomaticExposureIsLeftToTheDevicesFlag()
     tracked.tracker.reached(ticket, start + 50 * millisecond);
     std::uint64_t at = start + 50 * millisecond;
     ExposureDecision shown;
-    for (unsigned count = 0; count < restFrames; ++count, at += 33 * millisecond)
+    for (unsigned count = 0; count < restFrames + 7; ++count, at += 33 * millisecond)  // 200 ms are passed over
         shown = tracked.tracker.resolveFrame(frame(at, tracked.settled, automatic));
     require(shown.ae == CameraControlState::converged, "a run at rest settles it, as the device's flag stays out");
 }
@@ -1643,9 +1643,9 @@ void aReadingThatIsNoneIsNeverAtRestAndNoBoundWraps()
                 "and so is a write");
 }
 
-// From a manual exposure to the automatic one the device takes a moment to begin moving: its frames of the old exposure
-// are not at rest. From automatic to automatic there is no such wait.
-void anAutomaticExposureAfterAManualOneIsNotAtRestAtOnce()
+// After another write of the exposure (a manual one, a lock, a bias, a region) the device takes a moment to begin moving: its
+// frames of the old exposure are not at rest. The first write of a camera has nothing to move from.
+void anAutomaticExposureWrittenAfterAnotherIsNotAtRestAtOnce()
 {
     const ExposureReading reading {10'000'000, 100};
     const auto convergedAfter = [&](ExposureTracker& tracker, std::uint64_t written) {
@@ -1661,7 +1661,21 @@ void anAutomaticExposureAfterAManualOneIsNotAtRestAtOnce()
     require(convergedAfter(fromManual, start + second) == 330, "200 ms passed over, then 100 ms at rest");
     ExposureTracker fromAutomatic;
     require(convergedAfter(fromAutomatic, start) == 99, "no wait after none");
-    require(convergedAfter(fromAutomatic, start + 2 * second) == 99, "nor after another automatic one");
+    require(convergedAfter(fromAutomatic, start + 2 * second) == 330, "the same after a region's write, which moves it");
+    // The unlock, and a compensation written alone.
+    ExposureTracker fromLock;
+    const auto held = write(fromLock, locked, start);
+    fromLock.reached(held, start);
+    require(convergedAfter(fromLock, start + second) == 330, "an unlock");
+    ExposureTracker fromBias;
+    const auto before = write(fromBias, automatic, start);
+    fromBias.reached(before, start);
+    const auto compensated = fromBias.beginCall(automatic, start + second, std::nullopt, 2.0);
+    fromBias.reached(compensated, start + second + 100 * millisecond);
+    std::uint64_t taken = 100;
+    while (taken < 1000 && fromBias.resolveFrame(frame(start + second + taken * millisecond, reading, automatic)).ae == CameraControlState::searching)
+        taken += 33;
+    require(taken - 100 == 330, "a compensation");
     // A second write before the first has passed over is still of the change from manual.
     ExposureTracker twice;
     const auto first = write(twice, manual, start, reading);
@@ -1670,6 +1684,56 @@ void anAutomaticExposureAfterAManualOneIsNotAtRestAtOnce()
     twice.reached(again, start + second);
     require(twice.resolveFrame(frame(start + second + 33 * millisecond, reading, automatic)).ae == CameraControlState::searching, "passing over");
     require(convergedAfter(twice, start + second + 40 * millisecond) == 330, "and so does the write after it");
+}
+
+// The 200 ms after a camera is opened or configured count from the first frame delivered: a session takes longer than that
+// to start, and the writes that follow the configuration keep them.
+void theTimeAfterAConfigurationCountsFromTheFirstFrame()
+{
+    const ExposureReading reading {10'000'000, 100};
+    const auto convergedFromFirstFrame = [&](ExposureTracker& tracker, std::uint64_t first) {
+        for (std::uint64_t taken = 0; taken < 1000; taken += 33)
+            if (tracker.resolveFrame(frame(first + taken * millisecond, reading, automatic)).ae == CameraControlState::converged) return taken;
+        return std::uint64_t {1000};
+    };
+    ExposureTracker late;
+    const auto opening = write(late, automatic, start);
+    late.reached(opening, start + 100 * millisecond);
+    late.configured(start);
+    require(convergedFromFirstFrame(late, start + 400 * millisecond) == 330, "200 ms from the first frame, then 100 ms at rest");
+    // A write between the configuration and the first frame (the settings written once the video runs) goes on with it.
+    ExposureTracker rewritten;
+    const auto first = write(rewritten, automatic, start);
+    rewritten.reached(first, start + 100 * millisecond);
+    rewritten.configured(start);
+    const auto again = write(rewritten, automatic, start + 5 * millisecond);
+    rewritten.reached(again, start + 105 * millisecond);
+    require(convergedFromFirstFrame(rewritten, start + 600 * millisecond) == 330, "and the write after it keeps the pass-over");
+    // A write after a configuration that has settled does not start it again: only its own time from the sync.
+    require(convergedFromFirstFrame(rewritten, start + 2 * second) == 0, "settled stays settled");
+    const auto next = write(rewritten, automatic, start + 3 * second);
+    rewritten.reached(next, start + 3 * second);
+    require(convergedFromFirstFrame(rewritten, start + 3 * second) == 330, "its own");
+    // A time near the end of the count is passed over as any other: no sum of it wraps.
+    ExposureTracker end;
+    const std::uint64_t last = ~0ull - 180 * millisecond;
+    const auto last_write = write(end, automatic, last - second);
+    end.reached(last_write, last - second);
+    end.configured(last);
+    for (std::uint64_t taken = 0; taken <= 165; taken += 33)
+        require(end.resolveFrame(frame(last + taken * millisecond, reading, automatic)).ae == CameraControlState::searching,
+                "no frame within 200 ms of the first is at rest");
+}
+
+// The torch is no write of the exposure, but it changes the light on the scene: the backend starts the pass-over afresh.
+void aSwitchedTorchIsPassedOver()
+{
+    CameraSettings off, on;
+    on.torch = true;
+    require(torchSwitched(off, on, true) && torchSwitched(on, off, true), "switched either way");
+    require(!torchSwitched(off, off, true) && !torchSwitched(on, on, true), "as it was");
+    require(!torchSwitched(off, on, false), "a camera with nothing applied is opening, which passes over anyway");
+    require(!exposureChanged(off, on, true, false), "and it is no write of the exposure");
 }
 
 // The camera opened, or its streams configured anew: an automatic exposure that was at rest is waited for again.
@@ -1817,7 +1881,9 @@ int main()
     aRampOfAPhoneIsNotAtRestOnItsWay();
     aQuietSceneIsAtRestAfterItsRun();
     aReadingThatIsNoneIsNeverAtRestAndNoBoundWraps();
-    anAutomaticExposureAfterAManualOneIsNotAtRestAtOnce();
+    anAutomaticExposureWrittenAfterAnotherIsNotAtRestAtOnce();
+    theTimeAfterAConfigurationCountsFromTheFirstFrame();
+    aSwitchedTorchIsPassedOver();
     anExposureIsWaitedForAgainAfterTheCameraIsConfigured();
     aTargetBeginsWithItsCall();
     return 0;

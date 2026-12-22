@@ -251,6 +251,12 @@ class Package(unittest.TestCase):
         ):
             self.assertIn(text.encode(), dex, text)
         self.assertEqual(probe.COMPONENT, probe.PACKAGE + "/.Probe")
+        # The camera and its texture are static: a collector cannot close the preview.
+        data = struct.unpack_from("<I", dex, struct.unpack_from("<I", dex, 100)[0] + 24)[0]
+        self.assertEqual(dex[data], 2, "static fields of the probe's class")
+        # sput-object of the camera (register 2) and of the texture (register 6).
+        for stored in (b"\x69\x02", b"\x69\x06"):
+            self.assertIn(stored, dex)
 
 
 if __name__ == "__main__":

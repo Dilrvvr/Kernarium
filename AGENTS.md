@@ -37,6 +37,10 @@ avoid unrelated formatting churn. Source formatting and lint follow the
 - Apple builds consume accepted prebuilt kernel bundles. They must not locate a
   kernel checkout, invoke Kbuild, or publish a kernel artifact
   ([`kernel/README.md`](kernel/README.md)).
+- A runtime packaged for a device is built from the commit alone, so package
+  again after a change to a runtime input and never copy a framework into the
+  output folder or an application by hand
+  ([Kernarium](Kernarium/README.md)).
 - Android 17 (LineageOS 24) uses its own 4 KiB kernel, built from the
   mainline line with the Android configuration, and its own rootfs release. It
   must not inherit Linux desktop rootfs discovery

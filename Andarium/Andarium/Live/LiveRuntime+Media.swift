@@ -22,11 +22,19 @@ final class LiveMediaSettings {
 @MainActor
 final class LiveMedia {
     var effects: LiveMediaEffects?
-    #if !NO_BACKGROUND_MODES
-    var audio: AudioActivityBridge?
     /// Where the output's state is read from: the runtime, unless a test says
     /// otherwise.
-    var audioState: @MainActor () -> (stream: Int32, silence: Int32)? = AudioActivityBridge.runtimeState
+    var audioState: @MainActor () -> (stream: Int32, silence: Int32)? = LiveMedia.runtimeAudioState
+
+    static func runtimeAudioState() -> (stream: Int32, silence: Int32)? {
+        var stream: Int32 = 0
+        var silence: Int32 = 0
+        guard kernarium_runtime_loader_audio_activity(&stream, &silence) == 0 else { return nil }
+        return (stream, silence)
+    }
+
+    #if !NO_BACKGROUND_MODES
+    var audio: AudioActivityBridge?
     var session: AudioSessionObserver?
     var channel: MediaChannel?
     /// The card and the commands belong to the process: iOS keeps the handlers
@@ -96,6 +104,16 @@ extension LiveRuntime {
     var effectiveBackgroundMode: BackgroundMode {
         guard let model else { return .pause }
         return model.backgroundOffer.effective(model.guest?.background ?? .default)
+    }
+
+    /// Whether something plays in Android now (`KeyBarSlidePacer.somethingPlays`): the guest's sound output as
+    /// the runtime has it at this moment, and the media session as last read. False where the runtime cannot say.
+    var androidPlays: Bool {
+        guard let output = media.audioState() else { return false }
+        return KeyBarSlidePacer.somethingPlays(
+            outputRuns: output.stream == Int32(KERNARIUM_RUNTIME_AUDIO_EVENT_STARTED),
+            outputSilent: output.silence == Int32(KERNARIUM_RUNTIME_AUDIO_EVENT_SILENT),
+            sessionPlays: pause.mediaState.session?.isPlaying == true)
     }
 
     /// What the run is doing, for the rule's first condition.
