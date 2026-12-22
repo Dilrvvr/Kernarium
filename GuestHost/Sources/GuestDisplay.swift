@@ -36,6 +36,9 @@ struct GuestDisplayAccessibility: Equatable {
     /// element does not take it as it appears or as the cover goes, and the
     /// end of this is not such a moment.
     var focusKept = false
+    /// Each rise of this number moves VoiceOver to the direct-touch element, once, where it may take
+    /// focus and no key bar keeps it.
+    var focusRequests = 0
     /// The name of an action VoiceOver offers on the element, beside its own
     /// gestures; nil for none. `GuestDisplayView.accessibilityAction` runs it.
     var actionName: String?
@@ -590,6 +593,7 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
     }
 
     func applyAccessibility(_ accessibility: GuestDisplayAccessibility?) {
+        let requested = appliedAccessibility.map { (accessibility?.focusRequests ?? 0) > $0.focusRequests } ?? false
         appliedAccessibility = accessibility
         guard let accessibility else {
             displayElement = nil
@@ -629,7 +633,7 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
         // not spent moving the focus there. A post before the view is in a
         // window is lost: it waits for `didMoveToWindow`.
         let mayPost = accessibility.takesFocus && window != nil
-        if mayPost, !accessibility.focusKept, kept == nil || !focusWasAllowed, voiceOverRunning() {
+        if mayPost, !accessibility.focusKept, kept == nil || !focusWasAllowed || requested, voiceOverRunning() {
             postsScreenChange(element)
         }
         focusWasAllowed = mayPost

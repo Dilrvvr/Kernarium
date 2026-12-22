@@ -185,6 +185,14 @@ struct SideKeysOverlay: View {
         focus = .closed
     }
 
+    /// Back and Home lead to a screen of Android's. With VoiceOver and Android's screen reader on, the open
+    /// keys hold VoiceOver, which would stay on them: they close, and VoiceOver goes to that screen.
+    private func makeWayForAndroid() {
+        guard modal, let model, model.session.reader.isOn else { return }
+        setOpen(false)
+        model.session.displayFocusRequests += 1
+    }
+
     /// VoiceOver runs: its focus stays in the open keys.
     private var modal: Bool { voiceOver || model?.voiceOverIsOn == true }
 
@@ -347,8 +355,14 @@ struct SideKeysOverlay: View {
         GuestKeys(
             settings: openSettings,
             readerSwitched: { closeUnderVoiceOver() },
-            back: { pressed(actions.back) },
-            home: { pressed(actions.home) }
+            back: {
+                pressed(actions.back)
+                makeWayForAndroid()
+            },
+            home: {
+                pressed(actions.home)
+                makeWayForAndroid()
+            }
         )
         .transition(guestKeysTransition)
     }
