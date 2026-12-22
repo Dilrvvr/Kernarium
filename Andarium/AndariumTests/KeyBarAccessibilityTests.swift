@@ -46,6 +46,65 @@ struct KeyBarAccessibilityTests {
 
     private func labels(_ keys: [KeyBar.Key]) -> [String] { keys.map(\.label) }
 
+    /// A running session's model, for the covers the text message bar tells the key bar of.
+    private func running() -> AppModel {
+        let host = HostDevice(
+            name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]),
+            freeStorageBytes: 40_000_000_000)
+        let system = SystemInfo(
+            version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KB pages", appVersion: "1")
+        let model = AppModel(
+            guest: Guest.fresh(on: host), host: host, system: system, capabilities: .device,
+            createRequirementBytes: 1)
+        model.phase = .running(.normal)
+        return model
+    }
+
+    /// The names of the keys in the tree, in tree order. XCUITest lists hidden elements too, so this is read here.
+    private func published(in view: UIView) -> [String] {
+        let names = Set(labels(KeyBar.keys(recovery: false)))
+        return ScreenTree.nodes(in: view).filter(\.isAccessibilityElement)
+            .compactMap(\.accessibilityLabel).filter(names.contains)
+    }
+
+    @Test func aKeyUnderACoverIsNotInTheTree() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let model = running()
+        let bar = SideKeysBar(recovery: false, actions: actions(Log()), volume: nil).frame(width: 390, height: 300)
+        let controller = ScreenTree.host(bar, model: model, in: lease)
+        let all = labels(KeyBar.keys(recovery: false))
+        #expect(await ScreenTree.eventuallyTrue { published(in: controller.view) == all })
+        // Over the left third of the window: Back and Home are under it.
+        let window = lease.window.bounds
+        model.session.textBarCovers = [
+            CGRect(x: 0, y: 0, width: controller.view.bounds.midX - 65, height: window.height)
+        ]
+        #expect(await ScreenTree.eventuallyTrue { published(in: controller.view) == Array(all.dropFirst(2)) })
+        model.session.textBarCovers = [window]
+        #expect(await ScreenTree.eventuallyTrue { published(in: controller.view).isEmpty })
+        model.session.textBarCovers = []
+        #expect(await ScreenTree.eventuallyTrue { published(in: controller.view) == all })
+    }
+
+    @Test func theOpenMessageBarTakesTheKeysUnderItOutOfTheTree() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let model = running()
+        // As the session screen lays the two out: the message bar over the key bar.
+        let screen = SideKeysBar(recovery: false, actions: actions(Log()), volume: nil)
+            .overlay(alignment: .bottom) { TextMessageBarOverlay() }
+            .frame(width: 390, height: 700)
+        let controller = ScreenTree.host(screen, model: model, in: lease)
+        let all = labels(KeyBar.keys(recovery: false))
+        #expect(await ScreenTree.eventuallyTrue { published(in: controller.view) == all })
+        model.session.textMessage.open(sender: "Andarium")
+        #expect(await ScreenTree.eventuallyTrue { published(in: controller.view).isEmpty })
+        _ = model.session.textMessage.close()
+        #expect(await ScreenTree.eventuallyTrue { model.session.textBarCovers.isEmpty })
+        #expect(await ScreenTree.eventuallyTrue { published(in: controller.view) == all })
+    }
+
     @Test func theKeysAreReadInOrderWithPowerLast() async throws {
         let lease = try await HostWindow.take()
         defer { lease.give() }
