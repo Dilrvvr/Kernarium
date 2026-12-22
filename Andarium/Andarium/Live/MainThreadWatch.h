@@ -3,6 +3,8 @@
 #define ANDARIUM_MAIN_THREAD_WATCH_H
 
 #import <Foundation/Foundation.h>
+#import <mach/mach.h>
+#import <pthread.h>
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -46,21 +48,41 @@ enum {
 
 /// A waiting thread's call stack from its program counter, link register and
 /// frame pointer: the count of `addresses`, which has room for
-/// `ANDARIUM_MAIN_THREAD_FRAMES`. It allocates nothing and takes no lock.
-FOUNDATION_EXPORT size_t andarium_main_thread_walk(
-    uint64_t counter, uint64_t link, uint64_t frame, uint64_t* addresses);
+/// `ANDARIUM_MAIN_THREAD_FRAMES`. Only frame records from `start` to `end`, the
+/// part of its stack in use, are read. It allocates nothing and takes no lock.
+FOUNDATION_EXPORT size_t andarium_main_thread_walk(uint64_t counter, uint64_t link, uint64_t frame,
+    uint64_t start, uint64_t end, uint64_t* addresses);
+
+/// What the watch asks of the system that the system can refuse.
+typedef struct {
+    void* _Nullable (*_Nonnull allocate)(size_t size);
+    void (*_Nonnull deallocate)(void* _Nullable memory);
+    kern_return_t (*_Nonnull semaphore)(semaphore_t* made);
+    int (*_Nonnull thread)(pthread_t _Nullable* _Nonnull thread, const pthread_attr_t* attributes,
+        void* _Nullable (*_Nonnull run)(void* _Nullable), void* _Nullable context);
+    ssize_t (*_Nonnull write)(int file, const void* bytes, size_t size);
+    int (*_Nonnull synchronize)(int file);
+} AndariumMainThreadSystem;
+
+FOUNDATION_EXPORT AndariumMainThreadSystem andarium_main_thread_system(void);
 
 /// Records what the main thread waits in when it stops answering: a background
 /// thread writes its call stack, and those of the threads that run this
-/// application's code, to `file`. A line names a loaded image and an offset
-/// into it, or the name dyld knows for that place; no thread name, register, argument or memory content is ever
-/// written, and an address outside every image is left out. No thread is ever
-/// stopped for it.
+/// application's code, to a file. A line names a loaded image and an offset
+/// into its code, or the name dyld knows for that place; no thread name,
+/// register, argument or memory content is ever written, and an address outside
+/// the code of every image is left out. No thread is ever stopped for it.
+///
+/// What the system refuses leaves the application without a record and nothing
+/// else: no memory, semaphore or thread, no place for the file, a full disk. A
+/// write that failed is the last one, and the file has whole lines alone.
 ///
 /// It starts at rest. `resume` and `rest`, on the main thread, say that the
 /// application came to the front and left it: what the main thread does
 /// elsewhere, and what was before a `resume`, is never a freeze.
 @interface AndariumMainThreadWatch : NSObject
+/// Its thread has the file open and goes on.
+@property(readonly) BOOL recording;
 @property(readonly) NSUInteger captures;
 @property(readonly) NSUInteger endedFreezes;
 @property(readonly) NSUInteger checks;
@@ -69,11 +91,14 @@ FOUNDATION_EXPORT size_t andarium_main_thread_walk(
 
 /// The file never holds more than `limit` bytes. A freeze that begins with more
 /// than half of them used starts the record again.
-- (instancetype)initWithFile:(NSURL*)file
-                        rule:(AndariumMainThreadRule)rule
-                       limit:(NSUInteger)limit NS_DESIGNATED_INITIALIZER;
+- (nullable instancetype)initWithRule:(AndariumMainThreadRule)rule
+                                limit:(NSUInteger)limit
+                               system:(AndariumMainThreadSystem)system NS_DESIGNATED_INITIALIZER;
+- (nullable instancetype)initWithRule:(AndariumMainThreadRule)rule limit:(NSUInteger)limit;
 - (instancetype)init NS_UNAVAILABLE;
-- (BOOL)start;
+/// `file` runs on the watch's own thread and says where to write, over what is
+/// there; nil records nothing.
+- (BOOL)startWithFile:(NSURL* _Nullable (^NS_SWIFT_SENDABLE)(void))file;
 - (void)resume;
 - (void)rest;
 - (void)stop;

@@ -1,10 +1,64 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import AndariumCore
 import Foundation
+import Synchronization
 import Testing
 import UIKit
 
 @testable import Andarium
+
+/// A system that refuses what a test says, and counts the memory it gave.
+nonisolated private enum Refusing {
+    enum Part: CaseIterable { case memory, semaphore, thread, room, place, file, write }
+
+    static let blocks = Atomic(0)
+    static let bytesLeft = Atomic(0)
+    static let interrupted = Atomic(true)
+
+    static func system(_ part: Part? = nil) -> AndariumMainThreadSystem {
+        var system = andarium_main_thread_system()
+        system.allocate = { Refusing.allocate($0) }
+        system.deallocate = { memory in
+            if memory != nil { Refusing.blocks.subtract(1, ordering: .relaxed) }
+            free(memory)
+        }
+        switch part {
+        case .memory: system.allocate = { _ in nil }
+        case .semaphore: system.semaphore = { _ in KERN_RESOURCE_SHORTAGE }
+        case .thread: system.thread = { _, _, _, _ in EAGAIN }
+        // What a report needs is the one large piece.
+        case .room: system.allocate = { $0 > 64 * 1024 ? nil : Refusing.allocate($0) }
+        case .write: system.write = { _, _, _ in Refusing.fail(ENOSPC) }
+        case .place, .file, nil: break
+        }
+        return system
+    }
+
+    /// A disk with room for `bytes`, whose first write is interrupted.
+    static func disk(_ bytes: Int) -> AndariumMainThreadSystem {
+        bytesLeft.store(bytes, ordering: .relaxed)
+        interrupted.store(false, ordering: .relaxed)
+        var system = system()
+        system.write = { file, from, size in
+            guard Refusing.interrupted.exchange(true, ordering: .relaxed) else { return Refusing.fail(EINTR) }
+            let part = min(size, Refusing.bytesLeft.load(ordering: .relaxed))
+            guard part > 0 else { return Refusing.fail(ENOSPC) }
+            Refusing.bytesLeft.subtract(part, ordering: .relaxed)
+            return Darwin.write(file, from, part)
+        }
+        return system
+    }
+
+    private static func allocate(_ size: Int) -> UnsafeMutableRawPointer? {
+        blocks.add(1, ordering: .relaxed)
+        return malloc(size)
+    }
+
+    private static func fail(_ code: Int32) -> Int {
+        errno = code
+        return -1
+    }
+}
 
 /// The record of a main thread that stops answering (`AndariumMainThreadWatch`).
 @Suite(.serialized) @MainActor struct MainThreadWatchTests {
@@ -59,18 +113,20 @@ import UIKit
             steps(&rule, stride(from: 2, to: 120, by: 2).map(Double.init), answered: false).allSatisfy { $0 == .none })
     }
 
-    /// The stack of frame records in memory, each with the address of the next one and its caller.
-    private func walk(_ callers: [UInt64], link: UInt64) -> [UInt64] {
+    /// The stack of frame records in memory, each with the address of the next one and its caller. The first `own`
+    /// of them are in the thread's own stack.
+    private func walk(_ callers: [UInt64], link: UInt64, own: Int? = nil, mark: UInt64 = 0) -> [UInt64] {
         let records = UnsafeMutablePointer<UInt64>.allocate(capacity: callers.count * 2)
         defer { records.deallocate() }
+        func address(_ index: Int) -> UInt64 { UInt64(UInt(bitPattern: records + 2 * index)) }
         for (index, caller) in callers.enumerated() {
-            let next = index + 1 < callers.count ? UInt64(UInt(bitPattern: records + 2 * (index + 1))) : 0
-            records[2 * index] = next
+            records[2 * index] = index + 1 < callers.count ? address(index + 1) | mark : 0
             records[2 * index + 1] = caller
         }
         // Room beyond the limit, for a walk that does not keep to it.
         var addresses = [UInt64](repeating: 0, count: Int(ANDARIUM_MAIN_THREAD_FRAMES) + 8)
-        let count = andarium_main_thread_walk(1, link, UInt64(UInt(bitPattern: records)), &addresses)
+        let count = andarium_main_thread_walk(
+            1, link, address(0) | mark, address(0), address(own ?? callers.count), &addresses)
         return Array(addresses.prefix(count))
     }
 
@@ -80,11 +136,34 @@ import UIKit
         #expect(walk([7, 7, 7, 9], link: 7) == [1, 7, 7, 7, 9], "a function that calls itself")
     }
 
-    /// A stopped thread waits for the reads of its stack, so an endless one ends at the limit whatever it holds.
+    /// An endless stack ends at the limit whatever it holds.
     @Test(arguments: [7, 8]) func anEndlessStackEndsAtTheLimit(caller: UInt64) {
         let stack = walk(Array(repeating: caller, count: 2048), link: 7)
         #expect(stack.count >= Int(ANDARIUM_MAIN_THREAD_FRAMES) - 1 && stack.count <= Int(ANDARIUM_MAIN_THREAD_FRAMES))
         #expect(stack.dropFirst(2).allSatisfy { $0 == caller })
+    }
+
+    /// A register that the guest uses, and a frame record that something else wrote, point anywhere.
+    @Test func onlyRecordsInTheThreadsOwnStackAreFollowed() {
+        #expect(walk([8, 9, 10], link: 7, own: 2) == [1, 7, 8, 9])
+        #expect(walk([8, 9, 10], link: 7, own: 0) == [1, 7])
+        let below = UnsafeMutablePointer<UInt64>.allocate(capacity: 4)
+        defer { below.deallocate() }
+        below.initialize(repeating: 8, count: 4)
+        let address = UInt64(UInt(bitPattern: below))
+        var addresses = [UInt64](repeating: 0, count: Int(ANDARIUM_MAIN_THREAD_FRAMES))
+        #expect(andarium_main_thread_walk(1, 7, address, address + 16, address + 32, &addresses) == 2)
+        #expect(andarium_main_thread_walk(1, 7, address, address, address + 8, &addresses) == 2, "half a record")
+        below[0] = address
+        #expect(andarium_main_thread_walk(1, 7, address, address, address + 32, &addresses) == 3, "it leads to itself")
+    }
+
+    /// The bits above an address hold a return address's signature, and Swift's mark of an asynchronous function in
+    /// the address of its frame.
+    @Test func aCallerIsWithoutItsSignatureAndAMarkedFrameIsFollowed() {
+        let code = UInt64(UInt(bitPattern: dlsym(UnsafeMutableRawPointer(bitPattern: -2), "strlen")))
+        let signed = code | 0x7F7F_8000_0000_0000
+        #expect(walk([signed, signed, 9], link: signed, mark: 1 << 60) == [1, code, code, 9])
     }
 
     private func file() -> URL {
@@ -98,19 +177,30 @@ import UIKit
         return rule
     }
 
-    /// The main thread waits here until the watch has written what it waits in.
-    @inline(never) private func waitForReport(_ watch: AndariumMainThreadWatch, captures: UInt) {
-        let written = DispatchSemaphore(value: 0)
+    /// Calls `act` on another thread once the watch has written `captures` stacks, or never will.
+    private func after(_ captures: UInt, of watch: AndariumMainThreadWatch, _ act: @escaping @Sendable () -> Void) {
+        nonisolated(unsafe) let watch = watch
         Thread.detachNewThread {
             let deadline = Date().addingTimeInterval(30)
             while watch.captures < captures, Date() < deadline { usleep(20_000) }
-            written.signal()
+            act()
         }
+    }
+
+    /// The main thread waits here until the watch has written what it waits in.
+    @inline(never) private func waitForReport(_ watch: AndariumMainThreadWatch, captures: UInt) {
+        let written = DispatchSemaphore(value: 0)
+        after(captures, of: watch) { written.signal() }
         written.wait()
     }
 
-    private func watch(_ url: URL, limit: UInt = 256 * 1024) -> AndariumMainThreadWatch {
-        AndariumMainThreadWatch(file: url, rule: quickRule(), limit: limit)
+    /// A watch that writes to `url`, at rest.
+    private func watch(
+        _ url: URL, limit: UInt = 256 * 1024, system: AndariumMainThreadSystem = andarium_main_thread_system()
+    ) throws -> AndariumMainThreadWatch {
+        let watch = try #require(AndariumMainThreadWatch(rule: quickRule(), limit: limit, system: system))
+        #expect(watch.start(file: { url }))
+        return watch
     }
 
     /// In front, and the main thread has answered.
@@ -128,8 +218,7 @@ import UIKit
     @Test func aBlockedMainThreadLeavesItsStack() async throws {
         let url = file()
         defer { try? FileManager.default.removeItem(at: url) }
-        let watch = watch(url)
-        #expect(watch.start())
+        let watch = try watch(url)
         defer { watch.stop() }
         try await inFront(watch)
         waitForReport(watch, captures: 3)
@@ -166,8 +255,7 @@ import UIKit
     @Test func aBusyMainThreadLeavesThePlaceWhereItStood() async throws {
         let url = file()
         defer { try? FileManager.default.removeItem(at: url) }
-        let watch = watch(url)
-        #expect(watch.start())
+        let watch = try watch(url)
         defer { watch.stop() }
         try await inFront(watch)
         let end = ContinuousClock.now + .seconds(30)
@@ -183,8 +271,7 @@ import UIKit
     @Test func aMainThreadThatWaitsOutOfTheFrontIsNoFreeze() async throws {
         let url = file()
         defer { try? FileManager.default.removeItem(at: url) }
-        let watch = watch(url)
-        #expect(watch.start())
+        let watch = try watch(url)
         defer { watch.stop() }
         Thread.sleep(forTimeInterval: 0.6)
         #expect(watch.checks == 0, "it starts at rest")
@@ -206,8 +293,7 @@ import UIKit
     @Test func aMainThreadThatStopsAtAReturnLeavesItsStackAndTheEndOfIt() async throws {
         let url = file()
         defer { try? FileManager.default.removeItem(at: url) }
-        let watch = watch(url)
-        #expect(watch.start())
+        let watch = try watch(url)
         defer { watch.stop() }
         try await inFront(watch)
         watch.rest()
@@ -228,15 +314,16 @@ import UIKit
     @Test func aWatchStopsWithAQuestionOutstanding() async throws {
         let url = file()
         defer { try? FileManager.default.removeItem(at: url) }
+        let blocks = Refusing.blocks.load(ordering: .relaxed)
         for _ in 0..<20 {
-            let watch = watch(url)
-            #expect(watch.start())
+            let watch = try watch(url, system: Refusing.system())
             watch.resume()
             Thread.sleep(forTimeInterval: 0.02)
             watch.stop()
             Thread.sleep(forTimeInterval: 0.02)
             try await Task.sleep(for: .milliseconds(1))
         }
+        try await memoryIsBack(blocks)
     }
 
     @Test func aFreezeInAFullRecordTakesThePlaceOfTheOnesBefore() async throws {
@@ -244,8 +331,7 @@ import UIKit
         defer { try? FileManager.default.removeItem(at: url) }
         // Less than one stack.
         let limit = 2048
-        let watch = watch(url, limit: UInt(limit))
-        #expect(watch.start())
+        let watch = try watch(url, limit: UInt(limit))
         defer { watch.stop() }
         var freezes: [String] = []
         for freeze in 1...2 {
@@ -269,8 +355,7 @@ import UIKit
     @Test func theWatchCountsOnlyWhileTheApplicationIsInFront() async throws {
         let url = file()
         defer { try? FileManager.default.removeItem(at: url) }
-        let watch = watch(url)
-        #expect(watch.start())
+        let watch = try watch(url)
         defer { watch.stop() }
         let center = NotificationCenter()
         let observers = MainThreadWatchLaunch.follow(watch, center)
@@ -289,11 +374,173 @@ import UIKit
         #expect(try await looks(after: UIApplication.didBecomeActiveNotification))
     }
 
+    /// The offset of `address` in its image, as a line of the record has it.
+    private func offset(of address: UnsafeRawPointer) throws -> String {
+        var info = Dl_info()
+        try #require(dladdr(address, &info) != 0)
+        let image = URL(filePath: String(cString: try #require(info.dli_fname))).lastPathComponent
+        return " \(image)+0x" + String(address - UnsafeRawPointer(try #require(info.dli_fbase)), radix: 16)
+    }
+
+    /// A record of the stack names as a caller what is none: a literal, or the middle of an instruction. In the second
+    /// case the record after it is not in the stack, and names a function.
+    @Test(arguments: [false, true]) func onlyCodeAndOnlyTheThreadsOwnRecordsAreWritten(leaves: Bool) async throws {
+        let url = file()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let watch = try watch(url)
+        defer { watch.stop() }
+        try await inFront(watch)
+        let text: StaticString = "a literal beside the code, long enough for an aligned address in it"
+        let literal = UnsafeRawPointer(text.utf8Start).alignedUp(toMultipleOf: 16)
+        let function = try #require(dlsym(UnsafeMutableRawPointer(bitPattern: -2), "strlen"))
+        let elsewhere = UnsafeMutablePointer<UInt>.allocate(capacity: 2)
+        defer { elsewhere.deallocate() }
+        elsewhere[0] = 0
+        elsewhere[1] = UInt(bitPattern: function)
+        var told = semaphore_t()
+        #expect(semaphore_create(mach_task_self_, &told, SYNC_POLICY_FIFO, 0) == KERN_SUCCESS)
+        defer { semaphore_destroy(mach_task_self_, told) }
+        let semaphore = told
+        after(1, of: watch) { semaphore_signal(semaphore) }
+        let middle = UnsafeRawPointer(function) + 1
+        andarium_test_wait_under_forged_frame(told, leaves ? middle : literal, leaves ? elsewhere : nil)
+        #expect(watch.captures == 1)
+        let lines = try lines(of: url)
+        let main = try #require(lines.firstIndex { $0.hasPrefix("thread 0 main ") })
+        let stack = lines[(main + 1)...].prefix { $0.hasPrefix("  ") }
+        #expect(stack.count >= 2 && stack.dropFirst().first?.hasPrefix("  1 ") == true, "\(stack)")
+        let absent = try [offset(of: literal), offset(of: middle), offset(of: function)]
+        #expect(!stack.contains { line in absent.contains { line.hasSuffix($0) } }, "\(stack)")
+        #expect(stack.count == 2 || !leaves, "\(stack)")
+        #expect(stack.count > 5 || leaves, "the records after it are the thread's own: \(stack)")
+    }
+
+    // MARK: What the system refuses
+
+    @Test(arguments: Refusing.Part.allCases)
+    fileprivate func whatTheSystemRefusesLeavesTheApplicationAsItWas(part: Refusing.Part) async throws {
+        let url = file()
+        defer { try? FileManager.default.removeItem(at: url) }
+        if part != .file { try "of the last launch\n".write(to: url, atomically: true, encoding: .utf8) }
+        let blocks = Refusing.blocks.load(ordering: .relaxed)
+        do {
+            let place: URL? =
+                switch part {
+                case .place: nil
+                case .file: url.appendingPathComponent("no folder")
+                default: url
+                }
+            let watch = AndariumMainThreadWatch(
+                rule: quickRule(), limit: 256 * 1024, system: Refusing.system(part))
+            #expect((watch == nil) == (part == .memory || part == .semaphore))
+            #expect(watch?.start(file: { place }) != (part == .thread))
+            // The application says what it always says.
+            watch?.resume()
+            try await Task.sleep(for: .milliseconds(200))
+            Thread.sleep(forTimeInterval: 0.5)
+            watch?.rest()
+            watch?.resume()
+            #expect(watch?.recording != true && (watch?.checks ?? 0) == 0 && (watch?.captures ?? 0) == 0)
+        }
+        try await memoryIsBack(blocks)
+        #expect(openFiles(at: url) == 0)
+        if part != .file {
+            #expect(try String(contentsOf: url, encoding: .utf8) == (part == .write ? "" : "of the last launch\n"))
+        }
+    }
+
+    /// The watches that are over hold none of the memory they were given.
+    private func memoryIsBack(_ blocks: Int) async throws {
+        for _ in 0..<500 where Refusing.blocks.load(ordering: .relaxed) != blocks {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(Refusing.blocks.load(ordering: .relaxed) == blocks)
+    }
+
+    private func openFiles(at url: URL) -> Int {
+        let wanted = url.resolvingSymlinksInPath().path
+        return (0..<getdtablesize()).count { descriptor in
+            var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+            guard fcntl(descriptor, F_GETPATH, &path) == 0 else { return false }
+            return URL(filePath: String(cString: path)).resolvingSymlinksInPath().path == wanted
+        }
+    }
+
+    /// The disk fills up in the middle of a stack.
+    @Test func aFullDiskLeavesWholeLinesAndIsTheEndOfTheRecord() async throws {
+        let url = file()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let room = 333
+        let watch = try watch(url, system: Refusing.disk(room))
+        defer { watch.stop() }
+        try await inFront(watch)
+        #expect(watch.recording, "an interrupted write is made again")
+        Thread.sleep(forTimeInterval: 1.5)
+        #expect(watch.captures == 0 && !watch.recording)
+        let data = try Data(contentsOf: url)
+        #expect(data.last == UInt8(ascii: "\n") && data.count <= room && data.count > room - 128, "\(data.count) bytes")
+        #expect(try lines(of: url).contains { $0.hasPrefix("freeze ") })
+        // There is room again, and it stays at rest.
+        Refusing.bytesLeft.store(1 << 20, ordering: .relaxed)
+        let checks = watch.checks
+        watch.resume()
+        Thread.sleep(forTimeInterval: 0.6)
+        #expect(watch.checks == checks)
+        #expect(try Data(contentsOf: url) == data)
+    }
+
+    @Test func aRecordThatDoesNotReachTheDiskIsTheEndToo() async throws {
+        let url = file()
+        defer { try? FileManager.default.removeItem(at: url) }
+        var system = andarium_main_thread_system()
+        system.synchronize = { _ in -1 }
+        let watch = try watch(url, system: system)
+        defer { watch.stop() }
+        try await inFront(watch)
+        Thread.sleep(forTimeInterval: 0.6)
+        #expect(watch.captures == 0 && !watch.recording)
+    }
+
+    /// The files of the last launch are read, moved and opened while the main thread does something else.
+    @Test func theStartDoesNoFileWorkOnTheMainThread() async throws {
+        let url = file()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let started = DispatchSemaphore(value: 0)
+        let watch = try #require(AndariumMainThreadWatch(rule: quickRule(), limit: 256 * 1024))
+        defer { watch.stop() }
+        #expect(
+            watch.start(file: {
+                !Thread.isMainThread && started.wait(timeout: .now() + 5) == .success ? url : nil
+            }))
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+        started.signal()
+        try await inFront(watch)
+        #expect(watch.recording)
+    }
+
+    /// Something is in the way of the kept record, or this launch may not read the last one.
+    @Test(arguments: [true, false]) func aRecordThatCannotBePutAsideStays(readable: Bool) throws {
+        let directory = file()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = try #require(MainThreadWatchLaunch.record(in: directory))
+        let freeze = "started 1\nfreeze one\n"
+        try freeze.write(to: url, atomically: true, encoding: .utf8)
+        if readable {
+            let kept = directory.appendingPathComponent(BugReportAttachments.previousMainThreadRecord)
+            try FileManager.default.createDirectory(at: kept, withIntermediateDirectories: false)
+        } else {
+            #expect(chmod(url.path, 0) == 0)
+        }
+        #expect(MainThreadWatchLaunch.record(in: directory) == nil)
+        #expect(chmod(url.path, 0o600) == 0)
+        #expect(try String(contentsOf: url, encoding: .utf8) == freeze)
+    }
+
     @Test func aLaunchKeepsTheLastRecordThatHoldsAFreeze() throws {
         let directory = file()
         defer { try? FileManager.default.removeItem(at: directory) }
         // A new virtual machine's directory is made by its first launch.
-        let url = MainThreadWatchLaunch.record(in: directory)
+        let url = try #require(MainThreadWatchLaunch.record(in: directory))
         let kept = directory.appendingPathComponent(BugReportAttachments.previousMainThreadRecord)
         for text in ["started 1\nfreeze one\n", "started 2\n", "started 3\nfreeze two\n"] {
             try text.write(to: url, atomically: true, encoding: .utf8)
@@ -305,8 +552,7 @@ import UIKit
     @Test func anAnsweringMainThreadLeavesNothingAndCostsLittle() async throws {
         let url = file()
         defer { try? FileManager.default.removeItem(at: url) }
-        let watch = watch(url)
-        #expect(watch.start())
+        let watch = try watch(url)
         watch.resume()
         for _ in 0..<500 where watch.checks < 20 { try await Task.sleep(for: .milliseconds(20)) }
         watch.stop()

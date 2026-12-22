@@ -13,28 +13,33 @@ enum MainThreadWatchLaunch {
     private static var observers: [any NSObjectProtocol] = []
 
     static func start(in directory: URL) {
-        guard watch == nil else { return }
-        let watch = AndariumMainThreadWatch(
-            file: record(in: directory), rule: andarium_main_thread_rule(),
-            limit: UInt(BugReportAttachments.maximumMainThreadBytes))
-        guard watch.start() else { return }
+        guard watch == nil,
+            let watch = AndariumMainThreadWatch(
+                rule: andarium_main_thread_rule(), limit: UInt(BugReportAttachments.maximumMainThreadBytes)),
+            watch.start(file: { record(in: directory) })
+        else { return }
         self.watch = watch
         observers = follow(watch, NotificationCenter.default)
     }
 
     /// Where this launch writes, in a directory that may not be there yet. The record of a freeze outlives the
-    /// launches after it; one without a freeze does not.
-    static func record(in directory: URL) -> URL {
+    /// launches after it; one without a freeze does not. Nil when a record is there that cannot be read or put aside:
+    /// it is worth more than this launch's.
+    nonisolated static func record(in directory: URL) -> URL? {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let url = directory.appendingPathComponent(BugReportAttachments.mainThreadRecord)
-        if let last = BoundedFile.text(url, limit: BugReportAttachments.maximumMainThreadBytes),
-            last.contains("\nfreeze ")
-        {
-            let previous = directory.appendingPathComponent(BugReportAttachments.previousMainThreadRecord)
-            try? FileManager.default.removeItem(at: previous)
-            try? FileManager.default.moveItem(at: url, to: previous)
+        let last: Data
+        do {
+            last = try Data(contentsOf: url)
+        } catch CocoaError.fileReadNoSuchFile {
+            return url
+        } catch {
+            return nil
         }
-        return url
+        guard last.range(of: Data("\nfreeze ".utf8)) != nil else { return url }
+        // In one step: there is never a moment without either record.
+        let previous = directory.appendingPathComponent(BugReportAttachments.previousMainThreadRecord)
+        return rename(url.path, previous.path) == 0 ? url : nil
     }
 
     /// Lets `watch` count only while the application is in front. The launch is over when the application first
