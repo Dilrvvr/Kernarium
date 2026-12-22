@@ -308,8 +308,8 @@ static_assert((CodeChangeRing::capacity & (CodeChangeRing::capacity - 1U)) == 0,
  * stamp, which sends its readers to the page marks or to retiring everything.
  *
  * No writer can be re-entered. The kernel does not preempt its own code, and
- * the host is not entered from an interrupt, so a turn is never asked for by
- * the thread that holds it. */
+ * nothing it runs in an interrupt publishes a change (its interrupts can land
+ * on a writer's thread), so a thread never asks for a turn it holds. */
 inline constexpr std::uint64_t code_change_claimed = ~std::uint64_t{0};
 
 /* Claim, fill and seal are the steps of one record, in that order, by the
