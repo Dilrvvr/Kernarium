@@ -29,24 +29,21 @@ private struct SessionHudContent<Stats: View, Notices: View>: View {
     @Environment(\.androidTurn) private var turn
     @ViewBuilder let stats: () -> Stats
     @ViewBuilder let notices: () -> Notices
-    @State private var area = CGSize.zero
+    @Environment(\.turnedRoom) private var room
 
+    /// As large as the pieces, so that the layer's box for VoiceOver is too (`TurnedLayer`).
     var body: some View {
-        Color.clear
-            .onGeometryChange(for: CGSize.self) { $0.size } action: { area = $0 }
-            .overlay(alignment: .top) {
-                if model.session.showStats {
-                    stats()
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                        .padding(.top, TurnedHudPlacement.capsuleTop(turn: turn, lift: model.hudLift(turn: turn)))
-                        .allowsHitTesting(false)
-                        .turnedSlot(.capsule)
-                }
+        ZStack(alignment: .top) {
+            if model.session.showStats {
+                stats()
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .padding(.top, TurnedHudPlacement.capsuleTop(turn: turn, lift: model.hudLift(turn: turn)))
+                    .allowsHitTesting(false)
+                    .turnedSlot(.capsule)
             }
-            .overlay(alignment: .top) {
-                notices()
-                    .environment(\.faceIDBesidePrompt, TurnedHudPlacement.besidePrompt(turn: turn, area: area))
-            }
+            notices()
+                .environment(\.faceIDBesidePrompt, TurnedHudPlacement.besidePrompt(turn: turn, area: room))
+        }
     }
 }
 

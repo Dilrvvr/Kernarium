@@ -7,6 +7,8 @@ extension EnvironmentValues {
     /// How Android has turned its screen (`AppModel.androidTurn`). The interface of an iPhone stays upright, so a
     /// view over Android's picture turns by it: the turned layer does it for a card, and a key turns its symbol.
     @Entry var androidTurn: AndroidTurn = .upright
+    /// The room a turned layer has for its content, as the person sees it (`TurnedLayer`).
+    @Entry var turnedRoom: CGSize = .zero
 }
 
 extension EdgeInsets {
@@ -94,7 +96,26 @@ struct TurnedLayer<Content: View>: View {
             // Places are the reader's own: its origin is the safe area's top corner on the leading side, and its
             // horizontal axis runs from there (toward the left in a right-to-left layout).
             content()
+                // While Android is turned the layer's box for VoiceOver is its pieces' own: the layer is read before the
+                // display then, and iOS 26 answers a finger anywhere in the box with the box, so one as large as the
+                // glass would hide Android's screen beside a card.
+                .frame(
+                    maxWidth: shown == .upright ? .infinity : nil, maxHeight: shown == .upright ? .infinity : nil,
+                    alignment: alignment
+                )
+                // VoiceOver reads the layer before the keys, as the notices are before them on an upright phone. The
+                // tree orders the layer's pieces by their ranks (`TurnedSlot`, `TurnedReadingRank`) only where they are
+                // above the layer's own priority, and a priority on a view that is no element of its own is every
+                // element's under it.
+                .accessibilityElement(children: .contain)
+                .accessibilitySortPriority(shown == .upright ? 0 : 1)
                 .environment(\.androidTurn, shown)
+                .environment(
+                    \.turnedRoom,
+                    CGSize(
+                        width: max(person.width - insets.leading - insets.trailing, 0),
+                        height: max(person.height - insets.top - insets.bottom - footClearance, 0))
+                )
                 .padding(.top, insets.top)
                 .padding(.leading, insets.leading)
                 .padding(.trailing, insets.trailing)
@@ -104,11 +125,6 @@ struct TurnedLayer<Content: View>: View {
                 .position(x: glass.width / 2 - geo.safeAreaInsets.leading, y: glass.height / 2 - geo.safeAreaInsets.top)
         }
         .opacity(visible ? 1 : 0)
-        // VoiceOver reads the layer before the keys, as the notices are before them on an upright phone. The tree
-        // orders the layer's pieces by their ranks (`TurnedSlot`, `TurnedReadingRank`) only where they are above the
-        // layer's own priority, and a priority on a view that is no element of its own is every element's under it.
-        .accessibilityElement(children: .contain)
-        .accessibilitySortPriority(shown == .upright ? 0 : 1)
         .task(id: turn) { await follow(turn) }
     }
 

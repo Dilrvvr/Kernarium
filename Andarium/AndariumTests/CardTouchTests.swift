@@ -79,6 +79,12 @@ struct CardTouchTests {
             return ScreenTree.distinctNodes(in: root).filter(\.isAccessibilityElement)
         }
 
+        /// SwiftUI's containers: no elements, but UIKit goes through them to the elements.
+        var boxes: [NSObject] {
+            guard let root = lease.window.rootViewController?.view else { return [] }
+            return ScreenTree.distinctNodes(in: root).filter { !($0 is UIView) && !$0.isAccessibilityElement }
+        }
+
         var display: GuestDisplayElement? { elements.lazy.compactMap { $0 as? GuestDisplayElement }.first }
 
         /// The display's frame once it is no longer `old`.
@@ -130,6 +136,13 @@ struct CardTouchTests {
             let point = window.convert(screenPoint, from: window.screen.coordinateSpace)
             return window.accessibilityHitTest(point, event: nil) as? NSObject
         }
+
+        /// Whether a finger on `part` finds it.
+        func finds(_ part: NSObject) -> Bool {
+            let found = touched(CardTouchTests.centre(part.accessibilityFrame))
+            return found?.accessibilityLabel == part.accessibilityLabel
+                && found?.accessibilityFrame == part.accessibilityFrame
+        }
     }
 
     private static func centre(_ frame: CGRect) -> CGPoint { CGPoint(x: frame.midX, y: frame.midY) }
@@ -139,10 +152,11 @@ struct CardTouchTests {
         let (_, parts) = try #require(
             await run.parts(of: card), "\(said): no card: is ApplicationAccessibilityEnabled set?")
         for part in parts {
+            // The display hears of the card a moment after it is there.
+            _ = await ScreenTree.eventuallyTrue { run.finds(part) }
             let found = run.touched(Self.centre(part.accessibilityFrame))
             #expect(
-                found?.accessibilityLabel == part.accessibilityLabel
-                    && found?.accessibilityFrame == part.accessibilityFrame,
+                run.finds(part),
                 "\(said): “\(part.accessibilityLabel ?? "")” is found as “\(found?.accessibilityLabel ?? "nothing")”")
         }
     }
@@ -153,6 +167,11 @@ struct CardTouchTests {
         defer { run.lease.give() }
         card.show(on: run.model)
         try await expectTheCardIsTouched(card, run, "\(card)")
+        // The display is told of the card with the reader off too: iOS 26 has no other way to know it (on iOS 27 the
+        // window's hit test knows it as well).
+        let (place, _) = try #require(await run.parts(of: card))
+        let covers = GuestLayer.accessibility(of: run.model)?.covers ?? []
+        #expect(covers.contains { $0.contains(place) }, "\(card) at \(place) is not among \(covers)")
         // Android's screen is there beside the card, and still before the keys and the card in the reading order.
         let display = try #require(run.display)
         let foot = CGPoint(x: display.accessibilityFrame.midX, y: display.accessibilityFrame.maxY - 20)
@@ -207,10 +226,17 @@ struct CardTouchTests {
         let down = [
             whole.minY + 4, whole.minY + whole.height / 4, whole.midY, whole.maxY - whole.height / 4, whole.maxY - 4,
         ]
+        // iOS 26 answers with the first box that has the point, though it is no element: the turned layer's, which is
+        // read before the display, is its pieces' own.
+        let boxes = run.boxes.map(\.accessibilityFrame).filter { $0.contains(card) }
+        #expect(!boxes.isEmpty, "\(turn): the card at \(card) is in no box")
         var asked = 0
         for point in across.flatMap({ x in down.map { CGPoint(x: x, y: $0) } }) where !taken.contains(point) {
             asked += 1
             #expect(run.touched(point) === display, "\(turn): \(point) is not Android's (card at \(card))")
+            if turn != .upright {
+                #expect(!boxes.contains { $0.contains(point) }, "\(turn): \(point) is in a box of \(boxes)")
+            }
         }
         #expect(asked > 8, "\(turn): only \(asked) points beside the card at \(card)")
         run.model.faceID.request = nil
@@ -228,7 +254,8 @@ struct CardTouchTests {
         let off = try await Run()
         Card.faceID.show(on: off.model)
         let (card, _) = try #require(await off.parts(of: .faceID), "no card")
-        #expect(off.touched(CGPoint(x: card.minX - 7, y: card.midY)) !== off.display)
+        let padding = CGPoint(x: card.minX - 7, y: card.midY)
+        #expect(await ScreenTree.eventuallyTrue { off.touched(padding) !== off.display }, "\(padding) is Android's")
         off.lease.give()
 
         let on = try await Run(readerOn: true)

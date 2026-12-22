@@ -1401,8 +1401,8 @@ final class AppModel {
             || legacyInstallQuestion != nil || shareSheetUp || askingToTurnOffHeatLimit || busy != nil
             || spacePause != nil || session.reader.card != nil
     }
-    /// What of the window takes its own touches over Android's picture, for the display's direct-touch element
-    /// to keep out of (`GuestDisplayAccessibility.covers`): everything under a screen, sheet or alert, else the
+    /// What of the window takes its own touches over Android's picture, for VoiceOver's display to leave to it
+    /// (`GuestDisplayAccessibility.covers`): everything under a screen, sheet or alert, else the
     /// cards, the keys over the picture and the text message bar with its keyboard.
     var touchCovers: [CGRect] {
         guard !guestPictureUnderModal else {

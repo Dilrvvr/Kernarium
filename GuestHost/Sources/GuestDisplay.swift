@@ -37,9 +37,11 @@ struct GuestDisplayAccessibility: Equatable {
     /// end of this is not such a moment.
     var focusKept = false
     /// What of the window over the display takes its touches itself, in the
-    /// window's coordinates. VoiceOver takes a touch anywhere in a
-    /// direct-touch element's frame without asking what is over it, so that
-    /// element keeps to a part of the display that none of these reach.
+    /// window's coordinates: a finger there finds no display
+    /// (`GuestMetalView.accessibilityHitTest`). VoiceOver takes a touch
+    /// anywhere in a direct-touch element's frame without asking what is over
+    /// it, so that element also keeps to a part of the display that none of
+    /// these reach.
     var covers: [CGRect] = []
     /// The name of an action VoiceOver offers on the element, beside its own
     /// gestures; nil for none. `GuestDisplayView.accessibilityAction` runs it.
@@ -628,10 +630,14 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
     /// VoiceOver reads the display only where a finger would touch it. Asked
     /// for what is under a finger, UIKit answers with the first element in
     /// reading order that is there, and the display is read before the
-    /// application's own views over it.
+    /// application's own views over it. The window's hit test alone does not
+    /// say so on iOS 26: there it answers with the display under SwiftUI's
+    /// views too, though their touches are theirs.
     override func accessibilityHitTest(_ point: CGPoint, event: UIEvent?) -> Any? {
         guard let window, let displayElement else { return super.accessibilityHitTest(point, event: event) }
-        let touched = window.hitTest(convert(point, to: nil), with: nil)
+        let place = convert(point, to: nil)
+        if appliedAccessibility?.covers.contains(where: { $0.contains(place) }) == true { return nil }
+        let touched = window.hitTest(place, with: nil)
         return touched?.isDescendant(of: self) == true ? displayElement : nil
     }
 
