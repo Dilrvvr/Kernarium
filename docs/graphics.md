@@ -24,18 +24,19 @@ guest Mesa -> Virtio-GPU/Virgl -> vhost-user -> virglrenderer
   [CPU renderers](#ios-simulator-software-renderer) because KosmicKrisp
   requires Metal 4: llvmpipe for GL and lavapipe for Vulkan. Destroying a GL context frees its Metal pipelines and MSL;
   contexts share one Zink screen and shader cache.
-- **Contexts:** Each Virgl context renders on a driver thread of its own, so
-  one client's first-use shader compile does not hold up another's frames. A
-  context's fence and release do not wait for its queued work. What another
-  context reads of its output is ordered on the reader's own driver thread
+- **Contexts:** Each Virgl context renders on a driver thread of its own. A
+  context's fence does not wait for its queued work, but a switch to another
+  context does, a first-use shader compile included, because a driver thread
+  works on objects that the next context may change. What another context
+  reads of its output is ordered on the reader's own driver thread
   (`u_threaded_context` epochs), and a map or upload of an idle texture that
   the calling thread runs itself waits for the writer's work to reach the GPU
   first; an explicit flush of a mapped range and an unsynchronized unmap are
   that work too. That wait is for the other context's epoch alone: never for
   the caller's own later work, such as a compile, and never on a buffer that
-  only one context has used. A
-  texture's copy to its shared-memory segment rides the fence of the context
-  that wrote it, so one client's export never waits behind another's draw.
+  only one context has used. A texture's copy to its shared-memory segment
+  rides the fence of the context that wrote it, and a context's fences retire
+  without waiting for another's.
   Host pages a driver reads in place (a coherent buffer, an image over an
   exporter's segment) are counted: the driver drops its reference when it
   destroys what it made over them (`EGL_MESA_host_memory_release`), so
@@ -59,8 +60,8 @@ guest Mesa -> Virtio-GPU/Virgl -> vhost-user -> virglrenderer
   driver thread. An
   image uploaded to a busy texture, in a render pass or not, goes through a
   staging buffer of the size it reads and is ordered on the driver thread, so
-  no upload waits for another context's compile; a context holds at most
-  32 MiB of staging buffers for its driver thread, and an upload past that
+  the upload itself waits for no other context's compile; a context holds at
+  most 32 MiB of staging buffers for its driver thread, and an upload past that
   waits as it would without the topic. An upload to a texture that more
   than one context uses is never written unsynchronized: it is staged or
   waits. Naming a texture for display answers

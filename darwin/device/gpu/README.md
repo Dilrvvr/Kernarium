@@ -69,10 +69,10 @@ With `InProcessGpuOptions::parkBusyContexts` (an Android guest, whose work is
 ordered by explicit fences), a Virgl context that holds `busyContextFenceLimit`
 unfinished fences has its later control requests kept in the server until
 fewer remain; every other context, the fence poll and the scanout poll are
-served meanwhile, so one app's shader compile stops no other window. Only a
-Virgl context starts a wait, never a Venus one or the cursor queue, and a
-guest that relies on the host serving contexts in the order it queued them
-leaves the option off.
+served meanwhile, though a switch away from a context waits for its driver
+thread, a shader compile included. Only a Virgl context starts a wait, never a
+Venus one or the cursor queue, and a guest that relies on the host serving
+contexts in the order it queued them leaves the option off.
 
 What is kept stays in order by keys. A request declares the keys it touches:
 its context (when not 0), every resource it names, the scanout for what
@@ -208,10 +208,10 @@ the renderer quiesces: it makes a fence on every GL context and polls them
 until each has signalled or the hold's own deadline has passed, so no wait on
 one context outlasts the hold, whichever context is current. It checks the
 deadline before each context it makes current and stops walking once it has
-passed. Leaving a context flushes it, and a flush into a queue with no batch
-left waits for that driver thread, as every context switch of the renderer
-does; that one flush can run past the deadline. A hold that has not drained by
-then reports that the host is not quiet, and the renderer frees and wakes
+passed. Leaving a context flushes it and waits for its driver thread, as
+every context switch of the renderer does; that one wait, a shader compile
+included, can run past the deadline. A hold that has not drained by then
+reports that the host is not quiet, and the renderer frees and wakes
 nothing after it. The quiesce also waits, with the time the GL wait left, for
 the fences the Venus contexts owe the guest (`virgl_renderer_quiesce_venus`,
 which submits nothing, so it is safe on a context whose driver queue is gone).
