@@ -38,9 +38,12 @@ public struct ClipboardWriteOptions: Equatable, Sendable {
 
 /// What the host table (`ClipboardHost`) does to the world. Every call is on
 /// the main thread. The pasteboard's metadata (`pasteboardCount`,
-/// `pasteboardHasItems`, `pasteboardHasStrings`) may be read at any time;
-/// `readPasteboardText` is a content read and is called only inside the
-/// Cmd-V chord (K5). Nothing here writes to the pasteboard while the app is
+/// `pasteboardHasItems`, `pasteboardHasStrings`) is read by a run that writes
+/// Android's copies only: a read ends when the system's pasteboard service
+/// answers and has no other bound, and what the offer needs comes from the
+/// application's own look (`ClipboardHost.pasteOfferDue`).
+/// `readPasteboardText` is a content read and is called only inside the Cmd-V
+/// chord (K5). Nothing here writes to the pasteboard while the app is
 /// away: the table calls `writePasteboard` only in phase Live.
 @MainActor
 public protocol ClipboardHostEnvironment: AnyObject {

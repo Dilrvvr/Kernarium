@@ -12,6 +12,15 @@
             ]
           }
         },
+        "de" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Öffne ${target} in ${applicationName}",
+              "Öffne eine Android-App in ${applicationName}"
+            ]
+          }
+        },
         "en" : {
           "stringSet" : {
             "state" : "translated",
@@ -30,12 +39,84 @@
             ]
           }
         },
+        "fr" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Ouvrir ${target} dans ${applicationName}",
+              "Ouvrir une app Android dans ${applicationName}"
+            ]
+          }
+        },
         "ja" : {
           "stringSet" : {
             "state" : "translated",
             "values" : [
               "${applicationName}で${target}を開く",
               "${applicationName}でAndroidアプリを開く"
+            ]
+          }
+        },
+        "ko" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "${applicationName}에서 ${target} 열기",
+              "${applicationName}에서 Android 앱 열기"
+            ]
+          }
+        },
+        "pl" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Otwórz ${target} w ${applicationName}",
+              "Otwórz aplikację na Androida w ${applicationName}"
+            ]
+          }
+        },
+        "pt-BR" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Abrir ${target} no ${applicationName}",
+              "Abrir um app Android no ${applicationName}"
+            ]
+          }
+        },
+        "ru" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Открой ${target} в ${applicationName}",
+              "Открой приложение Android в ${applicationName}"
+            ]
+          }
+        },
+        "tr" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "${applicationName} ile ${target} uygulamasını aç",
+              "${applicationName} ile bir Android uygulaması aç"
+            ]
+          }
+        },
+        "uk" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Відкрити ${target} в ${applicationName}",
+              "Відкрити програму Android в ${applicationName}"
+            ]
+          }
+        },
+        "vi" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Mở ${target} trong ${applicationName}",
+              "Mở một ứng dụng Android trong ${applicationName}"
             ]
           }
         },

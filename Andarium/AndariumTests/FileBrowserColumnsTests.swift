@@ -113,7 +113,7 @@ struct FileBrowserColumnsTests {
         let english = try await rowHeights(in: "en")
         let tile = try #require(english.min())
         #expect(english.allSatisfy { abs($0 - tile) < 0.5 }, "en: \(english)")
-        for language in ["zh-Hans", "zh-Hant", "ja", "es", "ar"] {
+        for language in ShippedLanguages.translated {
             let rows = try await rowHeights(in: language)
             #expect(
                 rows.allSatisfy { abs($0 - tile) < 0.5 },

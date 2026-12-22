@@ -268,6 +268,15 @@ ComposedCameras composeCameras(const uml::platform::Camera& host, const Calibrat
         return camera.info.rawStills && (camera.raw() || !camera.calibration);
     });
     composed.use.stillWorkingBytesPerPixel = host.stillWorkingBytesPerPixel();
+    composed.use.encodedStillWorkingBytesPerPixel = host.turnedStillWorkingBytesPerPixel();
+    // Where the source encodes stills and none is a RAW, the largest the cameras offer bounds what the device can hold.
+    if (!composed.use.rawStill && composed.use.encodedStillWorkingBytesPerPixel != 0) {
+        composed.use.largestStillPixels = 0;
+        for (const auto& camera : cameras)
+            for (const auto& size : camera.jpegSizes)
+                composed.use.largestStillPixels =
+                    std::max(composed.use.largestStillPixels, std::uint64_t {size.width} * size.height);
+    }
     return composed;
 }
 
@@ -280,11 +289,19 @@ ComposedCameras composeCamerasWithin(const uml::platform::Camera& host, const Ca
     if (!reserved.cameras) return none;
     const auto fits = [&](const CameraUse& use) {
         return use.streams <= reserved.use.streams && (!use.rawStill || reserved.use.rawStill) &&
-            use.stillWorkingBytesPerPixel <= reserved.use.stillWorkingBytesPerPixel;
+            use.stillWorkingBytesPerPixel <= reserved.use.stillWorkingBytesPerPixel &&
+            use.encodedStillWorkingBytesPerPixel <= reserved.use.encodedStillWorkingBytesPerPixel;
     };
-    auto composed = composeCameras(host, calibration, options);
+    // A camera attached since with a larger still is held to the size that was reserved for: the device refuses a still that
+    // does not fit, and the other cameras stay.
+    const auto compose = [&](const std::function<bool(std::string_view)>& available) {
+        auto held = composeCameras(host, calibration, options, available);
+        held.use.largestStillPixels = std::min(held.use.largestStillPixels, reserved.use.largestStillPixels);
+        return held;
+    };
+    auto composed = compose({});
     if (!layoutHasCameras(composed.layout) || fits(composed.use)) return composed;
-    auto narrower = composeCameras(host, calibration, options, [&](std::string_view name) {
+    auto narrower = compose([&](std::string_view name) {
         const auto dimensions = layoutDimensionsNamed(name);
         return dimensions && layoutStreams(*dimensions) <= reserved.use.streams;
     });

@@ -78,6 +78,10 @@ void reverseChromaRow(const std::uint8_t* row, std::uint8_t* out, std::size_t pa
 void turnPlaneHalf(const std::uint8_t* source, std::size_t sourceStride, std::uint8_t* target, std::size_t targetStride,
                    std::uint32_t width, std::uint32_t height, bool pairs) noexcept;
 
+// Full-range BT.709 YCbCr samples turned in place into the BT.601 ones of the same colours (the RGB primaries and the
+// transfer are untouched), which is what a JFIF file states. The picture's sides are even.
+void convertNv12Bt709ToBt601(const Nv12Target& picture) noexcept;
+
 // A picture of black: luma 0 and neutral chroma, which full-range YCbCr takes
 // for black.
 void fillNv12Black(const Nv12Target& target) noexcept;

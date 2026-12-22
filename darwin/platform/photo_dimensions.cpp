@@ -365,6 +365,16 @@ bool resolvedSizeIsRequested(CameraStillSize resolved, CameraStillSize requested
     return (resolved.width == 0 && resolved.height == 0) || resolved == requested;
 }
 
+bool stabilizationCropOf(CameraStillSize resolved, CameraStillSize requested) noexcept
+{
+    const std::uint64_t width = resolved.width, height = resolved.height, wide = requested.width, high = requested.height;
+    if (width == 0 || height == 0 || width > wide || height > high) return false;
+    if (width * 4 < wide * 3 || height * 4 < high * 3) return false;
+    // width/height against wide/high, by the cross products.
+    const std::uint64_t across = width * high, down = wide * height;
+    return (across > down ? across - down : down - across) * 100 <= down;
+}
+
 bool photoMaximumNeedsFullResolution(CameraStillSize maximum) noexcept
 {
     return std::uint64_t(maximum.width) * maximum.height > binnedSensorStillPixels;
@@ -400,9 +410,10 @@ ScheduledStill scheduledStillStep(bool sessionEnded, bool requestKnown, std::uin
     return {ScheduledStillStep::wait, wait, waitedNanoseconds + wait};
 }
 
-StillSizeOutcome stillSizeOutcome(CameraStillSize resolved, CameraStillSize requested, unsigned attempt) noexcept
+StillSizeOutcome stillSizeOutcome(CameraStillSize resolved, CameraStillSize requested, unsigned attempt, bool scaled) noexcept
 {
-    if (resolvedSizeIsRequested(resolved, requested)) return StillSizeOutcome::deliver;
+    if (resolvedSizeIsRequested(resolved, requested) || (scaled && stabilizationCropOf(resolved, requested)))
+        return StillSizeOutcome::deliver;
     return attempt < stillAttemptLimit ? StillSizeOutcome::retry : StillSizeOutcome::fail;
 }
 
@@ -862,7 +873,7 @@ std::string_view refusalName(Refusal reason) noexcept
     case Refusal::stillsNotTurned: return "the photo output does not turn its stills";
     case Refusal::ratioFailed: return "the device's aspect ratio change failed";
     case Refusal::ratioTimedOut: return "the device's aspect ratio change did not complete in time";
-    case Refusal::stillNotTurned: return "the still cannot be turned half around";
+    case Refusal::stillNotTurned: return "the host cannot encode the still";
     }
     return "unknown";
 }

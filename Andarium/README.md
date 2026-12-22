@@ -536,11 +536,14 @@ wait).
   the system Paste control on a card over the session, which offers each new
   copy made on the device (found from the pasteboard's change count and
   whether it holds text, never by reading it; a copy made before the run is
-  not offered). The card goes after 8 seconds (not while VoiceOver or Switch
-  Control runs), on a tap or a close, when the next copy brings its own, or
-  when the app leaves the front. iOS pastes without a prompt only from an
-  opaque, uncovered control, so nothing over or around the card fades, covers
-  or scales it, and an offer closes open side keys. A card for whose control
+  not offered, unless the run's first look came too late to tell). That look
+  runs off the main thread: iOS's pasteboard service answers it without a time
+  limit, so a silent service holds back only the card. The card goes after 8
+  seconds (not while VoiceOver or Switch Control runs), on a tap or a close,
+  when the next copy brings its own, or when the app leaves the front. iOS
+  pastes without a prompt only from an opaque, uncovered control, so nothing
+  over or around the card fades, covers or scales it, and an offer closes open
+  side keys. A card for whose control
   iOS reports no size goes, as iOS draws that control blank. A paste that cannot be made and a tap of the control that went
   through each show a short notice. Command-V is not claimed: keys go to
   Android as typed. While Android is turned the card turns with the others and
@@ -784,7 +787,11 @@ wait).
   In-session notices use opaque high-contrast cards (`Shared/NoticeBacking.swift`).
   `PreviousSession`, `ExitReports` (MetricKit), `StallRecord`,
   `GraphicsWaitRecord` and `GuestProcFiles` attach bounded, identifier-masked
-  records to bug reports.
+  records to bug reports, and so does `MainThreadWatch`: the call stacks, as
+  addresses and names of code alone, of a main thread that stops answering for
+  three seconds while the app is in front. It stops no thread.
+  Release and AltStore carry it (`MAIN_THREAD_WATCH_CONDITION` in
+  `Config/Release.xcconfig`).
 
 ## Android operations
 
@@ -898,14 +905,18 @@ embedded) and their digest is verified at archive time.
 ## Languages
 
 Supported in English, Simplified Chinese, Traditional Chinese (Taiwan),
-Japanese, Spanish (Spain) and Arabic via String Catalogs (`Localization/`,
+Japanese, Spanish (Spain), Arabic, Portuguese (Brazil), Russian, Turkish,
+Ukrainian, German, French, Vietnamese, Polish and Korean
+via String Catalogs (`Localization/`,
 `AndariumCore`, and conditional `JIT`, `Background`, `WhatsNewBackground`,
 `WhatsNewJIT`, `Feedback`, `FollowX` tables excluded when their feature is
 absent). The language set belongs to the application:
-`scripts/localization.py` holds Andarium's catalogs and project to these six
-(a seventh language, or a catalog the script does not list, fails the check), and
+`scripts/localization.py` holds Andarium's catalogs and project to its set (a
+language outside it, or a catalog the script does not list, fails the check), and
 another application's catalogs keep their own; the shared GuestHostCore catalog
-follows Andarium's six.
+follows Andarium's set.
+A fraction on screen takes the decimal separator of the application's language,
+not the region's, with Latin digits; logs and reports keep "." (`Formats`).
 Terminology rules: "virtual machine" = 虚拟机 / 虛擬機器 / 仮想マシン /
 máquina virtual / الجهاز الافتراضي; "profile" = 环境 / 環境 / プロファイル /
 perfil / بيئة (not 配置文件, 設定檔 or 个人资料, which read as a settings file
@@ -921,7 +932,12 @@ that opens with Latin, a digit or an argument with a right-to-left mark and
 isolates every `%@` with U+2068 and U+2069 (a Latin name with its argument,
 "iOS %@", as one piece) so names, versions and paths read in order, and keeps
 a number with its Latin unit by a no-break space (U+00A0, which the check
-requires); Apple's capability names (Increased Memory Limit,
+requires); Russian, Turkish, Ukrainian, German, French, Vietnamese, Brazilian
+Portuguese, Polish and Korean address the person as iOS does (вы, siz, ви, du,
+vous, bạn, você, ty, and Korean's polite endings without 당신), never call
+Android a guest, write no straight quotation mark or apostrophe, and French
+keeps a no-break space before `: ; ! ?` and inside « » (the check refuses the
+rest); Apple's capability names (Increased Memory Limit,
 Extended Virtual Addressing), the unit "dpi" and the label "Root" stay English
 in every language (`required` in `Localization/english-only.json`; the check
 fails a value that translates them, or holds one only inside a longer word);
