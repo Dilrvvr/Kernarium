@@ -815,7 +815,9 @@ authorized via `android_adb_public_key`.
   (`AppModel.screenReaderAction`). The run's start sentence, and the key bar's
   where the bar comes up in a run, are spoken at high priority, and the card,
   the news that a reader is on, Android's alerts and the display's focus wait
-  until VoiceOver has spoken them. During Android's setup the display's hint
+  until VoiceOver has spoken them. The display takes VoiceOver's focus only
+  while no screen, sheet, alert or question of Andarium's is over it and the
+  text message bar is closed. During Android's setup the display's hint
   says setup needs the built-in reader
   ([Android README](../android/lineage-24/README.md#accessibility)).
 - **Create bug report and Install APK.** Bug reports append container-scrubbed

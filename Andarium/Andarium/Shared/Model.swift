@@ -1395,7 +1395,7 @@ final class AppModel {
     }
     /// A screen, sheet, alert or question of the application's own is over the whole of Android's picture. The text
     /// message bar is over a part of it (`SessionState.openTextBarCovers`).
-    private var guestPictureUnderModal: Bool {
+    var guestPictureUnderModal: Bool {
         #if FEEDBACK_MAIL
         if feedbackSheetOpen || feedbackFromBoot { return true }
         #endif
