@@ -1302,6 +1302,120 @@ void deferred_publication()
 	}
 }
 
+/* Instructions that take many of the translator's registers, among them the
+ * ones beside the register that holds the budget: the budget still counts
+ * every instruction, in one dispatch and across budgets that end inside the
+ * loop. */
+void register_pressure(bool compat)
+{
+	const std::string label = compat ? "register pressure, 32-bit" :
+					   "register pressure, 64-bit";
+	Program program;
+	constexpr std::uint32_t rounds = 40;
+	/* mov edi, rounds */
+	program.add({0xbf, rounds, 0x00, 0x00, 0x00});
+	const std::size_t loop = program.bytes.size();
+	const std::size_t first = program.at.size();
+	if (compat) {
+		program.add({0x0f, 0xc7, 0x0e})         /* cmpxchg8b [esi] */
+			.add({0xf0, 0x0f, 0xc7, 0x4e, 0x08}) /* lock cmpxchg8b [esi+8] */
+			.add({0x0f, 0xa5, 0xd0})        /* shld eax, edx, cl */
+			.add({0x0f, 0xad, 0xeb})        /* shrd ebx, ebp, cl */
+			.add({0xd3, 0xd0})              /* rcl eax, cl */
+			.add({0xd3, 0xda})              /* rcr edx, cl */
+			.add({0x27})                    /* daa */
+			.add({0x2f})                    /* das */
+			.add({0x37})                    /* aaa */
+			.add({0x3f})                    /* aas */
+			.add({0xd4, 0x0a})              /* aam */
+			.add({0xd5, 0x0a})              /* aad */
+			.add({0xf7, 0x66, 0x10})        /* mul dword [esi+16] */
+			.add({0x6b, 0x46, 0x14, 0x07})  /* imul eax, [esi+20], 7 */
+			.add({0x0f, 0xc1, 0x5e, 0x18})  /* xadd [esi+24], ebx */
+			.add({0x60})                    /* pushad */
+			.add({0x61})                    /* popad */
+			.add({0x31, 0xd2})              /* xor edx, edx */
+			.add({0xf7, 0x76, 0x20})        /* div dword [esi+32] */
+			.add({0x4f});                   /* dec edi */
+	} else {
+		program.add({0x0f, 0xc7, 0x0e})         /* cmpxchg8b [rsi] */
+			.add({0x4b, 0x0f, 0xc7, 0x4c, 0xc8, 0x10}) /* cmpxchg16b [r8+r9*8+16] */
+			.add({0x48, 0x0f, 0xa5, 0xd8})  /* shld rax, rbx, cl */
+			.add({0x48, 0x0f, 0xad, 0xea})  /* shrd rdx, rbp, cl */
+			.add({0x48, 0xd3, 0xd0})        /* rcl rax, cl */
+			.add({0x48, 0xd3, 0xdb})        /* rcr rbx, cl */
+			.add({0x48, 0xf7, 0x66, 0x48})  /* mul qword [rsi+72] */
+			.add({0x48, 0x0f, 0xc1, 0x5e, 0x50}) /* xadd [rsi+80], rbx */
+			.add({0xf0, 0x48, 0x0f, 0xb1, 0x5e, 0x58}) /* lock cmpxchg [rsi+88], rbx */
+			.add({0xc4, 0xe2, 0xf0, 0xf7, 0xc3}) /* bextr rax, rbx, rcx */
+			.add({0xf3, 0x48, 0x0f, 0xb8, 0x46, 0x60}) /* popcnt rax, [rsi+96] */
+			.add({0x48, 0x0f, 0xba, 0x6e, 0x68, 0x05}) /* bts qword [rsi+104], 5 */
+			.add({0xb8, 0xe8, 0x03, 0x00, 0x00}) /* mov eax, 1000 */
+			.add({0x31, 0xd2})              /* xor edx, edx */
+			.add({0x48, 0xf7, 0x7e, 0x40})  /* idiv qword [rsi+64] */
+			.add({0xff, 0xcf});             /* dec edi */
+	}
+	const auto back = static_cast<std::uint32_t>(loop -
+		(program.bytes.size() + 6));
+	program.add({0x0f, 0x85, static_cast<std::uint8_t>(back),
+		static_cast<std::uint8_t>(back >> 8U),
+		static_cast<std::uint8_t>(back >> 16U),
+		static_cast<std::uint8_t>(back >> 24U)}); /* jnz loop */
+	const std::size_t body = program.at.size() - first;
+	if (compat)
+		program.add({0xcd, 0x80}); /* int 0x80 */
+	else
+		program.add({0x0f, 0x05}); /* syscall */
+	const std::size_t total = 1 + rounds * body + 1;
+
+	Machine machine{program};
+	const auto mode = compat ? x86_64::ExecutionMode::compat32 :
+				   x86_64::ExecutionMode::long64;
+	if (compat)
+		machine.engine.apply_changes(generation, mode,
+			{.mapping_sequence = 1, .code_sequence = 1}, false);
+	const auto start = [&] {
+		fill(machine);
+		machine.put(data_base + 0x2020, 0x7fff0001);
+		machine.put(data_base + 0x2040, 7);
+		auto cpu = entry_state();
+		cpu.execution_mode = mode;
+		cpu.gpr(Register::rax) = 0x12345678;
+		cpu.gpr(Register::rcx) = 5;
+		cpu.gpr(Register::rsi) = data_base + 0x2000;
+		cpu.gpr(Register::r8) = data_base + 0x3000;
+		cpu.gpr(Register::r9) = 2;
+		cpu.gpr(Register::rsp) = data_end - 0x100;
+		return cpu;
+	};
+	auto whole = start();
+	const auto once = machine.run(whole, 100000);
+	const auto data_once = machine.digest();
+	dump(label, once, whole, data_once);
+	expect(once.reason == ExitReason::system_call, label, "reason");
+	expect(once.retired_instructions == total, label, "retired");
+
+	for (const std::size_t slice : {body + 3, 3 * body + 1, std::size_t{97}}) {
+		auto cpu = start();
+		std::size_t retired = 0;
+		bool finished = false;
+		for (unsigned turn = 0; turn < 10000 && !finished; ++turn) {
+			const auto result = machine.run(cpu, slice);
+			retired += result.retired_instructions;
+			expect(result.retired_instructions <= slice, label,
+				"a budget is not overrun");
+			finished = result.reason != ExitReason::instruction_budget;
+			if (finished)
+				expect(result.reason == ExitReason::system_call, label,
+					"reason in slices");
+		}
+		expect(finished && retired == total, label, "retired in slices");
+		expect(cpu.registers == whole.registers, label,
+			"registers in slices");
+		expect(machine.digest() == data_once, label, "memory in slices");
+	}
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -1343,6 +1457,8 @@ int main(int argc, char **argv)
 		vector_exits();
 		redefinitions();
 		deferred_publication();
+		register_pressure(false);
+		register_pressure(true);
 	}
 	std::printf("exit state checks: %d, failed: %d\n", cases, failures);
 	return failures != 0 ? 1 : 0;
