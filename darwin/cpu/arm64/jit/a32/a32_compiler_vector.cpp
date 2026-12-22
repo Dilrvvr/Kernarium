@@ -177,12 +177,10 @@ enum class ShadowEffect : std::uint8_t {
   forget,
 };
 
-ShadowEffect shadow_effect(const aarch32::Instruction &inst) noexcept {
-  if (inst.status == aarch32::Status::nop)
-    return ShadowEffect::keep;
-  if (inst.status != aarch32::Status::ok)
-    return ShadowEffect::forget;
-  switch (op_info(inst.form).op) {
+/* These scalar operations preserve both sets of shadows. A skipped
+ * conditional instruction cannot perform a write-back on either set. */
+bool keeps_shadows(Op op) noexcept {
+  switch (op) {
   case Op::adc: case Op::add: case Op::addw: case Op::adr: case Op::and_:
   case Op::bic: case Op::cmn: case Op::cmp: case Op::eor: case Op::mov:
   case Op::mvn: case Op::orn: case Op::orr: case Op::rsb: case Op::rsc:
@@ -205,19 +203,19 @@ ShadowEffect shadow_effect(const aarch32::Instruction &inst) noexcept {
   case Op::cbnz: case Op::svc: case Op::bkpt: case Op::mrs: case Op::msr:
   case Op::nop: case Op::dmb: case Op::dsb: case Op::isb: case Op::clrex:
   case Op::it:
-    return ShadowEffect::keep;
   case Op::ldr: case Op::ldrb: case Op::ldrh: case Op::ldrsb: case Op::ldrsh:
   case Op::ldrd: case Op::ldm: case Op::str: case Op::strb: case Op::strh:
   case Op::strd: case Op::stm: case Op::ldrt: case Op::ldrbt: case Op::ldrht:
   case Op::ldrsbt: case Op::ldrsht: case Op::strt: case Op::strbt:
   case Op::strht: case Op::lda: case Op::ldab: case Op::ldah: case Op::stl:
   case Op::stlb: case Op::stlh: case Op::tb: case Op::prefetch:
-    return ShadowEffect::keep;
-  case Op::vector:
-    break;
+    return true;
   default:
-    return ShadowEffect::forget;
+    return false;
   }
+}
+
+ShadowEffect shadow_effect(const aarch32::Instruction &inst) noexcept {
   const auto &v = vector_info(inst.form);
   switch (v.mnemonic) {
   case VM::vmrs: case VM::vmsr: case VM::vstr:
@@ -252,9 +250,28 @@ ShadowEffect shadow_effect(const aarch32::Instruction &inst) noexcept {
 
 } // namespace
 
-void A32Compiler::begin_s_shadows() {
+void A32Compiler::begin_shadows(Op op) {
   s_shadow_pinned_ = 0;
   s_shadowing_ = false;
+  d_shadow_pinned_ = 0;
+  d_shadowing_ = false;
+  const auto status = cur().inst.status;
+  if (status == aarch32::Status::nop)
+    return;
+  if (status == aarch32::Status::ok) {
+    if (op == Op::vector) {
+      begin_vector_s_shadows();
+      begin_vector_d_shadows();
+      return;
+    }
+    if (keeps_shadows(op))
+      return;
+  }
+  forget_s_shadows();
+  forget_d_shadows();
+}
+
+void A32Compiler::begin_vector_s_shadows() {
   /* Without vector residency a Q register is staged in a fallback, V2
    * among them. */
   const bool enabled = !track_direct_stores_;
@@ -325,47 +342,6 @@ enum class DShadowEffect : std::uint8_t {
 };
 
 DShadowEffect d_shadow_effect(const aarch32::Instruction &inst) noexcept {
-  if (inst.status == aarch32::Status::nop)
-    return DShadowEffect::keep;
-  if (inst.status != aarch32::Status::ok)
-    return DShadowEffect::forget;
-  switch (op_info(inst.form).op) {
-  case Op::vector:
-    break;
-  case Op::adc: case Op::add: case Op::addw: case Op::adr: case Op::and_:
-  case Op::bic: case Op::cmn: case Op::cmp: case Op::eor: case Op::mov:
-  case Op::mvn: case Op::orn: case Op::orr: case Op::rsb: case Op::rsc:
-  case Op::sbc: case Op::sub: case Op::subw: case Op::teq: case Op::tst:
-  case Op::movw: case Op::movt:
-  case Op::bfc: case Op::bfi: case Op::sbfx: case Op::ubfx: case Op::clz:
-  case Op::rbit: case Op::rev: case Op::rev16: case Op::revsh: case Op::sxtb:
-  case Op::sxth: case Op::uxtb: case Op::uxth: case Op::sxtab: case Op::sxtah:
-  case Op::uxtab: case Op::uxtah: case Op::sxtb16: case Op::uxtb16:
-  case Op::sxtab16: case Op::uxtab16: case Op::pkh: case Op::sel:
-  case Op::mul: case Op::mla: case Op::mls: case Op::umull: case Op::umlal:
-  case Op::smull: case Op::smlal: case Op::umaal: case Op::sdiv:
-  case Op::udiv: case Op::smla_xy: case Op::smul_xy: case Op::smlal_xy:
-  case Op::smlaw: case Op::smulw: case Op::smlad: case Op::smlsd:
-  case Op::smuad: case Op::smusd: case Op::smlald: case Op::smlsld:
-  case Op::smmla: case Op::smmls: case Op::smmul:
-  case Op::qadd: case Op::qsub: case Op::qdadd: case Op::qdsub:
-  case Op::ssat: case Op::usat:
-  case Op::b: case Op::bl: case Op::blx: case Op::bx: case Op::cbz:
-  case Op::cbnz: case Op::svc: case Op::bkpt: case Op::mrs: case Op::msr:
-  case Op::nop: case Op::dmb: case Op::dsb: case Op::isb: case Op::clrex:
-  case Op::it:
-  case Op::ldr: case Op::ldrb: case Op::ldrh: case Op::ldrsb: case Op::ldrsh:
-  case Op::ldrd: case Op::ldm: case Op::str: case Op::strb: case Op::strh:
-  case Op::strd: case Op::stm: case Op::ldrt: case Op::ldrbt: case Op::ldrht:
-  case Op::ldrsbt: case Op::ldrsht: case Op::strt: case Op::strbt:
-  case Op::strht: case Op::lda: case Op::ldab: case Op::ldah: case Op::stl:
-  case Op::stlb: case Op::stlh: case Op::tb: case Op::prefetch:
-    /* The only thing a conditional one adds is a skipped arm, in which a
-     * write-back it made would not run. */
-    return DShadowEffect::keep;
-  default:
-    return DShadowEffect::forget;
-  }
   const auto &v = vector_info(inst.form);
   if (v.mnemonic == VM::vmrs || v.mnemonic == VM::vmsr)
     return DShadowEffect::keep;
@@ -392,9 +368,7 @@ DShadowEffect d_shadow_effect(const aarch32::Instruction &inst) noexcept {
 
 } // namespace
 
-void A32Compiler::begin_d_shadows() {
-  d_shadow_pinned_ = 0;
-  d_shadowing_ = false;
+void A32Compiler::begin_vector_d_shadows() {
   switch (d_shadow_effect(cur().inst)) {
   case DShadowEffect::keep:
     break;

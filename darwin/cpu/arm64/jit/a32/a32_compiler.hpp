@@ -296,7 +296,7 @@ private:
   void decode_block(const Request &request);
   void emit_block();
   Flow emit_instruction();
-  Flow emit_guarded(unsigned condition);
+  Flow emit_guarded(unsigned condition, OpInfo info);
   /* Whether the block goes on past the instruction, which leaves by a side
    * exit when it is taken: a conditional branch forward (continues_past), or
    * back to anywhere but the block's own first instruction, which the host
@@ -306,8 +306,8 @@ private:
    * result only where the condition holds: a data-processing instruction
    * (or MOVW) that leaves the host flags alone (it sets none and shifts by
    * no register) and does not write the PC. */
-  [[nodiscard]] bool can_predicate() const;
-  [[nodiscard]] Flow emit_side_exit_branch();
+  [[nodiscard]] bool can_predicate(OpInfo info) const;
+  [[nodiscard]] Flow emit_side_exit_branch(Op op);
   /* The same test as a side exit's, branching to `rollback` when the
    * branch is taken: the exit of a fused exclusive run (emits no cold path). */
   void emit_run_exit_branch(Arm64Emitter::Label rollback);
@@ -318,8 +318,8 @@ private:
    * bindings that say they are there. */
   void load_kept_gprs();
   [[nodiscard]] Flow emit_loop_branch();
-  Flow emit_predicated(unsigned condition);
-  [[nodiscard]] Flow emit_operation();
+  Flow emit_predicated(unsigned condition, OpInfo info);
+  [[nodiscard]] Flow emit_operation(OpInfo info);
   void emit_cold_paths();
   void emit_slow_helper(const ColdPath &cold);
   /* The words that the cold paths of one translation share: the call of the
@@ -521,10 +521,10 @@ private:
    * slot, or the block leaves: every exit and every cold path writes the dirty
    * shadows into their Q registers first (flush_d_shadows_for_exit, which
    * the vector flush calls), from the shadows the translation held where the
-   * path was made. A write to Q n retires the shadow. begin_d_shadows()
+   * path was made. A write to Q n retires the shadow. begin_shadows()
    * classifies the instruction about to be translated: it leaves the shadows
    * alone, writes them back and forgets them, or may use and make them. */
-  void begin_d_shadows();
+  void begin_shadows(Op op);
   void forget_d_shadows();
   /* Retires the shadow of D n, writing it back first when the instruction
    * goes on to read the other half of Q n. */
@@ -548,9 +548,10 @@ private:
    * S register that was read from its lane or written keeps a copy in the
    * low lane of one of them, which the next read takes instead of the lane.
    * The Q register still takes every write, so an exit, a link or a cold
-   * path never needs a shadow. begin_s_shadows() classifies the instruction
+   * path never needs a shadow. begin_shadows() classifies the instruction
    * about to be translated: it keeps, forgets or may use the shadows. */
-  void begin_s_shadows();
+  void begin_vector_s_shadows();
+  void begin_vector_d_shadows();
   void forget_s_shadows() noexcept;
   void forget_s_shadow(unsigned s) noexcept;
   /* The host register of S n's shadow, which the instruction reads, or -1

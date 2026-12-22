@@ -246,7 +246,7 @@ A32Compiler::Flow A32Compiler::emit_vector_register_transfer(bool store) {
                              address_register, 0));
     d_write(reg, static_cast<unsigned>(shadow));
   } else if (s_shadowing_ && bytes == 4U) {
-    /* VLDR of one S register (begin_s_shadows): the word goes to a shadow,
+    /* VLDR of one S register (begin_shadows): the word goes to a shadow,
      * after the translation's cold paths, and from there to its lane. */
     const unsigned shadow = take_s_shadow(reg);
     emit(enc::vec::ldur_simd(word_size, shadow, address_register, 0));
