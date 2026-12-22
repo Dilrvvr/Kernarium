@@ -265,6 +265,8 @@ struct Entry {
     // written by the session's queue and the device's handlers, read by the frames' callback and the photos'. A session
     // makes its own, so that nothing of an earlier one (a handler that never came) holds the exposure of a later one.
     std::shared_ptr<ExposureTracker> exposureTracker {std::make_shared<ExposureTracker>()};
+    // The white balance's state, which a device that never stops adjusting it does not hold at searching (exposure_control.hpp).
+    std::shared_ptr<WhiteBalanceWatch> whiteBalanceWatch {std::make_shared<WhiteBalanceWatch>()};
 };
 
 [[maybe_unused]] BayerOrder bayerOrderOf(OSType format)
@@ -1048,7 +1050,10 @@ public:
         : entries_(entries), delegate_(delegate), state_(std::make_shared<SessionState>())
     {
         state_->session = this;
-        for (Entry& entry : entries_) entry.exposureTracker = std::make_shared<ExposureTracker>();
+        for (Entry& entry : entries_) {
+            entry.exposureTracker = std::make_shared<ExposureTracker>();
+            entry.whiteBalanceWatch = std::make_shared<WhiteBalanceWatch>();
+        }
 #if TARGET_OS_IOS
         if (AVCaptureMultiCamSession.multiCamSupported) {
             session_ = [[AVCaptureMultiCamSession alloc] init];
@@ -1343,7 +1348,9 @@ public:
         // mode is set, so a tap that moves only the region must not set the mode ahead of the point. Nothing of it is
         // written, nor waited for, when the exposure is the one the device holds (a write of the torch or the zoom alone).
         // The mode and the bias are written apart: a lock that comes with a bias does not write the bias again, and a bias
-        // alone does not write the mode, so that neither undoes the other.
+        // alone does not write the mode, so that neither undoes the other. A region alone under a lock is not written (the
+        // device meters nothing then, and the lock written again would begin a target that has lost the bias under way): the
+        // settings kept here hold it, and the write of the mode that unlocks carries it.
         const bool modeChanges = exposureModeChanged(running.settings, settings, running.applied, force);
         const bool biasChanges = exposureBiasChanged(running.settings, settings, running.applied, force);
         if (modeChanges || biasChanges) each([&] {
@@ -1365,11 +1372,14 @@ public:
             const CameraExposureMode kind = settings.exposureMode == CameraExposureMode::manual && !info.manualExposure
                 ? CameraExposureMode::continuousAuto : settings.exposureMode;
             bool begun = false;
-            const auto expect = [&](std::optional<ExposureReading> asked, auto&& call) {
+            const auto expect = [&](std::optional<ExposureReading> asked, double moves, auto&& call) {
                 if (!begun) {
                     begun = true;
                     tracker->begin(kind, settleNow(), asked);
                 }
+                // The stops a bias moves the exposure by are known before the call is made, so that no frame meets the call
+                // without them.
+                if (moves != 0.0) tracker->movesBy(moves);
                 const ExposureTracker::Ticket ticket = tracker->call();
                 @try {
                     call(ticket);
@@ -1390,7 +1400,7 @@ public:
                                                              format.minISO, format.maxISO);
                     if (manual) {
                         // What the guest sees of the frames from the sync time on, once the device holds it.
-                        expect(ExposureReading {exposureNanosecondsFloor(manual->duration), std::uint32_t(std::lround(manual->iso))},
+                        expect(ExposureReading {exposureNanosecondsFloor(manual->duration), std::uint32_t(std::lround(manual->iso))}, 0.0,
                                [&](ExposureTracker::Ticket ticket) {
                                    [device setExposureModeCustomWithDuration:CMTimeMake(manual->duration.value, manual->duration.timescale)
                                                                          ISO:manual->iso
@@ -1399,13 +1409,13 @@ public:
                     }
                 } else if (settings.exposureMode == CameraExposureMode::locked) {
                     if ([device isExposureModeSupported:AVCaptureExposureModeLocked]) {
-                        expect(std::nullopt, [&](ExposureTracker::Ticket ticket) {
+                        expect(std::nullopt, 0.0, [&](ExposureTracker::Ticket ticket) {
                             device.exposureMode = AVCaptureExposureModeLocked;
                             tracker->reached(ticket, settleNow() + exposureModeSettleNanoseconds);
                         });
                     }
                 } else if ([device isExposureModeSupported:AVCaptureExposureModeContinuousAutoExposure]) {
-                    expect(std::nullopt, [&](ExposureTracker::Ticket ticket) {
+                    expect(std::nullopt, 0.0, [&](ExposureTracker::Ticket ticket) {
                         device.exposureMode = AVCaptureExposureModeContinuousAutoExposure;
                         tracker->reached(ticket, settleNow() + exposureModeSettleNanoseconds);
                     });
@@ -1413,7 +1423,10 @@ public:
             }
             if (biasChanges && settings.exposureMode != CameraExposureMode::manual) {
                 const float bias = std::clamp(settings.exposureBiasStops, device.minExposureTargetBias, device.maxExposureTargetBias);
-                expect(std::nullopt, [&](ExposureTracker::Ticket ticket) {
+                // The bias moves the exposure the device holds, a locked one too, which a locked device does not call an
+                // adjustment: the tracker waits for the frames to reach it (exposure_control.hpp).
+                const double moves = double(bias) - double(device.exposureTargetBias);
+                expect(std::nullopt, moves, [&](ExposureTracker::Ticket ticket) {
                     [device setExposureTargetBias:bias completionHandler:settledBy(ticket)];
                 });
             }
@@ -1953,6 +1966,18 @@ public:
         return exposure;
     }
 
+#if TARGET_OS_IOS
+    // The white balance a frame or a photo states: the device's flag that it adjusts, which a device that never clears it
+    // does not hold at searching for ever (WhiteBalanceWatch), and whether it holds the white balance locked.
+    CameraControlState whiteBalanceStateOf(std::size_t camera, const CameraExposure& exposure) const
+    {
+        AVCaptureDevice* device = entries_[camera].device;
+        return entries_[camera].whiteBalanceWatch->resolve(device.adjustingWhiteBalance,
+                                                           device.whiteBalanceMode == AVCaptureWhiteBalanceModeLocked,
+                                                           exposure.whiteBalanceGains, settleNow(), exposure.frameDurationNanoseconds);
+    }
+#endif
+
     // The exposure of a photo as the guest sees it (stillStatedBy): the target in force when it was captured states it, and
     // nothing of the target is changed. `exposure` is what the photo's own metadata states, with the device's state
     // (deviceExposureOf); `photoAt` is the photo's own timestamp on the capture's clock; `state` the device's exposure state,
@@ -1961,7 +1986,9 @@ public:
                                    const DeviceExposureState& state) const
     {
 #if TARGET_OS_IOS
-        return stillStatedBy(*entries_[camera].exposureTracker, exposure, photoAt, settleNow(), state.reading, state.mode, state.adjusting);
+        CameraExposure stated = stillStatedBy(*entries_[camera].exposureTracker, exposure, photoAt, settleNow(), state.reading, state.mode, state.adjusting);
+        stated.awb = whiteBalanceStateOf(camera, stated);
+        return stated;
 #else
         (void)camera;
         (void)photoAt;
@@ -2005,6 +2032,7 @@ public:
         exposure.iso = decision.reading.iso;
         exposure.ae = decision.ae;
         exposure.frameDurationNanoseconds = decision.frameDurationNanoseconds;
+        exposure.awb = whiteBalanceStateOf(camera, exposure);
 #else
         exposure.exposureNanoseconds = attachment.nanoseconds;
         exposure.iso = attachment.iso;
@@ -2422,6 +2450,7 @@ private:
     {
         forgetRatio(camera);
         entries_[camera].exposureTracker->reset();
+        entries_[camera].whiteBalanceWatch->reset();
     }
 
 #if TARGET_OS_IOS
