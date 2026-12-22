@@ -39,6 +39,12 @@
             "value" : "Andarium"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -86,6 +92,12 @@
           }
         },
         "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium"
+          }
+        },
+        "tr" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium"
@@ -143,6 +155,12 @@
             "value" : "Andarium использует камеру, только если включен параметр «Камера», чтобы приложения в виртуальной машине могли с ней работать."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium, sanal makinedeki uygulamaların kullanabilmesi için kamerayı yalnızca siz Kamera’yı açtığınızda kullanır."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -193,6 +211,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium использует Face ID, только если включен параметр «Face ID в Android», чтобы приложения в виртуальной машине могли убедиться, что это Вы."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium, sanal makinedeki uygulamaların siz olduğunuzu doğrulayabilmesi için Face ID’yi yalnızca siz Android’de Face ID’yi açtığınızda kullanır."
           }
         },
         "zh-Hans" : {
@@ -247,6 +271,12 @@
             "value" : "Приложения, работающие в Andarium, используют этот доступ для подключения к устройствам в Вашей локальной сети. Для доступа в интернет он не нужен."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium’da çalışan uygulamalar bunu yerel ağınızdaki aygıtlara bağlanmak için kullanır. İnternet erişimi için gerekmez."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -299,6 +329,12 @@
             "value" : "Andarium передает геопозицию этого устройства, только если включен параметр «Геопозиция», чтобы приложения в виртуальной машине могли ее использовать."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium, sanal makinedeki uygulamaların kullanabilmesi için bu aygıtın konumunu yalnızca siz Konum’u açtığınızda paylaşır."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -349,6 +385,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium записывает звук с микрофона, только если включен параметр «Микрофон», чтобы приложения в виртуальной машине могли его использовать."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium, sanal makinedeki uygulamaların kullanabilmesi için mikrofondan yalnızca siz Mikrofon’u açtığınızda kayıt yapar."
           }
         },
         "zh-Hans" : {

@@ -34,6 +34,12 @@
             "value" : "Не прерывать воспроизведение"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ortam oynatmayı sürdür"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -79,6 +85,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Музыка и подкасты теперь продолжают играть после выхода из Andarium, а управлять ими можно на экране блокировки и в Dynamic Island. Этот вариант выбран по умолчанию в разделе «Фоновый режим» на главном экране Andarium."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium’dan ayrıldıktan sonra müzik ve podcast’ler artık çalmayı sürdürüyor; denetimler Kilitli Ekran’da ve Dynamic Island’da görünüyor. Bu, Ana Sayfa’daki Arka Plan bölümünde saptanmış seçimdir."
           }
         },
         "zh-Hans" : {
@@ -128,6 +140,12 @@
             "value" : "На iPhone и iPad Android теперь может работать в небольшом окне, пока Вы пользуетесь другими приложениями. Выберите «Картинка в картинке» в разделе «Фоновый режим» на главном экране Andarium."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhone ve iPad’de Android artık siz diğer uygulamaları kullanırken küçük bir pencerede çalışmayı sürdürebiliyor. Ana Sayfa’daki Arka Plan bölümünde Resim İçinde Resim’i seçin."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -173,6 +191,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Картинка в картинке"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Resim İçinde Resim"
           }
         },
         "zh-Hans" : {

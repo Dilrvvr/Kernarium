@@ -35,6 +35,12 @@
             "value" : "Приложения открываются быстрее, чем в версии 1.2 (ускорение до 20 %). С JIT ускорение при открытии — до 51 %, а в работе 32‑разрядных приложений — до 91 %."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uygulamalar 1.2 sürümüne göre en fazla %20 daha hızlı açılıyor. JIT ile uygulamalar en fazla %51 daha hızlı açılıyor, 32 bit uygulamalar en fazla %91 daha hızlı çalışıyor."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -77,6 +83,12 @@
           }
         },
         "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT"
+          }
+        },
+        "tr" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "JIT"
@@ -129,6 +141,12 @@
             "value" : "JIT теперь включается сам, когда подключается StikDebug: на iPhone и iPad нажмите «Включить JIT» в разделе «Производительность» на главном экране Andarium. JIT повышает производительность CPU более чем на 100 % и снижает нагрузку на устройство примерно на 5 %. 32‑разрядные приложения работают с JIT намного медленнее, поэтому не включайте JIT, если пользуетесь ими."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug bağlandığında JIT artık kendiliğinden açılıyor: iPhone ve iPad’de, Ana Sayfa’daki Performans bölümünde “JIT’i aç” düğmesine dokunun. JIT, CPU performansını %100’den fazla artırırken aygıtın yükünü yaklaşık %5 azaltır. 32 bit uygulamalar JIT ile çok daha yavaş çalışır; bu tür uygulamalar kullanıyorsanız JIT’i kapalı bırakın."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -177,6 +195,12 @@
             "value" : "Производительность"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Performans"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -222,6 +246,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Статистика теперь показывает, работает ли Android с JIT. Если JIT включен, но не готов, Andarium спросит, прежде чем запускать без JIT."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "İstatistikler artık Android’in JIT ile çalışıp çalışmadığını gösteriyor. JIT’i açtıysanız ama hazır değilse Andarium, JIT olmadan başlatmadan önce sorar."
           }
         },
         "zh-Hans" : {

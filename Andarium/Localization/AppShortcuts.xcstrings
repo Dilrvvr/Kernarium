@@ -57,6 +57,15 @@
             ]
           }
         },
+        "tr" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "${applicationName} ile ${target} uygulamasını aç",
+              "${applicationName} ile bir Android uygulaması aç"
+            ]
+          }
+        },
         "zh-Hans" : {
           "stringSet" : {
             "state" : "translated",

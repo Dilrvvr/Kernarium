@@ -34,6 +34,12 @@
             "value" : "%@ из %@"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ / %2$@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -79,6 +85,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ в распакованном виде"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Açıldığında %@"
           }
         },
         "zh-Hans" : {
@@ -128,6 +140,12 @@
             "value" : "%@ · %@"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ · %2$@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -173,6 +191,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ · %@. Некоторые почтовые службы не принимают письма больше 20 MiB."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ · %2$@. Bazı e-posta servisleri 20 MiB üzerindeki e-postaları reddeder."
           }
         },
         "zh-Hans" : {
@@ -282,6 +306,12 @@
             }
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld öğe eklenmedi"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -363,6 +393,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Убрано из списка: %lld. Проверьте список, затем отправьте снова."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld ilişik listeden çıkarıldı. Listeyi denetleyin, sonra yeniden gönderin."
           }
         },
         "zh-Hans" : {
@@ -490,6 +526,12 @@
             }
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld ilişik"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -613,6 +655,12 @@
                 }
               }
             }
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld dosya"
           }
         },
         "zh-Hans" : {
@@ -740,6 +788,12 @@
             }
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld saniye"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -785,6 +839,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Не удалось прочитать файл. Убедитесь, что он все еще есть в приложении «Файлы» и загружен, затем повторите попытку."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bir dosya okunamadı. Dosyanın hâlâ Dosyalar’da ve indirilmiş olduğunu denetleyin, sonra yeniden deneyin."
           }
         },
         "zh-Hans" : {
@@ -834,6 +894,12 @@
             "value" : "Папку или пакет нельзя прикрепить. Сначала сожмите их в приложении «Файлы»."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Klasör veya paket iliştirilemez. Önce Dosyalar’da sıkıştırın."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -879,6 +945,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Добавить"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ekle"
           }
         },
         "zh-Hans" : {
@@ -928,6 +1000,12 @@
             "value" : "Добавьте учетную запись («Настройки» › «Приложения» › «Почта» › «Учетные записи Почты»), затем вернитесь сюда."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ayarlar › Uygulamalar › Mail › Mail Hesapları bölümünde bir e-posta hesabı ekleyin, sonra buraya dönün."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -973,6 +1051,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Добавить фото или файл"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fotoğraf veya dosya ekle"
           }
         },
         "zh-Hans" : {
@@ -1022,6 +1106,12 @@
             "value" : "Добавить файлы"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dosya ekle"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1067,6 +1157,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Добавить фото или видео"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fotoğraf veya video ekle"
           }
         },
         "zh-Hans" : {
@@ -1116,6 +1212,12 @@
             "value" : "Пустой файл нельзя прикрепить."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Boş dosya iliştirilemez."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1161,6 +1263,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium не удалось открыть окно создания письма."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium e-posta yazma penceresini açamadı."
           }
         },
         "zh-Hans" : {
@@ -1210,6 +1318,12 @@
             "value" : "Файлы APK нельзя отправить по почте"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "APK dosyaları e-postayla gönderilemez"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1255,6 +1369,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Архив"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arşiv"
           }
         },
         "zh-Hans" : {
@@ -1304,6 +1424,12 @@
             "value" : "Архив, не показан"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arşiv, gösterilmiyor"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1349,6 +1475,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Прикреплен"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "İliştirildi"
           }
         },
         "zh-Hans" : {
@@ -1398,6 +1530,12 @@
             "value" : "Вложение недоступно"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "İlişik kullanılamıyor"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1443,6 +1581,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Вложения недоступны"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "İlişikler kullanılamıyor"
           }
         },
         "zh-Hans" : {
@@ -1492,6 +1636,12 @@
             "value" : "Отчет об ошибке"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hata raporu"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1537,6 +1687,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Отчет об ошибке не прикреплен"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hata raporu iliştirilemedi"
           }
         },
         "zh-Hans" : {
@@ -1586,6 +1742,12 @@
             "value" : "Отменить"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vazgeç"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1631,6 +1793,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Пока нельзя отправить"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Henüz gönderilemez"
           }
         },
         "zh-Hans" : {
@@ -1680,6 +1848,12 @@
             "value" : "Копирование файла"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dosya kopyalanıyor"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1725,6 +1899,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Создать отчет об ошибке"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hata raporu yarat"
           }
         },
         "zh-Hans" : {
@@ -1774,6 +1954,12 @@
             "value" : "Поврежден, не показан"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hasar görmüş, gösterilmiyor"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1819,6 +2005,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Опишите, что Вы делали и что произошло, затем отправьте снова."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ne yaptığınızı ve ne olduğunu anlatın, sonra yeniden gönderin."
           }
         },
         "zh-Hans" : {
@@ -1868,6 +2060,12 @@
             "value" : "Подробности"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ayrıntılar"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1913,6 +2111,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Удалить"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sil"
           }
         },
         "zh-Hans" : {
@@ -1962,6 +2166,12 @@
             "value" : "Удалить этот отзыв?"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu geri bildirim silinsin mi?"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2007,6 +2217,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Закрыть"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kapat"
           }
         },
         "zh-Hans" : {
@@ -2056,6 +2272,12 @@
             "value" : "Закрыть сообщение о приложениях Google"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Google uygulamaları notunu kapat"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2101,6 +2323,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Пустой"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Boş"
           }
         },
         "zh-Hans" : {
@@ -2150,6 +2378,12 @@
             "value" : "Зашифрован, не показан"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Şifrelenmiş, gösterilmiyor"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2195,6 +2429,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Отзыв не отправлен"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Geri bildirim gönderilemedi"
           }
         },
         "zh-Hans" : {
@@ -2244,6 +2484,12 @@
             "value" : "Отзыв отправлен"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Geri bildirim gönderildi"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2289,6 +2535,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Файл"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dosya"
           }
         },
         "zh-Hans" : {
@@ -2338,6 +2590,12 @@
             "value" : "Файлы"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dosyalar"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2383,6 +2641,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Заполните строку «Проблема» и опишите, что произошло, затем отправьте снова."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sorun satırını doldurun ve ne olduğunu anlatın, sonra yeniden gönderin."
           }
         },
         "zh-Hans" : {
@@ -2432,6 +2696,12 @@
             "value" : "Папка"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Klasör"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2477,6 +2747,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Сообщая о любой ошибке, прикрепите отчет: он показывает нам, что происходило."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Her hata için bir hata raporu iliştirin. Rapor, o sırada neler olduğunu bize gösterir."
           }
         },
         "zh-Hans" : {
@@ -2526,6 +2802,12 @@
             "value" : "Google предоставляет лицензию на них только производителям сертифицированных устройств. Устанавливайте приложения из файлов: многие работают и без них."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Google bunları yalnızca sertifikalı aygıtların üreticilerine lisanslar. Uygulamaları dosyalardan yükleyin; birçoğu bunlar olmadan da çalışır."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2571,6 +2853,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Скрыть"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gizle"
           }
         },
         "zh-Hans" : {
@@ -2620,6 +2908,12 @@
             "value" : "Скрыть сведения о приложении и устройстве"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uygulama ve aygıt ayrıntılarını gizle"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2665,6 +2959,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Внутри отчета об ошибке."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hata raporunun içinde."
           }
         },
         "zh-Hans" : {
@@ -2714,6 +3014,12 @@
             "value" : "Установлено через"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yükleme aracı"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2759,6 +3065,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Его не удалось скопировать. Проверьте свободное место на этом %@ и повторите попытку."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Öğe kopyalanamadı. Bu %@ aygıtındaki boş alanı denetleyin, sonra yeniden deneyin."
           }
         },
         "zh-Hans" : {
@@ -2808,6 +3120,12 @@
             "value" : "Оно убрано из списка. Проверьте список, затем отправьте снова."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "İlişik listeden çıkarıldı. Listeyi denetleyin, sonra yeniden gönderin."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2853,6 +3171,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Продолжить правку"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Düzenlemeyi sürdür"
           }
         },
         "zh-Hans" : {
@@ -2902,6 +3226,12 @@
             "value" : "Большие файлы копируются дольше."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Büyük dosyalar biraz zaman alır."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2947,6 +3277,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Почта не может отправлять письма с этого %@"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu %@ aygıtından Mail ile gönderilemiyor"
           }
         },
         "zh-Hans" : {
@@ -2996,6 +3332,12 @@
             "value" : "Почте не удалось отправить сообщение."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mail, e-postayı gönderemedi."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3041,6 +3383,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Не удалось открыть Почту"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mail açılamadı"
           }
         },
         "zh-Hans" : {
@@ -3090,6 +3438,12 @@
             "value" : "Почтовые службы отклоняют файлы APK. Вместо файла вставьте в текст письма ссылку для загрузки."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "E-posta servisleri APK dosyalarını reddeder. Bunun yerine ayrıntılara bir indirme bağlantısı yapıştırın."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3135,6 +3489,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Воспроизведите проблему еще раз."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sorunun yeniden oluşmasını sağlayın."
           }
         },
         "zh-Hans" : {
@@ -3184,6 +3544,12 @@
             "value" : "Нет приложений Google?"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Google uygulamaları yok mu?"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3229,6 +3595,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Не выбрано"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seçilmedi"
           }
         },
         "zh-Hans" : {
@@ -3278,6 +3650,12 @@
             "value" : "Не поддерживается, не показан"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desteklenmiyor, gösterilmiyor"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3323,6 +3701,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Не текст, не показан"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Metin değil, gösterilmiyor"
           }
         },
         "zh-Hans" : {
@@ -3372,6 +3756,12 @@
             "value" : "ОК"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tamam"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3417,6 +3807,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Один объект не добавлен"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bir öğe eklenmedi"
           }
         },
         "zh-Hans" : {
@@ -3526,6 +3922,12 @@
             }
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yalnızca ilk %lld dosya listelenir."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3571,6 +3973,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Только когда виртуальная машина работает"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yalnızca sanal makine çalışırken"
           }
         },
         "zh-Hans" : {
@@ -3620,6 +4028,12 @@
             "value" : "Откройте «Настройки» с помощью кнопок внизу экрана, нажмите «Отправить отзыв» и прикрепите отчет об ошибке."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ekranın altındaki tuşlardan Ayarlar’ı, sonra “Geri bildirim gönder” seçeneğini açıp bir hata raporu iliştirin."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3665,6 +4079,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Необязательно. Выберите инструмент, с помощью которого установлен Andarium."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "İsteğe bağlı. Andarium’u yüklediğiniz aracı seçin."
           }
         },
         "zh-Hans" : {
@@ -3714,6 +4134,12 @@
             "value" : "Другое"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diğer"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3759,6 +4185,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Фото"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fotoğraf"
           }
         },
         "zh-Hans" : {
@@ -3808,6 +4240,12 @@
             "value" : "Фото"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fotoğraflar"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3853,6 +4291,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Изображение"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Resim"
           }
         },
         "zh-Hans" : {
@@ -3902,6 +4346,12 @@
             "value" : "Изображение, не показано"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Resim, gösterilmiyor"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3947,6 +4397,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Позиция"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pozisyon"
           }
         },
         "zh-Hans" : {
@@ -3996,6 +4452,12 @@
             "value" : "Проблема"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sorun"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4041,6 +4503,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Убрать отчет об ошибке"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hata raporunu sil"
           }
         },
         "zh-Hans" : {
@@ -4090,6 +4558,12 @@
             "value" : "Убрать файл"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dosyayı sil"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4135,6 +4609,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Убрать фото"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fotoğrafı sil"
           }
         },
         "zh-Hans" : {
@@ -4184,6 +4664,12 @@
             "value" : "Убрать снимок экрана"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ekran resmini sil"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4229,6 +4715,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Убрать журнал запуска"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Başlatma günlüğünü sil"
           }
         },
         "zh-Hans" : {
@@ -4278,6 +4770,12 @@
             "value" : "Убрать видео"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Videoyu sil"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4323,6 +4821,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Сообщаете о медленном запуске?"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yavaş başlatma mı bildiriyorsunuz?"
           }
         },
         "zh-Hans" : {
@@ -4372,6 +4876,12 @@
             "value" : "Снимок экрана"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ekran resmi"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4417,6 +4927,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Не удалось сделать снимок экрана"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ekran resmi alınamadı"
           }
         },
         "zh-Hans" : {
@@ -4466,6 +4982,12 @@
             "value" : "Отправить"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gönder"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4511,6 +5033,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Отправить отзыв"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Geri bildirim gönder"
           }
         },
         "zh-Hans" : {
@@ -4560,6 +5088,12 @@
             "value" : "Отправить отзыв…"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Geri bildirim gönder…"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4605,6 +5139,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Отправить без отчета об ошибке?"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hata raporu olmadan gönderilsin mi?"
           }
         },
         "zh-Hans" : {
@@ -4654,6 +5194,12 @@
             "value" : "Отправить без отчета"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hata raporu olmadan gönder"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4699,6 +5245,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Показать"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Göster"
           }
         },
         "zh-Hans" : {
@@ -4748,6 +5300,12 @@
             "value" : "Показать сведения о приложении и устройстве"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uygulama ve aygıt ayrıntılarını göster"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4793,6 +5351,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Показывает ответ"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yanıtı gösterir"
           }
         },
         "zh-Hans" : {
@@ -4842,6 +5406,12 @@
             "value" : "Показывает журнал запуска"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Başlatma günlüğünü gösterir"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4887,6 +5457,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Показывает содержимое отчета об ошибке"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hata raporunun içindekileri gösterir"
           }
         },
         "zh-Hans" : {
@@ -4936,6 +5512,12 @@
             "value" : "Журнал запуска"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Başlatma günlüğü"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4981,6 +5563,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Запустите виртуальную машину."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sanal makineyi başlatın."
           }
         },
         "zh-Hans" : {
@@ -5030,6 +5618,12 @@
             "value" : "Нажмите боковые кнопки, откройте «Настройки» › «Отправить отзыв» и прикрепите отчет об ошибке."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yan tuşlara dokunup Ayarlar › Geri bildirim gönder yolunu izleyin ve bir hata raporu iliştirin."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5075,6 +5669,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Текст"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Metin"
           }
         },
         "zh-Hans" : {
@@ -5124,6 +5724,12 @@
             "value" : "Спасибо, что помогаете сделать Andarium лучше."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium’un daha iyi olmasına yardım ettiğiniz için teşekkür ederiz."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5169,6 +5775,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Так и задумано."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu bilinçli bir tercih."
           }
         },
         "zh-Hans" : {
@@ -5218,6 +5830,12 @@
             "value" : "Так и задумано. Почему?"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu bilinçli bir tercih. Neden"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5263,6 +5881,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Не удалось прочитать файл."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dosya okunamadı."
           }
         },
         "zh-Hans" : {
@@ -5312,6 +5936,12 @@
             "value" : "Журнал запуска прикреплен. Отчет об ошибке и снимок экрана станут доступны, когда Android полностью запустится."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Başlatma günlüğü iliştirildi. Hata raporu ve ekran resmi için Android’in tamamen başlaması gerekir."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5357,6 +5987,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Экран виртуальной машины сейчас недоступен."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sanal makinenin ekranı şu anda kullanılamıyor."
           }
         },
         "zh-Hans" : {
@@ -5406,6 +6042,12 @@
             "value" : "На этом %@ недостаточно свободного места. Освободите место и повторите попытку."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu %@ aygıtında yeterli boş alan yok. Yer açın, sonra yeniden deneyin."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5451,6 +6093,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Их не удалось скопировать. Проверьте свободное место на этом %@ и повторите попытку."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Öğeler kopyalanamadı. Bu %@ aygıtındaki boş alanı denetleyin, sonra yeniden deneyin."
           }
         },
         "zh-Hans" : {
@@ -5500,6 +6148,12 @@
             "value" : "В этом архиве нет файлов."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu arşivde dosya yok."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5545,6 +6199,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Не удается прочитать этот отчет об ошибке. Возможно, он поврежден или обрезан."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu hata raporu okunamıyor. Hasar görmüş veya yarım kalmış olabilir."
           }
         },
         "zh-Hans" : {
@@ -5594,6 +6254,12 @@
             "value" : "Этот отчет об ошибке нельзя показать здесь."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu hata raporu burada gösterilemiyor."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5639,6 +6305,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Не удается прочитать этот файл. Возможно, он поврежден или обрезан."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu dosya okunamıyor. Hasar görmüş veya yarım kalmış olabilir."
           }
         },
         "zh-Hans" : {
@@ -5688,6 +6360,12 @@
             "value" : "Этот файл нельзя показать."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu dosya gösterilemiyor."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5733,6 +6411,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Этот файл отправляется с письмом без изменений."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu dosya, e-postanızla olduğu gibi gönderilir."
           }
         },
         "zh-Hans" : {
@@ -5782,6 +6466,12 @@
             "value" : "Слишком большой, не показан"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Çok büyük, gösterilmiyor"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5827,6 +6517,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Файл без имени"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Adsız dosya"
           }
         },
         "zh-Hans" : {
@@ -5876,6 +6572,12 @@
             "value" : "Видео"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Video"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5921,6 +6623,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Что Вы делали и что произошло?"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ne yaptınız ve ne oldu?"
           }
         },
         "zh-Hans" : {
@@ -5970,6 +6678,12 @@
             "value" : "Что пошло не так?"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ne ters gitti?"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6015,6 +6729,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Почему?"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Neden"
           }
         },
         "zh-Hans" : {
@@ -6064,6 +6784,12 @@
             "value" : "Без отчета об ошибке проблему, скорее всего, не удастся исправить."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hata raporu olmadan bir sorun büyük olasılıkla giderilemez."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6111,6 +6837,12 @@
             "value" : "Без него проблему, скорее всего, не удастся исправить. Пропустите его, если у Вас предложение или вопрос либо если Вы не хотите им делиться."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rapor olmadan bir sorun büyük olasılıkla giderilemez. Öneri veya soru gönderiyorsanız ya da raporu paylaşmak istemiyorsanız bunu atlayın."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6156,6 +6888,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Напишите в строке «Проблема», что пошло не так, затем отправьте снова."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sorun satırına neyin ters gittiğini yazın, sonra yeniden gönderin."
           }
         },
         "zh-Hans" : {

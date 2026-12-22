@@ -39,6 +39,12 @@
             "value" : "Не удалось открыть порт %1$@ %2$@."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%2$@ numaralı %1$@ portu açılamadı."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -89,6 +95,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Порт %1$@ %2$@ уже используется на этом устройстве."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%2$@ numaralı %1$@ portu bu aygıtta zaten kullanılıyor."
           }
         },
         "zh-Hans" : {
@@ -183,6 +195,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Не работает: %lld"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld çalışmıyor"
           }
         },
         "zh-Hans" : {
@@ -295,6 +313,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Включено: %lld"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld açık"
           }
         },
         "zh-Hans" : {
@@ -457,6 +481,24 @@
             }
           }
         },
+        "tr" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld vCPU"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld vCPU"
+                }
+              }
+            }
+          }
+        },
         "zh-Hans" : {
           "variations" : {
             "plural" : {
@@ -516,6 +558,12 @@
             "value" : "Файл виртуальной машины не был удален."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sanal makinenin bir dosyası silinmedi."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -560,6 +608,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Если памяти больше %@, играм может не хватить графической памяти."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ değerinin üzerinde oyunların grafik belleği tükenebilir."
           }
         },
         "zh-Hans" : {
@@ -609,6 +663,12 @@
             "value" : "Сбой в работе Andarium"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium çöktü"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -654,6 +714,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Работа Andarium завершилась, когда Android был запущен."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium, Android çalışırken sonlandı."
           }
         },
         "zh-Hans" : {
@@ -703,6 +769,12 @@
             "value" : "Работа Andarium прервалась из‑за его собственной ошибки, когда Android был запущен."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium, Android çalışırken kendi hatası nedeniyle durdu."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -748,6 +820,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Работа Andarium неожиданно завершилась"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium beklenmedik şekilde durdu"
           }
         },
         "zh-Hans" : {
@@ -796,6 +874,12 @@
             "value" : "Android не может установить приложение из одного файла .apk размером %@ или больше."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android, %@ veya daha büyük tek bir .apk dosyasından uygulama yükleyemez."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -840,6 +924,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android не может установить приложение, одна из частей которого занимает %@ или больше."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android, bir parçası %@ veya daha büyük olan bir uygulamayı yükleyemez."
           }
         },
         "zh-Hans" : {
@@ -889,6 +979,12 @@
             "value" : "Не удалось возобновить Android"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android devam edemedi"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -934,6 +1030,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android получает меньше памяти, а iOS может чаще закрывать Andarium. Эту функцию можно сохранить и с бесплатным Аккаунтом Apple."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android daha az bellek alır ve iOS, Andarium’u daha sık kapatabilir. Bu özellik ücretsiz bir Apple Hesabı ile korunabilir."
           }
         },
         "zh-Hans" : {
@@ -983,6 +1085,12 @@
             "value" : "Android остался в безопасной области"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android güvenli alanda kaldı"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1028,6 +1136,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android может быть частично перекрыт"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android’in bir kısmı örtülmüş olabilir"
           }
         },
         "zh-Hans" : {
@@ -1076,6 +1190,12 @@
             "value" : "Android нужно %@ свободного места, а есть %@. Освободите место в Android или добавьте его с помощью кнопки «Увеличить»."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android’e %1$@ boş alan gerekiyor, şu anda %2$@ var. Android’de yer açın veya “Boyutlandır” ile saklama alanı ekleyin."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1120,6 +1240,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "В Android закончилась графическая память"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android’in grafik belleği tükendi"
           }
         },
         "zh-Hans" : {
@@ -1169,6 +1295,12 @@
             "value" : "Android остановился"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android durdu"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1214,6 +1346,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android остановился из‑за ошибки ядра."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android bir çekirdek hatası nedeniyle durdu."
           }
         },
         "zh-Hans" : {
@@ -1263,6 +1401,12 @@
             "value" : "Android неожиданно остановился."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android beklenmedik şekilde durdu."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1308,6 +1452,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android остановился из‑за критической ошибки ядра (kernel panic)."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android bir çekirdek paniği nedeniyle durdu."
           }
         },
         "zh-Hans" : {
@@ -1357,6 +1507,12 @@
             "value" : "Android остановился из‑за критической ошибки ядра (kernel panic): %@."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android bir çekirdek paniği nedeniyle durdu: %@."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1402,6 +1558,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android использовал почти всю память, которую разрешает iOS. Меньший объем безопаснее."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android, iOS’in izin verdiği belleğin neredeyse tamamını kullandı. Daha küçük bir boyut daha güvenlidir."
           }
         },
         "zh-Hans" : {
@@ -1451,6 +1613,12 @@
             "value" : "Сбой ядра Android"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android’in çekirdeği çöktü"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1496,6 +1664,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ядро Android завершило работу Andarium."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android’in çekirdeği Andarium’u sonlandırdı."
           }
         },
         "zh-Hans" : {
@@ -1545,6 +1719,12 @@
             "value" : "Критическая ошибка ядра Android"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android’de çekirdek paniği oluştu"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1590,6 +1770,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Не удалось восстановить память Android, поэтому он загружается заново."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android’in belleği geri yüklenemedi, bu yüzden Android en baştan başlatılıyor."
           }
         },
         "zh-Hans" : {
@@ -1639,6 +1825,12 @@
             "value" : "arm64, страницы по %lld KiB"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "arm64, %lld KiB sayfa boyutu"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1685,6 +1877,12 @@
             "value" : "Закрыть"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kapat"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1729,6 +1927,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Введите порт от 1 до 65535."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1 ile 65535 arasında bir port girin."
           }
         },
         "zh-Hans" : {
@@ -1778,6 +1982,12 @@
             "value" : "Стереть виртуальную машину"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sanal Makineyi Sil"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1825,6 +2035,12 @@
             "value" : "Есть в настройках Andarium, пока виртуальная машина работает"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sanal makine çalışırken Ayarlar’da bulunur"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1869,6 +2085,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Частота кадров снижена, пока это устройство нагрето"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu aygıt sıcak olduğu için kare hızı düşürüldü"
           }
         },
         "zh-Hans" : {
@@ -1918,6 +2140,12 @@
             "value" : "Как исправить"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nasıl giderilir"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1965,6 +2193,12 @@
             "value" : "Если приложение отображается неправильно, смахните его в списке недавних приложений и откройте снова."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bir uygulama bozuk görünüyorsa son uygulamalar ekranında kaydırarak kapatıp yeniden açın."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2010,6 +2244,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Установлено без %@"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ olmadan yüklendi"
           }
         },
         "zh-Hans" : {
@@ -2064,6 +2304,12 @@
             "value" : "iOS не разрешает приложениям использовать порт %1$@ %2$@."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS, uygulamaların %2$@ numaralı %1$@ portunu kullanmasına izin vermiyor."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2111,6 +2357,12 @@
             "value" : "iOS завершила работу Andarium"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS, Andarium’u sonlandırdı"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2155,6 +2407,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Если памяти больше %@, iOS, скорее всего, закроет Andarium."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS, %@ değerinin üzerinde Andarium’u büyük olasılıkla kapatır."
           }
         },
         "zh-Hans" : {
@@ -2204,6 +2462,12 @@
             "value" : "iOS может закрыть Andarium. Уменьшите память до %@ или меньше кнопкой «Изменить» в разделе «Виртуальная машина»."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS, Andarium’u kapatabilir. Sanal makine bölümündeki “Düzenle” ile belleği %@ veya daha aza düşürün."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2249,6 +2513,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "не удалось запустить (%@)"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "başlatılamadı (%@)"
           }
         },
         "zh-Hans" : {
@@ -2298,6 +2568,12 @@
             "value" : "не удалось запустить (установлено без %@)"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "başlatılamadı (%@ olmadan yüklendi)"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2342,6 +2618,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "не удалось запустить (это устройство не смогло выделить ей %@ памяти)"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "başlatılamadı (bu aygıt %@ bellek veremedi)"
           }
         },
         "zh-Hans" : {
@@ -2391,6 +2673,12 @@
             "value" : "В этот раз не удалось занять весь экран. Чтобы повторить попытку, перезагрузите Android."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu kez tüm ekranı kullanamadı. Yeniden denemek için Android’i yeniden başlatın."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2435,6 +2723,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "В последний раз она запускалась в более новой версии Andarium. Установите более новую версию или сотрите виртуальную машину, чтобы начать заново."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En son daha yeni bir Andarium ile çalıştı. Daha yeni bir sürüm yükleyin veya baştan başlamak için sanal makineyi silin."
           }
         },
         "zh-Hans" : {
@@ -2484,6 +2778,12 @@
             "value" : "остановлена с экрана запуска"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "başlatma ekranından durduruldu"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2530,6 +2830,12 @@
             "value" : "Для ее данных нужна более новая версия Andarium. Сотрите виртуальную машину, чтобы начать заново с этой версией."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verileri daha yeni bir Andarium gerektiriyor. Bu sürümle baştan başlamak için sanal makineyi silin."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2574,6 +2880,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ее файлы не соответствуют этой версии приложения. Сотрите виртуальную машину, чтобы начать заново."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dosyaları bu uygulama sürümüyle eşleşmiyor. Baştan başlamak için sanal makineyi silin."
           }
         },
         "zh-Hans" : {
@@ -2629,6 +2941,12 @@
             "value" : "%1$@, %2$@"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@, %2$@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2675,6 +2993,12 @@
             "value" : "Нужен чип A14 или новее"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A14 veya daha yeni bir çip gerekir"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2719,6 +3043,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Нет"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yok"
           }
         },
         "zh-Hans" : {
@@ -2768,6 +3098,12 @@
             "value" : "Не сейчас"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Şimdi Değil"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2812,6 +3148,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Выкл."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kapalı"
           }
         },
         "zh-Hans" : {
@@ -2861,6 +3203,12 @@
             "value" : "Открывает заметки об установке не из App Store на GitHub."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "App Store dışından yükleme notlarını GitHub’da açar."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2906,6 +3254,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Некоторые элементы могут оказаться под углами или нижней полосой. Чтобы повторить попытку, перезагрузите Android."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bazı bölümler köşelerin veya alttaki çubuğun altında kalabilir. Yeniden denemek için Android’i yeniden başlatın."
           }
         },
         "zh-Hans" : {
@@ -2954,6 +3308,12 @@
             "value" : "Порт %@"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Port %@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2998,6 +3358,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Порт 5555 зарезервирован для ADB по сети."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "5555 numaralı port, ağ üzerinden ADB için ayrılmıştır."
           }
         },
         "zh-Hans" : {
@@ -3047,6 +3413,12 @@
             "value" : "Исправить"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Onar"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3094,6 +3466,12 @@
             "value" : "Исправление виртуальной машины"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sanal makine onarılıyor"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3139,6 +3517,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "результат среды выполнения %lld"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "çalışma zamanı sonucu %lld"
           }
         },
         "zh-Hans" : {
@@ -3194,6 +3578,12 @@
             "value" : "%1$@ %2$@"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ %2$@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3235,6 +3625,12 @@
           }
         },
         "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP"
+          }
+        },
+        "tr" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "TCP"
@@ -3292,6 +3688,12 @@
             "value" : "TCP %1$@ → %2$@"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP %1$@ → %2$@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3336,6 +3738,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "TCP и UDP"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP ve UDP"
           }
         },
         "zh-Hans" : {
@@ -3390,6 +3798,12 @@
             "value" : "TCP и UDP, с порта %1$@ на порт %2$@"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP ve UDP, %1$@ numaralı porttan %2$@ numaralı porta"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3437,6 +3851,12 @@
           }
         },
         "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP+UDP %1$@ → %2$@"
+          }
+        },
+        "tr" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "TCP+UDP %1$@ → %2$@"
@@ -3494,6 +3914,12 @@
             "value" : "TCP, с порта %1$@ на порт %2$@"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP, %1$@ numaralı porttan %2$@ numaralı porta"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3538,6 +3964,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Виртуальная машина не может запуститься из «%@»: в имени есть пробел, запятая, двоеточие или кавычка."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sanal makine %@ konumundan başlatılamıyor: Adında boşluk, virgül, iki nokta veya tırnak işareti var."
           }
         },
         "zh-Hans" : {
@@ -3587,6 +4019,12 @@
             "value" : "Не удалось исправить виртуальную машину"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sanal makine onarılamadı"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3632,6 +4070,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Виртуальная машина не смогла получить %@ памяти. Нажмите «Как исправить», чтобы узнать, как заново установить Andarium с этой функцией. Или закройте Andarium в переключателе приложений, откройте снова и уменьшите память кнопкой «Изменить» в разделе «Виртуальная машина»."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sanal makine %@ bellek alamadı. Andarium’u bu özellikle yeniden yüklemek için “Nasıl giderilir” seçeneğine bakın. Ya da Uygulama Değiştirici’de Andarium’u kapatıp yeniden açın ve Sanal makine bölümündeki “Düzenle” ile belleği azaltın."
           }
         },
         "zh-Hans" : {
@@ -3681,6 +4125,12 @@
             "value" : "Виртуальная машина не смогла получить достаточно памяти для запуска. Нажмите «Как исправить», чтобы узнать, как заново установить Andarium с этой функцией."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sanal makine başlamak için yeterli bellek alamadı. Andarium’u bu özellikle yeniden yüklemek için “Nasıl giderilir” seçeneğine bakın."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3726,6 +4176,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "она постоянно перезагружалась"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "sanal makine sürekli yeniden başladı"
           }
         },
         "zh-Hans" : {
@@ -3775,6 +4231,12 @@
             "value" : "Виртуальной машине нужен Metal 4, которого нет на этом %@."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sanal makine için Metal 4 gerekiyor, ancak bu %@ aygıtında Metal 4 yok."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3820,6 +4282,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Данные виртуальной машины на месте, но ее настройки отсутствуют. Кнопка «Исправить» сохранит данные и запишет новые настройки."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sanal makinenin verileri burada ama ayarları eksik. “Onar” verileri korur ve yeni ayarlar yazar."
           }
         },
         "zh-Hans" : {
@@ -3869,6 +4337,12 @@
             "value" : "Файлы виртуальной машины нельзя прочитать в их нынешнем виде, поэтому новые настройки не записаны. Ничего не изменено."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sanal makinenin dosyaları bu durumda okunamıyor, bu yüzden yeni ayarlar yazılmadı. Hiçbir şey değiştirilmedi."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3916,6 +4390,12 @@
             "value" : "Сейчас не удается прочитать папку виртуальной машины. Ничего не изменено."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sanal makinenin klasörü şu anda okunamıyor. Hiçbir şey değiştirilmedi."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3960,6 +4440,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Недостаточно свободного места, чтобы настроить виртуальную машину."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sanal makineyi ayarlamak için yeterli boş saklama alanı yok."
           }
         },
         "zh-Hans" : {
@@ -4015,6 +4501,12 @@
             "value" : "Для установки нужно %2$@ свободного места, а на этом %1$@ свободно %3$@. Освободите место: «Настройки» › «Основные» › «Хранилище %4$@»."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yüklemek için %2$@ boş alan gerekiyor, bu %1$@ aygıtında ise %3$@ var. Ayarlar › Genel › %4$@ Saklama Alanı bölümünde yer açın."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4059,6 +4551,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "В этом файле нет приложения. Выберите файл .apk, .apks, .xapk или .apkm."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu dosyada uygulama yok. Bir .apk, .apks, .xapk veya .apkm dosyası seçin."
           }
         },
         "zh-Hans" : {
@@ -4107,6 +4605,12 @@
             "value" : "Это приложение не рассчитано на процессоры ARM. Выберите его версию для ARM."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu uygulama ARM işlemciler için yapılmamış. Uygulamanın ARM sürümünü seçin."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4153,6 +4657,12 @@
             "value" : "Этот пакет предназначен только для публикации. Выберите файл .apk, .apks, .xapk или .apkm."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu paket yalnızca yayımlama içindir. Bir .apk, .apks, .xapk veya .apkm dosyası seçin."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4197,6 +4707,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "В этой копии Andarium нет системы."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium’un bu kopyasında sistem yok."
           }
         },
         "zh-Hans" : {
@@ -4246,6 +4762,12 @@
             "value" : "Без этой функции на этом устройстве нет места для виртуальной машины. Чтобы включить ее, нужен платный аккаунт Apple Developer."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu özellik olmadan bu aygıtta sanal makineye yer yok. Etkinleştirmek için ücretli bir Apple Developer hesabı gerekir."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4290,6 +4812,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Этот файл поврежден или зашифрован. Загрузите его снова или выберите другой."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu dosya hasar görmüş veya şifrelenmiş. Yeniden indirin veya başka bir dosya seçin."
           }
         },
         "zh-Hans" : {
@@ -4338,6 +4866,12 @@
             "value" : "Этот файл поврежден, или его части не подходят друг к другу. Загрузите его снова или выберите другой."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu dosya hasar görmüş veya parçaları birbiriyle eşleşmiyor. Yeniden indirin veya başka bir dosya seçin."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4382,6 +4916,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Этот файл зашифрован. Выберите незашифрованный."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu dosya şifrelenmiş. Şifrelenmemiş bir dosya seçin."
           }
         },
         "zh-Hans" : {
@@ -4430,6 +4970,12 @@
             "value" : "Это не приложение. Выберите файл с расширением .apk, .apks, .xapk или .apkm."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu bir uygulama değil. Adı .apk, .apks, .xapk veya .apkm ile biten bir dosya seçin."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4474,6 +5020,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Эта виртуальная машина не может запуститься"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu sanal makine başlatılamıyor"
           }
         },
         "zh-Hans" : {
@@ -4523,6 +5075,12 @@
             "value" : "Эта виртуальная машина создана в более ранней версии, и текущая версия не может ее запустить. Сотрите ее, чтобы настроить новую, или сначала скопируйте ее с помощью приложения «Файлы»."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu sanal makine daha eski bir sürümle yapılmış ve bu sürümle başlatılamıyor. Yenisini ayarlamak için onu silin veya önce Dosyalar uygulamasıyla başka bir yere kopyalayın."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4568,6 +5126,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Настройки этой виртуальной машины уже на месте."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu sanal makinenin ayarları zaten burada."
           }
         },
         "zh-Hans" : {
@@ -4617,6 +5181,12 @@
             "value" : "Повторить"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yeniden Dene"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4658,6 +5228,12 @@
           }
         },
         "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "UDP"
+          }
+        },
+        "tr" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "UDP"
@@ -4715,6 +5291,12 @@
             "value" : "UDP %1$@ → %2$@"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "UDP %1$@ → %2$@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4767,6 +5349,12 @@
             "value" : "UDP, с порта %1$@ на порт %2$@"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "UDP, %1$@ numaralı porttan %2$@ numaralı porta"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4812,6 +5400,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Виртуальная машина завершила работу: %@"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sanal makine sonlandı: %@"
           }
         },
         "zh-Hans" : {
@@ -4861,6 +5455,12 @@
             "value" : "Виртуальная машина завершила работу через %2$@: %1$@"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sanal makine %2$@ çalıştıktan sonra sonlandı: %1$@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4906,6 +5506,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Папка виртуальной машины не читается"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sanal Makine Klasörü Okunamıyor"
           }
         },
         "zh-Hans" : {
@@ -4955,6 +5561,12 @@
             "value" : "Виртуальная машина из более ранней версии"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Önceki Sürüme Ait Sanal Makine"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4999,6 +5611,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Виртуальной машине выделено много памяти"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sanal makine belleği yüksek"
           }
         },
         "zh-Hans" : {
@@ -5048,6 +5666,12 @@
             "value" : "Нет настроек виртуальной машины"
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sanal Makine Ayarları Eksik"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5090,6 +5714,12 @@
           }
         },
         "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VRAM"
+          }
+        },
+        "tr" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "VRAM"
@@ -5141,6 +5771,12 @@
             "value" : "VRAM — это графическая память, отдельная от оперативной памяти виртуальной машины."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VRAM, sanal makinenin RAM’inden ayrı olan grafik belleğidir."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5185,6 +5821,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ожидание возобновления Android."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android’in devam etmesi bekleniyor."
           }
         },
         "zh-Hans" : {
@@ -5234,6 +5876,12 @@
             "value" : "Запись новых настроек для данных виртуальной машины."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sanal makinenin verileri için yeni ayarlar yazılıyor."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5278,6 +5926,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Можно создать не более 16 правил."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En fazla 16 yönlendirme olabilir."
           }
         },
         "zh-Hans" : {
@@ -5332,6 +5986,12 @@
             "value" : "Правило «%1$@» уже переадресует UDP на порт %2$@ в Android."
           }
         },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%1$@”, UDP’yi zaten Android’deki %2$@ numaralı porta yönlendiriyor."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5382,6 +6042,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Правило «%1$@» уже использует порт %2$@ %3$@ на этом устройстве."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%1$@”, bu aygıttaki %3$@ numaralı %2$@ portunu zaten kullanıyor."
           }
         },
         "zh-Hans" : {
