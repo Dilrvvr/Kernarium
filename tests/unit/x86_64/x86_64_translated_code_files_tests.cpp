@@ -5,12 +5,15 @@
 #include <CommonCrypto/CommonCryptor.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <filesystem>
 #include <libproc.h>
@@ -25,6 +28,58 @@
 #include <thread>
 #include <unistd.h>
 #include <vector>
+
+namespace {
+
+/* What a test does to a file at the moment the files map or open it, set
+ * before the flag that arms it. */
+struct Hooks {
+	std::string cut;            /* truncated at the next mapping of a file */
+	std::string watched;        /* counted opens of this path */
+	std::string replacement;    /* renamed over it at its open `swap_at` */
+	std::atomic_uint swap_at{};
+	std::atomic_bool cutting{}, watching{}, holding{}, released{};
+	std::atomic_uint opens{};
+	bool hold{};                /* the first open waits until released */
+};
+Hooks hooks;
+
+} // namespace
+
+extern "C" void *mmap(void *hint, std::size_t length, int protection,
+	int flags, int descriptor, off_t offset)
+{
+	static auto *real_map = reinterpret_cast<decltype(&mmap)>(dlsym(RTLD_NEXT, "mmap"));
+	/* Only a mapping of a file for reading: between the look at its size
+	 * and here, the file is cut. */
+	if (descriptor >= 0 && protection == PROT_READ && flags == MAP_PRIVATE && hooks.cutting.exchange(false) &&
+	    ::ftruncate(descriptor, 0) != 0)
+		(void)::truncate(hooks.cut.c_str(), 0);
+	return real_map(hint, length, protection, flags, descriptor, offset);
+}
+
+extern "C" int open(const char *path, int flags, ...)
+{
+	static auto *real_open = reinterpret_cast<int (*)(const char *, int, ...)>(dlsym(RTLD_NEXT, "open"));
+	int mode{};
+	if ((flags & O_CREAT) != 0) {
+		va_list arguments;
+		va_start(arguments, flags);
+		mode = va_arg(arguments, int);
+		va_end(arguments);
+	}
+	if (hooks.watching.load() && hooks.watched == path) {
+		const auto number = ++hooks.opens;
+		if (hooks.hold && number == 1) {
+			hooks.holding = true;
+			while (!hooks.released.load())
+				::usleep(1000);
+		}
+		if (number == hooks.swap_at.load() && !hooks.replacement.empty())
+			(void)::rename(hooks.replacement.c_str(), path);
+	}
+	return real_open(path, flags, mode);
+}
 
 namespace {
 
@@ -118,7 +173,7 @@ Piece make_piece(unsigned n, std::size_t code_size = 64)
 		{.Offset = 16, .Kind = StoreSiteKind::Move32, .Register = 17},
 		{.Offset = static_cast<std::uint32_t>(code_size - 4), .Kind = StoreSiteKind::BudgetStub}};
 	piece.entry_offset = 8;
-	piece.shared_stubs = (n & 1) != 0;
+	piece.shared_stubs = true; /* FEX's buffers reach their stubs */
 	piece.hash = (std::uint64_t{n} + 1) * 0x9e3779b97f4a7c15ULL;
 	return piece;
 }
@@ -312,6 +367,19 @@ void gmac_known_answers()
 	std::puts("translated files GMAC matches the reference passed");
 }
 
+/* An entry's tag as the format states it, with the test's own GMAC: under
+ * the key HMAC gives the whole segment id, the entry's offset the nonce. */
+std::array<std::uint8_t, 16> stated_entry_tag(const jit::TranslatedFilesKey &key, const files::Header &header,
+	std::span<const std::uint8_t> data, const files::Row &row)
+{
+	const auto entry_key = subkey(key, "uml x86 code files 1 entry");
+	const auto segment_key = hmac(entry_key, {std::span{header.segment}});
+	std::array<std::uint8_t, 12> nonce{};
+	std::memcpy(nonce.data() + 8, &row.offset, 4);
+	return reference_gmac(std::span<const std::uint8_t, 16>{segment_key.data(), 16}, nonce,
+		data.subspan(row.offset + 16, row.size - 16));
+}
+
 void tags_as_stated()
 {
 	const auto key = random_key();
@@ -332,17 +400,12 @@ void tags_as_stated()
 		{std::span{reinterpret_cast<const std::uint8_t *>(&untagged), sizeof(untagged)}, rows});
 	require(std::memcmp(stated.data(), header.tag.data(), 16) == 0, "the header's tag is not its HMAC");
 
-	const auto entry_key = subkey(key, "uml x86 code files 1 entry");
 	for (std::size_t i = 0; i < header.entries; ++i) {
 		files::Row row;
 		std::memcpy(&row, rows.data() + i * sizeof(row), sizeof(row));
-		std::array<std::uint8_t, 12> nonce;
-		std::memcpy(nonce.data(), header.segment.data(), 8);
-		std::memcpy(nonce.data() + 8, &row.offset, 4);
-		const auto tag = reference_gmac(std::span<const std::uint8_t, 16>{entry_key.data(), 16}, nonce,
-			std::span{data}.subspan(row.offset + 16, row.size - 16));
+		const auto tag = stated_entry_tag(key, header, data, row);
 		require(std::memcmp(tag.data(), data.data() + row.offset, 16) == 0,
-			"an entry's tag is not GMAC under the segment and its place");
+			"an entry's tag is not GMAC under its segment's key and its place");
 	}
 	std::puts("translated files tags as stated passed");
 }
@@ -685,6 +748,10 @@ void writes_stop_at_the_limit()
 		}
 		store->flush();
 		require(store->counts().dropped != 0, "writing did not stop");
+		/* Nothing more is written, so no buffer stays. */
+		for (unsigned i = 0; i < 2000 && store->counts().buffers != 0; ++i)
+			::usleep(1000);
+		require(store->counts().buffers == 0, "a buffer stayed after writing stopped");
 		require(store->counts().disk_bytes <= settings.limit_bytes, "the files passed their limit");
 	}
 	require(segment_total(directory) <= settings.limit_bytes, "the folder passed its limit");
@@ -879,7 +946,7 @@ void a_stalled_writer_drops()
 	require(thread_resume(writer) == KERN_SUCCESS, "could not start the writer");
 	require(counts.dropped != 0, "a stalled writer dropped nothing");
 	taken = counts.appended * 60000;
-	require(taken <= 5 * mib && taken >= 3 * mib, "the writer's buffers are not four and one");
+	require(taken <= 7 * mib / 2 && taken >= 2 * mib, "the writer's buffers are not two and one");
 	std::puts("translated files stalled writer passed");
 }
 
@@ -1000,6 +1067,388 @@ void under_the_store()
 	std::puts("translated files under the store passed");
 }
 
+/* The entry's tag of `row` in `data`, as the format states it, computed with
+ * the test's own GMAC, and put in place. */
+void retag_entry(const jit::TranslatedFilesKey &key, const files::Header &header,
+	std::vector<std::uint8_t> &data, const files::Row &row)
+{
+	const auto tag = stated_entry_tag(key, header, data, row);
+	std::memcpy(data.data() + row.offset, tag.data(), tag.size());
+}
+
+/* The segment's id is in every entry's key, all 128 bits of it: a file whose
+ * id changes, its header tagged again, serves nothing. */
+void the_whole_id_keys_the_entries()
+{
+	const auto key = random_key();
+	const std::array pieces{make_piece(61)};
+	const auto directory = filled("segment-key", key, pieces);
+	const auto name = segments(directory).front();
+	auto data = read_file(name);
+	files::Header header;
+	std::memcpy(&header, data.data(), sizeof(header));
+	header.segment[12] ^= 1;
+	const files::Keys keys{key, test_image};
+	keys.header_tag(header, std::span<const files::Row>{
+		reinterpret_cast<const files::Row *>(data.data() + header.index_offset), header.entries}, header.tag);
+	std::memcpy(data.data(), &header, sizeof(header));
+	write_file(name, data);
+	auto store = open_files(config(directory, key));
+	require(!hit(*store, pieces[0]), "an entry verified under half of its segment's id");
+	require(store->counts().damaged == 1, "the changed id was not seen");
+	std::puts("translated files segment keys passed");
+}
+
+/* A file cut between the look at its size and its mapping must not leave a
+ * mapping past its end, neither when it is read at open nor when the writer
+ * maps what it wrote. A reader that faulted would end the process. */
+void cut_under_the_mapping()
+{
+	const auto key = random_key();
+	const std::array pieces{make_piece(62, 40000)};
+	const auto directory = filled("cut-mapping", key, pieces);
+	hooks.cut = segments(directory).front().string();
+	hooks.cutting = true;
+	{
+		auto store = open_files(config(directory, key));
+		require(!hooks.cutting, "the open mapped no file");
+		require(!hit(*store, pieces[0]) && store->counts().entries == 0, "a cut file was indexed");
+	}
+	{
+		/* The writer maps a segment it has filled: more than one holds. */
+		auto store = open_files(config(folder("cut-writer"), key));
+		hooks.cutting = true;
+		for (unsigned n = 100; n < 120; ++n)
+			append(*store, make_piece(n, 60000));
+		for (unsigned i = 0; i < 5000 && hooks.cutting; ++i)
+			::usleep(1000);
+		store->flush();
+		require(!hooks.cutting, "the writer mapped no file");
+		require(!hit(*store, make_piece(100, 60000)) && store->counts().entries == 0,
+			"a cut file was indexed");
+	}
+	std::puts("translated files cut under the mapping passed");
+}
+
+/* A writer that grows its segment while another run opens the folder loses
+ * nothing: the other run reads what it opened, whether the writer's new file
+ * took the name before the open or after it. */
+void grown_while_opening()
+{
+	const auto key = random_key();
+	const std::array pieces{make_piece(63), make_piece(64)};
+	for (const unsigned swap_at : {1U, 2U}) {
+		const auto directory = folder(swap_at == 1 ? "grown-before" : "grown-after");
+		std::vector<std::uint8_t> short_form, long_form;
+		fs::path name;
+		{
+			auto writer = open_files(config(directory, key));
+			append(*writer, pieces[0]);
+			writer->flush();
+			name = segments(directory).front();
+			short_form = read_file(name);
+			append(*writer, pieces[1]);
+			writer->flush();
+			long_form = read_file(name);
+		}
+		require(long_form.size() > short_form.size(), "the segment did not grow");
+		write_file(name, short_form);
+		const auto aside = fs::path{directory} / "grown.bin";
+		write_file(aside, long_form);
+		hooks.watched = name.string();
+		hooks.replacement = aside.string();
+		hooks.swap_at = swap_at;
+		hooks.opens = 0;
+		hooks.watching = true;
+		auto reader = open_files(config(directory, key));
+		hooks.watching = false;
+		require(reader->counts().removed == 0 && fs::exists(name), "a growing segment was deleted");
+		require(hit(*reader, pieces[0]), "the segment's translation was not served");
+	}
+	std::puts("translated files grown while opening passed");
+}
+
+/* Only a segment whose header's tag holds counts against the limit: a newer
+ * file anyone made up cannot push an older one out. */
+void unverified_files_push_nothing_out()
+{
+	const auto key = random_key();
+	const std::array pieces{make_piece(65, 40000), make_piece(66, 40000)};
+	const auto directory = folder("unverified");
+	std::vector<fs::path> names;
+	for (std::size_t i = 0; i < pieces.size(); ++i) {
+		{
+			auto store = open_files(config(directory, key));
+			append(*store, pieces[i]);
+		}
+		for (const auto &path : segments(directory))
+			if (std::ranges::find(names, path) == names.end())
+				names.push_back(path);
+		std::array<timespec, 2> times{};
+		times[0].tv_sec = times[1].tv_sec = std::time(nullptr) - 600 + static_cast<long>(i) * 60;
+		require(::utimensat(AT_FDCWD, names[i].c_str(), times.data(), 0) == 0, "could not age a segment");
+	}
+	auto newer = read_file(names[1]);
+	newer[offsetof(files::Header, tag)] ^= 1;
+	write_file(names[1], newer);
+	std::array<timespec, 2> times{};
+	times[0].tv_sec = times[1].tv_sec = std::time(nullptr) - 60;
+	require(::utimensat(AT_FDCWD, names[1].c_str(), times.data(), 0) == 0, "could not age a segment");
+	auto settings = config(directory, key);
+	settings.limit_bytes = (fs::file_size(names[0]) + fs::file_size(names[0]) / 2) * 8 / 7;
+	auto store = open_files(settings);
+	require(store->counts().removed == 1 && hit(*store, pieces[0]), "a file without a tag pushed one out");
+	std::puts("translated files unverified files passed");
+}
+
+/* What a translation must prove, and each field's bounds: what the writer is
+ * not given, and what a file that holds a tag cannot say. */
+void no_empty_proof()
+{
+	const auto key = random_key();
+	{
+		auto store = open_files(config(folder("proof-append"), key));
+		auto none = make_piece(67);
+		none.bytes.clear();
+		append(*store, none);
+		auto past = make_piece(68);
+		past.entry_offset = static_cast<std::uint32_t>(past.code.size());
+		append(*store, past);
+		auto odd = make_piece(69);
+		odd.entry_offset = 6;
+		append(*store, odd);
+		auto short_code = make_piece(70, 66);
+		append(*store, short_code);
+		auto wide = make_piece(71);
+		wide.sites.back() = {.Offset = static_cast<std::uint32_t>(wide.code.size() - 8), .Kind = StoreSiteKind::Move64};
+		append(*store, wide);
+		auto no_register = make_piece(72);
+		no_register.sites[1].Register = 31;
+		append(*store, no_register);
+		auto unsorted = make_piece(73);
+		std::swap(unsorted.bytes[0], unsorted.bytes[1]);
+		append(*store, unsorted);
+		require(store->counts().appended == 0, "a translation with no proof or a bad field was taken");
+	}
+	std::puts("translated files no empty proof passed");
+}
+
+/* The same bounds on what a file says, its tags holding. */
+void no_entry_outside_bounds()
+{
+	const auto key = random_key();
+	const auto piece = make_piece(74);
+	const auto directory = filled("proof-parse", key, std::array{piece});
+	const auto name = segments(directory).front();
+	const auto whole = read_file(name);
+	files::Header header;
+	std::memcpy(&header, whole.data(), sizeof(header));
+	files::Row row;
+	std::memcpy(&row, whole.data() + header.index_offset, sizeof(row));
+	files::Entry head;
+	std::memcpy(&head, whole.data() + row.offset, sizeof(head));
+	const auto runs_at = row.offset + sizeof(files::Entry);
+	const auto sites_at = runs_at + (head.runs_and_stubs & 0x7fU) * sizeof(files::Run);
+	const auto code_at = sites_at + head.sites * sizeof(std::uint32_t);
+	/* The page each damaged form would be served on: its own bytes. */
+	struct Form {
+		const char *what;
+		void (*damage)(std::vector<std::uint8_t> &, files::Entry &, std::size_t, std::size_t, std::size_t);
+	};
+	const std::array forms{
+		Form{"no bytes to prove", [](std::vector<std::uint8_t> &d, files::Entry &e, std::size_t runs,
+				std::size_t sites, std::size_t) {
+			/* The sites and the code move up over the runs. */
+			std::memmove(d.data() + runs, d.data() + sites, e.sites * 4U + e.code_size);
+			e.runs_and_stubs = 0x80;
+		}},
+		Form{"a run of no bytes", [](std::vector<std::uint8_t> &d, files::Entry &, std::size_t runs, std::size_t,
+				std::size_t) { d[runs + sizeof(files::Run) + 2] = d[runs + sizeof(files::Run) + 3] = 0; }},
+		Form{"no stubs", [](std::vector<std::uint8_t> &, files::Entry &e, std::size_t, std::size_t,
+				std::size_t) { e.runs_and_stubs &= 0x7f; }},
+		Form{"an entry past the code", [](std::vector<std::uint8_t> &, files::Entry &e, std::size_t, std::size_t,
+				std::size_t) { e.entry_offset = e.code_size; }},
+		Form{"an entry between instructions", [](std::vector<std::uint8_t> &, files::Entry &e, std::size_t,
+				std::size_t, std::size_t) { e.entry_offset = 6; }},
+		Form{"runs that overlap", [](std::vector<std::uint8_t> &d, files::Entry &e, std::size_t runs,
+				std::size_t, std::size_t code) {
+			/* The second run starts inside the first, its values the
+			 * page's there. */
+			files::Run first;
+			std::memcpy(&first, d.data() + runs, sizeof(first));
+			const std::uint16_t offset = first.offset + 4;
+			std::memcpy(d.data() + runs + sizeof(files::Run), &offset, sizeof(offset));
+			for (unsigned k = 0; k < 4; ++k)
+				d[code + e.code_size + 8 + k] = d[code + e.code_size + 4 + k];
+		}},
+		Form{"code that is no whole instructions", [](std::vector<std::uint8_t> &d, files::Entry &e,
+				std::size_t, std::size_t sites, std::size_t code) {
+			/* The stub's site moves off the end, the values up. */
+			const std::uint32_t stub = 0 | 5U << 16;
+			std::memcpy(d.data() + sites + 8, &stub, sizeof(stub));
+			std::memmove(d.data() + code + e.code_size - 2, d.data() + code + e.code_size, 12);
+			e.code_size -= 2;
+		}},
+		Form{"no code", [](std::vector<std::uint8_t> &d, files::Entry &e, std::size_t, std::size_t,
+				std::size_t code) {
+			/* The values move up to where the code began. */
+			std::memmove(d.data() + code, d.data() + code + e.code_size, 12);
+			e.code_size = 0;
+			e.entry_offset = 0;
+			e.sites = 0;
+		}},
+		Form{"a site over the end", [](std::vector<std::uint8_t> &d, files::Entry &e, std::size_t,
+				std::size_t sites, std::size_t) {
+			const std::uint32_t packed = (e.code_size - 4) / 4 | 2U << 16;
+			std::memcpy(d.data() + sites, &packed, sizeof(packed));
+		}},
+		Form{"a site's register that is none", [](std::vector<std::uint8_t> &d, files::Entry &, std::size_t,
+				std::size_t sites, std::size_t) {
+			const std::uint32_t packed = 4 / 4 | 2U << 16 | 31U << 19;
+			std::memcpy(d.data() + sites, &packed, sizeof(packed));
+		}},
+		Form{"a site's spare bits", [](std::vector<std::uint8_t> &d, files::Entry &, std::size_t,
+				std::size_t sites, std::size_t) { d[sites + 3] |= 0x80; }},
+	};
+	for (const auto &form : forms) {
+		auto data = whole;
+		auto changed = head;
+		form.damage(data, changed, runs_at, sites_at, code_at);
+		std::memcpy(data.data() + row.offset, &changed, sizeof(changed));
+		retag_entry(key, header, data, row);
+		write_file(name, data);
+		auto store = open_files(config(directory, key));
+		Lookup out;
+		const bool served = store->lookup(piece.hash, piece.request, piece.page, *out.copy, out.unit);
+		if (served)
+			std::fprintf(stderr, "served: %s\n", form.what);
+		require(!served, "a file's entry outside its bounds was served");
+	}
+	auto data = whole;
+	retag_entry(key, header, data, row);
+	write_file(name, data);
+	auto store = open_files(config(directory, key));
+	require(hit(*store, piece), "the entry the forms are made from does not serve");
+	std::puts("translated files entry bounds passed");
+}
+
+/* Only a unit that uses the shared stubs can be placed, so no other is kept:
+ * one of each for one translation is one, and it is the one with the stubs. */
+void shared_stubs_are_one_translation()
+{
+	const auto key = random_key();
+	const auto directory = folder("stubs");
+	const auto piece = make_piece(75);
+	{
+		auto store = open_files(config(directory, key));
+		auto without = make_piece(75);
+		without.shared_stubs = false;
+		append(*store, without);
+		append(*store, piece);
+		require(store->counts().appended == 1, "a translation without the stubs was taken");
+	}
+	auto next = open_files(config(directory, key));
+	require(hit(*next, piece), "the translation with the stubs was not served");
+	std::puts("translated files shared stubs passed");
+}
+
+/* What the folder holds is not known until it is read, and nothing is written
+ * before that. */
+void nothing_written_while_opening()
+{
+	const auto key = random_key();
+	const std::array pieces{make_piece(76)};
+	const auto directory = filled("opening", key, pieces);
+	hooks.watched = segments(directory).front().string();
+	hooks.replacement.clear();
+	hooks.opens = 0;
+	hooks.hold = true;
+	hooks.released = false;
+	hooks.holding = false;
+	hooks.watching = true;
+	auto store = jit::TranslatedCodeFiles::open(config(directory, key));
+	require(store != nullptr, "the folder could not be opened");
+	for (unsigned i = 0; i < 5000 && !hooks.holding; ++i)
+		::usleep(1000);
+	require(hooks.holding, "the open did not reach the file");
+	append(*store, pieces[0]);
+	append(*store, make_piece(77));
+	const auto counts = store->counts();
+	hooks.released = true;
+	store->wait_open();
+	hooks.watching = false;
+	hooks.hold = false;
+	require(counts.appended == 0 && store->counts().appended == 0, "a file was written before it was read");
+	require(hit(*store, pieces[0]), "the folder was not read");
+	std::puts("translated files nothing written while opening passed");
+}
+
+/* A clock that went back leaves times in the future: they are taken as now,
+ * so what serves later is the more recent, and a temporary file of that kind
+ * is stale. */
+void a_clock_that_went_back()
+{
+	const auto key = random_key();
+	const auto directory = folder("clock");
+	const std::array pieces{make_piece(78, 40000), make_piece(79, 40000)};
+	std::vector<fs::path> names;
+	for (std::size_t i = 0; i < pieces.size(); ++i) {
+		{
+			auto store = open_files(config(directory, key));
+			append(*store, pieces[i]);
+		}
+		for (const auto &path : segments(directory))
+			if (std::ranges::find(names, path) == names.end())
+				names.push_back(path);
+	}
+	const auto set_time = [](const fs::path &path, long from_now) {
+		std::array<timespec, 2> times{};
+		times[0].tv_sec = times[1].tv_sec = std::time(nullptr) + from_now;
+		require(::utimensat(AT_FDCWD, path.c_str(), times.data(), 0) == 0, "could not set a time");
+	};
+	set_time(names[0], -600);
+	set_time(names[1], 86400);
+	const auto future = fs::path{directory} / "future.seg.tmp";
+	write_file(future, std::array<std::uint8_t, 4>{1, 2, 3, 4});
+	set_time(future, 86400);
+	{
+		auto store = open_files(config(directory, key));
+		require(!fs::exists(future), "a temporary from the future stayed");
+		require(hit(*store, pieces[0]), "the older piece did not serve");
+		store->flush();
+	}
+	auto settings = config(directory, key);
+	settings.limit_bytes = (fs::file_size(names[0]) + fs::file_size(names[0]) / 2) * 8 / 7;
+	auto store = open_files(settings);
+	require(hit(*store, pieces[0]), "what served last was taken for a file from the future");
+	require(!hit(*store, pieces[1]), "both stayed");
+	std::puts("translated files clock that went back passed");
+}
+
+/* The writer's temporary names are not made from the segment's, which anyone
+ * who sees the folder could open ahead of it. */
+void temporaries_have_their_own_names()
+{
+	const auto key = random_key();
+	const auto directory = folder("temporary");
+	const std::array pieces{make_piece(80), make_piece(81)};
+	auto store = open_files(config(directory, key));
+	append(*store, pieces[0]);
+	store->flush();
+	const auto name = segments(directory).front();
+	const auto taken = fs::path{name.string() + ".tmp"};
+	const std::array<std::uint8_t, 4> mark{9, 8, 7, 6};
+	write_file(taken, mark);
+	append(*store, pieces[1]);
+	store->flush();
+	require(fs::exists(taken) && std::ranges::equal(read_file(taken), mark),
+		"the writer used a name that could be foretold");
+	store.reset();
+	auto next = open_files(config(directory, key));
+	require(hit(*next, pieces[1]), "the second piece was not written");
+	std::puts("translated files temporary names passed");
+}
+
 /* Lookups and appends while the folder is still being read. */
 void opening_beside_vcpus()
 {
@@ -1070,6 +1519,16 @@ int main(int argc, char **argv)
 		Case{"stale", &stale_temporaries},
 		Case{"store", &under_the_store},
 		Case{"beside", &opening_beside_vcpus},
+		Case{"segment-key", &the_whole_id_keys_the_entries},
+		Case{"cut-mapping", &cut_under_the_mapping},
+		Case{"grown", &grown_while_opening},
+		Case{"unverified", &unverified_files_push_nothing_out},
+		Case{"proof", &no_empty_proof},
+		Case{"proof-file", &no_entry_outside_bounds},
+		Case{"stubs", &shared_stubs_are_one_translation},
+		Case{"opening", &nothing_written_while_opening},
+		Case{"clock", &a_clock_that_went_back},
+		Case{"temporary", &temporaries_have_their_own_names},
 	};
 	bool ran{};
 	for (const auto &test : cases) {

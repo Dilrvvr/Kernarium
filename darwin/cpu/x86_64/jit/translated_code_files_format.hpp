@@ -29,7 +29,7 @@ inline constexpr std::array<char, 8> magic{'u', 'm', 'l', 'x', '8', '6', 't', 'c
 inline constexpr std::uint32_t format_version = 1;
 inline constexpr std::size_t header_bytes = 4096;
 inline constexpr std::size_t segment_bytes = 1024U * 1024U;
-inline constexpr std::size_t maximum_rows = segment_bytes / 64;
+inline constexpr std::size_t maximum_rows = segment_bytes / 256;
 inline constexpr std::size_t header_kinds = 64;
 inline constexpr std::size_t maximum_runs = 127;
 
@@ -83,32 +83,43 @@ class Keys final {
 public:
 	Keys(std::span<const std::uint8_t, 32> key, std::span<const std::uint8_t, 16> image) noexcept
 		: entry_{derive(key, image, "uml x86 code files 1 entry")},
-		  gmac_{std::span<const std::uint8_t, 16>{entry_.data(), 16}},
 		  header_{derive(key, image, "uml x86 code files 1 header")}
 	{
 	}
 
 	~Keys()
 	{
-		bzero(entry_.data(), entry_.size());
-		bzero(header_.data(), header_.size());
-		bzero(static_cast<void *>(&gmac_), sizeof(gmac_));
-		__asm__ volatile("" ::"r"(this) : "memory");
+		wipe(entry_.data(), entry_.size());
+		wipe(header_.data(), header_.size());
 	}
 
 	Keys(const Keys &) = delete;
 	Keys &operator=(const Keys &) = delete;
 
-	/* An entry keeps its place and its bytes, so its nonce, the segment's
-	 * random id and the entry's offset, is used once. `data` is the entry
-	 * after its tag. */
-	void entry_tag(std::span<const std::uint8_t, 16> segment, std::uint32_t offset,
-		std::span<const std::uint8_t> data, std::span<std::uint8_t, 16> out) const noexcept
+	/* The key of one segment's entries, made from the whole of its random
+	 * id: no two segments share one unless their ids are equal. */
+	[[nodiscard]] Gmac segment_gmac(std::span<const std::uint8_t, 16> segment) const noexcept
 	{
-		std::array<std::uint8_t, 12> nonce;
-		std::memcpy(nonce.data(), segment.data(), 8);
+		CCHmacContext context;
+		CCHmacInit(&context, kCCHmacAlgSHA256, entry_.data(), entry_.size());
+		CCHmacUpdate(&context, segment.data(), segment.size());
+		Subkey digest;
+		CCHmacFinal(&context, digest.data());
+		wipe(&context, sizeof(context));
+		Gmac result{std::span<const std::uint8_t, 16>{digest.data(), 16}};
+		wipe(digest.data(), digest.size());
+		return result;
+	}
+
+	/* An entry keeps its place and its bytes, so under its segment's key
+	 * its nonce, the entry's offset, is used once. `data` is the entry after
+	 * its tag. */
+	static void entry_tag(const Gmac &segment, std::uint32_t offset, std::span<const std::uint8_t> data,
+		std::span<std::uint8_t, 16> out) noexcept
+	{
+		std::array<std::uint8_t, 12> nonce{};
 		std::memcpy(nonce.data() + 8, &offset, sizeof(offset));
-		gmac_.tag(nonce, data, out);
+		segment.tag(nonce, data, out);
 	}
 
 	/* The header and the index are written again as a segment grows, under
@@ -125,7 +136,7 @@ public:
 		std::array<std::uint8_t, 32> digest;
 		CCHmacFinal(&context, digest.data());
 		std::memcpy(out.data(), digest.data(), out.size());
-		bzero(&context, sizeof(context));
+		wipe(&context, sizeof(context));
 	}
 
 private:
@@ -140,12 +151,11 @@ private:
 		CCHmacUpdate(&context, image.data(), image.size());
 		Subkey result;
 		CCHmacFinal(&context, result.data());
-		bzero(&context, sizeof(context));
+		wipe(&context, sizeof(context));
 		return result;
 	}
 
 	Subkey entry_;
-	Gmac gmac_;
 	Subkey header_;
 };
 

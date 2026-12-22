@@ -17,6 +17,7 @@
 #include <mach-o/loader.h>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <pthread.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -46,7 +47,9 @@ static_assert(maximum_segments < 4096);
 constexpr std::size_t maximum_kinds = 255;
 /* A writer this many buffers behind costs translations, not memory or a
  * vCPU's time. */
-constexpr std::size_t maximum_queued = 4;
+constexpr std::size_t maximum_queued = 2;
+/* A path's bytes beside each record of a file. */
+constexpr std::size_t path_allowance = 256;
 constexpr std::size_t maximum_file_bytes = files::segment_bytes + files::maximum_rows * sizeof(files::Row);
 /* A temporary file this old has no writer. */
 constexpr std::time_t stale_seconds = 60;
@@ -81,7 +84,8 @@ std::optional<ImageIdentity> running_image() noexcept
 		return std::nullopt;
 	const auto *header = static_cast<const mach_header_64 *>(info.dli_fbase);
 	const auto *command = reinterpret_cast<const std::uint8_t *>(header + 1);
-	for (std::uint32_t i = 0; i < header->ncmds; ++i) {
+	const auto *const end = command + header->sizeofcmds;
+	for (std::uint32_t i = 0; i < header->ncmds && command + sizeof(load_command) <= end; ++i) {
 		load_command load;
 		std::memcpy(&load, command, sizeof(load));
 		if (load.cmd == LC_UUID) {
@@ -147,10 +151,40 @@ struct Descriptor {
 
 bool equal_tags(const void *first, const void *second) noexcept
 {
-	std::array<std::uint64_t, 2> a, b;
-	std::memcpy(a.data(), first, sizeof(a));
-	std::memcpy(b.data(), second, sizeof(b));
-	return ((a[0] ^ b[0]) | (a[1] ^ b[1])) == 0;
+	return ::timingsafe_bcmp(first, second, Gmac::tag_bytes) == 0;
+}
+
+/* A mapping of the first `size` bytes of `file`, which still holds them once
+ * mapped: a file cut between the look at its size and the mapping would leave
+ * pages whose read is fatal. MAP_FAILED otherwise. */
+void *map_whole(int file, std::size_t size) noexcept
+{
+	auto *mapped = ::mmap(nullptr, size, PROT_READ, MAP_PRIVATE | MAP_FILE, file, 0);
+	if (mapped == MAP_FAILED)
+		return MAP_FAILED;
+	struct stat status{};
+	if (::fstat(file, &status) != 0 || status.st_size < static_cast<off_t>(size)) {
+		(void)::munmap(mapped, size);
+		return MAP_FAILED;
+	}
+	return mapped;
+}
+
+/* The bytes of code a site rewrites where it is placed. */
+constexpr std::size_t site_bytes(StoreSiteKind kind) noexcept
+{
+	return kind == StoreSiteKind::Move64 ? 16U :
+		kind == StoreSiteKind::Move32 || kind == StoreSiteKind::RIP64 || kind == StoreSiteKind::RIP32 ? 8U : 4U;
+}
+
+/* What placement will take: a site of another form keeps its translation out
+ * and is not served. */
+bool site_fits(const StoreSite &site, std::size_t code_size) noexcept
+{
+	const bool moves = site.Kind == StoreSiteKind::Move64 || site.Kind == StoreSiteKind::Move32;
+	return site.Kind <= StoreSiteKind::BudgetStub && site.Offset % 4 == 0 && site.Offset / 4 <= 0xffffU &&
+		site.Offset < code_size && site_bytes(site.Kind) <= code_size - site.Offset &&
+		site.Register < (moves ? 31U : 32U) && site.Reserved == 0;
 }
 
 /* An entry in the caller's scratch, its parts within the entry's size. */
@@ -162,35 +196,42 @@ struct Parsed {
 	const std::uint8_t *values;
 };
 
+/* An entry names bytes to prove its code by, at least one and each once, and
+ * code that uses the shared stubs, entered inside it. */
 bool parse(std::byte *data, std::size_t size, Parsed &out) noexcept
 {
 	std::memcpy(&out.head, data, sizeof(out.head));
 	const std::size_t runs = out.head.runs_and_stubs & 0x7fU;
+	const std::size_t code = out.head.code_size;
 	const std::size_t fixed = sizeof(files::Entry) + runs * sizeof(files::Run) +
-		std::size_t{out.head.sites} * sizeof(std::uint32_t) + std::size_t{out.head.code_size};
-	if (out.head.size != size || fixed > size)
+		std::size_t{out.head.sites} * sizeof(std::uint32_t) + code;
+	/* An entry inside the code is one too: there is code. */
+	if (out.head.size != size || fixed > size || runs == 0 || (out.head.runs_and_stubs & 0x80U) == 0 ||
+	    code % 4 != 0 || out.head.entry_offset >= code || out.head.entry_offset % 4 != 0)
 		return false;
 	out.runs = {reinterpret_cast<const files::Run *>(data + sizeof(files::Entry)), runs};
 	out.sites = data + sizeof(files::Entry) + runs * sizeof(files::Run);
-	out.code = reinterpret_cast<std::uint8_t *>(data + fixed - out.head.code_size);
+	out.code = reinterpret_cast<std::uint8_t *>(data + fixed - code);
 	out.values = reinterpret_cast<const std::uint8_t *>(data + fixed);
-	std::size_t values{};
+	std::size_t values{}, next{};
 	for (const auto &run : out.runs) {
-		if (run.length > StorePageSize || run.offset > StorePageSize - run.length)
+		if (run.length == 0 || run.offset < next || std::size_t{run.offset} + run.length > StorePageSize)
 			return false;
+		next = std::size_t{run.offset} + run.length;
 		values += run.length;
 	}
-	return values <= size - fixed && values <= StorePageSize;
+	return values <= size - fixed;
 }
 
 struct Segment {
+	Gmac gmac; /* of its entries */
 	const std::byte *base{};
 	std::size_t mapped{};
 	std::uint32_t entries_end{};
 	std::array<std::uint8_t, 16> id{};
 	std::array<std::uint8_t, files::header_kinds> kind{}; /* the index's numbers */
 	std::uint32_t kinds{};
-	std::string path;
+	std::string path{};
 	std::atomic_uint64_t served{}; /* the hit that last served it, or none */
 	std::uint64_t marked{};        /* the one its file's time says; writer only */
 
@@ -213,9 +254,11 @@ struct Pending {
 	std::size_t written{};      /* the end its file holds */
 	std::size_t file_bytes{};
 	std::string path;
+	std::optional<Gmac> gmac; /* from when its segment has an id */
 	files::Header header{};
+	std::atomic_uint32_t *live{};
 
-	static std::unique_ptr<Pending> make() noexcept
+	static std::unique_ptr<Pending> make(std::atomic_uint32_t &live) noexcept
 	{
 		std::unique_ptr<Pending> result{new (std::nothrow) Pending};
 		if (!result)
@@ -224,6 +267,8 @@ struct Pending {
 		if (memory == MAP_FAILED)
 			return nullptr;
 		result->memory = static_cast<std::byte *>(memory);
+		result->live = &live;
+		live.fetch_add(1, std::memory_order_relaxed);
 		return result;
 	}
 
@@ -234,14 +279,15 @@ struct Pending {
 
 	~Pending()
 	{
-		if (memory != nullptr)
+		if (memory != nullptr) {
 			(void)::munmap(memory, bytes);
+			live->fetch_sub(1, std::memory_order_relaxed);
+		}
 	}
 };
 
 struct Found {
-	std::int64_t time;
-	std::size_t size;
+	timespec time;
 	std::string path;
 };
 
@@ -264,8 +310,7 @@ std::uint64_t piece(const files::Kind &kind, std::uint64_t rip, std::span<const 
 
 TranslatedFilesConfig::~TranslatedFilesConfig()
 {
-	bzero(key.data(), key.size());
-	__asm__ volatile("" ::"r"(key.data()) : "memory");
+	wipe(key.data(), key.size());
 }
 
 struct TranslatedCodeFiles::Impl {
@@ -283,13 +328,15 @@ struct TranslatedCodeFiles::Impl {
 
 	std::mutex mutex;
 	std::condition_variable wake, done;
+	std::atomic_uint32_t buffers{}; /* before those it counts */
 	std::unique_ptr<Pending> filling;
 	std::array<std::unique_ptr<Pending>, maximum_queued> queue;
 	std::size_t queued{};
 	std::uint64_t flush_requested{}, flush_done{};
-	bool stop{}, opened{};
+	bool stop{};
 
-	std::atomic_bool scanned{}, closed{};
+	/* Once the folder is read; nothing is written before. */
+	std::atomic_bool opened{}, closed{};
 	std::atomic_uint64_t disk_bytes{};
 	std::atomic_uint64_t entries{}, removed{}, hits{}, misses{}, mismatched{}, damaged{},
 		appended{}, refused{}, known_count{}, dropped{};
@@ -323,35 +370,20 @@ struct TranslatedCodeFiles::Impl {
 			size == header.index_offset + std::size_t{header.entries} * sizeof(files::Row);
 	}
 
-	/* The open file at `path` and its header, or nothing for a file that is
-	 * not one of this build's segments. */
-	[[nodiscard]] bool read_header(const char *path, Descriptor &file, files::Header &header,
-		std::size_t &size) const noexcept
-	{
-		file.fd = ::open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-		struct stat status{};
-		if (file.fd < 0 || ::fstat(file.fd, &status) != 0 || !S_ISREG(status.st_mode) ||
-		    status.st_size < static_cast<off_t>(files::header_bytes) ||
-		    status.st_size > static_cast<off_t>(maximum_file_bytes))
-			return false;
-		size = static_cast<std::size_t>(status.st_size);
-		return get(file.fd, &header, sizeof(header), 0) && header_valid(header, size);
-	}
-
 	void remove(const std::string &path) noexcept
 	{
 		if (::unlink(path.c_str()) == 0)
 			removed.fetch_add(1, std::memory_order_relaxed);
 	}
 
-	/* Takes out what no run will use and what served least recently, then
-	 * indexes the rest, the most recently served first. */
+	/* Takes out what no run will use, then indexes the rest, the most
+	 * recently served first. */
 	void open_all()
 	{
 		std::vector<Found> found;
 		if (auto *stream = ::opendir(directory.c_str())) {
-			const auto now = std::time(nullptr);
-			auto header = std::make_unique<files::Header>();
+			timespec now{};
+			(void)::clock_gettime(CLOCK_REALTIME, &now);
 			while (const auto *row = ::readdir(stream)) {
 				const std::string_view name{row->d_name};
 				const bool temporary = name.ends_with(temporary_suffix);
@@ -362,73 +394,87 @@ struct TranslatedCodeFiles::Impl {
 				if (::lstat(path.c_str(), &status) != 0 || !S_ISREG(status.st_mode))
 					continue;
 				if (temporary) {
-					if (now - status.st_mtimespec.tv_sec > stale_seconds)
+					/* One from the future is a clock that went back. */
+					if (std::abs(now.tv_sec - status.st_mtimespec.tv_sec) > stale_seconds)
 						remove(path);
 					continue;
 				}
-				Descriptor file{-1};
-				std::size_t size{};
-				if (!read_header(path.c_str(), file, *header, size)) {
-					remove(path);
-					continue;
+				auto time = status.st_mtimespec;
+				if (time.tv_sec > now.tv_sec) {
+					time = now;
+					const std::array<timespec, 2> times{{{0, UTIME_OMIT}, now}};
+					(void)::utimensat(AT_FDCWD, path.c_str(), times.data(), AT_SYMLINK_NOFOLLOW);
 				}
-				found.push_back({status.st_mtimespec.tv_sec * 1'000'000'000LL +
-					status.st_mtimespec.tv_nsec, size, path});
+				found.push_back({time, path});
 			}
 			(void)::closedir(stream);
 		}
-		std::ranges::sort(found, std::ranges::greater{}, &Found::time);
+		std::ranges::sort(found, [](const Found &first, const Found &second) {
+			return std::pair{first.time.tv_sec, first.time.tv_nsec} >
+				std::pair{second.time.tv_sec, second.time.tv_nsec};
+		});
+		load_filter();
 		std::uint64_t total{};
 		std::size_t kept{};
-		while (kept < found.size() && kept < maximum_segments / 8 * 7 &&
-		       total + found[kept].size <= limit / 8 * 7)
-			total += found[kept++].size;
-		for (auto i = kept; i < found.size(); ++i)
-			remove(found[i].path);
-		found.resize(kept);
-		disk_bytes.store(total, std::memory_order_relaxed);
-		scanned.store(true, std::memory_order_release);
-		load_filter();
+		bool full{};
 		for (const auto &file : found) {
 			{
 				std::lock_guard lock{mutex};
 				if (stop)
 					return;
 			}
-			load(file);
+			if (full)
+				remove(file.path);
+			else
+				full = !load(file.path, total, kept);
 		}
 	}
 
-	void load(const Found &found)
+	/* Reads one file through one open of it, at the size it has there: a
+	 * writer may have grown the segment since the folder was listed. Only
+	 * with its header's tag does it count, against the limit and in the
+	 * index. False where it does not fit in what the limit leaves, which ends
+	 * the files kept. */
+	[[nodiscard]] bool load(const std::string &path, std::uint64_t &total, std::size_t &kept)
 	{
-		Descriptor file{-1};
+		const Descriptor file{::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW)};
+		struct stat status{};
+		if (file.fd < 0 || ::fstat(file.fd, &status) != 0 || !S_ISREG(status.st_mode))
+			return true;
+		const auto size = static_cast<std::size_t>(status.st_size);
 		auto header = std::make_unique<files::Header>();
-		std::size_t size{};
-		const auto refuse = [&] {
-			remove(found.path);
-			disk_bytes.fetch_sub(found.size, std::memory_order_relaxed);
-		};
-		if (!read_header(found.path.c_str(), file, *header, size) || size != found.size) {
-			refuse();
-			return;
-		}
-		std::vector<files::Row> rows(header->entries);
+		std::vector<files::Row> rows;
 		std::array<std::uint8_t, 16> expected;
-		if (!get(file.fd, rows.data(), rows.size() * sizeof(files::Row), header->index_offset)) {
-			refuse();
-			return;
+		bool ours = size >= files::header_bytes && size <= maximum_file_bytes &&
+			get(file.fd, header.get(), sizeof(files::Header), 0) && header_valid(*header, size);
+		if (ours) {
+			rows.resize(header->entries);
+			ours = get(file.fd, rows.data(), rows.size() * sizeof(files::Row), header->index_offset);
 		}
-		keys.header_tag(*header, rows, expected);
-		if (!equal_tags(expected.data(), header->tag.data())) {
-			refuse();
-			return;
+		if (ours) {
+			keys.header_tag(*header, rows, expected);
+			ours = equal_tags(expected.data(), header->tag.data());
 		}
-		auto *mapped = ::mmap(nullptr, size, PROT_READ, MAP_PRIVATE | MAP_FILE, file.fd, 0);
+		if (!ours) {
+			remove(path);
+			return true;
+		}
+		if (kept == maximum_segments / 8 * 7 || total + size > limit / 8 * 7) {
+			remove(path);
+			return false;
+		}
+		total += size;
+		++kept;
+		disk_bytes.fetch_add(size, std::memory_order_relaxed);
+		if (entries.load(std::memory_order_relaxed) + rows.size() > index_slots / 10 * 7)
+			return true;
+		auto *mapped = map_whole(file.fd, size);
 		if (mapped == MAP_FAILED)
-			return;
+			return true;
 		/* A first start's translations are read ahead of its asking. */
 		(void)::madvise(mapped, size, MADV_WILLNEED);
-		publish(mapped, size, *header, rows, found.path);
+		publish(mapped, size, *header, rows, path);
+		return true;
 	}
 
 	/* Owns the mapping from here. Entries are reachable once their slot is
@@ -436,7 +482,7 @@ struct TranslatedCodeFiles::Impl {
 	void publish(void *mapped, std::size_t size, const files::Header &header,
 		std::span<const files::Row> rows, const std::string &path)
 	{
-		std::unique_ptr<Segment> segment{new (std::nothrow) Segment};
+		std::unique_ptr<Segment> segment{new (std::nothrow) Segment{keys.segment_gmac(header.segment)}};
 		const auto number = segment_count.load(std::memory_order_relaxed);
 		if (!segment || number == maximum_segments ||
 		    entries.load(std::memory_order_relaxed) + rows.size() > index_slots / 10 * 7) {
@@ -543,7 +589,7 @@ struct TranslatedCodeFiles::Impl {
 				continue;
 			}
 			std::array<std::uint8_t, 16> expected;
-			keys.entry_tag(segment.id, static_cast<std::uint32_t>(offset),
+			files::Keys::entry_tag(segment.gmac, static_cast<std::uint32_t>(offset),
 				{reinterpret_cast<const std::uint8_t *>(scratch) + 16, size - 16U}, expected);
 			if (!equal_tags(expected.data(), scratch) || entry.head.sites > copy.sites.size()) {
 				damage();
@@ -556,8 +602,7 @@ struct TranslatedCodeFiles::Impl {
 				copy.sites[i] = {.Offset = (site & 0xffffU) * 4,
 					.Kind = static_cast<StoreSiteKind>((site >> 16U) & 7U),
 					.Register = static_cast<std::uint8_t>((site >> 19U) & 31U)};
-				placeable &= copy.sites[i].Offset < entry.head.code_size &&
-					copy.sites[i].Kind <= StoreSiteKind::BudgetStub;
+				placeable &= site >> 24U == 0 && site_fits(copy.sites[i], entry.head.code_size);
 			}
 			if (!placeable) {
 				damage();
@@ -566,7 +611,7 @@ struct TranslatedCodeFiles::Impl {
 			unit = {
 				.SourceRIP = entry.head.rip,
 				.EntryOffset = entry.head.entry_offset,
-				.SharedStubs = (entry.head.runs_and_stubs & 0x80U) != 0,
+				.SharedStubs = true, /* parse() takes no other */
 				.Bytes = {copy.observed.data(), observed},
 				.Sites = {copy.sites.data(), entry.head.sites},
 				.Code = {entry.code, entry.head.code_size},
@@ -582,7 +627,7 @@ struct TranslatedCodeFiles::Impl {
 	/* Whether a file already holds this translation. It only saves writing
 	 * it again, so the mapping is compared as it is. */
 	[[nodiscard]] bool known(std::uint64_t hash, const files::Kind &kind, std::uint64_t rip,
-		std::span<const files::Run> runs, std::span<const std::uint8_t> values, bool stubs) const noexcept
+		std::span<const files::Run> runs, std::span<const std::uint8_t> values) const noexcept
 	{
 		for (std::size_t n = 0; n < probe_slots; ++n) {
 			const auto slot = index[(hash + n) % index_slots].load(std::memory_order_acquire);
@@ -600,7 +645,7 @@ struct TranslatedCodeFiles::Impl {
 				std::size_t{head.sites} * sizeof(std::uint32_t) + std::size_t{head.code_size};
 			const auto *other = kind_of(segment, head.kind);
 			if (other != nullptr && *other == kind && head.rip % StorePageSize == rip % StorePageSize &&
-			    head.runs_and_stubs == (runs.size() | (stubs ? 0x80U : 0U)) &&
+			    head.runs_and_stubs == (runs.size() | 0x80U) &&
 			    offset + tail + values.size() <= segment.entries_end &&
 			    std::memcmp(segment.base + offset + sizeof(head), runs.data(), runs.size_bytes()) == 0 &&
 			    std::memcmp(segment.base + offset + tail, values.data(), values.size()) == 0)
@@ -625,25 +670,27 @@ struct TranslatedCodeFiles::Impl {
 	void append(std::uint64_t hash, const StoreRequest &request, std::span<const StoreByte> bytes,
 		const StoreEmission &emission) noexcept
 	{
-		if (closed.load(std::memory_order_relaxed)) {
+		if (!opened.load(std::memory_order_acquire) || closed.load(std::memory_order_relaxed)) {
 			dropped.fetch_add(1, std::memory_order_relaxed);
 			return;
 		}
-		if (bytes.size() > StorePageSize || emission.Code.empty() ||
-		    emission.Code.size() > translated_unit_bytes ||
+		/* What parse() would refuse is not written. */
+		const std::size_t code_size = emission.Code.size();
+		if (bytes.empty() || bytes.size() > StorePageSize || code_size % 4 != 0 ||
+		    code_size > translated_unit_bytes || !emission.SharedStubs || emission.EntryOffset >= code_size ||
+		    emission.EntryOffset % 4 != 0 ||
 		    emission.Sites.size() > std::tuple_size_v<decltype(StoreCopy::sites)>)
 			return;
-		/* A site the packed form cannot hold keeps the translation out. */
 		for (const auto &site : emission.Sites)
-			if (site.Offset % 4 != 0 || site.Offset / 4 > 0xffffU || site.Offset >= emission.Code.size() ||
-			    site.Kind > StoreSiteKind::BudgetStub || site.Register > 31 || site.Reserved != 0)
+			if (!site_fits(site, code_size))
 				return;
 		std::array<files::Run, files::maximum_runs> runs;
 		std::array<std::uint8_t, StorePageSize> values;
-		std::size_t count{};
+		std::size_t count{}, next{};
 		for (std::size_t i = 0; i < bytes.size(); ++i) {
-			if (bytes[i].Offset >= StorePageSize)
+			if (bytes[i].Offset >= StorePageSize || bytes[i].Offset < next)
 				return;
+			next = std::size_t{bytes[i].Offset} + 1;
 			values[i] = bytes[i].Value;
 			if (count != 0 && runs[count - 1].offset + runs[count - 1].length == bytes[i].Offset) {
 				++runs[count - 1].length;
@@ -658,20 +705,24 @@ struct TranslatedCodeFiles::Impl {
 		if (size > translated_unit_bytes)
 			return;
 		const files::Kind kind{request.mode, request.config};
-		if (known(hash, kind, request.rip, {runs.data(), count}, {values.data(), bytes.size()},
-			    emission.SharedStubs)) {
+		if (known(hash, kind, request.rip, {runs.data(), count}, {values.data(), bytes.size()})) {
 			known_count.fetch_add(1, std::memory_order_relaxed);
 			return;
 		}
 		/* Everything until the files are half full; after that only what
 		 * was translated before. */
-		if (scanned.load(std::memory_order_acquire) && disk_bytes.load(std::memory_order_relaxed) >= limit / 2 &&
+		if (disk_bytes.load(std::memory_order_relaxed) >= limit / 2 &&
 		    !seen_before(piece(kind, request.rip, bytes))) {
 			refused.fetch_add(1, std::memory_order_relaxed);
 			return;
 		}
 
 		std::lock_guard lock{mutex};
+		/* No buffer is made again once none will be written. */
+		if (closed.load(std::memory_order_relaxed)) {
+			dropped.fetch_add(1, std::memory_order_relaxed);
+			return;
+		}
 		auto *pending = filling.get();
 		const auto local = [&] {
 			return static_cast<std::uint32_t>(std::ranges::find(pending->header.kind.begin(),
@@ -689,7 +740,7 @@ struct TranslatedCodeFiles::Impl {
 				queue[queued++] = std::move(filling);
 				wake.notify_all();
 			}
-			filling = Pending::make();
+			filling = Pending::make(buffers);
 			pending = filling.get();
 			if (!pending) {
 				dropped.fetch_add(1, std::memory_order_relaxed);
@@ -707,7 +758,7 @@ struct TranslatedCodeFiles::Impl {
 			.entry_offset = emission.EntryOffset,
 			.sites = static_cast<std::uint16_t>(emission.Sites.size()),
 			.kind = static_cast<std::uint8_t>(number),
-			.runs_and_stubs = static_cast<std::uint8_t>(count | (emission.SharedStubs ? 0x80U : 0U))};
+			.runs_and_stubs = static_cast<std::uint8_t>(count | 0x80U)};
 		std::memcpy(data, &head, sizeof(head));
 		data += sizeof(head);
 		std::memcpy(data, runs.data(), count * sizeof(files::Run));
@@ -746,12 +797,13 @@ struct TranslatedCodeFiles::Impl {
 			arc4random_buf(pending.header.segment.data(), pending.header.segment.size());
 			header->segment = pending.header.segment;
 			pending.path = directory + random_name(segment_suffix);
+			pending.gmac.emplace(keys.segment_gmac(header->segment));
 		}
 		const std::span<const files::Row> rows{pending.rows(), count};
 		for (; pending.tagged < count; ++pending.tagged) {
 			const auto &row = rows[pending.tagged];
 			auto *entry = reinterpret_cast<std::uint8_t *>(pending.memory + row.offset);
-			keys.entry_tag(header->segment, row.offset, {entry + 16, row.size - 16U},
+			files::Keys::entry_tag(*pending.gmac, row.offset, {entry + 16, row.size - 16U},
 				std::span<std::uint8_t, 16>{entry, 16});
 		}
 		header->magic = files::magic;
@@ -767,18 +819,19 @@ struct TranslatedCodeFiles::Impl {
 			return;
 		}
 
-		const auto temporary = pending.path + std::string{temporary_suffix};
+		/* A name nobody can open ahead of us. */
+		const auto temporary = directory + random_name(temporary_suffix);
 		void *mapped = MAP_FAILED;
 		bool written{};
 		{
 			const Descriptor file{::open(temporary.c_str(),
-				O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600)};
+				O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600)};
 			written = file.fd >= 0 && put(file.fd, header.get(), sizeof(files::Header), 0) &&
 				put(file.fd, pending.memory + files::header_bytes, end - files::header_bytes,
 					files::header_bytes) &&
 				put(file.fd, rows.data(), rows.size_bytes(), static_cast<off_t>(end));
 			if (written && map)
-				mapped = ::mmap(nullptr, size, PROT_READ, MAP_PRIVATE | MAP_FILE, file.fd, 0);
+				mapped = map_whole(file.fd, size);
 		}
 		if (!written || ::rename(temporary.c_str(), pending.path.c_str()) != 0) {
 			(void)::unlink(temporary.c_str());
@@ -827,44 +880,54 @@ struct TranslatedCodeFiles::Impl {
 		}
 	}
 
-	/* The filter only decides what is written, so it carries no tag. */
+	/* The filter only decides what is written, so it carries no tag. It is
+	 * read and written a little at a time, so it takes no second copy. */
+	static constexpr std::size_t filter_piece = 512; /* words */
+
 	void load_filter()
 	{
 		const auto path = directory + std::string{filter_name};
 		const Descriptor file{::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW)};
 		struct stat status{};
-		constexpr auto bytes = filter_words * sizeof(std::uint64_t);
 		std::array<char, 8> found;
 		if (file.fd < 0 || ::fstat(file.fd, &status) != 0 || !S_ISREG(status.st_mode) ||
-		    status.st_size != static_cast<off_t>(found.size() + bytes) ||
+		    status.st_size != static_cast<off_t>(found.size() + filter_words * sizeof(std::uint64_t)) ||
 		    !get(file.fd, found.data(), found.size(), 0) || found != filter_magic)
 			return;
-		std::vector<std::uint64_t> words(filter_words);
-		if (!get(file.fd, words.data(), bytes, found.size()))
-			return;
+		std::array<std::uint64_t, filter_piece> words;
 		std::size_t set{};
-		for (const auto word : words)
-			set += static_cast<std::size_t>(std::popcount(word));
+		for (std::size_t at = 0; at < filter_words; at += words.size()) {
+			if (!get(file.fd, words.data(), sizeof(words),
+				    static_cast<off_t>(found.size() + at * sizeof(std::uint64_t))))
+				break;
+			for (std::size_t i = 0; i < words.size(); ++i) {
+				set += static_cast<std::size_t>(std::popcount(words[i]));
+				filter[at + i].fetch_or(words[i], std::memory_order_relaxed);
+			}
+		}
+		/* One too full to tell anything starts again. */
 		if (set > filter_bits / 4)
-			return;
-		for (std::size_t i = 0; i < filter_words; ++i)
-			filter[i].fetch_or(words[i], std::memory_order_relaxed);
+			for (auto &word : filter)
+				word.store(0, std::memory_order_relaxed);
 	}
 
 	void save_filter()
 	{
 		if (!filter_dirty.exchange(false, std::memory_order_relaxed))
 			return;
-		std::vector<std::uint64_t> words(filter_words);
-		for (std::size_t i = 0; i < filter_words; ++i)
-			words[i] = filter[i].load(std::memory_order_relaxed);
 		const auto temporary = directory + random_name(temporary_suffix);
 		bool written{};
 		{
 			const Descriptor file{::open(temporary.c_str(),
 				O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600)};
-			written = file.fd >= 0 && put(file.fd, filter_magic.data(), filter_magic.size(), 0) &&
-				put(file.fd, words.data(), words.size() * sizeof(std::uint64_t), filter_magic.size());
+			written = file.fd >= 0 && put(file.fd, filter_magic.data(), filter_magic.size(), 0);
+			std::array<std::uint64_t, filter_piece> words;
+			for (std::size_t at = 0; written && at < filter_words; at += words.size()) {
+				for (std::size_t i = 0; i < words.size(); ++i)
+					words[i] = filter[at + i].load(std::memory_order_relaxed);
+				written = put(file.fd, words.data(), sizeof(words),
+					static_cast<off_t>(filter_magic.size() + at * sizeof(std::uint64_t)));
+			}
 		}
 		if (!written || ::rename(temporary.c_str(), (directory + std::string{filter_name}).c_str()) != 0)
 			(void)::unlink(temporary.c_str());
@@ -878,11 +941,13 @@ struct TranslatedCodeFiles::Impl {
 		try {
 			open_all();
 		} catch (...) {
-			/* Short of memory: what is indexed stays. */
+			/* Short of memory: what is indexed stays, and nothing is
+			 * written beside files that were not read. */
+			closed.store(true, std::memory_order_relaxed);
 		}
 		{
 			std::lock_guard lock{mutex};
-			opened = true;
+			opened.store(true, std::memory_order_release);
 		}
 		done.notify_all();
 		(void)::pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
@@ -904,12 +969,11 @@ struct TranslatedCodeFiles::Impl {
 					--queued;
 				}
 			}
+			const bool drained = !full;
 			try {
 				if (full) {
 					seal(*full, !stopping);
-					continue;
-				}
-				if (stopping || request != flush_done || Clock::now() >= next) {
+				} else if (stopping || request != flush_done || Clock::now() >= next) {
 					Pending *tail;
 					{
 						std::lock_guard lock{mutex};
@@ -931,7 +995,12 @@ struct TranslatedCodeFiles::Impl {
 			} catch (...) {
 				closed.store(true, std::memory_order_relaxed);
 			}
-			if (stopping)
+			full.reset();
+			if (closed.load(std::memory_order_relaxed)) {
+				std::lock_guard lock{mutex};
+				filling.reset();
+			}
+			if (stopping && drained)
 				return;
 		}
 	}
@@ -954,6 +1023,8 @@ std::unique_ptr<TranslatedCodeFiles> TranslatedCodeFiles::open(const TranslatedF
 	struct stat status{};
 	if (::lstat(config.directory.c_str(), &status) != 0 || !S_ISDIR(status.st_mode))
 		return nullptr;
+	static_assert(translated_files_index_bytes + (maximum_queued + 2) * Pending::bytes + sizeof(Impl) +
+		maximum_segments * (sizeof(Segment) + path_allowance) <= translated_files_memory_bytes);
 	try {
 		auto impl = std::make_unique<Impl>(config, *image);
 		if (impl->index == nullptr)
@@ -1002,7 +1073,7 @@ void TranslatedCodeFiles::flush() noexcept
 void TranslatedCodeFiles::wait_open() noexcept
 {
 	std::unique_lock lock{impl_->mutex};
-	impl_->done.wait(lock, [this] { return impl_->opened; });
+	impl_->done.wait(lock, [this] { return impl_->opened.load(std::memory_order_relaxed); });
 }
 
 TranslatedFilesCounts TranslatedCodeFiles::counts() const noexcept
@@ -1021,6 +1092,7 @@ TranslatedFilesCounts TranslatedCodeFiles::counts() const noexcept
 		.refused = read(impl_->refused),
 		.known = read(impl_->known_count),
 		.dropped = read(impl_->dropped),
+		.buffers = read(impl_->buffers),
 	};
 }
 

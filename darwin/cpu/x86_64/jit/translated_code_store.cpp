@@ -14,8 +14,6 @@ namespace {
 using namespace FEXCore::Context;
 constexpr auto segment_bytes = translated_unit_bytes;
 constexpr unsigned segments_per_shard = 15;
-/* With the files' index out of the store's memory. */
-constexpr unsigned segments_beside_files = 13;
 constexpr std::size_t shards_count = 64;
 constexpr std::size_t buckets_count = 1024;
 constexpr std::size_t candidates_count = 4;
@@ -124,11 +122,13 @@ bool proves(const Entry &entry, TranslatedCodeStore::Page page) noexcept
 struct TranslatedCodeStore::Impl {
 	std::array<Shard, shards_count> shards;
 	unsigned per_shard{segments_per_shard};
+	/* The first this many have one segment less: without files the first,
+	 * which gives its own to the index and its owner. */
+	std::size_t short_shards{1};
 
 	unsigned segments(std::size_t shard) const noexcept
 	{
-		// The first shard gives one segment to the index and its owner.
-		return shard == 0 ? per_shard - 1 : per_shard;
+		return shard < short_shards ? per_shard - 1 : per_shard;
 	}
 
 	void advance(Shard &shard, unsigned count, std::size_t request_bytes) noexcept
@@ -166,11 +166,13 @@ TranslatedCodeStore::TranslatedCodeStore(const TranslatedFilesConfig *files) noe
 {
 	constexpr auto owner_bytes = (sizeof(Impl) + segment_bytes - 1) / segment_bytes * segment_bytes;
 	static_assert(owner_bytes + (shards_count * segments_per_shard - 1) * segment_bytes <= translated_store_bytes);
-	static_assert(owner_bytes + (shards_count * segments_beside_files - 1) * segment_bytes +
-		translated_files_index_bytes <= translated_store_bytes);
+	/* The files take their memory out of the store's. */
+	constexpr auto beside_files = (translated_store_bytes - translated_files_memory_bytes - owner_bytes) /
+		segment_bytes;
+	static_assert(beside_files >= shards_count);
 	if (files != nullptr)
 		files_ = TranslatedCodeFiles::open(*files);
-	bytes_ = files_ ? translated_store_bytes - translated_files_index_bytes : translated_store_bytes;
+	bytes_ = files_ ? owner_bytes + beside_files * segment_bytes : translated_store_bytes;
 	auto *memory = ::mmap(nullptr, bytes_, PROT_READ | PROT_WRITE,
 		MAP_PRIVATE | MAP_ANON, -1, 0);
 	if (memory == MAP_FAILED) {
@@ -178,8 +180,10 @@ TranslatedCodeStore::TranslatedCodeStore(const TranslatedFilesConfig *files) noe
 		return;
 	}
 	impl_ = ::new (memory) Impl{};
-	if (files_)
-		impl_->per_shard = segments_beside_files;
+	if (files_) {
+		impl_->per_shard = (beside_files + shards_count - 1) / shards_count;
+		impl_->short_shards = impl_->per_shard * shards_count - beside_files;
+	}
 	auto *arena = static_cast<std::byte *>(memory) + owner_bytes;
 	for (std::size_t i = 0; i < shards_count; ++i) {
 		impl_->shards[i].arena = arena;
@@ -248,9 +252,11 @@ void TranslatedCodeStore::compiled(const StoreRequest &request, Page page,
 	const StoreReadRecord &reads, const StoreEmission &emission,
 	StoreRecordedBytes &recorded) noexcept
 {
+	/* Only a unit that uses the shared stubs can be placed again. */
 	if (impl_ == nullptr || !reads.Valid || reads.End <= reads.First ||
 	    emission.Code.empty() || emission.Code.size() > segment_bytes ||
-	    emission.Sites.size_bytes() > segment_bytes)
+	    emission.Sites.size_bytes() > segment_bytes || !emission.SharedStubs ||
+	    emission.EntryOffset >= emission.Code.size() || emission.EntryOffset % 4 != 0)
 		return;
 	std::size_t count{};
 	for (auto offset = reads.First; offset < reads.End; ++offset) {

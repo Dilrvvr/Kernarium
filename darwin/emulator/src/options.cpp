@@ -48,6 +48,17 @@ namespace {
 	});
 }
 
+/* The descriptor a key option names, above the standard streams, or -1. */
+[[nodiscard]] int key_descriptor(std::string_view argument) noexcept
+{
+	const auto text = argument.substr(x86_code_cache_key_prefix.size());
+	const auto *end = text.data() + text.size();
+	int result{-1};
+	const auto parsed = std::from_chars(text.data(), end, result);
+	return parsed.ec == std::errc{} && parsed.ptr == end && result >= 3 ?
+		result : -1;
+}
+
 /* What the kernel will make of the command line these arguments become. UML
  * joins them with single spaces, and the kernel reads that line in words
  * (next_arg in kernel/params.c): a word ends at a space outside double
@@ -528,13 +539,9 @@ EmulatorOptions prepare_emulator_options(
 			continue;
 		}
 		if (argument.starts_with(x86_code_cache_key_prefix)) {
-			const std::string_view text{std::string_view{argument}.substr(
-				x86_code_cache_key_prefix.size())};
-			const auto *end = text.data() + text.size();
-			const auto parsed = std::from_chars(text.data(), end,
-				prepared.x86_code_cache_key_fd);
-			if (parsed.ec != std::errc{} || parsed.ptr != end ||
-			    prepared.x86_code_cache_key_fd < 3) {
+			prepared.x86_code_cache_key_fd =
+				key_descriptor(std::string_view{argument});
+			if (prepared.x86_code_cache_key_fd < 0) {
 				prepared.valid = false;
 				return prepared;
 			}
@@ -666,6 +673,18 @@ EmulatorOptions prepare_emulator_options(
 					DARWIN_UML_X86_64_JIT != 0);
 	}
 	return prepared;
+}
+
+int x86_code_cache_key_descriptor(int argc, const char *const argv[]) noexcept
+{
+	int result{-1};
+	for (int index = 0; index < argc; ++index) {
+		const std::string_view argument{
+			argv[index] == nullptr ? "" : argv[index]};
+		if (argument.starts_with(x86_code_cache_key_prefix))
+			result = key_descriptor(argument);
+	}
+	return result;
 }
 
 } // namespace uml::emulator

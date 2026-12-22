@@ -19,9 +19,13 @@
 
 namespace uml::cpu::x86_64::jit {
 
-/* The index of what the folder holds. The memory store gives up as much, so
- * translated_store_bytes stays what the budget is charged. */
+/* The index of what the folder holds. */
 inline constexpr std::size_t translated_files_index_bytes = 8U * 1024U * 1024U;
+/* All the memory the files hold for themselves: the index, the writer's
+ * buffers (one being filled, two waiting, one being written), the filter and a
+ * record of each file. The memory store gives up as much, so
+ * translated_store_bytes stays what the budget is charged. */
+inline constexpr std::size_t translated_files_memory_bytes = 14U * 1024U * 1024U;
 
 struct TranslatedFilesCounts {
 	std::uint64_t segments{}; /* files in the index */
@@ -35,7 +39,8 @@ struct TranslatedFilesCounts {
 	std::uint64_t appended{};
 	std::uint64_t refused{}; /* kept out by admission */
 	std::uint64_t known{};   /* already in a file */
-	std::uint64_t dropped{}; /* the writer was behind, full or failing */
+	std::uint64_t dropped{}; /* before the folder was read, or the writer was behind, full or failing */
+	std::uint64_t buffers{}; /* the writer's, held now */
 };
 
 class TranslatedCodeFiles final {

@@ -143,4 +143,8 @@ struct EmulatorOptions final {
 [[nodiscard]] EmulatorOptions prepare_emulator_options(
 	int argc, const char *const argv[], std::string_view rootfs);
 
+/* The descriptor --x86-code-cache-key-fd= names, or -1: what the run takes the
+ * key from before anything of it can fail. */
+[[nodiscard]] int x86_code_cache_key_descriptor(int argc, const char *const argv[]) noexcept;
+
 } // namespace uml::emulator

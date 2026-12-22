@@ -93,6 +93,15 @@ void proof_and_mode()
 	store.compiled(request, page, reads, {4, true, {}, code}, recorded);
 	require(store.lookup(request, page, copy, unit, placement) && unit.Bytes.size() == 1 &&
 		unit.Bytes.front().Offset == 31, "capture reuse retained the previous decode");
+	/* A unit FEX could not place again is not kept: one without the shared
+	 * stubs, or entered outside its code. */
+	request = {0x5010, 0, {}};
+	store.compiled(request, page, reads, {4, false, {}, code}, recorded);
+	store.compiled(request, page, reads, {64, true, {}, code}, recorded);
+	store.compiled(request, page, reads, {6, true, {}, code}, recorded);
+	require(!store.lookup(request, page, copy, unit, placement), "a unit that cannot be placed was kept");
+	store.compiled(request, page, reads, {4, true, {}, code}, recorded);
+	require(store.lookup(request, page, copy, unit, placement), "a unit that can be placed was not kept");
 	std::puts("translated store proof, mode and configuration passed");
 }
 

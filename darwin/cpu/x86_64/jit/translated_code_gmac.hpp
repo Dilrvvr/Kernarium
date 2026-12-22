@@ -12,12 +12,28 @@
 #include <cstdint>
 #include <cstring>
 #include <span>
+#include <strings.h>
 
 namespace uml::cpu::x86_64::jit {
+
+/* Erases key material in a way the compiler keeps. */
+inline void wipe(void *data, std::size_t size) noexcept
+{
+	bzero(data, size);
+	__asm__ volatile("" ::"r"(data) : "memory");
+}
 
 class Gmac final {
 public:
 	static constexpr std::size_t tag_bytes = 16;
+
+	Gmac(const Gmac &) = default;
+	Gmac &operator=(const Gmac &) = default;
+	~Gmac()
+	{
+		wipe(round_.data(), sizeof(round_));
+		wipe(power_.data(), sizeof(power_));
+	}
 
 	explicit Gmac(std::span<const std::uint8_t, 16> key) noexcept
 	{
@@ -32,6 +48,7 @@ public:
 		}
 		for (std::size_t i = 0; i < round_.size(); ++i)
 			round_[i] = vreinterpretq_u8_u32(vld1q_u32(&word[i * 4]));
+		wipe(word.data(), sizeof(word));
 		/* GHASH reads a block's bits from the other end: reversing
 		 * them makes the field ordinary polynomials. */
 		power_[0] = vrbitq_u8(encrypt(vdupq_n_u8(0)));
