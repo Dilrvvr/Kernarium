@@ -137,7 +137,7 @@ struct GuestLanguageTests {
         #expect(GuestLanguage.firstAndroidTag(in: ["sr-Latn-RS", "en-US"]) == "sr-Latn-RS")
         #expect(GuestLanguage.firstAndroidTag(in: ["hi-IN", "en-IN"]) == "hi")
         #expect(
-            tag(kind: .firstStart, firstBootPending: true, systemLanguages: ["fi-FI", "en-FI"]) == "fi")
+            tag(kind: .firstStart, firstBootPending: true, preferredLanguages: ["fi-FI", "en-FI"]) == "fi")
     }
 
     @Test func theTableHoldsLanguagesAsTheirScriptAndRegionsAndNothingElse() {
@@ -240,11 +240,11 @@ struct GuestLanguageTests {
 
     private func tag(
         kind: BootKind, mode: StartMode = .normal, firstBootPending: Bool, safeBoot: Bool = false,
-        systemLanguages: [String] = ["ja-JP", "en-US"]
+        preferredLanguages: [String] = ["ja-JP", "en-US"]
     ) -> String? {
         GuestLanguage.forStart(
             kind: kind, mode: mode, firstBootPending: firstBootPending, safeBoot: safeBoot,
-            systemLanguages: systemLanguages)
+            preferredLanguages: preferredLanguages)
     }
 
     @Test func aNewGuestThatHasNotFinishedItsFirstStartIsGivenTheLanguage() {
@@ -275,49 +275,29 @@ struct GuestLanguageTests {
     }
 
     @Test func noLanguageAndroidHasMeansNothingIsPassed() {
-        #expect(tag(kind: .firstStart, firstBootPending: true, systemLanguages: ["tlh", "xx"]) == nil)
-        #expect(tag(kind: .firstStart, firstBootPending: true, systemLanguages: []) == nil)
-        #expect(tag(kind: .firstStart, firstBootPending: true, systemLanguages: ["tlh", "de-AT"]) == "de-AT")
+        #expect(tag(kind: .firstStart, firstBootPending: true, preferredLanguages: ["tlh", "xx"]) == nil)
+        #expect(tag(kind: .firstStart, firstBootPending: true, preferredLanguages: []) == nil)
+        #expect(tag(kind: .firstStart, firstBootPending: true, preferredLanguages: ["tlh", "de-AT"]) == "de-AT")
     }
 
-    @Test func theSystemsListBeatsTheOneWithAnAppLanguageFirst() {
-        // Settings can give Andarium a language of its own: the preferred languages then start with it.
-        #expect(GuestLanguage.systemLanguages(system: ["de-DE", "en-DE"], preferred: ["ja-JP"]) == ["de-DE", "en-DE"])
-        var asked = false
-        _ = GuestLanguage.systemLanguages(
-            system: ["de-DE"],
-            preferred: {
-                asked = true; return []
-            }())
-        #expect(!asked, "the preferred languages are not read when the system has a list")
-        // The first language of the person's list is the one an Android start would take.
+    @Test func anAppLanguageFirstInTheListWins() {
+        // What the app sees once iOS Settings gave Andarium German on a Japanese device.
+        #expect(tag(kind: .firstStart, firstBootPending: true, preferredLanguages: ["de-DE", "ja-JP"]) == "de-DE")
+    }
+
+    @Test func theDevicesListWithoutAnAppLanguageIsTakenAsItIs() {
+        #expect(tag(kind: .firstStart, firstBootPending: true, preferredLanguages: ["ar-AE", "en-US"]) == "ar-AE")
         #expect(
-            tag(
-                kind: .firstStart, firstBootPending: true,
-                systemLanguages: GuestLanguage.systemLanguages(system: ["de-DE", "en-DE"], preferred: ["ja-JP"]))
-                == "de-DE")
+            tag(kind: .firstStart, firstBootPending: true, preferredLanguages: ["zh-Hant-TW", "ja-JP"]) == "zh-Hant-TW")
     }
 
-    @Test func aPhoneWithoutASystemListGivesThePreferredLanguages() {
-        let preferred = ["de-DE", "en-US"]
-        #expect(GuestLanguage.systemLanguages(system: nil, preferred: preferred) == preferred)
-        #expect(GuestLanguage.systemLanguages(system: [String](), preferred: preferred) == preferred)
-        #expect(GuestLanguage.systemLanguages(system: "ja-JP", preferred: preferred) == preferred)
-        #expect(GuestLanguage.systemLanguages(system: [1, 2], preferred: preferred) == preferred)
+    @Test func anAppLanguageAndroidLacksFallsToTheNext() {
+        #expect(tag(kind: .firstStart, firstBootPending: true, preferredLanguages: ["ga-IE", "de-DE"]) == "de-DE")
     }
 
-    @Test func theSystemsDefaultReadGivesAListAndNeverAnEmptyOne() {
-        // The default lookup reads through a domain of its own, so an app's language never reaches it; where
-        // the domain gives nothing, the app's preferred languages stand in.
-        #expect(!GuestLanguage.systemLanguages().isEmpty)
-        let own = UserDefaults(suiteName: GuestLanguage.systemLanguagesSuite)
-        #expect(own != nil, "the suite name is no application's own")
-        #expect(own?.persistentDomain(forName: GuestLanguage.systemLanguagesSuite)?["AppleLanguages"] == nil)
-    }
-
-    @Test func theSystemListIsReadInPreferenceOrder() {
-        #expect(tag(kind: .firstStart, firstBootPending: true, systemLanguages: ["ar-AE", "en-US"]) == "ar-AE")
-        #expect(
-            tag(kind: .firstStart, firstBootPending: true, systemLanguages: ["zh-Hant-TW", "ja-JP"]) == "zh-Hant-TW")
+    @Test func aStartReadsTheLanguagesTheAppSees() {
+        let seen = GuestLanguage.forStart(kind: .firstStart, mode: .normal, firstBootPending: true, safeBoot: false)
+        #expect(seen == GuestLanguage.firstAndroidTag(in: Locale.preferredLanguages).flatMap(GuestLanguage.bootTag))
+        #expect(seen != nil, "the machine that runs the tests has a language Android has")
     }
 }

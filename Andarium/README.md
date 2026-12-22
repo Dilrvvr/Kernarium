@@ -100,9 +100,11 @@ pieces in the person's order from the top in all four turns: the capsule, the
 opening pill, then the cards from the top of the column (`TurnedSlot`), and each
 card's title, its line, its main button, then the rest, the close last
 (`TurnedReadingRank`). Turned, the pieces are read before Android's screen, and
-their container is no larger than they are: iOS 26 answers a finger anywhere in
-it with the container. A column taller than its room scrolls at the width of the
-notices and leaves the rest of Android's picture touchable.
+the open message bar, which lies over them, before the pieces. Each piece is a
+container of its own: iOS 26 answers a finger anywhere in a container with it,
+so one around them all would hide Android's screen and the message bar. A column
+taller than its room scrolls at the width of the notices and leaves the rest of
+Android's picture touchable.
 
 The side keys keep their place and their order; their hit area is the same, but
 for a closed pair while Android is sideways and a notice is up, whose touch
@@ -293,8 +295,6 @@ On Release and AltStore install/archive actions, two gates run:
 
 Privacy manifests (`Config/PrivacyInfo.xcprivacy`, `Kernarium/PrivacyManifests`)
 are checked during framework packaging by `scripts/check-privacy-manifests.py`.
-The application also reads `ProcessInfo.systemUptime` for its thermal report,
-which `PrivacyInfo.xcprivacy` does not currently declare.
 
 ### Send feedback
 
@@ -507,11 +507,11 @@ wait).
   time zone (`GuestTimeZone`,
   [Android README](../android/lineage-24/README.md#time-zone)).
 - **Language at first start.** A guest whose first Android start is not
-  finished, a retried one included, is passed the first of the system's
-  languages (the list iOS Settings shows, read so that Andarium's own per-app
-  language does not replace it) in which Android's framework is translated,
-  in the tag the wizard stores (`GuestLanguage`, from the table generated for
-  the release, [Android README](../android/lineage-24/README.md#language)), so
+  finished, a retried one included, is passed the first of the preferred
+  languages Andarium sees (a language given to Andarium alone in iOS Settings,
+  otherwise the device's) in which Android's framework is translated, in the
+  tag the wizard stores (`GuestLanguage`, from the table generated for the
+  release, [Android README](../android/lineage-24/README.md#language)), so
   Android starts in it; a language Android lacks is skipped for the next, and
   no other start passes one. Nothing shows on screen. The
   host's masked diagnostics hide the tag (`GuestLogMasking`); Android's raw
@@ -681,7 +681,9 @@ wait).
   takes its own touches: the cards, the text message bar with its keyboard and a
   folding display's side keys each take their share of the screen, and a sheet,
   an alert or a screen over the run takes all of it (`AppModel.touchCovers`; the
-  display is told, as iOS 26's hit test finds it under SwiftUI's views too).
+  display asks for it, as iOS 26's hit test finds it under SwiftUI's views too).
+  Each of these views is asked where it is at that moment (`TouchCovers`); none
+  reports that it moved, as SwiftUI drops a report when several come in a frame.
   VoiceOver switches the display to a direct-touch element while Android's
   screen reader is active and takes every touch in that element's frame, so the
   frame keeps out of all these. What is beside a card gets no touches while it is

@@ -11,7 +11,7 @@ struct SessionHud<Stats: View, Notices: View>: View {
     @ViewBuilder let notices: () -> Notices
 
     var body: some View {
-        TurnedLayer(keys: model.sideKeysGlassEdge, instant: model.clipboardOffer != nil) {
+        TurnedLayer(keys: model.sideKeysGlassEdge, instant: model.clipboardOffer != nil, boxed: false) {
             SessionHudContent(stats: stats, notices: notices)
         }
     }
@@ -31,7 +31,6 @@ private struct SessionHudContent<Stats: View, Notices: View>: View {
     @ViewBuilder let notices: () -> Notices
     @Environment(\.turnedRoom) private var room
 
-    /// No larger than the pieces, so that the turned layer's box for VoiceOver is not either (`TurnedLayer`).
     var body: some View {
         ZStack(alignment: .top) {
             if model.session.showStats {

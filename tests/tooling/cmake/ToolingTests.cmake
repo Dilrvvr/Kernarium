@@ -216,7 +216,8 @@ uml_add_tooling_test(
 # A bundle's privacy manifest declares every required-reason API the bundle
 # uses. The framework packaging runs this check; the fixtures show it finds a C symbol, an Objective-C class, a
 # selector with no symbol, a missing or malformed manifest and an
-# Info.plist with an empty version or no MinimumOSVersion.
+# Info.plist with an empty version or no MinimumOSVersion. It also reads
+# Andarium's own sources for the boot-time APIs its manifest does not declare.
 uml_add_tooling_test(
     NAME ios-privacy-manifests
     COMMAND ${Python3_EXECUTABLE} -B
