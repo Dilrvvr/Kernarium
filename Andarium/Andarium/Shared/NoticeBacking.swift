@@ -3,15 +3,45 @@
 import SwiftUI
 import UIKit
 
-/// Where the application's cards and keys that take their own touches over Android's picture are, in the window's
-/// coordinates: each gives its own frame (`View.takesTouchesFromAndroid`), and the session hands them to the model,
-/// for VoiceOver would find Android's screen under a finger on them, and give their touches to Android while its
-/// screen reader is on (`AppModel.touchCovers`).
-struct TouchCoverKey: PreferenceKey {
-    static let defaultValue: [CGRect] = []
+/// The application's cards, keys and message bar that take their own touches over Android's picture, for VoiceOver
+/// would find Android's screen under a finger on them, and give their touches to Android while its screen reader is on
+/// (`AppModel.touchCovers`).
+///
+/// Each view is asked where it is when somebody wants to know, and reports no move: SwiftUI drops a view's third change
+/// within one frame, of `onPreferenceChange` as of `onGeometryChange` and `onChange`, and a place lost that way stays
+/// wrong until the view moves again. Nor is anything drawn or laid out anew because a card or the side keys move.
+@MainActor
+final class TouchCovers {
+    /// The views on screen, as the tree has them (`View.collectsTouchCovers`).
+    fileprivate(set) var views: [TouchCover] = []
 
-    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) {
+    /// Where the views are now, in the window's coordinates.
+    var places: [CGRect] { views.flatMap { $0.places() } }
+}
+
+/// One of the views: what it takes of the window at the moment it is asked.
+struct TouchCover {
+    let places: @MainActor () -> [CGRect]
+}
+
+/// Which views there are. The tree's own value is read, and never `onPreferenceChange`. (`onAppear` and `onDisappear`
+/// would not do: with cards and Android's turns changing at once they left the Face ID card out while it was up.)
+struct TouchCoverKey: PreferenceKey {
+    static let defaultValue: [TouchCover] = []
+
+    static func reduce(value: inout [TouchCover], nextValue: () -> [TouchCover]) {
         value += nextValue()
+    }
+}
+
+/// Keeps the list the tree has in `covers`, which no view observes.
+private struct TouchCoverCollector: View {
+    let views: [TouchCover]
+    let covers: TouchCovers
+
+    var body: some View {
+        covers.views = views
+        return Color.clear.allowsHitTesting(false)
     }
 }
 
@@ -129,13 +159,24 @@ extension View {
     }
 
     /// A finger on the view finds the view, not Android's screen, and Android's screen reader leaves it out
-    /// (`TouchCoverKey`).
-    func takesTouchesFromAndroid() -> some View {
+    /// (`TouchCovers`). `covered` says what the view takes, of its own frame in the window, where that is more than the
+    /// frame; it is called whenever the places are asked for.
+    func takesTouchesFromAndroid(covered: @escaping @MainActor (CGRect) -> [CGRect] = { [$0] }) -> some View {
         background {
             GeometryReader { proxy in
-                Color.clear.preference(key: TouchCoverKey.self, value: [proxy.frame(in: .global)])
+                // The proxy answers with the view's place at the moment it is asked, and with none once the view is gone.
+                let cover = TouchCover {
+                    let frame = proxy.frame(in: .global)
+                    return frame.isEmpty ? [] : covered(frame)
+                }
+                Color.clear.preference(key: TouchCoverKey.self, value: [cover])
             }
         }
+    }
+
+    /// Keeps the views in this one that take their own touches in `covers`.
+    func collectsTouchCovers(in covers: TouchCovers) -> some View {
+        backgroundPreferenceValue(TouchCoverKey.self) { TouchCoverCollector(views: $0, covers: covers) }
     }
 
     /// The same backing in another shape (the capsule of a short notice, which lets touches through, and the cards
@@ -235,6 +276,8 @@ struct NoticeColumn<Content: View>: View {
             .frame(maxWidth: Self.scrollWidth)
             .padding(.horizontal, Self.inset - room)
             .padding(.vertical, -room)
+            // The scroll view is a box of its own around its notices, in the place of the first of them.
+            .turnedSlot(.appOpenPill)
         }
     }
 }
