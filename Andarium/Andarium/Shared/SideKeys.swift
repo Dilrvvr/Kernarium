@@ -164,7 +164,7 @@ struct SideKeysOverlay: View {
         .onChange(of: turn) { wake += 1 }
         // A notice or card that comes up could not be reached from the open keys under VoiceOver: they close.
         .onChange(of: model?.piecesOverAndroid ?? []) { old, new in
-            if open, modal, zip(old, new).contains(where: { !$0 && $1 }) { setOpen(false) }
+            if open, modal, zip(old, new).contains(where: { !$0 && $1 }) { closeUnderVoiceOver() }
         }
         .onChange(of: open) { _, isOpen in
             guard isOpen else { return }
@@ -176,6 +176,13 @@ struct SideKeysOverlay: View {
                 if open { focus = .power }
             }
         }
+    }
+
+    /// The keys close with VoiceOver on one of them: it goes to the closed keys, not to whatever is next on screen, so
+    /// that a double tap meant for a key opens them again. A card that takes the focus itself does so later.
+    private func closeUnderVoiceOver() {
+        setOpen(false)
+        focus = .closed
     }
 
     /// VoiceOver runs: its focus stays in the open keys.
@@ -195,10 +202,7 @@ struct SideKeysOverlay: View {
             .accessibilityAddTraits(.isButton)
             .accessibilityIdentifier("side-keys-close")
             .accessibilitySortPriority(-1)
-            .accessibilityAction {
-                setOpen(false)
-                focus = .closed
-            }
+            .accessibilityAction { closeUnderVoiceOver() }
             .offset(y: above ? -Self.closeReach : Self.closeReach)
     }
 
@@ -256,10 +260,7 @@ struct SideKeysOverlay: View {
                     if modal { closeElement(above: group.minY >= Self.closeReach) }
                 }
                 .accessibilityElement(children: .contain)
-                .accessibilityAction(.escape) {
-                    setOpen(false)
-                    focus = .closed
-                }
+                .accessibilityAction(.escape) { closeUnderVoiceOver() }
                 .accessibilityAddTraits(modal ? .isModal : [])
                 .takesTouchesFromAndroid()
                 .position(x: group.midX, y: group.midY)
@@ -345,7 +346,7 @@ struct SideKeysOverlay: View {
     private var guestColumn: some View {
         GuestKeys(
             settings: openSettings,
-            readerSwitched: { setOpen(false) },
+            readerSwitched: { closeUnderVoiceOver() },
             back: { pressed(actions.back) },
             home: { pressed(actions.home) }
         )

@@ -339,6 +339,8 @@ struct KeyBarAccessibilityTests {
         defer { lease.give() }
         let model = running(reader: .off, voiceOver: true)
         model.followVoiceOver()
+        let said = Said()
+        model.announcer = { said.lines.append(.init(words: $0, high: $2)) }
         let keys = Keys()
         let controller = await openKeys(keys, model: model, in: lease)
         let name = ScreenReaderWords.actionName(turningOn: true)
@@ -353,6 +355,41 @@ struct KeyBarAccessibilityTests {
         #expect(action.actionHandler?(action) == true)
         #expect(model.session.reader.changing == true)
         #expect(!keys.open, "the keys stayed open")
+        // What VoiceOver says of the place it goes to as the keys close does not cut this off.
+        #expect(said.lines == [.init(words: ScreenReaderWords.turningOn, high: true)])
+    }
+
+    /// What VoiceOver was told, and whether at high priority.
+    private final class Said {
+        struct Line: Equatable {
+            var words: String
+            var high: Bool
+        }
+        var lines: [Line] = []
+    }
+
+    /// Each notice that comes up over Android by itself is told to VoiceOver with its own words, once, and is not cut
+    /// off by what VoiceOver says as the open side keys close for it.
+    @Test func everyNoticeIsToldToVoiceOver() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let model = running(reader: .off, voiceOver: true)
+        let said = Said()
+        model.announcer = { said.lines.append(.init(words: $0, high: $2)) }
+        _ = ScreenTree.host(SessionNoticesOverlay(), model: model, in: lease)
+        let network = "\(NetworkWords.title(for: .cellular)). \(NetworkWords.text(for: .cellular))"
+        let notices: [(String, @MainActor () -> Void)] = [
+            (network, { model.previewNetworkNotice(.cellular) }),
+            (ThermalNotice.text, { model.previewThermalNotice() }),
+            (CameraWords.noticeTitle(for: .pausedForOtherApps), { model.previewCameraNotice() }),
+            ("\(GraphicsNotice.title). \(GraphicsNotice.detail)", { model.previewGraphicsNotice() }),
+        ]
+        for (words, raise) in notices {
+            said.lines = []
+            raise()
+            _ = await ScreenTree.eventuallyTrue { !said.lines.isEmpty }
+            #expect(said.lines == [.init(words: words, high: true)])
+        }
     }
 
     /// What comes up over Android while the keys are open.
