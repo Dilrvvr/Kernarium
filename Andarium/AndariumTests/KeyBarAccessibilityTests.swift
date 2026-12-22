@@ -182,6 +182,77 @@ struct KeyBarAccessibilityTests {
         #expect(log.calls == ["volumeUp", "volumeUp", "volumeDown"])
     }
 
+    /// What the guest says of its screen reader, for a key that asks before it acts.
+    enum Reader: CaseIterable, Sendable {
+        case off, on, absent, unread
+    }
+
+    private func running(reader: Reader, voiceOver: Bool) -> AppModel {
+        let model = running()
+        model.voiceOverRunning = { voiceOver }
+        let talkBack = ScreenReader.services[0]
+        let state: ScreenReaderState? =
+            switch reader {
+            case .off: ScreenReaderState(installedService: talkBack, enabledServices: [])
+            case .on: ScreenReaderState(installedService: talkBack, enabledServices: [talkBack])
+            case .absent: ScreenReaderState(installedService: nil, enabledServices: [])
+            case .unread: nil
+            }
+        if let state { model.session.reader.apply(read: state, model.session.reader.beginRead()) }
+        // What was answered to the card before does not matter to a person who asks for the menu.
+        model.session.reader.declined = true
+        return model
+    }
+
+    /// Under VoiceOver, while Android's screen reader is off, the Power menu action brings the card that offers it
+    /// in place of a menu that nothing would read; in every other case the menu opens.
+    @Test(arguments: Reader.allCases, [true, false])
+    func thePowerMenuAsksForTheReaderFirst(_ reader: Reader, voiceOver: Bool) async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let log = Log()
+        let model = running(reader: reader, voiceOver: voiceOver)
+        guard let found = await elements(recovery: false, log: log, model: model, in: lease),
+            let power = found.first(where: { $0.accessibilityLabel == KeyBar.Key.power.label }),
+            let menu = power.accessibilityCustomActions?.first(where: { $0.name == String(localized: "Power menu") })
+        else {
+            Issue.record("Power has no Power menu action: is ApplicationAccessibilityEnabled set?")
+            return
+        }
+        #expect(menu.actionHandler?(menu) == true)
+        let asks = reader == .off && voiceOver
+        #expect(model.session.reader.card == (asks ? .ask : nil), "\(reader), VoiceOver \(voiceOver)")
+        #expect(log.calls == (asks ? [] : ["powerHold"]), "\(reader), VoiceOver \(voiceOver)")
+    }
+
+    /// The side keys' Power asks the same way, and the open keys step aside for the card.
+    @Test(arguments: [Reader.off, .on])
+    func theSideKeysPowerMenuAsksForTheReaderFirst(_ reader: Reader) async throws {
+        @MainActor final class Keys { var open = true }
+        let keys = Keys()
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let log = Log()
+        let model = running(reader: reader, voiceOver: true)
+        let overlay = SideKeysOverlay(
+            mode: .normal, lit: true, open: Binding(get: { keys.open }, set: { keys.open = $0 }),
+            tip: SideKeysTip(offersInstall: false), actions: actions(log)
+        )
+        .frame(width: 390, height: 700)
+        let controller = ScreenTree.host(overlay, model: model, in: lease)
+        let found = await ScreenTree.eventually {
+            ScreenTree.first(in: controller.view) {
+                $0.accessibilityCustomActions?.contains { $0.name == String(localized: "Power menu") } == true
+            }
+        }
+        let power = try #require(found, "no Power menu action: is ApplicationAccessibilityEnabled set?")
+        let menu = try #require(power.accessibilityCustomActions?.first { $0.name == String(localized: "Power menu") })
+        #expect(menu.actionHandler?(menu) == true)
+        #expect(model.session.reader.card == (reader == .off ? .ask : nil), "\(reader)")
+        #expect(log.calls == (reader == .off ? [] : ["powerHold"]), "\(reader)")
+        #expect(!keys.open, "\(reader): the keys stayed open")
+    }
+
     @Test func powerSaysWhatItDoesAndOffersThePowerMenu() async throws {
         let lease = try await HostWindow.take()
         defer { lease.give() }

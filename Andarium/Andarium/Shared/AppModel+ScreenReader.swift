@@ -387,6 +387,24 @@ extension AppModel {
         // screen change posted now would find the display still first.
     }
 
+    /// VoiceOver's "Power menu" on a Power key while Android's screen reader is off: Android's menu would open with
+    /// nothing that reads it, so the card that offers the reader comes instead, whatever was answered to it before,
+    /// and the action is used again once the reader is on. Says whether it took the menu's place; in every other case
+    /// the menu opens as ever.
+    func offerScreenReaderForPowerMenu() -> Bool {
+        let reader = session.reader
+        guard voiceOverRunning(), offersScreenReader, let state = reader.state, state.bootCompleted,
+              state.isInstalled, !state.isOn
+        else { return false }
+        if reader.changing == true {
+            announce(ScreenReaderWords.turningOn)
+            return true
+        }
+        guard spacePause == nil, busy == nil, sheet == nil, reader.settingsOpen == 0 else { return false }
+        present(.ask, in: reader)
+        return true
+    }
+
     /// Turn On on the card; the card goes when the screen reader is on, and
     /// stays, with the reason, when it did not turn on. When nothing can be
     /// asked of Android just now it says why in Settings' words, and reads

@@ -84,7 +84,8 @@ struct SideKeysBar: View {
         } else {
             BarKey(
                 key: key, face: BarFace(key: key), recovery: recovery, holdsForMenu: withoutVoiceOver,
-                focus: $focusedKey, press: { press(key) }, hold: actions.powerHold)
+                focus: $focusedKey, press: { press(key) }, hold: actions.powerHold,
+                menu: { if model?.offerScreenReaderForPowerMenu() != true { actions.powerHold() } })
         }
     }
 
@@ -198,11 +199,13 @@ private struct BarKey: View {
     let focus: AccessibilityFocusState<KeyBar.Key?>.Binding
     let press: () -> Void
     let hold: () -> Void
+    /// VoiceOver's "Power menu" action.
+    let menu: () -> Void
 
     var body: some View {
         control
             .accessibilityLabel(key.label)
-            .power(key, recovery: recovery, hold: hold)
+            .power(key, recovery: recovery, menu: menu)
             .accessibilityIdentifier(key.identifier)
             .accessibilityFocused(focus, equals: key)
     }
@@ -285,12 +288,12 @@ private struct BarVolumeKey: View {
 private extension View {
     /// Power's hint, and in Android its Power menu as an action; nothing on the other keys.
     @ViewBuilder
-    func power(_ key: KeyBar.Key, recovery: Bool, hold: @escaping () -> Void) -> some View {
+    func power(_ key: KeyBar.Key, recovery: Bool, menu: @escaping () -> Void) -> some View {
         if key == .power, recovery {
             accessibilityHint(String(localized: "Chooses the highlighted item"))
         } else if key == .power {
             accessibilityHint(KeyBarWords.powerHint)
-                .accessibilityAction(named: String(localized: "Power menu"), hold)
+                .accessibilityAction(named: String(localized: "Power menu"), menu)
         } else {
             self
         }

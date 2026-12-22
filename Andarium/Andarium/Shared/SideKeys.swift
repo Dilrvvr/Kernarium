@@ -299,7 +299,7 @@ struct SideKeysOverlay: View {
             OpenKeys(
                 space: keysSpace, recovery: mode == .recovery,
                 lit: lit, focus: $focus,
-                power: { pressed(actions.power) }, powerHold: holdPower,
+                power: { pressed(actions.power) }, powerHold: holdPower, powerMenu: powerMenu,
                 volumeUp: { pressed(actions.volumeUp) }, volumeDown: { pressed(actions.volumeDown) }
             )
             if mode == .recovery {
@@ -338,6 +338,13 @@ struct SideKeysOverlay: View {
     private func holdPower() {
         guard mode == .normal else { return }
         actions.powerHold()
+        withAnimation(.snappy) { open = false }
+    }
+
+    /// VoiceOver's "Power menu": the card that offers Android's screen reader comes over the guest in its place
+    /// while that reader is off.
+    private func powerMenu() {
+        guard model?.offerScreenReaderForPowerMenu() == true else { return holdPower() }
         withAnimation(.snappy) { open = false }
     }
 
@@ -467,12 +474,13 @@ struct OpenKeys: View {
     var focus: AccessibilityFocusState<SideKeyFocus?>.Binding
     let power: () -> Void
     let powerHold: () -> Void
+    let powerMenu: () -> Void
     let volumeUp: () -> Void
     let volumeDown: () -> Void
 
     var body: some View {
         VStack(spacing: KeyMetrics.rowGap) {
-            PowerKey(recovery: recovery, lit: lit, power: power, powerHold: powerHold)
+            PowerKey(recovery: recovery, lit: lit, power: power, powerHold: powerHold, powerMenu: powerMenu)
                 .matchedGeometryEffect(id: "power", in: space)
                 .accessibilityFocused(focus, equals: .power)
 
@@ -494,6 +502,8 @@ struct PowerKey: View {
     var size = CGSize(width: KeyMetrics.width, height: KeyMetrics.keyHeight)
     let power: () -> Void
     let powerHold: () -> Void
+    /// VoiceOver's "Power menu" action.
+    let powerMenu: () -> Void
 
     var body: some View {
         ZStack {
@@ -518,7 +528,7 @@ struct PowerKey: View {
         .accessibilityHint(recovery ? "Chooses the highlighted item" : "Hold for the power menu")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { power() }
-        .accessibilityAction(named: "Power menu", powerHold)
+        .accessibilityAction(named: "Power menu", powerMenu)
         .accessibilityIdentifier("side-keys-power")
     }
 }
@@ -631,7 +641,9 @@ struct KeyRail: View {
         let recovery = mode == .recovery
         let key = CGSize(width: KeyMetrics.width, height: KeyMetrics.railKeyHeight)
         VStack(spacing: KeyMetrics.railGap) {
-            PowerKey(recovery: recovery, lit: lit, size: key, power: { pressed(actions.power) }, powerHold: holdPower)
+            PowerKey(
+                recovery: recovery, lit: lit, size: key, power: { pressed(actions.power) }, powerHold: holdPower,
+                powerMenu: powerMenu)
             KeyPair(
                 top: (recovery ? "chevron.up" : "plus", recovery ? String(localized: "Up") : String(localized: "Volume up"), { pressed(actions.volumeUp) }),
                 bottom: (recovery ? "chevron.down" : "minus", recovery ? String(localized: "Down") : String(localized: "Volume down"), { pressed(actions.volumeDown) }),
@@ -661,6 +673,10 @@ struct KeyRail: View {
         guard mode == .normal else { return }
         actions.powerHold()
     }
+
+    private func powerMenu() {
+        if model?.offerScreenReaderForPowerMenu() != true { holdPower() }
+    }
 }
 
 /// The side keys on the lower half while the device stands turned, its
@@ -673,6 +689,7 @@ struct KeyDeck: View {
     let lit: Bool
     let actions: SideKeyActions
     @State private var keyPresses = 0
+    @Environment(AppModel.self) private var model: AppModel?
 
     var body: some View {
         let recovery = mode == .recovery
@@ -704,7 +721,7 @@ struct KeyDeck: View {
             .padding(.trailing, 14)
             PowerKey(
                 recovery: recovery, lit: lit, size: KeyMetrics.deckKey,
-                power: { pressed(actions.power) }, powerHold: holdPower)
+                power: { pressed(actions.power) }, powerHold: holdPower, powerMenu: powerMenu)
         }
         .foregroundStyle(.primary)
         .environment(\.colorScheme, .dark)
@@ -720,6 +737,10 @@ struct KeyDeck: View {
     private func holdPower() {
         guard mode == .normal else { return }
         actions.powerHold()
+    }
+
+    private func powerMenu() {
+        if model?.offerScreenReaderForPowerMenu() != true { holdPower() }
     }
 }
 

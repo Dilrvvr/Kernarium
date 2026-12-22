@@ -2504,6 +2504,33 @@ struct TalkBackSwitchTests {
         try await settle { model.session.reader.card == .ask }
     }
 
+    // MARK: The Power menu without a screen reader
+
+    @Test func thePowerMenuActionAsksAgainAfterDontAskAgain() async throws {
+        let (model, driver) = started(voiceOver: true, interval: .milliseconds(20))
+        try await settle { model.session.reader.card == .ask }
+        model.declineScreenReaderCard(forGood: true)
+        #expect(model.offerScreenReaderForPowerMenu())
+        #expect(model.session.reader.card == .ask)
+        // The answer given stands: no card comes by itself, after this one is put away either.
+        model.declineScreenReaderCard()
+        let reads = driver.screenReaderReads
+        try await settle { driver.screenReaderReads > reads + 2 }
+        #expect(model.session.reader.card == nil)
+        #expect(model.guest?.screenReader.cardDeclined == true)
+    }
+
+    @Test func thePowerMenuActionSaysThatTheReaderIsTurningOn() async throws {
+        let (model, _) = started(voiceOver: true, interval: .seconds(3))
+        try await settle { model.session.reader.card == .ask }
+        model.declineScreenReaderCard()
+        let said = listen(to: model)
+        #expect(model.session.reader.beginChange(turningOn: true))
+        #expect(model.offerScreenReaderForPowerMenu())
+        #expect(model.session.reader.card == nil)
+        #expect(said.lines == [ScreenReaderWords.turningOn])
+    }
+
     // MARK: While Android's setup wizard runs
 
     @Test func theSetupWizardsHintSaysAndroidNeedsItsScreenReader() async throws {

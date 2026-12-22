@@ -779,11 +779,13 @@ authorized via `android_adb_public_key`.
   Android's own settings; a reader whose package is gone is never written, and
   one that does not bind is replaced by TalkBack for the rest of the session
   without being forgotten. Under VoiceOver with no reader on, a card offers to
-  turn one on; declining holds for this run or for this guest. The run's start
-  sentence, and the key bar's where the bar comes up in a run, are spoken at high
-  priority, and the card, the news that a reader is on, Android's alerts and the
-  display's focus wait until VoiceOver has spoken them. During Android's
-  setup the display's hint says setup needs the built-in reader
+  turn one on; declining holds for this run or for this guest. VoiceOver's
+  Power menu action raises that card in place of Android's menu while no reader
+  is on. The run's start sentence, and the key bar's where the bar comes up in
+  a run, are spoken at high priority, and the card, the news that a reader is
+  on, Android's alerts and the display's focus wait until VoiceOver has spoken
+  them. During Android's setup the display's hint says setup needs the built-in
+  reader
   ([Android README](../android/lineage-24/README.md#accessibility)).
 - **Create bug report and Install APK.** Bug reports append container-scrubbed
   session and MetricKit records under `andarium/` (`BugReportAttachments`).
