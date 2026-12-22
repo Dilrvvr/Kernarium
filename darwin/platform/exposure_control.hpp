@@ -848,12 +848,12 @@ private:
     std::optional<Seen> lastSettled_;  // the latest frame stated converged or locked
     AdjustmentRun adjusting_;          // the device's flag that it adjusts its exposure, for a frame no target waits on
     bool starting_ {};                 // a video output has delivered no frame that was shown
+    std::optional<std::uint64_t> heldSince_;  // the clock at the first frame held
     bool opened_ {};                   // configured since the reset: no frame of `passOverNanoseconds` from the first
     std::optional<std::uint64_t> openedAt_;  // delivered after it, the one of this time, is at rest
     std::optional<MeteringStart> meteringStart_;
     std::optional<std::uint64_t> regionMovedAt_;  // the last write of a region alone
     std::optional<std::uint64_t> searchedAt_;     // the clock at the last delivered frame, where it was searching
-    std::optional<std::uint64_t> heldSince_;  // the clock at the first frame held
 };
 
 // The white balance a camera states: a device that says it adjusts it is searching for the wait of a write, and has
