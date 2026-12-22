@@ -34,6 +34,12 @@
             "value" : "%@ %@が公開されました。現在のバージョンは%@です。"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ %@ 버전이 출시되었습니다. 현재 버전은 %@입니다."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -114,6 +120,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "アップデートを確認"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "업데이트 확인"
           }
         },
         "pl" : {
@@ -198,6 +210,12 @@
             "value" : "1日に1回確認します。アカウント、識別子、使用状況のデータは送信しません。"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "하루에 한 번 확인합니다. 계정, 식별자 또는 사용 데이터를 보내지 않습니다."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -278,6 +296,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "完了"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "완료"
           }
         },
         "pl" : {
@@ -362,6 +386,12 @@
             "value" : "アプリファイルをダウンロード"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "앱 파일 다운로드"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -442,6 +472,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "アプリファイルをダウンロードします。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "앱 파일을 다운로드하십시오."
           }
         },
         "pl" : {
@@ -526,6 +562,12 @@
             "value" : "アップデートを入手"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "업데이트 받기"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -606,6 +648,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "アップデート方法"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "업데이트 방법"
           }
         },
         "pl" : {
@@ -690,6 +738,12 @@
             "value" : "以前と同じアプリまたはコンピュータと、同じApple IDでインストールします。"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이전과 같은 앱 또는 컴퓨터를 사용하고 같은 Apple ID로 설치하십시오."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -770,6 +824,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "インストール済み"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "설치된 버전"
           }
         },
         "pl" : {
@@ -855,6 +915,12 @@
             "value" : "あとで"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "나중에"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -935,6 +1001,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "リリースページを開く"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "릴리즈 페이지 열기"
           }
         },
         "pl" : {
@@ -1019,6 +1091,12 @@
             "value" : "公開日"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "출시일"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1099,6 +1177,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "必要条件"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "요구사항"
           }
         },
         "pl" : {
@@ -1183,6 +1267,12 @@
             "value" : "サイズ"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "크기"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1263,6 +1353,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このバージョンをスキップ"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 버전 건너뛰기"
           }
         },
         "pl" : {
@@ -1347,6 +1443,12 @@
             "value" : "アップデートがあります"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "업데이트 사용 가능"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1427,6 +1529,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "アップデートがあります"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "업데이트 사용 가능"
           }
         },
         "pl" : {
@@ -1512,6 +1620,12 @@
             "value" : "%@でアップデート"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@에서 업데이트"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1594,6 +1708,12 @@
             "value" : "アップデート"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "업데이트"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1674,6 +1794,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "仮想マシンを残すには、以前と同じApple IDと同じアプリでインストールしてください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "가상 머신을 유지하려면 이전과 같은 Apple ID와 앱을 사용하십시오."
           }
         },
         "pl" : {
@@ -1759,6 +1885,12 @@
             "value" : "バージョン%@"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "버전 %@"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1840,6 +1972,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "iOS %@以降"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS %@ 이상"
           }
         },
         "pl" : {

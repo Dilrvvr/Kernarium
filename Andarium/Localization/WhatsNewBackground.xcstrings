@@ -34,6 +34,12 @@
             "value" : "メディアの再生を続ける"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "미디어 계속 재생"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -115,6 +121,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andariumから離れたあとも音楽とポッドキャストの再生が続き、ロック画面とDynamic Islandで操作できるようになりました。初期状態では、“ホーム”の“バックグラウンド”でこの設定が選ばれています。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이제 Andarium에서 나간 후에도 음악과 팟캐스트가 계속 재생되며, 잠금 화면과 Dynamic Island에 제어 항목이 표시됩니다. 홈의 백그라운드에서 기본으로 선택되어 있습니다."
           }
         },
         "pl" : {
@@ -200,6 +212,12 @@
             "value" : "iPhoneとiPadでは、ほかのアプリを使っている間もAndroidが小さなウインドウで動作し続けられるようになりました。“ホーム”の“バックグラウンド”で“ピクチャ・イン・ピクチャ”を選んでください。"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이제 iPhone 및 iPad에서 다른 앱을 사용하는 동안 Android를 작은 윈도우에서 계속 실행할 수 있습니다. 홈의 백그라운드에서 ‘화면 속 화면’을 선택하십시오."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -281,6 +299,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ピクチャ・イン・ピクチャ"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "화면 속 화면"
           }
         },
         "pl" : {

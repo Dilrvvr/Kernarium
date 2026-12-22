@@ -856,7 +856,7 @@ embedded) and their digest is verified at archive time.
 
 Supported in English, Simplified Chinese, Traditional Chinese (Taiwan),
 Japanese, Spanish (Spain), Arabic, Portuguese (Brazil), Russian, Turkish,
-Ukrainian, German, French, Vietnamese and Polish
+Ukrainian, German, French, Vietnamese, Polish and Korean
 via String Catalogs (`Localization/`,
 `AndariumCore`, and conditional `JIT`, `Background`, `WhatsNewBackground`,
 `WhatsNewJIT`, `Feedback`, `FollowX` tables excluded when their feature is

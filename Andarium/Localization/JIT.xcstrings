@@ -34,6 +34,12 @@
             "value" : "Andariumを閉じてから、universal scriptを使ってStikDebugから開いてください。"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium을 종료한 다음 StikDebug에서 universal script를 사용하여 여십시오."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -115,6 +121,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@を閉じて開き直し、その中でAndariumを開いてから、“JITをオンにする”をタップしてください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 앱을 종료했다가 다시 열고 그 안에서 Andarium을 연 다음 ‘JIT 켜기’를 탭하십시오."
           }
         },
         "pl" : {
@@ -200,6 +212,12 @@
             "value" : "Andariumを実行しているアプリを閉じて開き直し、その中でAndariumを開いてから、“JITをオンにする”をタップしてください。"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium을 실행하는 앱을 종료했다가 다시 열고 그 안에서 Andarium을 연 다음 ‘JIT 켜기’를 탭하십시오."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -281,6 +299,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "JITは実験的な機能です。負荷の高い処理は速くなりますが、アプリの起動が遅くなることがあります。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT는 실험적인 기능입니다. 부하가 큰 작업은 더 빨라지지만 앱이 더 느리게 시작될 수 있습니다."
           }
         },
         "pl" : {
@@ -366,6 +390,12 @@
             "value" : "JITはオフです"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT가 꺼져 있음"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -447,6 +477,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "JITはオンです"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT가 켜져 있음"
           }
         },
         "pl" : {
@@ -532,6 +568,12 @@
             "value" : "JITオフ"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT 꺼짐"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -613,6 +655,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "JITオン"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT 켜짐"
           }
         },
         "pl" : {
@@ -698,6 +746,12 @@
             "value" : "JITの準備ができたら開きます。"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT가 준비되면 열립니다."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -779,6 +833,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "GitHubでJITの説明を開きます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GitHub에서 JIT 안내를 엽니다."
           }
         },
         "pl" : {
@@ -864,6 +924,12 @@
             "value" : "JITを準備中"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT 준비 중"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -945,6 +1011,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "JITなしでは動作が遅くなります。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT 없이는 더 느리게 실행됩니다."
           }
         },
         "pl" : {
@@ -1030,6 +1102,12 @@
             "value" : "JITなしで起動"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT 없이 시작"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1111,6 +1189,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "JITなしで起動しますか？"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT 없이 시작하겠습니까?"
           }
         },
         "pl" : {
@@ -1196,6 +1280,12 @@
             "value" : "StikDebugはJITを準備できませんでした。"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug에서 JIT를 준비할 수 없습니다."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1277,6 +1367,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "StikDebugが応答しませんでした。もう一度お試しください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug가 응답하지 않았습니다. 다시 시도하십시오."
           }
         },
         "pl" : {
@@ -1362,6 +1458,12 @@
             "value" : "JITの準備ができる前にStikDebugが切断されました。"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT가 준비되기 전에 StikDebug의 연결이 끊어졌습니다."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1443,6 +1545,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "“JITをオンにする”をタップしてから、StikDebugで承認してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "‘JIT 켜기’를 탭한 다음 StikDebug에서 확인하십시오."
           }
         },
         "pl" : {
@@ -1528,6 +1636,12 @@
             "value" : "JITの準備後にCPUまたはメモリが変更されました。"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT를 준비한 후 CPU 또는 메모리가 변경되었습니다."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1609,6 +1723,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "CPUまたはメモリが変更されました。Andariumを閉じてから、StikDebugから開いてください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CPU 또는 메모리가 변경되었습니다. Andarium을 종료한 다음 StikDebug에서 여십시오."
           }
         },
         "pl" : {
@@ -1694,6 +1814,12 @@
             "value" : "CPUまたはメモリが変更されました。%@を閉じて開き直し、その中でAndariumを開いてから、“JITをオンにする”をタップしてください。"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CPU 또는 메모리가 변경되었습니다. %@ 앱을 종료했다가 다시 열고 그 안에서 Andarium을 연 다음 ‘JIT 켜기’를 탭하십시오."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1775,6 +1901,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "CPUまたはメモリが変更されました。Andariumを実行しているアプリを閉じて開き直し、その中でAndariumを開いてから、“JITをオンにする”をタップしてください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CPU 또는 메모리가 변경되었습니다. Andarium을 실행하는 앱을 종료했다가 다시 열고 그 안에서 Andarium을 연 다음 ‘JIT 켜기’를 탭하십시오."
           }
         },
         "pl" : {
@@ -1860,6 +1992,12 @@
             "value" : "このAndariumではJITを使えません。"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 Andarium에서는 JIT를 사용할 수 없습니다."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1941,6 +2079,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "StikDebugからAndariumを開くとJITを使えます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT를 사용하려면 StikDebug에서 Andarium을 여십시오."
           }
         },
         "pl" : {
@@ -2026,6 +2170,12 @@
             "value" : "JITをオンにする"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT 켜기"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2107,6 +2257,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "StikDebugを待機中"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug를 기다리는 중"
           }
         },
         "pl" : {

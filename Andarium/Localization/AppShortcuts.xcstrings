@@ -57,6 +57,15 @@
             ]
           }
         },
+        "ko" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "${applicationName}에서 ${target} 열기",
+              "${applicationName}에서 Android 앱 열기"
+            ]
+          }
+        },
         "pl" : {
           "stringSet" : {
             "state" : "translated",

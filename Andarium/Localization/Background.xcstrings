@@ -34,6 +34,12 @@
             "value" : "Androidは小さなウインドウで実行を続けます。閉じると一時停止します。"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android가 작은 윈도우에서 계속 실행됩니다. Android를 일시 정지하려면 윈도우를 닫으십시오."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -115,6 +121,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "離れている間、Androidは一時停止します。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium에서 나가 있는 동안 Android가 일시 정지됩니다."
           }
         },
         "pl" : {
@@ -200,6 +212,12 @@
             "value" : "Androidは小さなウインドウに表示されます"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android가 작은 윈도우에 유지됨"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -281,6 +299,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "バックグラウンド"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "백그라운드"
           }
         },
         "pl" : {
@@ -366,6 +390,12 @@
             "value" : "すべて一時停止"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "모두 일시 정지됨"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -447,6 +477,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "メディアの再生を続ける"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "미디어 계속 재생"
           }
         },
         "pl" : {
@@ -532,6 +568,12 @@
             "value" : "音楽とポッドキャストは再生を続けます"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "음악과 팟캐스트가 계속 재생됨"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -613,6 +655,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "離れたあとも音楽とポッドキャストは再生が続きます。ほかのアプリは一時停止します。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium에서 나간 후에도 음악과 팟캐스트가 계속 재생됩니다. 다른 앱은 일시 정지됩니다."
           }
         },
         "pl" : {
@@ -698,6 +746,12 @@
             "value" : "Androidを一時停止"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 일시 정지"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -781,6 +835,12 @@
             "value" : "ピクチャ・イン・ピクチャ"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "화면 속 화면"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -862,6 +922,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "離れたとき"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "앱을 나갈 때"
           }
         },
         "pl" : {

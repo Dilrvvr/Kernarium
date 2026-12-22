@@ -39,6 +39,12 @@
             "value" : "Andarium"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -122,6 +128,12 @@
           }
         },
         "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium"
+          }
+        },
+        "ko" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium"
@@ -215,6 +227,12 @@
             "value" : "Andariumは、“カメラ”をオンにしたときだけカメラを使用し、仮想マシン内のアプリが使えるようにします。"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium은 사용자가 카메라를 켠 경우에만 카메라를 사용하며, 이를 통해 가상 머신의 앱이 카메라를 사용할 수 있습니다."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -301,6 +319,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andariumは、AndroidでFace IDをオンにしたときだけFace IDを使用し、仮想マシン内のアプリが本人であることを確認できるようにします。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium은 사용자가 ‘Android에서 Face ID 사용’을 켠 경우에만 Face ID를 사용하며, 이를 통해 가상 머신의 앱이 사용자 본인인지 확인할 수 있습니다."
           }
         },
         "pl" : {
@@ -391,6 +415,12 @@
             "value" : "Andarium内で動作するアプリが、ローカルネットワーク上のデバイスに接続するために使用します。インターネットへのアクセスには必要ありません。"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium에서 실행되는 앱이 로컬 네트워크의 기기에 연결할 때 사용합니다. 인터넷 접속에는 필요하지 않습니다."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -479,6 +509,12 @@
             "value" : "Andariumは、“位置情報”をオンにしたときだけこのデバイスの位置情報を共有し、仮想マシン内のアプリが使えるようにします。"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium은 사용자가 위치를 켠 경우에만 이 기기의 위치를 공유하며, 이를 통해 가상 머신의 앱이 위치를 사용할 수 있습니다."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -565,6 +601,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andariumは、“マイク”をオンにしたときだけマイクから録音し、仮想マシン内のアプリが使えるようにします。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium은 사용자가 마이크를 켠 경우에만 마이크로 녹음하며, 이를 통해 가상 머신의 앱이 마이크를 사용할 수 있습니다."
           }
         },
         "pl" : {
