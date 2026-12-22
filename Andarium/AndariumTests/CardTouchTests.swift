@@ -162,6 +162,7 @@ struct CardTouchTests {
             let statistics = elements.first { $0.accessibilityLabel?.contains(Readout.unknownSpoken) == true }
             let capsule = statistics?.accessibilityFrame ?? .null
             let controls = elements.filter { element in
+                guard element !== display else { return false }
                 let centre = CardTouchTests.centre(element.accessibilityFrame)
                 let identifier = Self.identifier(of: element) ?? ""
                 let covered = model.touchCovers.contains { $0.contains(centre) }
