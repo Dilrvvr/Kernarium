@@ -10,6 +10,12 @@
             "value" : "إغلاق Andarium ثم فتحه من StikDebug باستخدام «universal script»."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schließe Andarium und öffne es dann über StikDebug mit dem Skript „universal script“."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -67,6 +73,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "يُرجى إغلاق ⁨%@⁩ وفتحه من جديد، وفتح Andarium داخله، ثم الضغط على «تشغيل JIT»."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schließe %@ und öffne es erneut. Öffne darin Andarium und tippe dann auf „JIT aktivieren“."
           }
         },
         "es" : {
@@ -128,6 +140,12 @@
             "value" : "يُرجى إغلاق التطبيق الذي يشغّل Andarium وفتحه من جديد، وفتح Andarium داخله، ثم الضغط على «تشغيل JIT»."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schließe die App, in der Andarium läuft, und öffne sie erneut. Öffne darin Andarium und tippe dann auf „JIT aktivieren“."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -185,6 +203,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "‏JIT تجريبي: أسرع في المهام الثقيلة، لكن قد يستغرق بدء التطبيقات وقتًا أطول."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT ist experimentell: schneller bei rechenintensiven Aufgaben, aber Apps starten eventuell langsamer."
           }
         },
         "es" : {
@@ -246,6 +270,12 @@
             "value" : "‏JIT معطّل"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT ist deaktiviert"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -303,6 +333,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "‏JIT مفعّل"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT ist aktiviert"
           }
         },
         "es" : {
@@ -364,6 +400,12 @@
             "value" : "‏JIT معطّل"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT deaktiviert"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -421,6 +463,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "‏JIT مفعّل"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT aktiviert"
           }
         },
         "es" : {
@@ -482,6 +530,12 @@
             "value" : "يتم الفتح عند جاهزية JIT."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wird geöffnet, sobald JIT bereit ist."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -539,6 +593,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "يفتح ملاحظات JIT على GitHub."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Öffnet die Hinweise zu JIT auf GitHub."
           }
         },
         "es" : {
@@ -600,6 +660,12 @@
             "value" : "جارٍ تحضير JIT"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT wird vorbereitet"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -657,6 +723,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "الأداء أبطأ بدون JIT."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Läuft ohne JIT langsamer."
           }
         },
         "es" : {
@@ -718,6 +790,12 @@
             "value" : "بدء بدون JIT"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ohne JIT starten"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -775,6 +853,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "بدء بدون JIT؟"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ohne JIT starten?"
           }
         },
         "es" : {
@@ -836,6 +920,12 @@
             "value" : "تعذر على StikDebug تحضير JIT."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug konnte JIT nicht vorbereiten."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -893,6 +983,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "لم يستجب StikDebug. يُرجى إعادة المحاولة."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug hat nicht reagiert. Versuche es erneut."
           }
         },
         "es" : {
@@ -954,6 +1050,12 @@
             "value" : "انقطع اتصال StikDebug قبل أن يصبح JIT جاهزًا."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug hat die Verbindung getrennt, bevor JIT bereit war."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1011,6 +1113,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "يُرجى الضغط على «تشغيل JIT»، ثم التأكيد في StikDebug."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tippe auf „JIT aktivieren“ und bestätige dann in StikDebug."
           }
         },
         "es" : {
@@ -1072,6 +1180,12 @@
             "value" : "تم تغيير CPU أو الذاكرة بعد تحضير JIT."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CPU oder Arbeitsspeicher wurde geändert, nachdem JIT vorbereitet war."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1129,6 +1243,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "تم تغيير CPU أو الذاكرة. يُرجى إغلاق Andarium ثم فتحه من StikDebug."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CPU oder Arbeitsspeicher wurde geändert. Schließe Andarium und öffne es dann über StikDebug."
           }
         },
         "es" : {
@@ -1190,6 +1310,12 @@
             "value" : "تم تغيير CPU أو الذاكرة. يُرجى إغلاق ⁨%@⁩ وفتحه من جديد، وفتح Andarium داخله، ثم الضغط على «تشغيل JIT»."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CPU oder Arbeitsspeicher wurde geändert. Schließe %@ und öffne es erneut. Öffne darin Andarium und tippe dann auf „JIT aktivieren“."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1247,6 +1373,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "تم تغيير CPU أو الذاكرة. يُرجى إغلاق التطبيق الذي يشغّل Andarium وفتحه من جديد، وفتح Andarium داخله، ثم الضغط على «تشغيل JIT»."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CPU oder Arbeitsspeicher wurde geändert. Schließe die App, in der Andarium läuft, und öffne sie erneut. Öffne darin Andarium und tippe dann auf „JIT aktivieren“."
           }
         },
         "es" : {
@@ -1308,6 +1440,12 @@
             "value" : "لا يمكن لهذه النسخة من Andarium استخدام JIT."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Kopie von Andarium kann JIT nicht verwenden."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1365,6 +1503,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "لاستخدام JIT، يُرجى فتح Andarium من StikDebug."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Öffne Andarium über StikDebug, um JIT zu verwenden."
           }
         },
         "es" : {
@@ -1426,6 +1570,12 @@
             "value" : "تشغيل JIT"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT aktivieren"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1483,6 +1633,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "بانتظار StikDebug"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Warten auf StikDebug"
           }
         },
         "es" : {

@@ -119,7 +119,7 @@ import unicodedata
 # catalogs to that set. A language joins the set in the change that gives every text in it, with the project's
 # language list; the rules below already know the languages that may join.
 LANGUAGES = ("ja", "zh-Hans", "zh-Hant")
-ANDARIUM_LANGUAGES = LANGUAGES + ("es", "ar", "pt-BR", "ru", "tr", "uk")
+ANDARIUM_LANGUAGES = LANGUAGES + ("es", "ar", "pt-BR", "ru", "tr", "uk", "de")
 SOURCE_LANGUAGE = "en"
 # The plural categories each language (CLDR) must write wherever it varies by plural.
 PLURAL_CATEGORIES = {

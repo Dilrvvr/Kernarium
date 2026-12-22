@@ -10,6 +10,12 @@
             "value" : "يستمر Android في العمل داخل نافذة صغيرة. عند إغلاق النافذة يتوقف Android مؤقتًا."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android läuft in einem kleinen Fenster weiter. Schließe es, um Android zu pausieren."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -67,6 +73,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "يتوقف Android مؤقتًا أثناء وجودك خارج التطبيق."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android wird pausiert, während du weg bist."
           }
         },
         "es" : {
@@ -128,6 +140,12 @@
             "value" : "يبقى Android في نافذة صغيرة"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android bleibt in einem kleinen Fenster"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -185,6 +203,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "الخلفية"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hintergrund"
           }
         },
         "es" : {
@@ -246,6 +270,12 @@
             "value" : "يتوقف كل شيء مؤقتًا"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alles wird pausiert"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -303,6 +333,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "استمرار تشغيل الوسائط"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Medienwiedergabe fortsetzen"
           }
         },
         "es" : {
@@ -364,6 +400,12 @@
             "value" : "تستمر الموسيقى والبودكاست"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Musik und Podcasts laufen weiter"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -421,6 +463,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "تستمر الموسيقى والبودكاست في التشغيل بعد المغادرة. تتوقف التطبيقات الأخرى مؤقتًا."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Musik und Podcasts laufen nach dem Verlassen weiter. Andere Apps werden pausiert."
           }
         },
         "es" : {
@@ -482,6 +530,12 @@
             "value" : "إيقاف Android مؤقتًا"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android pausieren"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -541,6 +595,12 @@
             "value" : "صورة داخل الصورة"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bild-in-Bild"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -598,6 +658,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "عند مغادرة التطبيق"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Beim Verlassen"
           }
         },
         "es" : {

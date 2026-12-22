@@ -9,6 +9,12 @@
             "value" : "تعذر فتح المنفذ ⁨%2$@⁩ (⁨%1$@⁩)."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Port %2$@ (%1$@) konnte nicht geöffnet werden."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "new",
@@ -71,6 +77,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "المنفذ ⁨%2$@⁩ (⁨%1$@⁩) مستخدم بالفعل على هذا الجهاز."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Port %2$@ (%1$@) wird auf diesem Gerät bereits verwendet."
           }
         },
         "en" : {
@@ -168,6 +180,24 @@
                 "stringUnit" : {
                   "state" : "translated",
                   "value" : "‏%lld منفذ لا يعمل"
+                }
+              }
+            }
+          }
+        },
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld funktioniert nicht"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld funktionieren nicht"
                 }
               }
             }
@@ -277,6 +307,12 @@
                 }
               }
             }
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld aktiviert"
           }
         },
         "es" : {
@@ -398,6 +434,24 @@
                 "stringUnit" : {
                   "state" : "translated",
                   "value" : "%lld vCPU"
+                }
+              }
+            }
+          }
+        },
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld vCPU"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld vCPUs"
                 }
               }
             }
@@ -588,6 +642,12 @@
             "value" : "لم تتم إزالة أحد ملفات الجهاز الافتراضي."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eine Datei der virtuellen Maschine wurde nicht entfernt."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -644,6 +704,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "عند تجاوز ⁨%@⁩، قد تنفد ذاكرة الرسومات أثناء الألعاب."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bei mehr als %@ reicht der Grafikspeicher für Spiele eventuell nicht aus."
           }
         },
         "es" : {
@@ -705,6 +771,12 @@
             "value" : "تعطل Andarium"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium ist abgestürzt"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -762,6 +834,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "انتهى عمل Andarium أثناء تشغيل Android."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium wurde beendet, während Android lief."
           }
         },
         "es" : {
@@ -823,6 +901,12 @@
             "value" : "توقف Andarium بسبب خطأ خاص به أثناء تشغيل Android."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium wurde wegen eines eigenen Fehlers beendet, während Android lief."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -880,6 +964,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "توقف Andarium بشكل غير متوقع"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium wurde unerwartet beendet"
           }
         },
         "es" : {
@@ -940,6 +1030,12 @@
             "value" : "لا يمكن لـ Android تثبيت تطبيق من ملف ‎.apk واحد بحجم ⁨%@⁩ أو أكثر."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android kann keine App aus einer einzelnen .apk-Datei installieren, die mindestens %@ groß ist."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -996,6 +1092,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "لا يمكن لـ Android تثبيت تطبيق يحتوي على جزء بحجم ⁨%@⁩ أو أكثر."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android kann keine App installieren, von der ein Teil mindestens %@ groß ist."
           }
         },
         "es" : {
@@ -1057,6 +1159,12 @@
             "value" : "تعذر استئناف Android"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android konnte nicht fortgesetzt werden"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1114,6 +1222,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "يحصل Android على ذاكرة أقل، وقد يغلق iOS تطبيق Andarium بشكل متكرر أكثر. يمكن لحساب Apple المجاني الاحتفاظ بهذه الإمكانية."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android erhält weniger Arbeitsspeicher und iOS schließt Andarium eventuell häufiger. Mit einem kostenlosen Apple Account kann diese Berechtigung beibehalten werden."
           }
         },
         "es" : {
@@ -1175,6 +1289,12 @@
             "value" : "بقي Android ضمن المنطقة الآمنة"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android bleibt im sicheren Bereich"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1232,6 +1352,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "قد يكون Android مغطى جزئيًا"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android ist eventuell teilweise verdeckt"
           }
         },
         "es" : {
@@ -1292,6 +1418,12 @@
             "value" : "يحتاج Android إلى ⁨%@⁩ من المساحة المتوفرة، والمتوفر حاليًا ⁨%@⁩. يمكن تحرير مساحة في Android أو زيادة التخزين باستخدام «تغيير الحجم»."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android benötigt %@ freien Speicherplatz und hat %@. Gib in Android Speicherplatz frei oder füge mit „Größe ändern“ Speicher hinzu."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1348,6 +1480,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "نفدت ذاكرة الرسومات في Android"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android hatte nicht genug Grafikspeicher"
           }
         },
         "es" : {
@@ -1409,6 +1547,12 @@
             "value" : "توقف Android"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android wurde gestoppt"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1466,6 +1610,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "توقف Android بسبب خطأ في النواة."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android wurde wegen eines Kernel-Fehlers gestoppt."
           }
         },
         "es" : {
@@ -1527,6 +1677,12 @@
             "value" : "توقف Android بشكل غير متوقع."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android wurde unerwartet gestoppt."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1584,6 +1740,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "توقف Android بسبب خطأ فادح في النواة."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android wurde wegen einer Kernel-Panic gestoppt."
           }
         },
         "es" : {
@@ -1645,6 +1807,12 @@
             "value" : "توقف Android بسبب خطأ فادح في النواة: ⁨%@⁩."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android wurde wegen einer Kernel-Panic gestoppt: %@."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1702,6 +1870,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "استخدم Android تقريبًا كل الذاكرة التي يسمح بها iOS. الحجم الأصغر أكثر أمانًا."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android hat fast den gesamten Arbeitsspeicher verwendet, den iOS zulässt. Weniger Arbeitsspeicher ist sicherer."
           }
         },
         "es" : {
@@ -1763,6 +1937,12 @@
             "value" : "تعطلت نواة Android"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Kernel von Android ist abgestürzt"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1820,6 +2000,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "أنهت نواة Android تطبيق Andarium."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Kernel von Android hat Andarium beendet."
           }
         },
         "es" : {
@@ -1881,6 +2067,12 @@
             "value" : "حدث خطأ فادح في نواة Android"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kernel-Panic in Android"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1938,6 +2130,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "تعذرت استعادة ذاكرة Android، لذا سيبدأ من التمهيد مرة أخرى."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Arbeitsspeicher von Android konnte nicht wiederhergestellt werden, daher wird Android ganz neu gestartet."
           }
         },
         "es" : {
@@ -1999,6 +2197,12 @@
             "value" : "‏arm64، صفحات بحجم ⁨%lld KiB⁩"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "arm64, Seitengröße %lld KiB"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2057,6 +2261,12 @@
             "value" : "استبعاد"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schließen"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2113,6 +2323,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "يلزم إدخال رقم منفذ من 1 إلى 65535."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gib einen Port von 1 bis 65535 ein."
           }
         },
         "es" : {
@@ -2174,6 +2390,12 @@
             "value" : "مسح الجهاز الافتراضي"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Virtuelle Maschine löschen"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2233,6 +2455,12 @@
             "value" : "متوفر في الإعدادات أثناء تشغيل الجهاز الافتراضي"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zu finden in den Einstellungen, während die virtuelle Maschine läuft"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2289,6 +2517,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "تم خفض معدل الإطارات أثناء ارتفاع حرارة هذا الجهاز"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bildrate verringert, solange dieses Gerät heiß ist"
           }
         },
         "es" : {
@@ -2350,6 +2584,12 @@
             "value" : "كيفية الإصلاح"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lösung anzeigen"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2407,6 +2647,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "إذا ظهر تطبيق بشكل غير سليم، يمكن إغلاقه بالسحب في التطبيقات الحديثة ثم فتحه من جديد."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wenn eine App fehlerhaft aussieht, wische sie in der Übersicht weg und öffne sie erneut."
           }
         },
         "es" : {
@@ -2468,6 +2714,12 @@
             "value" : "تم التثبيت بدون ⁨%@⁩"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ohne „%@“ installiert"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2524,6 +2776,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "لا يسمح iOS للتطبيقات باستخدام المنفذ ⁨%2$@⁩ (⁨%1$@⁩)."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS erlaubt Apps nicht, Port %2$@ (%1$@) zu verwenden."
           }
         },
         "en" : {
@@ -2591,6 +2849,12 @@
             "value" : "أنهى iOS تطبيق Andarium"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS hat Andarium beendet"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2647,6 +2911,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "من المحتمل أن يغلق iOS تطبيق Andarium عند تجاوز ⁨%@⁩."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bei mehr als %@ schließt iOS Andarium wahrscheinlich."
           }
         },
         "es" : {
@@ -2708,6 +2978,12 @@
             "value" : "قد يغلق iOS تطبيق Andarium. يمكن خفض الذاكرة إلى ⁨%@⁩ أو أقل من «تعديل» ضمن «الجهاز الافتراضي»."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS schließt Andarium möglicherweise. Verringere den Arbeitsspeicher mit „Bearbeiten“ unter „Virtuelle Maschine“ auf höchstens %@."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2765,6 +3041,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "تعذر البدء (⁨%@⁩)"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sie konnte nicht gestartet werden (%@)"
           }
         },
         "es" : {
@@ -2826,6 +3108,12 @@
             "value" : "تعذر البدء (تم التثبيت بدون ⁨%@⁩)"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sie konnte nicht gestartet werden (Andarium wurde ohne „%@“ installiert)"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2882,6 +3170,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "تعذر البدء (لم يتمكن هذا الجهاز من تخصيص ⁨%@⁩ من الذاكرة له)"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sie konnte nicht gestartet werden (dieses Gerät konnte ihr nicht %@ Arbeitsspeicher bereitstellen)"
           }
         },
         "es" : {
@@ -2943,6 +3237,12 @@
             "value" : "تعذر على Android استخدام الشاشة بالكامل هذه المرة. يمكن إعادة تشغيل Android للمحاولة من جديد."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diesmal konnte nicht der ganze Bildschirm verwendet werden. Starte Android neu, um es erneut zu versuchen."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2999,6 +3299,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "تم تشغيل الجهاز الافتراضي آخر مرة بإصدار أحدث من Andarium. يمكن تثبيت إصدار أحدث، أو مسح الجهاز الافتراضي للبدء من جديد."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sie lief zuletzt mit einer neueren Version von Andarium. Installiere eine neuere Version oder lösche die virtuelle Maschine, um neu zu beginnen."
           }
         },
         "es" : {
@@ -3060,6 +3366,12 @@
             "value" : "تم إيقافه من شاشة التمهيد"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sie wurde in der Startanzeige gestoppt"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3116,6 +3428,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "تتطلب بياناته إصدارًا أحدث من Andarium. يمكن مسح الجهاز الافتراضي للبدء من جديد بهذا الإصدار."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ihre Daten erfordern eine neuere Version von Andarium. Lösche die virtuelle Maschine, um mit dieser Version neu zu beginnen."
           }
         },
         "es" : {
@@ -3176,6 +3494,12 @@
             "value" : "لا تتطابق ملفاته مع هذا الإصدار من التطبيق. يمكن مسح الجهاز الافتراضي للبدء من جديد."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ihre Dateien passen nicht zu dieser App-Version. Lösche die virtuelle Maschine, um neu zu beginnen."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3233,6 +3557,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "‏⁨%1$@⁩، ⁨%2$@⁩"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@, %2$@"
           }
         },
         "en" : {
@@ -3299,6 +3629,12 @@
             "value" : "يتطلب شريحة A14 أو أحدث"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erfordert einen A14-Chip oder neuer"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3355,6 +3691,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "لا شيء"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keine"
           }
         },
         "es" : {
@@ -3416,6 +3758,12 @@
             "value" : "ليس الآن"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Später"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3472,6 +3820,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "إيقاف"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aus"
           }
         },
         "es" : {
@@ -3533,6 +3887,12 @@
             "value" : "يفتح ملاحظات التثبيت الجانبي على GitHub."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Öffnet die Hinweise zum Sideloading auf GitHub."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3590,6 +3950,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "قد تقع بعض الأجزاء تحت الزوايا أو الشريط السفلي. يمكن إعادة تشغيل Android للمحاولة من جديد."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Einige Teile sind eventuell von den Ecken oder der unteren Leiste verdeckt. Starte Android neu, um es erneut zu versuchen."
           }
         },
         "es" : {
@@ -3650,6 +4016,12 @@
             "value" : "المنفذ ⁨%@⁩"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Port %@"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3706,6 +4078,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "المنفذ 5555 محجوز لـ ADB عبر الشبكة."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Port 5555 ist für ADB über Netzwerk reserviert."
           }
         },
         "es" : {
@@ -3767,6 +4145,12 @@
             "value" : "إصلاح"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reparieren"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3824,6 +4208,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "جارٍ إصلاح الجهاز الافتراضي"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Virtuelle Maschine wird repariert"
           }
         },
         "es" : {
@@ -3885,6 +4275,12 @@
             "value" : "نتيجة وقت التشغيل ⁨%lld⁩"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ergebnis der Laufzeitumgebung %lld"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3942,6 +4338,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "‏⁨%1$@⁩ ⁨%2$@⁩"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ %2$@"
           }
         },
         "en" : {
@@ -4008,6 +4410,12 @@
             "value" : "TCP"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4064,6 +4472,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "TCP %@ → %@"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP %1$@ → %2$@"
           }
         },
         "en" : {
@@ -4130,6 +4544,12 @@
             "value" : "‏TCP وUDP"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP und UDP"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4186,6 +4606,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "‏TCP وUDP، من المنفذ ⁨%1$@⁩ إلى المنفذ ⁨%2$@⁩"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP und UDP, von Port %1$@ an Port %2$@"
           }
         },
         "en" : {
@@ -4252,6 +4678,12 @@
             "value" : "TCP+UDP %@ → %@"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP+UDP %1$@ → %2$@"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "new",
@@ -4314,6 +4746,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "‏TCP، من المنفذ ⁨%1$@⁩ إلى المنفذ ⁨%2$@⁩"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP, von Port %1$@ an Port %2$@"
           }
         },
         "en" : {
@@ -4380,6 +4818,12 @@
             "value" : "لا يمكن بدء الجهاز الافتراضي من ⁨%@⁩: يحتوي اسمه على مسافة أو فاصلة أو نقطتين رأسيتين أو علامة اقتباس."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die virtuelle Maschine kann nicht aus %@ gestartet werden: Der Name enthält ein Leerzeichen, ein Komma, einen Doppelpunkt oder ein Anführungszeichen."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4437,6 +4881,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "تعذر إصلاح الجهاز الافتراضي"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die virtuelle Maschine konnte nicht repariert werden"
           }
         },
         "es" : {
@@ -4498,6 +4948,12 @@
             "value" : "لم يتمكن الجهاز الافتراضي من الحصول على ⁨%@⁩ من الذاكرة. يمكن الاطلاع على «كيفية الإصلاح» لإعادة تثبيت Andarium بهذه الإمكانية. أو يمكن إغلاق Andarium من مُبدِّل التطبيقات، ثم فتحه من جديد وخفض الذاكرة من «تعديل» ضمن «الجهاز الافتراضي»."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Für die virtuelle Maschine waren keine %@ Arbeitsspeicher verfügbar. Unter „Lösung anzeigen“ erfährst du, wie du Andarium mit dieser Berechtigung erneut installierst. Oder schließe Andarium im App-Umschalter, öffne es erneut und verringere den Arbeitsspeicher mit „Bearbeiten“ unter „Virtuelle Maschine“."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4555,6 +5011,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "لم يتمكن الجهاز الافتراضي من الحصول على ذاكرة كافية للبدء. يمكن الاطلاع على «كيفية الإصلاح» لإعادة تثبيت Andarium بهذه الإمكانية."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Für die virtuelle Maschine war nicht genug Arbeitsspeicher zum Starten verfügbar. Unter „Lösung anzeigen“ erfährst du, wie du Andarium mit dieser Berechtigung erneut installierst."
           }
         },
         "es" : {
@@ -4616,6 +5078,12 @@
             "value" : "استمر الجهاز الافتراضي في إعادة التشغيل"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sie startete immer wieder neu"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4673,6 +5141,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "يحتاج الجهاز الافتراضي إلى Metal 4، وهو غير متوفر على هذا الـ ⁨%@⁩."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die virtuelle Maschine benötigt Metal 4, das dieses Gerät (%@) nicht unterstützt."
           }
         },
         "es" : {
@@ -4734,6 +5208,12 @@
             "value" : "بيانات الجهاز الافتراضي موجودة هنا، لكن إعداداته مفقودة. «إصلاح» يحتفظ بالبيانات ويكتب إعدادات جديدة."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Daten der virtuellen Maschine sind vorhanden, aber ihre Einstellungen fehlen. „Reparieren“ behält die Daten bei und erstellt neue Einstellungen."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4791,6 +5271,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "لا يمكن قراءة ملفات الجهاز الافتراضي كما هي، لذا لم تتم كتابة إعدادات جديدة. لم يتم تغيير أي شيء."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Dateien der virtuellen Maschine können in diesem Zustand nicht gelesen werden, daher wurden keine neuen Einstellungen erstellt. Es wurde nichts geändert."
           }
         },
         "es" : {
@@ -4852,6 +5338,12 @@
             "value" : "لا يمكن قراءة مجلد الجهاز الافتراضي حاليًا. لم يتم تغيير أي شيء."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Ordner der virtuellen Maschine kann momentan nicht gelesen werden. Es wurde nichts geändert."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4908,6 +5400,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "لا توجد مساحة تخزين كافية لإعداد الجهاز الافتراضي."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Es ist nicht genügend freier Speicherplatz vorhanden, um die virtuelle Maschine einzurichten."
           }
         },
         "es" : {
@@ -4967,6 +5465,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "يحتاج التثبيت إلى ⁨%2$@⁩ من المساحة المتوفرة، والمتوفر على هذا الـ ⁨%1$@⁩ هو ⁨%3$@⁩. يمكن تحرير مساحة من الإعدادات › عام › مساحة تخزين ⁨%4$@⁩."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zum Installieren werden %2$@ freier Speicherplatz benötigt, auf diesem Gerät (%1$@) sind %3$@ frei. Gib Speicherplatz unter Einstellungen › Allgemein › %4$@-Speicher frei."
           }
         },
         "en" : {
@@ -5033,6 +5537,12 @@
             "value" : "لا يوجد تطبيق في هذا الملف. يمكن اختيار ملف بصيغة ‎.apk أو ‎.apks أو ‎.xapk أو ‎.apkm."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Datei enthält keine App. Wähle eine .apk-, .apks-, .xapk- oder .apkm-Datei aus."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5089,6 +5599,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "هذا التطبيق غير مصمم لمعالجات ARM. يلزم اختيار إصدار ARM منه."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese App ist nicht für ARM-Prozessoren entwickelt. Wähle eine ARM-Version der App aus."
           }
         },
         "es" : {
@@ -5149,6 +5665,12 @@
             "value" : "هذه الحزمة مخصصة للنشر فقط. يمكن اختيار ملف بصيغة ‎.apk أو ‎.apks أو ‎.xapk أو ‎.apkm."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieses Bundle ist nur zum Veröffentlichen gedacht. Wähle eine .apk-, .apks-, .xapk- oder .apkm-Datei aus."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5205,6 +5727,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "لا تتضمن هذه النسخة من Andarium صورة نظام."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Kopie von Andarium enthält kein System."
           }
         },
         "es" : {
@@ -5266,6 +5794,12 @@
             "value" : "لا يوجد متسع للجهاز الافتراضي على هذا الجهاز بدون هذه الإمكانية. يتطلب تفعيلها حسابًا مدفوعًا في Apple Developer."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ohne diese Berechtigung hat dieses Gerät keinen Platz für die virtuelle Maschine. Um sie zu aktivieren, ist ein kostenpflichtiger Apple-Developer-Account erforderlich."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5322,6 +5856,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "هذا الملف تالف أو مشفر. يمكن تنزيله مرة أخرى أو اختيار ملف آخر."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Datei ist beschädigt oder verschlüsselt. Lade sie erneut oder wähle eine andere aus."
           }
         },
         "es" : {
@@ -5382,6 +5922,12 @@
             "value" : "هذا الملف تالف أو أجزاؤه غير متطابقة. يمكن تنزيله مرة أخرى أو اختيار ملف آخر."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Datei ist beschädigt oder ihre Teile passen nicht zusammen. Lade sie erneut oder wähle eine andere aus."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5438,6 +5984,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "هذا الملف مشفر. يمكن اختيار ملف غير مشفر."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Datei ist verschlüsselt. Wähle eine unverschlüsselte aus."
           }
         },
         "es" : {
@@ -5498,6 +6050,12 @@
             "value" : "هذا ليس تطبيقًا. يمكن اختيار ملف امتداده ‎.apk أو ‎.apks أو ‎.xapk أو ‎.apkm."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dies ist keine App. Wähle eine Datei mit der Endung .apk, .apks, .xapk oder .apkm aus."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5554,6 +6112,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "لا يمكن بدء هذا الجهاز الافتراضي"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese virtuelle Maschine kann nicht gestartet werden"
           }
         },
         "es" : {
@@ -5615,6 +6179,12 @@
             "value" : "تم إنشاء هذا الجهاز الافتراضي بإصدار سابق ولا يمكن لهذا الإصدار بدؤه. يمكن مسحه لإعداد جهاز جديد، أو نسخه أولًا إلى مكان آخر عبر تطبيق «الملفات»."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese virtuelle Maschine wurde mit einer früheren Version erstellt und kann mit dieser nicht gestartet werden. Lösche sie, um eine neue einzurichten, oder kopiere sie zuerst mit der App „Dateien“ an einen anderen Ort."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5672,6 +6242,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "إعدادات هذا الجهاز الافتراضي موجودة بالفعل."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Einstellungen dieser virtuellen Maschine sind bereits vorhanden."
           }
         },
         "es" : {
@@ -5733,6 +6309,12 @@
             "value" : "إعادة المحاولة"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erneut versuchen"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5786,6 +6368,12 @@
     "UDP" : {
       "localizations" : {
         "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "UDP"
+          }
+        },
+        "de" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "UDP"
@@ -5847,6 +6435,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "UDP %@ → %@"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "UDP %1$@ → %2$@"
           }
         },
         "en" : {
@@ -5911,6 +6505,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "‏UDP، من المنفذ ⁨%1$@⁩ إلى المنفذ ⁨%2$@⁩"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "UDP, von Port %1$@ an Port %2$@"
           }
         },
         "en" : {
@@ -5978,6 +6578,12 @@
             "value" : "انتهى تشغيل الجهاز الافتراضي: ⁨%@⁩"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Virtuelle Maschine beendet: %@"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6035,6 +6641,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "انتهى تشغيل الجهاز الافتراضي: ⁨%@⁩ بعد ⁨%@⁩"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Virtuelle Maschine nach %2$@ beendet: %1$@"
           }
         },
         "es" : {
@@ -6096,6 +6708,12 @@
             "value" : "تعذرت قراءة مجلد الجهاز الافتراضي"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ordner der virtuellen Maschine nicht lesbar"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6155,6 +6773,12 @@
             "value" : "جهاز افتراضي من إصدار سابق"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Virtuelle Maschine aus einer früheren Version"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6211,6 +6835,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ذاكرة الجهاز الافتراضي مرتفعة"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arbeitsspeicher hoch eingestellt"
           }
         },
         "es" : {
@@ -6272,6 +6902,12 @@
             "value" : "إعدادات الجهاز الافتراضي مفقودة"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Einstellungen der virtuellen Maschine fehlen"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6326,6 +6962,12 @@
       "comment" : "Graphics memory of the virtual machine (video RAM).",
       "localizations" : {
         "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VRAM"
+          }
+        },
+        "de" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "VRAM"
@@ -6389,6 +7031,12 @@
             "value" : "‏VRAM هي ذاكرة الرسومات، وهي منفصلة عن ذاكرة RAM الخاصة بالجهاز الافتراضي."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VRAM ist Grafikspeicher und getrennt vom RAM der virtuellen Maschine."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6445,6 +7093,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "في انتظار استئناف Android."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wartet, bis Android fortgesetzt wird."
           }
         },
         "es" : {
@@ -6506,6 +7160,12 @@
             "value" : "جارٍ كتابة إعدادات جديدة لبيانات الجهاز الافتراضي."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Neue Einstellungen für die Daten der virtuellen Maschine werden erstellt."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6564,6 +7224,12 @@
             "value" : "الحد الأقصى هو 16 إعادة توجيه."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Es sind bis zu 16 Weiterleitungen möglich."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6620,6 +7286,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "«⁨%1$@⁩» يعيد توجيه UDP بالفعل إلى المنفذ ⁨%2$@⁩ في Android."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "„%1$@“ leitet UDP bereits an Port %2$@ in Android weiter."
           }
         },
         "en" : {
@@ -6684,6 +7356,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "«⁨%1$@⁩» يستخدم المنفذ ⁨%3$@⁩ (⁨%2$@⁩) بالفعل على هذا الجهاز."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "„%1$@“ verwendet Port %3$@ (%2$@) auf diesem Gerät bereits."
           }
         },
         "en" : {

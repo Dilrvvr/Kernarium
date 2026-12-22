@@ -10,6 +10,12 @@
             "value" : "استمرار تشغيل الوسائط"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Medienwiedergabe fortsetzen"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -67,6 +73,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "تستمر الموسيقى والبودكاست الآن في التشغيل بعد مغادرة Andarium، مع عناصر تحكم في شاشة القفل وفي Dynamic Island. وهذا هو الخيار الافتراضي ضمن «الخلفية» في الرئيسية."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Musik und Podcasts laufen jetzt weiter, nachdem du Andarium verlassen hast, mit Steuerelementen auf dem Sperrbildschirm und in der Dynamic Island. Dies ist die Standardauswahl auf der Startseite unter „Hintergrund“."
           }
         },
         "es" : {
@@ -128,6 +140,12 @@
             "value" : "على iPhone وiPad، يمكن الآن أن يستمر Android في العمل داخل نافذة صغيرة أثناء استخدام تطبيقات أخرى. يمكن اختيار «صورة داخل الصورة» ضمن «الخلفية» في الرئيسية."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auf iPhone und iPad kann Android jetzt in einem kleinen Fenster weiterlaufen, während du andere Apps verwendest. Wähle auf der Startseite unter „Hintergrund“ die Option „Bild-in-Bild“ aus."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -185,6 +203,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "صورة داخل الصورة"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bild-in-Bild"
           }
         },
         "es" : {

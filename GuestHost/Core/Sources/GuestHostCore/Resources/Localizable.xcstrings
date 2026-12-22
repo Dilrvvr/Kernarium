@@ -10,6 +10,12 @@
             "value" : "صدر ⁨%@⁩ ⁨%@⁩. الإصدار المثبت لديك هو ⁨%@⁩."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ %@ ist verfügbar. Du hast %@."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -66,6 +72,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "التحقق من وجود تحديثات"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nach Updates suchen"
           }
         },
         "es" : {
@@ -126,6 +138,12 @@
             "value" : "يتحقق مرة في اليوم. لا يرسل أي بيانات للحساب أو المعرّفات أو الاستخدام."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sucht einmal täglich. Es werden weder Account noch Kennung oder Nutzungsdaten gesendet."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -182,6 +200,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "تم"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fertig"
           }
         },
         "es" : {
@@ -242,6 +266,12 @@
             "value" : "تنزيل ملف التطبيق"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "App-Datei laden"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -298,6 +328,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "تنزيل ملف التطبيق."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lade die App-Datei."
           }
         },
         "es" : {
@@ -358,6 +394,12 @@
             "value" : "الحصول على التحديث"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Update laden"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -414,6 +456,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "كيفية التحديث"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "So aktualisierst du"
           }
         },
         "es" : {
@@ -474,6 +522,12 @@
             "value" : "تثبيته بالتطبيق أو الكمبيوتر نفسه وباستخدام Apple ID نفسه كما في السابق."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Installiere sie mit derselben App oder demselben Computer und derselben Apple‑ID wie zuvor."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -530,6 +584,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "مثبت"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Installiert"
           }
         },
         "es" : {
@@ -591,6 +651,12 @@
             "value" : "لاحقًا"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Später"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -647,6 +713,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "فتح صفحة الإصدار"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Release-Seite öffnen"
           }
         },
         "es" : {
@@ -707,6 +779,12 @@
             "value" : "تاريخ الإصدار"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Veröffentlicht"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -763,6 +841,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "يتطلب"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erfordert"
           }
         },
         "es" : {
@@ -823,6 +907,12 @@
             "value" : "الحجم"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Größe"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -879,6 +969,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "تخطي هذا الإصدار"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Version überspringen"
           }
         },
         "es" : {
@@ -939,6 +1035,12 @@
             "value" : "يتوفر تحديث"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Update verfügbar"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -995,6 +1097,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "يتوفر تحديث"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Update verfügbar"
           }
         },
         "es" : {
@@ -1056,6 +1164,12 @@
             "value" : "التحديث عبر ⁨%@⁩"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mit %@ aktualisieren"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1114,6 +1228,12 @@
             "value" : "التحديثات"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Updates"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1170,6 +1290,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "للحفاظ على جهازك الافتراضي، يلزم استخدام Apple ID والتطبيق نفسيهما كما في السابق."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verwende dieselbe Apple‑ID und dieselbe App wie zuvor, um deine virtuelle Maschine zu behalten."
           }
         },
         "es" : {
@@ -1231,6 +1357,12 @@
             "value" : "الإصدار ⁨%@⁩"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Version %@"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1288,6 +1420,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "‏⁨iOS ⁨%@⁩⁩ أو أحدث"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS %@ oder neuer"
           }
         },
         "es" : {

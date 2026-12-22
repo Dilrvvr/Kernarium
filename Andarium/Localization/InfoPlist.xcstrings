@@ -9,6 +9,12 @@
             "value" : "Andarium"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -68,6 +74,12 @@
     "CFBundleName" : {
       "localizations" : {
         "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium"
+          }
+        },
+        "de" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium"
@@ -137,6 +149,12 @@
             "value" : "يستخدم Andarium الكاميرا فقط عند تشغيل «الكاميرا»، لتتمكن التطبيقات في الجهاز الافتراضي من استخدامها."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium verwendet die Kamera nur, wenn du „Kamera“ aktivierst, damit Apps in der virtuellen Maschine sie verwenden können."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -199,6 +217,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "يستخدم Andarium ميزة Face ID فقط عند تشغيل «Face ID في Android»، لتتمكن التطبيقات في الجهاز الافتراضي من التحقق من هويتك."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium verwendet Face ID nur, wenn du „Face ID in Android“ aktivierst, damit Apps in der virtuellen Maschine prüfen können, ob du es bist."
           }
         },
         "en" : {
@@ -265,6 +289,12 @@
             "value" : "تستخدم التطبيقات التي تعمل في Andarium هذا الإذن للاتصال بالأجهزة على شبكتك المحلية. الوصول إلى الإنترنت لا يتطلبه."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In Andarium laufende Apps verbinden sich darüber mit Geräten in deinem lokalen Netzwerk. Für den Internetzugriff ist dies nicht erforderlich."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -329,6 +359,12 @@
             "value" : "يشارك Andarium موقع هذا الجهاز فقط عند تشغيل «الموقع»، لتتمكن التطبيقات في الجهاز الافتراضي من استخدامه."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium teilt den Standort dieses Geräts nur, wenn du „Standort“ aktivierst, damit Apps in der virtuellen Maschine ihn verwenden können."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -391,6 +427,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "يسجّل Andarium الصوت من الميكروفون فقط عند تشغيل «الميكروفون»، لتتمكن التطبيقات في الجهاز الافتراضي من استخدامه."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium nimmt nur dann mit dem Mikrofon auf, wenn du „Mikrofon“ aktivierst, damit Apps in der virtuellen Maschine es verwenden können."
           }
         },
         "en" : {

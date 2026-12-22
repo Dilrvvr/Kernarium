@@ -10,6 +10,12 @@
             "value" : "متابعة المطور على ⁨%@⁩"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Entwicklungsteam auf %@ folgen"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",

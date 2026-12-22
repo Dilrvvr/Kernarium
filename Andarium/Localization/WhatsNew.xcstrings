@@ -10,6 +10,12 @@
             "value" : "120 Hz"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "120 Hz"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -67,6 +73,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "يتم الآن إنهاء تسجيل الكاميرا وحفظه عند مغادرة Andarium"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eine Kameraaufnahme wird jetzt beendet und gesichert, wenn du Andarium verlässt"
           }
         },
         "es" : {
@@ -128,6 +140,12 @@
             "value" : "عند تعذر البدء بسبب غياب إمكانية Increased Memory Limit، يتم الآن توضيح السبب وما يلزم فعله"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scheitert ein Start an der fehlenden Berechtigung „Increased Memory Limit“, zeigt Andarium dies jetzt an und erklärt, was zu tun ist"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -187,6 +205,12 @@
             "value" : "يمكن الآن لتطبيق وحدة طرفية على هذا الجهاز الاتصال بـ ADB عبر الشبكة"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eine Terminal-App auf diesem Gerät kann sich jetzt mit ADB über Netzwerk verbinden"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -241,6 +265,12 @@
       "extractionState" : "manual",
       "localizations" : {
         "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AOT"
+          }
+        },
+        "de" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "AOT"
@@ -305,6 +335,12 @@
             "value" : "إضافة إلى الشاشة الرئيسية"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zum Home-Bildschirm hinzufügen"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -362,6 +398,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "يتوفر Andarium الآن بالإسبانية أيضًا"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium gibt es jetzt auch auf Spanisch"
           }
         },
         "es" : {
@@ -423,6 +465,12 @@
             "value" : "يتبع Andarium الآن قارئ الشاشة الذي استخدمه Android آخر مرة، وليس TalkBack فقط"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium richtet sich jetzt nach dem zuletzt in Android verwendeten Screenreader, nicht nur nach TalkBack"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -482,6 +530,12 @@
             "value" : "يعمل Andarium الآن مع التعليق الصوتي. لسماع ما يظهر على شاشة Android، يمكن تشغيل TalkBack، قارئ الشاشة في Android، ضمن «تسهيلات الاستخدام»."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium funktioniert jetzt mit VoiceOver. Um den Bildschirm von Android zu hören, aktiviere unter „Bedienungshilfen“ den Android-Screenreader TalkBack."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -539,6 +593,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "يمكن الآن أن يستقبل Android رسالة نصية من كتابتك. عند اختيار «إرسال رسالة نصية…» في الإعدادات أثناء تشغيل Android، تصل الرسالة كرسالة واردة."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android kann jetzt eine Textnachricht empfangen, die du schreibst. Wähle in den Einstellungen „Textnachricht senden …“, während Android läuft, und sie kommt als eingehende Nachricht an."
           }
         },
         "es" : {
@@ -601,6 +661,12 @@
             "value" : "يمكن الآن أن يتحدث Android بأصوات هذا الجهاز. يمكن اختيار «iOS voices» في إعدادات تحويل النص إلى كلام في Android."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android kann jetzt mit den Stimmen dieses Geräts sprechen. Wähle in den Sprachausgabe-Einstellungen von Android „iOS voices“ aus."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -658,6 +724,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "يملأ Android الآن الشاشة بالكامل افتراضيًا. يمكن اختيار المساحة ضمن «العرض» في الرئيسية."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android füllt jetzt standardmäßig den ganzen Bildschirm. Wie viel davon genutzt wird, wählst du auf der Startseite unter „Anzeige“ aus."
           }
         },
         "es" : {
@@ -719,6 +791,12 @@
             "value" : "يخفض Android الآن معدل الإطارات فقط عندما ترتفع حرارة هذا الجهاز بشدة. وللإبقاء عليه حتى حينها، يمكن ضبط «عند ارتفاع الحرارة» على «معدل الإطارات الكامل» ضمن «الأداء»."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android verringert die Bildrate jetzt nur noch, wenn dieses Gerät sehr heiß ist. Um sie auch dann beizubehalten, stelle „Bei Hitze“ unter „Leistung“ auf „Volle Bildrate“."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -776,6 +854,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "يبدأ Android بشكل أسرع"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android startet schneller"
           }
         },
         "es" : {
@@ -838,6 +922,12 @@
             "value" : "مستوى التحديث الأمني في Android هو الآن 1 نوفمبر 2026."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Android-Sicherheitsupdate ist jetzt auf dem Stand vom 1. November 2026."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -897,6 +987,12 @@
             "value" : "تعمل مكتبات نظام Android الآن من شيفرة مترجمة مسبقًا، لذا يعمل Android بشكل أسرع."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Systembibliotheken von Android verwenden jetzt vorab übersetzten Code, dadurch läuft Android schneller."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -954,6 +1050,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Apple Pencil"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Pencil"
           }
         },
         "es" : {
@@ -1016,6 +1118,12 @@
             "value" : "أصبح فتح التطبيقات أسرع بنسبة تصل إلى 20% مقارنة بالإصدار 1.2."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apps werden bis zu 20 % schneller geöffnet als in 1.2."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1073,6 +1181,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "يمكن الآن تشغيل التطبيقات المسموح لها في Magisk بصلاحيات Root. عند تشغيل «صلاحيات Root» في الرئيسية، يتم تثبيت تطبيق Magisk الرسمي عند البدء التالي."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apps, denen du es in Magisk erlaubst, können jetzt als Root ausgeführt werden. Aktiviere „Root-Zugriff“ auf der Startseite. Beim nächsten Start wird dann die offizielle Magisk-App installiert."
           }
         },
         "es" : {
@@ -1134,6 +1248,12 @@
             "value" : "يمكن استعراض التخزين الداخلي للجهاز الافتراضي، واستيراد الملفات والمجلدات أو تصديرها."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Durchsuche den internen Speicher der virtuellen Maschine und importiere oder exportiere Dateien und Ordner."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1191,6 +1311,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "الكاميرا"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kamera"
           }
         },
         "es" : {
@@ -1252,6 +1378,12 @@
             "value" : "الحافظة"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zwischenablage"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1309,6 +1441,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "العرض"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anzeige"
           }
         },
         "es" : {
@@ -1370,6 +1508,12 @@
             "value" : "يمكن مراسلة المطور بالبريد الإلكتروني من قائمة «معلومات» في الرئيسية، أو من الإعدادات أثناء تشغيل الجهاز الافتراضي، مع إرفاق لقطات شاشة وتقرير أخطاء عند الرغبة."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schreibe dem Entwicklungsteam eine E-Mail, wenn du möchtest mit Bildschirmfotos und einem Fehlerbericht. Das geht im Menü „Info“ auf der Startseite oder in den Einstellungen, während die virtuelle Maschine läuft."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1427,6 +1571,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "مستعرض الملفات"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dateibrowser"
           }
         },
         "es" : {
@@ -1488,6 +1638,12 @@
             "value" : "تم إصلاح تعذر بدء الرسومات ثلاثية الأبعاد في التطبيقات التي تشغل برامج الكمبيوتر"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Problem behoben, durch das die 3D-Grafik in Apps zum Ausführen von PC-Programmen nicht startete"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1545,6 +1701,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "تم إصلاح إغلاق Andarium المفاجئ عند تثبيت APK كبير جدًا"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Problem behoben, durch das Andarium beim Installieren einer sehr großen APK beendet wurde"
           }
         },
         "es" : {
@@ -1606,6 +1768,12 @@
             "value" : "تم إصلاح تعذر بدء Android على بعض الأجهزة التي تعمل بنظام iOS 26"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Problem behoben, durch das Android auf einigen Geräten mit iOS 26 nicht startete"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1663,6 +1831,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "تم إصلاح فقدان Android للموقع بينما يبقى هذا الجهاز ثابتًا"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Problem behoben, durch das Android den Standort verlor, wenn dieses Gerät nicht bewegt wurde"
           }
         },
         "es" : {
@@ -1724,6 +1898,12 @@
             "value" : "تم إصلاح تعطل عند إغلاق اتصال بالشبكة فجأة"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Absturz beim plötzlichen Schließen einer Netzwerkverbindung behoben"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1781,6 +1961,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "تم إصلاح تعطل عند العودة إلى Andarium من الخلفية"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Absturz beim Zurückkehren zu Andarium aus dem Hintergrund behoben"
           }
         },
         "es" : {
@@ -1842,6 +2028,12 @@
             "value" : "تم إصلاح تعطل عند استخدام الجيروسكوب"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Absturz bei Verwendung des Gyroskops behoben"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1899,6 +2091,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "تم إصلاح فقدان التطبيقات والملفات المضافة قبيل إغلاق Andarium في بعض الأحيان"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Problem behoben, durch das kurz vor dem Schließen von Andarium hinzugefügte Apps und Dateien manchmal verloren gingen"
           }
         },
         "es" : {
@@ -1960,6 +2158,12 @@
             "value" : "تم إصلاح تعذر وصول التطبيقات إلى الخوادم لبعض الوقت بعد عودة الشبكة"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Problem behoben, durch das Apps eine Zeit lang keine Server erreichten, nachdem das Netzwerk wieder verfügbar war"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2017,6 +2221,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "تم إصلاح عدم ظهور التطبيقات المثبتة عبر «تثبيت APK» على الشاشة الرئيسية في Android"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Problem behoben, durch das mit „APK installieren“ installierte Apps nicht auf dem Startbildschirm von Android erschienen"
           }
         },
         "es" : {
@@ -2078,6 +2288,12 @@
             "value" : "تم إصلاح توقف استجابة الاتصالات بعد انتقال هذا الجهاز من Wi‑Fi إلى البيانات الخلوية"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Problem behoben, durch das Verbindungen hängen blieben, wenn dieses Gerät vom WLAN zu mobilen Daten wechselte"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2135,6 +2351,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "تم إصلاح حالات تعطل في بعض الألعاب والتطبيقات ثلاثية الأبعاد"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abstürze in einigen 3D-Spielen und -Apps behoben"
           }
         },
         "es" : {
@@ -2196,6 +2418,12 @@
             "value" : "تم إصلاح فشل مسح الوجه في بعض التطبيقات التي تستخدم الكاميرا الأمامية"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Problem behoben, durch das Gesichtsscans in einigen Apps fehlschlugen, die die Frontkamera verwenden"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2253,6 +2481,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "تم إصلاح ارتفاع استخدام CPU والحرارة بعد انقطاع اتصال الشبكة"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hohe CPU-Auslastung und Erwärmung nach dem Abbruch einer Netzwerkverbindung behoben"
           }
         },
         "es" : {
@@ -2314,6 +2548,12 @@
             "value" : "تم إصلاح المزيد من حالات التعطل في الألعاب والتطبيقات ثلاثية الأبعاد"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Weitere Abstürze in 3D-Spielen und -Apps behoben"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2371,6 +2611,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "تم إصلاح إغلاق بعض تطبيقات 32 بت فور فتحها"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Problem behoben, durch das einige 32-Bit-Apps sofort nach dem Öffnen geschlossen wurden"
           }
         },
         "es" : {
@@ -2432,6 +2678,12 @@
             "value" : "تم إصلاح إعادة تشغيل الصوت بعد توقف قصير"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Problem behoben, durch das der Ton nach einer kurzen Unterbrechung neu begann"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2489,6 +2741,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "تم إصلاح تجمد معاينة الكاميرا بعد التقاط صورة"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Problem behoben, durch das die Kameravorschau nach der Aufnahme eines Fotos einfror"
           }
         },
         "es" : {
@@ -2550,6 +2808,12 @@
             "value" : "تم إصلاح تأخر معاينة الكاميرا في وضع الفيديو"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Problem behoben, durch das die Kameravorschau im Videomodus hinterherhinkte"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2607,6 +2871,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "تم إصلاح غياب الصوت في بداية تسجيل الفيديو"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Problem behoben, durch das am Anfang einer Videoaufnahme der Ton fehlte"
           }
         },
         "es" : {
@@ -2668,6 +2938,12 @@
             "value" : "تم إصلاح توقف الجهاز الافتراضي بشكل غير متوقع على كثير من أجهزة iPhone"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Absturz der virtuellen Maschine auf vielen iPhones behoben"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2725,6 +3001,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "تم إصلاح تعذر بدء الجهاز الافتراضي مع أكثر من ⁨4 GiB⁩ من RAM"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Problem behoben, durch das die virtuelle Maschine mit mehr als 4 GiB RAM nicht startete"
           }
         },
         "es" : {
@@ -2786,6 +3068,12 @@
             "value" : "تم إصلاح انقطاع Wi‑Fi في الجهاز الافتراضي لوقت قصير عند العودة إلى Andarium"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Problem behoben, durch das das WLAN der virtuellen Maschine bei der Rückkehr zu Andarium kurz ausfiel"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2843,6 +3131,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "تم إصلاح عدم إعادة اتصال Wi‑Fi في الجهاز الافتراضي بعد انقطاعه"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Problem behoben, durch das das WLAN der virtuellen Maschine nach einem Ausfall nicht wieder verbunden wurde"
           }
         },
         "es" : {
@@ -2904,6 +3198,12 @@
             "value" : "إصلاحات وتحسينات"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fehlerbehebungen und Verbesserungen"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2961,6 +3261,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "معدل الإطارات عند ارتفاع الحرارة"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bildrate bei Hitze"
           }
         },
         "es" : {
@@ -3022,6 +3328,12 @@
             "value" : "الحس اللمسي"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Haptik"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3079,6 +3391,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "تعرض الرئيسية الآن تحذيرًا عند تثبيت Andarium من دون إمكانية Increased Memory Limit"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Startseite warnt jetzt, wenn Andarium ohne die Berechtigung „Increased Memory Limit“ installiert wurde"
           }
         },
         "es" : {
@@ -3140,6 +3458,12 @@
             "value" : "عند تعطل تطبيق مصمم لإصدار من Android أقدم من 4.0، يمكن تشغيل «التوافق مع التطبيقات القديمة» لهذا التطبيق. عندها يشغل Android التطبيق بطريقة أقرب إلى الإصدارات الأقدم."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wenn eine App abstürzt, die für eine Android-Version vor 4.0 entwickelt wurde, aktiviere „Kompatibilität für alte Apps“ für sie. Android führt diese App dann eher so aus, wie es ältere Versionen getan haben."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3197,6 +3521,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "تثبيت تطبيقات Android الأقدم"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ältere Android-Apps installieren"
           }
         },
         "es" : {
@@ -3258,6 +3588,12 @@
             "value" : "يمكن الاحتفاظ بعدة أنظمة Android على جهاز واحد، لكل بيئة تطبيقاتها وحساباتها وملفاتها. يمكن إنشاء البيئات واختيارها ضمن «البيئات» في الرئيسية، حيث توجد لقطاتك أيضًا."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nutze mehrere Androids auf einem Gerät, jedes Profil mit eigenen Apps, Accounts und Dateien. Erstelle und wähle Profile auf der Startseite unter „Profile“, wo sich auch deine Snapshots befinden."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3315,6 +3651,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "لوحة المفاتيح والماوس وأذرع التحكم"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tastatur, Maus und Controller"
           }
         },
         "es" : {
@@ -3376,6 +3718,12 @@
             "value" : "الموقع"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Standort"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3433,6 +3781,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "المزيد من الإصلاحات"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Weitere Fehlerbehebungen"
           }
         },
         "es" : {
@@ -3494,6 +3848,12 @@
             "value" : "ذاكرة أكبر"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mehr Arbeitsspeicher"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3551,6 +3911,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "التوافق مع التطبيقات القديمة"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kompatibilität für alte Apps"
           }
         },
         "es" : {
@@ -3612,6 +3978,12 @@
             "value" : "في الرئيسية، يمكن اختيار دقة شاشة الجهاز الافتراضي، حتى الدقة الأصلية لشاشتك."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wähle auf der Startseite die Auflösung für die Anzeige der virtuellen Maschine aus, bis zur nativen Auflösung deines Bildschirms."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3669,6 +4041,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "على iPhone أو iPad يدعم ProMotion، يمكن الآن أن يعمل Android بمعدل ⁨120 Hz⁩ لحركة أكثر سلاسة، مع استهلاك أكبر للبطارية. ويبقى هذا الخيار معطلًا حتى تشغيله ضمن «العرض» في الرئيسية."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auf einem iPhone oder iPad mit ProMotion kann Android jetzt für flüssigere Bewegungen mit 120 Hz laufen, verbraucht dabei aber mehr Batterieladung. Dies ist deaktiviert, bis du es auf der Startseite unter „Anzeige“ aktivierst."
           }
         },
         "es" : {
@@ -3730,6 +4108,12 @@
             "value" : "على الأجهزة التي تتيح ذلك، يمكن الآن أن تتجاوز ذاكرة RAM الخاصة بالجهاز الافتراضي ⁨4 GiB⁩."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auf Geräten, die es zulassen, kann der RAM der virtuellen Maschine jetzt mehr als 4 GiB betragen."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3787,6 +4171,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "على iPad، يعمل Apple Pencil الآن في Android كقلم رقمي، مع دعم الضغط والإمالة."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auf dem iPad funktioniert der Apple Pencil jetzt in Android als Eingabestift, mit Druck und Neigung."
           }
         },
         "es" : {
@@ -3848,6 +4238,12 @@
             "value" : "على iPad، يدور التطبيق بالكامل الآن مع الجهاز، حتى أثناء تشغيل الجهاز الافتراضي."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auf dem iPad dreht sich jetzt die gesamte App mit dem Gerät, auch während die virtuelle Maschine läuft."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3907,6 +4303,12 @@
             "value" : "على iPhone وiPad بنظام iOS 27، يمكن وضع أيقونة تطبيق Android على الشاشة الرئيسية، وفتح التطبيق منها أو من الاختصارات أو باستخدام Siri."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lege auf iPhone und iPad mit iOS 27 das Symbol einer Android-App auf dem Home-Bildschirm ab und öffne die App von dort, aus „Kurzbefehle“ oder mit Siri."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3964,6 +4366,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "على iPhone، يتم الآن تشغيل اهتزاز الجهاز الافتراضي عبر Taptic Engine. يمكن إيقافه ضمن «الإمكانيات» في الرئيسية."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auf dem iPhone wird die Vibration der virtuellen Maschine jetzt mit der Taptic Engine wiedergegeben. Du kannst sie auf der Startseite unter „Gerätefunktionen“ deaktivieren."
           }
         },
         "es" : {
@@ -4026,6 +4434,12 @@
             "value" : "الأداء"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Leistung"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4083,6 +4497,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "إعادة توجيه المنافذ"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Portweiterleitung"
           }
         },
         "es" : {
@@ -4144,6 +4564,12 @@
             "value" : "البيئات"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Profile"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4201,6 +4627,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "يمكن الوصول إلى خادم يعمل في Android من هذا الجهاز، أو من أجهزة أخرى عند السماح بذلك. يمكن اختيار «إعادة توجيه المنافذ» ضمن «المطور»."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erreiche einen Server, der in Android läuft, von diesem Gerät aus oder, wenn du es erlaubst, auch von anderen Geräten. Wähle „Portweiterleitung“ unter „Entwicklung“ aus."
           }
         },
         "es" : {
@@ -4262,6 +4694,12 @@
             "value" : "تقليل حالات التقطع وانقطاع الصوت تحت الحمل العالي"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Weniger Ruckler und Tonaussetzer unter Last"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4319,6 +4757,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "الدقة"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auflösung"
           }
         },
         "es" : {
@@ -4380,6 +4824,12 @@
             "value" : "أصبحت الدقة ومنطقة الشاشة معًا ضمن «العرض» في الرئيسية، وكذلك خيار ⁨120 Hz⁩ على iPhone أو iPad يدعم ProMotion."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auflösung und Bildschirmbereich befinden sich jetzt zusammen auf der Startseite unter „Anzeige“, ebenso 120 Hz auf einem iPhone oder iPad mit ProMotion."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4437,6 +4887,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "صلاحيات Root"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Root-Zugriff"
           }
         },
         "es" : {
@@ -4498,6 +4954,12 @@
             "value" : "التدوير على iPad"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Drehung auf dem iPad"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4557,6 +5019,12 @@
             "value" : "يمكن حفظ بيانات الجهاز الافتراضي واستعادتها لاحقًا من الرئيسية."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sichere auf der Startseite die Daten der virtuellen Maschine und stelle sie später wieder her."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4614,6 +5082,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "منطقة الشاشة"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bildschirmbereich"
           }
         },
         "es" : {
@@ -4676,6 +5150,12 @@
             "value" : "التحديث الأمني"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sicherheitsupdate"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4735,6 +5215,12 @@
             "value" : "إرسال ملاحظات"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Feedback senden"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4792,6 +5278,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "يمكن إرسال النص المنسوخ على هذا الجهاز إلى حافظة Android بلمسة واحدة."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sende Text, den du auf diesem Gerät kopierst, mit einem Tippen an die Zwischenablage von Android."
           }
         },
         "es" : {
@@ -4854,6 +5346,12 @@
             "value" : "يمكن مشاركة موقع هذا الجهاز مع الجهاز الافتراضي. وهذه الميزة معطلة حتى تشغيلها ضمن «الإمكانيات» في الرئيسية."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Teile den Standort dieses Geräts mit der virtuellen Maschine. Dies ist deaktiviert, bis du es auf der Startseite unter „Gerätefunktionen“ aktivierst."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4911,6 +5409,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "اللقطات"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Snapshots"
           }
         },
         "es" : {
@@ -4972,6 +5476,12 @@
             "value" : "إصلاحات الاستقرار"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Behobene Stabilitätsprobleme"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5031,6 +5541,12 @@
             "value" : "الرسائل النصية"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Textnachrichten"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5088,6 +5604,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "يمكن الآن أن تصل الرسائل النصية من كتابتك بأسماء مرسلين أكثر"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Für Textnachrichten, die du schreibst, sind jetzt mehr Absendernamen möglich"
           }
         },
         "es" : {
@@ -5150,6 +5672,12 @@
             "value" : "تحويل النص إلى كلام"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sprachausgabe"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5207,6 +5735,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "تتلاشى الأزرار الجانبية الآن عند عدم استخدامها، ويمكن ضبط مقدار ذلك من الإعدادات"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Randtasten verblassen jetzt bei Inaktivität; in den Einstellungen legst du fest, wie stark"
           }
         },
         "es" : {
@@ -5268,6 +5802,12 @@
             "value" : "إشعار التحديث"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hinweis auf Updates"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5325,6 +5865,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "يمكن استخدام «تثبيت APK» لتثبيت تطبيق مصمم لإصدار أقدم بكثير من Android. ويحذر Andarium أولًا من أن التطبيق قد لا يعمل بشكل صحيح."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Installiere mit „APK installieren“ eine App, die für eine viel ältere Android-Version entwickelt wurde. Andarium warnt dich zuerst, dass die App eventuell nicht richtig funktioniert."
           }
         },
         "es" : {
@@ -5386,6 +5932,12 @@
             "value" : "يمكن استخدام لوحة مفاتيح خارجية وأذرع تحكم بالألعاب مع الجهاز الافتراضي، وعلى iPad الماوس أو لوحة التعقب أيضًا."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verwende eine Hardwaretastatur und Spielecontroller mit der virtuellen Maschine, auf dem iPad auch eine Maus oder ein Trackpad."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5443,6 +5995,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "يمكن استخدام كاميرات هذا الجهاز داخل الجهاز الافتراضي. وهذه الميزة معطلة حتى تشغيلها ضمن «الإمكانيات» في الرئيسية."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verwende die Kameras dieses Geräts in der virtuellen Maschine. Dies ist deaktiviert, bis du es auf der Startseite unter „Gerätefunktionen“ aktivierst."
           }
         },
         "es" : {
@@ -5504,6 +6062,12 @@
             "value" : "تعمل فيديوهات VP9 الآن باستخدام وحدة فك الترميز العتادية في هذا الجهاز"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VP9-Videos werden jetzt mit dem Hardware-Decoder dieses Geräts wiedergegeben"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5561,6 +6125,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "التعليق الصوتي وTalkBack"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VoiceOver und TalkBack"
           }
         },
         "es" : {
@@ -5622,6 +6192,12 @@
             "value" : "عندما يطلب Android الموقع بينما «الموقع» معطل، يظهر إشعار يتيح تشغيله"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wenn Android den Standort anfordert, während „Standort“ deaktiviert ist, bietet ein Hinweis an, die Option zu aktivieren"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5679,6 +6255,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "عند صدور إصدار أحدث من Andarium، تعرض الرئيسية إشعارًا بذلك مع طريقة التحديث. يتم التحقق مرة واحدة يوميًا، ويمكن إيقاف ذلك من «معلومات»."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wenn eine neuere Version von Andarium verfügbar ist, informiert dich die Startseite und zeigt, wie du aktualisierst. Es wird einmal täglich gesucht. Du kannst dies unter „Info“ deaktivieren."
           }
         },
         "es" : {
@@ -5740,6 +6322,12 @@
             "value" : "عند تشغيل التعليق الصوتي، تملأ الإعدادات الشاشة الآن"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wenn VoiceOver aktiviert ist, füllen die Einstellungen jetzt den Bildschirm"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5797,6 +6385,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "عند تشغيل «صلاحيات Root»، يمكن من الرئيسية بدء Android في الوضع الآمن وإعادة تثبيت تطبيق Magisk"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wenn der Root-Zugriff aktiviert ist, kannst du auf der Startseite Android im abgesicherten Modus starten und die Magisk-App neu installieren"
           }
         },
         "es" : {

@@ -254,6 +254,7 @@ final class VirtualMachinesUITests: XCTestCase {
         ["ru", "ru_RU"],
         ["tr", "tr_TR"],
         ["uk", "uk_UA"],
+        ["de", "de_DE"],
     ]
 
     @MainActor
