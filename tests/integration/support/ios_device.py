@@ -208,13 +208,30 @@ class DeviceLog:
             stdin=subprocess.DEVNULL,
             env=env,
         )
-        assert process.stdout is not None
-        self.reader = threading.Thread(
-            target=self.copy,
-            args=(process.stdout,),
-            daemon=True,
-        )
-        self.reader.start()
+        try:
+            assert process.stdout is not None
+            reader = threading.Thread(
+                target=self.copy,
+                args=(process.stdout,),
+                daemon=True,
+            )
+            reader.start()
+        except BaseException:
+            self.reader = None
+            if process.stdout is not None:
+                try:
+                    process.stdout.close()
+                except OSError:
+                    pass
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
+            raise
+        self.reader = reader
         return process
 
     def copy(self, source: IO[bytes]) -> None:
