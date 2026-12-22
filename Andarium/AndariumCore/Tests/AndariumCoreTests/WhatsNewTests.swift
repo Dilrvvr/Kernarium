@@ -472,8 +472,10 @@ struct WhatsNewCatalogTests {
         // decoding them proves.
         let named = releases.flatMap(\.entries).compactMap(\.requirement)
         #expect(named.contains { $0.device == .pad })
-        // The entry about a feature that only some devices show.
-        #expect(Set(named.compactMap(\.feature)) == Set(WhatsNewFeature.allCases))
+        // The entry about a feature that only some devices show. Every feature
+        // has one but those of 1.4, whose words are not in the notes yet.
+        let unwritten: Set<WhatsNewFeature> = [.faceID, .wideColor, .keyBar]
+        #expect(Set(named.compactMap(\.feature)) == Set(WhatsNewFeature.allCases).subtracting(unwritten))
     }
 
     /// The file of every build holds no word of the JIT: a build without the
@@ -580,8 +582,8 @@ struct WhatsNewCatalogTests {
     /// Notes and the code that reads them ship in one build, so a device the
     /// code does not know cannot come from a newer build. It is a mistake in
     /// the notes, caught by the test that reads the bundled file: the notes are
-    /// refused whole, as for any field the code does not know, and the entries
-    /// beside it are not announced either.
+    /// refused whole, as for any field the code does not know. (The application
+    /// leaves out that entry alone: `WhatsNewConditionTests`.)
     @Test func aDeviceTheCodeDoesNotKnowRefusesTheNotes() {
         for device in [#""watch""#, #""Pad""#, #""""#, "3", "null", #"["pad"]"#] {
             #expect(throws: (any Error).self, "\(device)") {
@@ -817,6 +819,177 @@ struct WhatsNewCatalogTests {
         #expect(throws: (any Error).self) {
             try WhatsNewCatalog.decode(
                 base, additions: [Data(#"[{"build": 6, "later": "a", "entries": []}]"#.utf8)])
+        }
+    }
+}
+
+/// The conditions an entry names by feature, and what the notes do with a name
+/// this build does not have.
+struct WhatsNewConditionTests {
+    /// One release of three entries, the middle one with `requirement`.
+    private func notes(_ requirement: String, build: Int = 6) -> String {
+        func entry(_ id: String, _ more: String = "") -> String {
+            #"{"id": "\#(id)", "title": "T\#(id)", "text": "T", "symbol": "star"\#(more)}"#
+        }
+        let entries = [entry("a"), entry("b", #", "requirement": \#(requirement)"#), entry("c")]
+        return #"{"build": \#(build), "version": "v", "entries": [\#(entries.joined(separator: ", "))]}"#
+    }
+
+    private func decode(_ json: String, leavingOutUnknown: Bool = false) throws -> [WhatsNewRelease] {
+        try WhatsNewCatalog.decode(Data(json.utf8), leavingOutUnknown: leavingOutUnknown)
+    }
+
+    private func ids(_ releases: [WhatsNewRelease]) -> [[String]] {
+        releases.map { $0.entries.map(\.id) }
+    }
+
+    /// The conditions of 1.4 are written by name, shown only by their own
+    /// answer, and decide neither a launch's offer nor Info's history.
+    @Test(arguments: [
+        ("faceID", WhatsNewFeature.faceID), ("wideColor", .wideColor), ("keyBar", .keyBar),
+    ])
+    func aConditionOfADeviceHidesItsEntryFromTheNoteAlone(word: String, feature: WhatsNewFeature) throws {
+        let releases = try decode("[\(notes(#"{"feature": "\#(word)"}"#))]")
+        let requirement = try #require(releases.first?.entries[1].requirement)
+        #expect(requirement == WhatsNewRequirement(feature: feature))
+        // On and off, by the feature's own answer and no other's.
+        #expect(requirement.isShown(by: { $0 == feature }))
+        #expect(!requirement.isShown(by: { $0 != feature }))
+        // A launch keeps it on every kind of device, and Info lists it even where the answer is no.
+        for host in [iPhone, iPhoneWithoutHaptics, iPad, mac] { #expect(requirement.isMet(by: host, vCPUs: 6)) }
+        #expect(!feature.decidedByBuild)
+        #expect(requirement.isListed(by: { _ in false }))
+    }
+
+    /// A feature, a device or a field the code does not have: the read of the
+    /// bundled files' tests, which is the default, refuses the notes and names
+    /// what it does not know.
+    @Test(arguments: [
+        (#"{"feature": "telepathy"}"#, "telepathy"),
+        (#"{"feature": "wideColour"}"#, "wideColour"),
+        (#"{"device": "watch"}"#, "watch"),
+        (#"{"diskGiB": 8}"#, "diskGiB"),
+        (#"{"device": "pad", "diskGiB": 8}"#, "diskGiB"),
+        (#"{"feature": "telepathy", "compass": true}"#, "telepathy"),
+    ])
+    func anUnknownConditionRefusesTheNotesByDefault(requirement: String, name: String) {
+        #expect(throws: WhatsNewCatalog.Problem.unknownRequirement(entry: "b", name: name)) {
+            try decode("[\(notes(requirement))]")
+        }
+    }
+
+    /// The application's read leaves out that entry alone, so it is not shown
+    /// without what it meant, and the rest of the notes stay.
+    @Test(arguments: [
+        #"{"feature": "telepathy"}"#, #"{"feature": ""}"#, #"{"device": "watch"}"#, #"{"diskGiB": 8}"#,
+        #"{"device": "pad", "diskGiB": 8}"#, #"{"feature": "telepathy", "compass": true}"#,
+    ])
+    func theApplicationsReadLeavesOutOnlyTheEntryWithAnUnknownCondition(requirement: String) throws {
+        #expect(ids(try decode("[\(notes(requirement))]", leavingOutUnknown: true)) == [["a", "c"]])
+    }
+
+    /// A condition the build knows is read as it is by either read.
+    @Test func aKnownConditionIsKeptByTheApplicationsRead() throws {
+        let releases = try decode("[\(notes(#"{"feature": "keyBar"}"#))]", leavingOutUnknown: true)
+        #expect(ids(releases) == [["a", "b", "c"]])
+        #expect(releases.first?.entries[1].requirement == WhatsNewRequirement(feature: .keyBar))
+    }
+
+    /// A release with nothing else goes with its entry; a release the notes
+    /// write with no entry is still refused.
+    @Test func aReleaseLeftEmptyIsLeftOutAndTheOthersStay() throws {
+        let only =
+            #"{"build": 7, "version": "v", "entries": [{"id": "z", "title": "Z", "text": "T", "symbol": "star", "requirement": {"feature": "telepathy"}}]}"#
+        #expect(
+            ids(try decode("[\(only), \(notes(#"{"device": "pad"}"#))]", leavingOutUnknown: true)) == [["a", "b", "c"]])
+        #expect(try decode("[\(only)]", leavingOutUnknown: true).isEmpty)
+        #expect(throws: WhatsNewCatalog.Problem.emptyRelease(build: 7)) {
+            try decode(#"[{"build": 7, "version": "v", "entries": []}]"#, leavingOutUnknown: true)
+        }
+    }
+
+    /// Leaving out is for names alone: a value that is a mistake refuses the
+    /// notes in the application too.
+    @Test(arguments: [
+        "{}", #"{"feature": null}"#, #"{"feature": 3}"#, #"{"feature": ["keyBar"]}"#, #"{"device": null}"#,
+        #"{"memoryAboveMiB": null}"#, #"{"compass": false}"#, #"{"diskGiB": 8, "camera": false}"#,
+    ])
+    func aMistakeInAValueRefusesTheNotesInTheApplicationToo(requirement: String) {
+        #expect(throws: DecodingError.self) { try decode("[\(notes(requirement))]", leavingOutUnknown: true) }
+    }
+
+    @Test func theOtherChecksOfTheNotesHoldInTheApplicationToo() {
+        #expect(throws: WhatsNewCatalog.Problem.duplicateEntry("a")) {
+            try decode(
+                "[\(notes(#"{"device": "pad"}"#)), \(notes(#"{"device": "pad"}"#, build: 7))]", leavingOutUnknown: true)
+        }
+        #expect(throws: DecodingError.self) {
+            try decode(#"[{"build": 6, "version": "v", "later": 1, "entries": []}]"#, leavingOutUnknown: true)
+        }
+    }
+
+    // MARK: The additions
+
+    private func addition(_ place: String, _ entries: [(id: String, title: String, requirement: String?)]) -> Data {
+        let listed = entries.map { entry in
+            let more = entry.requirement.map { #", "requirement": \#($0)"# } ?? ""
+            return #"{"id": "\#(entry.id)", "title": "\#(entry.title)", "text": "T", "symbol": "bolt"\#(more)}"#
+        }
+        return Data(#"[{"build": 6, \#(place) "entries": [\#(listed.joined(separator: ", "))]}]"#.utf8)
+    }
+
+    private func titles(_ addition: Data, to base: String) throws -> [String] {
+        let releases = try WhatsNewCatalog.decode(Data(base.utf8), additions: [addition], leavingOutUnknown: true)
+        return releases.flatMap { $0.entries.map(\.title) }
+    }
+
+    /// An addition that takes an entry's place with nothing the build can read
+    /// takes nobody's: the entry stays as the notes of every build write it.
+    @Test func anAdditionTheBuildCannotReadTakesNoEntrysPlace() throws {
+        let base = "[\(notes(#"{"device": "pad"}"#))]"
+        let unknown = #"{"feature": "telepathy"}"#
+        #expect(try titles(addition(#""replaces": "b","#, [("b", "N", unknown)]), to: base) == ["Ta", "Tb", "Tc"])
+        #expect(
+            try titles(addition(#""replaces": "b","#, [("b", "N", unknown), ("d", "D", nil)]), to: base)
+                == ["Ta", "D", "Tc"])
+        #expect(try titles(addition(#""after": "a","#, [("d", "D", unknown)]), to: base) == ["Ta", "Tb", "Tc"])
+        // The default read refuses an addition's unknown name as it does the notes'.
+        #expect(throws: WhatsNewCatalog.Problem.unknownRequirement(entry: "d", name: "telepathy")) {
+            try WhatsNewCatalog.decode(Data(base.utf8), additions: [addition(#""after": "a","#, [("d", "D", unknown)])])
+        }
+    }
+
+    /// An entry left out still has its place: what an addition sets after it
+    /// lands there, and what takes its place takes it.
+    @Test func anAdditionMayNameAnEntryThatIsLeftOut() throws {
+        let base = "[\(notes(#"{"feature": "telepathy"}"#))]"
+        #expect(try titles(addition(#""after": "b","#, [("d", "D", nil)]), to: base) == ["Ta", "D", "Tc"])
+        #expect(try titles(addition(#""replaces": "b","#, [("b", "N", nil)]), to: base) == ["Ta", "N", "Tc"])
+    }
+
+    /// The JIT's words take the place of an entry under an id new in its
+    /// release, which the release before words under an id of its own.
+    @Test func aBuildWithAFeatureReplacesAnEntryWhoseIdIsNewInItsRelease() throws {
+        func release(_ build: Int, _ id: String) -> String {
+            #"{"build": \#(build), "version": "v", "entries": [{"id": "\#(id)", "title": "Performance", "text": "old \#(build)", "symbol": "star"}]}"#
+        }
+        func jit(_ build: Int, _ id: String, as written: String) -> String {
+            #"{"build": \#(build), "replaces": "\#(id)", "entries": [{"id": "\#(written)", "title": "Performance", "text": "JIT \#(build)", "symbol": "star"}]}"#
+        }
+        let base = Data("[\(release(23, "performance-1-4")), \(release(20, "performance"))]".utf8)
+        func decode(_ additions: String) throws -> [WhatsNewRelease] {
+            try WhatsNewCatalog.decode(base, additions: [Data("[\(additions)]".utf8)])
+        }
+        let both = try decode(
+            "\(jit(20, "performance", as: "performance")), \(jit(23, "performance-1-4", as: "performance-1-4"))")
+        #expect(both.map { $0.entries.map(\.id) } == [["performance-1-4"], ["performance"]])
+        #expect(both.map { $0.entries.map(\.text) } == [["JIT 23"], ["JIT 20"]])
+        // The new release has no entry under the old id, and may not write one.
+        #expect(throws: WhatsNewCatalog.Problem.additionReplacesNoEntry("performance")) {
+            try decode(jit(23, "performance", as: "performance"))
+        }
+        #expect(throws: WhatsNewCatalog.Problem.duplicateEntry("performance")) {
+            try decode(jit(23, "performance-1-4", as: "performance"))
         }
     }
 }

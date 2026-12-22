@@ -1824,6 +1824,9 @@ final class AppModel {
             case .jit: offersJit
             case .updateNotice: offersUpdateNotice
             case .hostSpeech: offersHostSpeech
+            case .faceID: offersFaceID
+            case .wideColor: wideColourOffered
+            case .keyBar: keyBarApplies
             }
         }
     }
