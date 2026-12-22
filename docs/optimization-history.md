@@ -704,6 +704,10 @@ per guest byte and buffer restarts both fell.
 | Enter the miss path through a stub that each code buffer shares, and name the faulting instruction from the unit's RIP entries instead of storing its address at every access | Accepted, most of the saving. Only an exit pays to read the entries, so a miss that resumes costs nothing new. A cold path beyond a short address's reach needs a RIP entry of its own, which only a unit over a megabyte exercises. |
 | Share the budget exit of a unit's entry, and load the linker's address from the frame | Accepted. Code that no hot path runs is the cheap place to save. |
 | Judge the saving by compilations as well as bytes | Measured. Buffer restarts fell with the bytes, but compilations per instruction while navigating did not clearly fall, since the largest programs still fill the buffer; a smaller translation is not yet a faster one. |
+| Shorten every plain access: check the page span inside the tag comparison, keep the software TLB below the thread state, address with one instruction, add a small offset with one | Accepted. Most of a hot unit is the same few instructions at every access, and shortening them showed in guest programs, not only in a synthetic loop. |
+| Keep the instruction budget in a host register, and name the running unit only on the way into the host | Accepted. Work that every unit repeats for a reader that seldom comes belongs on the reader's path. |
+| Translate with fewer allocations and no clock reads: recycled cold sites and free lists | Accepted. The translator's own bookkeeping was a visible part of its work and bought the guest nothing. |
+| Look the TLB up once for a run of accesses near one base | Prototype only. It saves more on hot code and costs more cold code and translation, so it is judged on a game, not on a loop. |
 
 ## x86-64 JIT register cache
 
