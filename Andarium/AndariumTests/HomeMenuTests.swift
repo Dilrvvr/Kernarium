@@ -72,10 +72,13 @@ struct HomeMenuTests {
     @Test(arguments: ShippedLanguages.translated)
     func theMenuSaysItsItemsInEachLanguage(language: String) {
         func text(_ key: String.LocalizationValue, table: String? = nil) -> String {
-            String(localized: LocalizedStringResource(key, table: table, locale: Locale(identifier: language), bundle: .main))
+            String(
+                localized: LocalizedStringResource(
+                    key, table: table, locale: Locale(identifier: language), bundle: .main))
         }
         // German says "Info", as English does.
-        #expect((text("Info") != "Info" || language == "de") && !text("Info").isEmpty, "\(language) says Info in English")
+        #expect(
+            (text("Info") != "Info" || language == "de") && !text("Info").isEmpty, "\(language) says Info in English")
         let sendFeedback = text("Send feedback", table: "Feedback")
         #expect(sendFeedback != "Send feedback" && !sendFeedback.isEmpty, "\(language) says Send feedback in English")
         #expect(!sendFeedback.contains("\u{2026}"), "the menu item carries no ellipsis")

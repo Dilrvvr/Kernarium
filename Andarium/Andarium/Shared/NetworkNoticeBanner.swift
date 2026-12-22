@@ -20,7 +20,9 @@ enum NetworkWords {
     /// never ends in "Wi-".
     static let wifiName = String(
         localized: "Wi\u{2011}Fi",
-        comment: "Wi-Fi as iOS names it in this language. It fills the title of the notice that iOS blocks Andarium's Wi-Fi.")
+        comment:
+            "Wi-Fi as iOS names it in this language. It fills the title of the notice that iOS blocks Andarium's Wi-Fi."
+    )
 
     static func title(for denial: NetworkDenial) -> String {
         switch denial {

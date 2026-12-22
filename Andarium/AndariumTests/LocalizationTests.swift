@@ -146,7 +146,8 @@ struct LocalizationTests {
     func theScreenReadersFailureIsJoinedAsTheLanguageJoinsSentences(language: String) throws {
         let path = try #require(Bundle.main.path(forResource: language, ofType: "lproj"), "\(language)")
         let strings = try #require(Bundle(path: path), "\(language)")
-        let reason = Self.didNotStartWords[language]
+        let reason =
+            Self.didNotStartWords[language]
             ?? text("The screen reader didn\u{2019}t start. Try Again turns on TalkBack instead.", in: language)
         let space = ["ja", "zh-Hans", "zh-Hant"].contains(language) ? "" : " "
         let titles: [(Bool, String)] = [
@@ -196,7 +197,8 @@ struct LocalizationTests {
         try #require(!notes.isEmpty)
         for note in notes {
             let translated = noteWords(note, in: language)
-            let kept = Self.notesEveryLanguageKeeps.contains(note)
+            let kept =
+                Self.notesEveryLanguageKeeps.contains(note)
                 || Self.notesALanguageKeeps[language]?.contains(note) == true
             if kept {
                 // A language may hold a number and its Latin unit, or a name's two words, together with a no-break
