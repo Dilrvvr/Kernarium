@@ -85,6 +85,15 @@ struct AppAlert: Identifiable, Equatable {
     let id = UUID()
     var title: String
     var message: String
+    /// The alert also offers to open Settings at ADB over network.
+    var opensAdbSettings = false
+}
+
+/// What the alert says when ADB over network turns itself on at a boot.
+enum AdbStartupWords {
+    static let title = String(localized: "ADB over network is on")
+    static let message = String(
+        localized: "Start with Android turned it on. Android asks before a new computer or app connects.")
 }
 
 /// Settings' Install APK asks whether to install an app Android refused for

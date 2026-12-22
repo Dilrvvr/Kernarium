@@ -68,6 +68,10 @@ public struct Guest: Equatable, Codable, Sendable {
     /// (`ScreenReaderChoices`): nothing for a new guest and for one stored
     /// before the card could be declined for good.
     public var screenReader = ScreenReaderChoices()
+    /// Whether ADB over network turns itself on at every boot of Android once
+    /// USB debugging is on. Off for a new guest and for one stored before the
+    /// choice existed.
+    public var keepAdbOverNetwork = false
 
     // Measured when the guest is loaded; never stored.
 
@@ -77,7 +81,7 @@ public struct Guest: Equatable, Codable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case cores, memoryMiB, capacityGiB, pendingCapacityGiB, microphone
         case includeInBackups, location, haptics, camera, root, background, bluetooth, clipboard
-        case portForwards, portForwardingOn, screenReader
+        case portForwards, portForwardingOn, screenReader, keepAdbOverNetwork
     }
 
     public init(
@@ -135,6 +139,7 @@ public struct Guest: Equatable, Codable, Sendable {
         (portForwards, portForwardingOn) = PortForwardRecord.resolve(
             entries: (entries ?? []).map(\.forward), listKeyPresent: values.contains(.portForwards), switchValue: switchValue)
         screenReader = (try? values.decodeIfPresent(ScreenReaderChoices.self, forKey: .screenReader)) ?? ScreenReaderChoices()
+        keepAdbOverNetwork = (try? values.decodeIfPresent(Bool.self, forKey: .keepAdbOverNetwork)) ?? false
     }
 
     public var usedGiB: Double { Double(usedBytes) / Double(Limits.bytesPerGiB) }
@@ -194,6 +199,8 @@ public struct Guest: Equatable, Codable, Sendable {
         // The data held the screen reader the person installed: the choices
         // about it go with it.
         guest.screenReader = ScreenReaderChoices()
+        // USB debugging is off again in a new Android.
+        guest.keepAdbOverNetwork = false
         return guest
     }
 

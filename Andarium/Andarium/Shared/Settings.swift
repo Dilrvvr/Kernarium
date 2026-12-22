@@ -63,7 +63,8 @@ struct SessionSettingsSheet: View {
                     background
                 }
                 .task {
-                    guard let target = model.sessionPreset.settingsScroll else { return }
+                    guard let target = model.settingsScrollRequest ?? model.sessionPreset.settingsScroll else { return }
+                    model.settingsScrollRequest = nil
                     try? await Task.sleep(for: .milliseconds(500))
                     proxy.scrollTo(target, anchor: .top)
                 }
@@ -404,15 +405,34 @@ struct SessionSettingsSheet: View {
                     "adb connect 127.0.0.1:\(AdbNetworkBridge.defaultPort)",
                     heading: "In an app on this device, run:")
             }
+            Toggle(
+                "Start with Android",
+                isOn: Binding(
+                    get: { model.keepsAdbOverNetwork }, set: { model.setKeepAdbOverNetwork($0) })
+            )
+            // With USB debugging off it could only be cleared again.
+            .disabled(!model.keepsAdbOverNetwork && !model.adbOverNetworkAvailable)
         } header: {
             Text("Developer")
         } footer: {
             if let problem = session.adbProblem {
                 Text(problem).foregroundStyle(.red)
             } else if session.adb {
-                Text("Android asks before a new computer or app connects. This turns off when Android stops or USB debugging goes off.")
+                if model.keepsAdbOverNetwork {
+                    Text(
+                        "Android asks before a new computer or app connects. This turns off when USB debugging goes off, and turns on again each time Android starts."
+                    )
+                } else {
+                    Text(
+                        "Android asks before a new computer or app connects. This turns off when Android stops or USB debugging goes off."
+                    )
+                }
             } else if !model.adbOverNetworkAvailable {
                 Text("Turn on USB debugging in Android\u{2019}s Developer options first.")
+            } else if model.keepsAdbOverNetwork {
+                Text(
+                    "Lets a computer on your network, or an app on this device, connect with adb. It turns on again each time Android starts."
+                )
             } else {
                 Text("Lets a computer on your network, or an app on this device, connect with adb.")
             }

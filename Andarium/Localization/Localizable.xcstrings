@@ -2870,6 +2870,40 @@
         }
       }
     },
+    "ADB over network is on" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "‏ADB عبر الشبكة قيد التشغيل"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ADB por red está activado"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ネットワーク経由のADBがオンです"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通过网络使用ADB已开启"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "透過網路使用ADB已開啟"
+          }
+        }
+      }
+    },
     "Add" : {
       "localizations" : {
         "ar" : {
@@ -4168,6 +4202,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "新的電腦或應用程式連線時，Android會要求允許。Android停止或USB偵錯關閉後，此功能會關閉。"
+          }
+        }
+      }
+    },
+    "Android asks before a new computer or app connects. This turns off when USB debugging goes off, and turns on again each time Android starts." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "‏يسأل Android قبل اتصال كمبيوتر أو تطبيق جديد. يتوقف هذا عند إيقاف تصحيح USB، ويعمل من جديد في كل مرة يبدأ فيها Android."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android pregunta antes de que se conecte un ordenador o una app nuevos. Esto se desactiva cuando se desactiva la depuración USB y se vuelve a activar cada vez que se inicia Android."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新しいコンピュータやアプリが接続する前にAndroidが確認します。USBデバッグがオフになるとオフになり、Androidが起動するたびに再びオンになります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新的电脑或应用连接前，Android会先询问。USB调试关闭时此功能会关闭，每次Android启动时会重新开启。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新的電腦或App連線前，Android會先詢問。USB偵錯關閉時此功能會關閉，每次Android啟動時會重新開啟。"
           }
         }
       }
@@ -12683,6 +12751,40 @@
         }
       }
     },
+    "Lets a computer on your network, or an app on this device, connect with adb. It turns on again each time Android starts." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "‏يتيح لكمبيوتر على شبكتك أو لتطبيق على هذا الجهاز الاتصال عبر adb. يعمل من جديد في كل مرة يبدأ فيها Android."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Permite que un ordenador de tu red, o una app de este dispositivo, se conecte con adb. Se vuelve a activar cada vez que se inicia Android."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ネットワーク上のコンピュータや、このデバイス上のアプリがadbで接続できるようにします。Androidが起動するたびに再びオンになります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允许你网络上的电脑或此设备上的应用通过adb连接。每次Android启动时会重新开启。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允許你網路上的電腦或此裝置上的App透過adb連線。每次Android啟動時會重新開啟。"
+          }
+        }
+      }
+    },
     "Lets this device cool down" : {
       "comment" : "The line under the choice Limit frame rate in the When hot menu.",
       "localizations" : {
@@ -20467,6 +20569,74 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "啟動已停止"
+          }
+        }
+      }
+    },
+    "Start with Android" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "‏البدء مع Android"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Iniciar con Android"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidと同時に開始"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "随Android启动"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隨Android啟動"
+          }
+        }
+      }
+    },
+    "Start with Android turned it on. Android asks before a new computer or app connects." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "‏شغّله خيار «البدء مع Android». يسأل Android قبل اتصال كمبيوتر أو تطبيق جديد."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Iniciar con Android lo activó. Android pregunta antes de que se conecte un ordenador o una app nuevos."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「Androidと同時に開始」によりオンになりました。新しいコンピュータやアプリが接続する前にAndroidが確認します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“随Android启动”已将其开启。新的电脑或应用连接前，Android会先询问。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「隨Android啟動」已將其開啟。新的電腦或App連線前，Android會先詢問。"
           }
         }
       }
