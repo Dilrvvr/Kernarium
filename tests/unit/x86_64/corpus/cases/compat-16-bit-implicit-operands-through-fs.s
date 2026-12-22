@@ -2,14 +2,16 @@
 /* 16-bit addressing on the implicit operands in compatibility mode: LODS,
  * XLAT, the moffs forms and MASKMOVDQU through FS, whose base WRFSBASE put
  * at the data, with SI, BX + AL and the addresses wrapping at 64 KiB in both
- * directions, elements running on past it, CX as the count, and the repeated
- * forms doing nothing with CX zero (SDM vol. 1 3.6; vol. 2 LODS, XLAT, MOV,
- * MASKMOVDQU, REP). The forms that write through ES reach the first 64 KiB
+ * directions, an element running on past it while MASKMOVDQU's second
+ * quadword takes an address of its own, which wraps, CX as the count, and the
+ * repeated forms doing nothing with CX zero (SDM vol. 1 3.6; vol. 2 LODS, XLAT, MOV, MASKMOVDQU,
+ * MASKMOVQ, REP). The forms that write through ES reach the first 64 KiB
  * alone, which a native user process cannot map: the engines' own tests
  * cover those.
  *
  * Each result is one dword, two to a register, in the order of the code:
- * R8-R15, then RAX-RDX and RSI.
+ * R8-R15, then RAX-RDX and RSI. XMM4-XMM6 hold the first 16 bytes of the
+ * segment, its last 16 and the 16 past 64 KiB after the last stores.
  */
 /* CONFIG
 {
@@ -26,8 +28,11 @@
     "RAX": "0x1aaaae0ff",
     "RBX": "0x1000000000000600",
     "RCX": "0xe0ff06fdfcfbfa01",
-    "RDX": "0x7777000010555555",
-    "RSI": "0x5678ffff1234ffff"
+    "RDX": "0x7777000055555555",
+    "RSI": "0x5678ffff1234ffff",
+    "XMM4": ["0x1007060504030201", "0x100f0e0d100b0a09"],
+    "XMM5": ["0xf8f7f6f5f4f3f2f1", "0xe0ff0601a0fbfa01"],
+    "XMM6": ["0x5555555555a70655", "0x0"]
   }
 }
 */
@@ -114,7 +119,8 @@ compat_entry:
 	.byte 0x64, 0x67, 0x66, 0xa1, 0xfe, 0xff
 	movl %eax, 0x20011040
 	/* MASKMOVDQU through FS:DI, the mask selecting bytes 0, 5 and 15,
-	 * inside the segment and across 64 KiB. */
+	 * inside the segment and across 64 KiB: the second quadword, from
+	 * offset 0, puts byte 15 at offset 7. */
 	movdqu 0x20000000, %xmm0
 	movl $0x80, 0x20011800
 	movl $0x8000, 0x20011804
@@ -137,6 +143,22 @@ compat_entry:
 	movl %eax, 0x20011054
 	movl 0x20010004, %eax
 	movl %eax, 0x20011058
+	/* From 0xfffc, byte 5 runs on past 64 KiB and byte 15 lands at offset
+	 * 0xb; MASKMOVQ's byte 7 from 0xfffb runs on. */
+	movl $0x6666fffc, %edi
+	.byte 0x64, 0x67, 0x66, 0x0f, 0xf7, 0xc1
+	movl $0xa3a2a1a0, 0x20011810
+	movl $0xa7a6a5a4, 0x20011814
+	movl $0x80, 0x20011818
+	movl $0x80000000, 0x2001181c
+	movq 0x20011810, %mm0
+	movq 0x20011818, %mm1
+	movl $0x6666fffb, %edi
+	.byte 0x64, 0x67, 0x0f, 0xf7, 0xc1
+	emms
+	movdqu 0x20000000, %xmm4
+	movdqu 0x2000fff0, %xmm5
+	movdqu 0x20010000, %xmm6
 	/* With CX zero the repeated forms touch nothing and change nothing. */
 	movl $0x77770000, %ecx
 	movl $0x1234ffff, %esi

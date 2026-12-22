@@ -4,7 +4,11 @@
  * x86 completes the elements in order and clears each one's mask element,
  * selected or not, as it completes. A fault leaves the elements from the
  * faulting one on with the mask x86 first widens each element's sign to:
- * all ones where the sign is set, zero where it is clear. */
+ * all ones where the sign is set, zero where it is clear.
+ *
+ * The 67h prefix in long mode truncates each element's address before FS or
+ * GS adds its base, so a `_narrow` gadget (narrow_address.inc) keeps the base
+ * out of the sum until then. */
 
 .macro vector_gather_zero_upper data_bytes
 	.if \data_bytes == 8
@@ -20,16 +24,23 @@
 	.endif
 .endm
 
-.macro vector_gather_gadget data, index, register_bytes
+.macro vector_gather_gadget data, index, register_bytes, narrow=0, suffix
 	.set Lx86_vector_gather_count, (\register_bytes / \data)
 	.if \index > \data
 	.set Lx86_vector_gather_count, (\register_bytes / \index)
 	.endif
 	.set Lx86_vector_gather_data_bytes, (Lx86_vector_gather_count * \data)
-gadget vector_gather_d\data\()_i\index\()_r\register_bytes
+gadget vector_gather_d\data\()_i\index\()_r\register_bytes\suffix
 	effective_address
 	ldr x26, [_stream], #8
 	mov x25, x7
+	.if \narrow
+	/* x25 is the offset of base and displacement alone. */
+	ubfx x15, x23, #50, #2
+	add x15, _vcpu, x15, lsl #3
+	ldr x15, [x15, #UML_X86_64_CPU_SEGMENT_ZERO]
+	sub x25, x25, x15
+	.endif
 	and x19, x23, #0xffff
 	add x19, _vcpu, x19
 	and x24, x26, #0xffff
@@ -56,9 +67,17 @@ Lx86_vector_gather_loop\@:
 	ubfx x15, x23, #48, #2
 	lsl x14, x14, x15
 	add x7, x25, x14
+	.if \narrow
+	mov w7, w7
+	ubfx x15, x23, #50, #2
+	add x15, _vcpu, x15, lsl #3
+	ldr x15, [x15, #UML_X86_64_CPU_SEGMENT_ZERO]
+	add x7, x7, x15
+	.else
 	tbz x23, #52, Lx86_vector_gather_address_ready\@
 	mov w7, w7
 Lx86_vector_gather_address_ready\@:
+	.endif
 	translate_plain 0, UML_X86_64_TLB_READ_PAGE, \data, Lx86_vector_gather_fault\@, cross=Lx86_vector_gather_cross\@
 	.if \data == 4
 	ldr w14, [x7]
@@ -119,6 +138,4 @@ vector_gather_gadget \data, \index, 16
 vector_gather_gadget \data, \index, 32
 .endr
 .endr
-
-.purgem vector_gather_gadget
-.purgem vector_gather_zero_upper
+/* narrow_address.inc takes the macros from here. */

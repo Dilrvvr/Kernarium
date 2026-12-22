@@ -4,17 +4,20 @@
  * (EBX + AL) at 32 bits before the segment's base, the moffs forms take a
  * 32-bit offset, and MASKMOVQ, MASKMOVDQU and VMASKMOVDQU store through
  * DS:EDI. Each starts with ones in the upper halves (SDM vol. 1 3.4.1.1 and
- * 3.6; vol. 2 LOOP, Jcc, XLAT, MOV, MASKMOVDQU, MASKMOVQ).
+ * 3.6; vol. 2 LOOP, Jcc, XLAT, MOV, MASKMOVDQU, MASKMOVQ). MASKMOVDQU's
+ * second quadword takes an address of its own, which wraps before FS's base;
+ * MASKMOVQ's bytes run on past 4 GiB.
  *
  * Results in register order: XLAT's RAX, then through FS with the sum past
  * 4 GiB; LOOP's iterations and RCX; RCX after LOOPNE and LOOPE, which leave
  * with a count; JECXZ taken and RCX; the moffs loads of 32 and 64 bits and
  * the store; MASKMOVDQU's two quadwords, MASKMOVQ's, VMASKMOVDQU's high one
- * and RDI after it.
+ * and RDI after it. XMM4-XMM6 hold 16 bytes at FS's base, below 4 GiB past
+ * it and past that.
  */
 /* CONFIG
 {
-  "MemoryRegions": {"0x20000000": "0x3000"},
+  "MemoryRegions": {"0x20000000": "0x3000", "0x11ffff000": "0x2000"},
   "RegData": {
     "R8": "0x5555555555555508",
     "R9": "0x660000000000000c",
@@ -31,7 +34,10 @@
     "RSI": "0x1000000000000000",
     "RDI": "0x30200",
     "RBP": "0xa09",
-    "RSP": "0xeeeeeeee20002020"
+    "RSP": "0xeeeeeeee20002020",
+    "XMM4": ["0x1007060504030201", "0x100f0e0d0c0b0a09"],
+    "XMM5": ["0x0", "0x0000060900000001"],
+    "XMM6": ["0x10000000", "0x0"]
   }
 }
 */
@@ -119,6 +125,27 @@ jecxz_taken:
 	movdqu 0x20000030, %xmm3
 	movabsq $0xeeeeeeee20002020, %rdi
 	.byte 0x67, 0xc5, 0xf9, 0xf7, 0xc3
+	movq %rdi, %rsp
+
+	/* From 0xfffffff8, byte 15 lands at offset 7; MASKMOVQ's byte 7 from
+	 * 0xfffffffc runs on to 4 GiB + 3. */
+	movl $0x20000000, %eax
+	wrfsbase %rax
+	movabsq $0xeeeeeeeefffffff8, %rdi
+	.byte 0x64, 0x67, 0x66, 0x0f, 0xf7, 0xc1
+	movq 0x20000008, %mm0
+	movabsq $0x8000000000000080, %rax
+	movq %rax, %mm1
+	movabsq $0xeeeeeeeefffffffc, %rdi
+	.byte 0x64, 0x67, 0x0f, 0xf7, 0xc1
+	emms
+	xorl %eax, %eax
+	wrfsbase %rax
+	movdqu 0x20000000, %xmm4
+	movabsq $0x11ffffff0, %rax
+	movdqu (%rax), %xmm5
+	movabsq $0x120000000, %rax
+	movdqu (%rax), %xmm6
 
 	movq 0x20002900, %r8
 	movq 0x20002908, %r9
@@ -134,6 +161,5 @@ jecxz_taken:
 	movq 0x20002000, %rdx
 	movq 0x20002008, %rsi
 	movq 0x20002028, %rbp
-	movq %rdi, %rsp
 	movq 0x20002010, %rdi
 	hlt

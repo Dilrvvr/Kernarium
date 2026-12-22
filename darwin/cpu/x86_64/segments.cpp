@@ -365,6 +365,19 @@ public:
 		return cpu_.execution_mode == ExecutionMode::compat32;
 	}
 
+	/* The offset bits an operand's address size keeps. A part of an
+	 * operand that is read or written on its own -- a far pointer's
+	 * selector, a field of a state image -- is truncated to them too. */
+	[[nodiscard]] static std::uint64_t address_mask(
+		const Operand &operand) noexcept
+	{
+		if (operand.memory.address_16)
+			return 0xffffU;
+		if (operand.memory.address_32)
+			return 0xffffffffU;
+		return ~std::uint64_t{};
+	}
+
 	/* The offset a memory operand names, at its address size. */
 	[[nodiscard]] std::uint64_t offset(const Operand &operand) const noexcept
 	{
@@ -386,11 +399,7 @@ public:
 				address += cpu_.registers[memory.index & 15U] *
 					memory.scale;
 		}
-		if (memory.address_16)
-			return address & 0xffffU;
-		if (memory.address_32)
-			return address & 0xffffffffU;
-		return address;
+		return address & address_mask(operand);
 	}
 
 	/* Checks an access of `size` bytes at `offset` through `reg`, and
@@ -667,8 +676,8 @@ void commit_code(CpuState &cpu, std::uint16_t selector,
 		const auto at = accesses.offset(instruction.source);
 		if (!accesses.read_value(segment, at, bytes, offset))
 			return accesses.result();
-		const auto selector_at = accesses.compat() ?
-			static_cast<std::uint32_t>(at + bytes) : at + bytes;
+		const auto selector_at = (at + bytes) &
+			Accesses::address_mask(instruction.source);
 		if (!accesses.read_value(segment, selector_at, 2, selector))
 			return accesses.result();
 	}
@@ -841,8 +850,8 @@ void commit_code(CpuState &cpu, std::uint16_t selector,
 	std::uint64_t selector{};
 	if (!accesses.read_value(segment, at, bytes, offset))
 		return accesses.result();
-	const auto selector_at = accesses.compat() ?
-		static_cast<std::uint32_t>(at + bytes) : at + bytes;
+	const auto selector_at = (at + bytes) &
+		Accesses::address_mask(instruction.source);
 	if (!accesses.read_value(segment, selector_at, 2, selector))
 		return accesses.result();
 	if (const auto fault = load_selector(cpu, reg,
@@ -1518,17 +1527,19 @@ namespace {
 	const auto offset = accesses.offset(destination);
 	const auto segment = operand_segment(destination.memory);
 	const std::uint64_t alignment = legacy ? 16 : 64;
-	std::array<::uml::memory::GuestWriteFragment, 15> fragments{};
+	const auto mask_of_offset = Accesses::address_mask(destination);
+	/* Fields, and one split by each of the two wraps. */
+	std::array<::uml::memory::GuestWriteFragment, 16> fragments{};
 	std::size_t count{};
-	const auto add = [&](std::size_t start, std::size_t size, bool merge = false) {
+	const auto piece = [&](std::uint64_t at,
+		std::span<const std::byte> bytes, bool merge) {
 		std::uint64_t address{};
-		if (!accesses.linear(segment, offset + start, size, true, address))
+		if (!accesses.linear(segment, at, bytes.size(), true, address))
 			return false;
-		auto bytes = std::span<const std::byte>{image}.subspan(start, size);
 		if (compat) {
 			const auto before_wrap = std::min<std::uint64_t>(
-				size, (std::uint64_t{1} << 32) - address);
-			if (before_wrap < size) {
+				bytes.size(), (std::uint64_t{1} << 32) - address);
+			if (before_wrap < bytes.size()) {
 				fragments[count++] = {address, bytes.first(before_wrap), merge};
 				address = 0;
 				bytes = bytes.subspan(before_wrap);
@@ -1537,11 +1548,24 @@ namespace {
 		fragments[count++] = {address, bytes, merge};
 		return true;
 	};
+	/* The image's fields wrap at the address size, each at its own
+	 * offset. */
+	const auto add = [&](std::size_t start, std::size_t size, bool merge = false) {
+		const auto bytes = std::span<const std::byte>{image}.subspan(start, size);
+		const auto at = (offset + start) & mask_of_offset;
+		if (size - 1U <= mask_of_offset - at)
+			return piece(at, bytes, merge);
+		const auto first_size = static_cast<std::size_t>(
+			mask_of_offset - at + 1U);
+		return piece(at, bytes.first(first_size), merge) &&
+			piece(0, bytes.subspan(first_size), merge);
+	};
 	/* Check the alignment of the image, including a segment base, at a
 	 * byte belonging to its first selected field. */
 	const auto first = (mask & 1U) != 0 ? 0U : (mask & 6U) != 0 ? 24U : 512U;
 	std::uint64_t linear{};
-	if (!accesses.linear(segment, offset + first, 1, true, linear))
+	if (!accesses.linear(segment, (offset + first) & mask_of_offset, 1,
+		true, linear))
 		return accesses.result();
 	if ((linear - first) % alignment != 0)
 		return {SegmentOutcome::fault, general_protection(), false};
