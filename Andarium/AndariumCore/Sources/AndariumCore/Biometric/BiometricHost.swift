@@ -137,6 +137,8 @@ public final class BiometricHost {
     private var lossTold = false
     /// Until when a new scan is kept and not shown, on the run's clock.
     private var quietUntil: Int64?
+    /// The person has done something in Android since the scan now held was kept.
+    private var actedWhileHeld = false
 
     private struct Request {
         var number: UInt64
@@ -228,8 +230,8 @@ public final class BiometricHost {
             return
         }
         if now >= current.arrived + Self.requestMilliseconds {
-            // A kept scan nobody asked for: what Android asks next is kept as well.
-            if case .held = current.phase { quietUntil = runNow + Self.quietMilliseconds }
+            // A kept scan nobody asked for, and nothing done in Android since: what it asks next is kept as well.
+            if case .held = current.phase, !actedWhileHeld { quietUntil = runNow + Self.quietMilliseconds }
             withdraw(answer: .timeout, why: "the minute is over")
             return
         }
@@ -377,6 +379,7 @@ public final class BiometricHost {
         // A setup is always shown, and so is the next try of a scan that missed.
         if frame.kind == .auth, !continuing, let until = quietUntil, runNow < until {
             request?.phase = .held
+            actedWhileHeld = false
             trace("request \(frame.number): a scan is kept, one was just closed")
             return
         }
@@ -636,6 +639,7 @@ public final class BiometricHost {
     /// The person did something in Android: what it asks from here on is shown.
     public func personActed() {
         quietUntil = nil
+        actedWhileHeld = true
     }
 
     /// The person asked Android again on purpose (the Power key): a kept scan is shown now.

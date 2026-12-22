@@ -1025,6 +1025,27 @@ struct BiometricHostTests {
         clean()
     }
 
+    /// The kept scan's minute ends with the person having touched Android since it was kept: what Android asks next
+    /// is shown.
+    @Test func touchingAndroidWhileAScanIsKeptLetsItsNextAskBeShown() throws {
+        let tag = try closedScan()
+        env.advance(450)
+        host.received(h.sensor.auth(tag: tag))
+        let shown = env.shown.count
+        for _ in 1...3 {
+            for _ in 1...10 {
+                env.advance(5_000)
+                host.personActed()
+            }
+            env.advance(BiometricHost.requestMilliseconds)
+            host.advance()
+            #expect(lastAnswer?.outcome == .timeout)
+            env.advance(450)
+            host.received(h.sensor.auth(tag: tag))
+        }
+        #expect(env.shown.count > shown, "no scan was shown in three minutes of touches")
+    }
+
     @Test func aKeptScanTheSensorWithdrawsLeavesTheNextOneToBeShown() throws {
         let tag = try closedScan()
         host.received(h.sensor.auth(tag: tag))
