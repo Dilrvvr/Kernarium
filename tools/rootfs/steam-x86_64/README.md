@@ -102,7 +102,8 @@ tools/rootfs/steam-x86_64/build.sh --inputs /work/inputs --graphics /work/graphi
 ```
 
 `build-graphics.sh` builds the guest Venus/Zink runtime inside the builder root
-through [`../vulkan/build-runtime.py`](../vulkan/README.md#relocatable-guest-runtime).
+through [`../vulkan/build-runtime.py`](../vulkan/README.md#relocatable-guest-runtime),
+for x86-64 (`runtime`) and for i386 (`runtime-i386`), each with its receipt.
 The replay commits carry the author and committer Git resolves for the user
 running the script, so that user needs a configured identity. The graphics
 receipt records the preparation policy and the package inventories of the

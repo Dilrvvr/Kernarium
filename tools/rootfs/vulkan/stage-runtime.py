@@ -50,6 +50,12 @@ def load_sealer() -> Any:
 sealer = load_sealer()
 
 
+def runtime_components(profile: dict[str, Any]) -> tuple[str, ...]:
+    """The pinned sources a profile's runtime is built from: all but the loader where it builds none."""
+    return tuple(name for name in RUNTIME_COMPONENTS
+                 if profile["builds_loader"] or name != "vulkan-loader")
+
+
 def dpkg_owners(root: Path) -> dict[str, str]:
     """Map an installed path to its owning package without running dpkg."""
     owners: dict[str, str] = {}
@@ -130,13 +136,14 @@ def architecture_record(profile: dict[str, Any]) -> dict[str, str]:
 def install_runtime_files(
     profile: dict[str, Any],
     mesa_stage: Path,
-    loader_library: Path,
+    loader_library: Path | None,
     root: Path,
 ) -> None:
     """Materialize exactly the runtime the receipt will describe."""
-    for relative in sorted(profile["mesa_stage_files"]):
+    for relative in sorted(profile["mesa_runtime_files"]):
         sealer.copy_file(mesa_stage / relative, root, f"/{relative}")
-    sealer.copy_file(loader_library, root, profile["loader_runtime"])
+    if loader_library is not None:
+        sealer.copy_file(loader_library, root, profile["loader_runtime"])
     links = {
         **{f"/{relative}": target
            for relative, target in profile["mesa_guest_symlinks"].items()},
@@ -210,7 +217,7 @@ def stage(options: argparse.Namespace) -> dict[str, Any]:
             for row in sealer.read_tsv(metadata_root / "sources.tsv")}
     sources: dict[str, Any] = {}
     trees: dict[str, Path] = {}
-    for component in RUNTIME_COMPONENTS:
+    for component in runtime_components(profile):
         sources[component], trees[component] = sealer.verify_source(
             work_root, metadata_root, rows[component]
         )
@@ -228,8 +235,12 @@ def stage(options: argparse.Namespace) -> dict[str, Any]:
     mesa_stage = sealer.require_within(
         work_root, options.mesa_stage_root or work_root / "stage/mesa",
         "Mesa stage root")
+    cross_file = None
+    if profile["cross_file"] is not None:
+        cross_file = sealer.require_within(
+            work_root, work_root / sealer.MESON_CROSS_FILE_NAME, "Meson cross file")
     mesa_configure_argv = sealer.verify_mesa_build_stage(
-        trees["mesa"], mesa_build_root, mesa_stage, protocol_build, profile
+        trees["mesa"], mesa_build_root, mesa_stage, protocol_build, profile, cross_file
     )
     (
         headers_build_root,
@@ -250,7 +261,10 @@ def stage(options: argparse.Namespace) -> dict[str, Any]:
     closure = sealer.dynamic_closure(closure_root, profile["closure_consumers"])
 
     mesa_files = [sealer.file_record(runtime_root, f"/{relative}")
-                  for relative in sorted(profile["mesa_stage_files"])]
+                  for relative in sorted(profile["mesa_runtime_files"])]
+    # What this build also made and does not install: the amd64 runtime brings these, and they must be the same bytes.
+    shared_files = [sealer.host_file_record(mesa_stage / relative, f"/{relative}")
+                    for relative in sorted(profile["mesa_shared_files"])]
     symlinks = {
         **{f"/{relative}": target
            for relative, target in profile["mesa_guest_symlinks"].items()},
@@ -259,7 +273,8 @@ def stage(options: argparse.Namespace) -> dict[str, Any]:
     # A dependency the runtime itself provides is not something the importing
     # image has to supply, even where it replaces a distribution path.
     runtime_paths = {record["path"] for record in mesa_files}
-    runtime_paths.add(profile["loader_runtime"])
+    if profile["builds_loader"]:
+        runtime_paths.add(profile["loader_runtime"])
     runtime_paths.update(symlinks)
     external, base_packages = closure_base(closure_root, layout, closure, runtime_paths)
     receipt = {
@@ -301,7 +316,19 @@ def stage(options: argparse.Namespace) -> dict[str, Any]:
                               "--target", "install"],
             "installed_in_guest": False,
         },
-        "vulkan_loader": {
+        "symlinks": symlinks,
+        "selected_icd_manifest": sealer.ICD_MANIFEST,
+        "toolchain": sealer.toolchain_record(profile["debian_architecture"], layout),
+        "install_closure": closure,
+        "closure_base": {
+            "distribution": (closure_root / "etc/os-release")
+            .read_text(encoding="utf-8").strip().splitlines()[0],
+            "required_libraries": external,
+            "packages": base_packages,
+        },
+    }
+    if profile["builds_loader"]:
+        receipt["vulkan_loader"] = {
             **sources["vulkan-loader"],
             "release": rows["vulkan-loader"]["release_ref"],
             "patched": False,
@@ -318,21 +345,14 @@ def stage(options: argparse.Namespace) -> dict[str, Any]:
             "soname": "libvulkan.so.1",
             "symlinks": dict(profile["loader_symlinks"]),
             "reported_api_version": "1.4.363",
-        },
-        "symlinks": symlinks,
-        "selected_icd_manifest": sealer.ICD_MANIFEST,
-        "toolchain": sealer.toolchain_record(profile["debian_architecture"], layout),
-        "install_closure": closure,
-        "closure_base": {
-            "distribution": (closure_root / "etc/os-release")
-            .read_text(encoding="utf-8").strip().splitlines()[0],
-            "required_libraries": external,
-            "packages": base_packages,
-        },
-    }
+        }
+    if shared_files:
+        receipt["shared_files"] = shared_files
+    if profile["cross_file"] is not None:
+        receipt["mesa"]["cross_file"] = profile["cross_file"]
     sealer.write_json(receipt_path, receipt, mode=0o444)
     return {"runtime_root": str(runtime_root), "receipt": str(receipt_path),
-            "files": len(mesa_files) + 1, "symlinks": len(symlinks),
+            "files": len(mesa_files) + profile["builds_loader"], "symlinks": len(symlinks),
             "closure_entries": len(closure),
             "closure_packages": sorted(base_packages)}
 
