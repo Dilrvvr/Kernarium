@@ -102,6 +102,11 @@ RUNNERS = {
         "timeout must be positive",
         ("i386_abi_probe.cpp", (("i386-abi-probe", I386),)),
     ),
+    "smc": (
+        options(compiler(BOTH), f"{TIMEOUT}     boot timeout"),
+        "timeout must be positive",
+        ("smc_probe.cpp", (("smc-probe", X86_64), ("smc-probe32", I386))),
+    ),
     "page_cache_flush": (
         options(compiler(BOTH), f"{TIMEOUT}     boot timeout"),
         "timeout must be positive",
