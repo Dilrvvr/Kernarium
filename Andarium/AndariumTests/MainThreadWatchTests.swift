@@ -232,6 +232,11 @@ nonisolated private enum Refusing {
         defer { try? FileManager.default.removeItem(at: url) }
         let watch = try watch(url)
         defer { watch.stop() }
+        // Its thread is another one of the application's, and waits.
+        let other = file()
+        defer { try? FileManager.default.removeItem(at: other) }
+        let resting = try self.watch(other)
+        defer { resting.stop() }
         try await inFront(watch)
         waitForReport(watch, captures: 3)
         #expect(watch.captures == 3)
@@ -250,6 +255,7 @@ nonisolated private enum Refusing {
             lines.filter { $0.hasPrefix("thread ") }.allSatisfy {
                 $0.wholeMatch(of: /thread \d+ (main )?state \d+( moving)?/) != nil
             })
+        #expect(lines.contains { $0.wholeMatch(of: /thread \d+ state 3/) != nil }, "\(lines)")
         let stack = lines[(main + 1)...].prefix { $0.hasPrefix("  ") }
         #expect(stack.first?.contains("libsystem_kernel.dylib+0x") == true, "\(stack)")
         #expect(stack.count > 5)
@@ -274,12 +280,13 @@ nonisolated private enum Refusing {
         defer { watch.stop() }
         try await inFront(watch)
         let end = ContinuousClock.now + .seconds(30)
-        while watch.captures < 1, ContinuousClock.now < end {}
-        #expect(watch.captures == 1)
+        while watch.captures < 3, ContinuousClock.now < end {}
+        #expect(watch.captures == 3)
         let lines = try lines(of: url)
-        let main = try #require(lines.firstIndex { $0.hasPrefix("thread 0 main ") })
-        #expect(lines[main].hasSuffix(" moving"))
-        #expect((1...2).contains(lines[(main + 1)...].prefix { $0.hasPrefix("  ") }.count))
+        // Without a processor for as long as one of the readings took, its stack did stand still.
+        let moving = lines.indices.filter { lines[$0].hasPrefix("thread 0 main ") && lines[$0].hasSuffix(" moving") }
+        #expect(!moving.isEmpty, "\(lines)")
+        #expect(moving.allSatisfy { (1...2).contains(lines[($0 + 1)...].prefix { $0.hasPrefix("  ") }.count) })
     }
 
     /// The start of the application, and all it does while it is not in front.
