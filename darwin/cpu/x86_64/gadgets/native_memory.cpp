@@ -241,6 +241,15 @@ void publish_guest_write(NativeExecutionContext &context,
 		publish_code_write(context, 0, size - first);
 }
 
+/* The blocks of PUSHA and POPA, and the elements of a masked form, reach the
+ * helpers below at an address past 4 GiB unwrapped. */
+[[nodiscard]] std::uint64_t linear_address(
+	const NativeExecutionContext *context, std::uint64_t address) noexcept
+{
+	return context != nullptr && context->compat32 != 0 ?
+		static_cast<std::uint32_t>(address) : address;
+}
+
 } // namespace
 
 extern "C" std::byte *uml_x86_64_gadget_tlb_miss(
@@ -336,6 +345,7 @@ extern "C" unsigned __int128 uml_x86_64_gadget_cross_page_load(
 	std::uint32_t size) noexcept
 {
 	std::array<std::byte, sizeof(std::uint64_t)> bytes{};
+	address = linear_address(context, address);
 	/* A locked operand faults as a write, on the first byte its pages refuse
 	 * in operand order: the write check comes before the read, so a lower
 	 * page's refusal wins over a higher page's. */
@@ -366,6 +376,7 @@ extern "C" std::uint32_t uml_x86_64_gadget_cross_page_store(
 		size > bytes.size())
 		return 0;
 	std::memcpy(bytes.data(), &value, size);
+	address = linear_address(context, address);
 	const auto start = address;
 	if (write_guest(*context, address, std::span{bytes}.first(size))) {
 		publish_guest_write(*context, start, size);
@@ -621,8 +632,10 @@ extern "C" std::uint32_t uml_x86_64_gadget_cross_page_vector_store(
 	NativeExecutionContext *context, std::uint64_t address,
 	const void *source, std::uint32_t size) noexcept
 {
+	/* Six bytes are SGDT's and SIDT's in compatibility mode. */
 	if (context == nullptr || context->memory == nullptr || source == nullptr ||
-		(size != 8U && size != 10U && size != 16U && size != 32U))
+		(size != 6U && size != 8U && size != 10U && size != 16U &&
+			size != 32U))
 		return 0;
 	const auto start = address;
 	if (write_guest(*context, address, {

@@ -68,6 +68,27 @@ public:
 	/* Refuse any address at or across 4 GiB, as a 32-bit address space
 	 * does: each half of an access that wraps has to arrive wrapped. */
 	void set_strict32(bool strict) noexcept { strict32_ = strict; }
+	/* A page that refuses every access, and one that refuses stores. */
+	void set_absent_page(std::uint64_t page) noexcept { absent_page_ = page; }
+	void set_read_only_page(std::uint64_t page) noexcept
+	{
+		read_only_page_ = page;
+	}
+
+	[[nodiscard]] bool validate_access(std::uint64_t address,
+		std::size_t size, uml::memory::MemoryAccess access) override
+	{
+		if (past_4_gib(address, size, access) ||
+			refused_page(address, size, access))
+			return false;
+		const auto at = fold(address);
+		if (at >= base_ && at - base_ <= bytes_.size() &&
+			size <= bytes_.size() - (at - base_))
+			return true;
+		fault_ = {address, access};
+		faulted_ = true;
+		return false;
+	}
 
 	void load(std::uint64_t address,
 		std::initializer_list<std::uint8_t> bytes) noexcept
@@ -91,7 +112,10 @@ public:
 	[[nodiscard]] bool read(std::uint64_t address,
 		std::span<std::byte> destination) override
 	{
-		if (past_4_gib(address, destination.size(), uml::memory::MemoryAccess::read))
+		if (past_4_gib(address, destination.size(),
+				uml::memory::MemoryAccess::read) ||
+			refused_page(address, destination.size(),
+				uml::memory::MemoryAccess::read))
 			return false;
 		address = fold(address);
 		if (address < base_ || address - base_ > bytes_.size() ||
@@ -133,7 +157,10 @@ public:
 	[[nodiscard]] bool write(std::uint64_t address,
 		std::span<const std::byte> source) override
 	{
-		if (past_4_gib(address, source.size(), uml::memory::MemoryAccess::write))
+		if (past_4_gib(address, source.size(),
+				uml::memory::MemoryAccess::write) ||
+			refused_page(address, source.size(),
+				uml::memory::MemoryAccess::write))
 			return false;
 		address = fold(address);
 		if (address < base_ || address - base_ > bytes_.size() ||
@@ -152,7 +179,8 @@ public:
 		std::size_t size, uml::memory::MemoryAccess access) override
 	{
 		atomic_pointers_.fetch_add(1, std::memory_order_relaxed);
-		if (!atomic_pointer_available_ || past_4_gib(address, size, access))
+		if (!atomic_pointer_available_ || past_4_gib(address, size, access) ||
+			refused_page(address, size, access))
 			return nullptr;
 		address = fold(address);
 		if (address < base_ || address - base_ > bytes_.size() ||
@@ -332,6 +360,21 @@ private:
 		return true;
 	}
 
+	[[nodiscard]] bool refused_page(std::uint64_t address, std::size_t size,
+		uml::memory::MemoryAccess access) noexcept
+	{
+		for (const auto page : {absent_page_,
+				access == uml::memory::MemoryAccess::write ?
+					read_only_page_ : absent_page_}) {
+			if (address >= page + 4096U || address + size <= page)
+				continue;
+			fault_ = {std::max(address, page), access};
+			faulted_ = true;
+			return true;
+		}
+		return false;
+	}
+
 	[[nodiscard]] std::uint64_t fold(std::uint64_t address) const noexcept
 	{
 		return wrap32_ && address < base_ ? address + (std::uint64_t{1} << 32)
@@ -354,6 +397,9 @@ private:
 	std::uint64_t base_{};
 	bool wrap32_{};
 	bool strict32_{};
+	static constexpr std::uint64_t no_page = std::uint64_t{1} << 62U;
+	std::uint64_t absent_page_{no_page};
+	std::uint64_t read_only_page_{no_page};
 	std::vector<std::byte> bytes_;
 	uml::memory::MemoryFault fault_{};
 	bool faulted_{};
@@ -6329,6 +6375,302 @@ void compat32_accesses_across_4_gib_wrap()
 				require(cpu.vectors[0][index] ==
 						static_cast<std::byte>(0x48U + index),
 					std::string{form.name} + " loaded other bytes");
+	}
+}
+
+/* One compatibility-mode instruction over memory around 4 GiB, whose page 0
+ * may be absent or refuse stores: the 48 bytes from 0xfffffff0 on, past
+ * 4 GiB from zero, start at 0x40, 0x41 and so on. */
+struct AcrossTheTop final {
+	static constexpr std::uint64_t code = 0x2000;
+	TestMemory memory{0xffff'f000ULL};
+	uml::cpu::x86_64::CpuState cpu{};
+
+	AcrossTheTop()
+	{
+		memory.set_wrap32(true);
+		memory.set_strict32(true);
+		for (unsigned index = 0; index < 48U; ++index)
+			memory.load(static_cast<std::uint32_t>(0xffff'fff0U + index),
+				{static_cast<std::uint8_t>(0x40U + index)});
+		cpu.execution_mode = uml::cpu::x86_64::ExecutionMode::compat32;
+		cpu.rip = code;
+	}
+
+	uml::cpu::x86_64::gadgets::ExecuteResult run(
+		std::vector<std::uint8_t> program)
+	{
+		using namespace uml::cpu::x86_64;
+		program.insert(program.end(), {0xcd, 0x80}); // int 80h
+		memory.fill(code, std::as_bytes(std::span{program}));
+		const auto built = require_built(
+			gadgets::build(memory, code, ExecutionMode::compat32),
+			"an instruction at 4 GiB did not build");
+		return gadgets::execute(built.program, cpu, memory, 8);
+	}
+
+	[[nodiscard]] bool untouched() const
+	{
+		for (unsigned index = 0; index < 48U; ++index)
+			if (memory.byte(static_cast<std::uint32_t>(
+					0xffff'fff0U + index)) != 0x40U + index)
+				return false;
+		return true;
+	}
+};
+
+/* PUSHA and POPA take their blocks across 4 GiB, an element on either side of
+ * it or across it. */
+void compat32_pusha_and_popa_wrap_at_4_gib()
+{
+	using namespace uml::cpu::x86_64;
+	/* In memory's order, from the lowest address. */
+	constexpr std::array registers{Register::rdi, Register::rsi,
+		Register::rbp, Register::rsp, Register::rbx, Register::rdx,
+		Register::rcx, Register::rax};
+	for (const unsigned width : {4U, 2U}) {
+		const std::vector<std::uint8_t> push = width == 4U ?
+			std::vector<std::uint8_t>{0x60} :
+			std::vector<std::uint8_t>{0x66, 0x60};
+		const std::vector<std::uint8_t> pop = width == 4U ?
+			std::vector<std::uint8_t>{0x61} :
+			std::vector<std::uint8_t>{0x66, 0x61};
+		const auto mask = width == 4U ? 0xffff'ffffULL : 0xffffULL;
+		for (const std::uint32_t skew : {0U, 1U, 2U}) {
+			const auto label = std::string{width == 4U ? "pushad" : "pushaw"} +
+				" across 4 GiB, skew " + std::to_string(skew);
+			AcrossTheTop at;
+			const std::uint32_t esp = 4U * width + skew;
+			for (std::size_t index = 0; index < registers.size(); ++index)
+				at.cpu.gpr(registers[index]) =
+					0x0102'0304U * (index + 1U);
+			at.cpu.gpr(Register::rsp) = esp;
+			require(at.run(push).event == uml::cpu::EngineEvent::system_call &&
+					at.cpu.gpr(Register::rsp) ==
+						static_cast<std::uint32_t>(esp - 8U * width),
+				label + " did not run");
+			for (std::size_t index = 0; index < registers.size(); ++index) {
+				const auto address = static_cast<std::uint32_t>(
+					esp - 8U * width + index * width);
+				const auto value = registers[index] == Register::rsp ?
+					std::uint64_t{esp} : 0x0102'0304ULL * (index + 1U);
+				require((at.memory.dword(address) & mask) == (value & mask),
+					label + " stored elsewhere");
+			}
+		}
+		for (const std::uint32_t skew : {0U, 1U, 2U}) {
+			const auto label = std::string{width == 4U ? "popad" : "popaw"} +
+				" across 4 GiB, skew " + std::to_string(skew);
+			AcrossTheTop at;
+			const auto esp = static_cast<std::uint32_t>(skew - 4U * width);
+			at.cpu.gpr(Register::rsp) = esp;
+			require(at.run(pop).event == uml::cpu::EngineEvent::system_call &&
+					at.cpu.gpr(Register::rsp) ==
+						static_cast<std::uint32_t>(esp + 8U * width),
+				label + " did not run");
+			for (std::size_t index = 0; index < registers.size(); ++index) {
+				if (registers[index] == Register::rsp)
+					continue;
+				const auto first = static_cast<std::uint32_t>(
+					esp + index * width - 0xffff'fff0U);
+				std::uint64_t value = 0;
+				for (unsigned byte = 0; byte < width; ++byte)
+					value |= std::uint64_t{0x40U + first + byte}
+						<< (8U * byte);
+				require((at.cpu.gpr(registers[index]) & mask) == value,
+					label + " loaded other bytes");
+			}
+		}
+	}
+}
+
+/* A store across 4 GiB that page 0 refuses is refused whole, there; a load
+ * that page 0 refuses faults there too. */
+void compat32_refused_accesses_across_4_gib()
+{
+	using namespace uml::cpu::x86_64;
+	using uml::memory::MemoryAccess;
+	struct Form final {
+		const char *name;
+		std::vector<std::uint8_t> code;
+		std::uint32_t ebx;
+		std::uint32_t esp;
+		std::uint32_t esi;
+		std::uint32_t edi;
+		/* A plain read-modify-write reports its load's refusal. */
+		bool loads_first{};
+	};
+	const Form stores[] = {
+		{"mov [ebx],eax", {0x89, 0x03}, 0xffff'fffeU, 0x100, 0, 0},
+		{"add [ebx],eax", {0x01, 0x03}, 0xffff'fffeU, 0x100, 0, 0, true},
+		{"lock add [ebx],eax", {0xf0, 0x01, 0x03}, 0xffff'fffeU, 0x100, 0, 0},
+		{"movdqu [ebx],xmm0", {0xf3, 0x0f, 0x7f, 0x03}, 0xffff'fff8U, 0x100,
+			0, 0},
+		{"push eax", {0x50}, 0, 2, 0, 0},
+		{"pushad", {0x60}, 0, 0x10, 0, 0},
+		{"pushad, skewed", {0x60}, 0, 0x12, 0, 0},
+		{"pushaw", {0x66, 0x60}, 0, 8, 0, 0},
+		{"rep movsd", {0xf3, 0xa5}, 0, 0x100, 0x1100, 0xffff'fffeU},
+		{"rep stosd", {0xf3, 0xab}, 0, 0x100, 0, 0xffff'fffeU},
+	};
+	for (const bool absent : {true, false}) {
+		for (const auto &form : stores) {
+			const auto label = std::string{form.name} +
+				(absent ? " into no page" : " into a read-only page");
+			AcrossTheTop at;
+			if (absent)
+				at.memory.set_absent_page(0);
+			else
+				at.memory.set_read_only_page(0);
+			at.cpu.gpr(Register::rax) = 0x1122'3344U;
+			at.cpu.gpr(Register::rcx) = 1;
+			at.cpu.gpr(Register::rbx) = form.ebx;
+			at.cpu.gpr(Register::rsp) = form.esp;
+			at.cpu.gpr(Register::rsi) = form.esi;
+			at.cpu.gpr(Register::rdi) = form.edi;
+			const auto result = at.run(form.code);
+			require(result.event == uml::cpu::EngineEvent::memory_fault &&
+					result.fault.address == 0 &&
+					result.fault.access ==
+						(absent && form.loads_first ?
+							MemoryAccess::read :
+							MemoryAccess::write) &&
+					at.cpu.rip == AcrossTheTop::code,
+				label + " did not fault there");
+			require(at.cpu.gpr(Register::rsp) == form.esp &&
+					at.cpu.gpr(Register::rcx) == 1 &&
+					at.cpu.gpr(Register::rdi) == form.edi,
+				label + " moved a register");
+			if (!absent)
+				at.memory.set_read_only_page(std::uint64_t{1} << 62U);
+			else
+				at.memory.set_absent_page(std::uint64_t{1} << 62U);
+			require(at.untouched(), label + " stored a part");
+		}
+	}
+	/* A locked operand faults as a write on the first byte its pages refuse
+	 * in operand order: the lower page's refusal of the store wins over
+	 * page 0, which is not there to read. */
+	{
+		AcrossTheTop at;
+		at.memory.set_read_only_page(0xffff'f000ULL);
+		at.memory.set_absent_page(0);
+		at.cpu.gpr(Register::rbx) = 0xffff'fffeU;
+		const auto result = at.run({0xf0, 0x01, 0x03});
+		require(result.event == uml::cpu::EngineEvent::memory_fault &&
+				result.fault.address == 0xffff'fffeU &&
+				result.fault.access == MemoryAccess::write,
+			"a locked operand across 4 GiB missed the lower refusal");
+	}
+	/* POPA leaves ESP, and the registers it had loaded loaded. */
+	{
+		AcrossTheTop at;
+		at.memory.set_absent_page(0);
+		at.cpu.gpr(Register::rsp) = 0xffff'fff0U;
+		const auto result = at.run({0x61});
+		require(result.event == uml::cpu::EngineEvent::memory_fault &&
+				result.fault.address == 0 &&
+				result.fault.access == MemoryAccess::read &&
+				at.cpu.gpr(Register::rsp) == 0xffff'fff0U &&
+				at.cpu.gpr(Register::rdi) == 0x4342'4140U &&
+				at.cpu.gpr(Register::rbx) == 0,
+			"popad into no page did not fault there");
+	}
+}
+
+/* A repeated element that runs past 4 GiB goes on at 0. */
+void compat32_repeated_elements_straddle_4_gib()
+{
+	using namespace uml::cpu::x86_64;
+	{
+		AcrossTheTop at;
+		at.cpu.gpr(Register::rax) = 0x1122'3344U;
+		at.cpu.gpr(Register::rcx) = 2;
+		at.cpu.gpr(Register::rdi) = 0xffff'fffeU;
+		require(at.run({0xf3, 0xab}).event ==
+					uml::cpu::EngineEvent::system_call &&
+				at.memory.dword(0xffff'fffeULL) == 0x1122'3344U &&
+				at.memory.dword(2) == 0x1122'3344U &&
+				at.cpu.gpr(Register::rdi) == 6,
+			"rep stosd across 4 GiB stored elsewhere");
+	}
+	{
+		AcrossTheTop at;
+		at.cpu.gpr(Register::rcx) = 2;
+		at.cpu.gpr(Register::rsi) = 0xffff'fffeU;
+		at.cpu.gpr(Register::rdi) = 0x100;
+		require(at.run({0xf3, 0xa5}).event ==
+					uml::cpu::EngineEvent::system_call &&
+				at.memory.dword(0x100) == 0x5150'4f4eU &&
+				at.memory.dword(0x104) == 0x5554'5352U &&
+				at.cpu.gpr(Register::rsi) == 6,
+			"rep movsd across 4 GiB loaded other bytes");
+	}
+}
+
+/* The cross-page helpers take an address past 4 GiB as the one it wraps to:
+ * a masked form's elements reach them unwrapped. */
+void compat32_cross_page_helpers_wrap_their_address()
+{
+	using namespace uml::cpu::x86_64;
+	AcrossTheTop at;
+	gadgets::NativeExecutionContext context{};
+	context.memory = &at.memory;
+	context.compat32 = 1;
+	constexpr std::uint64_t past = (std::uint64_t{1} << 32U) + 4U;
+	require(gadgets::uml_x86_64_gadget_cross_page_store(&context, past,
+				0x1122'3344U, 4) == 1U &&
+			at.memory.dword(4) == 0x1122'3344U,
+		"a helper's store past 4 GiB did not wrap");
+	require(static_cast<std::uint64_t>(
+			gadgets::uml_x86_64_gadget_cross_page_load(&context, past,
+				4)) == 0x1122'3344U,
+		"a helper's load past 4 GiB did not wrap");
+}
+
+/* SGDT and SIDT store six bytes in compatibility mode, also across pages. */
+void compat32_descriptor_table_stores_cross_pages()
+{
+	using namespace uml::cpu::x86_64;
+	constexpr std::uint64_t code = 0x2000;
+	struct Form final {
+		const char *name;
+		std::vector<std::uint8_t> code;
+		std::array<std::uint8_t, 6> stored;
+	};
+	const Form forms[] = {
+		{"sgdt", {0x0f, 0x01, 0x03}, {0, 0, 0, 0, 0xfe, 0xff}},
+		{"sidt", {0x0f, 0x01, 0x0b}, {0, 0, 0, 0, 0xff, 0xff}},
+		{"o16 sgdt", {0x66, 0x0f, 0x01, 0x03}, {0, 0, 0, 0, 0xfe, 0xff}},
+	};
+	for (const auto &form : forms) {
+		for (std::uint32_t address = 0xffb; address < 0x1000; ++address) {
+			const auto label = std::string{form.name} + " at " +
+				std::to_string(address);
+			TestMemory memory{0, 0x3000};
+			memory.load(address - 1U,
+				{9, 9, 9, 9, 9, 9, 9, 9});
+			auto program = form.code;
+			program.insert(program.end(), {0xcd, 0x80}); // int 80h
+			memory.fill(code, std::as_bytes(std::span{program}));
+			const auto built = require_built(
+				gadgets::build(memory, code, ExecutionMode::compat32),
+				label + " did not build");
+			CpuState cpu{};
+			cpu.execution_mode = ExecutionMode::compat32;
+			cpu.rip = code;
+			cpu.gpr(Register::rbx) = address;
+			require(gadgets::execute(built.program, cpu, memory, 8).event ==
+					uml::cpu::EngineEvent::system_call,
+				label + " faulted");
+			for (unsigned index = 0; index < 6U; ++index)
+				require(memory.byte(address + index) ==
+						form.stored[index],
+					label + " stored other bytes");
+			require(memory.byte(address - 1U) == 9 &&
+					memory.byte(address + 6U) == 9,
+				label + " stored more");
+		}
 	}
 }
 
@@ -15013,6 +15355,11 @@ int main(int argc, char **argv)
 	compat32_bit_offsets_wrap_at_4_gib();
 	compat32_accesses_across_4_gib_wrap();
 	compat32_second_entries_wrap_miss_and_fault();
+	compat32_pusha_and_popa_wrap_at_4_gib();
+	compat32_refused_accesses_across_4_gib();
+	compat32_repeated_elements_straddle_4_gib();
+	compat32_cross_page_helpers_wrap_their_address();
+	compat32_descriptor_table_stores_cross_pages();
 	compat32_push_into_its_block_leaves_after_itself();
 	compat32_programs_run_for_flat_segments_only();
 	execute_byte_sign_masks();
