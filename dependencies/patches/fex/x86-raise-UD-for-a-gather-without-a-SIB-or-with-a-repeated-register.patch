@@ -17,10 +17,10 @@ Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
  1 file changed, 18 insertions(+)
 
 diff --git a/FEXCore/Source/Interface/Core/Frontend.cpp b/FEXCore/Source/Interface/Core/Frontend.cpp
-index 1a85867101ce8b7cb6af656b8c94dce1011ef455..9bdebf33f249eaa34c7c3da1a035b3b731155526 100644
+index df31a4815bc2fc29593778573ab21e926ac8e786..3349f13ad29544c819b2fddb2f59807323f55126 100644
 --- a/FEXCore/Source/Interface/Core/Frontend.cpp
 +++ b/FEXCore/Source/Interface/Core/Frontend.cpp
-@@ -624,6 +624,14 @@ Decoder::DecodedBlockStatus Decoder::NormalOp(const FEXCore::X86Tables::X86InstI
+@@ -630,6 +630,14 @@ Decoder::DecodedBlockStatus Decoder::NormalOp(const FEXCore::X86Tables::X86InstI
        return false;
      }
  
@@ -35,7 +35,7 @@ index 1a85867101ce8b7cb6af656b8c94dce1011ef455..9bdebf33f249eaa34c7c3da1a035b3b7
      // Decode the GPR source first
      GPR.Type = DecodedOperand::OpType::GPR;
      GPR.Data.GPR.HighBits = (GPR8Bit && ModRM.reg >= 0b100 && !HasREX);
-@@ -699,6 +707,16 @@ Decoder::DecodedBlockStatus Decoder::NormalOp(const FEXCore::X86Tables::X86InstI
+@@ -705,6 +713,16 @@ Decoder::DecodedBlockStatus Decoder::NormalOp(const FEXCore::X86Tables::X86InstI
      CurrentDest->Data.GPR.GPR = MapVEXToReg(Options.vvvv, HasXMMDst);
    }
  

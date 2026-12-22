@@ -178,6 +178,15 @@ constexpr std::uint64_t ldt_system_descriptor = 0x000082000000ffffULL;
 	return static_cast<std::uint64_t>(cache.attributes) << 40U;
 }
 
+/* Whether a segment refuses no access: a writable data segment that is not
+ * expand-down and spans all 4 GiB of offsets. */
+[[nodiscard]] bool admits_every_offset(const SegmentCache &cache) noexcept
+{
+	const auto d = cache_descriptor(cache);
+	return cache.usable && descriptor_writable(d) &&
+		(descriptor_type(d) & 4U) == 0 && cache.limit == 0xffffffffU;
+}
+
 void compute_check(SegmentCache &cache) noexcept
 {
 	cache.check_low = never_low;
@@ -189,7 +198,7 @@ void compute_check(SegmentCache &cache) noexcept
 		return;
 	/* A segment spanning all 4 GiB of offsets refuses none: the i386 TLS
 	 * sequences address their variables at offsets just below 4 GiB. */
-	if ((descriptor_type(d) & 4U) == 0 && cache.limit == 0xffffffffU) {
+	if (admits_every_offset(cache)) {
 		cache.check_low = 0;
 		cache.check_span = ~std::uint64_t{};
 		return;
@@ -213,10 +222,7 @@ void compute_check(SegmentCache &cache) noexcept
 
 [[nodiscard]] bool flat_data(const SegmentCache &cache) noexcept
 {
-	const auto d = cache_descriptor(cache);
-	return cache.usable && descriptor_writable(d) &&
-		(descriptor_type(d) & 4U) == 0 && cache.base == 0 &&
-		cache.limit == 0xffffffffU;
+	return admits_every_offset(cache) && cache.base == 0;
 }
 
 [[nodiscard]] ExecutionMode mode_of(const SegmentCache &code) noexcept
@@ -1421,6 +1427,17 @@ void record_subtract(CpuState &cpu, std::uint64_t left, std::uint64_t right,
 	return operand_bytes(operand.width);
 }
 
+/* An x87 environment or state, which under the address-size prefix wraps
+ * between its fields, the limit applying to each. */
+[[nodiscard]] bool x87_image(const Instruction &instruction) noexcept
+{
+	const auto reg = (instruction.vector_control >> 3U) & 7U;
+	return instruction.operation == Operation::x87 &&
+		(instruction.vector_opcode == 0xd9 ||
+			instruction.vector_opcode == 0xdd) &&
+		(reg == 4 || reg == 6);
+}
+
 } // namespace
 
 std::uint64_t tls_descriptor(std::uint64_t head, std::uint64_t tail) noexcept
@@ -1476,6 +1493,14 @@ void refresh_segment_checks(CpuState &cpu) noexcept
 		(flat_data(cpu.segments[index_of(SegmentRegister::es)]) &&
 			flat_data(cpu.segments[index_of(SegmentRegister::ss)]) &&
 			flat_data(cpu.segments[index_of(SegmentRegister::ds)]));
+}
+
+std::uint32_t checked_segments(const CpuState &cpu) noexcept
+{
+	return (admits_every_offset(
+			cpu.segments[index_of(SegmentRegister::fs)]) ? 0U : 1U) |
+		(admits_every_offset(
+			cpu.segments[index_of(SegmentRegister::gs)]) ? 0U : 2U);
 }
 
 SegmentFault enter_segments(CpuState &cpu) noexcept
@@ -1586,8 +1611,9 @@ namespace {
 		put(2, status);
 		put(4, tags);
 		/* The opcode and instruction/data pointers are zero in the
-		 * embedded model, including the legacy selector bytes. */
-		if (!add(0, 5) || !add(6, 18))
+		 * embedded model, including the legacy selector bytes. FXSAVE
+		 * writes its reserved bytes as zeros, as Intel does. */
+		if (legacy ? !add(0, 24) : !add(0, 5) || !add(6, 18))
 			return accesses.result();
 	}
 	if ((mask & 6U) != 0) {
@@ -1602,7 +1628,7 @@ namespace {
 			const auto start = 32 + 16 * i;
 			put(start, value.significand);
 			put(start + 8, value.sign_exponent);
-			if (!add(start, 10))
+			if (!add(start, legacy ? 16 : 10))
 				return accesses.result();
 		}
 	}
@@ -1913,9 +1939,21 @@ SegmentResult prepare_segment_step(CpuState &cpu, SegmentMemory &memory,
 	Accesses accesses{cpu, memory, instruction};
 	for (const auto *operand : {&instruction.destination,
 		&instruction.source, &instruction.auxiliary}) {
-		if (operand->kind != OperandKind::memory ||
-			operand->memory.vector_index)
+		if (operand->kind != OperandKind::memory)
 			continue;
+		if (operand->memory.vector_index) {
+			/* A refused element faults before the gather loads any. */
+			const auto shape = gather_shape(instruction);
+			const auto segment = operand_segment(operand->memory);
+			for (std::size_t element = 0; element < shape.count; ++element) {
+				std::uint64_t address{};
+				if (gather_enabled(cpu, instruction, element) &&
+					!accesses.linear(segment, gather_offset(cpu, instruction, element),
+						shape.data, false, address))
+					return accesses.result();
+			}
+			continue;
+		}
 		bool write{};
 		const auto size = operand_access(cpu, instruction, *operand, write);
 		if (size == 0)
@@ -1929,6 +1967,19 @@ SegmentResult prepare_segment_step(CpuState &cpu, SegmentMemory &memory,
 			offset = static_cast<std::uint32_t>(offset +
 				operand_bytes(operand->width));
 		std::uint64_t address{};
+		if (operand->memory.address_16 && x87_image(instruction)) {
+			const auto image = static_cast<std::uint32_t>(size);
+			const auto segment = operand_segment(operand->memory);
+			for (std::uint32_t start = 0; start < image;) {
+				const auto field = x87_field_size(image, start);
+				if (!accesses.linear(segment,
+					(offset + start) & 0xffffU, field, write,
+					address))
+					return accesses.result();
+				start += field;
+			}
+			continue;
+		}
 		if (!accesses.linear(operand_segment(operand->memory), offset,
 			size, write, address))
 			return accesses.result();

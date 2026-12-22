@@ -19,6 +19,8 @@
 #include "require.hpp"
 #include "wait_until.hpp"
 #include "x86_64_code_change_history.hpp"
+#include "compat_stack_forms.hpp"
+#include "jit_flat_memory.hpp"
 
 #include <algorithm>
 #include <array>
@@ -3376,6 +3378,8 @@ void compat32_near_branches_take_ip()
 		std::uint32_t esp;
 		/* The word left below the old ESP, or 0 for none. */
 		std::uint16_t pushed;
+		/* One block of this many instructions, the branch last. */
+		std::size_t instructions{1};
 	};
 	const std::vector<Case> cases{
 		{"jmp rel8", {0x66, 0xeb, 0x10}, 0x0013, top, 0},
@@ -3388,8 +3392,23 @@ void compat32_near_branches_take_ip()
 		{"call ax", {0x66, 0xff, 0xd0}, 0x5678, top - 2, 0x0003},
 		{"call word [m]", {0x66, 0xff, 0x15, 0x00, 0x20, 0x34, 0x12},
 			0x9abc, top - 2, 0x0007},
+		{"call word [esp]", {0x66, 0xff, 0x14, 0x24}, 0x5678, top - 2,
+			0x0004},
 		{"ret", {0x66, 0xc3}, 0x5678, top + 2, 0},
 		{"ret imm", {0x66, 0xc2, 0x04, 0x00}, 0x5678, top + 6, 0},
+		/* ZF and ECX are zero. A branch that is not taken goes on in all
+		 * 32 bits. */
+		{"jnz rel8", {0x66, 0x75, 0x10}, 0x0013, top, 0},
+		{"jnz rel16", {0x66, 0x0f, 0x85, 0x00, 0x01}, 0x0105, top, 0},
+		{"jz rel8, not taken", {0x66, 0x74, 0x10}, high + 3, top, 0},
+		{"jz rel16, not taken", {0x66, 0x0f, 0x84, 0x00, 0x01},
+			high + 5, top, 0},
+		{"cmp; jz rel8", {0x39, 0xc0, 0x66, 0x74, 0x10}, 0x0015, top, 0,
+			2},
+		{"cmp; jz rel16", {0x39, 0xc0, 0x66, 0x0f, 0x84, 0x00, 0x01},
+			0x0107, top, 0, 2},
+		{"loop", {0x66, 0xe2, 0x10}, 0x0013, top, 0},
+		{"jecxz", {0x66, 0xe3, 0x10}, 0x0013, top, 0},
 	};
 	/* Again with SS based above zero, where the segment model moves the
 	 * stack itself. */
@@ -3407,7 +3426,8 @@ void compat32_near_branches_take_ip()
 		memory.fill(top - 8, std::as_bytes(std::span{around}));
 		memory.load(slot, {0xbc, 0x9a, 0xff, 0xff});
 		const auto block = require_built(
-			gadgets::build(memory, high, ExecutionMode::compat32, 1),
+			gadgets::build(memory, high, ExecutionMode::compat32,
+				test.instructions),
 			"a 16-bit near branch did not build");
 		CpuState cpu{};
 		cpu.execution_mode = ExecutionMode::compat32;
@@ -3424,11 +3444,15 @@ void compat32_near_branches_take_ip()
 		stepper.prepare(memory, 1, 1, 1);
 		const uml::cpu::InterruptToken interrupt{};
 		/* As the runtime runs each: a block, or the segment step. */
-		const auto result = segmented ?
-			gadgets::segment_step(cpu, memory, stepper, interrupt, 0,
-				1) :
-			gadgets::execute(block.program, cpu, memory, 1);
-		require(result.retired_instructions == 1 && cpu.rip == test.rip &&
+		std::size_t retired = 0;
+		if (segmented)
+			for (std::size_t step = 0; step < test.instructions; ++step)
+				retired += gadgets::segment_step(cpu, memory, stepper,
+					interrupt, 0, 1).retired_instructions;
+		else
+			retired = gadgets::execute(block.program, cpu, memory,
+				test.instructions).retired_instructions;
+		require(retired == test.instructions && cpu.rip == test.rip &&
 			cpu.gpr(Register::rsp) == test.esp - ss_base, test.name);
 		if (test.pushed == 0)
 			continue;
@@ -3475,6 +3499,435 @@ void compat32_near_branches_take_ip()
 		cpu.rip == 0x152 && cpu.gpr(Register::rax) == 16 &&
 		cpu.gpr(Register::rcx) == 0 && cpu.gpr(Register::rsp) == 0x3000,
 		"a loop of 16-bit near branches went astray");
+}
+
+/* Where the bytes of an x87 image from `offset` lie in a 64 KiB segment
+ * under the address-size prefix: each field starts within it, and its bytes
+ * run on past its end. FNSAVE's registers are an 8- and a 2-byte field. */
+std::vector<std::uint32_t> x87_image_offsets(std::uint32_t offset, bool word,
+	bool registers)
+{
+	std::vector<std::uint32_t> fields(7, word ? 2U : 4U);
+	if (registers)
+		for (unsigned i = 0; i < 8; ++i) {
+			fields.push_back(8);
+			fields.push_back(2);
+		}
+	std::vector<std::uint32_t> offsets;
+	for (const auto size : fields) {
+		for (std::uint32_t byte = 0; byte < size; ++byte)
+			offsets.push_back((offset & 0xffffU) + byte);
+		offset += size;
+	}
+	return offsets;
+}
+
+uml::cpu::x86_64::CpuState x87_image_state()
+{
+	using namespace uml::cpu::x86_64;
+	CpuState cpu{};
+	/* FS based at 0x1000 with a limit of 0xfffff. */
+	cpu.segment_selectors = {0x2b, 0x23, 0x2b, 0x2b, 0x63, 0};
+	cpu.tls_descriptors[0] = 0x004f'f300'1000'ffffULL;
+	require(!enter_segments(cpu), "the FS segment did not load");
+	cpu.x87_control = 0x0c7f;
+	cpu.x87_status = 0x4100;
+	cpu.x87_top = 3;
+	cpu.x87_tag = 0x1234;
+	for (unsigned i = 0; i < 8; ++i) {
+		cpu.x87[i].significand = 0x8877'6655'4433'2211ULL + i;
+		cpu.x87[i].sign_exponent =
+			static_cast<std::uint16_t>(0x3ffa + i);
+	}
+	return cpu;
+}
+
+/* FNSTENV, FNSAVE, FLDENV and FRSTOR under 67h, at offsets of FS where a
+ * field straddles 64 KiB. With memory past it the field runs on; without, the
+ * instruction faults there, as on an Intel processor. */
+void compat32_x87_images_wrap_between_fields()
+{
+	using namespace uml::cpu::x86_64;
+	constexpr std::uint64_t segment = 0x1000;
+	struct Case {
+		std::uint8_t opcode;
+		bool word;
+		std::uint16_t offset;
+	};
+	for (const auto &test : {Case{0xd9, false, 0xffff},
+		Case{0xd9, false, 0xfffd}, Case{0xd9, false, 0xfff9},
+		Case{0xd9, false, 0xffe7}, Case{0xd9, true, 0xffff},
+		Case{0xdd, false, 0xfff9}, Case{0xdd, false, 0xffdd},
+		Case{0xdd, false, 0xffe1}})
+	for (const bool load : {false, true}) {
+		const bool registers = test.opcode == 0xdd;
+		const auto offsets = x87_image_offsets(test.offset, test.word,
+			registers);
+		const auto run = [&](TestMemory &memory, CpuState &cpu,
+			std::uint16_t offset) {
+			std::vector<std::uint8_t> code{0x64};
+			if (test.word)
+				code.push_back(0x66);
+			code.insert(code.end(), {0x67, test.opcode,
+				static_cast<std::uint8_t>(load ? 0x26 : 0x36),
+				static_cast<std::uint8_t>(offset),
+				static_cast<std::uint8_t>(offset >> 8)});
+			memory.fill(0, std::as_bytes(std::span{code}));
+			const auto block = require_built(
+				gadgets::build(memory, 0, ExecutionMode::compat32, 1),
+				"an x87 image did not build");
+			cpu.fs_base = segment;
+			return gadgets::execute(block.program, cpu, memory, 1);
+		};
+		/* The image as it lies where nothing wraps. */
+		constexpr std::uint16_t plain = 0x2000;
+		std::vector<std::uint8_t> image(offsets.size());
+		auto reference = x87_image_state();
+		TestMemory unwrapped{0, 0x14000};
+		if (load) {
+			auto source = x87_image_state();
+			source.x87_control = 0x027f;
+			source.x87_status = 0x0200;
+			source.x87_top = 5;
+			for (auto &value : source.x87)
+				value.significand ^= 0x0101'0101'0101'0101ULL;
+			TestMemory saved{0, 0x14000};
+			std::vector<std::uint8_t> code{0x64};
+			if (test.word)
+				code.push_back(0x66);
+			code.insert(code.end(),
+				{0x67, test.opcode, 0x36, 0x00, 0x20});
+			saved.fill(0, std::as_bytes(std::span{code}));
+			const auto block = require_built(
+				gadgets::build(saved, 0, ExecutionMode::compat32, 1),
+				"an x87 image did not build");
+			source.fs_base = segment;
+			(void)gadgets::execute(block.program, source, saved, 1);
+			require(saved.read(segment + plain,
+					std::as_writable_bytes(std::span{image})),
+				"no image");
+			unwrapped.fill(segment + plain,
+				std::as_bytes(std::span{image}));
+		}
+		const auto first = run(unwrapped, reference, plain);
+		require(first.event == uml::cpu::EngineEvent::continued,
+			"an x87 image did not run");
+		if (!load)
+			require(unwrapped.read(segment + plain,
+					std::as_writable_bytes(std::span{image})),
+				"no image");
+
+		TestMemory memory{0, 0x14000};
+		std::vector<std::uint8_t> expected(0x10100, 0xaa);
+		for (std::size_t k = 0; k < image.size(); ++k)
+			expected[offsets[k]] = image[k];
+		std::vector<std::uint8_t> before(expected.size(), 0xaa);
+		if (load) {
+			/* Where a byte-wise wrap would read, something else. */
+			before = expected;
+			for (std::size_t k = 0; k < image.size(); ++k) {
+				const auto wrapped =
+					(test.offset + k) & 0xffffU;
+				if (wrapped != offsets[k])
+					before[wrapped] =
+						static_cast<std::uint8_t>(~image[k]);
+			}
+		}
+		memory.fill(segment, std::as_bytes(std::span{before}));
+		auto cpu = x87_image_state();
+		const auto result = run(memory, cpu, test.offset);
+		require(result.event == uml::cpu::EngineEvent::continued &&
+			result.retired_instructions == 1,
+			"an x87 image that wraps did not retire");
+		if (load) {
+			require(cpu.x87_control == reference.x87_control &&
+				cpu.x87_status == reference.x87_status &&
+				cpu.x87_top == reference.x87_top &&
+				cpu.x87_tag == reference.x87_tag,
+				"an x87 environment did not wrap "
+				"between fields");
+			for (unsigned i = 0; registers && i < 8; ++i)
+				require(cpu.x87[i].significand ==
+						reference.x87[i].significand &&
+					cpu.x87[i].sign_exponent ==
+						reference.x87[i].sign_exponent,
+					"an x87 register did not wrap "
+					"between fields");
+		} else {
+			std::vector<std::uint8_t> stored(expected.size());
+			require(memory.read(segment,
+				std::as_writable_bytes(std::span{stored})) &&
+				stored == expected,
+				"an x87 image did not wrap between fields");
+		}
+
+		/* The memory ends at 64 KiB of the segment. */
+		TestMemory ends{0, segment + 0x10000};
+		auto faulting = x87_image_state();
+		const auto fault = run(ends, faulting, test.offset);
+		require(fault.event == uml::cpu::EngineEvent::memory_fault &&
+			fault.retired_instructions == 0,
+			"a field across 64 KiB did not fault past it");
+	}
+}
+
+/* FNSTENV and FLDENV without the prefix reach [ebp] and [esp] through SS. */
+void compat32_x87_environment_through_ss()
+{
+	using namespace uml::cpu::x86_64;
+	struct Case {
+		std::array<std::uint8_t, 3> code;
+		bool load;
+	};
+	for (const auto &test : {Case{{0xd9, 0x75, 0x00}, false},
+		Case{{0xd9, 0x34, 0x24}, false},
+		Case{{0xd9, 0x65, 0x00}, true}}) {
+		TestMemory memory{0, 0x4000};
+		memory.fill(0, std::as_bytes(std::span{test.code}));
+		memory.load(0x1200, {0x7f, 0x02, 0, 0});
+		CpuState cpu = x87_image_state();
+		cpu.segment_selectors = {0x2b, 0x23, 0x6b, 0x2b, 0x63, 0};
+		cpu.tls_descriptors[1] = 0x00cf'f300'1000'ffffULL;
+		require(!enter_segments(cpu), "the based SS did not load");
+		cpu.gpr(Register::rbp) = 0x200;
+		cpu.gpr(Register::rsp) = 0x200;
+		gadgets::Executor stepper;
+		stepper.prepare(memory, 1, 1, 1);
+		const uml::cpu::InterruptToken interrupt{};
+		const auto result = gadgets::segment_step(cpu, memory, stepper,
+			interrupt, 0, 1);
+		require(result.retired_instructions == 1,
+			"an x87 environment through SS did not retire");
+		if (test.load)
+			require(cpu.x87_control == 0x027f,
+				"FLDENV did not read through SS");
+		else
+			require((memory.dword(0x1200) & 0xffffU) == 0x0c7fU &&
+				memory.dword(0x200) == 0,
+				"FNSTENV did not store through SS");
+	}
+}
+
+void compat32_gathers_through_ss()
+{
+	using namespace uml::cpu::x86_64;
+	/* vpgatherdd xmm0, [ebp + xmm1], xmm2 and its [esp] form */
+	for (const auto &code : {
+		std::vector<std::uint8_t>{0xc4, 0xe2, 0x69, 0x90, 0x44, 0x0d, 0},
+		std::vector<std::uint8_t>{0xc4, 0xe2, 0x69, 0x90, 0x04, 0x0c}}) {
+		TestMemory memory{0, 0x4000};
+		memory.fill(0, std::as_bytes(std::span{code}));
+		memory.load(0x200, {0x55, 0x55, 0x55, 0x55});
+		memory.load(0x1200, {0x78, 0x56, 0x34, 0x12});
+		CpuState cpu{};
+		cpu.execution_mode = ExecutionMode::compat32;
+		cpu.segment_selectors = {0x2b, 0x23, 0x6b, 0x2b, 0, 0};
+		cpu.tls_descriptors[1] = 0x00cf'f300'1000'ffffULL;
+		require(!enter_segments(cpu), "the based SS did not load");
+		cpu.gpr(Register::rbp) = 0x200;
+		cpu.gpr(Register::rsp) = 0x200;
+		for (std::size_t i = 0; i < 16; ++i)
+			cpu.vectors[2][i] = std::byte{0xff};
+		gadgets::Executor stepper;
+		stepper.prepare(memory, 1, 1, 1);
+		const uml::cpu::InterruptToken interrupt{};
+		const auto result = gadgets::segment_step(cpu, memory, stepper,
+			interrupt, 0, 1);
+		require(result.retired_instructions == 1,
+			"a gather through SS did not retire");
+		std::uint32_t lane{};
+		std::memcpy(&lane, cpu.vectors[0].data(), sizeof lane);
+		require(lane == 0x12345678U, "a gather did not read through SS");
+	}
+}
+
+/* Every element a gather's mask enables is checked against its segment before
+ * any is loaded: #SS(0) through SS, #GP(0) otherwise. */
+void compat32_gathers_check_their_elements()
+{
+	using namespace uml::cpu::x86_64;
+	/* vpgatherdd xmm0, [ebp + xmm1], xmm2 and fs:[eax + xmm1] */
+	const std::vector<std::uint8_t> through_ebp{0xc4, 0xe2, 0x69, 0x90, 0x44, 0x0d, 0};
+	const std::vector<std::uint8_t> through_fs{0x64, 0xc4, 0xe2, 0x69, 0x90, 0x04, 0x08};
+	constexpr std::uint64_t page = 0x0040'f300'1000'0fffULL;
+	struct Case {
+		const std::vector<std::uint8_t> &code;
+		std::uint16_t fs;
+		bool stack;
+		std::uint32_t third_index;
+		bool third;
+		std::uint8_t vector;
+	};
+	for (const auto &test : {Case{through_ebp, 0x63, true, 0x1000, true, 12},
+		Case{through_ebp, 0x63, true, 8, true, 0},
+		Case{through_ebp, 0x63, true, 0x1000, false, 0},
+		Case{through_fs, 0x63, false, 0x1000, true, 13},
+		Case{through_fs, 0x63, false, 0x1000, false, 0},
+		Case{through_fs, 0, false, 8, true, 13}}) {
+		TestMemory memory{0, 0x4000};
+		memory.fill(0, std::as_bytes(std::span{test.code}));
+		CpuState cpu{};
+		cpu.execution_mode = ExecutionMode::compat32;
+		cpu.segment_selectors = {0x2b, 0x23,
+			static_cast<std::uint16_t>(test.stack ? 0x6b : 0x2b), 0x2b, test.fs, 0};
+		cpu.tls_descriptors[0] = page;
+		cpu.tls_descriptors[1] = page;
+		require(!enter_segments(cpu), "a segment did not load");
+		cpu.fs_base = 0x1000;
+		cpu.gpr(Register::rbp) = 0x200;
+		const std::uint32_t index[4] = {0, 4, test.third_index, 8};
+		std::memcpy(cpu.vectors[1].data(), index, sizeof index);
+		std::memset(cpu.vectors[2].data(), 0xff, 16);
+		if (!test.third)
+			std::memset(cpu.vectors[2].data() + 8, 0, 4);
+		gadgets::Executor stepper;
+		stepper.prepare(memory, 1, 1, 1);
+		const uml::cpu::InterruptToken interrupt{};
+		const auto result = gadgets::segment_step(cpu, memory, stepper,
+			interrupt, 0, 1);
+		if (test.vector == 0) {
+			require(result.retired_instructions == 1,
+				"a gather inside its segment did not retire");
+			continue;
+		}
+		require(result.retired_instructions == 0 && result.vector == test.vector &&
+			result.error == 0 && cpu.rip == 0,
+			"a gather past its segment did not fault");
+		require(std::to_integer<unsigned>(cpu.vectors[0][0]) == 0 &&
+			std::to_integer<unsigned>(cpu.vectors[2][0]) == 0xff,
+			"a refused gather changed its registers");
+	}
+}
+
+/* 67h accesses at the limit of a 64 KiB FS: a field past it raises #GP,
+ * FNSAVE and FNSTENV run across the top, and FXSAVE goes on byte by byte. */
+void compat32_images_at_a_64k_fs()
+{
+	using namespace uml::cpu::x86_64;
+	constexpr std::uint64_t segment = 0x1000;
+	struct Case {
+		std::vector<std::uint8_t> code;
+		bool allowed;
+		/* Where the control word lands, for an allowed image. */
+		std::uint32_t control;
+	};
+	const std::vector<Case> cases{
+		{{0x64, 0x67, 0x8b, 0x06, 0xfd, 0xff}, false, 0},
+		{{0x64, 0x67, 0xd9, 0x36, 0xfd, 0xff}, false, 0},
+		{{0x64, 0x67, 0xdd, 0x36, 0xfd, 0xff}, false, 0},
+		{{0x64, 0x67, 0xd9, 0x36, 0xf0, 0xff}, true, 0xfff0},
+		{{0x64, 0x67, 0xdd, 0x36, 0xf0, 0xff}, true, 0xfff0},
+		{{0x64, 0x67, 0x0f, 0xae, 0x06, 0xf0, 0xff}, true, 0xfff0},
+	};
+	for (const auto &test : cases) {
+		TestMemory memory{0, 0x14000};
+		memory.fill(0, std::as_bytes(std::span{test.code}));
+		const std::vector<std::byte> filled(0x10100, std::byte{0xaa});
+		memory.fill(segment, std::span{filled});
+		CpuState cpu = x87_image_state();
+		cpu.tls_descriptors[0] = 0x0040'f300'1000'ffffULL;
+		require(!enter_segments(cpu), "the 64 KiB FS did not load");
+		cpu.fs_base = segment;
+		gadgets::Executor stepper;
+		stepper.prepare(memory, 1, 1, 1);
+		const uml::cpu::InterruptToken interrupt{};
+		const auto result = gadgets::segment_step(cpu, memory, stepper,
+			interrupt, 0, 1);
+		if (!test.allowed) {
+			require(result.event ==
+					uml::cpu::EngineEvent::general_protection &&
+				result.vector == 13 && cpu.rip == 0 &&
+				memory.byte(segment + 0xfffd) == 0xaa,
+				"a field past a 64 KiB FS did not raise #GP");
+			continue;
+		}
+		require(result.retired_instructions == 1,
+			"an image across a 64 KiB FS did not retire");
+		require((memory.dword(segment + test.control) & 0xffffU) ==
+				0x0c7fU &&
+			memory.byte(segment + 0x10000) == 0xaa,
+			"an image did not wrap inside a 64 KiB FS");
+		if (test.code[2] == 0x0f)
+			require(memory.byte(segment + 0xfff5) == 0 &&
+				memory.dword(segment + 8) == 0x1f80,
+				"FXSAVE did not wrap byte by byte");
+	}
+}
+
+/* The stack forms, against what an Intel processor stored. */
+void compat32_stack_forms()
+{
+	using namespace uml::cpu::x86_64;
+	namespace forms = uml::testing::compat_stack_forms;
+	uml::testing::FlatMemory memory;
+	auto *code = memory.add_region(forms::start & ~0xfffULL, 0x1000, true);
+	auto *data = memory.add_region(forms::data, 0x3000, false);
+	std::memcpy(code + (forms::start & 0xfff), forms::code.data(),
+		forms::code.size());
+	CpuState cpu{};
+	cpu.execution_mode = ExecutionMode::compat32;
+	cpu.segment_selectors = {0x2b, 0x23, 0x2b, 0x2b, 0, 0};
+	require(!enter_segments(cpu), "the flat segments did not load");
+	/* As a Linux process has it. */
+	cpu.rflags |= rflags_interrupt;
+	cpu.rip = forms::start;
+	gadgets::Executor executor;
+	executor.prepare(memory, 1, 1, 1);
+	bool finished = false;
+	for (unsigned step = 0; !finished && step < 64U; ++step) {
+		const auto selected = executor.select_program(
+			memory, cpu.rip, ExecutionMode::compat32);
+		require(selected.status == gadgets::BuildStatus::built &&
+			selected.program != nullptr,
+			"the stack forms did not build");
+		const auto result = gadgets::execute(
+			*selected.program, cpu, memory, executor, 1000);
+		finished = result.event == uml::cpu::EngineEvent::system_call;
+		require(finished ||
+			result.event == uml::cpu::EngineEvent::continued,
+			"the stack forms left unexpectedly");
+	}
+	require(finished, "the stack forms did not reach INT 80h");
+	for (std::size_t i = 0; i < forms::expected.size(); ++i) {
+		std::uint64_t value;
+		std::memcpy(&value, data + (forms::results - forms::data) +
+			8 * i, sizeof value);
+		require(value == forms::expected[i],
+			"a stack form left another value than Intel");
+	}
+}
+
+/* FXSAVE writes the image's reserved bytes as zeros. */
+void execute_fxsave_clears_reserved_bytes()
+{
+	using namespace uml::cpu::x86_64;
+	for (const auto mode : {ExecutionMode::long64, ExecutionMode::compat32}) {
+		TestMemory memory;
+		memory.load(0, {0x0f, 0xae, 0x07}); /* fxsave [(r/e)di] */
+		const std::array<std::byte, 512> filled = [] {
+			std::array<std::byte, 512> bytes{};
+			bytes.fill(std::byte{0xaa});
+			return bytes;
+		}();
+		memory.fill(0x1000, std::span{filled});
+		CpuState cpu{};
+		cpu.execution_mode = mode;
+		if (mode == ExecutionMode::compat32) {
+			cpu.segment_selectors = {0x2b, 0x23, 0x2b, 0x2b, 0, 0};
+			require(!enter_segments(cpu), "the segments did not load");
+		}
+		cpu.gpr(Register::rdi) = 0x1000;
+		const auto block = require_built(
+			gadgets::build(memory, 0, mode, 1), "FXSAVE did not build");
+		const auto result = gadgets::execute(block.program, cpu, memory, 1);
+		require(result.event == uml::cpu::EngineEvent::continued &&
+			result.retired_instructions == 1, "FXSAVE did not retire");
+		require(memory.byte(0x1005) == 0, "FXSAVE left byte 5");
+		for (const std::size_t reg : {0U, 7U})
+			for (std::size_t at = 10; at < 16; ++at)
+				require(memory.byte(0x1020 + 16 * reg + at) == 0,
+					"FXSAVE left a register's rest");
+	}
 }
 
 /* The alignment check of ENTER and LEAVE follows the operand size. */
@@ -14052,6 +14505,13 @@ int main(int argc, char **argv)
 	zero_conditional_moves_preserve_pending_flags();
 	compat32_leave_pops_four_bytes();
 	compat32_near_branches_take_ip();
+	compat32_x87_images_wrap_between_fields();
+	compat32_x87_environment_through_ss();
+	execute_fxsave_clears_reserved_bytes();
+	compat32_gathers_through_ss();
+	compat32_gathers_check_their_elements();
+	compat32_images_at_a_64k_fs();
+	compat32_stack_forms();
 	compat32_16_bit_frames_check_two_bytes();
 	execute_compat32_test_greater_after_syscall();
 	execute_compat32_futex_result_validator();

@@ -77,6 +77,18 @@ static_assert(callret_size / 2 >= maximum_dispatch_budget * 16,
 constexpr std::uint32_t region_code_buffer_bytes = 2U * 1024U * 1024U;
 constexpr std::uint32_t region_lookup_l1_entries = 64U * 1024U;
 
+/* A space key bit above the floating-point mode: a compatibility-mode space
+ * whose ES, SS or DS has a base or a limit (Context::SetEmbedderSegmented),
+ * which runs only the single instructions the host's segment model checked. */
+constexpr std::uint32_t space_segmented = 1U << 31;
+
+/* Two more key bits of a compatibility-mode space: which of FS and GS may
+ * refuse an access (checked_segments). A translation checks only those, so an
+ * access through a flat segment costs nothing, but in the code a space
+ * translated before its key lost a bit (FexEngine::Impl::narrow). */
+constexpr std::uint32_t space_checks_shift = 29;
+constexpr std::uint32_t space_checks = 3U << space_checks_shift;
+
 constexpr std::uint64_t user_rflags_mask = 0x0000'0000'003f'7fd5ULL;
 
 /* UML_X86_FATAL_TRACE, which the gadget runtime also reads, sends FEXCore's
@@ -716,6 +728,15 @@ struct Space final {
 		drop_stuck();
 	}
 
+	/* Takes `key`, the floating-point mode and the check bits. A check
+	 * compares the descriptor's bounds, which admit every offset where a
+	 * segment needs none, so translations made under more checks stay. */
+	void set_checks(std::uint32_t key) noexcept
+	{
+		fp_mode = key;
+		context->SetEmbedderSegmentChecks((key & space_checks) >> space_checks_shift);
+	}
+
 	/* Makes this space another address space's: its generation is gone, so
 	 * nothing it translated, held or cached is anyone's now, and what the
 	 * context itself is -- its dispatcher, its mode, its store order and
@@ -878,6 +899,22 @@ struct FexEngine::Impl final {
 			if (space->generation == generation && space->mode == mode &&
 				(any || (space->orders_stores == orders_stores && space->fp_mode == fp_mode)))
 				return space.get();
+		return nullptr;
+	}
+
+	/* The address space's space that differs from `key` only in checking more
+	 * of FS and GS, now of that key: a process that sets up its TLS keeps the
+	 * space it started in. */
+	[[nodiscard]] Space *narrow(unsigned long generation, ExecutionMode mode, bool orders_stores,
+		std::uint32_t key) noexcept
+	{
+		for (auto &space : spaces)
+			if (space->generation == generation && space->mode == mode && space->orders_stores == orders_stores &&
+				(space->fp_mode & ~space_checks) == (key & ~space_checks) &&
+				(key & ~space->fp_mode & space_checks) == 0) {
+				space->set_checks(key);
+				return space.get();
+			}
 		return nullptr;
 	}
 
@@ -1786,11 +1823,6 @@ constexpr std::uint8_t x87_error_vector = 16;
  * before it yields, as the gadget engine's repeat budget bounds its own. */
 constexpr std::uint64_t string_step_elements = 4096;
 
-/* A space key bit above the floating-point mode: a compatibility-mode space
- * whose ES, SS or DS has a base or a limit (Context::SetEmbedderSegmented),
- * which runs only the single instructions the host's segment model checked. */
-constexpr std::uint32_t space_segmented = 1U << 31;
-
 /* The floating-point mode a translation for `cpu` assumes. */
 [[nodiscard]] std::uint32_t fp_mode_for(const CpuState &cpu) noexcept
 {
@@ -1951,49 +1983,30 @@ void complete_gather(CpuState &cpu, GuestAddressSpace &memory, ::uml::cpu::Fault
 		return;
 	const auto &instruction = decoded.instruction;
 	const auto &operand = instruction.auxiliary.memory;
-	const std::size_t data = (instruction.vector_group & 1U) != 0 ? 8 : 4;
-	const std::size_t index = (instruction.vector_group & 2U) != 0 ? 8 : 4;
-	const std::size_t width = (instruction.vector_group & 4U) != 0 ? 32 : 16;
-	const std::size_t count = width / std::max(data, index);
+	const auto shape = gather_shape(instruction);
+	const auto data = shape.data;
+	const auto count = shape.count;
 	auto &destination = cpu.vectors[instruction.destination.reg.index];
 	auto &mask = cpu.vectors[instruction.source.reg.index];
-	const auto &indices = cpu.vectors[operand.index];
 	const auto saved_destination = destination;
 	const auto saved_mask = mask;
-	std::uint64_t base = static_cast<std::uint64_t>(static_cast<std::int64_t>(operand.displacement));
-	if (operand.base != MemoryOperand::no_register)
-		base += cpu.registers[operand.base];
-	const std::uint64_t segment_base = operand.segment == Segment::fs ? cpu.fs_base :
-		operand.segment == Segment::gs ? cpu.gs_base : 0;
-	unsigned shift = 0;
-	while ((1U << shift) < operand.scale)
-		++shift;
-	const auto enabled = [&](std::size_t element) {
-		return (std::to_integer<unsigned>(mask[element * data + data - 1]) & 0x80U) != 0;
-	};
+	const auto segment = operand_segment(operand);
+	const bool compat32 = cpu.execution_mode == ExecutionMode::compat32;
+	const std::uint64_t segment_base = segment == SegmentRegister::fs ? cpu.fs_base :
+		segment == SegmentRegister::gs ? cpu.gs_base :
+		compat32 ? cpu.segments[static_cast<std::size_t>(segment)].base : 0;
 	for (std::size_t element = 0; element < count; ++element) {
-		if (!enabled(element)) {
+		if (!gather_enabled(cpu, instruction, element)) {
 			std::memset(mask.data() + element * data, 0, data);
 			continue;
 		}
-		std::int64_t offset{};
-		if (index == 4) {
-			std::int32_t value{};
-			std::memcpy(&value, indices.data() + element * 4, 4);
-			offset = value;
-		} else {
-			std::memcpy(&offset, indices.data() + element * 8, 8);
-		}
-		std::uint64_t address = base + (static_cast<std::uint64_t>(offset) << shift);
-		if (operand.address_32)
-			address = static_cast<std::uint32_t>(address);
-		address += segment_base;
-		if (cpu.execution_mode == ExecutionMode::compat32)
+		std::uint64_t address = segment_base + gather_offset(cpu, instruction, element);
+		if (compat32)
 			address = static_cast<std::uint32_t>(address);
 		std::array<std::byte, 8> value{};
 		if (!memory.read(address, std::span<std::byte>{value.data(), data})) {
 			for (std::size_t rest = element; rest < count; ++rest)
-				std::memset(mask.data() + rest * data, enabled(rest) ? 0xff : 0, data);
+				std::memset(mask.data() + rest * data, gather_enabled(cpu, instruction, rest) ? 0xff : 0, data);
 			const auto gathered = static_cast<std::ptrdiff_t>(count * data);
 			std::fill(destination.begin() + gathered, destination.end(), std::byte{});
 			std::fill(mask.begin() + gathered, mask.end(), std::byte{});
@@ -2016,15 +2029,17 @@ Space *FexEngine::Impl::create(unsigned long generation, ExecutionMode mode, boo
 	initialize_fex_once();
 	/* A space of a generation that is gone can never run again: one made for
 	 * the same mode, order and floating-point mode becomes the new
-	 * generation's without building a context, and when the engine is full
-	 * another gone space is the one to release. */
+	 * generation's without building a context, whatever it checked of FS and
+	 * GS, and when the engine is full another gone space is the one to
+	 * release. */
 	Space *spare = nullptr;
 	std::vector<std::unique_ptr<Space>>::iterator departed = spaces.end();
 	for (auto it = spaces.begin(); it != spaces.end(); ++it) {
 		auto &space = **it;
 		if (!gone(space))
 			continue;
-		if (space.mode == mode && space.orders_stores == orders_stores && space.fp_mode == fp_mode &&
+		if (space.mode == mode && space.orders_stores == orders_stores &&
+			(space.fp_mode & ~space_checks) == (fp_mode & ~space_checks) &&
 			(spare == nullptr || space.last_use < spare->last_use))
 			spare = &space;
 		if (departed == spaces.end() || space.last_use < (*departed)->last_use)
@@ -2032,6 +2047,7 @@ Space *FexEngine::Impl::create(unsigned long generation, ExecutionMode mode, boo
 	}
 	if (spare != nullptr) {
 		spare->retarget(generation);
+		spare->set_checks(fp_mode);
 		spare->last_use = ++clock;
 		++recycled;
 		return spare;
@@ -2086,8 +2102,9 @@ Space *FexEngine::Impl::create(unsigned long generation, ExecutionMode mode, boo
 		space->context->SetSyscallHandler(space->syscalls.get());
 		space->context->EnableEmbedding();
 		space->context->SetEmbedderTSCScale(timestamp_shift());
-		space->context->SetEmbedderFPMode(fp_mode & ~space_segmented);
+		space->context->SetEmbedderFPMode(fp_mode & ~(space_segmented | space_checks));
 		space->context->SetEmbedderSegmented((fp_mode & space_segmented) != 0);
+		space->context->SetEmbedderSegmentChecks((fp_mode & space_checks) >> space_checks_shift);
 		/* The map describes each destination file/page, even if another
 		 * file emitted identical code. Profile through the compiler. */
 		if (store_scratch)
@@ -2131,6 +2148,13 @@ void FexEngine::Impl::publish_code_write(Space &space, std::uint64_t address, st
 	 * publishes as it always did. */
 	std::uint64_t plain_begin = 0;
 	std::uint64_t plain_end = 0;
+	/* A load of FS or GS can move this run to a sibling space without a
+	 * hand-over, so the siblings' translations go with the writer's. */
+	const auto invalidate = [&](std::uint64_t at, std::uint64_t length) {
+		for (auto &held : spaces)
+			if (held->generation == space.generation && held->mode == space.mode)
+				held->invalidate_code(at, length);
+	};
 	for (auto page = address & guest_page_mask; page < address + size; page += guest_page_size) {
 		const auto begin = std::max(page, address);
 		const auto length = std::min<std::uint64_t>(page + guest_page_size, address + size) - begin;
@@ -2138,9 +2162,9 @@ void FexEngine::Impl::publish_code_write(Space &space, std::uint64_t address, st
 		::uml::memory::FramePublication done;
 		if (memory->publish_frame_store(begin, length, execution_context, own.data(), own.size(), done)) {
 			if (done.overflow)
-				space.invalidate_code(0, std::uint64_t{1} << 47);
+				invalidate(0, std::uint64_t{1} << 47);
 			for (std::size_t index = 0; index < done.own_count; ++index)
-				space.invalidate_code(own[index], length);
+				invalidate(own[index], length);
 			continue;
 		}
 		memory->invalidate_code(page, execution_context);
@@ -2149,7 +2173,7 @@ void FexEngine::Impl::publish_code_write(Space &space, std::uint64_t address, st
 		plain_end = page + guest_page_size;
 	}
 	if (plain_end != 0)
-		space.invalidate_code(plain_begin, plain_end - plain_begin);
+		invalidate(plain_begin, plain_end - plain_begin);
 }
 
 FexEngine::FexEngine(const ::uml::platform::HostCapabilities &host, FexEngineOptions options) noexcept
@@ -2347,8 +2371,10 @@ void FexEngine::apply_changes(unsigned long generation, ExecutionMode mode,
 	}
 	if (found)
 		return;
-	/* A new space caches nothing yet. */
-	auto *space = impl_->create(generation, mode, orders_stores, 0);
+	/* A new space caches nothing yet. A 32-bit process starts with FS and GS
+	 * null, which its first dispatch keeps or narrows. */
+	auto *space = impl_->create(generation, mode, orders_stores,
+		mode == ExecutionMode::compat32 ? space_checks : 0U);
 	if (space == nullptr)
 		return;
 	space->mapping_sequence = changes.mapping_sequence;
@@ -2481,9 +2507,12 @@ JitRunResult FexEngine::dispatch(CpuState &cpu, GuestAddressSpace &memory, const
 		return run;
 	const auto fp_mode = fp_mode_for(cpu);
 	const bool ordered = request.orders_stores;
-	const auto key = fp_mode |
-		(cpu.execution_mode == ExecutionMode::compat32 && !cpu.flat_segments ? space_segmented : 0U);
+	const bool compat32 = cpu.execution_mode == ExecutionMode::compat32;
+	const auto key = fp_mode | (compat32 && !cpu.flat_segments ? space_segmented : 0U) |
+		(compat32 ? checked_segments(cpu) << space_checks_shift : 0U);
 	auto *space = impl_->find(request.generation, cpu.execution_mode, ordered, key);
+	if (space == nullptr)
+		space = impl_->narrow(request.generation, cpu.execution_mode, ordered, key);
 	if (space == nullptr) {
 		/* The first dispatch in this ordering or floating-point mode: a new
 		 * space, which caches nothing, is as current as its siblings. */
