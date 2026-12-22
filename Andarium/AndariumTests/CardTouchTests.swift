@@ -8,9 +8,10 @@ import UIKit
 @testable import Andarium
 
 /// What VoiceOver finds under a finger on a card over Android's picture: the card, not Android's screen, though the
-/// screen is read first. The run is the application's own root with the key bar up, as it always is while VoiceOver
-/// runs, and the question is UIKit's accessibility hit test, the one VoiceOver asks. SwiftUI publishes its elements
-/// only while application accessibility is on (`KeyBarAccessibilityTests`).
+/// screen is under it. The run is the application's own root with its keys up, the key bar that is always up on a phone
+/// while VoiceOver runs or a folding display's own form of them (`SessionPlan.Keys`), and the question is UIKit's
+/// accessibility hit test, the one VoiceOver asks. SwiftUI publishes its elements only while application
+/// accessibility is on (`KeyBarAccessibilityTests`).
 @MainActor
 @Suite(.serialized)
 struct CardTouchTests {
@@ -158,16 +159,23 @@ struct CardTouchTests {
             guard rested else { return nil }
             let whole = display.accessibilityFrame
             let bar = model.session.openTextBarCovers
+            // The column or row of keys a folding display has beside Android's picture.
+            let beside: CGRect? =
+                switch model.sessionPlan?.keys {
+                case .rail(let frame), .deck(let frame): frame
+                case .edge, nil: nil
+                }
             // The message bar is over the cards. The statistics let touches through and have no control. While Android is
             // upside down the pieces share the key bar's place and are read first: its keys there are left out.
             let statistics = elements.first { $0.accessibilityLabel?.contains(Readout.unknownSpoken) == true }
             let capsule = statistics?.accessibilityFrame ?? .null
             let controls = elements.filter { element in
-                guard element !== display else { return false }
+                guard element !== display, element !== statistics else { return false }
                 let centre = CardTouchTests.centre(element.accessibilityFrame)
                 let identifier = Self.identifier(of: element) ?? ""
                 let covered = model.touchCovers.contains { $0.contains(centre) }
                 if identifier.hasPrefix("text-message") { return true }
+                if beside?.contains(centre) == true { return !bar.contains { $0.contains(centre) } }
                 if identifier.hasPrefix("key-bar") { return !covered && !capsule.contains(centre) }
                 return covered && !bar.contains { $0.contains(centre) }
             }
@@ -223,14 +231,34 @@ struct CardTouchTests {
         let (place, _) = try #require(await run.parts(of: card))
         let covers = run.model.touchCovers
         #expect(covers.contains { $0.contains(place) }, "\(card) at \(place) is not among \(covers)")
-        // Android's screen is there beside the card, and still before the keys and the card in the reading order.
+        // Android's screen is there beside the card.
         let display = try #require(run.display)
         let foot = CGPoint(x: display.accessibilityFrame.midX, y: display.accessibilityFrame.maxY - 20)
         #expect(run.touched(foot) === display)
+        try await expectTheReadingOrder(card, run, display)
+    }
+
+    /// The order VoiceOver reads in follows the form of the keys: a phone reads Android's screen first and a card last,
+    /// a folding display reads the card first.
+    private func expectTheReadingOrder(_ card: Card, _ run: Run, _ display: GuestDisplayElement) async throws {
         let order = run.elements.map(\.accessibilityLabel)
-        #expect(order.first == display.accessibilityLabel, "\(card): read in the order \(order)")
         let cards = try #require(await run.parts(of: card)).parts.map(\.accessibilityLabel)
-        #expect(Array(order.suffix(cards.count)) == cards, "\(card): \(cards) are not read last in \(order)")
+        switch run.model.sessionPlan?.keys {
+        case nil:
+            #expect(order.first == display.accessibilityLabel, "\(card): read in the order \(order)")
+            #expect(Array(order.suffix(cards.count)) == cards, "\(card): \(cards) are not read last in \(order)")
+        case .rail, .deck:
+            // The column or row of keys is read after Android's screen.
+            #expect(
+                Array(order.prefix(cards.count + 1)) == cards + [display.accessibilityLabel],
+                "\(card): read in the order \(order)")
+        case .edge:
+            // The handle of the side keys is read before Android's screen.
+            let handle = try #require(await run.element(starting: "side-keys"), "no side keys")
+            #expect(
+                order == cards + [handle.accessibilityLabel, display.accessibilityLabel],
+                "\(card): read in the order \(order)")
+        }
     }
 
     @Test(arguments: [AndroidTurn.left, .right, .upsideDown])
