@@ -74,12 +74,12 @@ struct SideKeysBar: View {
         if key == .volume {
             BarVolumeKey(
                 face: BarFace(key: key), volume: volume, slides: withoutVoiceOver,
+                shell: { model?.keyBarShell },
                 adjust: {
                     keyPresses += 1; adjust(up: $0)
                 },
-                slide: {
-                    keyPresses += 1; pressVolume(up: $0)
-                })
+                counted: { keyPresses += 1 },
+                press: { pressVolume(up: $0) })
         } else {
             BarKey(
                 key: key, face: BarFace(key: key), recovery: recovery, holdsForMenu: withoutVoiceOver,
@@ -208,16 +208,22 @@ private struct BarKey: View {
 /// Volume: one adjustable key. With VoiceOver a swipe up is louder and a swipe down softer,
 /// through the Volume channel (`KeyBarVolume`), which says the level back; without it (`slides`)
 /// a slide up or down on the key presses the key device's volume key, one step for a short
-/// flick and one more for each further stretch of the slide (`KeyBarSlide`), and Android shows
-/// its own volume panel. A tap would go one way only, and the slide is the same gesture as the
-/// swipe, so one key has one way to be used.
+/// flick and one more for each further stretch of the slide (`KeyBarSlide`), at a pace Android
+/// takes (`KeyBarSlidePacer`), and Android shows its own volume panel. A tap would go one way
+/// only, and the slide is the same gesture as the swipe, so one key has one way to be used.
 private struct BarVolumeKey: View {
     let face: BarFace
     let volume: KeyBarVolume?
     let slides: Bool
+    /// The guest's shell, asked for Android's touch and hold delay as a slide begins.
+    let shell: () -> (any GuestShell)?
     let adjust: (_ up: Bool) -> Void
-    let slide: (_ up: Bool) -> Void
+    /// A step the slide counted, which is felt as it is counted.
+    let counted: () -> Void
+    /// The key device's volume key.
+    let press: KeyBarSlidePacer.Press
     @State private var touch = KeyBarSlide()
+    @State private var pacer = KeyBarSlidePacer()
     /// A slide toward the person's top is louder, whichever glass edge that is.
     @Environment(\.androidTurn) private var turn
 
@@ -238,6 +244,7 @@ private struct BarVolumeKey: View {
             }
             // With VoiceOver on the touch is VoiceOver's, and the slide does nothing.
             .gesture(slideGesture, including: slides ? .all : .subviews)
+            .onDisappear { pacer.cancel() }
             .accessibilityIdentifier(KeyBar.Key.volume.identifier)
     }
 
@@ -246,7 +253,8 @@ private struct BarVolumeKey: View {
             .onChanged { value in
                 let up = turn.towardPersonTop(dx: value.translation.width, dy: value.translation.height)
                 let steps = touch.steps(for: up, from: value.startLocation)
-                for _ in 0..<abs(steps) { slide(steps > 0) }
+                for _ in 0..<abs(steps) { counted() }
+                pacer.take(steps, from: value.startLocation, shell: shell(), press: press)
             }
             .onEnded { _ in touch = KeyBarSlide() }
     }

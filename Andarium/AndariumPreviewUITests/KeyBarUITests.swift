@@ -361,6 +361,23 @@ final class KeyBarUITests: XCTestCase {
     }
 
     @MainActor
+    func testAQuickSlideMovesAndroidByAsManyStepsAsItCounts() {
+        // The preview's Android drops volume keys as Android does: those that find its panel hidden and the
+        // ones that come in the half second after.
+        let app = launch(extra: ["-keyBarVoiceOverFlips", "2", "-keyBarVolumeDrops", "YES"])
+        let volume = any("key-bar-volume", in: app)
+        XCTAssertTrue(volume.waitForExistence(timeout: 20), "no Volume key")
+        waitForLevel(volume, { $0 == 60 }, "the preview's Android starts at 9 of 15")
+        sleep(4)
+        // 78 points up are five steps (8 for the first, 16 for each after it), from 9 of 15.
+        slide(volume, from: 0.9, to: -0.5)
+        _ = waitForPanel(in: app, { $0 == 14 }, "a quick slide of five steps did not come to 14 of 15")
+        // 50 points down are three.
+        slide(volume, from: 0.1, to: 1.0)
+        _ = waitForPanel(in: app, { $0 == 11 }, "a slide of three steps down did not come to 11 of 15")
+    }
+
+    @MainActor
     func testWithVoiceOverASlideOnVolumeDoesNothing() {
         let app = launch()
         let volume = any("key-bar-volume", in: app)
