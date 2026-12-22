@@ -28,7 +28,8 @@ enum FailedStartPreview {
             model.alert = AppAlert(
                 title: String(localized: "Andarium is incomplete"),
                 message: String(
-                    localized: "This copy of Andarium is missing files it needs to start. Install Andarium again to fix it. Your virtual machine is erased if you delete Andarium first."
+                    localized:
+                        "This copy of Andarium is missing files it needs to start. Install Andarium again to fix it. Your virtual machine is erased if you delete Andarium first."
                 ))
         case "home-no-metal", "welcome-no-metal":
             model.host.runsGuestGraphics = false

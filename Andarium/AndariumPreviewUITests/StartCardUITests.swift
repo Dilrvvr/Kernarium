@@ -32,7 +32,8 @@ final class StartCardUITests: XCTestCase {
     private static let again = "To start it again, close Andarium in the App Switcher and open it again."
     private static let noRoom =
         "This device couldn’t make enough memory room for the virtual machine. Closing other apps or installing Andarium again with its memory capabilities may help. Your virtual machine is erased if you delete Andarium first."
-    private static let damaged = "This copy of Andarium couldn’t load what it needs. Installing Andarium again may help. Your virtual machine is erased if you delete Andarium first."
+    private static let damaged =
+        "This copy of Andarium couldn’t load what it needs. Installing Andarium again may help. Your virtual machine is erased if you delete Andarium first."
 
     private static let pages: [Page] = [
         Page(card: "K02", screen: "failed-damaged-app", headline: couldNotStart, advice: damaged),
@@ -110,7 +111,8 @@ final class StartCardUITests: XCTestCase {
     private static let dialogs: [Dialog] = [
         Dialog(
             card: "K01", screen: "home-no-system", title: "Andarium is incomplete",
-            message: "This copy of Andarium is missing files it needs to start. Install Andarium again to fix it. Your virtual machine is erased if you delete Andarium first.",
+            message:
+                "This copy of Andarium is missing files it needs to start. Install Andarium again to fix it. Your virtual machine is erased if you delete Andarium first.",
             buttons: ["OK"]),
         Dialog(
             card: "K03", screen: "welcome-unreadable-settings", title: "Virtual machine settings can’t be read",
