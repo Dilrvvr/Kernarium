@@ -547,7 +547,7 @@ struct OldAppsModelTests {
 
 /// The words, in every language the application is in.
 struct OldAppsWordsTests {
-    private static let languages = ["ja", "zh-Hans", "zh-Hant", "es", "ar"]
+    private static let languages = ShippedLanguages.translated
 
     private func text(_ key: String.LocalizationValue, in language: String) -> String {
         String(localized: LocalizedStringResource(key, locale: Locale(identifier: language), bundle: .main))

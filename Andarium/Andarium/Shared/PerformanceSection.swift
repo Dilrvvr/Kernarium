@@ -20,14 +20,25 @@ struct PerformanceSection: View {
             } label: {
                 HStack(spacing: 12) {
                     IconTile(symbol: "thermometer.medium", color: model.deviceIsHot ? .orange : .accentColor)
-                    Text("When hot")
-                        .foregroundStyle(.primary)
-                        .layoutPriority(1)
-                    Spacer(minLength: 8)
-                    value
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
+                    // The choice stands at the end of the line, and under the
+                    // name where the line cannot hold both whole, as the
+                    // figures of Stats do: a language's words are not cut off.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            name.lineLimit(1)
+                            Spacer(minLength: 0)
+                            value
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            name
+                            value
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.secondary)
@@ -45,6 +56,10 @@ struct PerformanceSection: View {
             footnote
         }
         .id("performance")
+    }
+
+    private var name: some View {
+        Text("When hot").foregroundStyle(.primary)
     }
 
     private var value: Text {

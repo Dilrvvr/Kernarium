@@ -48,6 +48,8 @@ public final class FakeClipboardEnvironment: ClipboardHostEnvironment {
     public private(set) var item = Item.none
     /// When the item expires, in `continuousNow` time (the pasteboard's expiry runs while the device sleeps).
     public private(set) var expiry: Int64?
+    /// Reads of the count, of whether there are items and of whether they are text.
+    public private(set) var metadataReads = 0
     /// Content reads: `readPasteboardText` calls.
     public private(set) var contentReads = 0
     public private(set) var writes: [Write] = []
@@ -139,16 +141,19 @@ public final class FakeClipboardEnvironment: ClipboardHostEnvironment {
     }
 
     public var pasteboardCount: Int {
+        metadataReads += 1
         expireIfDue()
         return changeCount
     }
 
     public var pasteboardHasItems: Bool {
+        metadataReads += 1
         expireIfDue()
         return item != .none
     }
 
     public var pasteboardHasStrings: Bool {
+        metadataReads += 1
         expireIfDue()
         if case .text = item { return true }
         return false
@@ -512,9 +517,10 @@ public final class ClipboardRig {
         host = ClipboardHost(capability: capability, receivesAndroidCopies: receivesAndroidCopies, environment: env)
     }
 
-    /// H0a and H1.
+    /// H0a with the run's first look at the pasteboard, and H1.
     public func boot() {
         host.guestWillStart()
+        host.lookedAtPasteboard(count: env.pasteboardCount)
         host.guestDidBoot()
     }
 

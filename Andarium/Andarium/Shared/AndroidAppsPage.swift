@@ -419,7 +419,7 @@ private struct MiniMenu: View {
                 .opacity(0.5)
         }
         .padding(5 * scale)
-        .frame(width: 200 * scale)
+        .frame(width: 220 * scale)
         .background(.regularMaterial, in: .rect(cornerRadius: 16 * scale, style: .continuous))
         .shadow(color: .black.opacity(0.12), radius: 8 * scale, y: 3 * scale)
         .accessibilityHidden(true)
@@ -428,7 +428,9 @@ private struct MiniMenu: View {
     private func row(symbol: String, text: String) -> some View {
         HStack(spacing: 10 * scale) {
             Image(systemName: symbol).font(.system(size: 13 * scale))
-            Text(verbatim: text).font(.system(size: 13 * scale)).lineLimit(1)
+            // As in iOS's own menus, a long name takes another line.
+            Text(verbatim: text).font(.system(size: 13 * scale))
+                .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 10 * scale)

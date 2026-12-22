@@ -197,7 +197,7 @@ public struct RunEnd: Equatable, Sendable {
             String(localized: "it could not start (\(startFailure))", bundle: .module)
         } else if let memoryRefusedMiB {
             String(
-                localized: "it could not start (this device could not give it \(Formats.size(mib: memoryRefusedMiB)) of memory)",
+                localized: "it could not start (this device could not give it \(Formats.size(mib: memoryRefusedMiB, in: nil)) of memory)",
                 bundle: .module)
         } else if stoppedByUser {
             String(localized: "it was stopped from the boot screen", bundle: .module)

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+import SwiftUI
 import UIKit
 
 /// What Andarium tells VoiceOver of its own accord: a new screen, an operation
@@ -52,5 +53,21 @@ enum VoiceOver {
     static func screenChanged(_ text: String? = nil) {
         guard UIAccessibility.isVoiceOverRunning else { return }
         UIAccessibility.post(notification: .screenChanged, argument: text)
+    }
+}
+
+extension View {
+    /// A notice that comes up over Android unasked: VoiceOver says `words` without moving from where the person is. The
+    /// open side keys close for it (`SideKeysOverlay`), and what VoiceOver says of the place it goes to then does not
+    /// cut the words off, as they have high priority.
+    func announcedNotice(_ words: String) -> some View { modifier(AnnouncedNotice(words: words)) }
+}
+
+private struct AnnouncedNotice: ViewModifier {
+    @Environment(AppModel.self) private var model: AppModel?
+    let words: String
+
+    func body(content: Content) -> some View {
+        content.onAppear { model?.announce(words, highPriority: true) }
     }
 }
