@@ -166,6 +166,12 @@ runtime frameworks are Release's: the JIT engine inside them, GuestHostCore's
 `Jit/` sources and the loader's JIT entry points remain, and nothing in the
 application turns JIT on.
 
+AltStore PAL reads the source `sideload/altstore-pal.json`, served from `main`.
+A version gets its entry, first in `versions`, after its alternative
+distribution package is released, every file unchanged, in the public
+`Kernarium-AltStore-PAL` repository; `assetURLs` names each file. A Kernarium
+release holds no package.
+
 On Release and AltStore install/archive actions, two gates run:
 
 - [`scripts/check-embedded-artifacts.py`](../scripts/check-embedded-artifacts.py)
