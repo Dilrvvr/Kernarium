@@ -87,6 +87,23 @@ uml_add_unit_test(NAME kernarium-restart-loop
     LABELS kernarium
 )
 
+# Which result a run whose Android disks or boot could not be prepared gives.
+if(TARGET UML::AndroidBoot)
+    add_executable(uml_kernarium_start_failure_tests start_failure_tests.cpp)
+    target_include_directories(
+        uml_kernarium_start_failure_tests
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}/Kernarium/Runtime
+            ${PROJECT_SOURCE_DIR}/darwin/api/include
+            ${PROJECT_SOURCE_DIR}/darwin/device
+    )
+    target_link_libraries(uml_kernarium_start_failure_tests PRIVATE UML::AndroidBoot)
+    uml_add_unit_test(NAME kernarium-start-failure
+        COMMAND uml_kernarium_start_failure_tests
+        LABELS kernarium
+    )
+endif()
+
 # The application's hold of the guest's GPU requests as the runtime runs it, over
 # the real request gate, camera control and run loop: the camera's wait within
 # what the edge leaves, the edge's bound meeting the hold that waits, and a

@@ -141,6 +141,15 @@ grows the Android data disk to the requested capacity (never shrinking it) and
 attaches exactly the system and data disks
 ([static disk contract](../android/lineage-24/README.md#static-disk-and-boot-contract)).
 
+An Android run that cannot prepare its disks or its boot says why where a
+person can act on it:
+`KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_NO_SPACE` (the host has no room for
+the data disk), `KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE` (the data
+disk cannot be used), `KERNARIUM_RUNTIME_RESULT_ANDROID_CAMERA_GPU_MEMORY`
+(the live cameras would hold the whole GPU budget) and
+`KERNARIUM_RUNTIME_RESULT_ANDROID_ROOT_IMAGE` (root was asked for and the
+release's root boot image cannot be booted).
+
 ## Guest boot
 
 A Linux run boots the embedded base ramdisk

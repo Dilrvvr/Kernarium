@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -62,6 +63,13 @@ struct BootSelection {
 	}
 };
 
+/* The boot asked for the release's root ramdisk and it cannot be taken: the
+ * release carries none, or the image is not one the host starts. */
+class RootImageError final : public std::invalid_argument {
+public:
+	using std::invalid_argument::invalid_argument;
+};
+
 struct RestartBoot {
 	BootSelection boot;
 	/* The disk held a bootloader request, now cleared. */
@@ -92,7 +100,8 @@ inline constexpr std::string_view releaseRootBootImage{"root/init_boot-magisk.im
  * Construction checks the layout, both disks and that they are two files; the
  * boot operations check them again, since a guest that restarts boots on
  * whatever the files are by then. Every check throws std::invalid_argument, or
- * std::system_error for an I/O failure. */
+ * std::system_error for an I/O failure; every failure of the root image is a
+ * RootImageError. */
 class Storage final {
 public:
 	/* `release` is the release root and `dataDisk` an existing data disk
@@ -131,7 +140,7 @@ public:
 	 * must be a regular file of at most 256 MiB, with the header of the
 	 * release's own `init_boot` form and a ramdisk in a format the kernel
 	 * unpacks; a release without one, and anything malformed, throw
-	 * std::invalid_argument. */
+	 * RootImageError. */
 	BootSelection selectBoot(BootMode requestedMode,
 				 RootMode root = RootMode::off) const;
 

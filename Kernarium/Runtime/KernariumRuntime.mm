@@ -29,6 +29,9 @@
 #include "KernariumLocation.hpp"
 #include "KernariumRestartLoop.hpp"
 #include "KernariumSettle.hpp"
+#if KERNARIUM_RUNTIME_ANDROID_GUEST
+#include "KernariumStartFailure.hpp"
+#endif
 #include "KernariumStatistics.hpp"
 #include "KernariumStylus.hpp"
 #include "KernariumVcpuQos.hpp"
@@ -1876,9 +1879,12 @@ public:
     }
 #endif
 
+    int startBootFailure() noexcept override { return startBootFailure_; }
+
     bool startBoot(unsigned restarts, [[maybe_unused]] bool retry) override
     {
         boot_.reset();
+        startBootFailure_ = -UML_EMULATOR_RUNTIME_ERROR;
         bootIndex.store(restarts, std::memory_order_release);
         /* The boot has no carrier yet: a raise may begin for it, unless the
          * application's stop is already on its way (runtimeRequestStop). */
@@ -1913,6 +1919,10 @@ public:
             return true;
         } catch (const std::exception& error) {
             boot_.reset();
+#if KERNARIUM_RUNTIME_ANDROID_GUEST
+            startBootFailure_ = kernarium::startfailure::resultFor(
+                error, startBootFailure_);
+#endif
             std::fprintf(
                 stderr,
                 restarts == 0 ? "Kernarium: startup failed: %s\n" :
@@ -2508,6 +2518,7 @@ private:
     AppNetwork& network_;
     uml_emulator* emulator_ {};
     std::unique_ptr<Boot> boot_;
+    int startBootFailure_ {-UML_EMULATOR_RUNTIME_ERROR};
 };
 
 constexpr std::uint64_t mebibyte = 1024ULL * 1024ULL;
@@ -2940,7 +2951,7 @@ int runtimeRun(
                         "Kernarium: this Android release carries no root "
                         "boot image\n",
                         stderr);
-                    return -UML_EMULATOR_INVALID_ARGUMENT;
+                    return KERNARIUM_RUNTIME_RESULT_ANDROID_ROOT_IMAGE;
                 }
                 std::fputs(
                     "Kernarium: Android boots the release's root ramdisk\n",
@@ -2950,7 +2961,8 @@ int runtimeRun(
             std::fprintf(
                 stderr, "Kernarium: cannot prepare the Android disks: %s\n",
                 error.what());
-            return -UML_EMULATOR_INVALID_ARGUMENT;
+            return kernarium::startfailure::resultFor(
+                error, -UML_EMULATOR_INVALID_ARGUMENT);
         }
 #else
         const auto shapes = kernarium::imageboot::shapesOf(boot);
@@ -3102,7 +3114,7 @@ int runtimeRun(
                     static_cast<unsigned long long>(cameraReserve >> 20),
                     static_cast<unsigned long long>(
                         gpuBudget.budget.bytes >> 20));
-                return -UML_EMULATOR_INVALID_ARGUMENT;
+                return KERNARIUM_RUNTIME_RESULT_ANDROID_CAMERA_GPU_MEMORY;
             }
             const std::uint64_t deviceMemoryLimit =
                 uml::platform::gpu_pool_bytes(gpuBudget.budget, cameraReserve);

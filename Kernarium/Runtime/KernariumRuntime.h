@@ -23,8 +23,10 @@
  * KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC to the Android host options; 68
  * adds android_language at the end of the boot request; 69 adds
  * KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR to the Android host options;
- * 70 adds settle_for_termination at the end of the table. */
-#define KERNARIUM_RUNTIME_API_VERSION 70U
+ * 70 adds settle_for_termination at the end of the table; 71 returns the data
+ * disk results for an Android guest and adds the camera GPU memory and root
+ * image results. */
+#define KERNARIUM_RUNTIME_API_VERSION 71U
 
 #if defined(__OBJC__)
 @class MTKView;
@@ -439,12 +441,19 @@ typedef int (*kernarium_runtime_run_function)(
 
 enum {
     /* The host ran out of space or storage quota creating or growing the
-     * image boot's data disk. No guest was started. */
+     * image boot's or the Android guest's data disk. */
     KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_NO_SPACE = -103,
-    /* The image boot's data disk could not be prepared or was in use.
-     * This includes growth on a volume without file cloning. No guest
-     * was started. */
+    /* The image boot's or the Android guest's data disk could not be prepared
+     * or was in use. This includes growth of an image boot's disk on a volume
+     * without file cloning. */
     KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE = -104,
+    /* The live cameras would hold the whole GPU budget, so the Android guest
+     * was not started. Turning the camera off, or a smaller guest, lets it
+     * start. */
+    KERNARIUM_RUNTIME_RESULT_ANDROID_CAMERA_GPU_MEMORY = -106,
+    /* The Android run asked for root and the release's root boot image is
+     * absent or not one the host boots. */
+    KERNARIUM_RUNTIME_RESULT_ANDROID_ROOT_IMAGE = -107,
     /* The disk's data layout differs from the image's. No guest was started. */
     KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_LAYOUT_MISMATCH = -105,
     /* An x86-64 image run left the process's guest claimed. Reopen the app

@@ -162,6 +162,19 @@ FileRange rootBootRamdisk(const File &file)
 	return range;
 }
 
+/* What `step` throws of the root image is a RootImageError, so that a caller
+ * tells it from a failure of the system or the data disk. */
+template <typename Step> auto rootImageStep(Step &&step)
+{
+	try {
+		return step();
+	} catch (const std::invalid_argument &error) {
+		throw RootImageError(error.what());
+	} catch (const std::system_error &error) {
+		throw RootImageError(error.what());
+	}
+}
+
 std::array<std::byte, bootloaderMessageSize> readBootloaderMessage(
 	const Layout &layout, const std::filesystem::path &dataDisk)
 {
@@ -244,11 +257,10 @@ BootSelection Storage::selectBoot(BootMode requestedMode, RootMode root) const
 	const auto recovery = bootRamdisk(system, layout_.systemPartition("recovery"));
 	/* Opened once: what is validated below is this descriptor's file. */
 	const std::optional<File> rootImage = root == RootMode::on
-		? openRootImage(release_)
+		? rootImageStep([this] { return openRootImage(release_); })
 		: std::optional<File>{};
 	if (root == RootMode::on && !rootImage)
-		throw std::invalid_argument(
-			"this Android release carries no root boot image");
+		throw RootImageError("this Android release carries no root boot image");
 	auto selected = requestedMode;
 	if (requestedMode == BootMode::automatic) {
 		const auto message = readBootloaderMessage(layout_, dataDisk_);
@@ -266,8 +278,10 @@ BootSelection Storage::selectBoot(BootMode requestedMode, RootMode root) const
 	if (root == RootMode::off)
 		return BootSelection{selected, stock, {}};
 	const auto image = release_ / releaseRootBootImage;
-	validateUbdPath(image, "Android root boot image");
-	return BootSelection{selected, rootBootRamdisk(*rootImage), image};
+	return rootImageStep([&] {
+		validateUbdPath(image, "Android root boot image");
+		return BootSelection{selected, rootBootRamdisk(*rootImage), image};
+	});
 }
 
 bool Storage::consumeBootloaderCommand() const
