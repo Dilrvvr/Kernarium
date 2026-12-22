@@ -359,10 +359,10 @@ struct CardTouchTests {
         }
         let key = try #require(power, "no Power key")
         #expect(frame.insetBy(dx: -1, dy: -1).contains(key.accessibilityFrame), "\(key.accessibilityFrame) of \(frame)")
-        #expect(
-            await ScreenTree.eventually {
-                ScreenTree.first(in: controller.view) { $0.accessibilityViewIsModal } != nil ? true : nil
-            } == true, "the open keys do not keep VoiceOver's focus")
+        let modal = await ScreenTree.eventually {
+            ScreenTree.first(in: controller.view) { $0.accessibilityViewIsModal }
+        }
+        #expect(modal != nil, "the open keys do not keep VoiceOver's focus")
     }
 
     /// A column of cards too tall for its room scrolls and takes every touch in it, so its own frame stands for those
