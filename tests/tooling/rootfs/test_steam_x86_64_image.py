@@ -424,11 +424,13 @@ def build_image(root: Path) -> None:
     )
     write(
         root / "etc/group",
-        "root:x:0:\ntty:x:5:\nshadow:x:42:\nutmp:x:43:\ndbus:x:81:\ndeck:x:1000:\nuhid:x:996:\n",
+        "root:x:0:\ntty:x:5:\nshadow:x:42:\nutmp:x:43:\ndbus:x:81:\ndeck:x:1000:\nuhid:x:996:\n"
+        "kernarium-battery:x:994:\n",
     )
     write(
         root / "etc/passwd",
         "kernarium-gamepad:x:995:996::/nonexistent:/usr/bin/nologin\n"
+        "kernarium-battery:x:994:994::/nonexistent:/usr/bin/nologin\n"
         f"{image.LOGIN_USER}:x:{image.HOME_UID}:{image.HOME_GID}::/{image.HOME_PATHS[0]}:/bin/bash\n",
     )
     (root / image.HOME_PATHS[0]).mkdir(parents=True)
@@ -449,11 +451,12 @@ def build_image(root: Path) -> None:
             link.symlink_to(f"/etc/systemd/system/{unit}")
         elif unit.strip() and not unit.startswith("#"):
             unit = unit.strip()
+            wants = "sockets.target.wants" if unit.endswith(".socket") else "graphical.target.wants"
             # A unit of the overlay is in /etc; a package's is in /usr/lib: as `systemctl enable` links them.
             where = "etc" if (root / "etc/systemd/system" / unit).is_file() else "usr/lib"
             if where == "usr/lib":
                 write(root / "usr/lib/systemd/system" / unit, "[Unit]\n")
-            link = root / "etc/systemd/system/graphical.target.wants" / unit
+            link = root / "etc/systemd/system" / wants / unit
             link.parent.mkdir(parents=True, exist_ok=True)
             link.symlink_to(f"/{where}/systemd/system/{unit}")
     policy = json.loads((ROOT / PRODUCER / "metadata/disk-policy.json").read_text())
@@ -888,6 +891,11 @@ class ImageAudit(unittest.TestCase):
             )
             for key in ("DimDisplayWhenIdle", "TurnOffDisplayWhenIdle", "LockBeforeTurnOff"):
                 self.assertEqual(power[(f"{profile}][Display", key)], "false")
+        # A low battery is the device's to act on, not the guest's.
+        self.assertEqual(power[("BatteryManagement", "BatteryCriticalAction")], "0")
+        self.assertEqual(
+            power[("LowBattery][Display", "UseProfileSpecificDisplayBrightness")], "false"
+        )
         self.assertIn(
             "polkit.Result.YES", (OVERLAY / "etc/polkit-1/rules.d/49-deckarium.rules").read_text()
         )
@@ -1117,6 +1125,7 @@ class ImageAudit(unittest.TestCase):
             image.REQUIRED_ELF,
             (
                 "usr/local/libexec/kernarium-gamepad",
+                "usr/local/libexec/kernarium-battery",
                 "usr/bin/blockdev",
                 "usr/bin/dumpe2fs",
                 "usr/bin/resize2fs",
@@ -1937,6 +1946,44 @@ class ImageContract(unittest.TestCase):
         relay.chmod(0o755)
         (self.root / "etc/group").write_text("root:x:0:\n")
         self.refused("needs a dedicated uhid group")
+
+    def test_the_battery_audit_checks_activation_and_service_identity(self) -> None:
+        image.check_contract(self.root)
+        units = self.root / "etc/systemd/system"
+        for directory in ("graphical.target.wants", "rescue.target.requires"):
+            with self.subTest(directory=directory):
+                link = units / directory / "upower.service"
+                write(link, "")
+                self.refused("started by its socket or the bus")
+                link.unlink()
+        early = units / "sockets.target.wants/kernarium-battery.socket"
+        late = units / "graphical.target.wants/kernarium-battery.socket"
+        early.rename(late)
+        self.refused("listening from sockets.target")
+        late.rename(early)
+        binary = self.root / "usr/local/libexec/kernarium-battery"
+        binary.chmod(0o700)
+        self.refused("executable by its service user")
+        binary.chmod(0o755)
+        account = "kernarium-battery:x:994:994::/nonexistent:/usr/bin/nologin\n"
+        for relative, old, new in (
+            ("etc/group", "kernarium-battery:x:994:\n", ""),
+            ("etc/group", "kernarium-battery:x:994:", "kernarium-battery:x:993:"),
+            ("etc/passwd", account, ""),
+            ("etc/passwd", ":994:994:", ":1001:994:"),
+            ("etc/passwd", ":994:994:", ":0:994:"),
+            ("etc/passwd", account, account + account.replace("kernarium-battery", "other")),
+        ):
+            with self.subTest(relative=relative, new=new):
+                path = self.root / relative
+                original = path.read_text()
+                self.assertIn(old, original)
+                path.write_text(original.replace(old, new, 1))
+                try:
+                    self.refused("dedicated unprivileged user and group")
+                finally:
+                    path.write_text(original)
+        image.check_contract(self.root)
 
     def test_the_data_layout_is_the_disk_policys_and_the_storage_stages(self) -> None:
         (self.root / "usr/share/uml-steam/data-layout").write_text("1\n")
@@ -2878,6 +2925,61 @@ class Overlay(unittest.TestCase):
             ],
         )
         self.assertTrue(rules.startswith("# SPDX-License-Identifier: GPL-2.0-or-later\n"))
+
+    def test_the_battery_service_takes_upowers_place(self) -> None:
+        unit = (OVERLAY / "etc/systemd/system/upower.service").read_text().splitlines()
+        for line in (
+            "Type=dbus",
+            "BusName=org.freedesktop.UPower",
+            "User=kernarium-battery",
+            "After=kernarium-battery.socket",
+            "Wants=kernarium-battery.socket",
+            "CapabilityBoundingSet=",
+            "RestrictAddressFamilies=AF_UNIX AF_VSOCK",
+            "ProtectSystem=strict",
+            "ExecStart=/usr/local/libexec/kernarium-battery",
+        ):
+            self.assertIn(line, unit)
+        # The bus and the socket start it: nothing enables it by a target.
+        self.assertNotIn("[Install]", unit)
+        socket = image.parse_settings(
+            (OVERLAY / "etc/systemd/system/kernarium-battery.socket").read_text()
+        )
+        state = (ROOT / PRODUCER / "battery/battery_state.hpp").read_text()
+        port = re.search(r"vsockPort = (\d+);", state).group(1)
+        self.assertEqual(socket[("Socket", "ListenStream")], f"vsock::{port}")
+        self.assertEqual(socket[("Socket", "Service")], "upower.service")
+        self.assertEqual(socket[("Install", "WantedBy")], "sockets.target")
+        units = (ROOT / PRODUCER / "enabled-units.txt").read_text().splitlines()
+        self.assertIn("kernarium-battery.socket", units)
+        self.assertNotIn("upower.service", units)
+        policy = ElementTree.fromstring(
+            (OVERLAY / "etc/dbus-1/system.d/org.freedesktop.UPower.conf").read_text()
+        )
+        self.assertEqual(
+            [
+                (entry.get("user"), [(rule.tag, rule.attrib) for rule in entry])
+                for entry in policy.findall("policy")
+            ],
+            [("kernarium-battery", [("allow", {"own": "org.freedesktop.UPower"})])],
+        )
+
+    def test_the_build_compiles_the_battery_service_and_makes_its_account(self) -> None:
+        build = (ROOT / PRODUCER / "build.sh").read_text()
+        self.assertIn(
+            "in_root useradd --system --user-group --no-create-home --home-dir /nonexistent \\\n"
+            "\t--shell /usr/bin/nologin kernarium-battery\n",
+            build,
+        )
+        self.assertIn("cmake --preset steam-sdk -B /battery-build", build)
+        self.assertIn(
+            '"$builder/battery-build/kernarium-battery" "$root/usr/local/libexec/kernarium-battery"',
+            build,
+        )
+        # A library the image lacks stops the build.
+        self.assertIn(
+            "if grep -q 'not found' \"$work_dir/kernarium-battery.ldd\"; then\n\tfail ", build
+        )
 
     def test_the_gamepad_relay_does_not_need_target_enablement(self) -> None:
         text = (ROOT / PRODUCER / "enabled-units.txt").read_text()

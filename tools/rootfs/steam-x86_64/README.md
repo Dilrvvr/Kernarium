@@ -534,6 +534,22 @@ Gamescope's WSI layer off for Steam's own UI processes (`steam`,
 `~/.config/vulkan/loader_settings.d`, which Steam's runtime shares, replacing
 a copy there only when its text is one an image shipped.
 
+## Battery
+
+The app feeds the device's battery to [`battery/`](battery), which the builder
+root compiles into `kernarium-battery`. It owns `org.freedesktop.UPower` in
+place of UPower's own daemon, and Steam, Plasma and games read the battery
+there. `kernarium-battery.socket` listens on vsock port 5559 and serves the
+host CID only; the socket and the bus each start the service, nothing enables
+it, and it sleeps until the host or a client speaks. It runs as its own
+unprivileged user.
+
+The host sends the level and the charge on connecting and at each change, in
+the frame [`battery_state.hpp`](battery/battery_state.hpp) reads. While no host
+is connected there is no battery, so an application without the feed shows no
+battery icon. A low battery never ends the guest: the critical action is
+`Ignore` and Plasma's is off (`/etc/xdg/powerdevilrc`).
+
 ## Video decode
 
 Valve's x86-64 CEF has no stateful V4L2 decoder, so its only hardware path is

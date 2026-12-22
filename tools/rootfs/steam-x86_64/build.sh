@@ -77,6 +77,9 @@ in_root useradd -m -d "$login_home" -s /bin/bash -u 1000 -U "$login_user"
 in_root groupadd --system uhid
 in_root useradd --system --gid uhid --no-create-home --home-dir /nonexistent \
 	--shell /usr/bin/nologin kernarium-gamepad
+# The battery service's own account: it owns UPower's name on the system bus.
+in_root useradd --system --user-group --no-create-home --home-dir /nonexistent \
+	--shell /usr/bin/nologin kernarium-battery
 in_root passwd -d "$login_user"
 for group in wheel video audio input render; do
 	if in_root getent group "$group" >/dev/null; then
@@ -215,6 +218,15 @@ sudo -n install -D -m 0644 "$repository/LICENSES/Apache-2.0.txt" \
 sudo -n chroot "$root" ldd /usr/local/libexec/kernarium-gamepad > "$work_dir/kernarium-gamepad.ldd"
 if grep -q 'not found' "$work_dir/kernarium-gamepad.ldd"; then
 	fail "the controller relay needs libraries the image lacks: $(grep 'not found' "$work_dir/kernarium-gamepad.ldd" | tr -d '\t' | tr -d '\n')"
+fi
+sudo -n cp -a "$here/battery" "$builder/battery"
+sudo -n rm -rf "$builder/battery/build"
+"$here/run-in-root.sh" "$builder" env CCACHE_DISABLE=1 sh -eu -c \
+	'cd /battery; cmake --preset steam-sdk -B /battery-build; cmake --build /battery-build'
+sudo -n install -m 0755 "$builder/battery-build/kernarium-battery" "$root/usr/local/libexec/kernarium-battery"
+sudo -n chroot "$root" ldd /usr/local/libexec/kernarium-battery > "$work_dir/kernarium-battery.ldd"
+if grep -q 'not found' "$work_dir/kernarium-battery.ldd"; then
+	fail "the battery service needs libraries the image lacks: $(grep 'not found' "$work_dir/kernarium-battery.ldd" | tr -d '\t' | tr -d '\n')"
 fi
 sudo -n rm -rf "$builder"
 
