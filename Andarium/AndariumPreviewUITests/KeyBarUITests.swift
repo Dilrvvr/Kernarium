@@ -401,7 +401,8 @@ final class KeyBarUITests: XCTestCase {
         }
         for name in Self.order {
             XCTAssertTrue(
-                any("key-bar-\(name)", in: app).waitForNonExistence(timeout: 10), "\(name) is in the tree while covered")
+                any("key-bar-\(name)", in: app).waitForNonExistence(timeout: 10), "\(name) is in the tree while covered"
+            )
         }
         close.tap()
         let power = any("key-bar-power", in: app)

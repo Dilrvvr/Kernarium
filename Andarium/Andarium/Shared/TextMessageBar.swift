@@ -29,7 +29,11 @@ struct TextMessageBarOverlay: View {
             ZStack {
                 if model.session.textMessage.isOpen {
                     TextMessageBar(fieldFocused: $fieldFocused)
-                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { barFrame = $0 }
+                        .onGeometryChange(for: CGRect.self) {
+                            $0.frame(in: .global)
+                        } action: {
+                            barFrame = $0
+                        }
                         // The space the system leaves can be shorter than the bar (a keyboard dragged high on a
                         // short screen): a frame of exactly its size keeps the bar's bottom at its bottom.
                         .frame(width: proxy.size.width, height: proxy.size.height, alignment: .bottom)

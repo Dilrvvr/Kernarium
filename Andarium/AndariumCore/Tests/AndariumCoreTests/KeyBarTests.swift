@@ -447,7 +447,8 @@ struct KeyBarCoverTests {
             bar: CGRect(x: 10, y: 431, width: 410, height: 192), bottom: 629, keyboard: nil)
         #expect(left(width: 430, covers: covers) == [])
         // On an iPad too, whose outer keys are beside the message bar.
-        let wide = KeyBar.textBarCovers(bar: CGRect(x: 137, y: 320, width: 560, height: 180), bottom: 506, keyboard: nil)
+        let wide = KeyBar.textBarCovers(
+            bar: CGRect(x: 137, y: 320, width: 560, height: 180), bottom: 506, keyboard: nil)
         #expect(left(width: 834, pad: true, covers: wide) == [])
     }
 
@@ -456,7 +457,8 @@ struct KeyBarCoverTests {
             bar: CGRect(x: 10, y: 700, width: 410, height: 192), bottom: 898, keyboard: nil)
         #expect(left(width: 430, covers: narrow) == [])
         // An iPad's bar is narrower than the window: the keys beside it stay.
-        let wide = KeyBar.textBarCovers(bar: CGRect(x: 137, y: 712, width: 560, height: 180), bottom: 898, keyboard: nil)
+        let wide = KeyBar.textBarCovers(
+            bar: CGRect(x: 137, y: 712, width: 560, height: 180), bottom: 898, keyboard: nil)
         #expect(left(width: 834, pad: true, covers: wide) == [.back, .power])
     }
 

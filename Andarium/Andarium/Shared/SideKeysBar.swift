@@ -127,7 +127,11 @@ private struct HiddenWhileCovered: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
+            .onGeometryChange(for: CGRect.self) {
+                $0.frame(in: .global)
+            } action: {
+                frame = $0
+            }
             .accessibilityHidden(KeyBar.isCovered(frame, by: covers))
     }
 }
