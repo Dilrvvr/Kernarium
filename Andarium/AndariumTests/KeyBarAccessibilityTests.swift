@@ -105,6 +105,46 @@ struct KeyBarAccessibilityTests {
         #expect(await ScreenTree.eventuallyTrue { published(in: controller.view) == all })
     }
 
+    /// The keyboard notification of a keyboard at `frame` (the screen's space), as the system posts it.
+    private func postKeyboard(_ frame: CGRect, on screen: UIScreen) {
+        NotificationCenter.default.post(
+            name: UIResponder.keyboardWillChangeFrameNotification, object: screen,
+            userInfo: [
+                UIResponder.keyboardFrameBeginUserInfoKey: NSValue(cgRect: .zero),
+                UIResponder.keyboardFrameEndUserInfoKey: NSValue(cgRect: frame),
+                UIResponder.keyboardIsLocalUserInfoKey: true,
+            ])
+    }
+
+    /// While an iPad's keyboard is not docked the system may still end the message bar's space a keyboard's height
+    /// short, with the keys in plain view under that line (`KeyBar.textBarCovers`). The band here is the padding
+    /// under the bar's overlay, and the keyboard is the notification that the system posts.
+    @Test func theBandAnUndockedKeyboardLeavesTakesNoKeyOutOfTheTree() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let model = running()
+        // Paused, so that no field takes the focus and no keyboard of the Simulator's own comes up.
+        model.guestPausingForSpace(freeBytes: 100_000_000)
+        model.session.textMessage.open(sender: "Andarium")
+        let window = lease.window.bounds
+        let foot = window.height - lease.window.safeAreaInsets.bottom
+        let height: CGFloat = 300
+        let band = height - lease.window.safeAreaInsets.bottom
+        let screen = SideKeysBar(recovery: false, actions: actions(Log()), volume: nil)
+            .overlay(alignment: .bottom) { TextMessageBarOverlay().padding(.bottom, band) }
+        let controller = ScreenTree.host(screen, model: model, in: lease)
+        let all = labels(KeyBar.keys(recovery: false))
+        // With no undocked keyboard the space ends on a docked one, and the keys are under it.
+        #expect(await ScreenTree.eventuallyTrue { published(in: controller.view).isEmpty })
+        // A floating keyboard over the bar's place, clear of the keys: the bar goes above it, over none of them.
+        let low = CGRect(x: window.midX - 150, y: foot - 90 - height, width: 300, height: height)
+        postKeyboard(low, on: lease.window.screen)
+        #expect(await ScreenTree.eventuallyTrue { published(in: controller.view) == all })
+        // Floating high up, the bar rests at the bottom, over the keys.
+        postKeyboard(CGRect(x: window.midX - 150, y: 80, width: 300, height: height), on: lease.window.screen)
+        #expect(await ScreenTree.eventuallyTrue { published(in: controller.view).isEmpty })
+    }
+
     @Test func theKeysAreReadInOrderWithPowerLast() async throws {
         let lease = try await HostWindow.take()
         defer { lease.give() }

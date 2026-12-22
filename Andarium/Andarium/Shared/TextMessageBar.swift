@@ -44,7 +44,9 @@ struct TextMessageBarOverlay: View {
             .animation(.snappy, value: model.session.textMessage.isOpen)
             .animation(.snappy, value: lift)
             .animation(.snappy, value: keyboard.frame == nil)
-            .onChange(of: covers(bottom: space.maxY), initial: true) { _, now in model.session.textBarCovers = now }
+            .onChange(of: covers(spaceBottom: space.maxY), initial: true) { _, now in
+                model.session.textBarCovers = now
+            }
         }
         .background {
             // Only the bar's own fields, while it is open, are asked for the keyboard's frame (`UndockedKeyboardView`).
@@ -64,10 +66,11 @@ struct TextMessageBarOverlay: View {
 }
 
 private extension TextMessageBarOverlay {
-    /// What the bar covers while it is open; `bottom` is where its space ends.
-    func covers(bottom: CGFloat) -> [CGRect] {
-        guard model.session.textMessage.isOpen else { return [] }
-        return KeyBar.textBarCovers(bar: barFrame, bottom: bottom, keyboard: keyboard.frame)
+    /// What the bar covers (`KeyBar.textBarCovers`); `spaceBottom` is where the system ends its space.
+    func covers(spaceBottom: CGFloat) -> [CGRect] {
+        KeyBar.textBarCovers(
+            bar: model.session.textMessage.isOpen ? barFrame : nil, spaceBottom: spaceBottom,
+            windowBottom: keyboard.bottom, keyboard: keyboard.frame)
     }
 
     /// How far the bar rises from the bottom of the window's safe area. `space` is the overlay's frame in the

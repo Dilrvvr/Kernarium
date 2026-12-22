@@ -444,29 +444,54 @@ struct KeyBarCoverTests {
     @Test func aDockedKeyboardTakesEveryKey() {
         // The message bar sits on the keyboard, whose top is where the bar's space ends.
         let covers = KeyBar.textBarCovers(
-            bar: CGRect(x: 10, y: 431, width: 410, height: 192), bottom: 629, keyboard: nil)
+            bar: CGRect(x: 10, y: 431, width: 410, height: 192), spaceBottom: 629, windowBottom: 898, keyboard: nil)
         #expect(left(width: 430, covers: covers) == [])
         // On an iPad too, whose outer keys are beside the message bar.
         let wide = KeyBar.textBarCovers(
-            bar: CGRect(x: 137, y: 320, width: 560, height: 180), bottom: 506, keyboard: nil)
+            bar: CGRect(x: 137, y: 320, width: 560, height: 180), spaceBottom: 506, windowBottom: 898, keyboard: nil)
         #expect(left(width: 834, pad: true, covers: wide) == [])
     }
 
     @Test func theMessageBarAloneTakesTheKeysUnderIt() {
         let narrow = KeyBar.textBarCovers(
-            bar: CGRect(x: 10, y: 700, width: 410, height: 192), bottom: 898, keyboard: nil)
+            bar: CGRect(x: 10, y: 700, width: 410, height: 192), spaceBottom: 898, windowBottom: 898, keyboard: nil)
         #expect(left(width: 430, covers: narrow) == [])
         // An iPad's bar is narrower than the window: the keys beside it stay.
         let wide = KeyBar.textBarCovers(
-            bar: CGRect(x: 137, y: 712, width: 560, height: 180), bottom: 898, keyboard: nil)
+            bar: CGRect(x: 137, y: 712, width: 560, height: 180), spaceBottom: 898, windowBottom: 898, keyboard: nil)
         #expect(left(width: 834, pad: true, covers: wide) == [.back, .power])
     }
 
     @Test func anUndockedKeyboardTakesTheKeysItIsOver() {
         let covers = KeyBar.textBarCovers(
-            bar: CGRect(x: 137, y: 300, width: 560, height: 180), bottom: 898,
+            bar: CGRect(x: 137, y: 300, width: 560, height: 180), spaceBottom: 600, windowBottom: 898,
             keyboard: CGRect(x: 0, y: 600, width: 320, height: 298))
         #expect(left(width: 834, pad: true, covers: covers) == [.overview, .volume, .settings, .power])
+    }
+
+    /// As measured on an iPad Pro 11, 834 x 1210 points, with the message bar open: the keys' row at 1110, the
+    /// bottom safe area from 1190, and the bar's space as the system ended it each time.
+    @Test func aFloatingKeyboardTakesOnlyTheKeysItAndTheBarAreOver() {
+        let row = CGRect(x: 0, y: 1110, width: 834, height: 68)
+        func kept(bar: CGRect?, space: CGFloat, keyboard: CGRect?) -> [KeyBar.Key] {
+            let covers = KeyBar.textBarCovers(bar: bar, spaceBottom: space, windowBottom: 1190, keyboard: keyboard)
+            return KeyBar.keyFrames(in: row, recovery: false)
+                .filter { !KeyBar.isCovered($0.frame, by: covers) }.map(\.key)
+        }
+        // Docked: the bar sits on the keyboard, at whose top its space ends.
+        #expect(kept(bar: CGRect(x: 127, y: 706.5, width: 580, height: 163.5), space: 870, keyboard: nil) == [])
+        // Floating, where it first appears: nothing is over the keys, though the space ends a band short.
+        #expect(
+            kept(
+                bar: CGRect(x: 127, y: 534, width: 580, height: 163.5), space: 876.5,
+                keyboard: CGRect(x: 0, y: 713, width: 834, height: 333.5)) == six)
+        // Floating in the middle: the bar rests at the bottom, over the four keys in its middle.
+        #expect(
+            kept(
+                bar: CGRect(x: 127, y: 1026.5, width: 580, height: 163.5), space: 313.5,
+                keyboard: CGRect(x: 0, y: 313.5, width: 834, height: 333.5)) == [.back, .power])
+        // The bar closed: nothing of it, or of a keyboard that stays, is told.
+        #expect(kept(bar: nil, space: 876.5, keyboard: CGRect(x: 0, y: 900, width: 834, height: 290)) == six)
     }
 
     @Test func aKeyCountsAsCoveredByItsMiddle() {
