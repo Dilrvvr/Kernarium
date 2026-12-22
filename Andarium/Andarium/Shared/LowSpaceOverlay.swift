@@ -69,8 +69,7 @@ struct LowSpaceOverlay: View {
             case .pausing:
                 progress(SpacePauseWords.pausing)
             case .paused:
-                HStack(spacing: 10) {
-                    Spacer()
+                ways {
                     Button(action: shutDown) { Text("Shut down").noticeButtonWords() }
                         .buttonStyle(.bordered)
                         .accessibilityIdentifier("space-pause-shutdown")
@@ -79,8 +78,7 @@ struct LowSpaceOverlay: View {
                         .accessibilityIdentifier("space-pause-resume")
                 }
             case .notPaused:
-                HStack(spacing: 10) {
-                    Spacer()
+                ways {
                     Button(action: checkAgain) { Text("Check again").noticeButtonWords() }
                         .buttonStyle(.bordered)
                         .accessibilityIdentifier("space-pause-check-again")
@@ -89,6 +87,23 @@ struct LowSpaceOverlay: View {
                         .accessibilityIdentifier("space-pause-shutdown")
                 }
             }
+        }
+    }
+
+    /// The card's buttons, at its end in one line, and under one another where
+    /// the line cannot hold their words: a longer language's words are not cut
+    /// off.
+    private func ways(@ViewBuilder _ buttons: () -> some View) -> some View {
+        let buttons = buttons()
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                Spacer()
+                buttons
+            }
+            VStack(alignment: .trailing, spacing: 10) {
+                buttons
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
     }
 
