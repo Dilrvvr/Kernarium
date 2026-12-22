@@ -938,8 +938,8 @@ if(TARGET uml_gpu_service)
 
     # A host GL context queues its work for a driver thread of its own. A call
     # that has to wait for another context's queued work waits for it, whichever
-    # way the buffer was last touched, and a host-pointer image keeps a fence
-    # asynchronous.
+    # way the buffer was last touched, and a host-pointer image leaves the
+    # contexts' hand-over to the GPU asynchronous.
     uml_add_gpu_unit_test(
         gpu-context-epoch-waits
         uml_gpu_host_gl_context_epoch_tests
@@ -979,9 +979,9 @@ if(TARGET uml_gpu_service)
 
     # What a caller can have from a context that is compiling without waiting
     # for it: a query that is not ready says so, and one that nothing flushes
-    # becomes ready; a fence and a flush queue behind the compile, and only a
-    # switch of context waits for it; an image uploaded into a texture that is
-    # busy behind the compile does not wait.
+    # becomes ready; a run of switches between contexts, each ending in a fence
+    # and a flush, queues behind the compile and does not wait; an image
+    # uploaded into a texture that is busy behind the compile does not wait.
     uml_add_gpu_unit_test(
         gpu-context-nonblocking-polls
         uml_gpu_host_gl_context_nonblocking_tests

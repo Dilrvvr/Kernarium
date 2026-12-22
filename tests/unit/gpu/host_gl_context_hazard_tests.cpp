@@ -627,6 +627,30 @@ void textureUnbound(World& world, bool image) {
     drop(shown);
 }
 
+/* The first context is left with each number of render passes in its batch up
+ * to what two sets of the batch's records hold: what follows the flush of
+ * the leave in the batch must not be looked up past the records. Only an
+ * address sanitizer sees a read past them. */
+void passesThenLeft(World& world) {
+    world.first();
+    const std::array<GLuint, 2> targets{texture(0), texture(0)};
+    for (unsigned passes = 1; passes <= 24; ++passes) {
+        world.first();
+        glFinish();
+        for (unsigned pass = 0; pass < passes; ++pass) {
+            attach(GL_FRAMEBUFFER, world.firstTarget, targets[pass % 2]);
+            glClearColor(0, pass + 1 == passes ? 1.0F : 0.0F, 0, 1);
+            glClear(GL_COLOR_BUFFER_BIT);
+        }
+        world.second();
+        expect(pixel(world.secondRead, targets[(passes - 1) % 2]), green,
+            "the last render pass of a context that was left");
+    }
+    world.first();
+    for (const GLuint target : targets)
+        drop(target);
+}
+
 /* A third context that has a texture bound three ways is destroyed, not being
  * current, while the first context's write of the texture is behind a compile.
  * The third context goes with it. */
@@ -789,6 +813,7 @@ constexpr Row rows[]{
     {"a texel buffer unbound while another context writes it",
         [](World& world) { bufferUnbound(world, Slot::texel); }},
     {"a context destroyed that has bound what another writes", destroyed},
+    {"a context left after each number of render passes", passesThenLeft},
     {"vertex buffers unbound one by one", [](World& world) { spread(world, Spread::vertex); }},
     {"uniform buffers unbound one by one", [](World& world) { spread(world, Spread::uniform); }},
     {"storage buffers unbound one by one", [](World& world) { spread(world, Spread::storage); }},

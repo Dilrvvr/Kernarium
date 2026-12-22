@@ -383,7 +383,7 @@ index cc4fc5e74e5e5ab828f4f51864f7e119f8101f22..ed8e21d4dae248dc622ebe8611c6314e
     FREE(bo);
  }
 diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
-index 052261d4f048a02536efddc9a6af13de0c6dccf8..dc551d37d708ab2f7658d10e2bf370e54f1820ea 100644
+index 7c0b0477618a09f756ea9a1a9d88ac7f84e57c33..16a56e821cd809eda6d5a01e4a4c1e7c24518701 100644
 --- a/src/gallium/drivers/zink/zink_context.c
 +++ b/src/gallium/drivers/zink/zink_context.c
 @@ -157,7 +157,7 @@ zink_context_destroy(struct pipe_context *pctx)
@@ -427,10 +427,10 @@ index 24ff46a2d6df78710b4bdf95eeadabfdbfdd9c6c..6f3e3e3d9f40806f303b7eb60cdf4014
  
     struct zink_tc_fence *mfence = (struct zink_tc_fence *)pfence;
 diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
-index ef17859f30ce6c04b83a21efc98a80fcb65f8def..3d1c2582d1511e5f44bd40e4cebc5c18c72190c3 100644
+index 7695d31431a182d385268f469f33d06242f99817..e2fb2f83aa42ec51d5f64b4c4aad955fc3cea4d4 100644
 --- a/src/gallium/drivers/zink/zink_resource.c
 +++ b/src/gallium/drivers/zink/zink_resource.c
-@@ -2561,6 +2561,28 @@ zink_resource_from_user_memory(struct pipe_screen *pscreen,
+@@ -2568,6 +2568,28 @@ zink_resource_from_user_memory(struct pipe_screen *pscreen,
     return resource_create(pscreen, templ, NULL, 0, NULL, 0, NULL, user_memory);
  }
  
@@ -459,7 +459,7 @@ index ef17859f30ce6c04b83a21efc98a80fcb65f8def..3d1c2582d1511e5f44bd40e4cebc5c18
  struct zink_memory_object {
     struct pipe_memory_object b;
     struct winsys_handle whandle;
-@@ -4193,6 +4215,7 @@ zink_screen_resource_init(struct pipe_screen *pscreen)
+@@ -4203,6 +4225,7 @@ zink_screen_resource_init(struct pipe_screen *pscreen)
     }
     if (screen->info.have_EXT_external_memory_host) {
        pscreen->resource_from_user_memory = zink_resource_from_user_memory;

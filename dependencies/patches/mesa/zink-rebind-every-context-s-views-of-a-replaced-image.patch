@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 08:31:47 +0900
+Subject: [PATCH] zink: rebind every context's views of a replaced image
+
+The first image bind of a texture, or its first view in another format,
+can give it a new image. The context that does it rebinds its own views,
+but another context's bound sampler views and images keep naming the old
+one, which goes with its last reference: a draw there reads nothing, or
+what lies in that memory by then.
+
+Count a replaced image in the screen's image rebind counter, which every
+context compares before a draw or a dispatch, and read the counter
+atomically.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ src/gallium/drivers/zink/zink_draw.cpp   | 12 ++++++------
+ src/gallium/drivers/zink/zink_resource.c |  5 +++++
+ 2 files changed, 11 insertions(+), 6 deletions(-)
+
+diff --git a/src/gallium/drivers/zink/zink_draw.cpp b/src/gallium/drivers/zink/zink_draw.cpp
+index 6ddccee111ccff56f338dc420cb017bd960acc80..19873806b64bc47bfaf9d3ad7cce8eced17e8af6 100644
+--- a/src/gallium/drivers/zink/zink_draw.cpp
++++ b/src/gallium/drivers/zink/zink_draw.cpp
+@@ -596,8 +596,8 @@ zink_draw(struct pipe_context *pctx,
+       zink_rebind_all_buffers(ctx);
+    }
+ 
+-   if (unlikely(ctx->image_rebind_counter < screen->image_rebind_counter && !ctx->blitting)) {
+-      ctx->image_rebind_counter = screen->image_rebind_counter;
++   if (unlikely(ctx->image_rebind_counter < p_atomic_read_relaxed(&screen->image_rebind_counter) && !ctx->blitting)) {
++      ctx->image_rebind_counter = p_atomic_read_relaxed(&screen->image_rebind_counter);
+       zink_rebind_all_images(ctx);
+    }
+ 
+@@ -1067,8 +1067,8 @@ zink_draw_mesh_tasks(struct pipe_context *pctx, const struct pipe_grid_info *inf
+       zink_rebind_all_buffers(ctx);
+    }
+ 
+-   if (unlikely(ctx->image_rebind_counter < screen->image_rebind_counter && !ctx->blitting)) {
+-      ctx->image_rebind_counter = screen->image_rebind_counter;
++   if (unlikely(ctx->image_rebind_counter < p_atomic_read_relaxed(&screen->image_rebind_counter) && !ctx->blitting)) {
++      ctx->image_rebind_counter = p_atomic_read_relaxed(&screen->image_rebind_counter);
+       zink_rebind_all_images(ctx);
+    }
+ 
+@@ -1307,8 +1307,8 @@ zink_launch_grid(struct pipe_context *pctx, const struct pipe_grid_info *info)
+       zink_rebind_all_buffers(ctx);
+    }
+ 
+-   if (unlikely(ctx->image_rebind_counter < screen->image_rebind_counter)) {
+-      ctx->image_rebind_counter = screen->image_rebind_counter;
++   if (unlikely(ctx->image_rebind_counter < p_atomic_read_relaxed(&screen->image_rebind_counter))) {
++      ctx->image_rebind_counter = p_atomic_read_relaxed(&screen->image_rebind_counter);
+       zink_rebind_all_images(ctx);
+    }
+ 
+diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
+index 072dbfb15248490756b73860651ef94fc404748e..fe6a8c11f8fcb52b057bf5017b7bafc60ea8d698 100644
+--- a/src/gallium/drivers/zink/zink_resource.c
++++ b/src/gallium/drivers/zink/zink_resource.c
+@@ -2214,6 +2214,11 @@ add_resource_bind(struct zink_context *ctx, struct zink_resource *res, unsigned
+       }
+    }
+    res->rebind_count++;
++   /* The views another context has bound still name the old object, which goes
++    * with its last reference: have every context look at its bindings again.
++    */
++   if (!new_obj->is_buffer)
++      p_atomic_inc(&screen->image_rebind_counter);
+    if (old_obj->exportable) {
+       simple_mtx_lock(&ctx->bs->exportable_lock);
+       _mesa_hash_table_remove_key(&ctx->bs->dmabuf_exports, &staging);

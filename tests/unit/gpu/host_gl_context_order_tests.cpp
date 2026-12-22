@@ -3,11 +3,10 @@
 // Each guest context renders on a driver thread of its own, and the guest
 // orders what one context reads after what another wrote only by submission
 // order: it sends the writer's commands, then the reader's, and the host used
-// to run them one after the other on one thread. A context's fence no longer
-// waits for its work to run, but a switch to another context does, so on the
-// renderer's thread the writer's work has left its driver thread when the
-// reader's commands arrive; a reader on a thread of its own waits, on its own
-// driver thread, until that work has been handed to the GPU.
+// to run them one after the other on one thread. Neither a context's fence nor
+// a switch to another context waits for its work to run, so whatever another
+// context then does with what the writer touched waits, on its own driver
+// thread, until that work has been handed to the GPU.
 //
 // The contract under test: what a context wrote and flushed is what another
 // context reads, whichever way the reader reads it, with the writer's draw
@@ -168,24 +167,13 @@ struct Env {
 }
 
 /* A case that orders one context's work after another's means something only
- * while the writer's work is outstanding when the reader's commands arrive.
- * The poll leaves the writer's context: it returns with the work still queued,
- * or, as a switch waits for the old context's driver thread, it has waited for
- * the compile that kept it queued. */
-[[nodiscard]] bool outstanding(
-    Env& env, std::uint32_t context, std::uint64_t cookie)
-{
-    const auto began = std::chrono::steady_clock::now();
-    const bool busy = fenceBusy(env, context, cookie);
-    return busy ||
-        std::chrono::steady_clock::now() - began >
-        std::chrono::milliseconds {50};
-}
-
+ * while the writer's work is outstanding when the reader's commands arrive:
+ * the poll leaves the writer's context and returns with the work still queued.
+ */
 void requireOutstanding(Env& env, std::uint32_t context, std::uint64_t cookie,
     const char* what)
 {
-    require(outstanding(env, context, cookie), what);
+    require(fenceBusy(env, context, cookie), what);
 }
 
 void awaitFence(Env& env, std::uint32_t context, std::uint64_t cookie)
@@ -697,9 +685,7 @@ void exportsOfOthers(Env& env)
  * has not finished writing. The answer is "not yet", at once: the request
  * comes from the one thread that serves every guest context, so waiting for
  * the GPU would hold up all of them. Once the writer's fence has retired the
- * texture is named. (A request that leaves the writer's context waits for its
- * driver thread, as any switch of context does, so this asks after the
- * switch.) */
+ * texture is named. */
 void aTextureTheGpuHasNotWrittenIsNotReady(Env& env)
 {
     GpuLoad load(env, 64100);
@@ -967,17 +953,22 @@ void writerDestroyed(Env& env)
         "a copy of what a destroyed context drew did not read it");
 }
 
-/* A hold whose time runs out while the current context compiles says so. The
- * walk leaves that context first, which waits for its driver thread, as every
- * switch of context does, so the quiesce is back only when the compile is;
- * it then starts no visit, its time being up, and has put no fence anywhere.
- * Once the work is done a quiesce succeeds.
- * (One batch: the writer's draws are three compiles in it.)
- * With nothing to compile the walk is quick, and the time runs out while the
- * fences are polled, behind a load on the GPU.
- * Mutants: a quiesce whose time is over says it succeeded; the poll waits for
- * the GPU (glFinish), or does not look at the time. */
-void quiesceReportsItsTimeAsSpent(Env& env)
+/* The time a hold gives the renderer to settle is the most it waits, also
+ * when the context with the work is the one that is current: the writer's
+ * draws are three compiles in one batch, a timed wait on its fence would last
+ * for all of them, and a quiesce of 50 ms is back in about that, with the work
+ * still there and the renderer's promise that nothing it holds is freed
+ * early. A quiesce whose time is over has put a fence nowhere. Once the work
+ * is done a quiesce succeeds.
+ * (One batch: leaving a context flushes it, and a flush into a queue with no
+ * batch left waits for the driver thread, which every switch of the renderer
+ * does; the case is about the quiesce's own waiting.)
+ * With nothing to compile the time runs out while the fences are polled,
+ * behind a load on the GPU.
+ * Mutants: a quiesce whose time is over says it succeeded; a release or the
+ * poll waits for the driver thread or the GPU (glFinish), or the quiesce does
+ * not look at the time. */
+void quiesceEndsAtItsTime(Env& env)
 {
     Scene scene(env, env.writer, writerContext);
     using Clock = std::chrono::steady_clock;
@@ -998,6 +989,8 @@ void quiesceReportsItsTimeAsSpent(Env& env)
         "the writer's draws were done too soon to order anything");
     require(result == ETIMEDOUT,
         "a quiesce of work that was still compiling did not say it timed out");
+    require(took < std::chrono::milliseconds {200} && took * 2 < total,
+        "a quiesce ran on after its time while the current context compiled");
     require(env.renderer.quiesce(std::chrono::milliseconds {0}) == ETIMEDOUT,
         "a quiesce with no time left did not say so");
     require(env.renderer.quiesce(std::chrono::milliseconds {5000}) == 0,
@@ -1076,8 +1069,7 @@ struct Step {
             result.longest = std::max(result.longest, Clock::now() - began);
         }
     }
-    result.behind = load ? fenceBusy(env, writerContext, last)
-                         : outstanding(env, writerContext, last);
+    result.behind = fenceBusy(env, writerContext, last);
     std::fprintf(stderr, "pinned memory: %u rounds took %lld ms, the writer %s\n", rounds,
         milliseconds(Clock::now() - started),
         result.behind ? "had not finished" : "was done");
@@ -2025,8 +2017,7 @@ int main()
             aTextureTheGpuHasNotWrittenIsNotReady},
         {"released memory outliving the reader's queue",
             releasedMemoryOutlivesTheReadersQueue},
-        {"a quiesce that runs out of time says so",
-            quiesceReportsItsTimeAsSpent},
+        {"a quiesce ending at its time", quiesceEndsAtItsTime},
         {"the trim is asked once per excursion above the ceiling",
             theTrimIsAskedOncePerExcursion},
         {"pinned memory not refused behind unfinished work",
