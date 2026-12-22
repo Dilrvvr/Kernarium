@@ -145,6 +145,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--arguments", default="", help="the packaging script's own arguments, kept for the hint"
     )
+    parser.add_argument(
+        "--ignore-uncommitted",
+        action="store_true",
+        help="the run was told to leave uncommitted changes out",
+    )
     options = parser.parse_args(argv)
     repo = options.repository.resolve()
 
@@ -195,6 +200,7 @@ def main(argv: list[str] | None = None) -> int:
                 externals.of(record.family_of(name)),
                 options.configure,
                 options.arguments,
+                options.ignore_uncommitted,
             )
             for path, name in names.items()
         }

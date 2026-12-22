@@ -70,7 +70,8 @@
 # configures and builds the device runtimes there, so no build tree an earlier
 # build left, and no edit made while packaging, reaches the package
 # (scripts/package-from-commit.py). It refuses runtime inputs with uncommitted
-# changes; --ignore-uncommitted packages the commit without them.
+# changes; --ignore-uncommitted packages the commit without them, into a
+# package no application build takes.
 # KERNARIUM_DEVICE_GPU_PREFIX names another GPU prefix than the preset's, and
 # --configure-arg -DNAME=VALUE (repeatable) gives the device configure a value of
 # the developer's own, such as a kernel bundle or a measurement input, which the
@@ -230,10 +231,25 @@ find_tool PYTHON python3
 find_tool DSYMUTIL dsymutil
 find_tool CODESIGN codesign
 
+# The package replaces the folder at OUTPUT as a whole. package-output.py
+# refuses a folder that holds anything this script did not write, and one that
+# is or lies above the checkout, the run folder or the home folder.
+check_output() {
+	run_folder=$ROOT_DIR
+	[ "$INNER" -eq 0 ] || run_folder=$KERNARIUM_PACKAGE_RUN
+	"$PYTHON" -B "$ROOT_DIR/scripts/package-output.py" check \
+		--keep "$LIVE_ROOT" --keep "$run_folder" "$OUTPUT"
+}
+OUTPUT=$(check_output) || exit 1
+
 STAGE=
+STAGE_MADE=
+# The stage of this run, or what publishing moved to its name.
 cleanup() {
-	if [ -n "${STAGE:-}" ] && [ -d "$STAGE" ]; then
-		"$CMAKE" -E remove_directory "$STAGE"
+	if [ -n "${STAGE:-}" ]; then
+		"$PYTHON" -B "$ROOT_DIR/scripts/package-output.py" discard \
+			--made "$STAGE_MADE" "$STAGE" ||
+			printf '%s\n' "warning: could not remove $STAGE" >&2
 	fi
 }
 trap cleanup EXIT
@@ -605,9 +621,8 @@ fi
 
 OUTPUT_PARENT=$(dirname -- "$OUTPUT")
 mkdir -p -- "$OUTPUT_PARENT"
-OUTPUT_PARENT=$(CDPATH= cd -- "$OUTPUT_PARENT" && pwd -P)
-OUTPUT="$OUTPUT_PARENT/$(basename -- "$OUTPUT")"
 STAGE=$(mktemp -d "$OUTPUT_PARENT/.kernarium-xcframeworks.XXXXXX")
+STAGE_MADE=$(/usr/bin/stat -f '%d:%i' "$STAGE")
 
 # create_xcframework NAME DEVICE-FRAMEWORK SIMULATOR-FRAMEWORK DEVICE-DSYM SIMULATOR-DSYM:
 # each selected slice carries its original dSYM so Xcode copies it into an
@@ -757,6 +772,7 @@ done
 # signature below that seals the bundle.
 if [ "$INNER" -eq 1 ]; then
 	set -- --repository "$ROOT_DIR" --stage "$STAGE" --arguments "$PACKAGE_ARGUMENTS"
+	[ "$IGNORE_UNCOMMITTED" -eq 0 ] || set -- "$@" --ignore-uncommitted
 	for name in $CONFIGURE_NAMES; do
 		set -- "$@" --configure "$name"
 	done
@@ -1028,6 +1044,8 @@ fi
 # concurrent run is never moved below another's tree: the first publish is an
 # exclusive rename, and a later one swaps the new tree in, which leaves the
 # tree it replaced at the stage path for cleanup to remove.
+# The destination is judged again: it may have changed during the build.
+check_output >/dev/null || exit 1
 # The run that handed over passes its signals on. One killed outright cannot:
 # this shell then has another parent, and nothing is published.
 [ "$INNER" -eq 0 ] || [ "$(ps -o ppid= -p "$$" | tr -d ' ')" = "$KERNARIUM_PACKAGE_FRONT" ] ||
@@ -1043,10 +1061,6 @@ case $publish in
 		--swap "$STAGE" "$OUTPUT" || publish=$?
 	[ "$publish" -eq 0 ] ||
 		fail "could not replace the published XCFrameworks: $OUTPUT"
-	if [ -L "$STAGE" ]; then
-		rm -f -- "$STAGE"
-		STAGE=
-	fi
 	;;
 *) fail "could not publish the XCFrameworks: $OUTPUT" ;;
 esac

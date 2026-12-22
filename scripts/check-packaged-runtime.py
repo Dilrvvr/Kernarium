@@ -17,7 +17,9 @@ compares it with the work tree. A framework fails when:
   - the inputs of its family (scripts/packaged_runtime.py INPUTS) hold other
     content than the commit it was built from, or have uncommitted changes now;
   - it was configured with values of its own (--configure-arg) and the build is
-    an archive; any other build says so in a warning.
+    an archive; any other build says so in a warning;
+  - it was packaged with --ignore-uncommitted, or its record is one this check
+    cannot read, such as that of an older format.
 
 A device build of an application runs it (the "Check packaged runtime" build
 phase of Andarium and Deckarium; a Simulator or test build does not). The
@@ -27,8 +29,8 @@ set to that id and a reason (a build setting on the command line): the log
 then carries the finding as a warning. The id is made of the stale
 frameworks' executables, what their records say they were built from, what the
 work tree holds now and the findings, so the setting excuses nothing that
-changes. An archive never takes it: packaging the runtime again is the answer,
-not a decision.
+changes. An archive never takes it, and no build takes it for the last of the
+findings above: packaging the runtime again is the answer, not a decision.
 
 The check does not prove that nobody replaced a framework by hand with another
 file that keeps its executable's UUID, nor that a dependency prefix is current
@@ -70,12 +72,16 @@ class Finding:
         reasons: list[str],
         stamp: dict | None,
         current: str,
+        final: bool = False,
     ):
         self.name = name
         self.uuid = uuid
         self.reasons = reasons
         self.stamp = stamp or {}
         self.current = current
+        # No override excuses it: the record does not say that the package was made
+        # without --ignore-uncommitted.
+        self.final = final
 
     def member(self) -> dict:
         """What the override id is made of."""
@@ -109,7 +115,7 @@ def findings(
         try:
             stamp = record.read_stamp(framework)
         except record.RuntimeRecordError as error:
-            stale.append(Finding(name, uuid, [str(error)], None, now))
+            stale.append(Finding(name, uuid, [str(error)], None, now, final=True))
             continue
         if stamp is None:
             reasons = record.stale_reasons(tree, framework, None, archive)
@@ -120,7 +126,8 @@ def findings(
         else:
             reasons = record.stale_reasons(tree, framework, stamp, archive)
         if reasons:
-            stale.append(Finding(name, uuid, reasons, stamp, now))
+            final = stamp is not None and stamp.get("ignored_uncommitted") is not False
+            stale.append(Finding(name, uuid, reasons, stamp, now, final))
         else:
             current.append(str(stamp["commit"]))
             own.update(stamp["configure"])
@@ -198,7 +205,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     override_id = record.override_id([item.member() for item in stale])
-    reason = None if archive else record.override_reason(override, override_id)
+    refused = archive or any(item.final for item in stale)
+    reason = None if refused else record.override_reason(override, override_id)
     overridden = bool(reason)
     groups: dict[tuple[str, ...], list[Finding]] = {}
     for item in stale:
@@ -223,9 +231,14 @@ def main(argv: list[str] | None = None) -> int:
             emit("error", text)
     if overridden:
         return 0
-    if archive:
+    if refused:
         if requested:
-            emit("error", f"{record.OVERRIDE_ENV} does not apply to an archive")
+            what = (
+                "an archive"
+                if archive
+                else "a package made with --ignore-uncommitted or with a record it cannot read"
+            )
+            emit("error", f"{record.OVERRIDE_ENV} does not apply to {what}")
     elif reason == "":
         emit("error", f"{record.OVERRIDE_ENV} carries {override_id} without a reason after it")
     elif requested:

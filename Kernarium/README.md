@@ -56,7 +56,10 @@ From the checkout it takes only the ignored inputs it links into that folder
 (`.build/dependencies`, `.build/kernel`, `.build/android`, `.build/rootfs`),
 never a build tree.
 It refuses runtime inputs with uncommitted changes and names them;
-`--ignore-uncommitted` packages the commit without them.
+`--ignore-uncommitted` packages the commit without them, into a package no
+application build takes. The XCFrameworks replace the output folder as a whole,
+so packaging refuses a folder that holds anything else, or that is or lies above
+the checkout or the home folder.
 `--configure-arg -DNAME=VALUE` configures the device runtimes with a value of
 the developer's own, such as another kernel. Simulator slices come from the
 checkout's incremental Simulator trees.
@@ -65,22 +68,26 @@ Each device slice records in `PackagedFrom.json` the executable's UUID and
 platform, a digest of the content of the runtime inputs of that runtime's
 family (`scripts/packaged_runtime.py` lists them: a runtime embeds its own
 accepted kernel, and only the x86-64 runtime links FEX), the commit, digests
-of the ignored inputs and the names given with `--configure-arg`, never a file
-name. Packaging publishes nothing when the build changes a file of the commit,
-when the run is killed outright (its folder then stays under `.build/`), or when
-the checkout is not a Git work tree of its own. A device build of
-Andarium or Deckarium, an archive included, runs
+of the ignored inputs, the names given with `--configure-arg` and whether
+`--ignore-uncommitted` was used, never a file name. Packaging publishes nothing
+when the build changes a file of the commit, when the run is killed outright
+(its folder then stays under `.build/`), or when the checkout is not a Git work
+tree of its own. A device build of Andarium or Deckarium, an archive included,
+runs
 `scripts/check-packaged-runtime.py` on the frameworks it embeds (the "Check
 packaged runtime" build phase). It fails on a framework whose executable is not
 the one recorded, whose inputs now hold other content (a change, committed or
 not, a deletion, a move or a rename counts; a file only touched, or a change
 that was changed back, does not), or that has no record, and names the command
-that packages again. An archive also refuses a runtime packaged with
-`--configure-arg`. A build that is not an archive may go on with
+that packages again. It also fails on a runtime packaged with
+`--ignore-uncommitted` or recorded in an older format, and an archive on one
+packaged with `--configure-arg`. A build that is not an archive may otherwise go
+on with
 `PACKAGED_RUNTIME_OVERRIDE='<id> <why>'`. The failure prints the id, which
 covers those frameworks, the current inputs and the findings, so a later change
 needs a new one; the reason is required, the build log carries the finding, and
-an archive never takes it. The check does not prove that nobody replaced a
+an archive never takes it, nor does any build for `--ignore-uncommitted` or an
+unreadable record. The check does not prove that nobody replaced a
 framework by hand with another file that keeps its executable's UUID, nor that
 a dependency prefix is current beyond what packaging verified. Simulator and
 test builds are not checked, and neither are Kernarium's own.

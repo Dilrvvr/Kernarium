@@ -12,7 +12,8 @@ then what the commit makes: no build tree that an earlier build left, and no
 edit made while packaging, can reach it.
 
 Uncommitted changes to a runtime input are refused, unless
---ignore-uncommitted asks for the commit without them. The run folder is removed
+--ignore-uncommitted asks for the commit without them, which the package records
+and the check of an application refuses. The run folder is removed
 when the run ends, also after a failure or an interrupt. Each run has a folder
 of its own and the package is published in one step, so two runs do not disturb
 each other and a run that does not finish leaves the previous package.
@@ -111,7 +112,8 @@ def run_environment(root: Path, run: Path) -> dict[str, str]:
     output = environment.get("KERNARIUM_XCFRAMEWORK_OUTPUT") or str(
         root / ".build/kernarium-xcframeworks"
     )
-    environment["KERNARIUM_XCFRAMEWORK_OUTPUT"] = os.path.abspath(output)
+    # Not normalized: package-output.py resolves `..` after the links before it.
+    environment["KERNARIUM_XCFRAMEWORK_OUTPUT"] = os.path.join(os.getcwd(), output)
     for name in ("KERNARIUM_DEVICE_GPU_PREFIX", "KERNARIUM_SIMULATOR_GPU_PREFIX"):
         if environment.get(name):
             environment[name] = os.path.abspath(environment[name])
@@ -148,7 +150,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--ignore-uncommitted",
         action="store_true",
-        help="package the commit although runtime inputs have uncommitted changes",
+        help="package the commit although runtime inputs have uncommitted changes; "
+        "no application build takes the package",
     )
     parser.add_argument("script_arguments", nargs="*", help="the packaging script's own arguments")
     options = parser.parse_args(argv)
@@ -172,13 +175,14 @@ def main(argv: list[str] | None = None) -> int:
             say(
                 f"error: {len(dirty)} runtime input files have uncommitted changes, which a "
                 f"device package never holds:{listing}\nCommit them, or pass "
-                f"--ignore-uncommitted to package the commit {record.short(commit)} without them."
+                f"--ignore-uncommitted to package the commit {record.short(commit)} without them, "
+                "which no application build takes."
             )
             return 1
         say(
             f"warning: packaging the commit {record.short(commit)} without the uncommitted "
-            f"changes of:{listing}\nAn application build from this checkout reports them and "
-            f"needs {record.OVERRIDE_ENV}."
+            f"changes of:{listing}\nThe package records it, and no device build or archive of "
+            "an application takes it."
         )
 
     handlers = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)

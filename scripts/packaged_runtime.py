@@ -29,6 +29,8 @@ name:
   kernel and boot base, the dependency prefixes, the AOT artifact);
 - ``configure``: the names of the CMake values the run was given of its own
   (``--configure-arg``), which an archive refuses;
+- ``ignored_uncommitted``: whether the run was told to leave uncommitted changes
+  out (``--ignore-uncommitted``), which every check refuses;
 - ``arguments``: how it was packaged, for the command that packages it again.
 
 The check names what changed from the commit and the work tree. The record
@@ -49,7 +51,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 STAMP_NAME = "PackagedFrom.json"
-STAMP_FORMAT = 3
+STAMP_FORMAT = 4
 # A device build that is not an archive may embed a stale runtime when this
 # carries the id the error names; the check logs it.
 OVERRIDE_ENV = "PACKAGED_RUNTIME_OVERRIDE"
@@ -447,6 +449,7 @@ def make_record(
     external: dict[str, str],
     configure: list[str],
     arguments: str,
+    ignored_uncommitted: bool,
 ) -> dict:
     """What the packaging run records in one framework slice."""
     name = framework.name.removesuffix(".framework")
@@ -463,6 +466,7 @@ def make_record(
         "inputs": digest,
         "external": external,
         "configure": configure,
+        "ignored_uncommitted": ignored_uncommitted,
         "arguments": arguments,
         "packaged_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
@@ -533,6 +537,7 @@ def stale_reasons(
         or not COMMIT_RE.fullmatch(commit)
         or not isinstance(inputs, str)
         or not isinstance(record.get("external"), dict)
+        or not isinstance(record.get("ignored_uncommitted"), bool)
         or not isinstance(configure, list)
         or not all(isinstance(value, str) for value in configure)
     ):
@@ -572,6 +577,11 @@ def stale_reasons(
         reasons.append(f"{len(now)} runtime input files have uncommitted changes ({listed(now)})")
     if configure and archive:
         reasons.append(f"it was configured with values of its own ({listed(configure)})")
+    if record["ignored_uncommitted"]:
+        reasons.append(
+            "it was packaged with --ignore-uncommitted, so it may lack changes of the work "
+            "it was made from"
+        )
     return reasons
 
 

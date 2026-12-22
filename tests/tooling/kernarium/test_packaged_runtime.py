@@ -40,6 +40,7 @@ REPOSITORY = Path(__file__).resolve().parents[3]
 CHECK = REPOSITORY / "scripts/check-packaged-runtime.py"
 STAMP = REPOSITORY / "scripts/stamp-packaged-runtime.py"
 FRONT = REPOSITORY / "scripts/package-from-commit.py"
+OUTPUT_HELPER = REPOSITORY / "scripts/package-output.py"
 sys.path.insert(0, str(REPOSITORY / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import automation_shards  # noqa: E402
@@ -271,6 +272,7 @@ class RuntimeFixture:
         arguments: str = ARGUMENTS,
         configure: tuple[str, ...] = (),
         families: tuple[str, ...] = tuple(TREE_INPUTS),
+        ignored: bool = False,
     ) -> subprocess.CompletedProcess:
         command = [self.python, "-B", str(STAMP), "--repository", str(repository or self.repo)]
         command += ["--stage", str(self.stage), "--arguments", arguments]
@@ -278,6 +280,8 @@ class RuntimeFixture:
             command += ["--tree", f"{family}={self.trees / family}"]
         for name in configure:
             command += ["--configure", name]
+        if ignored:
+            command.append("--ignore-uncommitted")
         return subprocess.run(
             command,
             check=False,
@@ -360,6 +364,13 @@ class RuntimeFixture:
         )
 
 
+def check_module():
+    location = importlib.util.spec_from_file_location("check_packaged_runtime", CHECK)
+    module = importlib.util.module_from_spec(location)
+    location.loader.exec_module(module)
+    return module
+
+
 class RuntimeCase(unittest.TestCase):
     PYTHON = sys.executable
 
@@ -403,6 +414,7 @@ class StampTests(RuntimeCase):
                             "inputs",
                             "external",
                             "configure",
+                            "ignored_uncommitted",
                             "arguments",
                             "packaged_at",
                         ]
@@ -419,6 +431,7 @@ class StampTests(RuntimeCase):
                 self.assertEqual(data["inputs"], record.inputs_digest(hashes.family(family)))
                 self.assertEqual(set(data["external"]), EXTERNAL_KEYS[family])
                 self.assertEqual(data["configure"], [])
+                self.assertIs(data["ignored_uncommitted"], False)
                 self.assertEqual(data["arguments"], ARGUMENTS)
                 self.assertRegex(data["packaged_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
 
@@ -697,6 +710,44 @@ class CheckTests(RuntimeCase):
             f"{len(FRAMEWORKS)} frameworks in Fixture.app were packaged at {self.fixture.first[:12]}",
             result.stdout,
         )
+
+    def assert_no_build_takes_it(self, *reasons: str) -> None:
+        """Refused by a device build and an archive, with or without the override."""
+        stale, _, _ = check_module().findings(
+            self.fixture.repo, check_module().embedded_frameworks(self.fixture.app), False
+        )
+        expected = record.override_id([item.member() for item in stale])
+        for action in ("build", "install"):
+            for override in (None, f"{expected} a reason"):
+                with self.subTest(action=action, override=override):
+                    result = self.fixture.check(action=action, override=override)
+                    self.assert_stale(result, *reasons, HINT)
+                    self.assertNotIn(f"{record.OVERRIDE_ENV}='", result.stderr)
+                    self.assertNotIn("warning:", result.stderr)
+                    if override:
+                        self.assertIn(f"{record.OVERRIDE_ENV} does not apply to", result.stderr)
+
+    def test_a_package_made_with_ignore_uncommitted_is_refused_and_never_excused(self) -> None:
+        self.fixture.build()
+        self.fixture.restage()
+        self.assertEqual(self.fixture.stamp(ignored=True).returncode, 0)
+        self.fixture.embed()
+        self.assertIs(self.fixture.stamp_of()["ignored_uncommitted"], True)
+        self.assert_no_build_takes_it("it was packaged with --ignore-uncommitted")
+
+    def test_a_record_of_an_older_format_or_without_the_field_is_never_excused(self) -> None:
+        for name, change, reason in (
+            ("older", {"format": record.STAMP_FORMAT - 1}, "is not a format"),
+            ("no field", {}, "is not the record of"),
+        ):
+            with self.subTest(name):
+                self.fixture.packaged_and_embedded()
+                for framework in FRAMEWORKS:
+                    data = self.fixture.stamp_of(framework)
+                    del data["ignored_uncommitted"]
+                    data.update(change)
+                    self.fixture.stamp_path(framework).write_text(json.dumps(data))
+                self.assert_no_build_takes_it(reason)
 
     def test_an_input_changed_since_packaging_fails_and_says_how_to_package_again(self) -> None:
         for relative in (*LINKED_FILES, *OTHER_INPUTS):
@@ -1236,6 +1287,164 @@ class InputListTests(unittest.TestCase):
             self.assertFalse(record.is_packaged_framework(name), name)
 
 
+class OutputFolderTests(unittest.TestCase):
+    """scripts/package-output.py: where a package may go, and what a run removes."""
+
+    def setUp(self) -> None:
+        temporary = self.enterContext(tempfile.TemporaryDirectory(prefix="package-output."))
+        self.root = Path(temporary).resolve()
+        self.home = self.root / "home"
+        self.checkout = self.home / "work" / "CheckOut"
+        self.run_folder = self.checkout / ".build" / "run"
+        self.run_folder.mkdir(parents=True)
+
+    def helper(self, *arguments: object, cwd: Path | None = None) -> subprocess.CompletedProcess:
+        environment = clean_environment()
+        environment["HOME"] = str(self.home)
+        return subprocess.run(
+            [sys.executable, "-B", str(OUTPUT_HELPER), *map(str, arguments)],
+            check=False,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            env=environment,
+            cwd=cwd or self.root,
+            timeout=60,
+        )
+
+    def check(self, destination: object, cwd: Path | None = None) -> subprocess.CompletedProcess:
+        keep = ["--keep", self.checkout, "--keep", self.run_folder]
+        return self.helper("check", *keep, destination, cwd=cwd)
+
+    def package(self, folder: Path) -> Path:
+        """A folder that holds every kind of output, of this layout and the retired one."""
+        frameworks = (RUNTIME, "UmlArm64Aot", "Lavapipe", "GPTFDisk", "LibZstd")
+        for name in frameworks:
+            for slice_name, _ in SLICES.values():
+                write(folder, f"{name}.xcframework/{slice_name}/{name}.framework/{name}", "x")
+            write(folder, f"{name}.xcframework/ios-arm64/dSYMs/{name}.framework.dSYM/Info", "x")
+            write(folder, f"{name}.xcframework/Info.plist", "x")
+        for name in ("HostBattery", "HostVideoEncoder"):
+            write(folder, f"{name}.xcframework/ios-arm64/libuml_x.a", "x")
+            write(folder, f"{name}.xcframework/ios-arm64/Headers/x.h", "x")
+            write(folder, f"{name}.xcframework/Info.plist", "x")
+        for folder_of in (folder, folder / f"{RUNTIME}.xcframework/ios-arm64"):
+            write(folder_of, ".DS_Store", "finder")
+        return folder
+
+    def tree(self, folder: Path) -> list[str]:
+        return sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*"))
+
+    def test_an_absent_an_empty_and_a_package_folder_are_taken(self) -> None:
+        empty = self.root / "empty"
+        empty.mkdir()
+        inside = self.checkout / ".build/kernarium-xcframeworks"
+        for folder in (self.root / "absent/yet", empty, self.package(self.root / "full"), inside):
+            with self.subTest(folder):
+                result = self.check(folder)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, f"{folder}\n")
+
+    def test_anything_else_in_the_folder_is_named_and_refused(self) -> None:
+        runtime = f"{RUNTIME}.xcframework"
+        cases = {
+            "other-project.txt": "other-project.txt",
+            ".hidden": ".hidden",
+            "Other.xcframework/Info.plist": "Other.xcframework",
+            "MoltenVK.xcframework/Info.plist": "MoltenVK.xcframework",
+            f"{runtime}/notes.txt": f"{runtime}/notes.txt",
+            f"{runtime}/ios-arm64_x86_64-simulator/x": f"{runtime}/ios-arm64_x86_64-simulator",
+            f"{runtime}/ios-arm64/notes.txt": f"{runtime}/ios-arm64/notes.txt",
+            f"{runtime}/ios-arm64/libuml_x.a": f"{runtime}/ios-arm64/libuml_x.a",
+            f"{runtime}/ios-arm64/dSYMs/Mine.dSYM/x": f"{runtime}/ios-arm64/dSYMs",
+            "HostBattery.xcframework/ios-arm64/mine.a": "HostBattery.xcframework/ios-arm64/mine.a",
+            "MesaEGL.xcframework/readme": "MesaEGL.xcframework",
+        }
+        for number, (added, named) in enumerate(cases.items()):
+            with self.subTest(added):
+                folder = self.package(self.root / f"case{number}")
+                write(folder, added, "mine")
+                before = self.tree(folder)
+                result = self.check(folder)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(f"holds {named}, which this script did not write", result.stderr)
+                self.assertEqual(self.tree(folder), before)
+        folder = self.package(self.root / "linked")
+        (folder / "MesaEGL.xcframework").symlink_to(folder / f"{runtime}")
+        result = self.check(folder)
+        self.assertIn("holds MesaEGL.xcframework", result.stderr)
+        for name, make in (
+            ("a-file", lambda path: path.write_text("mine")),
+            ("a-link-to-it", lambda path: path.symlink_to(self.root / "a-file")),
+        ):
+            with self.subTest(name):
+                make(self.root / name)
+                result = self.check(self.root / name)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("is not a folder", result.stderr)
+
+    def test_a_folder_to_keep_is_refused_however_it_is_spelled(self) -> None:
+        (self.root / "link").symlink_to(self.checkout)
+        (self.root / "above").symlink_to(self.home)
+        (self.checkout / "sub").mkdir()
+        spellings = [
+            (self.checkout, None),
+            (f"{self.checkout}/", None),
+            (f"{self.checkout}/sub/..", None),
+            (".", self.checkout),
+            ("..", self.checkout / "sub"),
+            ("./", self.checkout),
+            (self.root / "link", None),
+            (f"{self.root}/link/", None),
+            (self.root / "above", None),
+            (self.run_folder, None),
+            (self.checkout / ".build", None),
+            (self.checkout.parent, None),
+            (self.home, None),
+            (self.root, None),
+            ("/", None),
+        ]
+        cased = self.checkout.parent / self.checkout.name.lower()
+        if cased.exists():  # the volume ignores the case of names
+            spellings.append((cased, None))
+        for destination, cwd in spellings:
+            with self.subTest(destination=str(destination), cwd=cwd):
+                result = self.check(destination, cwd=cwd)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("is or holds", result.stderr)
+
+    def identity(self, folder: Path) -> str:
+        status = folder.stat()
+        return f"{status.st_dev}:{status.st_ino}"
+
+    def test_a_run_removes_its_stage_and_a_package_it_replaced_and_nothing_else(self) -> None:
+        stage = self.root / "stage"
+        write(stage, "half-made/thing", "x")
+        self.assertEqual(
+            self.helper("discard", "--made", self.identity(stage), stage).returncode, 0
+        )
+        self.assertFalse(stage.exists())
+
+        replaced = self.package(self.root / "replaced")
+        self.assertEqual(self.helper("discard", "--made", "1:2", replaced).returncode, 0)
+        self.assertFalse(replaced.exists())
+
+        replaced = self.package(self.root / "with-mine")
+        write(replaced, "mine.txt", "mine")
+        before = self.tree(replaced)
+        result = self.helper("discard", "--made", "1:2", replaced)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"kept what publishing replaced, at {replaced}", result.stderr)
+        self.assertIn("mine.txt", result.stderr)
+        self.assertEqual(self.tree(replaced), before)
+
+        link = self.root / "link-stage"
+        link.symlink_to(replaced)
+        self.assertEqual(self.helper("discard", "--made", "1:2", link).returncode, 0)
+        self.assertFalse(link.is_symlink())
+        self.assertEqual(self.tree(replaced), before)
+
+
 class SystemPythonTests(RuntimeCase):
     """The build phase runs the scripts under whatever python3 the machine has first."""
 
@@ -1541,14 +1750,25 @@ class PackagingRecordTests(packaging.PackagingFixtureCase):
             if path.is_file()
         }
 
-    def checked(self, output: Path) -> subprocess.CompletedProcess:
+    def checked(self, output: Path, action: str = "build") -> subprocess.CompletedProcess:
         """The check of an application of the checkout that embeds the device slices."""
         app = self.fixture.root / f"{output.name}.app"
         self.addCleanup(shutil.rmtree, app, True)
+        shutil.rmtree(app, ignore_errors=True)
         for framework in self.device_slices(output):
             shutil.copytree(framework, app / "Frameworks" / framework.name)
         return subprocess.run(
-            [sys.executable, "-B", str(CHECK), "--repository", str(self.checkout), "--app", app],
+            [
+                sys.executable,
+                "-B",
+                str(CHECK),
+                "--repository",
+                str(self.checkout),
+                "--app",
+                app,
+                "--action",
+                action,
+            ],
             check=False,
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -1824,16 +2044,66 @@ class PackagingRecordTests(packaging.PackagingFixtureCase):
         header = self.edited()
         output, result = self.device_package("ignored", extra=("--ignore-uncommitted",))
         self.assertEqual(result.returncode, 0, result.stderr)
-        for part in ("without the uncommitted changes of:", self.HEADER, record.OVERRIDE_ENV):
+        for part in ("without the uncommitted changes of:", self.HEADER, "no device build"):
             self.assertIn(part, result.stderr)
         for framework in self.device_slices(output):
             data = self.record_in(framework)
             self.assertEqual(data["inputs"], inputs[data["family"]])
+            self.assertIs(data["ignored_uncommitted"], True)
             self.assertNotIn("host_battery", json.dumps(data))
         self.assertIn("not committed", header.read_text())
         done = self.checked(output)
         self.assertEqual(done.returncode, 1, done.stdout)
         self.assertIn(self.HEADER, done.stderr)
+        # The edits put back before the archive: the record still says how it was made.
+        git(self.checkout, "checkout", "-q", "--", self.HEADER)
+        for action in ("build", "install"):
+            done = self.checked(output, action)
+            self.assertEqual(done.returncode, 1, done.stdout)
+            self.assertIn("it was packaged with --ignore-uncommitted", done.stderr)
+
+    def left_beside(self, output: Path) -> list[Path]:
+        return sorted(output.parent.glob(".kernarium-xcframeworks.*"))
+
+    def test_a_destination_with_an_unrelated_file_is_refused_and_left_alone(self):
+        output, result = self.device_package("shared")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (output / "other-project.txt").write_text("should stay\n")
+        before = self.published(output)
+        built = len(self.builds())
+        result = self.fixture.package(output, sdks=(packaging.DEVICE,))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("holds other-project.txt", result.stderr)
+        self.assertEqual(self.builds()[built:], [])
+        self.assertEqual(self.published(output), before)
+        self.assertEqual((self.left_beside(output), self.run_folders()), ([], []))
+
+    def test_the_checkout_as_the_destination_is_refused_and_left_whole(self):
+        unsaved = self.checkout / "unfinished-project.txt"
+        self.addCleanup(unsaved.unlink, True)
+        unsaved.write_text("mine\n")
+        head = self.head()
+        for sdk in (packaging.DEVICE, packaging.SIMULATOR):
+            result = self.fixture.package(Path("."), sdks=(sdk,))
+            self.assertNotEqual(result.returncode, 0, sdk.name)
+            self.assertIn("is or holds", result.stderr)
+            self.assertEqual(unsaved.read_text(), "mine\n")
+            self.assertEqual(self.head(), head)
+            self.assertTrue((self.checkout / packaging.SCRIPT).is_file())
+        self.assertEqual(self.run_folders(), [])
+
+    def test_a_file_that_appears_in_the_destination_during_the_build_is_not_replaced(self):
+        output, result = self.device_package("late")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        script = self.hook("add-a-file", f'echo mine >"{output}/late.txt"')
+        before = self.published(output)
+        result = self.fixture.package(
+            output, sdks=(packaging.DEVICE,), hooks={packaging.BUILD_HOOK: script}
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("holds late.txt", result.stderr)
+        self.assertEqual(self.published(output), {**before, "late.txt": b"mine\n"})
+        self.assertEqual((self.left_beside(output), self.run_folders()), ([], []))
 
     def test_documentation_that_is_not_committed_is_no_reason_to_refuse(self):
         note = self.checkout / "darwin/platform/notes.md"

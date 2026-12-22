@@ -67,7 +67,7 @@ set(_packaged_runtime_tests ${PROJECT_SOURCE_DIR}/tests/tooling/kernarium/test_p
 uml_add_tooling_test(
     NAME kernarium-packaged-runtime-record
     COMMAND ${Python3_EXECUTABLE} -B ${_packaged_runtime_tests}
-        StampTests PathDigestTests MachOTests InputListTests SourceTests
+        StampTests PathDigestTests MachOTests InputListTests SourceTests OutputFolderTests
     LABELS kernarium;package
     TIMEOUT 240
 )

@@ -61,6 +61,7 @@ COPIED = (
     "scripts/packaged_runtime.py",
     "scripts/stamp-packaged-runtime.py",
     "scripts/package-from-commit.py",
+    "scripts/package-output.py",
     "Andarium/scripts/check-release-archive.py",
 )
 HEADERS = (
