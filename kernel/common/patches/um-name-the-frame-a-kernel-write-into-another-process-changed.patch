@@ -77,7 +77,7 @@ index 31deab0b5c24a55cd6baf6a253f418fc98db3ed0..a18b3a62e8bc588cfcd054cdc48b04d9
  /*
   * With 4 KiB pages on a 16 KiB host, a kernel alias whose host page does not
 diff --git a/arch/um/include/shared/os.h b/arch/um/include/shared/os.h
-index baa005982001744d04629b405948124d2e100a95..7950c3f1a95380d0bd9820dfedd28f6c9d20c532 100644
+index 9e03f42746b58a8be6e23c9dec8ce840975e5d44..5beb8c7ec7be22652f51e66ba3713fb34302129c 100644
 --- a/arch/um/include/shared/os.h
 +++ b/arch/um/include/shared/os.h
 @@ -286,6 +286,13 @@ extern int darwin_uml_vm_flush_generation(unsigned long generation);

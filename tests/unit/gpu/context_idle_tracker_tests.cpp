@@ -11,7 +11,12 @@
  * tracker was not told of are ignored, and the delay it names is the time to
  * the next context that could be reported or the driver's caches released.
  * The caches are released once, after the reports a destroyed context's
- * survivors owe, and a destruction before then moves the release later. */
+ * survivors owe, and a destruction before then moves the release later.
+ *
+ * A Vulkan context is reported apart from the GL ones, for the command
+ * storage the Vulkan devices keep: once, two intervals after its last
+ * activity, never while it keeps presenting, and not for what other contexts
+ * drop. */
 
 #include "context_idle_tracker.hpp"
 #include "require.hpp"
@@ -411,6 +416,131 @@ void checkTheReleaseAfterADestruction()
         "a release survived a reset");
 }
 
+void checkVulkanContexts()
+{
+    ContextIdleTracker tracker(1s);
+    tracker.addVulkan(first, origin);
+    tracker.add(second, origin);
+
+    /* A Vulkan context has no GL work to trim, and a GL context no Vulkan
+     * storage to release. */
+    require(tracker.takeIdle(origin + 1s) == std::vector {second},
+        "a Vulkan context was reported for a GL trim");
+    require(!tracker.takeVulkanIdle(origin + 1999ms),
+        "a Vulkan context was reported before two intervals had passed");
+    (void)tracker.takeIdle(origin + 2s);
+    require(tracker.nextDelay(origin + 1600ms) == 400ms,
+        "the delay did not name the Vulkan context's report");
+    require(tracker.takeVulkanIdle(origin + 2s),
+        "a quiet Vulkan context was not reported");
+    require(!tracker.takeVulkanIdle(origin + 60s) &&
+            !tracker.nextDelay(origin + 60s).has_value(),
+        "a Vulkan context was reported twice for one quiet period");
+
+    /* What another context dropped is nothing to a Vulkan context. */
+    tracker.noteRelease(origin + 70s);
+    require(!tracker.takeVulkanIdle(origin + 90s),
+        "a drop brought a report to a Vulkan context");
+
+    /* Activity makes it due again, and a fence outstanding holds it back
+     * until it retires, when the quiet period starts. */
+    tracker.activity(first, origin + 100s);
+    require(!tracker.takeVulkanIdle(origin + 101999ms),
+        "a Vulkan context was reported before its quiet period ended");
+    require(tracker.takeVulkanIdle(origin + 102s),
+        "a Vulkan context active again was not reported again");
+    tracker.fenceCreated(first, 1, 1, origin + 103s);
+    require(!tracker.takeVulkanIdle(origin + 200s),
+        "a Vulkan context with a fence outstanding was reported");
+    tracker.fenceRetired(first, 1, 1, origin + 200s);
+    require(!tracker.takeVulkanIdle(origin + 201999ms),
+        "a Vulkan context was reported before the retired fence's period");
+    require(tracker.takeVulkanIdle(origin + 202s),
+        "a Vulkan context was not reported after its fence retired");
+
+    /* One context's activity does not hold another's report back. */
+    tracker.addVulkan(second, origin + 300s);
+    tracker.activity(first, origin + 300s);
+    for (auto at = origin + 300s; at <= origin + 304s; at += 100ms) {
+        tracker.activity(second, at);
+        const bool due = tracker.takeVulkanIdle(at);
+        require(due == (at == origin + 302s),
+            "an active context held back a quiet one, or was reported itself");
+    }
+
+    tracker.remove(first);
+    tracker.remove(second);
+    require(!tracker.takeVulkanIdle(origin + 400s) &&
+            !tracker.nextDelay(origin + 400s).has_value(),
+        "a removed Vulkan context was reported");
+
+    /* Two Vulkan contexts due together make one report, which takes both. */
+    tracker.addVulkan(first, origin + 500s);
+    tracker.addVulkan(second, origin + 500s);
+    require(tracker.takeVulkanIdle(origin + 502s),
+        "two quiet Vulkan contexts were not reported");
+    require(!tracker.takeVulkanIdle(origin + 502s) &&
+            !tracker.nextDelay(origin + 502s).has_value(),
+        "a report left a Vulkan context that was due with it");
+
+    /* A fence answered without the renderer is waited for no longer: its
+     * context is quiet from the answer, and no other context is touched. */
+    tracker.fenceCreated(first, 1, 1, origin + 600s);
+    tracker.fencesAnswered(origin + 700s);
+    require(!tracker.takeVulkanIdle(origin + 701999ms),
+        "a context was reported before its answered fence's quiet period");
+    require(tracker.takeVulkanIdle(origin + 702s),
+        "a context was not reported after its fence was answered");
+    tracker.fencesAnswered(origin + 800s);
+    require(!tracker.takeVulkanIdle(origin + 900s) &&
+            !tracker.nextDelay(origin + 900s).has_value(),
+        "an answer brought a report to a context that waited for no fence");
+}
+
+/* Runs the service loop's clock over a context that presents every `period`
+ * for a minute, and counts the reports: each asks the Vulkan devices to
+ * release, which costs a recording device nothing but a slow one its storage
+ * back at the next frame. */
+int vulkanReportsPerMinute(Clock::duration period)
+{
+    ContextIdleTracker tracker(1s);
+    tracker.addVulkan(first, origin);
+    int reports = 0;
+    Clock::time_point frame = origin;
+    Clock::time_point at = origin;
+    while (at < origin + 60s) {
+        const auto delay = tracker.nextDelay(at);
+        const auto wake = delay ? at + *delay : Clock::time_point::max();
+        const auto nextFrame = frame + period;
+        if (nextFrame <= wake) {
+            at = frame = nextFrame;
+            tracker.activity(first, at);
+            continue;
+        }
+        at = wake;
+        if (at >= origin + 60s)
+            break;
+        if (tracker.takeVulkanIdle(at))
+            ++reports;
+    }
+    return reports;
+}
+
+void checkTheRateForADrawingGuest()
+{
+    require(vulkanReportsPerMinute(16ms) == 0,
+        "a drawing Vulkan context was reported");
+    require(vulkanReportsPerMinute(1500ms) == 0,
+        "a context presenting every second and a half was reported");
+    require(vulkanReportsPerMinute(2s) == 0,
+        "a context presenting every two seconds was reported");
+    /* A slower one is reported once a frame, at most thirty times a minute. */
+    require(vulkanReportsPerMinute(2500ms) == 24,
+        "a slow context was not reported once a frame");
+    require(vulkanReportsPerMinute(10s) == 6,
+        "a context presenting every ten seconds was reported at the wrong rate");
+}
+
 void checkThreads()
 {
     /* Retirements come from whichever thread polls the renderer while the
@@ -445,6 +575,8 @@ int main()
     checkPendingFences();
     checkSeveralContexts();
     checkTheReleaseAfterADestruction();
+    checkVulkanContexts();
+    checkTheRateForADrawingGuest();
     checkThreads();
     return EXIT_SUCCESS;
 }

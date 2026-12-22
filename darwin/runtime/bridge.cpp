@@ -3,6 +3,7 @@
 
 #include "context.hpp"
 
+#include "device/guest_end/exit_drain.hpp"
 #include "device/guest_end/guest_end.hpp"
 #include "device/sockets/socket_paths.hpp"
 #include "guest_files.hpp"
@@ -204,6 +205,10 @@ void darwin_uml_abort(void)
 {
 	::uml::runtime::record_kernel_crash();
 	::uml::device::remove_registered_socket_paths();
+	/* The kernel has crashed, and the host's GPU work is still the host's:
+	 * settled for a short while, and no further. */
+	(void)::uml::device::drain_before_exit(
+		::uml::device::exit_drain_fault_bound);
 	::uml::runtime::translate_kernel_frames_for_crash_report();
 	signal(SIGABRT, SIG_DFL);
 	abort();
@@ -214,6 +219,11 @@ void darwin_uml_abort(void)
  * SIGINT and SIGTERM its own fatal handler converts into _exit().  No host
  * destructor runs past this point, so bound socket paths have to be released
  * now or they outlive the process and block the next run on the same names.
+ * What the host's GPU was given ends first, in the bounded wait of the exit
+ * drain: a process that ends with that work running stays in the host's
+ * kernel until it is over. A second signal does not wait (the kernel's
+ * handler restores the default disposition for it), and a second caller finds
+ * the drain taken.
  */
 void darwin_uml_exit(int status, void *caller)
 {
@@ -222,5 +232,6 @@ void darwin_uml_exit(int status, void *caller)
 	::uml::runtime::end_session_record(
 		::uml::runtime::SessionEnd::kernel_exit, status);
 	::uml::device::remove_registered_socket_paths();
+	(void)::uml::device::drain_before_exit(::uml::device::exit_drain_bound);
 	_exit(status);
 }

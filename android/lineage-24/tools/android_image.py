@@ -398,6 +398,114 @@ def partition_range_in(
     return start, size
 
 
+# The release record's digests of the system disk's partitions. From this
+# manifest schema on, a release records the SHA-256 of every partition, as
+# partition-layout.json states it, and its accepted descriptor binds them. An
+# older release carries no record. The names are those of
+# support/image/disk-policy.json; another partition takes a new schema.
+PARTITION_RECORD_SCHEMA = 9
+PARTITION_RECORD_KEY = "partitions"
+PARTITION_DIGESTS_KEY = "LINEAGE24_ACCEPTED_PARTITION_DIGESTS"
+SYSTEM_PARTITIONS = ("init_boot", "recovery", "system", "system_ext", "product", "vendor", "odm")
+SHA256_TEXT = re.compile(r"[0-9a-f]{64}")
+
+
+def partition_record(record: object, error: Error) -> dict[str, str]:
+    """A manifest's record: the digest of each of SYSTEM_PARTITIONS and of no other."""
+    if not isinstance(record, dict):
+        raise error("the release record names no partition digests")
+    missing = [name for name in SYSTEM_PARTITIONS if name not in record]
+    unknown = sorted(set(record) - set(SYSTEM_PARTITIONS))
+    if missing or unknown:
+        raise error(
+            "the release record does not name exactly the system disk's partitions "
+            f"(missing: {', '.join(missing) or 'none'}; unknown: {', '.join(unknown) or 'none'})"
+        )
+    for name in SYSTEM_PARTITIONS:
+        digest = record[name]
+        if not isinstance(digest, str) or SHA256_TEXT.fullmatch(digest) is None:
+            raise error(f"the release record holds no SHA-256 for partition {name}")
+    return record
+
+
+def manifest_partition_record(manifest: dict, error: Error) -> dict[str, str] | None:
+    """The record a manifest holds, by its schema number alone: None for an older
+    release, which must hold none. Only a proof image may state no integer."""
+    version = manifest.get("schema_version")
+    if type(version) is not int and manifest.get("acceptance") != "unsigned-proof":
+        raise error(f"the release manifest states no integer schema version, but {version!r}")
+    if type(version) is int and version >= PARTITION_RECORD_SCHEMA:
+        return partition_record(manifest.get(PARTITION_RECORD_KEY), error)
+    if PARTITION_RECORD_KEY in manifest:
+        raise error(f"a schema {version} release manifest cannot carry a partition record")
+    return None
+
+
+def render_partition_record(record: dict[str, str]) -> str:
+    """The accepted descriptor's value for a checked record."""
+    return " ".join(f"{name}={record[name]}" for name in sorted(record))
+
+
+def unique_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    if len({key for key, _ in pairs}) != len(pairs):
+        raise ValueError("an object repeats a key")
+    return dict(pairs)
+
+
+def layout_partition_digests(layout: bytes, error: Error) -> dict[str, str]:
+    """Each system disk partition of partition-layout.json and its SHA-256."""
+    try:
+        document = json.loads(layout.decode("utf-8"), object_pairs_hook=unique_keys)
+        partitions = document["system_disk"]["partitions"]
+        held = {entry["name"]: entry["sha256"] for entry in partitions}
+    except (ValueError, KeyError, TypeError) as failure:
+        raise error(f"cannot read the partition digests of the layout: {failure}") from failure
+    if len(held) != len(partitions):
+        raise error("the partition layout repeats a partition")
+    return held
+
+
+def check_layout_record(layout: bytes, record: dict[str, str], error: Error) -> None:
+    """The system disk partitions of partition-layout.json are the record's,
+    name for name and digest for digest."""
+    held = layout_partition_digests(layout, error)
+    for name in sorted(set(held) | set(record)):
+        if name not in held:
+            raise error(f"the partition layout lacks {name}, which the release record names")
+        if name not in record:
+            raise error(f"the partition layout holds {name}, which the release record does not name")
+        if held[name] != record[name]:
+            raise error(f"partition {name} differs from the release record")
+
+
+def check_accepted_record(
+    acceptance: dict[str, str], manifest: dict, error: Error
+) -> dict[str, str] | None:
+    """The record of a release against the accepted descriptor that selects it.
+    The release states the descriptor's schema number, as an integer, and that
+    number alone says whether there is a record: None for an older descriptor,
+    whose release must carry none, else the record both name."""
+    schema = acceptance.get("LINEAGE24_ACCEPTED_SCHEMA", "")
+    if not schema.isdigit():
+        raise error("the accepted descriptor names no schema")
+    bound = acceptance.get(PARTITION_DIGESTS_KEY)
+    version = manifest.get("schema_version")
+    older = int(schema) < PARTITION_RECORD_SCHEMA
+    if older and (bound is not None or PARTITION_RECORD_KEY in manifest):
+        raise error(
+            f"the accepted descriptor is schema {schema}, which admits no partition digests, "
+            "but it or the release holds them"
+        )
+    if type(version) is not int or version != int(schema):
+        raise error(f"the accepted descriptor is schema {schema}, but the release is {version!r}")
+    if older:
+        return None
+    record = partition_record(manifest.get(PARTITION_RECORD_KEY), error)
+    if bound != render_partition_record(record):
+        raise error(f"the release differs from accepted descriptor field {PARTITION_DIGESTS_KEY}")
+    return record
+
+
 class RangeReader:
     """A seekable view of `size` bytes of `source`, starting at `offset`."""
 

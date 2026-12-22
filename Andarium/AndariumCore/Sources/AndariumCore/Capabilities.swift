@@ -24,10 +24,14 @@ public struct Capabilities: Equatable, Sendable {
     /// The session's Settings can turn TalkBack, Android's screen reader, on
     /// and off.
     public var screenReader: Bool
+    /// Recovery's Settings can reboot to Android or Recovery, or power off.
+    public var recoveryActions: Bool
+    /// Recovery's Settings can collect and share Recovery's log.
+    public var recoveryLog: Bool
 
     public init(
         adbOverNetwork: Bool, apkInstall: Bool, bugReport: Bool, statistics: Bool, guestFiles: Bool,
-        textMessages: Bool, screenReader: Bool
+        textMessages: Bool, screenReader: Bool, recoveryActions: Bool = false, recoveryLog: Bool = false
     ) {
         self.adbOverNetwork = adbOverNetwork
         self.apkInstall = apkInstall
@@ -36,19 +40,31 @@ public struct Capabilities: Equatable, Sendable {
         self.guestFiles = guestFiles
         self.textMessages = textMessages
         self.screenReader = screenReader
+        self.recoveryActions = recoveryActions
+        self.recoveryLog = recoveryLog
     }
 
     /// Whether a session started in `mode` can offer Install APK: Settings has
     /// the row, and the side keys' tip says where it is, in a normal session
-    /// of a runtime that installs apps. Recovery runs no adb.
+    /// of a runtime that installs apps.
     public func offersApkInstall(in mode: StartMode) -> Bool {
         mode == .normal && apkInstall
+    }
+
+    /// Whether Recovery's Settings can offer reboot and power-off actions.
+    public func offersRecoveryActions(in mode: StartMode) -> Bool {
+        mode == .recovery && recoveryActions
+    }
+
+    /// Whether Recovery's Settings can offer saving Recovery's log.
+    public func offersRecoveryLog(in mode: StartMode) -> Bool {
+        mode == .recovery && recoveryLog
     }
 
     /// Everything the mock runtime pretends to do.
     public static let preview = Capabilities(
         adbOverNetwork: true, apkInstall: true, bugReport: true, statistics: true, guestFiles: true,
-        textMessages: true, screenReader: true
+        textMessages: true, screenReader: true, recoveryActions: true, recoveryLog: true
     )
 
     /// The device application: the session offers an app install, ADB over
@@ -63,6 +79,8 @@ public struct Capabilities: Equatable, Sendable {
         statistics: true,
         guestFiles: true,
         textMessages: true,
-        screenReader: true
+        screenReader: true,
+        recoveryActions: true,
+        recoveryLog: true
     )
 }

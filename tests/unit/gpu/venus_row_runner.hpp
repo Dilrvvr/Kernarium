@@ -47,6 +47,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -66,22 +67,58 @@ constexpr std::uint64_t replySize = 16384;       // one host page
 constexpr std::size_t replyBytesKept = 1024;
 
 // The renderer says why it refuses a command; the log makes a failure here
-// read as one.
+// read as one. A ring's thread logs while the row reads, so the text is kept
+// under a lock and read as a copy.
+inline std::mutex& rendererLogLock()
+{
+    static std::mutex lock;
+    return lock;
+}
 inline std::string& rendererLog()
 {
     static std::string log;
     return log;
 }
+inline std::string rendererLogText()
+{
+    const std::lock_guard<std::mutex> hold(rendererLogLock());
+    return rendererLog();
+}
 inline void logRenderer(int, const char* message, void*)
 {
     std::fprintf(stderr, "  renderer: %s", message);
+    const std::lock_guard<std::mutex> hold(rendererLogLock());
     rendererLog() += message;
 }
 
 // True when the renderer has logged a line with this text since the row began.
 inline bool rendererSaid(const char* text)
 {
-    return rendererLog().find(text) != std::string::npos;
+    return rendererLogText().find(text) != std::string::npos;
+}
+
+// ... or says it within `limit`, for a line that another thread of the renderer
+// logs.
+inline bool rendererSaidWithin(const char* text, std::chrono::milliseconds limit = std::chrono::seconds(10))
+{
+    const auto deadline = std::chrono::steady_clock::now() + limit;
+    while (!rendererSaid(text)) {
+        if (std::chrono::steady_clock::now() > deadline)
+            return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
+}
+
+// How many times the renderer has logged a refusal of a command since the row
+// began.
+inline std::size_t refusalsLogged() {
+    std::size_t count = 0;
+    const std::string log = rendererLogText();
+    for (std::size_t at = log.find(" refused: "); at != std::string::npos;
+        at = log.find(" refused: ", at + 1))
+        ++count;
+    return count;
 }
 
 inline void retireFence(std::uint32_t, std::uint32_t, std::uint64_t) {}
@@ -103,8 +140,11 @@ class Session {
 public:
     // `replyBytes` sizes the reply stream, for a reply longer than one page
     // (a device's whole extension list is).
+    // `skipIfRefused` ends the process as skipped (status 77) when the host
+    // does not bring the device up, for a device only some hosts offer.
     Session(std::uint32_t ctxId, const std::function<void(Stream&)>& setup,
-        std::uint32_t resourceId = replyResourceId, std::uint64_t replyBytes = replySize)
+        std::uint32_t resourceId = replyResourceId, std::uint64_t replyBytes = replySize,
+        bool skipIfRefused = false)
         : ctxId_(ctxId), resourceId_(resourceId), replyBytes_(replyBytes)
     {
         uml::testing::require(
@@ -112,8 +152,12 @@ public:
             "the Venus context could not be created");
         Stream stream;
         setup(stream);
-        uml::testing::require(
-            vkr_renderer_submit_cmd(ctxId_, stream.bytes().data(), stream.size()),
+        const bool up = vkr_renderer_submit_cmd(ctxId_, stream.bytes().data(), stream.size());
+        if (!up && skipIfRefused) {
+            std::fprintf(stderr, "the host does not offer the device the row needs; skipping\n");
+            std::exit(77);
+        }
+        uml::testing::require(up,
             "the context was lost bringing the device up; the host driver may be "
             "unavailable in this environment, or lacks what the row needs");
 
@@ -189,6 +233,11 @@ struct Row {
     // Run the child with each fresh block filled with a pattern, for a row that
     // asserts a reply holds only what was written.
     bool fillsMemory = false;
+    // The row is skipped on a host that does not bring that device up.
+    bool skippedIfDeviceRefused = false;
+    // How long its child may run, in seconds, when not the suite's: a row whose
+    // fault is a loop in the driver ends as a failed row at once.
+    int budgetSeconds = 0;
 };
 
 inline void requireAnswered(const Answer& answer, Cmd command, std::int32_t result, const char* what)
@@ -217,6 +266,10 @@ struct Suite {
     const std::vector<Row>& rows;
     std::function<void(Stream&)> setup;
     const char* noun;       // "pipeline binary request" in "N pipeline binary request rows failed"
+    // A row that skips ends the run as skipped, unless this is set: then the
+    // rows after it run, and the run is skipped only when every row it ran
+    // was.
+    bool continueAfterSkip = false;
 };
 
 // Names the frames of a fault, so that a row that crashes the host says where.
@@ -265,11 +318,17 @@ inline int runRow(const Suite& suite, const char* name)
             .retire_fence = retireFence,
             .context_fatal = contextFatal,
         };
+        // A test that stands for a host which allows ray tracing says so, as
+        // that host does, before the renderer starts.
+        if (const char* allowed = std::getenv("UML_TEST_RAY_TRACING_ALLOWED");
+            allowed != nullptr && std::strcmp(allowed, "1") == 0)
+            vkr_renderer_set_ray_tracing_allowed(true);
         uml::testing::require(
             vkr_renderer_init(vkrRendererThreadSync | vkrRendererAsyncFenceCb, &callbacks),
             "the Venus renderer could not be initialised");
         {
-            Session session(1, row.setup ? row.setup : suite.setup);
+            Session session(1, row.setup ? row.setup : suite.setup, replyResourceId, replySize,
+                row.skippedIfDeviceRefused);
             row.run(session);
         }
         vkr_renderer_fini();
@@ -300,8 +359,8 @@ inline int runChild(const Suite& suite, const char* name)
 
 // Starts this binary as the child for one row, under Guard Malloc, and returns
 // its wait status.
-[[nodiscard]] inline int runChildUnderGuardMalloc(const char* name, bool fillsMemory)
-{
+[[nodiscard]] inline int runChildUnderGuardMalloc(
+    const char* name, bool fillsMemory, std::chrono::seconds budget = childTimeBudget) {
     std::vector<std::string> variables;
     for (char** entry = environ; *entry != nullptr; ++entry) {
         const std::string text = *entry;
@@ -329,7 +388,7 @@ inline int runChild(const Suite& suite, const char* name)
         arguments.data(), environment.data());
     uml::testing::require(spawned == 0, "the child could not be started");
 
-    const auto deadline = std::chrono::steady_clock::now() + childTimeBudget;
+    const auto deadline = std::chrono::steady_clock::now() + budget;
     int status = 0;
     for (;;) {
         const pid_t waited = waitpid(child, &status, WNOHANG);
@@ -337,9 +396,12 @@ inline int runChild(const Suite& suite, const char* name)
             return status;
         uml::testing::require(waited == 0, "waiting for the child failed");
         if (std::chrono::steady_clock::now() >= deadline) {
+            // The row fails, as one that a signal ended does.
+            std::fprintf(stderr, "row %s: the child did not finish in %lld seconds\n", name,
+                static_cast<long long>(budget.count()));
             ::kill(child, SIGKILL);
             (void)waitpid(child, &status, 0);
-            uml::testing::fail("the child did not finish in time");
+            return status;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
@@ -432,9 +494,14 @@ struct LeakReport {
 // With no argument every row runs, each in a child of its own under Guard
 // Malloc, and the rows that name a leak again under the leak checker; with
 // `--only NAME`, that row alone the same way; with `--child NAME`, that row
-// alone, in this process.
+// alone, in this process; with `--list`, the names of the rows, one to a line.
 inline int main(int argc, char** argv, const Suite& suite)
 {
+    if (argc > 1 && std::strcmp(argv[1], "--list") == 0) {
+        for (const Row& row : suite.rows)
+            std::printf("%s\n", row.name);
+        return 0;
+    }
     const char* only = argc > 2 && std::strcmp(argv[1], "--only") == 0 ? argv[2] : nullptr;
     if (argc > 2 && std::strcmp(argv[1], childArgument) == 0)
         return runChild(suite, argv[2]);
@@ -452,10 +519,14 @@ inline int main(int argc, char** argv, const Suite& suite)
     }
 
     std::uint32_t failures = 0;
+    std::uint32_t ran = 0;
+    std::uint32_t skipped = 0;
     for (const Row& row : suite.rows) {
         if (only != nullptr && std::strcmp(only, row.name) != 0)
             continue;
-        const int status = runChildUnderGuardMalloc(row.name, row.fillsMemory);
+        ++ran;
+        const int status = runChildUnderGuardMalloc(row.name, row.fillsMemory,
+            row.budgetSeconds > 0 ? std::chrono::seconds(row.budgetSeconds) : childTimeBudget);
         if (WIFSIGNALED(status)) {
             std::fprintf(stderr, "row %s: FAILED, the child ended with signal %d\n",
                 row.name, WTERMSIG(status));
@@ -464,8 +535,13 @@ inline int main(int argc, char** argv, const Suite& suite)
         }
         uml::testing::require(WIFEXITED(status), "the child neither exited nor was signalled");
         const int code = WEXITSTATUS(status);
-        if (code == skippedExitCode)
-            return code;
+        if (code == skippedExitCode) {
+            if (!suite.continueAfterSkip)
+                return code;
+            std::fprintf(stderr, "row %s: skipped\n", row.name);
+            ++skipped;
+            continue;
+        }
         uml::testing::require(code != guardMallocMissingExitCode,
             "the child ran without Guard Malloc, so it cannot show the fault");
         if (code != 0) {
@@ -486,7 +562,9 @@ inline int main(int argc, char** argv, const Suite& suite)
     }
     uml::testing::require(failures == 0,
         std::to_string(failures) + " " + suite.noun + " rows failed");
-    return 0;
+    if (skipped != 0)
+        std::fprintf(stderr, "%u of %u rows skipped\n", skipped, ran);
+    return ran != 0 && skipped == ran ? skippedExitCode : 0;
 #endif
 }
 

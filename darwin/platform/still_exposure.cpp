@@ -30,7 +30,8 @@ CameraExposure stillExposureOf(const CameraExposure& device, const PhotoReadings
     exposure.exposureNanoseconds = 0;
     exposure.iso = 0;
     exposure.focalLengthMillimetres = 0;
-    exposure.flashFired = false;
+    // A torch that is lit lights the photo too, whatever the metadata says of the flash (it says the flash did not fire).
+    exposure.flashFired = device.flashFired;
     exposure.neutralPoint = {};
     exposure.noiseProfile = {};
 
@@ -49,8 +50,8 @@ CameraExposure stillExposureOf(const CameraExposure& device, const PhotoReadings
 
     // Exif's Flash is 16 bits and bit 0 says the flash fired; a negative or
     // wider value is not an Exif Flash and says nothing.
-    if (readings.flash && *readings.flash >= 0 && *readings.flash <= largestFlash) exposure.flashFired = (*readings.flash & 1) != 0;
-    else if (flashResolved) exposure.flashFired = *flashResolved;
+    if (readings.flash && *readings.flash >= 0 && *readings.flash <= largestFlash) exposure.flashFired |= (*readings.flash & 1) != 0;
+    else if (flashResolved) exposure.flashFired |= *flashResolved;
 
     if (dng.neutralPoint) exposure.neutralPoint = *dng.neutralPoint;
     if (dng.noiseProfile) exposure.noiseProfile = *dng.noiseProfile;

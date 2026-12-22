@@ -1,0 +1,148 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# "Return to Gaming Mode" on the desktop: Plasma's own logout. The applications may ask to save, the person may
+# cancel and the desktop then stays; when the logout is done the desktop service ends and its OnSuccess path
+# starts Steam. Nothing here stops the desktop or goes back on its own account: a question of ours ends in
+# "Return anyway" only on the person's answer.
+set -u
+# The words, in the language of the person's Steam.
+# shellcheck disable=SC1091
+. "${0%/*}/../libexec/kernarium-messages.sh"
+runtime=${XDG_RUNTIME_DIR:-/tmp}
+# The time of a request whose question could not be shown, one file for each question: that the person could not
+# be told of an install says nothing of whether they could be asked about ending a desktop. Removed by whatever
+# answers: the logout, a choice, and the start of a desktop session.
+pending_installing="$runtime/kernarium-return-pending-installing"
+pending_unanswered="$runtime/kernarium-return-pending-unanswered"
+window=${KERNARIUM_RETURN_WINDOW:-300}
+tries=${KERNARIUM_RETURN_TRIES:-3}
+pause=${KERNARIUM_RETURN_PAUSE:-5}
+look=${KERNARIUM_RETURN_LOOK:-0.3}
+
+# 0: found, 1: not found, 2: could not look.
+running() {
+    pgrep -x "$1" >/dev/null 2>&1
+    found=$?
+    case $found in
+    0 | 1) return "$found" ;;
+    esac
+    return 2
+}
+# Flatpak (the store, or a command) pulls into a child repository under /var/tmp/flatpak-cache-* and the
+# pulling process holds that repository's lock files for the whole pull; an open store that does not pull holds
+# none. The lock files pass from one ref of an install to the next, so when a store or a flatpak command runs,
+# a second look follows a short pause. 0: pulling, 1: not, 2: the locks could not be listed.
+pulling() {
+    held=$(lslocks -n -o PATH 2>/dev/null) || return 2
+    printf '%s\n' "$held" | grep -q '^/var/tmp/flatpak-cache-'
+    found=$?
+    case $found in
+    0 | 1) return "$found" ;;
+    esac
+    return 2
+}
+# Whether the question about an install is asked: 0 when one runs or when whether one runs cannot be told, 1
+# when none does. Bazaar's own first install holds a lock of its own for its whole length (a lock that cannot be
+# tried counts as held), and a helper process writes while a transaction runs under a session's authority.
+installing() {
+    lock="$runtime/kernarium-bazaar.lock"
+    if [ -e "$lock" ] && ! flock -n "$lock" true; then
+        return 0
+    fi
+    running revokefs-fuse
+    [ $? -ne 1 ] && return 0
+    pulling
+    [ $? -ne 1 ] && return 0
+    running 'bazaar|flatpak'
+    case $? in
+    1) return 1 ;;
+    2) return 0 ;;
+    esac
+    sleep "$look"
+    pulling
+    [ $? -ne 1 ]
+}
+# 0: Return anyway, 1: Stay on the desktop, 2: the question could not be shown.
+ask() {
+    kdialog --title "$MSG_RETURN_TITLE" --warningcontinuecancel "$1" \
+        --continue-label "$MSG_RETURN_ANYWAY" --cancel-label "$MSG_RETURN_STAY"
+    choice=$?
+    case $choice in
+    0 | 1) return "$choice" ;;
+    esac
+    return 2
+}
+forget() {
+    rm -f "$pending_installing" "$pending_unanswered"
+}
+# A question ($1: the file of its request) could not be shown. 0: an earlier request for it, within the window,
+# could not either, so this one goes on: a desktop that shows no question is hung or has lost its dialogs, and
+# staying for ever would leave a person who has asked twice with no way back. 1: this is the first, which is
+# remembered (the window starts here) and stays on the desktop; a request that cannot be remembered stays too.
+repeated() {
+    pending=$1
+    now=$(date +%s) || return 1
+    before=
+    if [ -r "$pending" ]; then
+        read -r before <"$pending" || before=
+    fi
+    case $before in
+    '' | *[!0-9]* | ?????????????*) ;;
+    *)
+        if [ "$before" -le "$now" ] && [ $((now - before)) -le "$window" ]; then
+            logger -t kernarium-desktop-return -- "a question could not be shown again; going on"
+            return 0
+        fi
+        ;;
+    esac
+    if printf '%s\n' "$now" >"$pending" 2>/dev/null; then
+        logger -t kernarium-desktop-return -- "a question could not be shown; the desktop stays and the next request goes on"
+    else
+        logger -t kernarium-desktop-return -- "a question could not be shown and the request could not be remembered; the desktop stays"
+    fi
+    return 1
+}
+end_the_desktop() {
+    forget
+    exec systemctl start --no-block kernarium-session-switch@gaming.service
+}
+
+if installing; then
+    ask "$MSG_RETURN_INSTALLING"
+    case $? in
+    0) forget ;;
+    1)
+        forget
+        exit 0
+        ;;
+    *) repeated "$pending_installing" || exit 0 ;;
+    esac
+fi
+
+attempt=0
+while [ "$attempt" -lt "$tries" ]; do
+    attempt=$((attempt + 1))
+    if answer=$(dbus-send --session --print-reply --reply-timeout=15000 --dest=org.kde.Shutdown /Shutdown \
+        org.kde.Shutdown.logout 2>&1 >/dev/null); then
+        forget
+        exit 0
+    fi
+    case $answer in
+    # Nobody on this bus to ask: this is not the desktop's session, or its Plasma is gone.
+    *ServiceUnknown* | *"Failed to open connection"*) break ;;
+    esac
+    [ "$attempt" -lt "$tries" ] && sleep "$pause"
+done
+
+# The desktop does not answer a logout. Whether to end it is the person's to say.
+logger -t kernarium-desktop-return -- "the desktop does not answer a logout; asking whether to end it"
+ask "$MSG_RETURN_NO_ANSWER"
+case $? in
+0) end_the_desktop ;;
+1)
+    forget
+    exit 0
+    ;;
+esac
+repeated "$pending_unanswered" && end_the_desktop
+exit 0

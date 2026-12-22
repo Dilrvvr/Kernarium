@@ -42,6 +42,7 @@ _start:
 	vdivps wide_divisors(%rip), %ymm9, %ymm7
 	hlt
 
+uml_corpus_text_end:
 	.balign 16
 flush_nearest:
 	.long 0x9f80

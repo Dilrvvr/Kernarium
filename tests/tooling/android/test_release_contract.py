@@ -8,6 +8,7 @@ __import__("sys").dont_write_bytecode = True
 import argparse
 import copy
 import csv
+import hashlib  # noqa: E402
 import json
 import subprocess
 import sys
@@ -155,6 +156,121 @@ def check_display_edges_boot_property(android_root: Path) -> None:
         ["SYSTEM_EXT/etc/init/kernarium_safe_mode.rc"], {"ro.kernarium.display_edges_boot": "1"}
     ) != ["safe_mode", "edges"]:
         fail("the boot options are not in the table's order")
+
+    # The marking the publisher makes of an image (what `main` hands to the table): each option only where the
+    # image's own property says 1, edges only with its helper, wide colour needing nothing else.
+    wide_only = {properties: "ro.kernarium.wide_colour_boot=1\n"}
+    if module.marked_boot_options_of(archive(wide_only), None) != {
+        "ro.kernarium.wide_colour_boot": "1"
+    }:
+        fail("an image that sets the wide colour property does not mark it")
+    if module.marked_boot_options_of(archive({properties: "ro.other=1\n"}), None) != {}:
+        fail("an image that sets no boot property marks one")
+    if module.marked_boot_options_of(archive({"SYSTEM/build.prop": "ro.build.id=X\n"}), None) != {}:
+        fail("an image with no system_ext properties marks a boot option")
+    both = archive(
+        {
+            properties: "ro.kernarium.display_edges_boot=1\nro.kernarium.wide_colour_boot=1\n",
+        }
+    )
+    marked = module.marked_boot_options_of(both, 1)
+    if marked != {
+        "ro.kernarium.display_edges_boot": "1",
+        "ro.kernarium.wide_colour_boot": "1",
+    }:
+        fail(f"an image that sets both properties marks {marked}")
+    if common.boot_options_of(["SYSTEM/build.prop"], marked) != ["edges", "wide_colour"]:
+        fail("the marked boot options do not name edges and wide_colour")
+    if common.boot_options_of(
+        ["SYSTEM/build.prop"], module.marked_boot_options_of(archive(wide_only), None)
+    ) != ["wide_colour"]:
+        fail("a wide colour image does not name the boot option wide_colour")
+    for text in ("0", "2", "", "x", "1 ", "01", "true"):
+        expect_failure(
+            lambda text=text: module.marked_boot_options_of(
+                archive({properties: f"ro.kernarium.wide_colour_boot={text}\n"}), None
+            ),
+            f"the wide colour property {text!r}",
+        )
+
+
+def check_wide_colour_boot_property(android_root: Path) -> None:
+    """publish-release.py names the boot option "wide_colour" from the image's own system_ext properties: only
+    where ro.kernarium.wide_colour_boot is 1, with no other file or helper to depend on, and the product sets it."""
+    import importlib.util  # noqa: PLC0415
+    import io  # noqa: PLC0415
+    import zipfile  # noqa: PLC0415
+
+    specification = importlib.util.spec_from_file_location(
+        "publish_release", android_root / "tools/publish-release.py"
+    )
+    module = importlib.util.module_from_spec(specification)
+    specification.loader.exec_module(module)
+
+    def archive(members: dict[str, str]) -> zipfile.ZipFile:
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w") as target:
+            for name, text in members.items():
+                target.writestr(name, text)
+        return zipfile.ZipFile(io.BytesIO(stream.getvalue()))
+
+    properties = "SYSTEM_EXT/etc/build.prop"
+    if module.wide_colour_boot(archive({"SYSTEM/build.prop": "ro.build.id=X\n"})):
+        fail("an image with no system_ext properties names the boot option wide_colour")
+    if module.wide_colour_boot(archive({properties: "ro.kernarium.display_edges_boot=1\n"})):
+        fail(
+            "an image that does not set the wide colour property names the boot option wide_colour"
+        )
+    if module.wide_colour_boot(
+        archive({"SYSTEM_EXT/build.prop": "ro.kernarium.wide_colour_boot=1\n"})
+    ):
+        fail("the publisher reads a system_ext property file that the build does not install")
+    if not module.wide_colour_boot(
+        archive({properties: "ro.other=1\nro.kernarium.wide_colour_boot=1\n"})
+    ):
+        fail(
+            "an image that sets the wide colour property does not name the boot option wide_colour"
+        )
+    for text in ("0", "2", "", "x", "1 ", "01", "-1", "true"):
+        expect_failure(
+            lambda text=text: module.wide_colour_boot(
+                archive({properties: f"ro.kernarium.wide_colour_boot={text}\n"})
+            ),
+            f"the image property {text!r}",
+        )
+    # The option stands on its own: it needs neither the display edges helper nor its property.
+    if not module.wide_colour_boot(archive({properties: "ro.kernarium.wide_colour_boot=1\n"})):
+        fail("the wide colour option depends on another property")
+
+    # What the manifest names: with the others, in the order the release_common table gives.
+    from_release = importlib.util.spec_from_file_location(
+        "release_common", android_root / "tools/release_common.py"
+    )
+    common = importlib.util.module_from_spec(from_release)
+    from_release.loader.exec_module(common)
+    marked = {"ro.kernarium.wide_colour_boot": "1"}
+    if common.boot_options_of(["SYSTEM/build.prop"], marked) != ["wide_colour"]:
+        fail("the wide colour property alone does not name wide_colour")
+    if common.boot_options_of(
+        ["SYSTEM_EXT/etc/init/kernarium_safe_mode.rc"],
+        {"ro.kernarium.display_edges_boot": "1", **marked},
+    ) != ["safe_mode", "edges", "wide_colour"]:
+        fail("the boot options are not in the table's order")
+    if common.boot_options_of(["SYSTEM/build.prop"], {"ro.kernarium.wide_colour_boot": "0"}) != []:
+        fail("a wide colour property that is not 1 names a boot option")
+    if common.boot_options_of(["SYSTEM/build.prop"], {"ro.kernarium.display_edges_boot": "1"}) != [
+        "edges"
+    ]:
+        fail("the edges property names wide_colour")
+
+    # The product sets the property once, as a system_ext property; a comment may name it, no other line does.
+    setting = "PRODUCT_SYSTEM_EXT_PROPERTIES += ro.kernarium.wide_colour_boot=1"
+    lines = (android_root / "overlay/lineage_andarium.mk").read_text().splitlines()
+    if lines.count(setting) != 1:
+        fail("the product does not set ro.kernarium.wide_colour_boot=1 exactly once")
+    for line in lines:
+        if "ro.kernarium.wide_colour_boot" in line and line != setting and not line.startswith("#"):
+            fail(f"the product names the wide colour property in another way: {line}")
 
 
 def check_optional_bridge_properties(android_root: Path) -> None:
@@ -403,6 +519,9 @@ def main() -> None:
         ACCEPTANCE_KEYS,
         INPUT_TREES_ACCEPTANCE_KEYS,
         LEGACY_ACCEPTANCE_KEYS,
+        ROOT_ACCEPTANCE_KEYS,
+        ROOT_SCHEMA,
+        SYSTEM_PARTITIONS,
         INPUT_TREES_KEY,
         acceptance_values,
         kernel_series_provenance,
@@ -433,6 +552,8 @@ def main() -> None:
     tracked_schema = tracked_acceptance.get("LINEAGE24_ACCEPTED_SCHEMA")
     if tracked_schema == str(INPUT_TREES_SCHEMA):
         tracked_keys = INPUT_TREES_ACCEPTANCE_KEYS
+    elif tracked_schema == str(ROOT_SCHEMA):
+        tracked_keys = ROOT_ACCEPTANCE_KEYS
     elif tracked_schema == str(SCHEMA_VERSION):
         tracked_keys = ACCEPTANCE_KEYS
     elif tracked_schema == str(LEGACY_SCHEMA_VERSION):
@@ -535,16 +656,30 @@ def main() -> None:
         temporary_root = Path(temporary)
         release_root = temporary_root / directory_name
         release_root.mkdir()
+        manifest["partitions"] = {
+            name: hashlib.sha256(name.encode()).hexdigest() for name in SYSTEM_PARTITIONS
+        }
+        layout = json.dumps(
+            {
+                "system_disk": {
+                    "partitions": [
+                        {"name": name, "sha256": digest}
+                        for name, digest in manifest["partitions"].items()
+                    ]
+                }
+            }
+        ).encode()
         for relative, (role, file_format) in sorted(PAYLOAD_SPECS.items()):
             path = release_root / relative
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(b"x")
+            payload = layout if relative == "guest/partition-layout.json" else b"x"
+            path.write_bytes(payload)
             manifest["inventory"].append(
                 {
                     "path": relative,
                     "role": role,
                     "format": file_format,
-                    "size": 1,
+                    "size": len(payload),
                 }
             )
 
@@ -654,6 +789,7 @@ def main() -> None:
         legacy = copy.deepcopy(manifest)
         legacy["schema_version"] = LEGACY_SCHEMA_VERSION
         del legacy["outer"]["input_trees"]
+        del legacy["partitions"]
         manifest_path.write_text(json.dumps(legacy, indent=2, sort_keys=True) + "\n")
         legacy_acceptance = temporary_root / "legacy-accepted-release.env"
         legacy_acceptance.write_text(render_acceptance(legacy))
@@ -666,7 +802,7 @@ def main() -> None:
             lambda: verify_release(
                 release_root, android_root, acceptance_path=acceptance, semantic=False
             ),
-            "a schema 6 release against a schema 8 descriptor",
+            "a schema 6 release against a schema 9 descriptor",
         )
         expect_failure(
             lambda: verify_release(release_root, android_root, semantic=False),
@@ -677,15 +813,18 @@ def main() -> None:
             lambda: verify_release(
                 release_root, android_root, acceptance_path=legacy_acceptance, semantic=False
             ),
-            "a schema 8 release against a schema 6 descriptor",
+            "a schema 9 release against a schema 6 descriptor",
         )
         for label, edit in (
             (
                 "a schema 6 release that records input trees",
-                lambda value: value.update(schema_version=LEGACY_SCHEMA_VERSION),
+                lambda value: (
+                    value.pop("partitions"),
+                    value.update(schema_version=LEGACY_SCHEMA_VERSION),
+                ),
             ),
             (
-                "a schema 8 release without input trees",
+                "a schema 9 release without input trees",
                 lambda value: value["outer"].pop("input_trees"),
             ),
             ("no input trees", lambda value: value["outer"].update(input_trees={})),
@@ -919,12 +1058,16 @@ def main() -> None:
         manifest["android"]["boot_options"] = ["safe_mode"]
         manifest_path.write_text(json.dumps(manifest))
         verify_release(release_root, android_root, semantic=False)
-        # "bluetooth" is a boot option too (the image carries the HAL for it), alone or with the other.
+        # "bluetooth" is a retired name that stays valid: a release made before Bluetooth was dropped
+        # names it, alone or with the others.
         for options in (
             ["bluetooth"],
             ["safe_mode", "bluetooth"],
             ["edges"],
             ["safe_mode", "bluetooth", "edges"],
+            ["wide_colour"],
+            ["edges", "wide_colour"],
+            ["safe_mode", "bluetooth", "edges", "wide_colour"],
         ):
             manifest["android"]["boot_options"] = options
             manifest_path.write_text(json.dumps(manifest))
@@ -944,6 +1087,10 @@ def main() -> None:
             (["Safe_Mode"], "a boot option with capitals"),
             (["something_new"], "a boot option no verifier knows"),
             (["safe_mode", "something_new"], "a known boot option beside an unknown one"),
+            (["wide_colour", "wide_colour"], "a repeated wide colour boot option"),
+            (["Wide_Colour"], "the wide colour boot option with capitals"),
+            (["wide-colour"], "the wide colour boot option with a hyphen"),
+            (["wide_color"], "the wide colour boot option in American spelling"),
             ({"safe_mode": True}, "an object of boot options"),
             (None, "a null boot option list"),
         ):
@@ -1014,6 +1161,7 @@ def main() -> None:
         manifest_path.write_text(json.dumps(original))
         check_display_edges_property(android_root)
         check_display_edges_boot_property(android_root)
+        check_wide_colour_boot_property(android_root)
         check_optional_bridge_properties(android_root)
         manifest = copy.deepcopy(original)
         manifest["source"]["aosp_tag"] = "android-0.0.0_r0"

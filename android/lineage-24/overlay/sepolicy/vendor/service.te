@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# The private Binder service of KeyMint's process that checks and mints fingerprint
+# authentication tokens for the fingerprint HAL (overlay/biometric, route p0005). A vendor-defined
+# service type: platform policy cannot name it, so the platform's wildcard finders can look it
+# up, and the service refuses every caller but the framework's uid.
+type kernarium_fingerprint_tokens_service, service_manager_type;

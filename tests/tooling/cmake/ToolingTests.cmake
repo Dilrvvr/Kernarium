@@ -285,15 +285,27 @@ uml_add_tooling_test(
     TIMEOUT 180
 )
 
-uml_add_tooling_test(
+uml_add_tooling_shards(
     NAME repository-style-excludes-sync
-    COMMAND ${Python3_EXECUTABLE} -B
-        ${PROJECT_SOURCE_DIR}/tests/tooling/cmake/test_style_excludes_sync.py
-        --sync ${PROJECT_SOURCE_DIR}/tools/style/sync-excludes.py
+    SCRIPT ${PROJECT_SOURCE_DIR}/tests/tooling/cmake/test_style_excludes_sync.py
+    ARGS --sync ${PROJECT_SOURCE_DIR}/tools/style/sync-excludes.py
         --source-root ${PROJECT_SOURCE_DIR}
         --scratch ${CMAKE_CURRENT_BINARY_DIR}/style-excludes-fixtures
+    COUNT 2
     LABELS audit
     TIMEOUT 90
+)
+
+# Every registered sharded test covers its discovered tests exactly once, with
+# consistent counts and consecutive indices.
+uml_add_tooling_test(
+    NAME tooling-shard-coverage
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/cmake/test_tooling_shard_coverage.py
+        --ctest ${CMAKE_CTEST_COMMAND}
+        --build-dir ${CMAKE_BINARY_DIR}
+    LABELS audit
+    TIMEOUT 120
 )
 
 # The licensing rule is by location (LICENSES/README.md): every source file
@@ -327,12 +339,12 @@ uml_add_tooling_test(
     TIMEOUT 120
 )
 
-uml_add_tooling_test(
+uml_add_tooling_shards(
     NAME engine-kind-link-audit
-    COMMAND ${Python3_EXECUTABLE}
-        ${PROJECT_SOURCE_DIR}/tests/tooling/cmake/test_engine_kind_link_audit.py
-        --cmake ${CMAKE_COMMAND}
+    SCRIPT ${PROJECT_SOURCE_DIR}/tests/tooling/cmake/test_engine_kind_link_audit.py
+    ARGS --cmake ${CMAKE_COMMAND}
         --audit ${PROJECT_SOURCE_DIR}/scripts/audit-cmake-file-api.cmake
+    COUNT 3
     LABELS audit;cpu
     TIMEOUT 240
 )

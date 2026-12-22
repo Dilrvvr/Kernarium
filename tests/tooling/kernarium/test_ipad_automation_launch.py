@@ -22,7 +22,10 @@ __import__("sys").dont_write_bytecode = True
 import contextlib
 import importlib.util
 import io
+import json  # noqa: E402
+import os  # noqa: E402
 from pathlib import Path
+import subprocess  # noqa: E402
 import tempfile
 import unittest
 from unittest import mock
@@ -311,7 +314,7 @@ ACTING = {
 }
 # The operations that leave the application alone, or name it to start it.
 OTHER_OPERATIONS = {
-    "state": [],
+    "state": ["--host"],
     "terminate": [],
     "orientation": ["portrait"],
     "siri": ["a request"],
@@ -448,6 +451,387 @@ class ActingTests(unittest.TestCase):
         status, sent, _ = self.run_operation("key", ["escape"], state=1)
         self.assertEqual(status, automation.EXIT_FAILED)
         self.assertEqual(sent, [])
+
+
+def apps_listing(*apps: tuple[str, str]) -> dict:
+    """What `devicectl device info apps` prints for (bundle identifier, location) pairs."""
+    return {
+        "result": {
+            "apps": [
+                {"bundleIdentifier": bundle, "name": url.rstrip("/").rsplit("/", 1)[-1], "url": url}
+                for bundle, url in apps
+            ]
+        }
+    }
+
+
+def processes_listing(*processes: tuple[int, str]) -> dict:
+    """What `devicectl device info processes` prints for (pid, executable) pairs."""
+    return {
+        "result": {
+            "runningProcesses": [
+                {"processIdentifier": pid, "executable": executable}
+                for pid, executable in processes
+            ]
+        }
+    }
+
+
+CONTAINERS = "file:///private/var/containers/Bundle/Application"
+# The application of the first container, and another copy of the same program in a second.
+FIRST_ANDARIUM = f"{CONTAINERS}/AAAA-1111/Andarium.app/"
+SECOND_ANDARIUM = f"{CONTAINERS}/BBBB-2222/Andarium.app/"
+AUDIO_INTERRUPTER = f"{CONTAINERS}/CCCC-3333/AudioInterrupter.app/"
+SYSTEM = (1, "file:///sbin/launchd"), (90, "file:///usr/libexec/other")
+
+
+class StateTests(unittest.TestCase):
+    """`state` reads the device's lists of installed applications and of
+    processes, which start and resume nothing; only `state --host` asks the
+    host, whose query resumes a suspended process of the application it
+    names. The lists are what `xcrun devicectl` prints, answered at the
+    subprocess boundary."""
+
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.state_dir = Path(scratch.name) / "state"
+
+    def run_state(
+        self,
+        *arguments: str,
+        application=ANDARIUM,
+        apps=None,
+        processes=None,
+        replies=None,
+        failure=None,
+    ):
+        """Runs `state`; returns the status, what was sent to the host, the devicectl commands
+        that were run, and what it printed. `apps` and `processes` are the lists the device
+        prints, with status 0; `replies` gives (status, output) of a listing by name instead;
+        `failure` is raised by every command."""
+        sent: list[str] = []
+        commands: list[list[str]] = []
+        answers = {
+            "apps": (0, json.dumps(apps if apps is not None else apps_listing())),
+            "processes": (
+                0,
+                json.dumps(processes if processes is not None else processes_listing()),
+            ),
+            **(replies or {}),
+        }
+
+        def send(options, command, timeout):
+            sent.append(command["op"])
+            return {"ok": True, "state": 2}
+
+        def run(command, **kwargs):
+            commands.append(list(command))
+            if failure is not None:
+                raise failure
+            status, output = answers[command[command.index("info") + 1]]
+            return subprocess.CompletedProcess(command, status, output.encode(), b"")
+
+        options = automation.parse(
+            [*DEVICE, "--state-dir", str(self.state_dir), *application, "state", *arguments]
+        )
+        output = io.StringIO()
+        with (
+            mock.patch.object(automation, "send", send),
+            mock.patch.object(automation.ios_jit_debugger.subprocess, "run", run),
+            contextlib.redirect_stdout(output),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            status = automation.run_op(options)
+        return status, sent, commands, output.getvalue()
+
+    def assert_no_answer(self, status, sent, printed, *parts):
+        """The query failed: it asked no host, and it says nothing about the application running."""
+        self.assertEqual((status, sent), (automation.EXIT_FAILED, []))
+        reply = json.loads(printed)
+        self.assertFalse(reply["ok"])
+        self.assertNotIn("running", reply)
+        for part in parts:
+            self.assertIn(part, reply["error"])
+
+    def test_the_default_query_reads_the_device_lists_and_asks_no_host(self) -> None:
+        status, sent, commands, printed = self.run_state(
+            apps=apps_listing(("com.imxieyi.andarium", FIRST_ANDARIUM)),
+            processes=processes_listing(
+                *SYSTEM, (31, FIRST_ANDARIUM + "Andarium"), (17, FIRST_ANDARIUM + "Andarium")
+            ),
+        )
+        self.assertEqual((status, sent), (0, []))
+        self.assertEqual(
+            [(command[3:5], command[command.index("--device") + 1]) for command in commands],
+            [(["info", "apps"], DEVICE[1]), (["info", "processes"], DEVICE[1])],
+        )
+        self.assertEqual(
+            json.loads(printed),
+            {"ok": True, "running": True, "bundle": "com.imxieyi.andarium", "pids": [17, 31]},
+        )
+
+    def test_an_application_with_no_process_is_not_running(self) -> None:
+        status, sent, _, printed = self.run_state(
+            apps=apps_listing(("com.imxieyi.andarium", FIRST_ANDARIUM)),
+            processes=processes_listing(*SYSTEM),
+        )
+        self.assertEqual((status, sent), (0, []))
+        self.assertEqual(json.loads(printed)["running"], False)
+        self.assertEqual(json.loads(printed)["pids"], [])
+
+    def test_an_application_whose_name_is_not_its_identifiers_last_part_is_found(self) -> None:
+        # The audio interrupter's identifier ends in KernariumAudioInterrupter; its application is
+        # AudioInterrupter.app.
+        bundle = "com.imxieyi.KernariumAudioInterrupter"
+        listing = apps_listing((bundle, AUDIO_INTERRUPTER))
+        for processes, running, pids in (
+            (processes_listing(*SYSTEM, (55, AUDIO_INTERRUPTER + "AudioInterrupter")), True, [55]),
+            (processes_listing(*SYSTEM), False, []),
+        ):
+            with self.subTest(running=running):
+                status, sent, _, printed = self.run_state(
+                    application=["--bundle", bundle], apps=listing, processes=processes
+                )
+                self.assertEqual((status, sent), (0, []))
+                reply = json.loads(printed)
+                self.assertEqual((reply["running"], reply["pids"]), (running, pids))
+
+    def test_another_copy_of_the_program_in_another_container_is_not_the_application(self) -> None:
+        # Andarium signed again installs beside the original, each in a container of its own; the
+        # one that is asked about is stopped while the other runs.
+        for bundle in COPIES:
+            with self.subTest(bundle=bundle):
+                status, sent, _, printed = self.run_state(
+                    application=["--bundle", bundle],
+                    apps=apps_listing(
+                        ("com.imxieyi.Andarium", FIRST_ANDARIUM), (bundle, SECOND_ANDARIUM)
+                    ),
+                    processes=processes_listing(*SYSTEM, (1234, FIRST_ANDARIUM + "Andarium")),
+                )
+                self.assertEqual((status, sent), (0, []))
+                reply = json.loads(printed)
+                self.assertEqual((reply["running"], reply["pids"]), (False, []))
+                # And it is the running one that is reported when it is the one asked about.
+                status, _, _, printed = self.run_state(
+                    application=["--bundle", bundle],
+                    apps=apps_listing(
+                        ("com.imxieyi.Andarium", FIRST_ANDARIUM), (bundle, SECOND_ANDARIUM)
+                    ),
+                    processes=processes_listing(
+                        (1234, FIRST_ANDARIUM + "Andarium"), (2345, SECOND_ANDARIUM + "Andarium")
+                    ),
+                )
+                self.assertEqual(json.loads(printed)["pids"], [2345])
+
+    def test_only_the_main_executable_of_the_application_counts(self) -> None:
+        nested = (
+            (41, FIRST_ANDARIUM + "PlugIns/Share.appex/Share"),
+            (42, FIRST_ANDARIUM + "Frameworks/Core.framework/Core"),
+            (43, FIRST_ANDARIUM.replace("Andarium.app/", "Andarium.app.old/") + "Andarium"),
+            (44, FIRST_ANDARIUM.rstrip("/")),
+        )
+        listing = apps_listing(("com.imxieyi.andarium", FIRST_ANDARIUM))
+        status, _, _, printed = self.run_state(apps=listing, processes=processes_listing(*nested))
+        self.assertEqual(status, 0)
+        self.assertEqual(json.loads(printed)["pids"], [])
+        status, _, _, printed = self.run_state(
+            apps=listing,
+            processes=processes_listing(*nested, (45, FIRST_ANDARIUM + "Andarium")),
+        )
+        self.assertEqual(json.loads(printed)["pids"], [45])
+
+    def test_a_location_spelled_without_private_is_the_same_directory(self) -> None:
+        status, _, _, printed = self.run_state(
+            apps=apps_listing(
+                ("com.imxieyi.andarium", FIRST_ANDARIUM.replace("/private/var", "/var"))
+            ),
+            processes=processes_listing((7, FIRST_ANDARIUM + "Andarium")),
+        )
+        self.assertEqual((status, json.loads(printed)["pids"]), (0, [7]))
+
+    def test_an_application_the_device_does_not_place_gives_no_answer(self) -> None:
+        listed = ("com.imxieyi.andarium", FIRST_ANDARIUM)
+        running = processes_listing((31, FIRST_ANDARIUM + "Andarium"))
+        cases = {
+            "not installed": (
+                apps_listing(("com.imxieyi.Kernarium", AUDIO_INTERRUPTER)),
+                "not installed",
+            ),
+            "two of them": (
+                apps_listing(listed, ("com.imxieyi.andarium", SECOND_ANDARIUM)),
+                "2 installed applications",
+            ),
+            "only a longer identifier": (
+                apps_listing((listed[0] + ".ABCDE12345", SECOND_ANDARIUM)),
+                "not installed",
+            ),
+            "no location": ({"result": {"apps": [{"bundleIdentifier": listed[0]}]}}, "no location"),
+            "another kind of location": (
+                apps_listing((listed[0], "https://example.invalid/Andarium.app/")),
+                "no location",
+            ),
+        }
+        for name, (apps, message) in cases.items():
+            with self.subTest(name):
+                status, sent, _, printed = self.run_state(apps=apps, processes=running)
+                self.assert_no_answer(status, sent, printed, "com.imxieyi.andarium", message)
+
+    def test_a_listing_that_failed_or_is_not_a_listing_gives_no_answer(self) -> None:
+        # A command that exits 1 and prints {} is not a device with no process.
+        installed = apps_listing(("com.imxieyi.andarium", FIRST_ANDARIUM))
+        bad_replies = {
+            "failed with an empty object": (1, "{}"),
+            "failed with a listing": (1, json.dumps(processes_listing())),
+            "an empty object": (0, "{}"),
+            "no result": (0, json.dumps({"info": {}})),
+            "no list": (0, json.dumps({"result": {}})),
+            "a list that is not one": (0, json.dumps({"result": {"runningProcesses": "none"}})),
+            "not json": (0, "devicectl: the device is locked"),
+            "nothing": (0, ""),
+        }
+        for name, reply in bad_replies.items():
+            with self.subTest("processes " + name):
+                status, sent, _, printed = self.run_state(
+                    apps=installed, replies={"processes": reply}
+                )
+                self.assert_no_answer(status, sent, printed, "processes")
+            with self.subTest("apps " + name):
+                status, sent, _, printed = self.run_state(replies={"apps": reply})
+                self.assert_no_answer(status, sent, printed, "apps")
+
+    def test_a_listing_that_cannot_be_run_gives_no_answer(self) -> None:
+        for failure in (
+            subprocess.TimeoutExpired("devicectl", 60),
+            FileNotFoundError("xcrun"),
+        ):
+            with self.subTest(failure=type(failure).__name__):
+                status, sent, commands, printed = self.run_state(failure=failure)
+                self.assert_no_answer(status, sent, printed, "cannot tell whether")
+                self.assertEqual(len(commands), 1)
+
+    def test_an_empty_list_of_processes_is_an_application_that_is_not_running(self) -> None:
+        status, sent, _, printed = self.run_state(
+            apps=apps_listing(("com.imxieyi.andarium", FIRST_ANDARIUM)),
+            processes={"result": {"runningProcesses": []}},
+        )
+        self.assertEqual((status, sent), (0, []))
+        self.assertEqual(
+            json.loads(printed),
+            {"ok": True, "running": False, "bundle": "com.imxieyi.andarium", "pids": []},
+        )
+
+    def test_it_needs_no_host_that_serves(self) -> None:
+        options = automation.parse(
+            [*DEVICE, "--state-dir", str(self.state_dir), *ANDARIUM, "state"]
+        )
+
+        def no_host(*_):
+            raise automation.NoHost("the host is not running")
+
+        def run(command, **kwargs):
+            listing = (
+                apps_listing(("com.imxieyi.andarium", FIRST_ANDARIUM))
+                if "apps" in command
+                else processes_listing()
+            )
+            return subprocess.CompletedProcess(command, 0, json.dumps(listing).encode(), b"")
+
+        with (
+            mock.patch.object(automation, "send", no_host),
+            mock.patch.object(automation.ios_jit_debugger.subprocess, "run", run),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(automation.run_op(options), 0)
+
+    def test_the_host_option_asks_the_host_for_its_run_state(self) -> None:
+        status, sent, commands, printed = self.run_state("--host")
+        self.assertEqual((status, sent, commands), (0, ["state"], []))
+        self.assertEqual(json.loads(printed), {"ok": True, "state": 2})
+
+    def test_the_tool_says_what_the_host_query_does(self) -> None:
+        text = " ".join(automation.__doc__.split())
+        self.assertIn("`state` reads the device's process list", text)
+        self.assertIn("resumes a suspended process of the application it names", text)
+        help_text = io.StringIO()
+        with contextlib.redirect_stdout(help_text), self.assertRaises(SystemExit):
+            automation.parse([*DEVICE, "state", "--help"])
+        text = " ".join(help_text.getvalue().split())
+        self.assertIn("--host", text)
+        self.assertIn("resumes a suspended process", text)
+
+
+class BeforeCommandScopeTests(unittest.TestCase):
+    """The command a caller names to run before each device command belongs to
+    one-shot commands: the ones that live on their own neither run it nor pass
+    it to what they start (the supervisor, a detached watch, a watch started
+    again in place, xcodebuild), which all take their environment from this
+    process."""
+
+    ONE_SHOT = ("tree", "state", "status", "stop", "launch", "activate", "tap", "screenshot")
+    LONG_RUNNING = ("build", "start", "watch", "_supervise")
+
+    def setUp(self) -> None:
+        patcher = mock.patch.dict(os.environ, {automation.BEFORE_COMMAND_VARIABLE: "true"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(setattr, automation, "armed_before_command", "")
+
+    def test_the_commands_that_live_on_their_own_are_the_ones_named(self) -> None:
+        self.assertEqual(set(automation.LONG_RUNNING_COMMANDS), set(self.LONG_RUNNING))
+
+    def test_a_one_shot_command_is_armed(self) -> None:
+        for command in self.ONE_SHOT:
+            with self.subTest(command=command):
+                os.environ[automation.BEFORE_COMMAND_VARIABLE] = "true"
+                automation.take_before_command(command)
+                self.assertEqual(automation.armed_before_command, "true")
+                self.assertNotIn(automation.BEFORE_COMMAND_VARIABLE, os.environ)
+
+    def test_a_command_that_lives_on_its_own_is_not_armed_and_hands_on_nothing(self) -> None:
+        for command in self.LONG_RUNNING:
+            with self.subTest(command=command):
+                os.environ[automation.BEFORE_COMMAND_VARIABLE] = "false"
+                automation.take_before_command(command)
+                self.assertEqual(automation.armed_before_command, "")
+                self.assertNotIn(automation.BEFORE_COMMAND_VARIABLE, os.environ)
+                # So that it asks nothing of the caller's command, whatever it is.
+                automation.require_before_command()
+
+    def test_main_takes_the_variable_before_it_runs_any_command(self) -> None:
+        seen: list[dict[str, str]] = []
+
+        def handler(options):
+            seen.append(dict(os.environ))
+            return 0
+
+        for command, armed in (("status", "true"), ("watch", "")):
+            with self.subTest(command=command):
+                seen.clear()
+                with (
+                    mock.patch.object(automation, "command_status", handler),
+                    mock.patch.object(automation, "command_watch", handler),
+                ):
+                    automation.main([*DEVICE, command])
+                (environment,) = seen
+                self.assertNotIn(automation.BEFORE_COMMAND_VARIABLE, environment)
+                self.assertEqual(automation.armed_before_command, armed)
+                os.environ[automation.BEFORE_COMMAND_VARIABLE] = "true"
+
+    def test_a_command_that_does_not_end_in_time_is_a_refusal(self) -> None:
+        automation.armed_before_command = "/bin/sleep 30"
+        with (
+            mock.patch.object(automation, "BEFORE_COMMAND_SECONDS", 0.3),
+            self.assertRaises(automation.CommandRefused),
+        ):
+            automation.require_before_command()
+
+    def test_words_that_cannot_be_split_are_a_refusal_when_a_device_command_is_next(self) -> None:
+        automation.armed_before_command = "'an unclosed quote"
+        with self.assertRaises(automation.CommandRefused):
+            automation.require_before_command()
+        automation.armed_before_command = ""
+        automation.require_before_command()
 
 
 if __name__ == "__main__":

@@ -48,8 +48,6 @@ import os
 import pathlib
 import re
 import shutil
-import socket
-import struct
 import sys
 import tempfile
 import time
@@ -59,6 +57,7 @@ REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 
 from guest import Guest  # noqa: E402
+from guest_console import GuestConsole, console_argument  # noqa: E402
 
 
 MEMORY = "2G"
@@ -88,9 +87,6 @@ UNTRIMMED_SECONDS = 10
 # The longest back-off is 32 intervals of 2 s, and a pass after it.
 RESUME_SECONDS = 100
 REQUEST_SECONDS = 60.0
-MCONSOLE_MAGIC = 0xCAFEBABE
-MCONSOLE_VERSION = 2
-MCONSOLE_DATA = 512
 TRIMMED = re.compile(
     r"^trimmed (\d+) KiB in \d+ ms, compacted in (\d+) ms, "
     r"released (\d+) KiB in \d+ ms$"
@@ -108,38 +104,18 @@ ENABLED = "/sys/module/page_cache_trim/parameters/enabled"
 
 
 class ManagementConsole:
-    """Requests to the guest's management console, each answered at a socket
-    of its own, that keep the guest's serial console drained meanwhile."""
+    """Requests to the guest's management console that keep the guest's serial
+    console drained meanwhile."""
 
     def __init__(self, guest: Guest, private: pathlib.Path) -> None:
         self._guest = guest
-        self._directory = private / f"uml-kern{guest.process_id}"
-        self._sent = 0
+        self._console = GuestConsole(private)
 
     def request(self, command: str) -> tuple[int, str]:
-        console = self._directory / "mconsole"
-        if not console.is_socket():
-            raise RuntimeError(f"the guest's management console is not {console}")
-        self._sent += 1
-        reply = self._directory / f"mc-trim-{self._sent}"
-        reply.unlink(missing_ok=True)
-        endpoint = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        request = self._console.send(command)
         try:
-            endpoint.bind(str(reply))
-            data = command.encode()
-            endpoint.sendto(
-                struct.pack("<III", MCONSOLE_MAGIC, MCONSOLE_VERSION, len(data))
-                + data.ljust(MCONSOLE_DATA, b"\0"),
-                str(console),
-            )
-            endpoint.setblocking(False)
             deadline = time.monotonic() + REQUEST_SECONDS
-            while True:
-                try:
-                    answer = endpoint.recv(12 + MCONSOLE_DATA)
-                    break
-                except BlockingIOError:
-                    pass
+            while (answer := request.answer()) is None:
                 if time.monotonic() > deadline:
                     raise RuntimeError(f"mconsole {command}: no reply in {REQUEST_SECONDS:g} s")
                 if self._guest.wait_for_exit(0.05):
@@ -148,10 +124,8 @@ class ManagementConsole:
                         + self._guest.output()[-4000:]
                     )
         finally:
-            endpoint.close()
-            reply.unlink(missing_ok=True)
-        error, _, length = struct.unpack_from("<III", answer)
-        return error, answer[12 : 12 + length].decode(errors="replace").rstrip("\0")
+            request.close()
+        return answer
 
     def accepted(self, command: str) -> str:
         error, text = self.request(command)
@@ -320,7 +294,7 @@ def run(emulator: pathlib.Path, rootfs: pathlib.Path, engine: str, private: path
         rootfs,
         MEMORY,
         "tmpfs",
-        ("ncpus=2",),
+        ("ncpus=2", console_argument(private)),
         init_shell=True,
         engine=engine,
     ) as guest:

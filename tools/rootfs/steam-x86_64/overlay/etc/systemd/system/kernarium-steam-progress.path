@@ -4,7 +4,14 @@ Description=Watch for Steam startup milestones
 
 [Path]
 PathExists=/run/kernarium-steam-progress/steam-starting
+PathExists=/run/kernarium-steam-progress/steam-status
 PathExists=/run/kernarium-steam-progress/steam-ready
+# A status the console could not take waits here (kernarium_markers.py) and starts the reader
+# again, so a last status is not lost with the console's failure.
+PathExists=/run/kernarium-steam-progress/.steam-status.reading
+# A burst of status files must never leave the watcher rate limited: the readiness record
+# would be lost with it, and the app would wait for it for good.
+TriggerLimitIntervalSec=0
 
 [Install]
 WantedBy=paths.target

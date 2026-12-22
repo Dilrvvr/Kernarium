@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include "busy_context_parking.hpp"
+#include "deferred_fences.hpp"
 #include "display.hpp"
 #include "gpu_vhost_user_server.hpp"
 #include "virtio_gpu_device_testing.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 
@@ -18,6 +21,8 @@ namespace uml::gpu::testing {
 [[nodiscard]] std::unique_ptr<VhostUserServer> makeGpuVhostUserServerOnDependencies(
     std::shared_ptr<Display> display,
     VirtioGpuDeviceDependencies& dependencies,
-    std::uint32_t dotsPerInch = 0);
+    std::uint32_t dotsPerInch = 0,
+    BusyContextParking parking = {},
+    DeferredFences::Clock::duration fenceWindow = DeferredFences::maximumFenceWait);
 
 } // namespace uml::gpu::testing

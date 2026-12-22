@@ -28,6 +28,14 @@ inline constexpr char graphics_wait_thread_name[] = "uml-gpu-watch";
  * kernel's threads (thread_fence.hpp) holds it where no lock is held. To name
  * where the service thread waits it holds that thread for the time of one
  * walk of its frame pointers.
+ *
+ * While there is a Vulkan context, each look also reads the CPU time of the
+ * renderer's ring threads, by their ports; it searches the process's threads
+ * for them only after they may have changed. One that has used no CPU time for
+ * a second while it waited is held for one walk, and not again until it has
+ * run. A ring thread that has run since the look before keeps the watch
+ * looking, and one that waits for its next command does not: a command reaches
+ * it through the guest's kick, which wakes the watch.
  */
 class GraphicsWaitWatch final {
 public:

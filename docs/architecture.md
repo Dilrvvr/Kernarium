@@ -350,6 +350,28 @@ executor's TLB and `StaticGuestMemory::fetch`.
   entries and instructions (`cpu/arm64/aot/aot_entry_loop.hpp`) so interrupts,
   shootdowns and stops are polled promptly; the JIT host refuses AOT while any
   vCPU holds a reservation. FP/SIMD runs under guest `FPCR`/`FPSR`.
+- **Illegal instruction:** The host runs the I8MM instructions of rewritten code
+  natively. Only a host without FEAT_I8MM installs a SIGILL handler (decided at
+  a boot's first entry); a host with it leaves SIGILL alone and its entries do
+  no extra work. There, a trap whose saved syndrome is exactly the undefined
+  instruction, at one of those words, taken on the stack of an entry in
+  progress, is the guest's illegal instruction at that guest address, for that
+  vCPU thread alone, on both engines (`Reason::illegal`; the engine never steps
+  it). An executor leases one slot of a fixed table at its first entry and
+  keeps it until its binder is destroyed, so the limit (256) is the live
+  executors that have entered, not the entries running at one time; with no
+  slot free, or inside an entry of the same executor, there is no AOT entry and
+  the engine runs the code itself. The handler matches the saved stack against
+  the frames of the slots in use before it reads anything through it, and marks
+  the nearest only. It reads no thread-local data and allocates nothing. Every other SIGILL goes to the disposition in place
+  before, published once per install with its mask and flags (`SA_RESTART`
+  included): a handler is called, a sent signal that was ignored stays ignored,
+  and the default ends the process, as does an ignored trap of any
+  instruction-trap class (which would otherwise run again for ever). The
+  accepted residual is a signal sent from another thread that arrives by
+  interrupt on a core whose last trap was an undefined instruction: on one of
+  those words it is taken as the trap, and elsewhere, under a default or
+  ignored disposition, it takes the path of a trap.
 - **Diagnostics isolation:** `UML_AOT_DIAGNOSTICS` (default off) compiles
   separate instrumented AOT and MMU targets; product targets carry none
   (enforced by `scripts/check-no-aot-diagnostics.py`), and vCPU threads never
@@ -398,15 +420,15 @@ config-change retries; devices must signal their event descriptor for
 non-guest-initiated work. A request gate (`device/vhost_user/request_gate.hpp`)
 lets callers hold requests (used by Kernarium on iOS backgrounding so Metal is
 not touched after GPU revocation; GPU parks unanswerable requests;
-`holdWhenQuiet()` closes once requests are idle or at deadline). On
+`holdWhenQuiet()` closes once requests are idle and the device has drained
+what it queued to the host GPU, or at deadline). On
 `darwin_uml_guest_shutdown()`, a closed GPU gate switches to discarding so a
 shutting-down guest cannot hang.
 
 Subsystem contracts: [video](../darwin/device/video/README.md),
 [vsock](../darwin/device/vsock/README.md) (host-to-guest only, e.g. `adbd`),
-[GNSS](../darwin/device/gnss/README.md),
-[camera](../darwin/device/camera/README.md), and Android Bluetooth in
-`AndariumCore` over vsock port 5561.
+[GNSS](../darwin/device/gnss/README.md), and
+[camera](../darwin/device/camera/README.md).
 
 **Lost backend and control socket.** EOF or non-would-block errors on virtqueue
 or backend-request descriptors break virtqueues and unregister the device
@@ -453,6 +475,13 @@ two-second dirty-page expiry and flusher period
 (`darwin/device/block/guest_writeback.hpp`); an abrupt end of the application
 then loses only the newest writes, not half a minute of them.
 
+An end of the process settles the host's GPU and video work in a bounded order
+(the exit drain, in [`darwin/device/gpu`](../darwin/device/gpu/README.md)): the
+macOS launcher's clean stop, the guest kernel's exit, a termination signal, a
+fault, and on iOS the application's termination edge, which reaches the drain
+through `settle_for_termination` of the runtime API after the guest is
+quiesced.
+
 Resume reports success after an accepted wake or when no wake was owed.
 Android app forwards close before quiescence and reopen after a successful
 resume.
@@ -465,7 +494,10 @@ aborts.
 **Session record and stall watch.** `--session-record=PATH` maintains a
 fixed-layout in-place text file (`runtime/session_record.hpp`): `"running"`
 from boot until overwritten by any in-process end (so lingering `"running"` at
-next launch indicates external termination such as jetsam). Quoted console
+next launch indicates external termination such as jetsam). A host fault ends
+the record as `host-fault` before the signal is re-raised, a restart loop the
+guard stopped as `restart-loop`, and a returned kernel keeps its status and the
+loader's reason. Quoted console
 output strips installation identifiers (`androidboot.serialno`, `adb_key`,
 `timezone`, MAC addresses). State checkpoints finish on their own file before
 the runtime reuses its descriptor for the next session. Fixed slots carry
@@ -476,8 +508,12 @@ vCPU stall events from `uml-stall-watch` (`runtime/stall_watch.hpp`), which
 sleeps with no wakeups while all carriers are idle and calls no frameworks on
 the watch thread, and long graphics waits from `uml-gpu-watch`
 (`runtime/graphics_wait_watch.hpp`), which sleeps with no wakeups while the
-graphics queue is idle and reads only the figures the GPU service publishes
-(`platform/graphics_wait_figures.hpp`) and the service thread's stack.
+graphics queue is idle and no Vulkan ring thread runs, and reads only the
+figures the GPU service publishes (`platform/graphics_wait_figures.hpp`), the
+service thread's stack and, while that thread waits on a queue of the GPU
+driver's, the stacks of the driver's queue threads, and the CPU time of the
+renderer's Vulkan ring threads, with the stack of one that has waited a second
+inside a command.
 
 **Restarts and background holds.** Because iOS cannot re-exec or respawn, a
 restarting guest reboots in-process under a boot-loop guard
@@ -497,7 +533,12 @@ suspended apps holding file locks. Confirmed suspension holds guest threads and
 releases locks; resume and stop reacquire and verify disk identity and metadata,
 aborting the process on mismatch. The management console binds under a per-run
 `0700` `uml-kern<pid>` directory (`uml_dir=`) cleaned up on exit and next launch,
-refusing paths that exceed Darwin's `sun_path`.
+refusing paths that exceed Darwin's `sun_path`. The host passes the guest one
+end of a datagram socket pair (`mconsole.fd=`), and reaches a kernel that does
+not take it over the path on one connected socket, one request at a time
+(`darwin/device/mconsole`; a wake that aborts a suspend is the exception). A
+caller that names `uml_dir=` itself owns the console, and the host sends the
+guest nothing on it.
 
 ### Statistics
 

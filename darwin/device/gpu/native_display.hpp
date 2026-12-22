@@ -46,6 +46,14 @@ public:
         std::uint32_t width,
         std::uint32_t height) noexcept;
 
+    /* Whether a run that asks for wide colour is granted it, decided once
+     * before the guest boots (`wideColourGranted`): the screen of
+     * `nativeView`'s own window scene (never another scene) has a Display P3
+     * gamut, and the host is an iPhone or an iPad, not the iOS Simulator nor
+     * an iPad app on a Mac. A display that cannot show it keeps the display
+     * it has always had, and the caller says so. */
+    [[nodiscard]] static bool grantedWideColour(void* nativeView) noexcept;
+
     NativeDisplay(const NativeDisplay&) = delete;
     NativeDisplay& operator=(const NativeDisplay&) = delete;
 
@@ -59,6 +67,8 @@ public:
         std::uint32_t width,
         std::uint32_t height) noexcept override;
     void resetGuestSession() noexcept override;
+    [[nodiscard]] bool settleFrames(
+        std::chrono::milliseconds timeout) noexcept override;
     [[nodiscard]] bool claimResizeNotification() noexcept override;
     void releaseResizeNotification() noexcept override;
     void clear() noexcept override;
@@ -78,6 +88,10 @@ public:
     void fillSelfTestPattern() override;
     [[nodiscard]] PresentOutcome presentMetal(
         const MetalScanout& scanout) noexcept override;
+    void captureFrame(
+        CaptureGeometry geometry,
+        CaptureAdmission admit,
+        CaptureCompletion done) noexcept override;
     [[nodiscard]] bool needsFullCpuFallback() const noexcept override
     {
         return true;

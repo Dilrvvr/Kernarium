@@ -75,12 +75,19 @@ class Tables:
                 "kNodeCount",
                 "kLeafRowCount",
                 "kConstraintCount",
+                "kT16PrefixCount",
+                "kT16PrefixShift",
+                "kNoT16Row",
+                "kT32PrefixShift",
+                "kT32FirstPrefix",
+                "kT32PrefixCount",
             )
         }
         self.header = header
         self.form_enum = self.parse_form_enum(header)
         self.forms = self.parse_forms(array_body(source, "kForms"))
         self.rows = self.parse_rows(array_body(source, "kRows"))
+        self.row_index = {id(row): index for index, row in enumerate(self.rows)}
         self.constraints = self.parse_constraints(array_body(source, "kConstraints"))
         self.nodes = [
             tuple(int(v) for v in match)
@@ -90,6 +97,8 @@ class Tables:
         roots = re.search(r"kTreeRoots\[3\]\s*=\s*\{(\d+), (\d+), (\d+)\};", source)
         require(roots is not None, "a32_encodings.cpp does not define kTreeRoots")
         self.roots = {isa: int(roots.group(i + 1)) for i, isa in enumerate(ISAS)}
+        self.t16_rows = [int(v) for v in re.findall(r"\d+", array_body(source, "kT16Rows"))]
+        self.t32_starts = [int(v) for v in re.findall(r"\d+", array_body(source, "kT32Starts"))]
 
     @staticmethod
     def parse_form_enum(header: str) -> list[str]:
@@ -289,6 +298,31 @@ class Tables:
             else:
                 require(first + second <= len(self.leaf_rows), f"leaf {index} reads past kLeafRows")
         require(all(row < len(self.rows) for row in self.leaf_rows), "a leaf names a missing row")
+        require(
+            len(self.t16_rows) == counts["kT16PrefixCount"], "kT16PrefixCount differs from kT16Rows"
+        )
+        require(
+            counts["kT16PrefixCount"] << counts["kT16PrefixShift"] == THUMB32_FIRST << 16,
+            "kT16Rows does not cover the 16-bit space exactly",
+        )
+        require(
+            all(row == counts["kNoT16Row"] or row < len(self.rows) for row in self.t16_rows),
+            "kT16Rows names a missing row",
+        )
+        require(
+            len(self.t32_starts) == counts["kT32PrefixCount"],
+            "kT32PrefixCount differs from kT32Starts",
+        )
+        first, shift = counts["kT32FirstPrefix"], counts["kT32PrefixShift"]
+        require(
+            first << shift == THUMB32_FIRST << 16
+            and (first + counts["kT32PrefixCount"]) << shift == 1 << 32,
+            "kT32Starts does not cover the 32-bit Thumb space exactly",
+        )
+        require(
+            all(node < len(self.nodes) for node in self.t32_starts),
+            "kT32Starts names a missing node",
+        )
         # The trees are acyclic: a child precedes its parent.
         for index, (bit, first, second) in enumerate(self.nodes):
             if bit >= 0:

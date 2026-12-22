@@ -172,13 +172,12 @@ constexpr std::string_view earlierContent {
     "  \"serialno\": \"0123456789abcdef\"\n}\n"
 };
 
-void anExistingInstallationGainsBluetoothValuesInAFileOfTheirOwn()
+void anExistingInstallationKeepsItsFileByteForByte()
 {
     const uml::testing::ScratchSubdirectory scratch { "uml-kernarium-identity.XXXXXX" };
     const auto directory = scratch.path() / "earlier";
     fs::create_directory(directory);
     const auto file = directory / "identity.json";
-    const auto sibling = directory / "identity.json.bluetooth";
     const auto write = [&] {
         std::FILE* out = std::fopen(file.c_str(), "wb");
         require(out != nullptr);
@@ -189,8 +188,7 @@ void anExistingInstallationGainsBluetoothValuesInAFileOfTheirOwn()
     const Request nothing;
     const android::MacAddress earlierMac { 0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee };
 
-    // A request never states a Bluetooth value: its only values are the two the
-    // guest is given.
+    // A request's only values are the two the guest is given.
     auto boot = fullBoot();
     static const char serial[] = "TESTSERIAL01";
     static const char mac[] = "02:11:22:33:44:55";
@@ -199,40 +197,28 @@ void anExistingInstallationGainsBluetoothValuesInAFileOfTheirOwn()
     const auto stated = readRequest(boot);
     require(stated.stated.serial && stated.stated.ethernetMac);
 
-    // A run that states values neither reads nor writes either file and has no
-    // Bluetooth values.
+    // A run that states values neither reads nor writes the file.
     write();
     const auto given = resolveLocked(stated, directory / "data.img", false);
     require(given.outcome == android::IdentityOutcome::stated);
-    require(!given.bluetooth && given.bluetoothOutcome == android::BluetoothOutcome::none);
-    require(readText(file) == earlierContent && !fs::exists(sibling),
-            "a stated run changed a file");
+    require(readText(file) == earlierContent, "a stated run changed the file");
 
     // The first start that reads the file keeps it byte for byte, with its
-    // serial number and eth0 address, and makes the Bluetooth file.
+    // serial number and eth0 address.
     const auto first = resolveLocked(nothing, directory / "data.img", false);
     require(first.outcome == android::IdentityOutcome::kept);
     require(first.identity.serial == "0123456789abcdef"
             && first.identity.ethernetMac == earlierMac);
-    require(first.bluetoothOutcome == android::BluetoothOutcome::created && first.bluetooth);
-    require(android::validBluetoothAddress(first.bluetooth->address));
-    require(android::validBluetoothSalt(first.bluetooth->salt));
     require(readText(file) == earlierContent, "the identity file was rewritten");
-    require(android::readBluetoothFile(sibling, "0123456789abcdef") == first.bluetooth);
 
     // The next starts keep everything, and a data disk this start made is a new
-    // installation with values of its own throughout.
+    // installation with values of its own.
     const auto kept = resolveLocked(nothing, directory / "data.img", false);
     require(kept.outcome == android::IdentityOutcome::kept && kept.identity == first.identity);
-    require(kept.bluetoothOutcome == android::BluetoothOutcome::kept
-            && kept.bluetooth == first.bluetooth);
     const auto anew = resolveLocked(nothing, directory / "data.img", true);
     require(anew.outcome == android::IdentityOutcome::created);
     require(anew.identity.serial != first.identity.serial
             && anew.identity.ethernetMac != first.identity.ethernetMac);
-    require(anew.bluetooth && anew.bluetooth != first.bluetooth
-            && anew.bluetoothOutcome == android::BluetoothOutcome::created);
-    require(android::readBluetoothFile(sibling, *anew.identity.serial) == anew.bluetooth);
 
     // What the identity request asks for is the file beside the disk and the
     // stated values only.
@@ -241,21 +227,13 @@ void anExistingInstallationGainsBluetoothValuesInAFileOfTheirOwn()
 }
 
 /* What the runtime hands to a guest of what the installation resolved is the
- * serial number and the address of eth0: with Bluetooth values in the resolved
- * identity, nothing the guest is given (the request's identity, the kernel
- * argument, the address the user network gives eth0) carries either. */
+ * serial number and the address of eth0, and nothing else. */
 void theGuestIsGivenOnlyTheSerialNumberAndTheAddressOfEth0()
 {
     android::ResolvedIdentity resolved;
     resolved.identity = { "0123456789abcdef",
         android::MacAddress { 0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee } };
     resolved.outcome = android::IdentityOutcome::kept;
-    const android::MacAddress bluetooth { 0x0a, 0x51, 0x62, 0x73, 0x84, 0x95 };
-    const auto salt = android::parseBluetoothSalt(
-        "3b9f0a41c67d52e8a1904cf7be2358d6f01a7c34e9b8d5026ac1f7e38b4d9065");
-    require(salt.has_value());
-    resolved.bluetooth = android::BluetoothIdentity { bluetooth, *salt };
-    resolved.bluetoothOutcome = android::BluetoothOutcome::created;
 
     const auto given = guestIdentity(resolved);
     require(given == (android::InstallationIdentity { resolved.identity.serial,
@@ -266,22 +244,6 @@ void theGuestIsGivenOnlyTheSerialNumberAndTheAddressOfEth0()
     const std::string handed = android::serialArgument(*given.serial) + ' '
         + android::formatMac(*given.ethernetMac);
     require(handed.find("0123456789abcdef") != std::string::npos);
-    std::string spellings[] = {
-        android::formatMac(bluetooth), "0a-51-62-73-84-95", "0a5162738495",
-        android::formatBluetoothSalt(*salt)
-    };
-    for (auto& text : spellings) {
-        require(handed.find(text) == std::string::npos, "the guest is handed a Bluetooth value");
-        for (auto& character : text)
-            if (character >= 'a' && character <= 'f')
-                character = static_cast<char>(character - 'a' + 'A');
-        require(handed.find(text) == std::string::npos, "the guest is handed a Bluetooth value");
-    }
-
-    // A resolved identity without Bluetooth values gives the same.
-    resolved.bluetooth.reset();
-    resolved.bluetoothOutcome = android::BluetoothOutcome::none;
-    require(guestIdentity(resolved) == given);
 }
 
 } // namespace
@@ -292,8 +254,8 @@ int main()
         { "a-request-that-states-nothing-states-no-value", aRequestThatStatesNothingStatesNoValue },
         { "a-value-that-is-not-one-is-invalid-and-never-guessed", aValueThatIsNotOneIsInvalidAndNeverGuessed },
         { "the-file-beside-the-data-disk-is-the-installations-identity", theFileBesideTheDataDiskIsTheInstallationsIdentity },
-        { "an-existing-installation-gains-bluetooth-values-in-a-file-of-their-own",
-          anExistingInstallationGainsBluetoothValuesInAFileOfTheirOwn },
+        { "an-existing-installation-keeps-its-file-byte-for-byte",
+          anExistingInstallationKeepsItsFileByteForByte },
         { "the-guest-is-given-only-the-serial-number-and-the-address-of-eth0",
           theGuestIsGivenOnlyTheSerialNumberAndTheAddressOfEth0 },
     };

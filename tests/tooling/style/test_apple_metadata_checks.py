@@ -19,7 +19,7 @@ SOURCE = Path(__file__).resolve().parents[3]
 FORMAT = runpy.run_path(str(SOURCE / "scripts/check-formatting.py"))
 invoke = FORMAT["invoke"]
 XCRUN = "/usr/bin/xcrun"
-XCODE_VERSION = b"Xcode 27.2\nBuild version 27B52"
+XCODE_VERSION = b"Xcode 27.3\nBuild version 27C47"
 PLIST_SUFFIXES = {".plist", ".entitlements", ".xcprivacy"}
 # Xcode runs the C preprocessor on these templates before parsing them.
 PREPROCESSED_PLISTS = {"Andarium/Config/Info.plist", "Deckarium/Config/Info.plist"}
@@ -28,7 +28,7 @@ PREPROCESSED_PLISTS = {"Andarium/Config/Info.plist", "Deckarium/Config/Info.plis
 def verify_xcode(root):
     # xcprojformatter ships with Xcode and has no --version option.
     if invoke([XCRUN, "xcodebuild", "-version"], root, timeout=5).strip() != XCODE_VERSION:
-        raise ValueError("xcprojformatter requires Xcode 27.2 (build 27B52)")
+        raise ValueError("xcprojformatter requires Xcode 27.3 (build 27C47)")
 
 
 def check(root):
@@ -152,8 +152,8 @@ class AppleMetadataCases(unittest.TestCase):
             self.assertIn(f"{plist}: refusing symlink:", self.result(root, 1))
 
     def test_rejects_different_xcode_build_before_checking_files(self):
-        with patch(__name__ + ".invoke", return_value=b"Xcode 27.2\nBuild version 27B53") as run:
-            with self.assertRaisesRegex(ValueError, "requires Xcode 27.2"):
+        with patch(__name__ + ".invoke", return_value=b"Xcode 27.3\nBuild version 27C48") as run:
+            with self.assertRaisesRegex(ValueError, "requires Xcode 27.3"):
                 check(SOURCE)
         run.assert_called_once_with([XCRUN, "xcodebuild", "-version"], SOURCE, timeout=5)
 

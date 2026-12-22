@@ -6,7 +6,7 @@ public struct SpeechCounters {
     public enum Event: Sendable {
         case connected, connectFailed, protocolError, accepted, noVoice, busy, limited, bounds
         case complete, stopped, truncated, renderFailed, recording, memory, version
-        case replacedSynthesizer, enhancedVoiceSetAside
+        case replacedSynthesizer, enhancedVoiceSetAside, keptWarm
     }
 
     public private(set) var counts: [Event: UInt64] = [:]

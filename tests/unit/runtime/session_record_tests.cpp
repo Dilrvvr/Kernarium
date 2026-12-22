@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -81,6 +82,8 @@ void test_names()
 		"process-exit");
 	require(uml::runtime::session_end_name(SessionEnd::host_fault) ==
 		"host-fault");
+	require(uml::runtime::session_end_name(SessionEnd::restart_loop) ==
+		"restart-loop");
 }
 
 void test_console_descriptors()
@@ -810,15 +813,6 @@ const std::string made_up_key =
 const std::string made_up_serial = "TESTSERIAL0123";
 const std::string made_up_zone = "Test/Nowhere";
 const std::string made_up_address = "02:ab:cd:00:11:22";
-/* The Bluetooth controller's address, as the installation's identity makes it
- * (locally administered, unicast). The runtime puts it on no kernel argument,
- * so no session learns it, and the record takes it out as any hardware address
- * by its shape. The salt the controller derives its peers' addresses from is
- * known to the application alone: no kernel argument, no host message and no
- * guest text carries it, so the record must hold none of it either. */
-const std::string made_up_bluetooth_address = "0a:51:62:73:84:95";
-const std::string made_up_bluetooth_salt =
-	"3b9f0a41c67d52e8a1904cf7be2358d6f01a7c34e9b8d5026ac1f7e38b4d9065";
 
 /* The kernel arguments through which the runtime states them. */
 std::vector<std::string> identity_arguments()
@@ -845,8 +839,36 @@ void require_no_identity(const std::string &record, const std::string &where)
 	require_no_part_of(record, made_up_serial, where);
 	require_no_part_of(record, made_up_zone, where);
 	require_no_part_of(record, made_up_address, where);
-	require_no_part_of(record, made_up_bluetooth_address, where);
-	require_no_part_of(record, made_up_bluetooth_salt, where);
+}
+
+/* The language a new guest is given says what the person speaks: the record
+ * keeps that it was given and not which. */
+void test_the_record_keeps_no_language()
+{
+	uml::runtime::reset_session_record();
+	const std::string path = temporary_record();
+	const std::vector<std::string> arguments{
+		"quiet", "androidboot.kernarium.language=zh-Hans-CN"};
+	require(uml::runtime::begin_session_record(path, arguments));
+	const std::string lines[] = {
+		"Kernel command line: quiet androidboot.kernarium.language=zh-Hans-CN"
+		" androidboot.hardware=test\n",
+		"unrelated: zh-Hans-CN is a tag, and so is ja\n",
+	};
+	for (const std::string &line : lines)
+		(void)uml::runtime::kernel_write(STDERR_FILENO, line.data(),
+			line.size());
+	uml::runtime::end_session_record(SessionEnd::kernel_exit, 143, "exit");
+	const std::string record = read_file(path);
+	require(has(record, "Kernel command line: quiet "
+			    "androidboot.kernarium.language=<language> "
+			    "androidboot.hardware=test\n"),
+		"the language was not masked: " + record);
+	/* What is no assignment of it stays. */
+	require(has(record, "unrelated: zh-Hans-CN is a tag, and so is ja\n"),
+		"the record masked what is no language assignment: " + record);
+	uml::runtime::reset_session_record();
+	unlink(path.c_str());
 }
 
 /* The kernel echoes its command line, which carries the guest's serial
@@ -869,12 +891,6 @@ void test_the_record_keeps_no_identity_values()
 		"[ro.serialno]: [" + made_up_serial + "]\n",
 		"[persist.sys.timezone]: [" + made_up_zone + "]\n",
 		"eth0: link up, address " + made_up_address + "\n",
-		"bluetooth: controller " + made_up_bluetooth_address + " up\n",
-		/* The runtime's own messages about the installation's Bluetooth
-		 * values: constant text, which no value is part of. */
-		"Kernarium: made the installation's Bluetooth values\n",
-		"Kernarium: the Bluetooth values cannot be kept; this start uses "
-		"values it will not keep\n",
 		"unrelated: 05:04:50 dead:beef::1 12:34:56 serial OTHERSERIAL99 "
 		"zone Other/Elsewhere\n",
 		"the last: " + made_up_key,
@@ -894,10 +910,6 @@ void test_the_record_keeps_no_identity_values()
 		has(record, "[ro.serialno]: [<masked>]\n") &&
 		has(record, "[persist.sys.timezone]: [<time zone>]\n") &&
 		has(record, "eth0: link up, address <address>\n") &&
-		has(record, "bluetooth: controller <address> up\n") &&
-		has(record, "Kernarium: made the installation's Bluetooth values\n") &&
-		has(record, "Kernarium: the Bluetooth values cannot be kept; this "
-			    "start uses values it will not keep\n") &&
 		has(record, "the last: <masked>"),
 		"the output was not kept with its values masked: " + record);
 	/* What is not an identity value stays: a time of day, an IPv6 address,
@@ -1983,6 +1995,137 @@ void test_host_fault()
 	uml::runtime::record_kernel_crash();
 	require(read_file(path).substr(state_offset) == record.substr(state_offset),
 		"a later crash replaced the fault");
+	uml::runtime::reset_session_record();
+	unlink(path.c_str());
+}
+
+/* The handler of a fault of the host's own code ends the session record
+ * before the process goes: the signal is the status, and the message says
+ * where it was taken. */
+void test_a_host_signal_ends_the_session()
+{
+	uml::runtime::reset_session_record();
+	const std::string path = temporary_record();
+	require(uml::runtime::begin_session_record(path, {}));
+	const char output[] = "[ 2.0] a line before the fault\n";
+	(void)uml::runtime::kernel_write(STDERR_FILENO, output,
+		sizeof(output) - 1);
+	uml::runtime::record_host_signal(SIGSEGV, 0x1a2b3c, 0xdead0000beef);
+	const std::string record = read_file(path);
+	require(has(record, "end host-fault\nstatus 11\n") &&
+		has(record, "message signal=11 pc=0x00000000001a2b3c "
+			"address=0x0000dead0000beef\n") &&
+		has(record, "a line before the fault"),
+		"a host signal was recorded wrong: " + record);
+	uml::runtime::record_host_signal(SIGBUS, 1, 2);
+	uml::runtime::record_kernel_crash();
+	require(read_file(path).substr(state_offset) == record.substr(state_offset),
+		"a later fault replaced the first");
+	uml::runtime::reset_session_record();
+	unlink(path.c_str());
+
+	/* The kernel's own report of the fault on a host thread, which names the
+	 * same fault, and the handler's: the first end wins. */
+	uml::runtime::reset_session_record();
+	require(uml::runtime::begin_session_record(path, {}));
+	uml::runtime::end_session_record(SessionEnd::stopped, 0);
+	const std::string stopped = read_file(path);
+	uml::runtime::record_host_signal(SIGABRT, 3, 4);
+	require(read_file(path).substr(state_offset) ==
+			stopped.substr(state_offset),
+		"a fault after the session's end replaced the end");
+	uml::runtime::reset_session_record();
+	unlink(path.c_str());
+}
+
+/* A guest that kept restarting ended its last session as a restart; the loop
+ * that stops it says so instead, once, and only over that end. */
+void test_a_stopped_restart_loop_replaces_the_restart()
+{
+	const std::string stop_message = "the guest restarted 5 times in a row "
+		"within 15 s of booting; not booting it again";
+	uml::runtime::reset_session_record();
+	const std::string path = temporary_record();
+	require(uml::runtime::begin_session_record(path, {}));
+	const char output[] = "[ 3.0] the last boot says goodbye\n";
+	(void)uml::runtime::kernel_write(STDERR_FILENO, output,
+		sizeof(output) - 1);
+	/* Running: nothing ended, nothing to replace. */
+	uml::runtime::end_session_restart_loop(-100, stop_message);
+	require(has(read_file(path), "state running\n"),
+		"a loop's stop ended a running session");
+	uml::runtime::end_session_record(SessionEnd::restarted, 0);
+	require(has(read_file(path), "end restarted\nstatus 0\n"),
+		"the restart was recorded wrong");
+	uml::runtime::end_session_restart_loop(-100, stop_message);
+	std::string record = read_file(path);
+	require(has(record, "state ended\nend restart-loop\nstatus -100\n") &&
+		has(record, "message " + stop_message + "\n") &&
+		has(record, "the last boot says goodbye"),
+		"a stopped restart loop was recorded wrong: " + record);
+	uml::runtime::end_session_restart_loop(-1, "something else");
+	require(read_file(path).substr(state_offset) == record.substr(state_offset),
+		"a second stop replaced the first");
+	uml::runtime::reset_session_record();
+	unlink(path.c_str());
+
+	/* Every other end stays: the loop's stop is for a restart only. */
+	for (const auto end : {SessionEnd::powered_off, SessionEnd::stopped,
+		     SessionEnd::failed, SessionEnd::guest_panic,
+		     SessionEnd::kernel_exit}) {
+		require(uml::runtime::begin_session_record(path, {}));
+		uml::runtime::end_session_record(end, 3);
+		const std::string kept = read_file(path);
+		uml::runtime::end_session_restart_loop(-100, stop_message);
+		require(read_file(path).substr(state_offset) ==
+				kept.substr(state_offset),
+			"a stopped restart loop replaced the end " +
+			std::string{uml::runtime::session_end_name(end)});
+		uml::runtime::reset_session_record();
+		unlink(path.c_str());
+	}
+
+	/* The next session is a new one: the old end is not its end. */
+	require(uml::runtime::begin_session_record(path, {}));
+	uml::runtime::end_session_record(SessionEnd::restarted, 0);
+	require(uml::runtime::begin_session_record(path, {}));
+	uml::runtime::end_session_restart_loop(-100, stop_message);
+	require(has(read_file(path), "state running\n"),
+		"a stop ended the session that followed the restart");
+	uml::runtime::reset_session_record();
+	unlink(path.c_str());
+}
+
+/* The loader's reason for a kernel it refused is kept for the end of the run
+ * that was refused, and for no later one. */
+void test_the_loaders_reason_reaches_the_record()
+{
+	uml::runtime::reset_session_record();
+	require(uml::runtime::loader_failure_message().empty());
+	uml::runtime::note_loader_failure("UML ELF: unresolved Darwin symbol: x\n");
+	require(uml::runtime::loader_failure_message() ==
+			"UML ELF: unresolved Darwin symbol: x",
+		"the loader's reason was kept with its line end");
+	uml::runtime::note_loader_failure(std::string(1000, 'y'));
+	require(uml::runtime::loader_failure_message().size() == 240,
+		"a long reason was not cut to what is kept");
+	uml::runtime::note_loader_failure({});
+	require(uml::runtime::loader_failure_message().empty(),
+		"the loader's reason was not forgotten");
+
+	const std::string path = temporary_record();
+	require(uml::runtime::begin_session_record(path, {}));
+	uml::runtime::note_loader_failure("UML ELF: invalid AArch64 ET_DYN image\n");
+	uml::runtime::end_session_record(SessionEnd::failed, 126,
+		uml::runtime::loader_failure_message());
+	const std::string record = read_file(path);
+	require(has(record, "end failed\nstatus 126\n") &&
+		has(record, "message UML ELF: invalid AArch64 ET_DYN image\n"),
+		"a refused kernel was recorded wrong: " + record);
+	/* A session that begins forgets it. */
+	require(uml::runtime::begin_session_record(path, {}));
+	require(uml::runtime::loader_failure_message().empty(),
+		"a new session kept the last one's reason");
 	uml::runtime::reset_session_record();
 	unlink(path.c_str());
 }
@@ -3196,6 +3339,7 @@ int main(int argc, char **argv)
 		test_the_record_keeps_no_serial_number();
 		test_a_wrapped_ring_keeps_no_serial_number();
 		test_the_record_keeps_no_identity_values();
+		test_the_record_keeps_no_language();
 		test_a_session_masks_only_its_own_values();
 		test_a_wrapped_ring_keeps_no_identity_values();
 		test_a_value_in_two_writes_is_masked_in_both_states();
@@ -3222,6 +3366,9 @@ int main(int argc, char **argv)
 		test_rows_never_overflow_the_slot();
 		test_kernel_crash();
 		test_host_fault();
+		test_a_host_signal_ends_the_session();
+		test_a_stopped_restart_loop_replaces_the_restart();
+		test_the_loaders_reason_reaches_the_record();
 		test_size_bound_and_stall_slot();
 		test_unopenable_record();
 		/* Last: the reading is the process's, and stays. */

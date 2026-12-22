@@ -123,7 +123,10 @@ team IDs.
 ## Rules
 
 - **Touch and accessibility.** The display follows its window's scene for
-  interactive resizing. It forwards up to ten simultaneous
+  interactive resizing, unless the application gives it a `fixedDisplaySize`:
+  the guest's resolution is then fixed, the display draws into a drawable of
+  that size, reports its first layout once, and a turn, a Split View or a
+  window resize starts no resize hold and reports no geometry. It forwards up to ten simultaneous
   contacts (`GuestInput.swift`). Cancelled contacts (`touchesCancelled`, mode
   change, view leaving window) call `cancel_touch` rather than lifting so no
   tap or click fires
@@ -136,6 +139,12 @@ team IDs.
   guest HID relay. `GuestHapticsPlayer.swift` turns the core's haptic shapes
   into Core Haptics patterns for playback. The application supplies the run
   and foreground state and chooses whether to take system gestures.
+  `XboxProfile` emits the real Bluetooth Xbox Wireless Controller
+  (`045e:0b13`) 17-byte input report with 15 contiguous Button Page slots
+  (`0x09:0x01`–`0x0f`, keeping unused `BTN_C` and `BTN_Z` slots 3 and 6 as
+  `Data, Variable` zero bits so SDL's HIDAPI parser accepts the descriptor
+  and matches real hardware), digital L2/R2 on slots 9 and 10, Consumer
+  Record (`0x0c:0x00b2`) in byte 16, and Output Report 3 for rumble.
 - **Hosting controller.** `GuestHostingController` backs the guest display in
   black and applies the application's pointer lock and edge deferral to its
   scene. The application owns orientation and when those preferences apply.
@@ -144,7 +153,10 @@ team IDs.
   system pointer routing (`GuestHardwareInput.swift`) are active only when an
   application supplies `hardwareInput`. The on-screen text path can be used
   alongside hardware input without giving up hardware focus when the keyboard
-  hides. Pointer touches remain mouse or finger for their lifetime, the system
+  hides. Where the runtime has no hardware input (Kernarium's arm64 Linux
+  guest), `hardwareFocus` still makes the text display the first responder with
+  its software keyboard closed, and the keys reach the guest as typed
+  characters. Pointer touches remain mouse or finger for their lifetime, the system
   pointer hides only over the display, and focus/scene loss releases all held
   keys and buttons.
 - **Apple Pencil.** An application that supplies a `GuestStylusState`
@@ -175,7 +187,8 @@ team IDs.
   product text. Every application must keep matching Swift settings (Swift 5
   language mode, main-actor default isolation, approachable concurrency).
   `GuestPictureInPicture` lives here while background policy stays in each
-  application.
+  application; a build that defines `NO_BACKGROUND_MODES` (Andarium's AltStore
+  configuration) compiles the file to nothing, so that it imports no AVKit.
 - **Validation.** Any change here affects every application that compiles
   it; build and test each. `guesthost-ui-folder` holds that each application
   and preview target takes `UI/` as a whole folder and no preview takes

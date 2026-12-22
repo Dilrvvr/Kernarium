@@ -23,7 +23,7 @@ An unrelated unknown ID still returns EINVAL.
  6 files changed, 375 insertions(+), 27 deletions(-)
 
 diff --git a/src/virglrenderer.c b/src/virglrenderer.c
-index 7c2d1945d5acc12609f14834e1d0a8602f3fe8c2..b98aaf7a98bd46580f61c6a863e02811537ecb4d 100644
+index 176092be968b4d6344661dc5201149c410f761f7..4a7f54a85288782fba7c0aea3670453bb679400d 100644
 --- a/src/virglrenderer.c
 +++ b/src/virglrenderer.c
 @@ -118,9 +118,10 @@ static int virgl_renderer_resource_create_internal(struct virgl_renderer_resourc
@@ -39,7 +39,7 @@ index 7c2d1945d5acc12609f14834e1d0a8602f3fe8c2..b98aaf7a98bd46580f61c6a863e02811
  
     map_info = vrend_renderer_resource_get_map_info(pipe_res);
     res = virgl_resource_create_from_pipe(args->handle, pipe_res, iov, num_iovs);
-@@ -790,6 +791,39 @@ static int make_current_surfaceless(virgl_renderer_gl_context ctx)
+@@ -795,6 +796,39 @@ static int make_current_surfaceless(virgl_renderer_gl_context ctx)
     return 0;
  }
  
@@ -79,7 +79,7 @@ index 7c2d1945d5acc12609f14834e1d0a8602f3fe8c2..b98aaf7a98bd46580f61c6a863e02811
  static const struct vrend_if_cbs vrend_cbs = {
     ctx0_fence_retire,
     create_gl_context,
-@@ -799,6 +833,8 @@ static const struct vrend_if_cbs vrend_cbs = {
+@@ -804,6 +838,8 @@ static const struct vrend_if_cbs vrend_cbs = {
     create_gl_context_surfaceless,
     destroy_gl_context_surfaceless,
     make_current_surfaceless,
@@ -109,7 +109,7 @@ index 4a45f64140cb16c3c1f14a71b98ef56c3a2f5464..85c3b8c2d898c085c8093acafb5cfe5b
     blob->map_info = vrend_renderer_resource_get_map_info(blob->u.pipe_resource);
     return 0;
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index b1ae9ad2f915c02469409a0ad8263bbb19aed7ec..365ce8b83b3d032ba04284dee3d236620de8c8e7 100644
+index 01768403b239d7b0aa186602f62bf5bd6171aee3..5cb4fffa893f6990d13d54bdaff5f1be5c9e03ab 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
 @@ -31,6 +31,7 @@
@@ -195,7 +195,7 @@ index b1ae9ad2f915c02469409a0ad8263bbb19aed7ec..365ce8b83b3d032ba04284dee3d23662
     struct list_head sub_ctxs;
     struct list_head vrend_resources;
  
-@@ -895,6 +947,15 @@ struct vrend_context {
+@@ -900,6 +952,15 @@ struct vrend_context {
     struct list_head untyped_resources;
     struct virgl_resource *untyped_resource_cache;
  
@@ -211,7 +211,7 @@ index b1ae9ad2f915c02469409a0ad8263bbb19aed7ec..365ce8b83b3d032ba04284dee3d23662
     struct vrend_shader_cfg shader_cfg;
  
     unsigned debug_flags;
-@@ -908,6 +969,8 @@ struct vrend_context {
+@@ -913,6 +974,8 @@ struct vrend_context {
  };
  
  static int get_glsl_version(void);
@@ -220,7 +220,7 @@ index b1ae9ad2f915c02469409a0ad8263bbb19aed7ec..365ce8b83b3d032ba04284dee3d23662
  static void vrend_pause_render_condition(struct vrend_context *ctx, bool pause);
  static void vrend_update_viewport_state(struct vrend_sub_context *sub_ctx);
  static void vrend_update_scissor_state(struct vrend_sub_context *sub_ctx);
-@@ -8237,6 +8300,8 @@ int vrend_renderer_init(const struct vrend_if_cbs *cbs, uint32_t flags)
+@@ -8276,6 +8339,8 @@ int vrend_renderer_init(const struct vrend_if_cbs *cbs, uint32_t flags)
     list_inithead(&vrend_state.fence_list);
     list_inithead(&vrend_state.fence_wait_list);
     list_inithead(&vrend_state.waiting_query_list);
@@ -229,7 +229,7 @@ index b1ae9ad2f915c02469409a0ad8263bbb19aed7ec..365ce8b83b3d032ba04284dee3d23662
     atomic_store(&vrend_state.has_waiting_queries, false);
  
     /* create 0 context */
-@@ -8555,6 +8620,9 @@ void vrend_destroy_context(struct vrend_context *ctx)
+@@ -8594,6 +8659,9 @@ void vrend_destroy_context(struct vrend_context *ctx)
  {
     bool switch_0 = (ctx == vrend_state.current_ctx);
     struct vrend_context *cur = vrend_state.current_ctx;
@@ -239,15 +239,15 @@ index b1ae9ad2f915c02469409a0ad8263bbb19aed7ec..365ce8b83b3d032ba04284dee3d23662
     if (switch_0) {
        vrend_state.current_ctx = NULL;
        vrend_state.current_hw_ctx = NULL;
-@@ -8628,6 +8696,7 @@ struct vrend_context *vrend_create_context(int id, uint32_t nlen, const char *de
+@@ -8668,6 +8736,7 @@ struct vrend_context *vrend_create_context(int id, uint32_t nlen, const char *de
  
     grctx->ctx_id = id;
  
 +   list_inithead(&grctx->all_head);
     list_inithead(&grctx->sub_ctxs);
     list_inithead(&grctx->vrend_resources);
- 
-@@ -8668,6 +8737,7 @@ struct vrend_context *vrend_create_context(int id, uint32_t nlen, const char *de
+    list_inithead(&grctx->shm_export_dirty);
+@@ -8709,6 +8778,7 @@ struct vrend_context *vrend_create_context(int id, uint32_t nlen, const char *de
        return NULL;
     }
     vrend_renderer_set_sub_ctx(grctx, 0);
@@ -255,7 +255,7 @@ index b1ae9ad2f915c02469409a0ad8263bbb19aed7ec..365ce8b83b3d032ba04284dee3d23662
  
     int glver = get_glsl_version();
     if (glver < 0) {
-@@ -9023,7 +9093,7 @@ static bool vrend_create_pinned_buffer_storage(struct vrend_resource *gr,
+@@ -9064,7 +9134,7 @@ static bool vrend_create_pinned_buffer_storage(struct vrend_resource *gr,
     return true;
  }
  
@@ -264,7 +264,7 @@ index b1ae9ad2f915c02469409a0ad8263bbb19aed7ec..365ce8b83b3d032ba04284dee3d23662
  {
  
     GLbitfield buffer_storage_flags = 0;
-@@ -9043,6 +9113,7 @@ static void vrend_create_buffer(struct vrend_resource *gr, uint32_t width, uint3
+@@ -9084,6 +9154,7 @@ static void vrend_create_buffer(struct vrend_resource *gr, uint32_t width, uint3
     gr->storage_bits |= VREND_STORAGE_GL_BUFFER;
     glGenBuffersARB(1, &gr->gl_id);
     glBindBufferARB(gr->target, gr->gl_id);
@@ -272,7 +272,7 @@ index b1ae9ad2f915c02469409a0ad8263bbb19aed7ec..365ce8b83b3d032ba04284dee3d23662
  
     if (buffer_storage_flags) {
        if (vrend_create_pinned_buffer_storage(gr, width)) {
-@@ -9062,13 +9133,13 @@ static void vrend_create_buffer(struct vrend_resource *gr, uint32_t width, uint3
+@@ -9103,13 +9174,13 @@ static void vrend_create_buffer(struct vrend_resource *gr, uint32_t width, uint3
                                             GBM_FORMAT_R8, GBM_BO_USE_LINEAR);
           if (!bo) {
              virgl_error("Failed to allocate emulated GL buffer backing storage");
@@ -288,7 +288,7 @@ index b1ae9ad2f915c02469409a0ad8263bbb19aed7ec..365ce8b83b3d032ba04284dee3d23662
           }
  
           glCreateMemoryObjectsEXT(1, &memobj);
-@@ -9082,7 +9153,7 @@ static void vrend_create_buffer(struct vrend_resource *gr, uint32_t width, uint3
+@@ -9123,7 +9194,7 @@ static void vrend_create_buffer(struct vrend_resource *gr, uint32_t width, uint3
  #endif
        else {
           virgl_error("Missing buffer storage and interop extensions\n");
@@ -297,7 +297,7 @@ index b1ae9ad2f915c02469409a0ad8263bbb19aed7ec..365ce8b83b3d032ba04284dee3d23662
        }
  
        /* Pinned host pages are ordinary mutable buffer storage. */
-@@ -9093,7 +9164,24 @@ static void vrend_create_buffer(struct vrend_resource *gr, uint32_t width, uint3
+@@ -9134,7 +9205,24 @@ static void vrend_create_buffer(struct vrend_resource *gr, uint32_t width, uint3
     } else
        glBufferData(gr->target, width, NULL, GL_STREAM_DRAW);
  
@@ -322,7 +322,7 @@ index b1ae9ad2f915c02469409a0ad8263bbb19aed7ec..365ce8b83b3d032ba04284dee3d23662
  }
  
  static int
-@@ -9101,6 +9189,7 @@ vrend_resource_alloc_buffer(struct vrend_resource *gr, uint32_t flags)
+@@ -9142,6 +9230,7 @@ vrend_resource_alloc_buffer(struct vrend_resource *gr, uint32_t flags)
  {
     const uint32_t bind = gr->base.bind;
     const uint32_t size = gr->base.width0;
@@ -330,7 +330,7 @@ index b1ae9ad2f915c02469409a0ad8263bbb19aed7ec..365ce8b83b3d032ba04284dee3d23662
  
     if (bind == VIRGL_BIND_CUSTOM) {
        /* use iovec directly when attached */
-@@ -9112,25 +9201,25 @@ vrend_resource_alloc_buffer(struct vrend_resource *gr, uint32_t flags)
+@@ -9153,25 +9242,25 @@ vrend_resource_alloc_buffer(struct vrend_resource *gr, uint32_t flags)
       /* staging buffers only use guest memory -- nothing to do. */
     } else if (bind == VIRGL_BIND_INDEX_BUFFER) {
        gr->target = GL_ELEMENT_ARRAY_BUFFER_ARB;
@@ -363,7 +363,7 @@ index b1ae9ad2f915c02469409a0ad8263bbb19aed7ec..365ce8b83b3d032ba04284dee3d23662
     } else if (bind & VIRGL_BIND_SAMPLER_VIEW) {
        /*
      * On Desktop we use GL_ARB_texture_buffer_object on GLES we use
-@@ -9146,13 +9235,13 @@ vrend_resource_alloc_buffer(struct vrend_resource *gr, uint32_t flags)
+@@ -9187,13 +9276,13 @@ vrend_resource_alloc_buffer(struct vrend_resource *gr, uint32_t flags)
        } else {
           gr->target = GL_PIXEL_PACK_BUFFER_ARB;
        }
@@ -379,7 +379,7 @@ index b1ae9ad2f915c02469409a0ad8263bbb19aed7ec..365ce8b83b3d032ba04284dee3d23662
  }
  
  static inline void
-@@ -9456,6 +9545,7 @@ static int vrend_resource_alloc_texture(struct vrend_resource *gr,
+@@ -9497,6 +9586,7 @@ static int vrend_resource_alloc_texture(struct vrend_resource *gr,
  
     glGenTextures(1, &gr->gl_id);
     glBindTexture(gr->target, gr->gl_id);
@@ -387,7 +387,7 @@ index b1ae9ad2f915c02469409a0ad8263bbb19aed7ec..365ce8b83b3d032ba04284dee3d23662
  
     debug_texture(__func__, gr);
  
-@@ -9573,6 +9663,16 @@ static int vrend_resource_alloc_texture(struct vrend_resource *gr,
+@@ -9614,6 +9704,16 @@ static int vrend_resource_alloc_texture(struct vrend_resource *gr,
        }
     }
  
@@ -404,7 +404,7 @@ index b1ae9ad2f915c02469409a0ad8263bbb19aed7ec..365ce8b83b3d032ba04284dee3d23662
     if (!format_can_texture_storage) {
        glTexParameteri(gr->target, GL_TEXTURE_BASE_LEVEL, 0);
        glTexParameteri(gr->target, GL_TEXTURE_MAX_LEVEL, pr->last_level);
-@@ -9823,13 +9923,17 @@ static bool vrend_resource_zero_texture(struct vrend_resource *gr)
+@@ -9864,13 +9964,17 @@ static bool vrend_resource_zero_texture(struct vrend_resource *gr)
     return true;
  }
  
@@ -425,7 +425,7 @@ index b1ae9ad2f915c02469409a0ad8263bbb19aed7ec..365ce8b83b3d032ba04284dee3d23662
     gr = vrend_resource_create(args);
     if (!gr)
        return NULL;
-@@ -9874,6 +9978,10 @@ vrend_renderer_resource_create(const struct vrend_renderer_resource_create_args
+@@ -9915,6 +10019,10 @@ vrend_renderer_resource_create(const struct vrend_renderer_resource_create_args
     }
  
     if (ret) {
@@ -436,7 +436,7 @@ index b1ae9ad2f915c02469409a0ad8263bbb19aed7ec..365ce8b83b3d032ba04284dee3d23662
        FREE(gr->packed_yuv);
        FREE(gr);
        return NULL;
-@@ -9882,6 +9990,39 @@ vrend_renderer_resource_create(const struct vrend_renderer_resource_create_args
+@@ -9923,6 +10031,39 @@ vrend_renderer_resource_create(const struct vrend_renderer_resource_create_args
     return &gr->base;
  }
  
@@ -476,7 +476,7 @@ index b1ae9ad2f915c02469409a0ad8263bbb19aed7ec..365ce8b83b3d032ba04284dee3d23662
  /* The R8 texture of a planes-only packed YUV image is the 1x1 texture that
   * gives the image a name; the planes hold its pixels. */
  static int vrend_packed_yuv_alloc_name(struct vrend_resource *gr)
-@@ -9916,7 +10057,7 @@ static bool vrend_packed_yuv_make_planes(struct vrend_packed_yuv *yuv)
+@@ -9957,7 +10098,7 @@ static bool vrend_packed_yuv_make_planes(struct vrend_packed_yuv *yuv)
        };
  
        yuv->plane[plane] = (struct vrend_resource *)
@@ -485,7 +485,7 @@ index b1ae9ad2f915c02469409a0ad8263bbb19aed7ec..365ce8b83b3d032ba04284dee3d23662
        if (!yuv->plane[plane]) {
           while (plane--)
              vrend_resource_reference(&yuv->plane[plane], NULL);
-@@ -10304,6 +10445,7 @@ void vrend_resource_sync_shm_import(struct vrend_resource *res)
+@@ -10345,6 +10486,7 @@ void vrend_resource_sync_shm_import(struct vrend_resource *res)
  
  void vrend_renderer_resource_destroy(struct vrend_resource *res)
  {
@@ -493,7 +493,7 @@ index b1ae9ad2f915c02469409a0ad8263bbb19aed7ec..365ce8b83b3d032ba04284dee3d23662
     if (res->packed_yuv) {
        for (unsigned i = 0; i < ARRAY_SIZE(res->packed_yuv->plane); i++)
           vrend_resource_reference(&res->packed_yuv->plane[i], NULL);
-@@ -13456,6 +13598,109 @@ void vrend_renderer_host_context_trim(void)
+@@ -13510,6 +13652,109 @@ void vrend_renderer_host_context_trim(void)
     vrend_renderer_context_trim(vrend_state.ctx0);
  }
  
@@ -603,7 +603,7 @@ index b1ae9ad2f915c02469409a0ad8263bbb19aed7ec..365ce8b83b3d032ba04284dee3d23662
  static void vrend_finish_context_switch(struct vrend_context *ctx)
  {
     if (ctx->ctx_switch_pending == false)
-@@ -15221,9 +15466,19 @@ int vrend_renderer_pipe_resource_create(struct vrend_context *ctx, uint32_t blob
+@@ -15280,9 +15525,19 @@ int vrend_renderer_pipe_resource_create(struct vrend_context *ctx, uint32_t blob
                                          const struct vrend_renderer_resource_create_args *args)
  {
     struct vrend_resource *res;
@@ -626,7 +626,7 @@ index b1ae9ad2f915c02469409a0ad8263bbb19aed7ec..365ce8b83b3d032ba04284dee3d23662
  
     res->blob_id = blob_id;
     list_addtail(&res->head, &ctx->vrend_resources);
-@@ -15254,7 +15509,8 @@ bool vrend_blob_pipe_covers(struct vrend_context *ctx, uint64_t blob_id,
+@@ -15313,7 +15568,8 @@ bool vrend_blob_pipe_covers(struct vrend_context *ctx, uint64_t blob_id,
     return true;
  }
  
@@ -636,7 +636,7 @@ index b1ae9ad2f915c02469409a0ad8263bbb19aed7ec..365ce8b83b3d032ba04284dee3d23662
  {
     uint32_t id = (uint32_t)blob_id;
  
-@@ -15268,6 +15524,22 @@ struct pipe_resource *vrend_get_blob_pipe(struct vrend_context *ctx, uint64_t bl
+@@ -15327,6 +15583,22 @@ struct pipe_resource *vrend_get_blob_pipe(struct vrend_context *ctx, uint64_t bl
        return &res->base;
     }
  
@@ -660,10 +660,10 @@ index b1ae9ad2f915c02469409a0ad8263bbb19aed7ec..365ce8b83b3d032ba04284dee3d23662
  }
  
 diff --git a/src/vrend/vrend_renderer.h b/src/vrend/vrend_renderer.h
-index 07d80e63002b023266dbaa358c5076c057313eea..8b0e723e9f723fa44f7f99ac7a7a550c82380ab5 100644
+index f11905673e90056c1d5a70fa06d0540f41fae9bd..396541d2ec0f1f8200fd1f0ce0ddd4c9ce4c7580 100644
 --- a/src/vrend/vrend_renderer.h
 +++ b/src/vrend/vrend_renderer.h
-@@ -254,6 +254,15 @@ struct vrend_if_cbs {
+@@ -256,6 +256,15 @@ struct vrend_if_cbs {
     virgl_gl_context (*create_gl_context_surfaceless)(int scanout, struct virgl_gl_ctx_param *params);
     void (*destroy_gl_context_surfaceless)(virgl_gl_context ctx);
     int (*make_current_surfaceless)(virgl_gl_context ctx);
@@ -679,7 +679,7 @@ index 07d80e63002b023266dbaa358c5076c057313eea..8b0e723e9f723fa44f7f99ac7a7a550c
  };
  
  #define VREND_USE_THREAD_SYNC (1 << 0)
-@@ -352,9 +361,13 @@ struct vrend_renderer_resource_set_type_args {
+@@ -354,9 +363,13 @@ struct vrend_renderer_resource_set_type_args {
     uint32_t plane_offsets[VIRGL_GBM_MAX_PLANES];
  };
  
@@ -694,7 +694,7 @@ index 07d80e63002b023266dbaa358c5076c057313eea..8b0e723e9f723fa44f7f99ac7a7a550c
  
  int vrend_create_surface(struct vrend_context *ctx, uint32_t handle,
                           struct vrend_resource *res,
-@@ -702,7 +715,11 @@ vrend_renderer_pipe_resource_create(struct vrend_context *ctx, uint32_t blob_id,
+@@ -704,7 +717,11 @@ vrend_renderer_pipe_resource_create(struct vrend_context *ctx, uint32_t blob_id,
  bool vrend_blob_pipe_covers(struct vrend_context *ctx, uint64_t blob_id,
                              uint64_t blob_size);
  
@@ -708,7 +708,7 @@ index 07d80e63002b023266dbaa358c5076c057313eea..8b0e723e9f723fa44f7f99ac7a7a550c
  int
  vrend_renderer_pipe_resource_set_type(struct vrend_context *ctx,
 diff --git a/src/vrend/vrend_winsys_egl.c b/src/vrend/vrend_winsys_egl.c
-index eaaba2840b343f4a6624a2003f290f24aa585ff1..de533ced0543f0719594425e5c381e47c885c81e 100644
+index e453e47a6af0fa022c202e6d4ab9a70f83ebba1a..ebccdade4f285c6ddebbfc80e2fed240726017fb 100644
 --- a/src/vrend/vrend_winsys_egl.c
 +++ b/src/vrend/vrend_winsys_egl.c
 @@ -956,6 +956,26 @@ bool virgl_egl_trim_context(struct virgl_egl *egl)
@@ -739,7 +739,7 @@ index eaaba2840b343f4a6624a2003f290f24aa585ff1..de533ced0543f0719594425e5c381e47
  {
     return has_bit(egl->extension_bits, EGL_MESA_IMAGE_HOST_POINTER);
 diff --git a/src/vrend/vrend_winsys_egl.h b/src/vrend/vrend_winsys_egl.h
-index 1d5ef95f99008216aadc31b8686ce4314798cf2e..f155198abb4c8a55c6ac9d2b8c2dd27f70c47857 100644
+index ecda57e0b4ace4ad17ca90942a0634e59cda7373..cb8caba713a674897363c450b84f41ef08452701 100644
 --- a/src/vrend/vrend_winsys_egl.h
 +++ b/src/vrend/vrend_winsys_egl.h
 @@ -87,6 +87,7 @@ void *virgl_egl_aux_plane_image_from_gbm_bo(struct virgl_egl *egl, struct gbm_bo

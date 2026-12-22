@@ -40,7 +40,9 @@ PROVENANCE = "inventory/provenance.json"
 COPYRIGHTS = "inventory/copyrights.tar.gz"
 PACKAGE_HEADER = "package\tversion\tarchitecture"
 LICENCE_HEADER = PACKAGE_HEADER + "\tlicences\tnotice_sha256"
-IMAGE_PROGRAMS = ("kernarium-screen", "uml-va-v4l2", "kernarium-gamepad")
+IMAGE_PROGRAMS = ("uml-va-v4l2", "kernarium-gamepad")
+# A program an earlier image carried: its row is accepted when the inventory has it, and wanted only then.
+LEGACY_IMAGE_PROGRAMS = ("kernarium-screen",)
 INSTALLER_ROW = "steam-client-installer"
 CLIENT_DOWNLOAD_NOTICE = "Steam is downloaded from Valve at first start under Valve’s terms."
 LICENCE_NAMES = "scripts/deckarium-image-licence-names.tsv"
@@ -63,9 +65,10 @@ SOFTFLOAT = "include/SoftFloat-3e/softfloat.h"
 FEX = NOTICE_DIR + "fex/LICENSE"
 CEPHES = NOTICE_DIR + "fex/cephes-LICENSE"
 
-# These are the row identifiers for the non-dpkg outputs of build.sh. The
-# Deckarium files row covers the overlay and Deckarium's own built programs.
-# The Vulkan importer installs its own Mesa and Vulkan Loader outside dpkg.
+# These are the row identifiers for the outputs of build.sh that no package
+# database lists. The Deckarium files row covers the overlay and Deckarium's own
+# built programs. The Vulkan importer installs its own Mesa and Vulkan Loader
+# beside the distribution's packages of the same names.
 GRAPHICS_ROWS = {"mesa": "mesa", "vulkan-loader": "vulkan_loader"}
 MAIL_TRANSPORT_FIELDS = frozenset(
     {
@@ -282,7 +285,7 @@ def named_licence(expression: str, licences: set[str], exceptions: set[tuple[str
 
 
 def package_name(value: str) -> str:
-    if not re.fullmatch(r"[a-z0-9][a-z0-9+.-]*", value):
+    if not image_release.PACKAGE_NAME_RE.fullmatch(value):
         raise ack.Problem(f"invalid x86-64 package name {value!r}")
     return value
 
@@ -311,7 +314,7 @@ def installed_packages(data: bytes, schema4: bool) -> dict[tuple[str, str], str]
         arch = fields[2] if schema4 else ""
         # Legacy dpkg-query binary:Package can append :amd64 for Multi-Arch.
         name = package_name(package if schema4 else package.removesuffix(":amd64"))
-        if schema4 and not re.fullmatch(r"[a-z0-9][a-z0-9-]*", arch):
+        if schema4 and not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", arch):
             raise ack.Problem(f"{PACKAGES}: invalid installed architecture {arch!r}")
         key = name, arch
         if key in packages:
@@ -341,13 +344,13 @@ def image_graphics(manifest: dict, location: Path) -> dict:
 
 
 def image_component_versions(
-    manifest: dict, graphics: dict, has_notice_archive: bool
+    manifest: dict, graphics: dict, has_notice_archive: bool, legacy: frozenset[str] = frozenset()
 ) -> dict[str, str | None]:
     versions = {"deckarium-image-files": "-"}
-    if manifest["schema_version"] < image_release.SCHEMA_VERSION:
+    if manifest["schema_version"] < image_release.NO_INSTALLER_SCHEMA:
         versions[INSTALLER_ROW] = manifest["installer"]["manifest_version"]
     if has_notice_archive:
-        versions.update(dict.fromkeys(IMAGE_PROGRAMS, "-"))
+        versions.update(dict.fromkeys((*IMAGE_PROGRAMS, *sorted(legacy)), "-"))
     for name, key in GRAPHICS_ROWS.items():
         version = graphics.get(key, {}).get("release")
         if version is not None and (not isinstance(version, str) or not version.strip()):
@@ -369,7 +372,7 @@ def copyright_notices(manifest: dict, location: Path, rows: list[list[str]]) -> 
     if manifest["schema_version"] == image_release.LICENCE_ARCHIVE_SCHEMA:
         pending = [row[0] for row in rows if pending_installer(row)]
     if manifest.get("pending_licences", []) != pending:
-        raise ack.Problem(f"{INVENTORY}: pending installer row differs from the manifest")
+        raise ack.Problem(f"{INVENTORY}: the pending licences differ from the manifest's")
     remaining = {row[4] for row in rows if not (pending and pending_installer(row))}
     if any(not re.fullmatch(r"[0-9a-f]{64}", digest) for digest in remaining):
         raise ack.Problem(f"{INVENTORY}: invalid notice SHA-256")
@@ -404,6 +407,11 @@ def graphics_notice_problem(name: str, graphics: dict, terms: str, checksum: str
     return None
 
 
+def legacy_programs(rows: list[list[str]]) -> frozenset[str]:
+    """The earlier image's programs this inventory still lists: the only ones it is held to."""
+    return frozenset(row[0] for row in rows if row[0] in LEGACY_IMAGE_PROGRAMS)
+
+
 def read_inventory(repo: Path, manifest: dict, location: Path) -> ImageInventory:
     schema = manifest["schema_version"]
     if schema not in image_release.SUPPORTED_SCHEMAS:
@@ -415,7 +423,6 @@ def read_inventory(repo: Path, manifest: dict, location: Path) -> ImageInventory
         authenticated_payload(manifest, location, PACKAGES)[0], has_notice_archive
     )
     graphics = image_graphics(manifest, location)
-    versions = image_component_versions(manifest, graphics, has_notice_archive)
     licences, exceptions = licence_names(repo, schema4=has_notice_archive)
     rows = tsv_rows(
         contents,
@@ -423,8 +430,11 @@ def read_inventory(repo: Path, manifest: dict, location: Path) -> ImageInventory
         5 if has_notice_archive else 3,
         LICENCE_HEADER if has_notice_archive else "package\tversion\tlicences",
     )
+    versions = image_component_versions(
+        manifest, graphics, has_notice_archive, legacy_programs(rows)
+    )
 
-    if schema == image_release.SCHEMA_VERSION and any(row[0] == INSTALLER_ROW for row in rows):
+    if schema >= image_release.NO_INSTALLER_SCHEMA and any(row[0] == INSTALLER_ROW for row in rows):
         raise ack.Problem(f"{INVENTORY}: current image carries an installer licence row")
     copyrights = copyright_notices(manifest, location, rows) if has_notice_archive else {}
     missing_packages = packages.copy()
@@ -519,7 +529,7 @@ def read_inventory(repo: Path, manifest: dict, location: Path) -> ImageInventory
     # An image inventory has individual package holders and terms. The
     # aggregate project has no single holder.
     texts = sorted(notices, key=lambda notice: notice["title"])
-    if schema == image_release.SCHEMA_VERSION:
+    if schema >= image_release.NO_INSTALLER_SCHEMA:
         texts.insert(0, {"text": CLIENT_DOWNLOAD_NOTICE})
     project = ack.project_entry(
         id=IMAGE_PROJECT,

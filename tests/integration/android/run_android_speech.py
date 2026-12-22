@@ -948,6 +948,7 @@ def boot(
             "--engine",
             "gadgets",
             *(["--root"] if root else []),
+            f"--launcher-argument={guest_tools.console_argument(private)}",
         ]
     )
     emulator = boot_android.resolve_executable(launch.emulator)
@@ -978,7 +979,7 @@ def boot(
             process,
             log,
             private / "unused-video.log",
-            guest_tools.Console(private / f"uml-kern{process.pid}", private),
+            guest_tools.Console(private),
         )
         with GuestLog(guest, private / f"{attempt}-logcat.log").capture(
             drain=not root

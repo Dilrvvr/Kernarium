@@ -206,6 +206,24 @@ Applied apply(const Guard& guard, bool activate) noexcept
     }
 }
 
+/* A client that was not given the session took its need back. The category
+ * the acquire set for it (play-and-record, for a microphone that then did not
+ * open) is not what the clients that remain need: they get theirs again, and
+ * nothing is activated. */
+void restoreCategory() noexcept
+{
+    if (!anyNeeds())
+        return;
+    @try {
+        AVAudioSession* session = [AVAudioSession sharedInstance];
+        const CategoryPlan wanted = categoryPlan(captureNeeds(), !bluetoothRefused);
+        NSError* error = nil;
+        if (!holds(session, wanted))
+            (void)setCategory(session, wanted, &error);
+    } @catch (NSException*) {
+    }
+}
+
 } // namespace
 
 bool otherAudioPlaying() noexcept
@@ -233,11 +251,13 @@ Acquired acquire(Client client, Guard guard) noexcept
         return Acquired::activated;
     case Applied::superseded:
         needed = before;
+        restoreCategory();
         return Acquired::superseded;
     case Applied::failed:
         break;
     }
     needed = before;
+    restoreCategory();
     return Acquired::refused;
 }
 

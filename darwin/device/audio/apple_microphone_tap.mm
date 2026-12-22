@@ -20,12 +20,11 @@ MicrophoneTap::MicrophoneTap(AVAudioConverter* converter, AVAudioPCMBuffer* conv
     [converter_ reset];
 }
 
-void MicrophoneTap::receive(AVAudioPCMBuffer* buffer, AVAudioTime* when)
-{
+void MicrophoneTap::receive(AVAudioPCMBuffer* buffer, AVAudioTime* when, bool afterDrop) {
     // The recording's epoch and boundary as this buffer reaches the tap: a recording that begins while the buffer is
     // converted drops it at the write (CaptureRing::restart).
     const std::uint64_t epoch = ring_.epoch();
-    if (!started_ || epoch != epoch_) {
+    if (!started_ || epoch != epoch_ || afterDrop) {
         const std::uint64_t boundary = ring_.boundaryNanoseconds();
         std::uint64_t captured = 0;
         if (when != nil && when.hostTimeValid)

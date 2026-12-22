@@ -39,6 +39,7 @@ probe = runner.probe
 binary_xml = probe.binary_xml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import jdk_requirement  # noqa: E402
 from test_oldapp_runner import Dex  # noqa: E402  (the independent DEX reader of the old-application runner's test)
 
 ACC_STATIC, ACC_NATIVE, ACC_PUBLIC = 0x8, 0x100, 0x1
@@ -125,8 +126,7 @@ class ProbePackageTests(unittest.TestCase):
         self.assertEqual(probe.component(), f"{probe.PACKAGE}/{probe.RECEIVER}")
 
     def test_the_package_holds_the_code_and_one_32_bit_library(self) -> None:
-        if shutil.which("jarsigner") is None or shutil.which("keytool") is None:
-            self.skipTest("no JDK to sign the package")
+        jdk_requirement.find_jdk()
         with tempfile.TemporaryDirectory(prefix="getdents-test-") as scratch_name:
             scratch = Path(scratch_name)
             library = scratch / "libkgetdentsprobe.so"

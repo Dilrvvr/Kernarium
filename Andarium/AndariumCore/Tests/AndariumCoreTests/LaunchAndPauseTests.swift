@@ -222,6 +222,8 @@ private final class FakeEffects: PauseEffects {
     var holdTakes: TimeInterval = 0
     /// What the write-back was given to wait until, in turn.
     var quiesceDeadlines: [DispatchTime?] = []
+    /// What the host's settle for the termination was given to wait until.
+    var hostSettleDeadlines: [DispatchTime?] = []
 
     func holdGuestGPU() {
         if holdTakes > 0 { Thread.sleep(forTimeInterval: holdTakes) }
@@ -234,6 +236,10 @@ private final class FakeEffects: PauseEffects {
     func quiesceGuest(reason: String, until deadline: DispatchTime?) {
         calls.append("quiesce(\(reason),\(deadline == nil ? "nowait" : "wait"))")
         quiesceDeadlines.append(deadline)
+    }
+    func settleHostForTermination(until deadline: DispatchTime?) {
+        calls.append("settle-host(\(deadline == nil ? "nowait" : "wait"))")
+        hostSettleDeadlines.append(deadline)
     }
     func resumeGuest(finished: @escaping @MainActor () -> Void) {
         calls.append("resume")
@@ -512,7 +518,9 @@ struct PauseControllerTests {
         controller.didEnterBackground()
         controller.willTerminate()
         #expect(!FileManager.default.fileExists(atPath: marker.url.path))
-        #expect(effects.calls == ["hold", "quiesce(background,wait)"])
+        // The guest was quiesced when the application left; the host's GPU and
+        // video work is settled for the end all the same.
+        #expect(effects.calls == ["hold", "quiesce(background,wait)", "settle-host(wait)"])
 
         let (second, secondEffects, _) = try makeController()
         second.guestDidStart()
@@ -863,15 +871,20 @@ struct PauseControllerTests {
         #expect(controller.beginSpacePause())
     }
 
-    @Test func terminatingWhilePausedForSpaceWritesNothingMore() async throws {
+    @Test func terminatingWhilePausedForSpaceWritesNothingMoreAndSettlesTheHost() async throws {
         let (controller, effects, marker) = try makeController()
         effects.readings = Self.still
         controller.guestDidStart()
         controller.beginSpacePause()
         _ = await controller.settleSpacePause()
         effects.calls.removeAll()
+        effects.hostSettleDeadlines.removeAll()
         controller.willTerminate()
-        #expect(effects.calls.isEmpty)
+        // The guest's RAM is not written to a device short of space, and the
+        // host's GPU and video work is settled within the edge's wait.
+        #expect(effects.calls == ["settle-host(wait)"])
+        #expect(effects.hostSettleDeadlines.count == 1)
+        #expect(effects.hostSettleDeadlines.first.flatMap { $0 } != nil)
         #expect(!FileManager.default.fileExists(atPath: marker.url.path))
     }
 

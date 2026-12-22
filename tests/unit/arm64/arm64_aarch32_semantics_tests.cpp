@@ -6,6 +6,8 @@
  * the exclusive monitor, the IT state of the single-instruction entry, the
  * events, the library-exit counters and the coverage predicate.
  */
+#include "aarch32_conditional_undefined_words.hpp"
+#include "aarch32_msr_endian_trap.hpp"
 #include "cpu/arm64/aarch32/decode.hpp"
 #include "cpu/arm64/aarch32/guest_key.hpp"
 #include "cpu/arm64/aarch32/semantics.hpp"
@@ -14,6 +16,7 @@
 
 #include <array>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -27,6 +30,8 @@ using ::uml::memory::MemoryAccess;
 using ::uml::testing::require;
 using namespace ::uml::cpu::arm64;
 using namespace ::uml::cpu::arm64::aarch32;
+namespace conditional = ::uml::emulator::tests::a32_conditional;
+namespace msr_trap = ::uml::emulator::tests::a32_msr_trap;
 
 constexpr std::uint32_t page = DARWIN_UML_GUEST_PAGE_SIZE;
 constexpr std::uint32_t code_base = 0x1000'0000;
@@ -277,6 +282,89 @@ void test_events()
 	require(result.event == StepEvent::memory_fault && result.access == MemoryAccess::execute &&
 			result.fault_address == data_base && f.pc() == data_base,
 		"an unfetchable PC faults for execute at the PC");
+}
+
+/* What the library does with a conditional undefined word under a failing
+ * and a passing condition, for each decode reason: it reports the undefined
+ * event at the word on all of them, with the IT block not advanced, as the JIT
+ * and the gadget engine do (the one table:
+ * aarch32_conditional_undefined_words.hpp). The profile is the bare one, so
+ * the feature words are undefined. */
+void test_undefined_words_ignore_their_condition()
+{
+	Fixture f;
+	for (const auto &entry : conditional::words) {
+		for (const bool pass : {false, true}) {
+			f.cpu.nzcv = pass ? 0x4000'0000 : 0;
+			StepResult result;
+			if (entry.isa == conditional::Isa::t16) {
+				f.cpu.a32_itstate = 0x08; /* IT EQ, one slot */
+				result = f.step_t32({static_cast<std::uint16_t>(entry.word)});
+			} else if (conditional::thumb(entry)) {
+				f.cpu.a32_itstate = 0x08;
+				result = f.step_t32({static_cast<std::uint16_t>(entry.word >> 16),
+					static_cast<std::uint16_t>(entry.word)});
+			} else {
+				f.cpu.a32_itstate = 0;
+				result = f.step_a32_word(entry.word);
+			}
+			if (result.event != StepEvent::undefined || f.pc() != code_base ||
+			    f.cpu.a32_itstate != (conditional::thumb(entry) ? 0x08 : 0)) {
+				std::fprintf(stderr, "%s (condition %s): event %d\n", entry.name,
+					pass ? "passes" : "fails", static_cast<int>(result.event));
+				require(false, "an undefined word is undefined whatever its condition");
+			}
+		}
+	}
+	f.cpu.a32_itstate = 0;
+}
+
+/* The whole state of the undefined event that bit 9 of an MSR's x field
+ * takes, as the JIT and the gadget engine leave it at their exit: the PC at
+ * the MSR, the ITSTATE it sees, the instructions before it retired, and the
+ * flags and registers untouched (the one table and check:
+ * aarch32_msr_endian_trap.hpp). The library has no whole-program entry, so the
+ * rows run by single steps from the first instruction and from the MSR, and
+ * one that does not trap runs to its SVC. */
+void test_msr_endian_trap()
+{
+	for (const auto &row : msr_trap::rows) {
+		for (const auto run : {msr_trap::Run::whole, msr_trap::Run::at_the_msr}) {
+			if (run == msr_trap::Run::at_the_msr && !row.traps)
+				continue;
+			Fixture f;
+			for (std::uint32_t index = 0; index < row.count; ++index) {
+				if (row.thumb)
+					f.machine.put(code_base + 2 * index,
+						static_cast<std::uint16_t>(row.unit[index]));
+				else
+					f.machine.put(code_base + 4 * index, row.unit[index]);
+			}
+			if (row.thumb)
+				f.machine.put(code_base + msr_trap::size(row),
+					static_cast<std::uint16_t>(msr_trap::svc(row)));
+			else
+				f.machine.put(code_base + msr_trap::size(row), msr_trap::svc(row));
+			f.cpu = msr_trap::initial_state(row, run, code_base);
+			std::size_t retired = 0;
+			StepResult result;
+			for (unsigned steps = 0; steps < 16; ++steps) {
+				result = step_a32(f.cpu, f.machine, f.profile);
+				if (result.event != StepEvent::retired)
+					break;
+				++retired;
+			}
+			/* The engines count the SVC they exit at as retired. */
+			msr_trap::Outcome outcome{::uml::cpu::ExitReason::fatal, retired};
+			if (result.event == StepEvent::undefined)
+				outcome.reason = ::uml::cpu::ExitReason::illegal_instruction;
+			else if (result.event == StepEvent::supervisor_call)
+				outcome = {::uml::cpu::ExitReason::system_call, retired + 1};
+			require(msr_trap::run_ended_as_it_must(
+					row, run, outcome, f.cpu, code_base, "semantic library"),
+				"an MSR that traps on bit 9 leaves the whole fault state");
+		}
+	}
 }
 
 void test_it_state()
@@ -569,24 +657,21 @@ void test_branches_and_stack()
 void test_it_udf()
 {
 	Fixture f;
-	/* A UDF in an IT block whose condition fails is a retired NOP; one
-	 * that passes is undefined at its own ITSTATE. */
-	f.machine.put(code_base, std::uint16_t{0xbf08}); /* it eq */
-	f.machine.put(code_base + 2, std::uint16_t{0xde01}); /* udf #1 */
-	f.cpu.nzcv = 0;
-	f.set_pc(code_base, true);
-	auto result = step_a32(f.cpu, f.machine, f.profile);
-	require(result.event == StepEvent::retired, "IT");
-	result = step_a32(f.cpu, f.machine, f.profile);
-	require(result.event == StepEvent::retired && f.cpu.a32_itstate == 0 && f.pc() == code_base + 4,
-		"a failed UDF retires and ends the block");
-	f.cpu.nzcv = 0x4000'0000;
-	f.set_pc(code_base, true);
-	f.cpu.a32_itstate = 0;
-	(void)step_a32(f.cpu, f.machine, f.profile);
-	result = step_a32(f.cpu, f.machine, f.profile);
-	require(result.event == StepEvent::undefined && f.cpu.a32_itstate == 0x08 && f.pc() == code_base + 2,
-		"a UDF that passes is undefined at its own ITSTATE");
+	/* A UDF in an IT block is undefined at its own ITSTATE whether the
+	 * block's condition passes or fails, as on a Cortex-A72. */
+	for (const std::uint32_t nzcv : {0U, 0x4000'0000U}) {
+		f.machine.put(code_base, std::uint16_t{0xbf08}); /* it eq */
+		f.machine.put(code_base + 2, std::uint16_t{0xde01}); /* udf #1 */
+		f.cpu.nzcv = nzcv;
+		f.cpu.a32_itstate = 0;
+		f.set_pc(code_base, true);
+		auto result = step_a32(f.cpu, f.machine, f.profile);
+		require(result.event == StepEvent::retired, "IT");
+		result = step_a32(f.cpu, f.machine, f.profile);
+		require(result.event == StepEvent::undefined && f.cpu.a32_itstate == 0x08 &&
+				f.pc() == code_base + 2,
+			"a UDF is undefined at its own ITSTATE whatever the condition");
+	}
 }
 
 void test_vector_memory()
@@ -905,6 +990,57 @@ void test_system()
 	result = f.step_a32_word(0xee070fba);
 	require(result.event == StepEvent::undefined && f.pc() == code_base,
 		"the CP15 barrier is undefined when disabled");
+
+	/* The x field of a register MSR sets the endianness from the register's
+	 * bit 9, which the core takes at run time: clear it has no effect, set it
+	 * is undefined. The f field and the immediate form are not checked. */
+	f.cpu.nzcv = 0x6000'0000;
+	f.cpu.registers[1] = 0;
+	result = f.step_a32_word(0xe122f001); /* msr cpsr_x, r1 */
+	require(result.event == StepEvent::retired && f.cpu.nzcv == 0x6000'0000,
+		"MSR with the x field and bit 9 clear has no effect");
+	f.cpu.registers[1] = 0x0000'0200;
+	for (const std::uint32_t word : {0xe122f001U, 0xe12af001U, 0xe12ff001U}) {
+		result = f.step_a32_word(word);
+		require(result.event == StepEvent::undefined && f.pc() == code_base &&
+				f.cpu.nzcv == 0x6000'0000,
+			"MSR with the x field and bit 9 set is undefined");
+	}
+	result = f.step_a32_word(0xe128f001); /* msr cpsr_f, r1 */
+	require(result.event == StepEvent::retired && f.cpu.nzcv == 0,
+		"MSR without the x field ignores bit 9");
+	f.cpu.nzcv = 0;
+	result = f.step_a32_word(0x0122f001); /* msreq cpsr_x, r1, Z clear */
+	require(result.event == StepEvent::retired, "a failed condition skips the bit 9 check");
+	f.cpu.nzcv = 0x4000'0000;
+	result = f.step_a32_word(0x0122f001);
+	require(result.event == StepEvent::undefined, "a passed condition takes the bit 9 check");
+	result = f.step_t32({0xf381, 0x8200}); /* msr cpsr_x, r1 */
+	require(result.event == StepEvent::undefined && f.pc() == code_base,
+		"T32 MSR with the x field and bit 9 set is undefined");
+	f.cpu.registers[1] = 0;
+	result = f.step_t32({0xf381, 0x8200});
+	require(result.event == StepEvent::retired, "T32 MSR with bit 9 clear has no effect");
+
+	/* A read of TPIDRURO, TPIDRURW, CNTFRQ or PMUSERENR into the PC leaves
+	 * the flags alone, while JIDR sets them from the value. */
+	for (const std::uint32_t word : {0xee1dff70U, 0xee1dff50U, 0xee1eff10U, 0xee19ff1eU}) {
+		f.cpu.nzcv = 0x6000'0000;
+		result = f.step_a32_word(word);
+		require(result.event == StepEvent::retired && f.cpu.nzcv == 0x6000'0000 &&
+				f.pc() == code_base + 4,
+			"an MRC into the PC that the core ignores leaves the flags");
+		f.cpu.nzcv = 0x6000'0000;
+		result = f.step_t32({static_cast<std::uint16_t>(word >> 16),
+				     static_cast<std::uint16_t>(word)});
+		require(result.event == StepEvent::retired && f.cpu.nzcv == 0x6000'0000 &&
+				f.pc() == code_base + 4,
+			"the T32 form leaves the flags");
+	}
+	f.cpu.nzcv = 0x6000'0000;
+	result = f.step_a32_word(0xeef0fe10); /* mrc p14, 7, pc, c0, c0, 0 */
+	require(result.event == StepEvent::retired && f.cpu.nzcv == 0,
+		"JIDR into the PC sets the flags from the value");
 }
 
 void test_counters()
@@ -1295,6 +1431,8 @@ int main()
 {
 	test_coverage();
 	test_events();
+	test_undefined_words_ignore_their_condition();
+	test_msr_endian_trap();
 	test_it_state();
 	test_load_multiple_writes_last();
 	test_store_multiple_partial();

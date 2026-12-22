@@ -28,10 +28,10 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  1 file changed, 22 insertions(+), 2 deletions(-)
 
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index 4362b457638ec5b7d8744a65e69828fe7d89a4bf..6a396bbf19391e34c6e015ab8a021eef7d22852e 100644
+index 8885e8c0758de78d7ccdaaa30aa5a687c063d8aa..7f80537a4a5a82222650f66fb487ee69f94e086a 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
-@@ -971,6 +971,27 @@ static inline bool vrend_format_is_ds(enum virgl_formats format)
+@@ -976,6 +976,27 @@ static inline bool vrend_format_is_ds(enum virgl_formats format)
     return tex_conv_table[format].bindings & VIRGL_BIND_DEPTH_STENCIL;
  }
  
@@ -59,7 +59,7 @@ index 4362b457638ec5b7d8744a65e69828fe7d89a4bf..6a396bbf19391e34c6e015ab8a021eef
  static inline bool vrend_format_can_scanout(enum virgl_formats format)
  {
  #if defined(HAVE_EPOXY_EGL_H) && defined(ENABLE_GBM_ALLOCATION)
-@@ -983,8 +1004,7 @@ static inline bool vrend_format_can_scanout(enum virgl_formats format)
+@@ -988,8 +1009,7 @@ static inline bool vrend_format_can_scanout(enum virgl_formats format)
  
     return gbm_device_is_format_supported(gbm->device, gbm_format, GBM_BO_USE_SCANOUT);
  #else

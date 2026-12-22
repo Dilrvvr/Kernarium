@@ -912,19 +912,12 @@ class ConfigurationTest(unittest.TestCase):
 
 
 class ConsoleTest(unittest.TestCase):
-    def test_the_socket_is_the_one_the_guest_made(self) -> None:
+    def test_a_guest_that_listens_nowhere_is_a_failure(self) -> None:
         with tempfile.TemporaryDirectory() as scratch_name:
-            scratch = pathlib.Path(scratch_name)
-            console = runner.Console(scratch)
-            with self.assertRaises(Failure):
-                console.socket_path()
-            (scratch / "uml-kern123").mkdir()
-            (scratch / "uml-kern123" / "mconsole").touch()
-            self.assertEqual(console.socket_path(), scratch / "uml-kern123" / "mconsole")
-            (scratch / "uml-kern456").mkdir()
-            (scratch / "uml-kern456" / "mconsole").touch()
-            with self.assertRaises(Failure):
-                console.socket_path()
+            console = runner.Console(pathlib.Path(scratch_name))
+            with self.assertRaises(Failure) as failure:
+                console.exchange("suspend")
+            self.assertIn("mconsole suspend", str(failure.exception))
 
     def test_a_busy_guest_is_asked_again_and_other_errors_are_failures(self) -> None:
         console = runner.Console(pathlib.Path("."))

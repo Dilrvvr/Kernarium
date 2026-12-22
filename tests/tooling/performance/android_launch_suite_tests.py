@@ -257,7 +257,8 @@ def test_default_cpus(suite) -> None:
 
 
 def test_guest_is_provisioned_unless_the_wizard_is_kept(suite) -> None:
-    """The launcher provisions the guest after its boot (--provision)."""
+    """The launcher provisions the guest after its boot (--provision), and
+    gets the memory asked for."""
     for extra, provisioned in (([], True), (["--keep-setup-wizard"], False)):
         with tempfile.TemporaryDirectory() as directory:
             output = pathlib.Path(directory) / "launches.jsonl"
@@ -273,6 +274,8 @@ def test_guest_is_provisioned_unless_the_wizard_is_kept(suite) -> None:
                 "work",
                 "--output",
                 str(output),
+                "--memory",
+                "6G",
                 *extra,
             ]
             seen = []
@@ -290,6 +293,10 @@ def test_guest_is_provisioned_unless_the_wizard_is_kept(suite) -> None:
                 ("--provision" in command) == provisioned,
                 f"{command} with {extra}: --provision should be "
                 f"{'present' if provisioned else 'absent'}",
+            )
+            check(
+                command[command.index("--memory") + 1] == "6G",
+                f"{command}: the guest memory asked for was not passed on",
             )
 
 
@@ -348,6 +355,11 @@ def test_the_console_is_read_from_the_capture_the_run_holds(suite) -> None:
             guest.console_lost is None and guest.final == (RESTARTED, None),
             f"the capture of an undisturbed run was lost: {guest.final} {guest.console_lost}",
         )
+
+
+def test_the_guest_has_4_gib_unless_asked_otherwise(suite) -> None:
+    arguments = suite.build_parser().parse_args(["--console", "console.log"])
+    check(arguments.memory == "4G", f"the default guest memory is {arguments.memory}")
 
 
 def run_launch_suite(
@@ -1235,6 +1247,7 @@ def main() -> int:
     test_summary(suite)
     test_scenarios(suite)
     test_default_cpus(suite)
+    test_the_guest_has_4_gib_unless_asked_otherwise(suite)
     test_guest_is_provisioned_unless_the_wizard_is_kept(suite)
     test_power_off_kills_a_stubborn_launcher(suite)
     test_the_console_is_read_from_the_capture_the_run_holds(suite)

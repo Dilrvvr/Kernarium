@@ -18,12 +18,43 @@ import subprocess
 import sys
 import tempfile
 import threading
+import unicodedata
 
 FORMAT = runpy.run_path(str(Path(__file__).with_name("check-formatting.py")))
 Selection = FORMAT["Selection"]
 invoke = FORMAT["invoke"]
 git = FORMAT["git"]
 git_blobs = FORMAT["git_blobs"]
+
+
+def code_identity():
+    """The digest of the sources that compute a re-key result."""
+    digest = hashlib.sha256()
+    for path in (
+        Path(__file__),
+        Path(__file__).with_name("check-formatting.py"),
+        FORMAT["SOURCE"] / "tools/style/sync-excludes.py",
+    ):
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+# The checker as this process loaded it. A kept re-key result is read and written only while the
+# files on disk are still these: a file saved since is code this process does not run.
+CODE_AT_START = code_identity()
+
+
+def git_batch(root, queries):
+    """The raw `git cat-file --batch` answer to each query, in order."""
+    return invoke(
+        ["/usr/bin/git", "cat-file", "--batch"],
+        root,
+        os.fsencode("\n".join(queries) + "\n"),
+        timeout=30,
+    )
+
+
 POLICY = FORMAT["POLICY"]
 CONFIG = {
     "python": "ruff.toml",
@@ -306,6 +337,50 @@ def ignore_revs(root, rev="HEAD"):
     return revs
 
 
+def format_python_together(selection, tools, jobs, config, scratch):
+    """(each Python job's source, as Ruff formats it, and as it is), by path, or
+    None when the files cannot be formatted together. Ruff formats a copy of
+    the sources below `scratch` in place, in as few runs as the argument limit
+    allows, where `format_one` runs it once for each file on standard input. A
+    source that cannot be read, a run that does not end cleanly (a source Ruff
+    cannot parse, say) or two paths that one directory entry would hold leave
+    each file to `format_one` and its errors."""
+    originals = {}
+    try:
+        for path, _, _ in jobs:
+            originals[POLICY["normalized"](path)] = selection.read(path)
+    except ValueError:
+        return None
+    if len({unicodedata.normalize("NFC", path).casefold() for path in originals}) != len(originals):
+        return None
+    for path, original in originals.items():
+        destination = scratch / path
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(original)
+    command = [tools / "ruff", *FORMAT["RUFF_FORMAT"], "--config", config, "--"]
+    try:
+        for batch in batches(originals):
+            invoke([*command, *("./" + path for path in batch)], scratch)
+    except ValueError:
+        return None
+    return {path: (scratch / path).read_bytes() for path in originals}, originals
+
+
+def formatter_only_of(after_selection, together):
+    """The test of whether a job's source after the change is what the formatter
+    makes of its source before it, from `format_python_together`'s results, as
+    `format_one` and the test it feeds decide it."""
+    formatted, originals = together
+
+    def is_formatter_only(job):
+        path = job[0]
+        if originals[path].strip() and not formatted[path].strip():
+            return False
+        return after_selection.read(path) == formatted[path]
+
+    return is_formatter_only
+
+
 def rekey_transitions(root, tools, language, before_rev, after_rev):
     if language not in FORMAT["LANGUAGES"]:
         return []
@@ -386,6 +461,15 @@ def rekey_transitions(root, tools, language, before_rev, after_rev):
                 return False
             return after_selection.read(job[0]) == formatted
 
+        together = (
+            format_python_together(
+                before_selection, tools, candidates, fmt_config, Path(temp_dir) / "formatted"
+            )
+            if language == "python"
+            else None
+        )
+        if together is not None:
+            is_formatter_only = formatter_only_of(after_selection, together)
         with ThreadPoolExecutor(max_workers=4) as executor:
             flags = list(executor.map(is_formatter_only, candidates))
     fmt_jobs = [job for job, matched in zip(candidates, flags, strict=True) if matched]
@@ -394,8 +478,14 @@ def rekey_transitions(root, tools, language, before_rev, after_rev):
     config_name = CONFIG[language]
     query = f"{before_rev}:{config_name}"
     config_data = git_blobs(root, [query])[query]
-    before_dirs = tracked_directories(root, before_rev)
-    after_dirs = tracked_directories(root, after_rev) if after_rev is not None else None
+    # Ruff weighs a first-party import by the directories below the project
+    # root. No other linter looks at a directory that holds no selected file,
+    # so the snapshot of another language leaves them out.
+    directories = language == "python"
+    before_dirs = tracked_directories(root, before_rev) if directories else []
+    after_dirs = None
+    if after_rev is not None:
+        after_dirs = tracked_directories(root, after_rev) if directories else []
     before_blobs = {job[0]: before_selection.read(job[0]) for job in fmt_jobs}
     formatted_blobs = {job[0]: after_selection.read(job[0]) for job in fmt_jobs}
 
@@ -470,6 +560,106 @@ def rekey_transitions(root, tools, language, before_rev, after_rev):
             )
         if after_fps - fmt_fps:
             raise ValueError(f"{label}: {path}: {rule} findings changed outside formatted source")
+    return transitions
+
+
+# What the re-key result of a formatting sweep is kept as, below `.build`: it is
+# a function of the two commits, of the tools that linted them and of the code
+# `code_identity` reads, as this process loaded it, so a sweep that was checked
+# once is not linted again by every run.
+CACHE_SCHEMA = "1"
+
+
+def dump_transitions(transitions):
+    return [
+        [
+            [[rule, fingerprint, count] for (rule, fingerprint), count in old.items()],
+            [[rule, fingerprint, count] for (rule, fingerprint), count in new.items()],
+        ]
+        for old, new in transitions
+    ]
+
+
+def load_transitions(data):
+    """The transitions `dump_transitions` made, in their order, or None for anything else."""
+    if not isinstance(data, list):
+        return None
+    transitions = []
+    for pair in data:
+        if not isinstance(pair, list) or len(pair) != 2:
+            return None
+        counters = []
+        for rows in pair:
+            counter = Counter()
+            if not isinstance(rows, list):
+                return None
+            for row in rows:
+                if (
+                    not isinstance(row, list)
+                    or len(row) != 3
+                    or not isinstance(row[0], str)
+                    or not isinstance(row[1], str)
+                    or not isinstance(row[2], int)
+                    or isinstance(row[2], bool)
+                    or row[2] < 1
+                    or (row[0], row[1]) in counter
+                ):
+                    return None
+                counter[row[0], row[1]] = row[2]
+            counters.append(counter)
+        transitions.append(tuple(counters))
+    return transitions
+
+
+def sweep_transitions(root, tools, language, before_rev, after_rev):
+    """rekey_transitions of a commit and its parent, from the result an earlier run
+    kept when the tools and the code are the ones that made it. Only a result is
+    kept (never an error), and only below an existing `.build`. Once a file of the
+    checker differs from the one this process loaded, no kept result is read or
+    written: the code that runs is not the code on disk."""
+    build = root / ".build"
+    if not build.is_dir() or not all(
+        re.fullmatch(r"[0-9a-f]{40,64}", rev) for rev in (before_rev, after_rev)
+    ):
+        return rekey_transitions(root, tools, language, before_rev, after_rev)
+    try:
+        current = code_identity()
+        digest = hashlib.sha256()
+        for part in (
+            CACHE_SCHEMA,
+            language,
+            before_rev,
+            after_rev,
+            (tools.parent / "receipt.env").read_bytes().decode(),
+            FORMAT["SWIFT_VERSION"].decode(),
+            CODE_AT_START,
+        ):
+            digest.update(part.encode() + b"\0")
+        key = digest.hexdigest()
+        entry = build / "style-cache" / f"rekey-{language}-{after_rev[:16]}.json"
+    except (OSError, UnicodeError):
+        return rekey_transitions(root, tools, language, before_rev, after_rev)
+    if current != CODE_AT_START:
+        return rekey_transitions(root, tools, language, before_rev, after_rev)
+    try:
+        kept = json.loads(entry.read_bytes())
+        transitions = load_transitions(kept["transitions"]) if kept["key"] == key else None
+    except (OSError, ValueError, KeyError, TypeError):
+        transitions = None
+    if transitions is not None:
+        if language == "swift":
+            FORMAT["verify_swift"](root)
+        return transitions
+    transitions = rekey_transitions(root, tools, language, before_rev, after_rev)
+    try:
+        if code_identity() != CODE_AT_START:
+            return transitions
+        entry.parent.mkdir(exist_ok=True)
+        scratch = entry.with_name(f"{entry.name}.{os.getpid()}.tmp")
+        scratch.write_text(json.dumps({"key": key, "transitions": dump_transitions(transitions)}))
+        os.replace(scratch, entry)
+    except OSError:
+        pass
     return transitions
 
 
@@ -578,6 +768,54 @@ def committed_baseline_oid(root, rev, filename):
     return entry.split(b"\t", 1)[0].split()[2].decode()
 
 
+# Below this many revisions the batch reads cost more processes than they save.
+BASELINE_BATCH_MINIMUM = 4
+
+
+def committed_baseline_oids(root, revisions, filename):
+    """committed_baseline_oid of each revision. The history of a baseline runs to
+    dozens of revisions, so their entries are read as the baseline directory's
+    tree objects through one `git cat-file --batch`, not by one `git ls-tree`
+    each. A revision whose directory is not a readable tree is read by
+    `git ls-tree` as before, so an entry that names a missing object is still
+    told from a revision that has no entry."""
+    revisions = list(dict.fromkeys(revisions))
+    if len(revisions) < BASELINE_BATCH_MINIMUM:
+        return {rev: committed_baseline_oid(root, rev, filename) for rev in revisions}
+    directory, _, name = filename.rpartition("/")
+    queries = [f"{rev}:{directory}" if directory else f"{rev}^{{tree}}" for rev in revisions]
+    if any("\n" in query for query in queries):
+        raise ValueError("invalid revision in baseline query")
+    raw = git_batch(root, queries)
+    oids = {}
+    offset = 0
+    target = os.fsencode(name)
+    for rev, query in zip(revisions, queries, strict=True):
+        newline = raw.find(b"\n", offset)
+        if newline < 0:
+            raise ValueError(f"truncated git cat-file response for {query}")
+        header = raw[offset:newline].split()
+        offset = newline + 1
+        if len(header) != 3 or header[1] != b"tree":
+            oids[rev] = committed_baseline_oid(root, rev, filename)
+            continue
+        end = offset + int(header[2])
+        entries = raw[offset:end]
+        offset = end + 1
+        width = len(header[0]) // 2
+        position = 0
+        found = None
+        while position < len(entries):
+            space = entries.index(b" ", position)
+            nul = entries.index(b"\0", space)
+            if entries[space + 1 : nul] == target:
+                found = entries[nul + 1 : nul + 1 + width].hex()
+                break
+            position = nul + 1 + width
+        oids[rev] = found
+    return oids
+
+
 def verify_shrinkage(
     root, tools, language, filename, allowances, merge_cap=None, extra_ignored=None
 ):
@@ -587,7 +825,7 @@ def verify_shrinkage(
     revisions = [head, *(rev for commit, parents in history for rev in (commit, *parents))]
     # A tree entry can name a missing object. Only an absent entry means
     # this revision predates enrollment.
-    oids = {rev: committed_baseline_oid(root, rev, filename) for rev in dict.fromkeys(revisions)}
+    oids = committed_baseline_oids(root, revisions, filename)
     tracked_oid = oids[head]
     if tracked_oid is None:
         if history:
@@ -626,7 +864,7 @@ def verify_shrinkage(
                     sweep_parents = commit_parents(root, sweep)
                     if len(sweep_parents) != 1:
                         raise ValueError(f"{sweep}: re-key sweep must have one parent")
-                    rekey_cache[sweep] = rekey_transitions(
+                    rekey_cache[sweep] = sweep_transitions(
                         root,
                         tools,
                         language,
@@ -665,7 +903,7 @@ def merge_allowances(root, tools, language, filename):
                 sweep_parents = commit_parents(root, sweep)
                 if len(sweep_parents) != 1:
                     raise ValueError(f"{sweep}: re-key sweep must have one parent")
-                transitions = rekey_transitions(
+                transitions = sweep_transitions(
                     root,
                     tools,
                     language,
@@ -750,7 +988,10 @@ def main():
         # formatting sweep each takes seconds of a linter. The history stays in
         # this thread, so that its error is reported before one of the tree's
         # lint and an interrupt ends it. Nothing is printed or written for a
-        # baseline whose history does not hold.
+        # baseline whose history does not hold, the tree selection's warnings
+        # among it.
+        warnings = []
+        selection.warn = warnings.append
         stop = threading.Event()
         with ThreadPoolExecutor(max_workers=1) as executor:
             tree = executor.submit(collect, selection, tools, args.language, stop)
@@ -780,7 +1021,11 @@ def main():
                         sum(old_fps.values()) - sum(new_fps.values())
                         for old_fps, new_fps in transitions
                     )
-                size, current, locations = tree.result()
+                try:
+                    size, current, locations = tree.result()
+                finally:
+                    for warning in warnings:
+                        print(warning, file=sys.stderr)
             except BaseException:
                 stop.set()
                 raise

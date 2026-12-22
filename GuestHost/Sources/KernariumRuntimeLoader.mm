@@ -473,7 +473,9 @@ __attribute__((constructor)) void isolateGuestTimerFromApplicationThreads()
         api->set_port_forwards == nullptr ||
         api->enable_port_forwarding == nullptr ||
         api->port_forward_states == nullptr ||
-        api->check_port_forwards == nullptr) {
+        api->check_port_forwards == nullptr ||
+        api->capture_guest_frame == nullptr ||
+        api->settle_for_termination == nullptr) {
         std::fputs("Kernarium: runtime API validation failed\n", stderr);
         return false;
     }
@@ -642,6 +644,12 @@ extern "C" int kernarium_runtime_loader_set_gpu_hold(int held)
 {
     const kernarium_runtime_api* runtime = api();
     return runtime == nullptr ? -1 : runtime->set_gpu_hold(held);
+}
+
+extern "C" int kernarium_runtime_loader_settle_for_termination(int boundMs)
+{
+    const kernarium_runtime_api* runtime = api();
+    return runtime == nullptr ? -1 : runtime->settle_for_termination(boundMs);
 }
 
 extern "C" int kernarium_runtime_loader_hold_gpu_when_idle(
@@ -1149,6 +1157,17 @@ extern "C" int kernarium_runtime_loader_check_port_forwards(void)
 {
     const auto* runtime = api();
     return runtime != nullptr ? runtime->check_port_forwards() : -ENODEV;
+}
+
+extern "C" int kernarium_runtime_loader_capture_guest_frame(
+    uint32_t geometry,
+    kernarium_runtime_capture_callback callback,
+    void* context)
+{
+    const auto* runtime = api();
+    return runtime != nullptr ?
+        runtime->capture_guest_frame(geometry, callback, context) :
+        -ENODEV;
 }
 
 extern "C" void kernarium_runtime_loader_send_key(uint16_t code, int pressed)

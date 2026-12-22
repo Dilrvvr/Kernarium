@@ -24,6 +24,8 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.append(str(Path(__file__).resolve().parents[1] / "kernarium"))
+import automation_shards  # noqa: E402
 import steam_release_fixture as fx  # noqa: E402
 from steam_release_fixture import image_release  # noqa: E402
 
@@ -114,7 +116,7 @@ class InputList(unittest.TestCase):
         values = image_release.read_acceptance(ROOT / image_release.DESCRIPTOR)
         if values is not None:
             expected = set(image_release.ACCEPTANCE_KEYS)
-            if int(values[image_release.PREFIX + "SCHEMA"]) < image_release.SCHEMA_VERSION:
+            if int(values[image_release.PREFIX + "SCHEMA"]) < image_release.NO_INSTALLER_SCHEMA:
                 expected.add(image_release.PREFIX + "INSTALLER_SHA256")
             self.assertEqual(set(values), expected)
 
@@ -128,26 +130,68 @@ class InputList(unittest.TestCase):
 
 
 class Schema(unittest.TestCase):
-    """The schema file and the verifier describe the same manifest."""
+    """The schema file and the verifier describe the same manifest, for each family and schema."""
 
     def setUp(self) -> None:
         self.schema = json.loads((PRODUCER / "metadata/release-manifest.schema.json").read_text())
 
-    def test_top_level_keys_are_the_verifiers(self) -> None:
-        common = set(self.schema["required"])
-        requirements = self.schema["allOf"]
+    def resolve(self, node: dict) -> dict:
+        while "$ref" in node:
+            reference = node["$ref"]
+            self.assertTrue(reference.startswith("#/$defs/"), reference)
+            node = self.schema["$defs"][reference.removeprefix("#/$defs/")]
+        return node
+
+    def branches(self, version: int) -> list[dict]:
+        """The `allOf` branches that apply to a manifest of this schema version.
+
+        Every condition tests the schema version alone, by `const` or `enum`.
+        """
+        applying = []
+        for clause in self.schema["allOf"]:
+            test = clause["if"]["properties"]["schema_version"]
+            self.assertEqual(set(test), {"const"} if "const" in test else {"enum"})
+            matches = version == test["const"] if "const" in test else version in test["enum"]
+            applying.append(clause.get("then" if matches else "else", {}))
+        return applying
+
+    def required(self, version: int) -> tuple[set[str], set[str]]:
+        required = set(self.schema["required"])
+        forbidden: set[str] = set()
+        for branch in self.branches(version):
+            required |= set(branch.get("required", []))
+            forbidden |= set(branch.get("not", {}).get("required", []))
+        return required, forbidden
+
+    def property_of(self, version: int, *path: str) -> dict:
+        """The property at `path` as the branches of this schema version describe it."""
+        found = None
+        for branch in self.branches(version):
+            node = branch
+            for name in path:
+                node = node.get("properties", {}).get(name)
+                if node is None:
+                    break
+                node = self.resolve(node)
+            if node is not None and node is not branch:
+                self.assertIsNone(found, f"two branches describe {path} for schema {version}")
+                found = node
+        self.assertIsNotNone(found, f"no branch describes {path} for schema {version}")
+        return found
+
+    def test_top_level_keys_are_the_verifiers_for_each_schema(self) -> None:
+        for version in image_release.SUPPORTED_SCHEMAS:
+            with self.subTest(schema=version):
+                required, forbidden = self.required(version)
+                expected = image_release.top_level_keys(version)
+                self.assertEqual(required, expected)
+                self.assertEqual(forbidden, {"installer", "pending_licences"} - expected)
         self.assertEqual(
-            common | set(requirements[0]["else"]["required"]), image_release.TOP_LEVEL_KEYS
-        )
-        self.assertEqual(
-            common | set(requirements[1]["else"]["required"]), image_release.LEGACY_TOP_LEVEL_KEYS
-        )
-        self.assertEqual(set(requirements[1]["then"]["not"]["required"]), {"installer"})
-        self.assertEqual(requirements[1]["then"]["properties"]["pending_licences"]["maxItems"], 0)
-        self.assertEqual(
-            set(self.schema["properties"]), image_release.TOP_LEVEL_KEYS | {"installer"}
+            set(self.schema["properties"]),
+            image_release.LEGACY_TOP_LEVEL_KEYS | image_release.TOP_LEVEL_KEYS,
         )
         self.assertFalse(self.schema["additionalProperties"])
+        self.assertEqual(self.schema["title"], "Deckarium x86-64 4 KiB image release manifest")
 
     def test_nested_keys_are_the_verifiers(self) -> None:
         properties = self.schema["properties"]
@@ -155,44 +199,131 @@ class Schema(unittest.TestCase):
             "kernel": image_release.KERNEL_KEYS,
             "image": image_release.IMAGE_KEYS,
             "installer": image_release.INSTALLER_KEYS,
-            "source": image_release.SOURCE_KEYS,
             "outer": image_release.OUTER_KEYS,
-            "producer": image_release.PRODUCER_KEYS,
         }
         for name, keys in expected.items():
             with self.subTest(section=name):
                 self.assertEqual(set(properties[name]["required"]), keys)
                 self.assertEqual(set(properties[name]["properties"]), keys)
+        producer = properties["producer"]
+        self.assertEqual(set(producer["required"]), image_release.PRODUCER_KEYS)
+        self.assertEqual(set(producer["properties"]), image_release.PRODUCER_KEYS)
         self.assertEqual(
             set(properties["image"]["properties"]["compression"]["required"]),
             image_release.COMPRESSION_KEYS,
         )
         self.assertEqual(
-            set(properties["source"]["properties"]["guest_graphics"]["required"]),
-            image_release.GRAPHICS_KEYS,
-        )
-        self.assertEqual(
-            set(properties["producer"]["properties"]["builder"]["required"]),
-            image_release.BUILDER_KEYS,
-        )
-        self.assertEqual(
             set(properties["inventory"]["items"]["required"]), image_release.INVENTORY_KEYS
         )
+
+    def test_the_source_and_builder_keys_are_the_verifiers_for_each_schema(self) -> None:
+        for version in image_release.SUPPORTED_SCHEMAS:
+            with self.subTest(schema=version):
+                source = self.property_of(version, "source")
+                keys = image_release.source_keys(version)
+                self.assertEqual(set(source["required"]), keys)
+                self.assertEqual(set(source["properties"]), keys)
+                self.assertFalse(source["additionalProperties"])
+                graphics = self.resolve(source["properties"]["guest_graphics"])
+                self.assertEqual(set(graphics["required"]), image_release.GRAPHICS_KEYS)
+                self.assertEqual(set(graphics["properties"]), image_release.GRAPHICS_KEYS)
+                builder = self.property_of(version, "producer", "builder")
+                keys = image_release.builder_keys(version)
+                self.assertEqual(set(builder["required"]), keys)
+                self.assertEqual(set(builder["properties"]), keys)
+                self.assertFalse(builder["additionalProperties"])
+        self.assertEqual(
+            image_release.source_keys(6), {"arch_snapshot", "lock_sha256", "guest_graphics"}
+        )
+        self.assertEqual(
+            image_release.builder_keys(6), {"os", "architecture", "mkfs_erofs", "pacman"}
+        )
+        self.assertEqual(image_release.source_keys(5), image_release.LEGACY_SOURCE_KEYS)
+        self.assertEqual(image_release.builder_keys(5), image_release.LEGACY_BUILDER_KEYS)
+
+    def test_the_family_and_directory_are_the_verifiers_for_each_schema(self) -> None:
+        for version in image_release.SUPPORTED_SCHEMAS:
+            with self.subTest(schema=version):
+                family = "arch" if version == 6 else "debian13"
+                self.assertEqual(
+                    self.property_of(version, "product_family")["const"],
+                    image_release.product_family(version),
+                )
+                self.assertEqual(
+                    image_release.product_family(version), f"deckarium-{family}-x86_64-4k"
+                )
+                pattern = self.property_of(version, "directory_name")["pattern"]
+                self.assertTrue(pattern.startswith("^" + image_release.directory_prefix(version)))
+                self.assertEqual(
+                    image_release.directory_prefix(version), f"deckarium-{family}-x86_64-4k-"
+                )
+                for release_id in ("20261201-x1", "a", "x.y_z-0"):
+                    name = image_release.directory_prefix(version) + release_id
+                    self.assertRegex(name, pattern)
+                    other = image_release.directory_prefix(6 if version != 6 else 5) + release_id
+                    self.assertNotRegex(other, pattern)
+        self.assertEqual(image_release.PRODUCT_FAMILY, image_release.product_family(6))
+        self.assertEqual(image_release.DIRECTORY_PREFIX, image_release.directory_prefix(6))
+        self.assertEqual(image_release.LEGACY_PRODUCT_FAMILY, image_release.product_family(5))
+        self.assertEqual(image_release.LEGACY_DIRECTORY_PREFIX, image_release.directory_prefix(3))
+
+    def test_the_pending_list_is_the_verifiers_for_each_schema(self) -> None:
+        definitions = self.schema["$defs"]
+        arch = self.property_of(6, "pending_licences")
+        self.assertNotIn("maxItems", arch)
+        self.assertTrue(arch["uniqueItems"])
+        item = self.resolve(arch["items"])
+        self.assertEqual(item["pattern"], "^" + image_release.PACKAGE_NAME_RE.pattern + "$")
+        self.assertEqual(definitions["packageName"], item)
+        for name in ("bash", "lib32-zlib", "gtk3", "g++-fixture", "@scope_x", "_x", "a.b-c+d"):
+            self.assertRegex(name, item["pattern"])
+            self.assertEqual(image_release.pending_licences([name]), [name])
+        for name in ("", "Bash", "-x", ".x", "a b", "a/b", "../x", "ünï"):
+            self.assertNotRegex(name, item["pattern"])
+            with failure(self, "invalid pending_licences"):
+                image_release.pending_licences([name])
+        # A trailing newline is no part of a name; a schema pattern's `$` already says so.
+        with failure(self, "invalid pending_licences"):
+            image_release.pending_licences(["x\n"])
+        installer = self.property_of(4, "pending_licences")
+        self.assertEqual(installer["maxItems"], 1)
+        self.assertEqual(installer["items"], {"const": image_release.licences.INSTALLER_ROW})
+        self.assertEqual(self.property_of(5, "pending_licences")["maxItems"], 0)
+        self.assertEqual(self.schema["properties"]["pending_licences"]["type"], "array")
+
+    def test_the_snapshot_is_the_verifiers(self) -> None:
+        source = self.property_of(6, "source")
+        pattern = self.resolve(source["properties"]["arch_snapshot"])["pattern"]
+        self.assertEqual(pattern, "^[0-9]{4}/[0-9]{2}/[0-9]{2}$")
+        digits = image_release.ARCH_SNAPSHOT_RE.pattern.replace("(", "").replace(")", "")
+        self.assertEqual(pattern, f"^{digits}$")
+        for day in ("2026/12/15", "2000/01/01"):
+            self.assertRegex(day, pattern)
+            image_release.require_arch_snapshot(day)
+        # The pattern is the shape; the verifier also wants a real date.
+        for day in ("2026/02/30", "2026/13/01", "2026/00/10"):
+            self.assertRegex(day, pattern)
+            with failure(self, "snapshot date"):
+                image_release.require_arch_snapshot(day)
+        for day in ("yesterday", "20261215", "2026-12-15", "2026/1/5", "2026/12/15/"):
+            self.assertNotRegex(day, pattern)
+            with failure(self, "snapshot date"):
+                image_release.require_arch_snapshot(day)
+        legacy = self.property_of(5, "source")["properties"]["debian_snapshot"]
+        self.assertEqual(self.resolve(legacy)["pattern"], "^[0-9]{8}T[0-9]{6}Z$")
 
     def test_the_variants_and_constants_are_the_verifiers(self) -> None:
         compression = self.schema["properties"]["image"]["properties"]["compression"]["properties"]
         self.assertEqual(set(compression["variant"]["enum"]), set(image_release.VARIANTS))
         self.assertEqual(
-            self.schema["properties"]["product_family"]["const"], image_release.PRODUCT_FAMILY
-        )
-        self.assertEqual(
             self.schema["properties"]["schema_version"]["enum"],
             list(image_release.SUPPORTED_SCHEMAS),
         )
-        self.assertTrue(
-            self.schema["properties"]["directory_name"]["pattern"].startswith(
-                "^" + image_release.DIRECTORY_PREFIX
-            )
+        self.assertEqual(image_release.SCHEMA_VERSION, max(image_release.SUPPORTED_SCHEMAS))
+        self.assertEqual(image_release.SUPPORTED_SCHEMAS, (3, 4, 5, 6))
+        self.assertEqual(
+            self.schema["properties"]["producer"]["properties"]["entry_point"]["const"],
+            f"{image_release.PRODUCER}/build.sh",
         )
 
 
@@ -212,6 +343,258 @@ class ReleaseCase(unittest.TestCase):
             json.dumps(manifest, indent=2, sort_keys=True) + "\n"
         )
 
+    def rebind(self, release: Path) -> None:
+        """Make the manifest's sizes and digests describe the files as they now are."""
+
+        def update(manifest: dict) -> None:
+            for entry in manifest["inventory"]:
+                path = release / entry["path"]
+                entry.update(size=path.stat().st_size, sha256=image_release.sha256_file(path))
+            manifest["image"]["system"].update(
+                size=(release / "guest/system.erofs").stat().st_size,
+                sha256=image_release.sha256_file(release / "guest/system.erofs"),
+            )
+
+        self.rewrite(release, update)
+
+    def carried(self, release: Path, name: str = "carried") -> Path:
+        """The files an application carries, copied from the release."""
+        staged = self.root / name
+        for relative in image_release.STAGED_FILES:
+            (staged / relative).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(release / relative, staged / relative)
+        return staged
+
+
+class LegacyAudit(ReleaseCase):
+    """A release whose image carried the boot screen's program keeps its audit receipt valid."""
+
+    LEGACY = "kernarium-screen"
+
+    def receipt(self, **components: dict) -> dict:
+        receipt = json.loads(self.fixture.audit_receipt(b"image", b"binaries"))
+        receipt["direct_licences"].update(components)
+        return receipt
+
+    def test_a_current_receipt_has_no_row_for_the_program_and_still_parses(self) -> None:
+        receipt = self.receipt()
+        self.assertNotIn(self.LEGACY, receipt["direct_licences"])
+        self.assertIs(image_release.parse_audit(receipt), receipt)
+
+    def test_an_earlier_receipt_with_its_row_still_parses(self) -> None:
+        row = dict(next(iter(self.receipt()["direct_licences"].values())))
+        receipt = self.receipt(**{self.LEGACY: row})
+        self.assertIs(image_release.parse_audit(receipt), receipt)
+
+    def test_a_row_for_anything_else_does_not(self) -> None:
+        row = dict(next(iter(self.receipt()["direct_licences"].values())))
+        with failure(self, "audit direct licences"):
+            image_release.parse_audit(self.receipt(**{"kernarium-invented": row}))
+
+    def test_a_missing_current_row_does_not_parse_either(self) -> None:
+        receipt = self.receipt()
+        receipt["direct_licences"].pop("kernarium-gamepad")
+        with failure(self, "audit direct licences"):
+            image_release.parse_audit(receipt)
+
+    def test_a_malformed_legacy_row_does_not_parse(self) -> None:
+        with failure(self, f"audit licence for {self.LEGACY}"):
+            image_release.parse_audit(self.receipt(**{self.LEGACY: {"version": "-"}}))
+
+    def test_the_acknowledgements_want_the_row_only_where_the_inventory_has_it(self) -> None:
+        acknowledgements = fx.load_tool(
+            "legacy_acknowledgements", "deckarium_acknowledgements.py", ROOT / "scripts"
+        )
+        self.addCleanup(sys.modules.pop, "legacy_acknowledgements", None)
+        manifest = {
+            "schema_version": image_release.SCHEMA_VERSION,
+            "source": {"guest_graphics": {"mesa_release": "26.0"}},
+        }
+        current = acknowledgements.image_component_versions(manifest, {}, True)
+        earlier = acknowledgements.image_component_versions(
+            manifest, {}, True, frozenset({self.LEGACY})
+        )
+        self.assertNotIn(self.LEGACY, current)
+        self.assertEqual(earlier.keys() - current.keys(), {self.LEGACY})
+        self.assertEqual(acknowledgements.LEGACY_IMAGE_PROGRAMS, (self.LEGACY,))
+        self.assertNotIn(self.LEGACY, acknowledgements.IMAGE_PROGRAMS)
+        listed = [["uml-va-v4l2", "-"], [self.LEGACY, "-"], ["unrelated", "-"]]
+        self.assertEqual(acknowledgements.legacy_programs(listed), frozenset({self.LEGACY}))
+        self.assertEqual(acknowledgements.legacy_programs(listed[:1] + listed[2:]), frozenset())
+
+
+class Acknowledgements(ReleaseCase):
+    """Deckarium's acknowledgements read the accepted image's inventory, of either family."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.tool = fx.load_tool(
+            "arch_acknowledgements", "deckarium_acknowledgements.py", ROOT / "scripts"
+        )
+        self.addCleanup(sys.modules.pop, "arch_acknowledgements", None)
+
+    def titles(self, inventory) -> list[str]:
+        return [text.get("title", text["text"][:20]) for text in inventory.project["texts"]]
+
+    def test_an_arch_release_reads_as_notices_without_a_problem(self) -> None:
+        release = self.fixture.publish()
+        inventory = self.tool.read_inventory(ROOT, image_release.load_manifest(release), release)
+        self.assertEqual((inventory.problems, inventory.producer_pending), ([], []))
+        self.assertIn("bash 5.2 (x86_64) · MIT", self.titles(inventory))
+        self.assertTrue(self.titles(inventory)[0].startswith("Steam is downloaded"))
+
+    def test_a_schema_5_release_still_reads(self) -> None:
+        release, _ = self.fixture.debian_release(self.fixture.publish())
+        manifest = image_release.load_manifest(release)
+        self.assertEqual(manifest["schema_version"], image_release.NO_INSTALLER_SCHEMA)
+        inventory = self.tool.read_inventory(ROOT, manifest, release)
+        self.assertEqual((inventory.problems, inventory.producer_pending), ([], []))
+        self.assertTrue(self.titles(inventory)[0].startswith("Steam is downloaded"))
+        self.assertNotIn(
+            self.tool.INSTALLER_ROW, self.tool.image_component_versions(manifest, {}, True)
+        )
+
+    def test_only_a_release_before_schema_5_has_the_installer_component(self) -> None:
+        manifest = {
+            "installer": {"manifest_version": "1"},
+            "source": {"guest_graphics": {"mesa_release": "26.0"}},
+        }
+        for schema, wanted in ((3, True), (4, True), (5, False), (6, False)):
+            versions = self.tool.image_component_versions(
+                {**manifest, "schema_version": schema}, {}, True
+            )
+            self.assertEqual(self.tool.INSTALLER_ROW in versions, wanted, schema)
+
+    def test_an_installer_row_is_refused_from_schema_5_on(self) -> None:
+        for debian in (False, True):
+            with self.subTest(debian=debian):
+                self.setUp()
+                release = self.fixture.publish()
+                if debian:
+                    release, _ = self.fixture.debian_release(release)
+                path = release / "inventory/licences.tsv"
+                row = next(
+                    line for line in path.read_text().splitlines() if line.startswith("bash\t")
+                )
+                path.write_text(
+                    path.read_text() + row.replace("bash", self.tool.INSTALLER_ROW, 1) + "\n"
+                )
+                self.rebind(release)
+                with self.assertRaisesRegex(
+                    self.tool.ack.Problem, "carries an installer licence row"
+                ):
+                    self.tool.read_inventory(ROOT, image_release.load_manifest(release), release)
+
+    def test_a_release_that_lists_pending_licences_is_not_read(self) -> None:
+        self.fixture.candidate = self.fixture.make_candidate(pending=("zlib",))
+        release = self.fixture.publish()
+        manifest = image_release.load_manifest(release)
+        self.assertEqual(manifest["pending_licences"], ["zlib"])
+        with self.assertRaisesRegex(self.tool.ack.Problem, "pending licences differ"):
+            self.tool.read_inventory(ROOT, manifest, release)
+
+    def test_a_package_name_may_carry_what_the_repositories_allow(self) -> None:
+        for name in (
+            "libsigc++-3.0",
+            "python_pip",
+            "gtk-update-icon-cache",
+            "lib32-zlib",
+            "7zip",
+            "a@b",
+        ):
+            self.assertEqual(self.tool.package_name(name), name)
+        for name in ("", "Upper", "-dash", ".dot", "a b", "a/b"):
+            with self.assertRaises(self.tool.ack.Problem, msg=name):
+                self.tool.package_name(name)
+
+    def test_an_architecture_may_be_x86_64_or_any(self) -> None:
+        header = self.tool.PACKAGE_HEADER + "\n"
+        data = (header + "bash\t5.2\tx86_64\nfilesystem\t2026-1\tany\n").encode()
+        self.assertEqual(
+            self.tool.installed_packages(data, True),
+            {("bash", "x86_64"): "5.2", ("filesystem", "any"): "2026-1"},
+        )
+        for arch in ("X86", "-x", "x 86"):
+            with self.assertRaises(self.tool.ack.Problem, msg=arch):
+                self.tool.installed_packages((header + f"bash\t5.2\t{arch}\n").encode(), True)
+
+    def test_the_catalogue_names_every_licence_the_producer_may_write(self) -> None:
+        names, exceptions = self.tool.licence_names(ROOT, schema4=True)
+        licences = image_release.licences
+        missing = sorted(n for n in licences.CANONICAL_NAMES if n.lower() not in names)
+        self.assertEqual(missing, [])
+        for expression in (
+            "GPL-3.0-or-later WITH GCC-exception-3.1",
+            "BSD-3-Clause WITH PCRE2-exception",
+            "GPL-2.0-or-later WITH Linux-syscall-note",
+            "MIT AND BSD-3-Clause AND SGI-B-2.0",
+        ):
+            self.assertTrue(self.tool.named_licence(expression, names, exceptions), expression)
+        self.assertFalse(self.tool.named_licence("custom", names, exceptions))
+        self.assertFalse(self.tool.named_licence("GPL3", names, exceptions))
+
+    def test_the_producer_takes_the_pairs_and_references_the_catalogue_names_and_no_other(
+        self,
+    ) -> None:
+        # What acceptance takes is what the list of acknowledgements can show: the pairs of an exception, the
+        # references and the reviewed-only names are the catalogue's, in both directions.
+        names, exceptions = self.tool.licence_names(ROOT, schema4=True)
+        licences = image_release.licences
+        self.assertEqual({(a.lower(), b.lower()) for a, b in licences.EXCEPTION_PAIRS}, exceptions)
+        self.assertEqual(
+            {n.lower() for n in licences.LICENCE_REFERENCES},
+            {n for n in names if n.startswith("licenseref-")},
+        )
+        self.assertEqual(
+            licences.LICENCE_REFERENCES,
+            frozenset(n for n in licences.LICENCE_REFERENCES if n.startswith("LicenseRef-")),
+        )
+        for name in licences.REVIEWED_ONLY_NAMES:
+            self.assertIn(name.lower(), names)
+        self.assertLessEqual(licences.DEBIAN_EXCEPTION_PAIRS, licences.EXCEPTION_PAIRS)
+
+    def test_acceptance_reads_an_expression_as_the_acknowledgements_do(self) -> None:
+        names, exceptions = self.tool.licence_names(ROOT, schema4=True)
+        licences = image_release.licences
+        every = sorted(
+            licences.CANONICAL_NAMES | licences.REVIEWED_ONLY_NAMES | licences.LICENCE_REFERENCES
+        )
+        every_exception = sorted(licences.CANONICAL_EXCEPTIONS) + ["Made-Up-exception"]
+        checked = 0
+        for name in every:
+            for exception in (None, *every_exception):
+                expression = name if exception is None else f"{name} WITH {exception}"
+                producer = licences.canonical_expression(
+                    expression,
+                    licences.CANONICAL_NAMES | licences.REVIEWED_ONLY_NAMES,
+                    references=True,
+                )
+                reader = self.tool.named_licence(expression, names, exceptions)
+                checked += 1
+                if reader != (producer == expression):
+                    self.fail(f"{expression}: acceptance says {producer!r}, the list says {reader}")
+        self.assertGreater(checked, 1000)
+        # Each pair of the catalogue is taken, and no licence pairs with the exception of another.
+        for name, exception in licences.EXCEPTION_PAIRS:
+            self.assertEqual(
+                licences.canonical_expression(f"({name} WITH {exception}) AND MIT"),
+                f"({name} WITH {exception}) AND MIT",
+            )
+
+    def test_the_catalogue_names_every_term_of_a_reviewed_row(self) -> None:
+        names, exceptions = self.tool.licence_names(ROOT, schema4=True)
+        reviewed = image_release.licences.reviewed_licences()
+        self.assertTrue(reviewed)
+        for (package, _), terms in sorted(reviewed.items()):
+            for term in terms.split("; "):
+                with self.subTest(package=package, term=term):
+                    self.assertTrue(self.tool.named_licence(term, names, exceptions))
+        # An accepted Debian release reads the catalogue without the schema 4 rows.
+        legacy, _ = self.tool.licence_names(ROOT)
+        for name in ("LicenseRef-tz", "WTFPL", "NCSA", "OFL-1.1-no-RFN"):
+            self.assertIn(name.lower(), names)
+            self.assertNotIn(name.lower(), legacy)
+
 
 class Publish(ReleaseCase):
     def test_a_release_is_published_and_verifies(self) -> None:
@@ -229,6 +612,9 @@ class Publish(ReleaseCase):
         )
         self.assertEqual(manifest["image"]["data_layout"], fx.DISK_POLICY["data_layout"])
         self.assertNotIn("installer", manifest)
+        self.assertEqual(manifest["schema_version"], image_release.ARCH_SCHEMA)
+        self.assertEqual(manifest["source"]["arch_snapshot"], fx.ARCH_SNAPSHOT)
+        self.assertEqual(manifest["producer"]["builder"]["pacman"], "pacman 7.0.0")
         self.assertEqual(manifest["kernel"]["slice"], "x86_64")
         self.assertEqual(manifest["kernel"]["release_id"], "order3-fix-x1")
         self.assertEqual(manifest["source"]["guest_graphics"]["mesa_release"], "mesa-26.3.1")
@@ -320,8 +706,8 @@ class Publish(ReleaseCase):
         image_release.verify_release(self.fixture.publish(), self.repo)
 
     def test_an_image_built_from_another_lock_is_refused(self) -> None:
-        self.fixture.candidate = self.fixture.make_candidate(debian_snapshot="20200101T000000Z")
-        with failure(self, "another lock: debian_snapshot"):
+        self.fixture.candidate = self.fixture.make_candidate(arch_snapshot="2020/01/01")
+        with failure(self, "another lock: arch_snapshot"):
             self.fixture.publish()
 
     def test_the_build_must_have_consumed_exactly_the_commits_inputs(self) -> None:
@@ -492,12 +878,12 @@ class Publish(ReleaseCase):
         with failure(self, "licence inventory has a bundled installer"):
             self.fixture.publish()
 
-    def test_publish_refuses_a_pending_manifest(self) -> None:
+    def test_publish_refuses_a_pending_name_that_no_row_backs(self) -> None:
         candidate = self.fixture.candidate
         path = candidate / image_release.licences.CANDIDATE_MANIFEST
         path.write_text(json.dumps({"pending_licences": ["steam-client-installer"]}))
         self.fixture.sum(candidate)
-        with failure(self, "invalid pending_licences"):
+        with failure(self, "pending_licences differ from the packages"):
             self.fixture.publish()
 
     def test_a_candidate_with_a_file_its_checksums_omit_is_refused(self) -> None:
@@ -746,7 +1132,7 @@ class Publish(ReleaseCase):
             stdin=subprocess.DEVNULL,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        release = self.fixture.release_root / "deckarium-debian13-x86_64-4k-cli-1"
+        release = self.fixture.release_root / f"{image_release.DIRECTORY_PREFIX}cli-1"
         verified = subprocess.run(
             [
                 sys.executable,
@@ -806,7 +1192,7 @@ class Publish(ReleaseCase):
             *proposal,
         )
         self.assertEqual(published.returncode, 0, published.stderr)
-        release = self.fixture.release_root / "deckarium-debian13-x86_64-4k-cli-candidate"
+        release = self.fixture.release_root / f"{image_release.DIRECTORY_PREFIX}cli-candidate"
         self.assertEqual(self.manifest_of(release)["kernel"]["release_id"], "kernel-candidate")
 
         rejected = run("verify-release.py", "--release", str(release))
@@ -891,7 +1277,7 @@ class Verify(ReleaseCase):
 
     def test_a_release_for_another_lock_fails(self) -> None:
         lock = self.repo / image_release.LOCK
-        lock.write_text(lock.read_text().replace("trixie", "trixie "))
+        lock.write_text(lock.read_text().replace(fx.ARCH_SNAPSHOT, "2026/12/16"))
         fx.commit(self.repo, "change the lock")
         with failure(self, "identity differs from tracked"):
             image_release.verify_release(self.release, self.repo)
@@ -915,7 +1301,7 @@ class Verify(ReleaseCase):
             image_release.verify_release(self.release, self.repo)
 
     def test_the_directory_must_carry_the_manifests_name(self) -> None:
-        moved = self.release.with_name("deckarium-debian13-x86_64-4k-other")
+        moved = self.release.with_name(f"{image_release.DIRECTORY_PREFIX}other")
         self.release.rename(moved)
         with failure(self, "basename differs"):
             image_release.verify_release(moved, self.repo)
@@ -976,20 +1362,6 @@ class Verify(ReleaseCase):
                 (self.release / "release-manifest.json").write_bytes(manifest)
         image_release.verify_release(self.release, self.repo)
 
-    def rebind(self, release: Path) -> None:
-        """Make the manifest's sizes and digests describe the files as they now are."""
-
-        def update(manifest: dict) -> None:
-            for entry in manifest["inventory"]:
-                path = release / entry["path"]
-                entry.update(size=path.stat().st_size, sha256=image_release.sha256_file(path))
-            manifest["image"]["system"].update(
-                size=(release / "guest/system.erofs").stat().st_size,
-                sha256=image_release.sha256_file(release / "guest/system.erofs"),
-            )
-
-        self.rewrite(release, update)
-
     def test_an_extra_empty_directory_fails(self) -> None:
         for relative in ("extra", "guest/extra"):
             with self.subTest(relative):
@@ -1020,9 +1392,9 @@ class Verify(ReleaseCase):
                 path.write_bytes(original)
         image_release.verify_release(self.release, self.repo)
 
-    def test_the_manifests_snapshots_are_the_locks(self) -> None:
-        self.rewrite(self.release, lambda m: m["source"].update(debian_snapshot="20200101T000000Z"))
-        with failure(self, "source differs from the lock: debian_snapshot"):
+    def test_the_manifests_snapshot_is_the_locks(self) -> None:
+        self.rewrite(self.release, lambda m: m["source"].update(arch_snapshot="2026/12/14"))
+        with failure(self, "source differs from the lock: arch_snapshot"):
             image_release.verify_release(self.release, self.repo)
 
     def test_the_manifests_graphics_sources_are_the_locks(self) -> None:
@@ -1132,8 +1504,12 @@ class Verify(ReleaseCase):
             ),
             "a short digest": (lambda m: m["image"]["system"].update(sha256="ab"), "SHA-256"),
             "a bad snapshot": (
-                lambda m: m["source"].update(debian_snapshot="yesterday"),
-                "snapshot timestamp",
+                lambda m: m["source"].update(arch_snapshot="yesterday"),
+                "snapshot date",
+            ),
+            "a builder of the earlier family": (
+                lambda m: m["producer"]["builder"].update(mmdebstrap="mmdebstrap 1.5.7"),
+                "builder keys differ",
             ),
             "another directory name": (lambda m: m.update(directory_name="x"), "directory name"),
             "an undeclared payload": (
@@ -1194,6 +1570,513 @@ class Verify(ReleaseCase):
             image_release.verify_release(Path("relative"), self.repo)
 
 
+class Arch(ReleaseCase):
+    """What the release of the current (Arch Linux) schema records beyond the earlier family's."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.release = self.fixture.publish()
+
+    def test_a_bad_snapshot_date_is_refused(self) -> None:
+        for name, day in (
+            ("not a day of the calendar", "2026/02/30"),
+            ("a month beyond the year", "2026/13/01"),
+            ("month zero", "2026/00/10"),
+            ("a word", "yesterday"),
+            ("no separators", "20261215"),
+            ("dashes", "2026-12-15"),
+            ("a short field", "2026/1/5"),
+            ("a Debian snapshot", "20261203T144808Z"),
+            ("a number", 20261215),
+            ("nothing", ""),
+        ):
+            with self.subTest(name):
+                self.rewrite(self.release, lambda m, d=day: m["source"].update(arch_snapshot=d))
+                with failure(self, "snapshot date|must be a nonempty string"):
+                    image_release.verify_release(self.release, self.repo)
+
+    def test_the_snapshot_of_another_day_is_not_the_locks(self) -> None:
+        self.rewrite(self.release, lambda m: m["source"].update(arch_snapshot="2026/12/14"))
+        with failure(self, "release source differs from the lock: arch_snapshot"):
+            image_release.verify_release(self.release, self.repo)
+
+    def test_the_builders_package_manager_is_a_nonempty_string_without_a_path(self) -> None:
+        for value, message in (
+            ("", "nonempty string"),
+            (7, "nonempty string"),
+            ("pacman /opt/tool/pacman", "absolute"),
+        ):
+            with self.subTest(value=value):
+                self.rewrite(
+                    self.release, lambda m, v=value: m["producer"]["builder"].update(pacman=v)
+                )
+                with failure(self, message):
+                    image_release.verify_release(self.release, self.repo)
+
+    def test_the_descriptor_is_of_the_arch_image(self) -> None:
+        manifest = image_release.load_manifest(self.release)
+        text = image_release.render_acceptance(manifest, manifest.sha256)
+        self.assertEqual(
+            text.splitlines()[1],
+            "# Reviewed static Deckarium Arch Linux x86-64 4 KiB image release identity.",
+        )
+        self.assertIn(f"{image_release.PREFIX}SCHEMA=6\n", text)
+        self.assertIn(f"{image_release.PREFIX}PRODUCT_FAMILY='deckarium-arch-x86_64-4k'\n", text)
+        self.assertIn(f"{image_release.PREFIX}DIRECTORY_NAME='{fx.DIRECTORY}'\n", text)
+        self.assertNotIn("INSTALLER", text)
+        # Nothing accepted is written at the current schema too.
+        path = self.root / "none.env"
+        path.write_text(image_release.render_no_release())
+        self.assertIn(f"{image_release.PREFIX}SCHEMA=6\n", path.read_text())
+        self.assertIsNone(image_release.read_acceptance(path))
+
+    def test_an_earlier_schemas_release_is_not_a_current_acceptance(self) -> None:
+        debian = self.fixture.debian_manifest(
+            image_release.load_manifest(self.release), image_release.NO_INSTALLER_SCHEMA
+        )
+        with failure(self, "new releases require schema 6"):
+            image_release.render_acceptance(debian, "0" * 64)
+
+
+class Families(ReleaseCase):
+    """Debian 13 (schemas 3 to 5) and Arch Linux (schema 6) are told apart by what they record."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.release = self.fixture.publish()
+        self.arch = json.loads((self.release / image_release.MANIFEST).read_text())
+
+    def of_schema(self, schema: int) -> dict:
+        if schema == image_release.ARCH_SCHEMA:
+            return json.loads(json.dumps(self.arch))
+        return self.fixture.debian_manifest(self.arch, schema)
+
+    def test_each_schema_validates_as_its_own_family(self) -> None:
+        for schema in image_release.SUPPORTED_SCHEMAS:
+            with self.subTest(schema=schema):
+                manifest = self.of_schema(schema)
+                self.assertIs(image_release.validate_manifest(manifest), manifest)
+                self.assertEqual(manifest["product_family"], image_release.product_family(schema))
+                self.assertEqual(
+                    manifest["directory_name"],
+                    image_release.directory_prefix(schema) + manifest["release_id"],
+                )
+
+    def test_the_families_names_are_the_two_products(self) -> None:
+        self.assertEqual(image_release.PRODUCT_FAMILY, "deckarium-arch-x86_64-4k")
+        self.assertEqual(image_release.DIRECTORY_PREFIX, "deckarium-arch-x86_64-4k-")
+        self.assertEqual(image_release.LEGACY_PRODUCT_FAMILY, "deckarium-debian13-x86_64-4k")
+        self.assertEqual(image_release.LEGACY_DIRECTORY_PREFIX, "deckarium-debian13-x86_64-4k-")
+        self.assertEqual(image_release.SCHEMA_VERSION, 6)
+
+    def test_the_wrong_family_for_a_schema_is_refused_by_name(self) -> None:
+        for schema in image_release.SUPPORTED_SCHEMAS:
+            other = (
+                image_release.LEGACY_PRODUCT_FAMILY
+                if schema == image_release.ARCH_SCHEMA
+                else image_release.PRODUCT_FAMILY
+            )
+            named = "Debian 13" if schema < image_release.ARCH_SCHEMA else "Arch Linux"
+            with self.subTest(schema=schema):
+                manifest = self.of_schema(schema)
+                manifest["product_family"] = other
+                message = f"product family is not the Deckarium {named} x86-64 4 KiB image"
+                with failure(self, message):
+                    image_release.validate_manifest(manifest)
+
+    def test_the_wrong_directory_prefix_for_a_schema_is_refused(self) -> None:
+        for schema in image_release.SUPPORTED_SCHEMAS:
+            other = (
+                image_release.LEGACY_DIRECTORY_PREFIX
+                if schema == image_release.ARCH_SCHEMA
+                else image_release.DIRECTORY_PREFIX
+            )
+            with self.subTest(schema=schema):
+                manifest = self.of_schema(schema)
+                manifest["directory_name"] = other + manifest["release_id"]
+                with failure(self, "directory name does not match the release ID"):
+                    image_release.validate_manifest(manifest)
+
+    def test_a_schema_6_manifest_with_debian_only_keys_is_refused(self) -> None:
+        debian = self.fixture.debian_manifest(self.arch, image_release.NO_INSTALLER_SCHEMA)
+        cases = {
+            "the Debian snapshots": (
+                lambda m: m["source"].update(
+                    debian_snapshot=debian["source"]["debian_snapshot"],
+                    debian_security_snapshot=debian["source"]["debian_security_snapshot"],
+                ),
+                "source keys differ",
+            ),
+            "the Debian snapshots instead of the Arch one": (
+                lambda m: m.update(source=debian["source"]),
+                "source keys differ",
+            ),
+            "mmdebstrap": (
+                lambda m: m["producer"]["builder"].update(mmdebstrap="mmdebstrap 1.5.7"),
+                "producer.builder keys differ",
+            ),
+            "mmdebstrap instead of pacman": (
+                lambda m: m["producer"].update(builder=debian["producer"]["builder"]),
+                "producer.builder keys differ",
+            ),
+            "Valve's installer": (
+                lambda m: m.update(installer=dict(fx.INSTALLER)),
+                "release manifest keys differ",
+            ),
+            "no pending list": (
+                lambda m: m.pop("pending_licences"),
+                "release manifest keys differ",
+            ),
+        }
+        for name, (change, message) in cases.items():
+            with self.subTest(name):
+                manifest = self.of_schema(image_release.ARCH_SCHEMA)
+                change(manifest)
+                with failure(self, message):
+                    image_release.validate_manifest(manifest)
+
+    def test_a_debian_manifest_with_arch_only_keys_is_refused(self) -> None:
+        for schema in (
+            image_release.LEGACY_SCHEMA_VERSION,
+            image_release.LICENCE_ARCHIVE_SCHEMA,
+            image_release.NO_INSTALLER_SCHEMA,
+        ):
+            cases = {
+                "the Arch snapshot": (
+                    lambda m: m["source"].update(arch_snapshot=fx.ARCH_SNAPSHOT),
+                    "source keys differ",
+                ),
+                "the Arch snapshot instead of the Debian ones": (
+                    lambda m: m.update(source=self.arch["source"]),
+                    "source keys differ",
+                ),
+                "pacman": (
+                    lambda m: m["producer"]["builder"].update(pacman="pacman 7.0.0"),
+                    "producer.builder keys differ",
+                ),
+                "pacman instead of mmdebstrap": (
+                    lambda m: m["producer"].update(builder=self.arch["producer"]["builder"]),
+                    "producer.builder keys differ",
+                ),
+                "a package named pending": (
+                    lambda m: m.update(pending_licences=["bash"]),
+                    "invalid pending_licences|release manifest keys differ",
+                ),
+            }
+            for name, (change, message) in cases.items():
+                with self.subTest(schema=schema, case=name):
+                    manifest = self.of_schema(schema)
+                    change(manifest)
+                    with failure(self, message):
+                        image_release.validate_manifest(manifest)
+
+    def test_an_earlier_schemas_release_is_not_read_against_the_tracked_tree(self) -> None:
+        for schema in (3, 4, 5):
+            with self.subTest(schema=schema):
+                with failure(self, "new releases require schema 6"):
+                    image_release.verify_tracked_identity(self.of_schema(schema), self.repo)
+
+    def test_the_arch_manifest_of_an_earlier_schema_is_refused(self) -> None:
+        for schema in (3, 4, 5):
+            with self.subTest(schema=schema):
+                manifest = self.of_schema(6)
+                manifest["schema_version"] = schema
+                with failure(self, "keys differ|directory name|product family"):
+                    image_release.validate_manifest(manifest)
+
+    def test_a_schema_4_release_lists_the_installer_or_nothing(self) -> None:
+        for pending, accepted in (
+            ([], True),
+            (["steam-client-installer"], True),
+            (["bash"], False),
+        ):
+            with self.subTest(pending=pending):
+                manifest = self.of_schema(image_release.LICENCE_ARCHIVE_SCHEMA)
+                manifest["pending_licences"] = pending
+                if accepted:
+                    image_release.validate_manifest(manifest)
+                else:
+                    with failure(self, "invalid pending_licences"):
+                        image_release.validate_manifest(manifest)
+
+    def test_a_schema_4_candidate_is_never_a_candidate_with_a_pending_licence(self) -> None:
+        manifest = self.of_schema(image_release.LICENCE_ARCHIVE_SCHEMA)
+        manifest["pending_licences"] = ["steam-client-installer"]
+        for candidate in (False, True):
+            with failure(self, "pending licence: steam-client-installer"):
+                image_release.require_no_pending_licences(manifest, candidate=candidate)
+
+    def test_what_an_application_carries_lists_no_installer_as_pending_either(self) -> None:
+        carried = self.carried(self.release)
+        manifest = self.of_schema(image_release.LICENCE_ARCHIVE_SCHEMA)
+        manifest["pending_licences"] = ["steam-client-installer"]
+        (carried / image_release.MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n")
+        with failure(self, "pending licence: steam-client-installer"):
+            image_release.verify_staged(carried)
+
+    def test_a_schema_5_list_names_nothing(self) -> None:
+        manifest = self.of_schema(image_release.NO_INSTALLER_SCHEMA)
+        for pending in (["steam-client-installer"], ["bash"]):
+            manifest["pending_licences"] = pending
+            with failure(self, "invalid pending_licences"):
+                image_release.validate_manifest(manifest)
+        manifest["pending_licences"] = []
+        image_release.require_no_pending_licences(manifest, candidate=True)
+
+    def test_only_a_schema_6_candidate_may_list_a_pending_package(self) -> None:
+        manifest = self.of_schema(image_release.ARCH_SCHEMA)
+        manifest["pending_licences"] = ["bash"]
+        image_release.validate_manifest(manifest)
+        image_release.require_no_pending_licences(manifest, candidate=True)
+        with failure(self, "pending licence: bash"):
+            image_release.require_no_pending_licences(manifest)
+
+
+class PendingLicences(ReleaseCase):
+    """A candidate may list the packages whose licence awaits review. Nothing that accepts a release
+    or that an application carries may."""
+
+    PENDING = ["lib32-fixture", "python-fixture"]
+    MESSAGE = "pending licence: lib32-fixture, python-fixture"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.fixture.candidate = self.fixture.make_candidate(pending=tuple(reversed(self.PENDING)))
+        self.release = self.fixture.publish()
+
+    def run_tool(self, tool: str, *arguments: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(PRODUCER / tool),
+                "--repository",
+                str(self.repo),
+                *arguments,
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=60,
+        )
+
+    def listed(self, release: Path) -> list[str]:
+        return json.loads((release / image_release.MANIFEST).read_text())["pending_licences"]
+
+    def test_the_inventory_has_exactly_the_rows_without_terms(self) -> None:
+        rows = image_release.licences.read_tsv(
+            self.release / "inventory/licences.tsv", image_release.licences.LICENCE_HEADER, 5
+        )
+        self.assertEqual(
+            sorted(row[0] for row in rows if row[2] != "-" and not row[3]), self.PENDING
+        )
+        self.assertEqual(image_release.licences.pending_names(rows), self.PENDING)
+
+    def test_a_candidate_with_pending_licences_publishes_and_verifies_as_a_candidate(self) -> None:
+        manifest = image_release.verify_release(self.release, self.repo)
+        self.assertEqual(manifest["pending_licences"], self.PENDING)
+        self.assertEqual(manifest["acceptance"], "candidate")
+        self.assertEqual(manifest["schema_version"], image_release.ARCH_SCHEMA)
+        image_release.verify_release(self.release, self.repo, semantic=False)
+        verified = self.run_tool("verify-release.py", "--release", str(self.release))
+        self.assertEqual(verified.returncode, 0, verified.stderr)
+
+    def test_the_publisher_reads_the_list_from_the_candidate_and_says_how_many_are_pending(
+        self,
+    ) -> None:
+        published = self.run_tool(
+            "publish-release.py",
+            "--candidate",
+            str(self.fixture.candidate),
+            "--variant",
+            "zstd15-64k",
+            "--release-id",
+            "cli-pending",
+            "--release-root",
+            str(self.fixture.release_root),
+        )
+        self.assertEqual(published.returncode, 0, published.stderr)
+        self.assertIn("2 package licences pending review", published.stdout)
+        release = self.fixture.release_root / f"{image_release.DIRECTORY_PREFIX}cli-pending"
+        self.assertEqual(self.listed(release), self.PENDING)
+        self.fixture.candidate = self.fixture.make_candidate(pending=("python-fixture",))
+        one = self.run_tool(
+            "publish-release.py",
+            "--candidate",
+            str(self.fixture.candidate),
+            "--variant",
+            "zstd15-64k",
+            "--release-id",
+            "cli-one",
+            "--release-root",
+            str(self.fixture.release_root),
+        )
+        self.assertEqual(one.returncode, 0, one.stderr)
+        self.assertIn("1 package licence pending review", one.stdout)
+        self.fixture.candidate = self.fixture.make_candidate()
+        clean = self.run_tool(
+            "publish-release.py",
+            "--candidate",
+            str(self.fixture.candidate),
+            "--variant",
+            "zstd15-64k",
+            "--release-id",
+            "cli-clean",
+            "--release-root",
+            str(self.fixture.release_root),
+        )
+        self.assertEqual(clean.returncode, 0, clean.stderr)
+        self.assertNotIn("pending", clean.stdout)
+
+    def test_the_acceptance_of_a_candidate_with_pending_licences_is_refused(self) -> None:
+        manifest = image_release.load_manifest(self.release)
+        for operation in (
+            lambda: image_release.acceptance_values(manifest, manifest.sha256),
+            lambda: image_release.render_acceptance(manifest, manifest.sha256),
+            lambda: self.fixture.accepter.print_acceptance(self.release, self.repo),
+            lambda: self.fixture.accept(self.release),
+        ):
+            with failure(self, self.MESSAGE):
+                operation()
+        printed = self.run_tool(
+            "accept-release.py", "--source", str(self.release), "--print-acceptance"
+        )
+        self.assertEqual(printed.returncode, 1)
+        self.assertEqual(printed.stdout, "")
+        self.assertIn(self.MESSAGE, printed.stderr)
+
+    def test_a_release_with_pending_licences_is_refused_against_a_descriptor(self) -> None:
+        # A descriptor whose every field names this release, as an owner who ignored the pending
+        # list would write it.
+        manifest = image_release.load_manifest(self.release)
+        descriptor = self.root / "pending.env"
+        descriptor.write_text(
+            image_release.render_acceptance({**manifest, "pending_licences": []}, manifest.sha256)
+        )
+        with failure(self, self.MESSAGE):
+            image_release.verify_release(self.release, self.repo, descriptor=descriptor)
+        verified = self.run_tool(
+            "verify-release.py", "--release", str(self.release), "--acceptance", str(descriptor)
+        )
+        self.assertEqual(verified.returncode, 1)
+        self.assertIn(self.MESSAGE, verified.stderr)
+        with failure(self, "no release is accepted|pending licence"):
+            self.fixture.install(self.release)
+
+    def test_what_an_application_carries_has_no_pending_licence(self) -> None:
+        carried = self.carried(self.release)
+        with failure(self, self.MESSAGE):
+            image_release.verify_staged(carried, self.release)
+        with failure(self, self.MESSAGE):
+            image_release.verify_staged(carried)
+
+    def test_a_pending_candidate_is_not_staged(self) -> None:
+        output = self.root / "staged"
+        with failure(self, self.MESSAGE):
+            self.fixture.stager.main(
+                [
+                    "--release",
+                    str(self.release),
+                    "--repository",
+                    str(self.repo),
+                    "--output",
+                    str(output),
+                ]
+            )
+        self.assertFalse(output.exists())
+
+    def test_a_carried_manifest_that_hides_a_pending_row_is_refused(self) -> None:
+        carried = self.carried(self.release)
+        manifest = json.loads((carried / image_release.MANIFEST).read_text())
+        manifest["pending_licences"] = []
+        (carried / image_release.MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n")
+        with failure(self, self.MESSAGE):
+            image_release.verify_staged(carried)
+
+    def test_a_manifest_that_hides_a_pending_row_is_refused(self) -> None:
+        for name, listed in (("none", []), ("one of two", ["python-fixture"])):
+            with self.subTest(name):
+                self.rewrite(self.release, lambda m, v=listed: m.update(pending_licences=v))
+                with failure(self, "pending_licences differ from the packages"):
+                    image_release.verify_release(self.release, self.repo)
+
+    def test_a_manifest_that_names_a_row_with_terms_is_refused(self) -> None:
+        for name, listed in (
+            ("a package with terms", ["bash", *self.PENDING]),
+            ("only that package", ["bash"]),
+            ("a package that is not installed", [*self.PENDING, "zzz-fixture"]),
+        ):
+            with self.subTest(name):
+                self.rewrite(self.release, lambda m, v=listed: m.update(pending_licences=v))
+                with failure(self, "pending_licences differ from the packages"):
+                    image_release.verify_release(self.release, self.repo)
+
+    def test_a_candidate_whose_list_disagrees_with_its_rows_is_not_published(self) -> None:
+        cases = {
+            "a list that omits a row without terms": ((*self.PENDING,), []),
+            "a list that omits one of two": ((*self.PENDING,), ["python-fixture"]),
+            "a list that names a row with terms": ((), ["bash"]),
+            "a list with a package no row has": ((), ["zzz-fixture"]),
+            "a list that adds a row with terms": (("python-fixture",), ["bash", "python-fixture"]),
+        }
+        for name, (pending, listed) in cases.items():
+            with self.subTest(name):
+                self.fixture.candidate = self.fixture.make_candidate(pending=pending, listed=listed)
+                with failure(self, "pending_licences differ from the packages"):
+                    self.fixture.publish(release_id=slug(name))
+        self.assertEqual(
+            sorted(path.name for path in self.fixture.release_root.iterdir()),
+            [fx.DIRECTORY],
+            "only the setUp release is there",
+        )
+
+    BAD_LISTS = {
+        "unsorted": ["python-fixture", "lib32-fixture"],
+        "a repeat": ["lib32-fixture", "lib32-fixture"],
+        "a repeat of the other": ["lib32-fixture", "python-fixture", "python-fixture"],
+        "an upper-case name": ["Python-fixture"],
+        "a space": ["python fixture"],
+        "a path": ["../python-fixture"],
+        "a slash": ["usr/bin"],
+        "an empty name": [""],
+        "a leading dash": ["-python"],
+        "a newline": ["python\nfixture"],
+        "a number": [1],
+        "null": [None],
+        "a string": "python-fixture",
+        "an object": {"python-fixture": True},
+        "null list": None,
+    }
+
+    def test_a_malformed_list_is_refused_in_a_candidate_and_in_a_release(self) -> None:
+        path = self.fixture.candidate / image_release.licences.CANDIDATE_MANIFEST
+        for name, value in self.BAD_LISTS.items():
+            with self.subTest("candidate: " + name):
+                path.write_text(json.dumps({"pending_licences": value}))
+                self.fixture.sum(self.fixture.candidate)
+                with failure(self, "invalid pending_licences"):
+                    self.fixture.publish(release_id=slug(name))
+        self.assertEqual(
+            [item.name for item in self.fixture.release_root.iterdir()], [fx.DIRECTORY]
+        )
+        original = (self.release / image_release.MANIFEST).read_bytes()
+        for name, value in self.BAD_LISTS.items():
+            with self.subTest("release: " + name):
+                self.rewrite(self.release, lambda m, v=value: m.update(pending_licences=v))
+                with failure(self, "invalid pending_licences"):
+                    image_release.verify_release(self.release, self.repo)
+                (self.release / image_release.MANIFEST).write_bytes(original)
+        image_release.verify_release(self.release, self.repo)
+
+    def test_a_candidate_manifest_has_only_the_pending_list(self) -> None:
+        path = self.fixture.candidate / image_release.licences.CANDIDATE_MANIFEST
+        path.write_text(json.dumps({"pending_licences": self.PENDING, "other": 1}))
+        self.fixture.sum(self.fixture.candidate)
+        with failure(self, "candidate manifest keys differ"):
+            self.fixture.publish(release_id="extra-key")
+
+
 class Acceptance(ReleaseCase):
     def setUp(self) -> None:
         super().setUp()
@@ -1215,21 +2098,18 @@ class Acceptance(ReleaseCase):
         )
         image_release.verify_release(self.release, self.repo, descriptor=path)
 
-    def test_pending_manifest_is_neither_verified_nor_accepted(self) -> None:
-        self.rewrite(
-            self.release,
-            lambda manifest: manifest.update(pending_licences=["steam-client-installer"]),
-        )
+    def test_a_pending_list_that_no_row_backs_is_neither_verified_nor_accepted(self) -> None:
+        self.rewrite(self.release, lambda manifest: manifest.update(pending_licences=["bash"]))
         for operation in (
-            lambda: image_release.verify_release(self.release, self.repo, semantic=False),
+            lambda: image_release.verify_release(self.release, self.repo),
             lambda: self.fixture.accepter.print_acceptance(self.release, self.repo),
             lambda: self.fixture.install(self.release),
         ):
-            with failure(self, "invalid pending_licences"):
+            with failure(self, "pending licence: bash|pending_licences differ"):
                 operation()
         self.assertFalse((self.repo / ".build/deckarium/releases").exists())
 
-    def downgrade(self, *, pending: bool) -> str:
+    def downgrade(self, *, pending: bool) -> tuple[Path, str]:
         licences = self.release / "inventory/licences.tsv"
         lines = [
             [name, version, terms]
@@ -1245,28 +2125,45 @@ class Acceptance(ReleaseCase):
     def test_a_pending_release_cannot_be_verified_or_accepted_after_a_schema_downgrade(
         self,
     ) -> None:
-        text = self.downgrade(pending=True)
+        release, text = self.downgrade(pending=True)
         for operation in (
-            lambda: image_release.verify_release(self.release, self.repo),
-            lambda: self.fixture.accepter.print_acceptance(self.release, self.repo),
+            lambda: image_release.verify_release(release, self.repo),
+            lambda: self.fixture.accepter.print_acceptance(release, self.repo),
         ):
-            with failure(self, "new releases require schema 5"):
+            with failure(self, f"new releases require schema {image_release.SCHEMA_VERSION}"):
                 operation()
         fx.write(self.repo, image_release.DESCRIPTOR, text)
         with failure(self, "legacy releases require the committed acceptance descriptor"):
-            self.fixture.install(self.release)
+            self.fixture.install(release)
 
     def test_a_legacy_release_installs_its_declared_files_against_its_committed_descriptor(
         self,
     ) -> None:
-        text = self.downgrade(pending=False)
+        release, text = self.downgrade(pending=False)
         fx.write(self.repo, image_release.DESCRIPTOR, text)
         fx.commit(self.repo, "accept legacy fixture")
-        installed = self.fixture.install(self.release)
-        self.assertEqual(
-            image_release.load_manifest(installed)["schema_version"],
-            image_release.LEGACY_SCHEMA_VERSION,
-        )
+        installed = self.fixture.install(release)
+        manifest = image_release.load_manifest(installed)
+        self.assertEqual(manifest["schema_version"], image_release.LEGACY_SCHEMA_VERSION)
+        self.assertEqual(manifest["product_family"], image_release.LEGACY_PRODUCT_FAMILY)
+        self.assertEqual(installed.name, fx.LEGACY_DIRECTORY)
+
+    def test_a_debian_schema_5_release_installs_and_stages_against_its_committed_descriptor(
+        self,
+    ) -> None:
+        release, text = self.fixture.debian_release(self.release)
+        fx.write(self.repo, image_release.DESCRIPTOR, text)
+        fx.commit(self.repo, "accept the Debian release")
+        installed = self.fixture.install(release)
+        manifest = image_release.load_manifest(installed)
+        self.assertEqual(manifest["schema_version"], image_release.NO_INSTALLER_SCHEMA)
+        self.assertEqual(manifest["product_family"], image_release.LEGACY_PRODUCT_FAMILY)
+        self.assertIn("debian_security_snapshot", manifest["source"])
+        self.assertEqual(self.fixture.stage().name, "deckarium-system")
+        image_release.verify_staged(self.repo / ".build/deckarium-system", installed)
+        # Only a descriptor accepts it; against the tracked tree it is of an earlier schema.
+        with failure(self, f"new releases require schema {image_release.SCHEMA_VERSION}"):
+            image_release.verify_release(installed, self.repo)
 
     def test_a_descriptor_that_names_nothing_accepts_nothing(self) -> None:
         path = self.root / "none.env"
@@ -1590,4 +2487,4 @@ class Stage(ReleaseCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    automation_shards.main()

@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 17:10:49 +0900
+Subject: [PATCH] JIT: coalesce the input state of AES rounds
+
+VAESEnc, VAESEncLast, VAESDec and VAESDecLast keep their state in the
+destination register when the register allocator gives them the same
+one, which saves a copy of the state in front of every round. The ops
+named no tied source, so the allocator never tried: a chain of 256-bit
+rounds, whose high half sits in an allocated register, copied the state
+into a scratch register whenever its destination differed.
+
+Tie the destination to the state.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ FEXCore/Source/Interface/IR/IR.json | 12 ++++++++----
+ 1 file changed, 8 insertions(+), 4 deletions(-)
+
+diff --git a/FEXCore/Source/Interface/IR/IR.json b/FEXCore/Source/Interface/IR/IR.json
+index b7c64e5a023fa9d2b92c04e657011b23f9961dca..d084232ef026eca6cb63b1d10fb50e9aded5a247 100644
+--- a/FEXCore/Source/Interface/IR/IR.json
++++ b/FEXCore/Source/Interface/IR/IR.json
+@@ -2935,19 +2935,23 @@
+       },
+       "FPR = VAESEnc OpSize:#RegisterSize, FPR:$State, FPR:$Key, FPR:$ZeroReg": {
+         "Desc": ["Does a step of AES encryption"],
+-        "DestSize": "RegisterSize"
++        "DestSize": "RegisterSize",
++        "TiedSource": 0
+       },
+       "FPR = VAESEncLast OpSize:#RegisterSize, FPR:$State, FPR:$Key, FPR:$ZeroReg": {
+         "Desc": ["Does the last step of AES encryption"],
+-        "DestSize": "RegisterSize"
++        "DestSize": "RegisterSize",
++        "TiedSource": 0
+       },
+       "FPR = VAESDec OpSize:#RegisterSize, FPR:$State, FPR:$Key, FPR:$ZeroReg": {
+         "Desc": ["Does a step of AES decryption"],
+-        "DestSize": "RegisterSize"
++        "DestSize": "RegisterSize",
++        "TiedSource": 0
+       },
+       "FPR = VAESDecLast OpSize:#RegisterSize, FPR:$State, FPR:$Key, FPR:$ZeroReg": {
+         "Desc": ["Does the last step of AES decryption"],
+-        "DestSize": "RegisterSize"
++        "DestSize": "RegisterSize",
++        "TiedSource": 0
+       },
+       "FPR = VAESKeyGenAssist FPR:$Src, FPR:$KeyGenTBLSwizzle, FPR:$ZeroReg, u8:$RCON": {
+         "Desc": ["Assists in key generation"],

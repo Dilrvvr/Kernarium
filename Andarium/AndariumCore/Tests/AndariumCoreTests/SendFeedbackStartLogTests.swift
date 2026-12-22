@@ -406,6 +406,40 @@ struct SendFeedbackStartLogTests {
         }
     }
 
+    @Test func theLanguageOfEveryAssignmentIsMasked() {
+        let line = "[    0.0] Kernel command line: androidboot.kernarium.language=zh-Hans-CN androidboot.kernarium.adb_tcp=1 androidboot.lcd_density=420"
+        let masked = SendFeedbackStartLog.masked(line + "\n" + line)
+        #expect(!masked.contains("Hans") && !masked.contains("zh-"))
+        #expect(masked.components(separatedBy: "androidboot.kernarium.language=<language>").count == 3)
+        #expect(masked.contains("androidboot.kernarium.adb_tcp=1") && masked.contains("androidboot.lcd_density=420"),
+            "the port and the density stay")
+        // The same property, as init prints it.
+        #expect(SendFeedbackStartLog.masked("[ro.boot.kernarium.language]: [ja]")
+            == "[ro.boot.kernarium.language]: [<language>]")
+        #expect(!log(output: line).contains("Hans"))
+    }
+
+    /// Like the time zone's: the text may begin anywhere in the argument, even in its value.
+    @Test func aLineCutInsideTheLanguageArgumentIsMaskedWhereverItWasCut() {
+        for tag in ["zh-Hans-CN", "yue-Hant-HK", "es-419"] {
+            let name = "androidboot.kernarium.language="
+            let argument = name + tag
+            let rest = " androidboot.kernarium.adb_tcp=1 quiet\n[    1.0] next line"
+            for cut in 0...argument.count {
+                let masked = SendFeedbackStartLog.masked(String(argument.dropFirst(cut)) + rest)
+                // No four characters of the value survive, wherever the text begins.
+                let kept = String(tag.dropFirst(max(0, cut - name.count)))
+                if kept.count >= 4 {
+                    for start in 0...(kept.count - 4) {
+                        let piece = String(kept.dropFirst(start).prefix(4))
+                        #expect(!masked.contains(piece), "\(tag) cut at \(cut) kept \(piece): \(masked)")
+                    }
+                }
+                #expect(masked.hasSuffix(rest), "\(tag) cut at \(cut)")
+            }
+        }
+    }
+
     @Test func aWholeLineIsNotMistakenForACutOne() {
         let ordinary = "starting service 'netd'...\n[  102.9] init: Service 'vold' (pid 312) exited with status 0"
         #expect(SendFeedbackStartLog.masked(ordinary) == ordinary)
@@ -437,17 +471,14 @@ struct SendFeedbackStartLogTests {
     /// Synthetic values, as the reviewer's producers print them.
     private let serial = "a1b2c3d4e5f60718"
     private let mac = "02:1a:2b:3c:4d:5e"
-    /// The Bluetooth controller's address and the salt its peers' addresses derive from.
-    private let bluetoothAddress = "0a:51:62:73:84:95"
-    private let bluetoothSalt = "3b9f0a41c67d52e8a1904cf7be2358d6f01a7c34e9b8d5026ac1f7e38b4d9065"
     private let uuid = "12345678-1234-4abc-8def-123456789abc"
     private let zone = "America/Argentina/Buenos_Aires"
 
     private var identifiers: GuestIdentifiers {
         GuestIdentifiers(
             serial: serial, adbKey: key,
-            hardwareAddresses: [mac, bluetoothAddress].map { GuestIdentifiers.hardwareAddress($0)! },
-            timeZones: [zone], bluetoothSalt: bluetoothSalt)
+            hardwareAddresses: [mac].map { GuestIdentifiers.hardwareAddress($0)! },
+            timeZones: [zone])
     }
 
     /// The lines the guest's own software prints: what the value stood in is
@@ -465,10 +496,6 @@ struct SendFeedbackStartLogTests {
             (
                 "[1.0] eth0: IPv6 duplicate address fe80::1a:2bff:fe3c:4d5e used by \(mac) detected!",
                 "fe80::1a:2bff:fe3c:4d5e", ["eth0: IPv6 duplicate address <ipv6> used by <address> detected!"]
-            ),
-            (
-                "[1.0] bluetooth: controller \(bluetoothAddress) up", bluetoothAddress,
-                ["bluetooth: controller <address> up"]
             ),
             ("[1.0] mke2fs: Filesystem UUID: \(uuid)", uuid, ["mke2fs: Filesystem UUID: <uuid>"]),
             (
@@ -592,73 +619,25 @@ struct SendFeedbackStartLogTests {
         #expect(known.contains("[ 1.0] init: using <masked> at <time zone>"))
     }
 
-    @Test func theIdentityFilesGiveTheSerialTheHardwareAddressesAndTheBluetoothSalt() throws {
+    @Test func theIdentityFileGivesTheSerialAndTheHardwareAddress() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("andarium-identity-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let files = InstanceFiles(directory: directory)
         let file = files.identity
-        let sibling = files.bluetooth
-        #expect(sibling.lastPathComponent.hasPrefix(InstanceFiles.identityFile))
-        func writeIdentity() throws {
-            try Data(
-                ("{\n  \"ethernet_mac\": \"\(mac)\",\n  \"schema\": 1,\n  \"serialno\": \"\(serial)\"\n}\n").utf8
-            ).write(to: file)
-        }
-        func writeBluetooth(address: String, salt: String, serial owner: String? = nil) throws {
-            try Data(
-                ("{\n  \"bluetooth_address\": \"\(address)\",\n  \"bluetooth_salt\": \"\(salt)\",\n  \"schema\": 1,\n"
-                    + "  \"serialno\": \"\(owner ?? serial)\"\n}\n").utf8
-            ).write(to: sibling)
-        }
         func read() -> GuestIdentifiers { GuestIdentifiers.reading(identityFile: file, adbKey: nil, timeZones: []) }
-        try writeIdentity()
-        try writeBluetooth(address: bluetoothAddress, salt: bluetoothSalt)
+        try Data(
+            ("{\n  \"ethernet_mac\": \"\(mac)\",\n  \"schema\": 1,\n  \"serialno\": \"\(serial)\"\n}\n").utf8
+        ).write(to: file)
         #expect(GuestIdentifiers.reading(identityFile: file, adbKey: key, timeZones: [zone]) == identifiers)
-        // The salt in either case is the same value to the person who reads a text, and is taken out in both.
-        try writeBluetooth(address: bluetoothAddress, salt: bluetoothSalt.uppercased())
-        #expect(read().bluetoothSalt == bluetoothSalt.uppercased())
-        // An installation that has the identity file alone (every installation of an earlier version, until the
-        // runtime's next start) has the serial number and eth0's address only.
-        try FileManager.default.removeItem(at: sibling)
-        let earlier = read()
-        #expect(earlier.serial == serial && earlier.hardwareAddresses == [GuestIdentifiers.hardwareAddress(mac)!])
-        #expect(earlier.bluetoothSalt == nil)
-        // The Bluetooth file is read without the identity file, and for whichever serial number it says.
-        try writeBluetooth(address: bluetoothAddress, salt: bluetoothSalt, serial: "fedcba9876543210")
-        #expect(read() == GuestIdentifiers(
-            serial: serial, hardwareAddresses: [GuestIdentifiers.hardwareAddress(mac)!, GuestIdentifiers.hardwareAddress(bluetoothAddress)!],
-            bluetoothSalt: bluetoothSalt))
-        try FileManager.default.removeItem(at: file)
-        #expect(read() == GuestIdentifiers(
-            hardwareAddresses: [GuestIdentifiers.hardwareAddress(bluetoothAddress)!], bluetoothSalt: bluetoothSalt))
-        try writeIdentity()
-        // A Bluetooth value that is not one adds nothing, and the other one, and the identity file's, stay.
-        for (address, salt) in [
-            ("0a:51:62:73:84", bluetoothSalt), (bluetoothAddress, String(bluetoothSalt.dropFirst())),
-            (bluetoothAddress, bluetoothSalt + "0"), (bluetoothAddress, String(repeating: "g", count: 64)),
-            (bluetoothAddress, String(repeating: "0", count: 64)),
-        ] {
-            try writeBluetooth(address: address, salt: salt)
-            let partial = read()
-            #expect(partial.serial == serial)
-            let addressIsValid = address == bluetoothAddress
-            let expectedSalt: String? = salt == bluetoothSalt ? bluetoothSalt : nil
-            #expect(partial.bluetoothSalt == expectedSalt, "\(address) \(salt)")
-            #expect(partial.hardwareAddresses.count == (addressIsValid ? 2 : 1), "\(address) \(salt)")
-        }
-        try writeBluetooth(address: bluetoothAddress, salt: bluetoothSalt)
+        let only = read()
+        #expect(only.serial == serial && only.hardwareAddresses == [GuestIdentifiers.hardwareAddress(mac)!])
         // A file that is absent, too long or not an object adds nothing.
         let empty = directory.appendingPathComponent("empty", isDirectory: true)
         try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
         #expect(GuestIdentifiers.reading(identityFile: empty.appendingPathComponent(InstanceFiles.identityFile), adbKey: nil, timeZones: [])
             == .none)
-        try Data(String(repeating: " ", count: 5000).utf8).write(to: sibling)
-        #expect(read().bluetoothSalt == nil && read().hardwareAddresses.count == 1)
-        try Data("[1, 2]".utf8).write(to: sibling)
-        #expect(read().bluetoothSalt == nil && read().hardwareAddresses.count == 1)
-        try FileManager.default.removeItem(at: sibling)
         try Data(String(repeating: " ", count: 5000).utf8).write(to: file)
         #expect(read() == .none)
         try Data("[1, 2]".utf8).write(to: file)
@@ -668,7 +647,7 @@ struct SendFeedbackStartLogTests {
             && GuestIdentifiers.hardwareAddress("02:1A:2B:3C:4D:5E") == [2, 0x1A, 0x2B, 0x3C, 0x4D, 0x5E])
     }
 
-    /// The sheet reads both files on the main actor while the guest boots, so a name that holds
+    /// The sheet reads the file on the main actor while the guest boots, so a name that holds
     /// anything but a regular file must neither be waited for nor read through: a pipe with no
     /// writer would hold the sheet until something wrote, and a link would read what it names.
     @Test func aNameThatIsNotARegularFileIsNeitherWaitedForNorReadThrough() throws {
@@ -679,9 +658,6 @@ struct SendFeedbackStartLogTests {
         let files = InstanceFiles(directory: directory)
         let identityContent = Data(
             "{\"ethernet_mac\": \"\(mac)\", \"schema\": 1, \"serialno\": \"\(serial)\"}".utf8)
-        let bluetoothContent = Data(
-            ("{\"bluetooth_address\": \"\(bluetoothAddress)\", \"bluetooth_salt\": \"\(bluetoothSalt)\", "
-                + "\"schema\": 1, \"serialno\": \"\(serial)\"}").utf8)
 
         /// The read, on a thread of its own (the shared pool can be starved by the other suites
         /// that run beside this one), and whether it came back within the bound. A read that waits
@@ -699,8 +675,8 @@ struct SendFeedbackStartLogTests {
             return done.wait(timeout: .now() + timeout) == .success ? box.value : nil
         }
 
-        // Both names are pipes with no writer: the read returns at once with nothing.
-        #expect(mkfifo(files.identity.path, 0o600) == 0 && mkfifo(files.bluetooth.path, 0o600) == 0)
+        // The name is a pipe with no writer: the read returns at once with nothing.
+        #expect(mkfifo(files.identity.path, 0o600) == 0)
         #expect(read() == GuestIdentifiers.none, "a pipe with no writer held the read")
 
         // A pipe that has a writer is still not read: only a regular file is.
@@ -711,56 +687,26 @@ struct SendFeedbackStartLogTests {
         #expect(write(writer, bytes, bytes.count) == bytes.count)
         #expect(read() == GuestIdentifiers.none, "a pipe was read")
         try FileManager.default.removeItem(at: files.identity)
-        try FileManager.default.removeItem(at: files.bluetooth)
 
         // A link to a regular file, a link that points nowhere and a directory: nothing.
         let target = directory.appendingPathComponent("target.json")
-        let blueTarget = directory.appendingPathComponent("blue-target.json")
         try identityContent.write(to: target)
-        try bluetoothContent.write(to: blueTarget)
         try FileManager.default.createSymbolicLink(at: files.identity, withDestinationURL: target)
-        try FileManager.default.createSymbolicLink(at: files.bluetooth, withDestinationURL: blueTarget)
         #expect(read() == GuestIdentifiers.none, "a link was read through")
         try FileManager.default.removeItem(at: files.identity)
-        try FileManager.default.removeItem(at: files.bluetooth)
         try FileManager.default.createSymbolicLink(
-            at: files.bluetooth, withDestinationURL: directory.appendingPathComponent("nowhere"))
+            at: files.identity, withDestinationURL: directory.appendingPathComponent("nowhere"))
+        #expect(read() == GuestIdentifiers.none)
+        try FileManager.default.removeItem(at: files.identity)
         try FileManager.default.createDirectory(at: files.identity, withIntermediateDirectories: false)
         #expect(read() == GuestIdentifiers.none)
         try FileManager.default.removeItem(at: files.identity)
-        try FileManager.default.removeItem(at: files.bluetooth)
 
-        // The regular files are read as before.
+        // The regular file is read as before.
         try identityContent.write(to: files.identity)
-        try bluetoothContent.write(to: files.bluetooth)
         let regular = read()
-        #expect(regular?.serial == serial && regular?.bluetoothSalt == bluetoothSalt)
-        #expect(regular?.hardwareAddresses.count == 2)
-    }
-
-    /// The salt is the host's alone and no guest text has it, but a text that did would not keep it:
-    /// the value is taken out in either case, wherever it stands, and through the finished text.
-    @Test func theBluetoothSaltIsTakenOutWhereverItStands() {
-        let lines = [
-            "[ 1.0] bluetooth: salt \(bluetoothSalt) used",
-            "[ 1.1] bluetooth: SALT=\(bluetoothSalt.uppercased())",
-            "[ 1.2] hex dump 00\(bluetoothSalt)ff",
-        ]
-        for line in lines {
-            let masked = SendFeedbackStartLog.masked(line, identifiers: identifiers)
-            #expect(!masked.localizedCaseInsensitiveContains(bluetoothSalt.prefix(16)), "\(line) -> \(masked)")
-            #expect(masked.contains("<masked>") && masked.hasPrefix(String(line.prefix(6))))
-        }
-        let text = SendFeedbackStartLog.text(
-            step: "Startup", seconds: 197, kind: .normal, restarts: 0, console: lines.joined(separator: "\n") + "\n",
-            identifiers: identifiers)
-        #expect(!text.localizedCaseInsensitiveContains(bluetoothSalt.prefix(16)))
-        // Without the value known, a hexadecimal string is only a string: the shape of a hardware
-        // address is what is taken out.
-        #expect(SendFeedbackStartLog.masked(lines[0]) == lines[0])
-        // A salt of another installation stays.
-        let other = String(bluetoothSalt.reversed())
-        #expect(SendFeedbackStartLog.masked("[ 1.0] \(other)", identifiers: identifiers) == "[ 1.0] \(other)")
+        #expect(regular?.serial == serial)
+        #expect(regular?.hardwareAddresses.count == 1)
     }
 
     @Test func theCutDropsAnOverlongLineAndNeverSplitsACharacter() {

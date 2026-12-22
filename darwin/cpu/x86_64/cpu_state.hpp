@@ -168,6 +168,12 @@ struct CpuState final {
 	/* The descriptor cache of each segment register, numbered as
 	 * `segment_selectors` are, which `segments.hpp` keeps. */
 	std::array<SegmentCache, 6> segments{};
+	/* The value the last RDTSC or RDTSCP of the gadget engine returned: a
+	 * read returns the larger of the scaled counter and this value plus one,
+	 * so two reads differ and the later is the larger, which the host
+	 * counter's tick alone would not give. It lives as long as the vCPU and
+	 * sits last, so every other member keeps its offset. */
+	std::uint64_t timestamp_last{};
 
 	[[nodiscard]] std::uint64_t &gpr(Register reg) noexcept
 	{

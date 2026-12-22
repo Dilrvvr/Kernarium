@@ -3,8 +3,10 @@
 
 #include "display.hpp"
 #include "display_geometry.hpp"
+#include "frame_colour.hpp"
 #include "protocol.hpp"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -46,6 +48,10 @@ struct MetalReadbackFrame {
      * frame covers the scanout's whole view rather than only its damage. */
     std::uint32_t generation {};
     bool complete {};
+    /* What the scanout's description says these pixels are: a frame of
+     * Display P3 codes is the display's to convert, as a request after one of
+     * another colour read its whole view. */
+    FrameColour colour {FrameColour::srgb};
 };
 
 /* A guest scanout is the guest's own frame. A staged one is the display's CPU
@@ -75,7 +81,21 @@ public:
     using PublishCallback =
         std::function<bool(const MetalReadbackFrame&)>;
 
+    struct Options {
+        /* Who the readback serves, for its stderr lines. */
+        const char* name {"VNC"};
+        /* Whether the first request says that the asynchronous path is in
+         * use (a display's mode, not a one-shot read). */
+        bool announce {true};
+        /* Told, on a GPU completion thread and with no lock held, the
+         * generation of a request whose command buffer failed, or that could
+         * not be scheduled behind the one in flight, so that nothing waits
+         * for a frame that will never come. */
+        std::function<void(std::uint32_t generation)> failed;
+    };
+
     explicit MetalReadback(PublishCallback publish);
+    MetalReadback(PublishCallback publish, Options options);
     ~MetalReadback();
 
     MetalReadback(const MetalReadback&) = delete;
@@ -103,21 +123,42 @@ public:
      * release it. The request is not a guest frame. */
     void refresh(std::uint32_t generation) noexcept;
     void forget() noexcept;
+    /* Waits, for at most `limit`, until the system has scheduled the command
+     * buffer in flight (or it has finished): for a caller that must not give
+     * up the right to submit GPU work before then. */
+    void awaitScheduled(std::chrono::milliseconds limit) noexcept;
     /* Copy the damaged rectangle of the display's CPU image of the whole
      * guest mode, BGRA with rowBytes per row, into a host texture of that
      * mode, and return the texture as a scanout of the mode damaged by that
      * rectangle. A texture created for a new mode is filled from the whole
-     * image instead. Returns nothing when Metal cannot hold the image. Only
-     * the display's own thread stages. */
+     * image instead. The image is BGRA bytes, or with `tenBit` the 10-bit
+     * words of ten_bit.hpp, which the texture (RGB10A2Unorm) keeps so that
+     * the one rounding to 8 bits happens where a native texture's does. A
+     * change of depth makes another texture. Returns nothing when Metal
+     * cannot hold the image. Only the display's own thread stages. */
     [[nodiscard]] std::optional<MetalScanout> stage(
         std::span<const std::uint8_t> image,
         std::size_t rowBytes,
         DisplaySize mode,
-        DisplayRectangle damage) noexcept;
+        DisplayRectangle damage,
+        bool tenBit = false) noexcept;
     void releaseStaging() noexcept;
     [[nodiscard]] DisplayStatistics statistics() const noexcept;
     void recordCpuFallbackFrame() noexcept;
-    void shutdown() noexcept;
+    /* Waits, for at most `limit`, until no readback is on the host GPU or
+     * being published; whether none is. It stops nothing: the process's end
+     * that unwinds no destructor calls it so that the host's kernel has no
+     * readback's command buffer left to finish. */
+    [[nodiscard]] bool settle(std::chrono::milliseconds limit) noexcept;
+    /* Refuses every later request and waits for the readback in flight, for
+     * at most `limit`: a command buffer that the GPU never completes ends the
+     * wait, with a line on stderr, and a readback that completes later
+     * publishes nothing. */
+    void shutdown(
+        std::chrono::milliseconds limit = defaultShutdownBound) noexcept;
+    /* A readback is a few milliseconds of GPU work; the bound is for a GPU
+     * that has stopped answering. */
+    static constexpr std::chrono::milliseconds defaultShutdownBound {2000};
 #if UML_GPU_VNC_STARTUP_TESTING
     /* No readback is in flight or queued behind one. */
     [[nodiscard]] bool idleForTesting() const noexcept;

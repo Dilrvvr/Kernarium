@@ -31,6 +31,27 @@ uml_add_unit_test(NAME audio-interruption-record
     COMMAND uml_audio_interruption_record_tests LABELS audio
 )
 
+# So are the block ring a real-time microphone thread fills and the gate that
+# makes a stop of the microphone final.
+add_executable(uml_audio_capture_block_ring_tests capture_block_ring_tests.cpp)
+target_include_directories(
+    uml_audio_capture_block_ring_tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/darwin/device/audio
+)
+uml_add_unit_test(NAME audio-capture-block-ring
+    COMMAND uml_audio_capture_block_ring_tests LABELS audio
+)
+
+# So is the microphone's actor, over a fake system whose queue the test runs.
+add_executable(uml_audio_microphone_actor_tests microphone_actor_tests.cpp)
+target_include_directories(
+    uml_audio_microphone_actor_tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/darwin/device/audio
+)
+uml_add_unit_test(NAME audio-microphone-actor
+    COMMAND uml_audio_microphone_actor_tests LABELS audio
+)
+
 # So is when the host output has run out of the guest's sound.
 add_executable(uml_audio_underrun_tests underrun_tests.cpp)
 target_include_directories(
@@ -63,8 +84,8 @@ uml_add_unit_test(NAME audio-media-cushion
     COMMAND uml_audio_media_cushion_tests LABELS audio
 )
 
-# So is when the Apple output replaces its engine and how long it waits for a
-# route that is not there.
+# So is when the Apple output replaces its engine, how long it waits for a
+# route that is not there, and what it does with a paused media's engine.
 add_executable(uml_audio_output_recovery_tests output_recovery_tests.cpp)
 target_include_directories(
     uml_audio_output_recovery_tests
@@ -173,6 +194,19 @@ if(TARGET uml_audio_device)
     target_link_libraries(uml_virtio_sound_microphone_tests PRIVATE UML::AudioDevice)
     uml_add_unit_test(NAME virtio-sound-microphone
         COMMAND uml_virtio_sound_microphone_tests LABELS audio
+    )
+
+    # The microphone's relay from the sink node to the ring on the real
+    # converter, over blocks the test makes: no engine, session or microphone
+    # is opened.
+    add_executable(uml_virtio_sound_microphone_relay_tests microphone_relay_tests.mm)
+    target_include_directories(
+        uml_virtio_sound_microphone_relay_tests
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
+    )
+    target_link_libraries(uml_virtio_sound_microphone_relay_tests PRIVATE UML::AudioDevice)
+    uml_add_unit_test(NAME virtio-sound-microphone-relay
+        COMMAND uml_virtio_sound_microphone_relay_tests LABELS audio
     )
 
     # The microphone's input tap on the real converter, over buffers the test

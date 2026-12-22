@@ -32,7 +32,7 @@ index dfc7cafc52123d05064f41ce5b4eb9ce9fd254e9..522da40d6ba29e04f11380f7effaa348
  	sigemptyset(&blocked);
  	sigaddset(&blocked, SIGALRM);
 diff --git a/arch/um/include/shared/os.h b/arch/um/include/shared/os.h
-index 43fbd97f093c987887068cdeb8850299e1e39c17..bb6fb24d7d7721ccee69c209073b498b2a1e85aa 100644
+index 4bef3314a23c05195b3ea66095b60209d871be26..3e79c96a0c0b6cfbd756b6f32ce6cb85dbc4a270 100644
 --- a/arch/um/include/shared/os.h
 +++ b/arch/um/include/shared/os.h
 @@ -229,6 +229,8 @@ extern int os_drop_memory(void *addr, int length);
@@ -45,10 +45,10 @@ index 43fbd97f093c987887068cdeb8850299e1e39c17..bb6fb24d7d7721ccee69c209073b498b
  int os_futex_wait(void *uaddr, unsigned int val);
  int os_futex_wake(void *uaddr);
 diff --git a/arch/um/os-Darwin/irq.c b/arch/um/os-Darwin/irq.c
-index c73632a809ba6ebddc2362470315fbc10343cbf3..a2e13ae4e165e9f939f0feaed65d35d6bf7a0f1c 100644
+index f09c8fe369e207bc7f2c5606299cb939e0997103..1b5be566dfdc4919e46b12a58b965ff77ef54329 100644
 --- a/arch/um/os-Darwin/irq.c
 +++ b/arch/um/os-Darwin/irq.c
-@@ -51,6 +51,7 @@ static void *notification_thread(void *unused)
+@@ -54,6 +54,7 @@ static void *notification_thread(void *unused)
  	sigset_t blocked;
  
  	(void)unused;

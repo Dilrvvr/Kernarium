@@ -8,6 +8,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.MissingResourceException;
+import java.util.Set;
+import java.util.TreeSet;
 
 final class SpeechVoices {
     static final Locale DEFAULT = Locale.US;
@@ -173,6 +175,78 @@ final class SpeechVoices {
 
     static int availability(String language, String country, String variant) {
         return find(language, country, variant).availability();
+    }
+
+    /**
+     * What the engine answers to Android's question whether it serves a language: eSpeak NG's own
+     * answer, widened by the voices the host offers.
+     */
+    static int availability(String language, String country, String variant, List<Locale> host) {
+        Locale requested = requested(language, country, variant);
+        Locale offered = hostMatch(requested, host);
+        int inner = availability(language, country, variant);
+        if (offered == null) {
+            return inner;
+        }
+        int available = offered.equals(requested) ? 2 // LANG_COUNTRY_VAR_AVAILABLE
+                : offered.getCountry().equals(requested.getCountry()) ? 1 // LANG_COUNTRY_AVAILABLE
+                : 0; // LANG_AVAILABLE
+        return Math.max(inner, available);
+    }
+
+    /**
+     * The languages the engine serves, as Android's voice data check lists them: the ISO 3 language
+     * and, where the voice has one, the ISO 3 country. Settings looks for the language it asks the
+     * engine about (`asked`: the person's choice for this engine, else the system's) by the whole
+     * string, with its variant, and plays no sample where it is not listed. The engine serves the
+     * language from eSpeak NG at least, whether or not the host has offered its voices yet, so it is
+     * listed whenever the engine serves it at all.
+     */
+    static List<String> checkNames(List<Locale> host, Locale asked) {
+        var names = new TreeSet<String>();
+        for (Locale locale : LOCALES) {
+            checkName(locale, names);
+        }
+        for (Locale locale : host) {
+            checkName(locale, names);
+        }
+        if (asked != null
+                && availability(asked.getLanguage(), asked.getCountry(), asked.getVariant(), host)
+                        != -2) { // LANG_NOT_SUPPORTED
+            askedName(asked, names);
+        }
+        return List.copyOf(names);
+    }
+
+    private static void checkName(Locale locale, Set<String> names) {
+        try {
+            String language = locale.getISO3Language();
+            if (language.isEmpty()) {
+                return;
+            }
+            names.add(locale.getCountry().isEmpty() ? language : language + "-" + locale.getISO3Country());
+        } catch (MissingResourceException unknown) {
+            // A tag Android has no codes for is not offered.
+        }
+    }
+
+    /** The string Settings builds from the language it asks about: language, country and variant. */
+    private static void askedName(Locale asked, Set<String> names) {
+        try {
+            String name = asked.getISO3Language();
+            if (name.isEmpty()) {
+                return;
+            }
+            if (!asked.getCountry().isEmpty()) {
+                name += "-" + asked.getISO3Country();
+            }
+            if (!asked.getVariant().isEmpty()) {
+                name += "-" + asked.getVariant();
+            }
+            names.add(name);
+        } catch (MissingResourceException unknown) {
+            // Settings has nothing to look for where Android has no codes for the language.
+        }
     }
 
     private record Match(Locale locale, int availability) {}

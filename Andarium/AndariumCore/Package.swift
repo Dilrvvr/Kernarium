@@ -28,8 +28,7 @@ let package = Package(
             dependencies: [.product(name: "GuestHostCore", package: "Core")],
             resources: [.process("Resources/Localizable.xcstrings")]
         ),
-        // The guest end of the Bluetooth wire and app fakes for hosted tests
-        // and probe tools.
+        // App fakes for hosted tests and probe tools.
         .target(
             name: "AndariumCoreTestSupport",
             dependencies: ["AndariumCore"]
@@ -50,6 +49,12 @@ let package = Package(
             name: "AndariumFollowXLogic",
             swiftSettings: [.define("FOLLOW_X")]
         ),
+        // A test-only tool that plays the application's side of Android's fingerprint
+        // sensor, with a scripted person and device, to the guest's sensor.
+        .executableTarget(
+            name: "andarium-faceid-probe",
+            dependencies: ["AndariumCore"]
+        ),
         // A test-only tool that plays a gamepad script to the guest's relay.
         .executableTarget(
             name: "andarium-gamepad-probe",
@@ -57,12 +62,6 @@ let package = Package(
                 "AndariumCore",
                 .product(name: "GuestHostCoreTestSupport", package: "Core"),
             ]
-        ),
-        // A test-only tool that runs the Bluetooth controller, with no radio behind
-        // it, against the guest's Bluetooth stream.
-        .executableTarget(
-            name: "andarium-bluetooth-probe",
-            dependencies: ["AndariumCore", "AndariumCoreTestSupport"]
         ),
         .testTarget(
             name: "AndariumCoreTests",

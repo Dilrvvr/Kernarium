@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0
+# The fingerprint HAL (overlay/biometric) exchanges approvals with the host application over
+# vsock, like the vibrator and Bluetooth HALs. The platform requires this explicit domain
+# classification for direct vsock access. The service listens on port 706, accepts only host CID 2
+# and never connects out. It runs in the platform's fingerprint HAL domain, which the AOSP file
+# contexts assign to its own example binaries only.
+typeattribute hal_fingerprint_default unconstrained_vsock_violators;
+allow hal_fingerprint_default self:vsock_socket { create bind listen accept read write shutdown getattr getopt };
+
+# Ports below 1024 need the capability. Every other domain that holds vsock bind lacks it, so
+# once the service has bound port 706 no other process of the device can take the port.
+allow hal_fingerprint_default self:global_capability_class_set net_bind_service;
+
+# The HAL asks KeyMint's private service to check the password token of an enrolment or a lockout
+# reset and to mint the token of a scan. The type is vendor-defined and so is findable by the
+# platform's wildcard finders (shell, system apps); the service itself admits only the
+# framework's uid. The sensor is the one other domain with a rule that names it.
+allow hal_fingerprint_default kernarium_fingerprint_tokens_service:service_manager find;
+binder_call(hal_fingerprint_default, hal_keymint_default)
+
+# The service is published by the KeyMint process the platform already starts, and only on a
+# device with the sensor (the service itself checks the SKU).
+add_service(hal_keymint_default, kernarium_fingerprint_tokens_service)

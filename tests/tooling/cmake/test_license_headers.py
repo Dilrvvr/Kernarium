@@ -78,6 +78,10 @@ CLEAN = {
     "android/lineage-24/third_party/mesa-venus/metadata.env": "# SPDX-License-Identifier: Apache-2.0\n",
     "tests/integration/android/webgl/Android.bp": "// SPDX-License-Identifier: Apache-2.0\n",
     "tests/integration/android/run_adb.py": "#!/usr/bin/env python3\n# SPDX-License-Identifier: GPL-2.0-or-later\n",
+    "tests/integration/android/biometric/build-apk.sh": "#!/bin/bash\n# SPDX-License-Identifier: Apache-2.0\n",
+    "tests/integration/android/biometric/host/responder.py": (
+        "#!/usr/bin/env python3\n# SPDX-License-Identifier: GPL-2.0-or-later\n"
+    ),
     "kernel/common/video/virtio_video.h": "/* SPDX-License-Identifier: GPL-2.0+ */\n",
     "darwin/derived/kernel_file.cpp": "/* SPDX-License-Identifier: GPL-2.0-only */\n",
     "darwin/include/uapi_copy.h": (
@@ -255,6 +259,20 @@ def test_headers(fixture: Fixture) -> None:
         "tests/integration/android/webgl/Android.bp",
         "// SPDX-License-Identifier: GPL-2.0-or-later\n",
         ("tests/integration/android/webgl/Android.bp", 1, "H2"),
+    )
+    mutate(
+        fixture,
+        "GPL in the fingerprint probe app",
+        "tests/integration/android/biometric/build-apk.sh",
+        "#!/bin/bash\n# SPDX-License-Identifier: GPL-2.0-or-later\n",
+        ("tests/integration/android/biometric/build-apk.sh", 2, "H2"),
+    )
+    mutate(
+        fixture,
+        "Apache in the fingerprint host runner",
+        "tests/integration/android/biometric/host/responder.py",
+        "#!/usr/bin/env python3\n# SPDX-License-Identifier: Apache-2.0\n",
+        ("tests/integration/android/biometric/host/responder.py", 2, "H2"),
     )
     mutate(
         fixture,

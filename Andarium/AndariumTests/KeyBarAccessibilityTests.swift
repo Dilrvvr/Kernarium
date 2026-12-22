@@ -1,0 +1,382 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import AndariumCore
+import AndariumCoreTestSupport
+import SwiftUI
+import Testing
+import UIKit
+@testable import Andarium
+
+/// What VoiceOver is told by the key bar (`SideKeysBar`): the keys in order, each a button, Volume one
+/// adjustable element, Power's hint and its "Power menu" action, and what each key does. XCUITest cannot
+/// read hints, traits or actions, so they are asserted here, on the bar hosted at a real width. SwiftUI
+/// publishes its accessibility elements only while application accessibility is on (the Simulator
+/// preference `ApplicationAccessibilityEnabled`, as `Kernarium/scripts/run-ios-simulator-tests.sh` sets
+/// it); without it the bar has no elements and these tests fail, saying why.
+@MainActor
+struct KeyBarAccessibilityTests {
+    private final class Log {
+        var calls: [String] = []
+    }
+
+    private func actions(_ log: Log) -> SideKeyActions {
+        SideKeyActions(
+            power: { log.calls.append("power") }, powerHold: { log.calls.append("powerHold") },
+            volumeUp: { log.calls.append("volumeUp") }, volumeDown: { log.calls.append("volumeDown") },
+            back: { log.calls.append("back") }, home: { log.calls.append("home") },
+            settings: { log.calls.append("settings") }, overview: { log.calls.append("overview") })
+    }
+
+    /// The bar's elements, in tree order, once SwiftUI has published them; nil if it never does.
+    private func elements(
+        recovery: Bool, log: Log, volume: KeyBarVolume? = nil, model: AppModel? = nil, in lease: HostWindow.Lease
+    ) async -> [NSObject]? {
+        let bar = SideKeysBar(recovery: recovery, actions: actions(log), volume: volume).frame(width: 390, height: 300)
+        let controller = UIHostingController(rootView: AnyView(model.map { AnyView(bar.environment($0)) } ?? AnyView(bar)))
+        lease.window.rootViewController = controller
+        controller.view.layoutIfNeeded()
+        let expected = KeyBar.keys(recovery: recovery).count
+        return await ScreenTree.eventually {
+            let found = ScreenTree.nodes(in: controller.view).filter {
+                $0.isAccessibilityElement && !($0.accessibilityLabel ?? "").isEmpty
+            }
+            return found.count >= expected ? found : nil
+        }
+    }
+
+    private func labels(_ keys: [KeyBar.Key]) -> [String] { keys.map(\.label) }
+
+    @Test func theKeysAreReadInOrderWithPowerLast() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let log = Log()
+        guard let found = await elements(recovery: false, log: log, in: lease) else {
+            Issue.record("the bar published no accessibility elements: is ApplicationAccessibilityEnabled set?")
+            return
+        }
+        #expect(
+            found.compactMap(\.accessibilityLabel) == labels([.back, .home, .overview, .volume, .settings, .power]))
+        #expect(found.compactMap(\.accessibilityLabel).last == KeyBar.Key.power.label)
+    }
+
+    @Test func fiveKeysAreButtonsAndVolumeIsOneAdjustableElement() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let log = Log()
+        guard let found = await elements(recovery: false, log: log, in: lease) else {
+            Issue.record("the bar published no accessibility elements: is ApplicationAccessibilityEnabled set?")
+            return
+        }
+        for key in KeyBar.keys(recovery: false) {
+            guard let node = found.first(where: { $0.accessibilityLabel == key.label }) else {
+                Issue.record("no element for \(key.label)")
+                continue
+            }
+            if key == .volume {
+                #expect(node.accessibilityTraits.contains(.adjustable), "Volume is not adjustable")
+                #expect(!node.accessibilityTraits.contains(.button), "Volume is also a button")
+            } else {
+                #expect(node.accessibilityTraits.contains(.button), "\(key.label) is not a button")
+                #expect(!node.accessibilityTraits.contains(.adjustable), "\(key.label) is adjustable")
+            }
+        }
+        #expect(
+            found.filter { $0.accessibilityLabel == KeyBar.Key.volume.label }.count == 1,
+            "Volume is more than one element")
+    }
+
+    @Test func eachKeyDoesItsOwnThing() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let log = Log()
+        guard let found = await elements(recovery: false, log: log, in: lease) else {
+            Issue.record("the bar published no accessibility elements: is ApplicationAccessibilityEnabled set?")
+            return
+        }
+        let expected: [(KeyBar.Key, String)] = [
+            (.back, "back"), (.home, "home"), (.overview, "overview"), (.settings, "settings"), (.power, "power"),
+        ]
+        for (key, call) in expected {
+            guard let node = found.first(where: { $0.accessibilityLabel == key.label }) else {
+                Issue.record("no element for \(key.label)")
+                continue
+            }
+            log.calls = []
+            #expect(node.accessibilityActivate(), "\(key.label) did not take the double tap")
+            #expect(log.calls == [call], "\(key.label) did \(log.calls)")
+        }
+    }
+
+    @Test func volumeStepsUpAndDownByTheSwipes() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let log = Log()
+        guard let found = await elements(recovery: false, log: log, in: lease),
+            let volume = found.first(where: { $0.accessibilityLabel == KeyBar.Key.volume.label })
+        else {
+            Issue.record("the bar published no accessibility elements: is ApplicationAccessibilityEnabled set?")
+            return
+        }
+        volume.accessibilityIncrement()
+        volume.accessibilityIncrement()
+        volume.accessibilityDecrement()
+        #expect(log.calls == ["volumeUp", "volumeUp", "volumeDown"])
+    }
+
+    @Test func powerSaysWhatItDoesAndOffersThePowerMenu() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let log = Log()
+        guard let found = await elements(recovery: false, log: log, in: lease),
+            let power = found.first(where: { $0.accessibilityLabel == KeyBar.Key.power.label })
+        else {
+            Issue.record("the bar published no accessibility elements: is ApplicationAccessibilityEnabled set?")
+            return
+        }
+        #expect(power.accessibilityHint == KeyBarWords.powerHint)
+        #expect(!KeyBarWords.powerHint.isEmpty)
+        let menu = power.accessibilityCustomActions?.first { $0.name == String(localized: "Power menu") }
+        #expect(menu != nil, "Power has no Power menu action")
+        #expect(menu?.actionHandler?(menu!) == true)
+        #expect(log.calls == ["powerHold"])
+        // The other keys carry no hint and no action.
+        for key in KeyBar.keys(recovery: false) where key != .power {
+            let node = found.first { $0.accessibilityLabel == key.label }
+            #expect((node?.accessibilityHint ?? "").isEmpty, "\(key.label) has a hint")
+            #expect(node?.accessibilityCustomActions?.isEmpty ?? true, "\(key.label) has custom actions")
+        }
+    }
+
+    @Test func recoverysBarHasItsOwnKeysAndNoPowerMenu() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let log = Log()
+        guard let found = await elements(recovery: true, log: log, in: lease) else {
+            Issue.record("the bar published no accessibility elements: is ApplicationAccessibilityEnabled set?")
+            return
+        }
+        #expect(found.compactMap(\.accessibilityLabel) == labels([.power, .up, .down, .settings]))
+        let power = found.first { $0.accessibilityLabel == KeyBar.Key.power.label }
+        #expect(power?.accessibilityHint == String(localized: "Chooses the highlighted item"))
+        #expect(power?.accessibilityCustomActions?.isEmpty ?? true, "Recovery's Power offers a menu")
+        for key in [KeyBar.Key.up, .down] {
+            let node = found.first { $0.accessibilityLabel == key.label }
+            #expect(node?.accessibilityTraits.contains(.button) == true, "\(key.label) is not a button")
+        }
+    }
+
+    // MARK: Volume's value
+
+    /// Android's level once it is `level`, or what it still is after ten seconds.
+    private func reaches(_ level: Int, on android: Android) async -> Int {
+        let deadline = ContinuousClock.now + .seconds(10)
+        var now = await android.level
+        while now != level && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(20))
+            now = await android.level
+        }
+        return now
+    }
+
+    /// Android's media volume as a guest shell answers for it, and the commands it was given.
+    private actor Android {
+        var level = 9
+        var commands: [String] = []
+        var fails = false
+
+        func setFails(_ fails: Bool) { self.fails = fails }
+        func set(level: Int) { self.level = level }
+        var commandCount: Int { commands.count }
+
+        func run(_ command: String) throws -> String {
+            commands.append(command)
+            if fails { throw CancellationError() }
+            var text = ""
+            for part in command.split(separator: ";").map({ $0.trimmingCharacters(in: .whitespaces) }) {
+                if part.hasSuffix("RAISE") { level = min(15, level + 1) }
+                if part.hasSuffix("LOWER") { level = max(0, level - 1) }
+                if part == VolumeLevel.readCommand { text = "volume is \(level) in range [0..15]\n" }
+            }
+            return text
+        }
+    }
+
+    private final class Spoken {
+        var events: [KeyBarVolume.Event] = []
+    }
+
+    private func value(of volume: NSObject) -> String { volume.accessibilityValue ?? "" }
+
+    @Test func volumeSaysAndroidsLevelAsAPercentAndFollowsTheSwipes() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let android = Android()
+        let channel = KeyBarVolume { command, _ in try await android.run(command) }
+        guard let found = await elements(recovery: false, log: Log(), volume: channel, in: lease),
+            let volume = found.first(where: { $0.accessibilityLabel == KeyBar.Key.volume.label })
+        else {
+            Issue.record("the bar published no accessibility elements: is ApplicationAccessibilityEnabled set?")
+            return
+        }
+        // The key reads Android as it appears: 9 of 15.
+        let read = await ScreenTree.eventuallyTrue { value(of: volume) == KeyBarWords.volumeValue(9.0 / 15) }
+        #expect(read, "Volume says \(value(of: volume)) not \(KeyBarWords.volumeValue(9.0 / 15))")
+        // A swipe up says its step at once, and Android takes it.
+        volume.accessibilityIncrement()
+        #expect(value(of: volume) == KeyBarWords.volumeValue(10.0 / 15))
+        let settled = await ScreenTree.eventuallyTrue { channel.shown?.level == 10 }
+        #expect(settled)
+        let tenth = await reaches(10, on: android)
+        #expect(tenth == 10)
+        // Quick swipes lose no step.
+        for _ in 0..<5 { volume.accessibilityDecrement() }
+        let down = await ScreenTree.eventuallyTrue { channel.shown?.level == 5 }
+        #expect(down)
+        let final = await reaches(5, on: android)
+        #expect(final == 5, "Android is at \(final)")
+        #expect(value(of: volume) == KeyBarWords.volumeValue(5.0 / 15))
+    }
+
+    @Test func aGuestThatDoesNotAnswerLeavesTheLastLevelAndIsSaidOnce() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let android = Android()
+        let channel = KeyBarVolume { command, _ in try await android.run(command) }
+        let spoken = Spoken()
+        channel.report = { spoken.events.append($0) }
+        guard let found = await elements(recovery: false, log: Log(), volume: channel, in: lease),
+            let volume = found.first(where: { $0.accessibilityLabel == KeyBar.Key.volume.label })
+        else {
+            Issue.record("the bar published no accessibility elements: is ApplicationAccessibilityEnabled set?")
+            return
+        }
+        let read = await ScreenTree.eventuallyTrue { value(of: volume) == KeyBarWords.volumeValue(9.0 / 15) }
+        #expect(read)
+        await android.setFails(true)
+        volume.accessibilityIncrement()
+        volume.accessibilityIncrement()
+        let said = await ScreenTree.eventuallyTrue { channel.isUnanswered }
+        #expect(said)
+        #expect(value(of: volume) == KeyBarWords.volumeValue(9.0 / 15), "the key shows a level Android never confirmed")
+        #expect(spoken.events == [.unanswered])
+        #expect(!KeyBarWords.volumeUnanswered.isEmpty)
+    }
+
+    // MARK: VoiceOver comes to Volume
+
+    /// What VoiceOver posts as it lands on `element`.
+    private func land(on element: NSObject) {
+        NotificationCenter.default.post(
+            name: UIAccessibility.elementFocusedNotification, object: nil,
+            userInfo: [UIAccessibility.focusedElementUserInfoKey: element])
+    }
+
+    /// The notice that the system posts with no element, as VoiceOver lets go of the one it had.
+    private func landOnNothing() {
+        NotificationCenter.default.post(name: UIAccessibility.elementFocusedNotification, object: nil, userInfo: [:])
+    }
+
+    @Test func voiceOverLandingOnVolumeReadsAndroidsLevelAndNoOtherKeyDoes() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let android = Android()
+        let channel = KeyBarVolume { command, _ in try await android.run(command) }
+        let spoken = Spoken()
+        channel.report = { spoken.events.append($0) }
+        guard let found = await elements(recovery: false, log: Log(), volume: channel, in: lease),
+            let volume = found.first(where: { $0.accessibilityLabel == KeyBar.Key.volume.label })
+        else {
+            Issue.record("the bar published no accessibility elements: is ApplicationAccessibilityEnabled set?")
+            return
+        }
+        // The notice carries the element SwiftUI made, which reports no identifier (as on the phone): the
+        // key is known by its label.
+        let first = await ScreenTree.eventuallyTrue { value(of: volume) == KeyBarWords.volumeValue(9.0 / 15) }
+        #expect(first)
+        // Android's level changes without the key's knowing; a landing on another key reads nothing.
+        await android.set(level: 3)
+        let reads = await android.commandCount
+        for key in KeyBar.keys(recovery: false) where key != .volume {
+            guard let other = found.first(where: { $0.accessibilityLabel == key.label }) else { continue }
+            land(on: other)
+        }
+        for _ in 0..<20 { await Task.yield() }
+        #expect(await android.commandCount == reads, "a landing on another key asked Android")
+        #expect(value(of: volume) == KeyBarWords.volumeValue(9.0 / 15))
+        // A landing on Volume reads it, and says the level it finds.
+        land(on: volume)
+        let read = await ScreenTree.eventuallyTrue { value(of: volume) == KeyBarWords.volumeValue(3.0 / 15) }
+        #expect(read, "Volume says \(value(of: volume)) after a landing, with Android at 3 of 15")
+        #expect(spoken.events == [.changed(VolumeLevel(level: 3, maximum: 15))])
+    }
+
+    // MARK: The bar tells the model where VoiceOver landed
+
+    private func model() -> AppModel {
+        let host = HostDevice(
+            name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]),
+            freeStorageBytes: 40_000_000_000)
+        let system = SystemInfo(
+            version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages", appVersion: "1")
+        return AppModel(
+            guest: Guest.fresh(on: host), host: host, system: system, capabilities: .device,
+            createRequirementBytes: 1)
+    }
+
+    @Test func theLandingsTheBarSeesAreTheModelsAndEndTheRequestForTheSettingsKey() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let model = model()
+        guard let found = await elements(recovery: false, log: Log(), model: model, in: lease),
+            let volume = found.first(where: { $0.accessibilityLabel == KeyBar.Key.volume.label }),
+            let settings = found.first(where: { $0.accessibilityLabel == KeyBar.Key.settings.label })
+        else {
+            Issue.record("the bar published no accessibility elements: is ApplicationAccessibilityEnabled set?")
+            return
+        }
+        // The landing on Volume is the model's, and so is the one on another key, which ends it.
+        land(on: volume)
+        #expect(model.session.keyBarFocusOnVolume)
+        land(on: settings)
+        #expect(!model.session.keyBarFocusOnVolume)
+        // Settings closed over the bar: the request is made. The notice with no element, which the system
+        // posts before every landing, is no landing; the system's focus on Android's screen afterwards is the
+        // person's, and ends it.
+        let display = NSObject()
+        display.accessibilityLabel = ScreenReaderWords.displayLabel
+        model.session.reader.focusReturn.closing(canAsk: true)
+        #expect(model.session.reader.focusReturn.closed(canAsk: true) == .ask)
+        landOnNothing()
+        #expect(model.session.reader.focusReturn.asking)
+        land(on: display)
+        #expect(!model.session.reader.focusReturn.asking)
+        // Another close, ended by the key's own landing.
+        model.session.reader.focusReturn.closing(canAsk: true)
+        #expect(model.session.reader.focusReturn.closed(canAsk: true) == .ask)
+        land(on: settings)
+        #expect(!model.session.reader.focusReturn.asking)
+        // And the person's landing on another key ends one as well.
+        model.session.reader.focusReturn.closing(canAsk: true)
+        #expect(model.session.reader.focusReturn.closed(canAsk: true) == .ask)
+        land(on: volume)
+        #expect(!model.session.reader.focusReturn.asking)
+        #expect(model.session.keyBarFocusOnVolume)
+    }
+
+    @Test func aSwipeOnVolumeIsMadeOnTheKeyWhereverTheLastLandingWas() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let android = Android()
+        let channel = KeyBarVolume { command, _ in try await android.run(command) }
+        let model = model()
+        guard let found = await elements(recovery: false, log: Log(), volume: channel, model: model, in: lease),
+            let volume = found.first(where: { $0.accessibilityLabel == KeyBar.Key.volume.label })
+        else {
+            Issue.record("the bar published no accessibility elements: is ApplicationAccessibilityEnabled set?")
+            return
+        }
+        #expect(!model.session.keyBarFocusOnVolume)
+        volume.accessibilityIncrement()
+        #expect(model.session.keyBarFocusOnVolume)
+    }
+}

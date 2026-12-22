@@ -8,48 +8,58 @@ repository or a recorded command list.
 
 from __future__ import annotations
 
-import re
-import select
-
-__import__("sys").dont_write_bytecode = True
-
+import base64
 import calendar
-from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import ctypes
 import errno
+import fcntl
 import hashlib
 import importlib.util
 import io
 import json
 import os
-from pathlib import Path
-import runpy
+import re
+import select
+import shlex
 import shutil
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
-from threading import Event, local
 import time
 import types
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Event, local
 from unittest import mock
+from xml.etree import ElementTree
 
+__import__("sys").dont_write_bytecode = True
 
 ROOT = Path(__file__).resolve().parents[3]
 PRODUCER = "tools/rootfs/steam-x86_64"
 OVERLAY = ROOT / PRODUCER / "overlay"
 SESSION = "usr/local/bin/steam-gaming-session"
+SESSION_UNIT = "etc/systemd/system/steam-gaming.service"
 LAUNCHER = "usr/local/libexec/kernarium-steam.py"
 STORAGE = "usr/local/libexec/kernarium-storage.py"
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / PRODUCER))
 sys.path.insert(0, str(OVERLAY / "usr/local/libexec"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.append(str(ROOT / "tests/tooling/kernarium"))
+import arch_repo  # noqa: E402
+import automation_shards  # noqa: E402
 import kernarium_markers  # noqa: E402
+import kernarium_system  # noqa: E402
 import patch_series  # noqa: E402
 import steam_inputs as lockfile  # noqa: E402
+from arch_archive_fixture import FakeArchive, sha  # noqa: E402
+from arch_list_fixture import desc, write_list  # noqa: E402
 
 
 def load_tool(name: str, relative: str):
@@ -66,12 +76,20 @@ inputs = load_tool("steam_x86_inputs_tool", f"{PRODUCER}/prepare-inputs.py")
 boot = load_tool("steam_x86_boot", f"{PRODUCER}/boot.py")
 record = load_tool("steam_x86_provenance", f"{PRODUCER}/provenance.py")
 licences = load_tool("steam_x86_licences", f"{PRODUCER}/licences.py")
+omitted = load_tool("steam_x86_omitted", f"{PRODUCER}/omitted.py")
 storage = load_tool("steam_x86_storage", f"{PRODUCER}/overlay/{STORAGE}")
 session_launcher = load_tool("steam_x86_session_launcher", f"{PRODUCER}/overlay/{LAUNCHER}")
 real_big_picture_visible = session_launcher.big_picture_visible
 real_popen = subprocess.Popen
 installer = load_tool("uml_vulkan_installer", "tools/rootfs/vulkan/install-runtime.py")
-AMD64, I386, AARCH64 = 62, 3, 183
+AMD64, I386, AARCH64, BPF = 62, 3, 183, 247
+# Gamescope's WSI layer as its package names it, and the manifest its package installs.
+WSI_LAYER = "VK_LAYER_FROG_gamescope_wsi_x86_64"
+WSI_MANIFEST = "usr/share/vulkan/implicit_layer.d/VkLayer_FROG_gamescope_wsi.x86_64.json"
+
+
+def layer_manifest(name: str) -> str:
+    return json.dumps({"file_format_version": "1.0.0", "layer": {"name": name, "type": "GLOBAL"}})
 
 
 def write_elf(path: Path, machine: int) -> None:
@@ -87,11 +105,122 @@ def write(path: Path, text: str) -> None:
     path.write_text(text)
 
 
+# Flathub's real key is not in this tree, so the fixtures carry a key of their own and the audit is told its digest;
+# the real pin is kept for the tests that hold it.
+REAL_FLATHUB_KEY_SHA256 = image.FLATHUB_KEY_SHA256
+FIXTURE_KEY = bytes(range(256)) * 3
+image.FLATHUB_KEY_SHA256 = hashlib.sha256(FIXTURE_KEY).hexdigest()
+
+
+def flatpakrepo(
+    *, url: str = "https://dl.flathub.org/repo/", key: bytes | None = FIXTURE_KEY
+) -> str:
+    text = f"[Flatpak Repo]\nTitle=Flathub\nUrl={url}\nHomepage=https://flathub.org/\n"
+    if key is not None:
+        text += f"GPGKey={base64.b64encode(key).decode()}\n"
+    return text
+
+
+def sfnt(
+    characters: str,
+    *,
+    faces: int = 1,
+    platform: tuple[int, int] = (3, 1),
+    glyph: int = 1,
+    form: int | None = None,
+) -> bytes:
+    """A font file that has only a character map: one glyph for each character, in `faces` faces of a
+    collection (a single font when `faces` is 1) that each hold the characters with the index of their face.
+
+    `form` 4 maps the Basic Multilingual Plane, 12 all of it; by default the first the text allows.
+    `glyph` 0 maps every character to the missing glyph.
+    """
+    wide = form == 12 or (form is None and any(ord(c) > 0xFFFF for c in characters))
+    chunks = [characters[index::faces] for index in range(faces)] if faces > 1 else [characters]
+    header = 12 + 4 * faces if faces > 1 else 0
+    blocks = []
+    position = 0
+    for chunk in chunks:
+        codes = sorted({ord(c) for c in chunk})
+        if wide:
+            groups = b"".join(
+                struct.pack(">III", code, code, glyph + number if glyph else 0)
+                for number, code in enumerate(codes)
+            )
+            subtable = struct.pack(">HHIII", 12, 0, 16 + len(groups), 0, len(codes)) + groups
+        else:
+            segments = [
+                (code, code, (glyph + number - code) & 0xFFFF if glyph else (-code) & 0xFFFF)
+                for number, code in enumerate(codes)
+            ]
+            segments.append((0xFFFF, 0xFFFF, 1))
+            width = 2 * len(segments)
+            body = (
+                b"".join(struct.pack(">H", end) for _, end, _ in segments)
+                + b"\0\0"
+                + b"".join(struct.pack(">H", start) for start, _, _ in segments)
+                + b"".join(struct.pack(">H", delta) for _, _, delta in segments)
+                + b"\0\0" * len(segments)
+            )
+            subtable = struct.pack(">HHHHHHH", 4, 14 + len(body), 0, width, 0, 0, 0) + body
+        cmap = struct.pack(">HH", 0, 1) + struct.pack(">HHI", *platform, 12) + subtable
+        base = header + position
+        font = (
+            struct.pack(">IHHHH", 0x00010000, 1, 0, 0, 0)
+            + b"cmap"
+            + struct.pack(">III", 0, base + 28, len(cmap))
+            + cmap
+        )
+        blocks.append((base, font))
+        position += len(font)
+    if faces > 1:
+        offsets = b"".join(struct.pack(">I", base) for base, _ in blocks)
+        return (
+            b"ttcf"
+            + struct.pack(">HHI", 1, 0, faces)
+            + offsets
+            + b"".join(font for _, font in blocks)
+        )
+    return blocks[0][1]
+
+
 def storage_owner(path: Path) -> tuple[int, int]:
     """The owner the stage must carry over to a copy of `path`."""
     info = path.stat()
     return info.st_uid, info.st_gid
 
+
+# The setuid and setgid files Arch's packages ship (shadow, util-linux, sudo, polkit, krb5, dbus, linux-pam,
+# util-linux's wall and write) with their modes: the contract the audit holds an image to.
+ARCH_PRIVILEGED = {
+    "usr/bin/chage": 0o4755,
+    "usr/bin/chfn": 0o4755,
+    "usr/bin/chsh": 0o4755,
+    "usr/bin/fusermount": 0o4755,
+    "usr/bin/fusermount3": 0o4755,
+    "usr/bin/gpasswd": 0o4755,
+    "usr/bin/ksu": 0o4755,
+    "usr/bin/mount": 0o4755,
+    "usr/bin/mount.cifs": 0o6755,
+    "usr/bin/newgrp": 0o4755,
+    "usr/bin/passwd": 0o4755,
+    "usr/bin/pkexec": 0o4755,
+    "usr/bin/su": 0o4755,
+    "usr/bin/sudo": 0o4755,
+    "usr/bin/umount": 0o4755,
+    "usr/bin/unix_chkpwd": 0o6755,
+    "usr/bin/wall": 0o2755,
+    "usr/bin/write": 0o2755,
+    "usr/lib/dbus-daemon-launch-helper": 0o4110,
+    "usr/lib/utempter/utempter": 0o2755,
+}
+# What Debian's packages made setuid or setgid, which no Arch package does at these places.
+DEBIAN_PRIVILEGED = {
+    "usr/bin/expiry": 0o2755,
+    "usr/sbin/unix_chkpwd": 0o2755,
+    "usr/lib/dbus-1.0/dbus-daemon-launch-helper": 0o4754,
+    "usr/lib/polkit-1/polkit-agent-helper-1": 0o4755,
+}
 
 NOT_ROOT = unittest.skipIf(os.geteuid() == 0, "root may execute any file that has an execute bit")
 
@@ -128,12 +257,147 @@ def fake_xlib(pointer: tuple[int, int], size: tuple[int, int] = (1280, 720), dis
     return lib, warps
 
 
+def write_package(
+    root: Path,
+    name: str,
+    version: str,
+    files: list[str],
+    *,
+    licences: tuple[str, ...] = (),
+    architecture: str = "x86_64",
+) -> Path:
+    """One entry of the root's pacman database, as pacman writes it: `desc`, and `files` with real paths."""
+    directory = root / "var/lib/pacman/local" / f"{name}-{version}"
+    text = f"%NAME%\n{name}\n\n%VERSION%\n{version}\n\n%ARCH%\n{architecture}\n"
+    if licences:
+        text += "\n%LICENSE%\n" + "".join(f"{licence}\n" for licence in licences)
+    write(directory / "desc", text)
+    listed: list[str] = []
+    for relative in files:
+        parents = Path(relative.rstrip("/")).parent.parts
+        for depth in range(1, len(parents) + 1):
+            parent = "/".join(parents[:depth]) + "/"
+            if parent not in listed:
+                listed.append(parent)
+        if relative not in listed:
+            listed.append(relative)
+    write(directory / "files", "%FILES%\n" + "".join(f"{relative}\n" for relative in listed))
+    write(root / "var/lib/pacman/local/ALPM_DB_VERSION", "9\n")
+    return directory
+
+
+def add_listed(root: Path, *relatives: str) -> None:
+    """Make the fixture package own more paths (its `files` ends with its %FILES% section)."""
+    with (root / "var/lib/pacman/local/fixture-1-1/files").open("a") as listing:
+        listing.write("".join(f"{relative}\n" for relative in relatives))
+
+
+def built_files() -> dict[str, tuple[str, str]]:
+    """The files `build.sh` writes with `write_root_file` from a here-document: path to (mode, text)."""
+    build = (ROOT / PRODUCER / "build.sh").read_text()
+    pattern = r"""write_root_file "\$root/([^"]+)" (\d{4}) <<'?(\w+)'?\n(.*?)\n\3\n"""
+    return {path: (mode, body + "\n") for path, mode, _, body in re.findall(pattern, build, re.S)}
+
+
+def built_links() -> dict[str, str]:
+    """The links `build.sh` makes under /etc for the settings the first-start pages change: path to target."""
+    build = (ROOT / PRODUCER / "build.sh").read_text()
+    return {
+        path: target
+        for target, path in re.findall(
+            r'ln -sfn (\S+) "\$root/(etc/(?:localtime|locale\.conf))"', build
+        )
+    }
+
+
+# What the build writes is what the fixture holds, so that the audit is tried on the files it audits.
+BUILT = built_files()
+WIRED_PROFILE = BUILT["etc/NetworkManager/system-connections/wired.nmconnection"][1]
+NETWORK_SETTINGS = BUILT["etc/NetworkManager/conf.d/20-deckarium.conf"][1]
+SLEEP_SETTINGS = BUILT["etc/systemd/sleep.conf.d/10-deckarium.conf"][1]
+LOGIND_SETTINGS = BUILT["etc/systemd/logind.conf.d/10-deckarium.conf"][1]
+
+
+def tree_entry(path: Path) -> tuple | None:
+    """What a tree holds at `path`: the kind, the permission bits, and the bytes or the link target."""
+    if not os.path.lexists(path):
+        return None
+    status = path.lstat()
+    if stat.S_ISLNK(status.st_mode):
+        return ("link", os.readlink(path))
+    if stat.S_ISDIR(status.st_mode):
+        return ("dir", stat.S_IMODE(status.st_mode))
+    if stat.S_ISREG(status.st_mode):
+        return ("file", stat.S_IMODE(status.st_mode), path.read_bytes())
+    return ("other", status.st_mode)
+
+
+def tree_snapshot(root: Path) -> dict[str, tuple]:
+    """Every entry under `root`, by relative path."""
+
+    def refuse(error: OSError) -> None:
+        raise error
+
+    return {
+        path.relative_to(root).as_posix(): tree_entry(path)
+        for directory, names, files in os.walk(root, onerror=refuse)
+        for path in (Path(directory, name) for name in (*names, *files))
+    }
+
+
+def restore_tree(root: Path, snapshot: dict[str, tuple]) -> None:
+    """Put the tree under `root` back to `snapshot`, entry by entry, and check that it is.
+
+    Whatever a test added, removed, replaced or changed in the tree is undone, and what is still not
+    as it was fails the test that ran last, so that no test sees what another left behind.
+    """
+    current = tree_snapshot(root)
+    for relative in sorted(current, key=len, reverse=True):
+        if relative in snapshot and snapshot[relative][0] == current[relative][0]:
+            continue
+        path = root / relative
+        if current[relative][0] == "dir":
+            path.rmdir()
+        else:
+            path.unlink()
+    for relative in sorted(snapshot, key=len):
+        wanted = snapshot[relative]
+        path = root / relative
+        if tree_entry(path) == wanted:
+            continue
+        if wanted[0] == "dir":
+            path.mkdir(exist_ok=True)
+            path.chmod(wanted[1])
+        elif wanted[0] == "link":
+            if path.is_symlink():
+                path.unlink()
+            path.symlink_to(wanted[1])
+        else:
+            path.write_bytes(wanted[2])
+            path.chmod(wanted[1])
+    after = tree_snapshot(root)
+    if after != snapshot:
+        differing = sorted(
+            relative
+            for relative in snapshot.keys() | after.keys()
+            if snapshot.get(relative) != after.get(relative)
+        )
+        raise AssertionError(f"the shared tree was not restored: {differing[:5]}")
+
+
 def build_image(root: Path) -> None:
     """A system tree that satisfies every check, from the real overlay files."""
     for relative in (*image.REQUIRED_ELF, *image.REQUIRED_LIBRARIES):
         write_elf(root / relative, AMD64)
     for relative in image.REQUIRED_ELF:
         (root / relative).chmod(0o755)
+    for relative in image.DESKTOP_REQUIRED:
+        write_elf(root / relative, AMD64)
+        (root / relative).chmod(0o755)
+    for _, relative, text in image.FONTS_REQUIRED:
+        (root / relative).parent.mkdir(parents=True, exist_ok=True)
+        (root / relative).write_bytes(sfnt(text, faces=2 if relative.endswith(".ttc") else 1))
+    write(root / image.FLATHUB_REMOTE, flatpakrepo())
     relay_notice = root / "usr/share/doc/kernarium-gamepad/copyright"
     relay_notice.parent.mkdir(parents=True)
     shutil.copyfile(ROOT / "LICENSES/Apache-2.0.txt", relay_notice)
@@ -141,6 +405,7 @@ def build_image(root: Path) -> None:
     image_notice.parent.mkdir(parents=True)
     shutil.copyfile(ROOT / "LICENSE", image_notice)
     write(root / "usr/share/vulkan/icd.d/virtio_icd.json", "{}\n")
+    write(root / WSI_MANIFEST, layer_manifest(WSI_LAYER))
     for path in OVERLAY.rglob("*"):
         if not path.is_file() or path.is_symlink():
             continue
@@ -148,44 +413,97 @@ def build_image(root: Path) -> None:
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(path.read_bytes())
         destination.chmod(0o755 if path.stat().st_mode & 0o111 else 0o644)
-    # The packages' own files, as dpkg lists them (through the merged-/usr link of /lib).
+    # The packages' own files, as pacman's database lists them: the real paths of the merged /usr.
     packaged = [
         relative
-        for relative in (*image.REQUIRED_ELF, *image.REQUIRED_LIBRARIES)
+        for relative in (
+            *image.REQUIRED_ELF,
+            *image.REQUIRED_LIBRARIES,
+            *image.DESKTOP_REQUIRED,
+            *(font for _, font, _ in image.FONTS_REQUIRED),
+            image.FLATHUB_REMOTE,
+        )
         if relative not in image.BUILD_OUTPUTS
     ]
+    write_package(root, "fixture", "1-1", [*packaged, "usr/bin/pkexec", "usr/bin/sh"])
     write(
-        root / "var/lib/dpkg/info/fixture.list",
-        "/.\n" + "".join(f"/{relative}\n" for relative in packaged) + "/usr/bin/pkexec\n/bin/sh\n",
+        root / "etc/os-release",
+        'NAME="Arch Linux"\nPRETTY_NAME="Arch Linux"\nID=arch\nBUILD_ID=rolling\n',
     )
     write(
         root / "etc/group",
-        "root:x:0:\nshadow:x:42:\nutmp:x:43:\nmessagebus:x:997:\numl:x:1000:\nuhid:x:996:\n",
+        "root:x:0:\ntty:x:5:\nshadow:x:42:\nutmp:x:43:\ndbus:x:81:\ndeck:x:1000:\nuhid:x:996:\n",
     )
     write(
         root / "etc/passwd",
-        "kernarium-gamepad:x:995:996::/nonexistent:/usr/sbin/nologin\n"
+        "kernarium-gamepad:x:995:996::/nonexistent:/usr/bin/nologin\n"
         f"{image.LOGIN_USER}:x:{image.HOME_UID}:{image.HOME_GID}::/{image.HOME_PATHS[0]}:/bin/bash\n",
     )
     (root / image.HOME_PATHS[0]).mkdir(parents=True)
-    (root / "bin").symlink_to("usr/bin")
+    # What Arch's filesystem package makes of the merged /usr.
+    for link, target in (
+        ("bin", "usr/bin"),
+        ("sbin", "usr/bin"),
+        ("lib", "usr/lib"),
+        ("lib64", "usr/lib"),
+    ):
+        (root / link).symlink_to(target)
     write_elf(root / "usr/bin/sh", AMD64)
     write_elf(root / "usr/bin/pkexec", AMD64)
     for unit in (ROOT / PRODUCER / "enabled-units.txt").read_text().splitlines():
-        if unit == "kernarium-steam-progress.path":
+        if unit.endswith(".path"):
             link = root / "etc/systemd/system/paths.target.wants" / unit
             link.parent.mkdir(parents=True, exist_ok=True)
             link.symlink_to(f"/etc/systemd/system/{unit}")
         elif unit.strip() and not unit.startswith("#"):
-            write(root / "etc/systemd/system/graphical.target.wants" / unit.strip(), "")
+            unit = unit.strip()
+            # A unit of the overlay is in /etc; a package's is in /usr/lib: as `systemctl enable` links them.
+            where = "etc" if (root / "etc/systemd/system" / unit).is_file() else "usr/lib"
+            if where == "usr/lib":
+                write(root / "usr/lib/systemd/system" / unit, "[Unit]\n")
+            link = root / "etc/systemd/system/graphical.target.wants" / unit
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(f"/{where}/systemd/system/{unit}")
     policy = json.loads((ROOT / PRODUCER / "metadata/disk-policy.json").read_text())
     write(root / "usr/share/uml-steam/data-layout", f"{policy['data_layout']}\n")
+    for path, target in built_links().items():
+        (root / path).symlink_to(target)
+    write(
+        root / "etc/locale.gen",
+        "".join(f"{locale} UTF-8\n" for locale in sorted(kernarium_system.LOCALES)),
+    )
+    write(root / "etc/NetworkManager/system-connections/wired.nmconnection", WIRED_PROFILE)
+    (root / "etc/NetworkManager/system-connections/wired.nmconnection").chmod(0o600)
+    write(root / "etc/NetworkManager/conf.d/20-deckarium.conf", NETWORK_SETTINGS)
+    write(root / "etc/systemd/sleep.conf.d/10-deckarium.conf", SLEEP_SETTINGS)
+    write(root / "etc/systemd/logind.conf.d/10-deckarium.conf", LOGIND_SETTINGS)
+    # The compiled locales of the archive glibc keeps, and the zone database of the tzdata package.
+    archive = root / "usr/lib/locale/locale-archive"
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    archive.write_bytes(
+        b"\x95\xe0\x04\xde"
+        + b"".join(
+            locale.replace("UTF-8", "utf8").encode() + b"\0"
+            for locale in sorted(kernarium_system.LOCALES)
+        )
+    )
+    zones = ("Europe/Berlin", "America/New_York", "Pacific/Apia", "UTC")
+    for zone in zones:
+        write(root / "usr/share/zoneinfo" / zone, "TZif2\n")
+    write(
+        root / "usr/share/zoneinfo/tzdata.zi",
+        "# version 2026b\n"
+        + "".join(f"Z {zone} 1 - X\nL {zone} Alias/{n}\n" for n, zone in enumerate(zones)),
+    )
     for name in image.USER_VAR:
         (root / "var" / name).mkdir(parents=True, exist_ok=True)
     skeleton = root / image.HOME_PATHS[1] / ".steam"
     skeleton.mkdir(parents=True, exist_ok=True)
     (skeleton / "steam").symlink_to("../.local/share/Steam")
-    library = root / "usr/lib/x86_64-linux-gnu/libvulkan.so.1.4.0"
+    for name in (".bash_logout", ".bash_profile", ".bashrc"):
+        write(root / "etc/skel" / name, f"# {name}\n")
+        write(root / image.HOME_PATHS[1] / name, f"# {name}\n")
+    library = root / "usr/lib/libvulkan.so.1.4.0"
     write_elf(library, AMD64)
     rows = lockfile.graphics_rows()
     sections = {}
@@ -209,7 +527,7 @@ def build_image(root: Path) -> None:
                 "architecture": {"debian": "amd64"},
                 "installed_files": [
                     {
-                        "path": "/usr/lib/x86_64-linux-gnu/libvulkan.so.1.4.0",
+                        "path": "/usr/lib/libvulkan.so.1.4.0",
                         "sha256": hashlib.sha256(library.read_bytes()).hexdigest(),
                     }
                 ],
@@ -249,10 +567,25 @@ def fake_modes(case: unittest.TestCase) -> dict[str, int]:
 
 
 class ImageAudit(unittest.TestCase):
+    """The audit of a system tree.
+
+    The tree is built once for the class, and each test gets it back as it was (`restore_tree`):
+    making and removing the hundreds of entries of a tree for each of the tests is most of what
+    they cost when the shards of this module run side by side.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        scratch = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(scratch.cleanup)
+        cls.shared = Path(scratch.name) / "root"
+        build_image(cls.shared)
+        cls.snapshot = tree_snapshot(cls.shared)
+
     def setUp(self) -> None:
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.root = self.directory / "root"
-        build_image(self.root)
+        self.root = self.shared
+        self.addCleanup(restore_tree, self.shared, self.snapshot)
         self.owners = fake_owners(self)
         self.modes = fake_modes(self)
 
@@ -298,7 +631,7 @@ class ImageAudit(unittest.TestCase):
                 self.audit()
 
     def test_a_32_bit_binary_is_refused_anywhere(self) -> None:
-        for relative in ("usr/lib/i386-linux-gnu/libc.so.6", "usr/share/stray/libsteam.so"):
+        for relative in ("usr/lib32/libc.so.6", "usr/share/stray/libsteam.so"):
             with self.subTest(relative=relative):
                 write_elf(self.root / relative, I386)
                 with self.assertRaisesRegex(RuntimeError, "i386 ELF payload"):
@@ -310,54 +643,318 @@ class ImageAudit(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "foreign ELF"):
             self.audit()
 
+    def test_a_bpf_object_is_accepted_only_among_the_infrared_keymaps(self) -> None:
+        keymap = self.root / "usr/lib/udev/rc_keymaps/protocols/imon_rsc.o"
+        write_elf(keymap, BPF)
+        write_package(self.root, "keymaps", "1-1", ["usr/lib/udev/rc_keymaps/protocols/imon_rsc.o"])
+        self.audit()
+        keymap.unlink()
+        write_elf(self.root / "usr/share/stray/program.o", BPF)
+        with self.assertRaisesRegex(RuntimeError, "invalid ELF payload"):
+            self.audit()
+
     def test_bundled_compatibility_tool_is_rejected(self) -> None:
         (self.root / "opt/proton").mkdir(parents=True)
         with self.assertRaisesRegex(RuntimeError, "no compatibility tool"):
             self.audit()
 
-    def test_desktop_environment_is_rejected(self) -> None:
-        write_elf(self.root / "usr/bin/startplasma-wayland", AMD64)
-        with self.assertRaisesRegex(RuntimeError, "desktop environment"):
+    def test_another_desktop_or_a_display_manager_or_a_software_centre_is_rejected(self) -> None:
+        for relative in image.DESKTOP_REJECTED:
+            with self.subTest(relative=relative):
+                write_elf(self.root / relative, AMD64)
+                add_listed(self.root, relative)
+                with self.assertRaisesRegex(RuntimeError, f"must not carry {relative}"):
+                    self.audit()
+                (self.root / relative).unlink()
+        self.audit()
+
+    def test_the_plasma_desktop_is_required(self) -> None:
+        for relative in image.DESKTOP_REQUIRED:
+            with self.subTest(relative=relative):
+                path = self.root / relative
+                original = path.read_bytes()
+                path.unlink()
+                with self.assertRaisesRegex(RuntimeError, f"desktop is incomplete: /{relative}"):
+                    self.audit()
+                path.write_bytes(original)
+                path.chmod(0o755)
+        self.audit()
+
+    def test_every_script_of_the_languages_needs_its_font(self) -> None:
+        for script, relative, _ in image.FONTS_REQUIRED:
+            with self.subTest(script=script):
+                path = self.root / relative
+                original = path.read_bytes()
+                path.unlink()
+                with self.assertRaisesRegex(RuntimeError, f"no font for {script}: /{relative}"):
+                    self.audit()
+                path.write_bytes(b"")
+                with self.assertRaisesRegex(RuntimeError, f"no font for {script}: /{relative}"):
+                    self.audit()
+                path.write_bytes(original)
+        self.audit()
+
+    # The cases below name their fonts, programs and characters themselves: they do not read the audit's own
+    # lists, so a list that lost an entry or a character does not weaken them.
+    def test_a_font_of_the_right_name_that_lacks_the_script_is_refused(self) -> None:
+        thai = self.root / "usr/share/fonts/noto/NotoSansThai-Regular.ttf"
+        thai.write_bytes(sfnt("AaBb"))
+        with self.assertRaisesRegex(
+            RuntimeError,
+            r"no font for Thai: /usr/share/fonts/noto/NotoSansThai-Regular.ttf has no glyph for U\+0E01",
+        ):
             self.audit()
+        for other in ("Arabic", "Hebrew", "Devanagari"):
+            (self.root / f"usr/share/fonts/noto/NotoSans{other}-Regular.ttf").write_bytes(
+                sfnt("AaBb")
+            )
+        with self.assertRaisesRegex(RuntimeError, "no font for Thai"):
+            self.audit()
+
+    def test_a_glyph_that_is_the_missing_glyph_is_no_glyph(self) -> None:
+        thai = self.root / "usr/share/fonts/noto/NotoSansThai-Regular.ttf"
+        thai.write_bytes(sfnt("\u0e01\u0e2d\u0e59", glyph=0))
+        with self.assertRaisesRegex(RuntimeError, r"no font for Thai: .* U\+0E01 U\+0E2D U\+0E59"):
+            self.audit()
+        thai.write_bytes(sfnt("\u0e01\u0e2d\u0e59"))
+        self.audit()
+
+    def test_the_emoji_font_needs_the_characters_beyond_the_basic_plane(self) -> None:
+        emoji = self.root / "usr/share/fonts/noto/NotoColorEmoji.ttf"
+        emoji.write_bytes(sfnt("\u2764\u263a"))
+        with self.assertRaisesRegex(RuntimeError, r"no font for emoji: .* U\+1F600"):
+            self.audit()
+        emoji.write_bytes(sfnt("\U0001f600\U0001f44d", form=12))
+        self.audit()
+
+    def test_a_font_collection_needs_each_character_in_some_face_and_the_whole_script_across_them(
+        self,
+    ) -> None:
+        collection = self.root / "usr/share/fonts/adobe-source-han-sans/SourceHanSans.ttc"
+        collection.write_bytes(sfnt("\u4e2d\u65e5\u8a9e\u3042\u30a2\u30ab", faces=2))
+        with self.assertRaisesRegex(
+            RuntimeError, r"no font for Chinese, Japanese and Korean: .* U\+D55C U\+AC00"
+        ):
+            self.audit()
+        collection.write_bytes(sfnt("\u4e2d\u65e5\u8a9e\u3042\u30a2\u30ab\ud55c\uac00", faces=3))
+        self.audit()
+
+    def test_a_file_that_is_not_a_font_or_has_no_unicode_map_is_refused(self) -> None:
+        latin = self.root / "usr/share/fonts/noto/NotoSans-Regular.ttf"
+        original = latin.read_bytes()
+        for label, content in (
+            ("text", b"font\n"),
+            ("cut short", original[:40]),
+            ("only a Macintosh map", sfnt("AaBb", platform=(1, 0))),
+        ):
+            with self.subTest(label):
+                latin.write_bytes(content)
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    "no font for Latin, Greek, Cyrillic and Vietnamese: .*(not readable|has no glyph)",
+                ):
+                    self.audit()
+        latin.write_bytes(original)
+        self.audit()
+
+    def test_a_program_of_the_desktop_must_be_there_and_executable(self) -> None:
+        for relative in (
+            "usr/bin/ksmserver",
+            "usr/bin/kwriteconfig6",
+            "usr/bin/loginctl",
+            "usr/bin/pgrep",
+            "usr/bin/flock",
+            "usr/bin/mountpoint",
+            "usr/bin/dbus-run-session",
+            "usr/bin/kdialog",
+            "usr/bin/flatpak",
+        ):
+            path = self.root / relative
+            with self.subTest(relative=relative, case="missing"):
+                content = path.read_bytes()
+                path.unlink()
+                with self.assertRaisesRegex(
+                    RuntimeError, f"desktop is incomplete: /{relative} is missing"
+                ):
+                    self.audit()
+                path.write_bytes(content)
+            with self.subTest(relative=relative, case="not executable"):
+                path.chmod(0o644)
+                with self.assertRaisesRegex(
+                    RuntimeError, f"desktop is incomplete: /{relative} is not executable"
+                ):
+                    self.audit()
+                path.chmod(0o755)
+        self.audit()
+
+    def test_the_flathub_remote_is_flatpaks_own_definition_of_flathub(self) -> None:
+        remote = self.root / "usr/share/flatpak/remotes.d/flathub.flatpakrepo"
+        original = remote.read_text()
+        for label, content, message in (
+            (
+                "another address",
+                flatpakrepo(url="https://example.org/repo/"),
+                "does not name https://dl.flathub.org/repo/",
+            ),
+            ("another key", flatpakrepo(key=FIXTURE_KEY[::-1]), "does not carry the key"),
+            ("no key", flatpakrepo(key=None), "does not carry the key"),
+            (
+                "a key that is not base64",
+                original.replace("GPGKey=", "GPGKey=!!"),
+                "does not carry the key",
+            ),
+        ):
+            with self.subTest(label):
+                remote.write_text(content)
+                with self.assertRaisesRegex(RuntimeError, message):
+                    self.audit()
+        remote.write_text(original)
+        self.audit()
+        remote.unlink()
+        with self.assertRaisesRegex(RuntimeError, "no definition of the Flathub remote"):
+            self.audit()
+        remote.symlink_to(self.root / "etc/os-release")
+        with self.assertRaisesRegex(RuntimeError, "no definition of the Flathub remote"):
+            self.audit()
+
+    def test_a_flathub_remote_that_no_package_owns_is_refused(self) -> None:
+        listing = self.root / "var/lib/pacman/local/fixture-1-1/files"
+        text = listing.read_text()
+        listing.write_text(text.replace("usr/share/flatpak/remotes.d/flathub.flatpakrepo\n", ""))
+        with self.assertRaisesRegex(RuntimeError, "Flathub remote is not a file of a package"):
+            self.audit()
+
+    def test_the_pin_is_flathubs_key(self) -> None:
+        self.assertEqual(
+            REAL_FLATHUB_KEY_SHA256,
+            "8bdc20abc4e19c0796460beb5bfe0e7aa4138716999e19c6f2dbdd78cc41aeaa",
+        )
+        self.assertEqual(image.FLATHUB_URL, "https://dl.flathub.org/repo/")
+        with mock.patch.object(image, "FLATHUB_KEY_SHA256", REAL_FLATHUB_KEY_SHA256):
+            with self.assertRaisesRegex(RuntimeError, "does not carry the key"):
+                self.audit()
+
+    def test_a_required_library_may_be_a_link_to_its_versioned_file(self) -> None:
+        link = self.root / "usr/lib/libfuse.so.2"
+        target = self.root / "usr/lib/libfuse.so.2.9.9"
+        target.write_bytes(link.read_bytes())
+        target.chmod(0o755)
+        link.unlink()
+        link.symlink_to(target.name)
+        write_package(self.root, "fuse2", "1-1", ["usr/lib/libfuse.so.2.9.9"])
+        self.audit()
+        target.unlink()
+        with self.assertRaisesRegex(RuntimeError, "desktop is incomplete: /usr/lib/libfuse.so.2"):
+            self.audit()
+
+    def test_no_unit_that_starts_the_desktop_is_enabled(self) -> None:
+        for unit in (
+            "kernarium-desktop.service",
+            "kernarium-session-switch@desktop.service",
+            "kernarium-session-recover.service",
+            "sddm.service",
+            "plasma-kwin_wayland.service",
+            "packagekit.service",
+        ):
+            for directory in ("etc/systemd/system", "usr/lib/systemd/user"):
+                with self.subTest(unit=unit, directory=directory):
+                    link = self.root / directory / "default.target.wants" / unit
+                    link.parent.mkdir(parents=True, exist_ok=True)
+                    link.symlink_to("/dev/null")
+                    with self.assertRaisesRegex(
+                        RuntimeError, "enables a unit that starts the desktop"
+                    ):
+                        self.audit()
+                    link.unlink()
+        self.audit()
+
+    def test_the_desktop_defaults_keep_it_quiet(self) -> None:
+        # The files are overlay files, so the audit holds an image to these bytes.
+        def tracked(relative: str) -> dict[tuple[str, str], str]:
+            return image.parse_settings((OVERLAY / relative).read_text())
+
+        self.assertEqual(tracked("etc/xdg/startkderc")[("General", "systemdBoot")], "false")
+        locker = tracked("etc/xdg/kscreenlockerrc")
+        self.assertEqual(locker[("Daemon", "Autolock")], "false")
+        self.assertEqual(locker[("Daemon", "LockOnResume")], "false")
+        # No menu offers the lock screen or a second login: the lock screen of an account without a
+        # password cannot be left again.
+        restrictions = tracked("etc/xdg/kdeglobals")
+        self.assertEqual(restrictions[("KDE Action Restrictions", "action/lock_screen")], "false")
+        self.assertEqual(
+            restrictions[("KDE Action Restrictions", "action/start_new_session")], "false"
+        )
+        self.assertEqual(tracked("etc/xdg/kwalletrc")[("Wallet", "Enabled")], "false")
+        self.assertEqual(
+            tracked("etc/xdg/baloofilerc")[("Basic Settings", "Indexing-Enabled")], "false"
+        )
+        power = tracked("etc/xdg/powerdevilrc")
+        for profile in ("AC", "Battery", "LowBattery"):
+            self.assertEqual(power[(f"{profile}][SuspendAndShutdown", "AutoSuspendAction")], "0")
+            self.assertEqual(
+                power[(f"{profile}][SuspendAndShutdown", "AutoSuspendWhenIdle")], "false"
+            )
+            for key in ("DimDisplayWhenIdle", "TurnOffDisplayWhenIdle", "LockBeforeTurnOff"):
+                self.assertEqual(power[(f"{profile}][Display", key)], "false")
+        self.assertIn(
+            "polkit.Result.YES", (OVERLAY / "etc/polkit-1/rules.d/49-deckarium.rules").read_text()
+        )
+        for relative in ("etc/xdg/startkderc", "etc/polkit-1/rules.d/49-deckarium.rules"):
+            with self.subTest(relative=relative):
+                (self.root / relative).write_text("changed\n")
+                with self.assertRaisesRegex(RuntimeError, "not the tracked overlay file"):
+                    self.audit()
+                (self.root / relative).write_bytes((OVERLAY / relative).read_bytes())
+        self.audit()
 
     # ---- the overlay, ELF class, privilege and ownership, and the accounting of programs
 
-    def test_every_overlay_file_must_be_in_the_image_unchanged(self) -> None:
-        for path in sorted(OVERLAY.rglob("*")):
-            if path.is_dir():
-                continue
-            relative = path.relative_to(OVERLAY).as_posix()
-            installed = self.root / relative
-            original = installed.read_bytes()
-            mode = installed.stat().st_mode & 0o777
-            with self.subTest(relative=relative):
-                installed.write_bytes(original + b"#")
-                with self.assertRaisesRegex(RuntimeError, "not the tracked overlay file"):
-                    self.audit()
-                installed.write_bytes(original[:-1] if original.endswith(b"\n") else original[::-1])
-                with self.assertRaisesRegex(RuntimeError, "not the tracked overlay file"):
-                    self.audit()
-                installed.write_bytes(original)
-                installed.chmod(mode ^ 0o111)
-                with self.assertRaisesRegex(RuntimeError, "overlay's mode and owner"):
-                    self.audit()
-                installed.chmod(mode)
-                self.owners[relative] = (1000, 1000)
-                with self.assertRaisesRegex(RuntimeError, "overlay's mode and owner"):
-                    self.audit()
-                del self.owners[relative]
-                installed.unlink()
-                with self.assertRaisesRegex(RuntimeError, "lacks the overlay's regular file"):
-                    self.audit()
-                installed.symlink_to(
-                    path
-                )  # a link to the tracked file reads the same but is not a regular file
-                with self.assertRaisesRegex(RuntimeError, "lacks the overlay's regular file"):
-                    self.audit()
-                installed.unlink()
-                installed.write_bytes(original)
-                installed.chmod(mode)
+    def check_overlay_file(self, relative: str) -> None:
+        """One tracked overlay file, changed and removed in every way the audit must notice, then restored.
+
+        `test_every_overlay_file_must_be_in_the_image_unchanged_*` runs it for each file of the overlay, a
+        test for each, so that the shards of this module (see `main`) share the audits between them.
+        """
+        path = OVERLAY / relative
+        installed = self.root / relative
+        original = installed.read_bytes()
+        mode = installed.stat().st_mode & 0o777
+        installed.write_bytes(original + b"#")
+        with self.assertRaisesRegex(RuntimeError, "not the tracked overlay file"):
+            self.audit()
+        installed.write_bytes(original[:-1] if original.endswith(b"\n") else original[::-1])
+        with self.assertRaisesRegex(RuntimeError, "not the tracked overlay file"):
+            self.audit()
+        installed.write_bytes(original)
+        installed.chmod(mode ^ 0o111)
+        with self.assertRaisesRegex(RuntimeError, "overlay's mode and owner"):
+            self.audit()
+        installed.chmod(mode)
+        self.owners[relative] = (1000, 1000)
+        with self.assertRaisesRegex(RuntimeError, "overlay's mode and owner"):
+            self.audit()
+        del self.owners[relative]
+        installed.unlink()
+        with self.assertRaisesRegex(RuntimeError, "lacks the overlay's regular file"):
+            self.audit()
+        installed.symlink_to(
+            path
+        )  # a link to the tracked file reads the same but is not a regular file
+        with self.assertRaisesRegex(RuntimeError, "lacks the overlay's regular file"):
+            self.audit()
+        installed.unlink()
+        installed.write_bytes(original)
+        installed.chmod(mode)
         self.audit()
+
+    def test_every_overlay_file_has_a_test_of_its_own(self) -> None:
+        tracked = sorted(
+            path.relative_to(OVERLAY).as_posix() for path in OVERLAY.rglob("*") if not path.is_dir()
+        )
+        self.assertTrue(tracked)
+        self.assertEqual(tracked, sorted(OVERLAY_FILE_TESTS.values()))
+        for name in OVERLAY_FILE_TESTS:
+            self.assertTrue(callable(getattr(type(self), name)), name)
 
     def test_the_pointer_rule_must_ignore_the_runtimes_device_not_just_name_it(self) -> None:
         rules = self.root / "etc/udev/rules.d/70-uml-kernarium-pointer.rules"
@@ -407,7 +1004,7 @@ class ImageAudit(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "setuid or setgid|writable beyond"):
                     self.audit()
         del self.modes[pkexec]
-        for relative in ("usr/bin/sh", "usr/lib/x86_64-linux-gnu/libX11.so.6"):
+        for relative in ("usr/bin/sh", "usr/lib/libX11.so.6"):
             with self.subTest(relative=relative):
                 self.modes[relative] = 0o4755
                 with self.assertRaisesRegex(RuntimeError, "unexpected setuid or setgid file"):
@@ -417,6 +1014,192 @@ class ImageAudit(unittest.TestCase):
                     self.audit()
                 del self.modes[relative]
         self.audit()
+
+    def privileged_file_in_place(self, relative: str) -> None:
+        write(self.root / relative, "x")
+        (self.root / relative).chmod(0o755)
+        if relative in ("usr/bin/unix_chkpwd", "usr/lib/dbus-daemon-launch-helper"):
+            self.owners[relative] = (0, 5 if "unix" in relative else 81)
+
+    def check_privileged_file(self, relative: str) -> None:
+        """A setuid or setgid file of Arch's packages is accepted with its mode and with no other.
+
+        `test_the_setuid_and_setgid_file_..._mode_*` runs it for each file, a test for each.
+        """
+        mode = ARCH_PRIVILEGED[relative]
+        add_listed(self.root, *ARCH_PRIVILEGED)
+        for placed in ARCH_PRIVILEGED:
+            self.privileged_file_in_place(placed)
+        self.modes[relative] = mode
+        self.audit()
+        for other in sorted(
+            {0o4755, 0o2755, 0o6755, 0o4110, 0o4750, 0o1755 | stat.S_ISUID} - {mode}
+        ):
+            self.modes[relative] = other
+            with self.assertRaisesRegex(
+                RuntimeError, f"unexpected setuid or setgid file: {relative}"
+            ):
+                self.audit()
+
+    def test_the_setuid_and_setgid_files_are_the_ones_arch_ships_with_their_modes(self) -> None:
+        self.assertEqual(image.PRIVILEGED, ARCH_PRIVILEGED)
+        self.assertEqual(sorted(PRIVILEGED_FILE_TESTS.values()), sorted(ARCH_PRIVILEGED))
+        for name in PRIVILEGED_FILE_TESTS:
+            self.assertTrue(callable(getattr(type(self), name)), name)
+        add_listed(self.root, *ARCH_PRIVILEGED)
+        for relative in ARCH_PRIVILEGED:
+            self.privileged_file_in_place(relative)
+        self.audit()
+
+    def test_a_setuid_file_of_debians_packages_is_not_one_of_archs(self) -> None:
+        add_listed(self.root, *DEBIAN_PRIVILEGED)
+        for relative, mode in DEBIAN_PRIVILEGED.items():
+            with self.subTest(relative=relative):
+                write(self.root / relative, "x")
+                (self.root / relative).chmod(0o755)
+                self.modes[relative] = mode
+                with self.assertRaisesRegex(
+                    RuntimeError, f"unexpected setuid or setgid file: {relative}"
+                ):
+                    self.audit()
+                del self.modes[relative]
+                (self.root / relative).unlink()
+
+    def test_a_file_belongs_to_a_group_arch_names_and_not_to_debians_messagebus(self) -> None:
+        groups = self.root / "etc/group"
+        groups.write_text(groups.read_text() + "messagebus:x:997:\nkvm:x:998:\n")
+        data = self.root / "usr/share/stray/data"
+        write(data, "x")
+        for group, ids, refused in (
+            ("tty", (0, 5), False),
+            ("shadow", (0, 42), False),
+            ("utmp", (0, 43), False),
+            ("dbus", (0, 81), False),
+            ("messagebus", (0, 997), True),
+            ("kvm", (0, 998), True),
+        ):
+            with self.subTest(group=group):
+                self.owners["usr/share/stray/data"] = ids
+                if refused:
+                    with self.assertRaisesRegex(
+                        RuntimeError, "unexpected owner of usr/share/stray/data"
+                    ):
+                        self.audit()
+                else:
+                    self.audit()
+        # Only the login records' group may write: the terminal group may not.
+        data.chmod(0o660)
+        self.owners["usr/share/stray/data"] = (0, 5)
+        with self.assertRaisesRegex(RuntimeError, "writable beyond its owner"):
+            self.audit()
+
+    def test_the_required_programs_and_libraries_are_the_paths_of_the_merged_usr(self) -> None:
+        for relative in (*image.REQUIRED_ELF, *image.REQUIRED_LIBRARIES):
+            self.assertTrue(
+                relative.startswith(("usr/bin/", "usr/lib/", "usr/local/libexec/")), relative
+            )
+            self.assertNotIn("x86_64-linux-gnu", relative)
+        for relative in image.REQUIRED_ELF:
+            with self.subTest(relative=relative):
+                path = self.root / relative
+                path.unlink()
+                with self.assertRaisesRegex(
+                    RuntimeError, f"executable is absent or foreign: {relative}"
+                ):
+                    self.audit()
+                write_elf(path, AMD64)
+                path.chmod(0o755)
+        for relative in image.REQUIRED_LIBRARIES:
+            with self.subTest(relative=relative):
+                path = self.root / relative
+                path.unlink()
+                with self.assertRaisesRegex(
+                    RuntimeError, f"library is absent or foreign: {relative}"
+                ):
+                    self.audit()
+                write_elf(path, AMD64)
+        self.audit()
+
+    def test_the_required_programs_and_libraries_are_these(self) -> None:
+        self.assertEqual(
+            image.REQUIRED_ELF,
+            (
+                "usr/local/libexec/kernarium-gamepad",
+                "usr/bin/blockdev",
+                "usr/bin/dumpe2fs",
+                "usr/bin/resize2fs",
+                "usr/bin/lsof",
+                "usr/bin/gamescope",
+                "usr/bin/gamescopereaper",
+                "usr/bin/NetworkManager",
+            ),
+        )
+        self.assertEqual(
+            image.REQUIRED_LIBRARIES,
+            (
+                "usr/lib/libX11.so.6",
+                "usr/lib/libdrm.so.2",
+                "usr/lib/libopenal.so.1",
+                "usr/lib/libnm.so.0",
+                "usr/lib/dri/uml_drv_video.so",
+            ),
+        )
+
+    def test_a_required_program_must_be_executable_and_a_required_library_need_not_be(self) -> None:
+        for relative in image.REQUIRED_ELF:
+            with self.subTest(relative=relative):
+                path = self.root / relative
+                path.chmod(0o644)
+                with self.assertRaisesRegex(
+                    RuntimeError, f"executable is absent or foreign: {relative}"
+                ):
+                    self.audit()
+                path.chmod(0o755)
+        for relative in image.REQUIRED_LIBRARIES:
+            with self.subTest(relative=relative):
+                path = self.root / relative
+                path.chmod(0o644)
+                self.audit()
+        self.audit()
+
+    def test_a_program_of_debians_places_does_not_stand_in_for_one_of_archs(self) -> None:
+        for relative, debian in (
+            ("usr/bin/gamescope", "usr/games/gamescope"),
+            ("usr/bin/resize2fs", "usr/sbin/resize2fs"),
+            ("usr/lib/libX11.so.6", "usr/lib/x86_64-linux-gnu/libX11.so.6"),
+        ):
+            with self.subTest(relative=relative):
+                path = self.root / relative
+                path.rename(self.root / "moved")
+                write_elf(self.root / debian, AMD64)
+                add_listed(self.root, debian)
+                with self.assertRaisesRegex(RuntimeError, f"absent or foreign: {relative}"):
+                    self.audit()
+                (self.root / debian).unlink()
+                (self.root / "moved").rename(path)
+        self.audit()
+
+    def test_a_required_library_may_be_a_link_inside_the_image_and_not_one_that_leaves_it(
+        self,
+    ) -> None:
+        library = self.root / "usr/lib/libX11.so.6"
+        library.rename(self.root / "usr/lib/libX11.so.6.4.0")
+        add_listed(self.root, "usr/lib/libX11.so.6.4.0")
+        library.symlink_to("libX11.so.6.4.0")
+        self.audit()
+        library.unlink()
+        library.symlink_to("../../outside-libX11")
+        write_elf(self.directory / "outside-libX11", AMD64)
+        with self.assertRaisesRegex(
+            RuntimeError, "library is absent or foreign: usr/lib/libX11.so.6"
+        ):
+            self.audit()
+        library.unlink()
+        library.symlink_to(self.directory / "outside-libX11")
+        with self.assertRaisesRegex(
+            RuntimeError, "library is absent or foreign: usr/lib/libX11.so.6"
+        ):
+            self.audit()
 
     def test_a_file_writable_by_group_or_others_is_refused(self) -> None:
         stray = self.root / "usr/share/stray/data"
@@ -447,7 +1230,7 @@ class ImageAudit(unittest.TestCase):
             (0o660, (0, 42), True),
             (0o660, (0, 43), False),
             (0o664, (0, 43), False),
-            (0o660, (0, 997), True),
+            (0o660, (0, 81), True),
             (0o660, (0, 0), True),
             (0o660, (1000, 43), True),
         ):
@@ -475,7 +1258,7 @@ class ImageAudit(unittest.TestCase):
                 entry = (
                     directory / ".bashrc"
                 )  # a name the build accounts for in the skeleton, a program directory
-                write(entry, "x")
+                write(entry, (self.root / "etc/skel/.bashrc").read_text())
                 relative = entry.relative_to(self.root).as_posix()
                 self.owners[relative] = (1000, 1000)
                 (directory / "link").symlink_to(".bashrc")
@@ -495,13 +1278,15 @@ class ImageAudit(unittest.TestCase):
                         self.audit()
                 self.modes.pop(relative)
                 self.audit()
-                entry.unlink()
-                os.mkfifo(entry)
-                with self.assertRaisesRegex(RuntimeError, f"special file outside /dev: {relative}"):
+                fifo = directory / ".fifo"
+                os.mkfifo(fifo)
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    f"special file outside /dev: {fifo.relative_to(self.root).as_posix()}",
+                ):
                     self.audit()
-                entry.unlink()
+                fifo.unlink()
                 self.owners[relative] = (1000, 5)
-                write(entry, "x")
                 with self.assertRaisesRegex(RuntimeError, f"unexpected owner of {relative}"):
                     self.audit()
                 self.owners.pop(relative)
@@ -513,20 +1298,19 @@ class ImageAudit(unittest.TestCase):
     def test_ownership_is_root_a_named_package_group_or_the_login_users_home(self) -> None:
         data = self.root / "usr/share/stray/data"
         write(data, "x")
-        for ids in ((1000, 1000), (1000, 0), (0, 1000), (501, 0), (0, 5)):
+        for ids in ((1000, 1000), (1000, 0), (0, 1000), (501, 0), (0, 999)):
             with self.subTest(ids=ids):
                 self.owners["usr/share/stray/data"] = ids
                 with self.assertRaisesRegex(
                     RuntimeError, "unexpected owner of usr/share/stray/data"
                 ):
                     self.audit()
-        for ids in ((0, 0), (0, 42), (0, 43), (0, 997)):
+        for ids in ((0, 0), (0, 5), (0, 42), (0, 43), (0, 81)):
             with self.subTest(ids=ids):
                 self.owners["usr/share/stray/data"] = ids
                 self.audit()
         self.owners["usr/share/stray/data"] = (0, 0)
         skeleton = self.root / image.HOME_PATHS[1] / ".bashrc"
-        write(skeleton, "x")
         self.owners[skeleton.relative_to(self.root).as_posix()] = (1000, 1000)
         self.audit()
         self.owners[skeleton.relative_to(self.root).as_posix()] = (1000, 5)
@@ -572,13 +1356,15 @@ class ImageAudit(unittest.TestCase):
         ):
             for directory in (
                 "usr/share/stray",
-                "usr/lib/x86_64-linux-gnu",
+                "usr/lib",
+                "usr/lib/dri",
                 "usr/bin",
                 "usr/local/lib",
             ):
                 if name.startswith("an unlisted data") and directory in (
                     "usr/share/stray",
-                    "usr/lib/x86_64-linux-gnu",
+                    "usr/lib",
+                    "usr/lib/dri",
                 ):
                     continue
                 with self.subTest(name=name, directory=directory):
@@ -592,66 +1378,176 @@ class ImageAudit(unittest.TestCase):
     def test_generated_data_outside_the_program_directories_is_not_accounted_for(self) -> None:
         for relative in (
             "usr/share/mime/mime.cache",
-            "usr/lib/python3.13/__pycache__/os.cpython-313.pyc",
+            "usr/lib/python3.14/__pycache__/os.cpython-314.pyc",
             "etc/ld.so.cache",
+            "etc/ssl/certs/ca-certificates.crt",
             "var/cache/ldconfig/aux-cache",
             "usr/lib/locale/locale-archive",
+            "usr/lib/udev/hwdb.bin",
+            "usr/share/glib-2.0/schemas/gschemas.compiled",
             "usr/binaries/data",
             "usr/local-data/data",
             "optical/data",
         ):
-            write(self.root / relative, "generated")
+            if not (self.root / relative).exists():
+                write(self.root / relative, "generated")
         self.audit()
 
-    def test_a_package_scripts_name_does_not_exempt_an_elf_or_another_directory(self) -> None:
-        script = self.root / "var/lib/dpkg/info/foo.postinst"
-        write(script, "#!/bin/sh\n")
-        script.chmod(0o755)
+    def test_no_package_script_name_exempts_an_executable_file_anywhere(self) -> None:
+        # The dpkg audit let its maintainer scripts through. pacman keeps none in the root: an executable
+        # `install` beside a database entry, or a file named like a script, is a program nobody accounts for.
+        entry = self.root / "var/lib/pacman/local/fixture-1-1"
+        for script in (
+            entry / "install",
+            entry / "foo.postinst",
+            self.root / "usr/share/stray/foo.postinst",
+        ):
+            with self.subTest(script=script.relative_to(self.root).as_posix()):
+                write(script, "#!/bin/sh\n")
+                script.chmod(0o644)
+                self.audit()
+                script.chmod(0o755)
+                with self.assertRaisesRegex(RuntimeError, "accounts for"):
+                    self.audit()
+                script.unlink()
+                write_elf(script, AMD64)
+                with self.assertRaisesRegex(RuntimeError, "accounts for"):
+                    self.audit()
+                script.unlink()
         self.audit()
-        write_elf(script, AMD64)
-        with self.assertRaisesRegex(RuntimeError, "accounts for"):
-            self.audit()
-        script.unlink()
-        elsewhere = self.root / "usr/share/stray/foo.postinst"
-        write(elsewhere, "#!/bin/sh\n")
-        elsewhere.chmod(0o755)
-        with self.assertRaisesRegex(RuntimeError, "accounts for"):
-            self.audit()
 
     def test_a_listed_path_is_accounted_for_through_the_images_own_links(self) -> None:
-        listing = self.root / "var/lib/dpkg/info/fixture.list"
-        stray = self.root / "usr/lib/x86_64-linux-gnu/libextra.so.1"
+        stray = self.root / "usr/lib/libextra.so.1"
         write_elf(stray, AMD64)
         with self.assertRaisesRegex(RuntimeError, "accounts for"):
             self.audit()
-        (self.root / "lib").symlink_to("usr/lib")
+        listing = self.root / "var/lib/pacman/local/fixture-1-1/files"
+        original = listing.read_text()
         for listed in (
-            "/lib/x86_64-linux-gnu/libextra.so.1",
-            "/usr/lib/x86_64-linux-gnu/../x86_64-linux-gnu/libextra.so.1",
-            "/usr/./lib/x86_64-linux-gnu/libextra.so.1",
+            "usr/lib/libextra.so.1",
+            "lib/libextra.so.1",
+            "lib64/libextra.so.1",
+            "usr/lib/../lib/libextra.so.1",
+            "usr/./lib/libextra.so.1",
+            "/usr/lib/libextra.so.1",
         ):
             with self.subTest(listed=listed):
-                listing.write_text(
-                    listing.read_text().split("/usr/bin/pkexec")[0]
-                    + "/usr/bin/pkexec\n/bin/sh\n"
-                    + listed
-                    + "\n"
-                )
+                listing.write_text(original + listed + "\n")
                 self.audit()
-
-    def test_package_file_lists_must_be_regular_files_and_a_link_loop_ends(self) -> None:
-        listing = self.root / "var/lib/dpkg/info/loop.list"
-        (self.root / "a").symlink_to("b")
-        (self.root / "b").symlink_to("a")
-        write(listing, "/a/file\n")
-        self.audit()  # a path through a loop names nothing, and the walk ends
-        listing.unlink()
-        listing.symlink_to("fixture.list")
-        with self.assertRaisesRegex(RuntimeError, "package file list is a link"):
+        listing.write_text(original + "usr/lib/libother.so.1\n")
+        with self.assertRaisesRegex(RuntimeError, "accounts for"):
+            self.audit()
+        # A program in a directory the image links elsewhere is named by where the link leads.
+        write_elf(self.root / "usr/bin/tool", AMD64)
+        for listed in ("sbin/tool", "bin/tool"):
+            with self.subTest(listed=listed):
+                listing.write_text(original + f"usr/lib/libextra.so.1\n{listed}\n")
+                self.audit()
+        listing.write_text(original + "usr/lib/libextra.so.1\n")
+        with self.assertRaisesRegex(RuntimeError, "usr/bin/tool"):
             self.audit()
 
+    def test_a_listed_path_through_an_absolute_link_is_named_by_where_the_link_leads(self) -> None:
+        stray = self.root / "usr/lib/libextra.so.1"
+        write_elf(stray, AMD64)
+        (self.root / "usr/shortcut").symlink_to("/usr/lib")
+        write_package(self.root, "linked", "1-1", ["usr/shortcut/libextra.so.1"])
+        self.audit()
+
+    def test_a_listed_path_is_followed_through_at_most_forty_links(self) -> None:
+        write_elf(self.root / "usr/lib/libhops.so", AMD64)
+        for count, accounted in ((40, True), (41, False)):
+            with self.subTest(count=count):
+                for number in range(1, count + 1):
+                    link = self.root / f"c{number}"
+                    link.symlink_to(f"c{number + 1}" if number < count else "usr/lib")
+                write_package(self.root, "chain", "1-1", ["c1/libhops.so"])
+                if accounted:
+                    self.audit()
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "accounts for"):
+                        self.audit()
+                for number in range(1, count + 1):
+                    (self.root / f"c{number}").unlink()
+
+    def test_the_login_users_skeleton_files_are_build_outputs_and_no_others_are(self) -> None:
+        skeleton = self.root / image.HOME_PATHS[1]
+        for name in (".bash_logout", ".bash_profile", ".bashrc"):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    (skeleton / name).read_bytes(), (self.root / "etc/skel" / name).read_bytes()
+                )
+                self.owners[(skeleton / name).relative_to(self.root).as_posix()] = (1000, 1000)
+                self.audit()
+        # Debian's profile name is no output of this build.
+        write(skeleton / ".profile", "x")
+        self.owners[(skeleton / ".profile").relative_to(self.root).as_posix()] = (1000, 1000)
+        with self.assertRaisesRegex(RuntimeError, "accounts for"):
+            self.audit()
+
+    def test_a_package_that_lists_a_path_through_a_link_loop_names_nothing_and_the_walk_ends(
+        self,
+    ) -> None:
+        (self.root / "a").symlink_to("b")
+        (self.root / "b").symlink_to("a")
+        write_package(self.root, "loop", "1-1", ["a/file"])
+        self.audit()
+
+    def test_a_damaged_package_database_is_refused(self) -> None:
+        local = self.root / "var/lib/pacman/local"
+        entry = local / "fixture-1-1"
+        original = {name: (entry / name).read_text() for name in ("desc", "files")}
+        cases = {
+            "a files list that is a link": (
+                lambda: ((entry / "files").unlink(), (entry / "files").symlink_to("desc")),
+                "fixture-1-1/files is not a regular file",
+            ),
+            "a missing desc": (
+                lambda: (entry / "desc").unlink(),
+                "fixture-1-1/desc is not a regular file",
+            ),
+            "an entry that is a link": (
+                lambda: (local / "other-1-1").symlink_to("fixture-1-1"),
+                "unexpected entry in the pacman database: other-1-1",
+            ),
+            "a stray file": (
+                lambda: write(local / "stray", "x"),
+                "unexpected entry in the pacman database: stray",
+            ),
+            "an entry of another name": (
+                lambda: write(entry / "desc", original["desc"].replace("fixture", "renamed")),
+                "does not match the package renamed 1-1",
+            ),
+            "a repeated package": (
+                lambda: write_package(self.root, "fixture", "2-1", ["usr/bin/sh"]),
+                "duplicate installed package",
+            ),
+            "no version": (
+                lambda: write(entry / "desc", original["desc"].replace("%VERSION%\n1-1\n\n", "")),
+                "name, version or architecture is missing or repeated",
+            ),
+            "a repeated section": (
+                lambda: write(entry / "files", original["files"] + "\n%FILES%\nusr/bin/x\n"),
+                "repeats the section FILES",
+            ),
+            "text before the first section": (
+                lambda: write(entry / "files", "usr/bin/x\n" + original["files"]),
+                "text before the first section",
+            ),
+        }
+        for name, (damage, message) in cases.items():
+            with self.subTest(name):
+                damage()
+                with self.assertRaisesRegex(RuntimeError, message):
+                    self.audit()
+                shutil.rmtree(local)
+                write_package(self.root, "fixture", "1-1", [])
+                write(entry / "desc", original["desc"])
+                write(entry / "files", original["files"])
+        self.audit()
+
     def test_the_vulkan_runtimes_recorded_files_are_accounted_for_by_that_record(self) -> None:
-        library = self.root / "usr/lib/x86_64-linux-gnu/libvulkan.so.1.4.0"
+        library = self.root / "usr/lib/libvulkan.so.1.4.0"
         self.assertTrue(library.is_file())
         metadata = self.root / "usr/share/uml-vulkan/guest-runtime.json"
         recorded = json.loads(metadata.read_text())
@@ -699,6 +1595,14 @@ class ImageAudit(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Vulkan runtime differs"):
             self.audit()
 
+    def test_the_installed_graphics_runtime_is_for_amd64(self) -> None:
+        metadata = self.root / licences.RUNTIME
+        recorded = json.loads(metadata.read_text())
+        recorded["architecture"]["debian"] = "arm64"
+        metadata.write_text(json.dumps(recorded))
+        with self.assertRaisesRegex(RuntimeError, "another architecture"):
+            self.audit()
+
     def test_installed_graphics_require_licence_records(self) -> None:
         metadata = self.root / licences.RUNTIME
         recorded = json.loads(metadata.read_text())
@@ -707,10 +1611,164 @@ class ImageAudit(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "vulkan-loader: missing or invalid licence"):
             self.audit()
 
+    def test_the_layer_the_loader_settings_turn_off_is_the_one_its_manifest_names(self) -> None:
+        manifest = self.root / WSI_MANIFEST
+        outside = self.directory / "manifest.json"
+        write(outside, layer_manifest(WSI_LAYER))
+
+        def link_out() -> None:
+            manifest.unlink()
+            manifest.symlink_to(outside)
+
+        for name, change, message in (
+            (
+                "renamed",
+                lambda: manifest.write_text(layer_manifest(WSI_LAYER + "2")),
+                "does not name",
+            ),
+            ("absent", manifest.unlink, "no manifest"),
+            ("a link out of the image", link_out, "no manifest"),
+            ("not JSON", lambda: manifest.write_text("{"), "not a layer manifest"),
+            ("no layer", lambda: manifest.write_text("{}"), "not a layer manifest"),
+        ):
+            with self.subTest(name):
+                change()
+                with self.assertRaisesRegex(RuntimeError, message):
+                    self.audit()
+                manifest.unlink(missing_ok=True)
+                write(manifest, layer_manifest(WSI_LAYER))
+        # A manifest may also list several layers.
+        manifest.write_text(
+            json.dumps({"layers": [{"name": "VK_LAYER_other"}, {"name": WSI_LAYER}]})
+        )
+        self.audit()
+
+    def test_loader_settings_that_turn_no_layer_off_are_refused(self) -> None:
+        settings = self.root / image.VULKAN_LOADER_SETTINGS
+        config = json.loads(settings.read_text())
+        config["settings_array"][0]["layers"] = [{"control": "unordered_layer_location"}]
+        settings.write_text(json.dumps(config))
+        with self.assertRaisesRegex(RuntimeError, "turn no layer off"):
+            image.check_layer_settings(self.root)
+
     def test_the_guest_graphics_runtime_is_required(self) -> None:
         (self.root / "usr/share/uml-vulkan/guest-runtime.json").unlink()
         with self.assertRaisesRegex(RuntimeError, "graphics runtime is not installed"):
             self.audit()
+
+
+def add_file_tests(prefix: str, relatives: list[str], check: str) -> dict[str, str]:
+    """A test of `ImageAudit` for each of `relatives`, named after the file; the table of names to files."""
+    tests: dict[str, str] = {}
+    for relative in relatives:
+        name = f"{prefix}_{re.sub('[^a-z0-9]+', '_', relative.lower()).strip('_')}"
+        assert name not in tests and not hasattr(ImageAudit, name), name
+        tests[name] = relative
+
+        def test(self, relative: str = relative) -> None:
+            getattr(self, check)(relative)
+
+        test.__name__ = test.__qualname__ = name
+        setattr(ImageAudit, name, test)
+    return tests
+
+
+OVERLAY_FILE_TESTS = add_file_tests(
+    "test_every_overlay_file_must_be_in_the_image_unchanged",
+    sorted(
+        path.relative_to(OVERLAY).as_posix() for path in OVERLAY.rglob("*") if not path.is_dir()
+    ),
+    "check_overlay_file",
+)
+PRIVILEGED_FILE_TESTS = add_file_tests(
+    "test_the_setuid_and_setgid_file_is_the_one_arch_ships_with_its_mode",
+    sorted(ARCH_PRIVILEGED),
+    "check_privileged_file",
+)
+HEAVY_FILE_TESTS = {**OVERLAY_FILE_TESTS, **PRIVILEGED_FILE_TESTS}
+
+
+class SharedTree(unittest.TestCase):
+    """`restore_tree` gives the tests of `ImageAudit` their tree back whatever the one before did to it."""
+
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())) / "root"
+        write(self.root / "a", "one\n")
+        write(self.root / "b", "#!/bin/sh\n")
+        (self.root / "b").chmod(0o755)
+        (self.root / "link").symlink_to("a")
+        write(self.root / "d/x", "x")
+        write(self.root / "d/sub/y", "y")
+        (self.root / "empty").mkdir()
+        self.snapshot = tree_snapshot(self.root)
+
+    def changes(self) -> dict[str, types.FunctionType]:
+        def replace_with_directory(root: Path) -> None:
+            (root / "a").unlink()
+            write(root / "a/inner", "x")
+
+        def replace_directory_with_file(root: Path) -> None:
+            shutil.rmtree(root / "d")
+            write(root / "d", "x")
+
+        def retarget(root: Path) -> None:
+            (root / "link").unlink()
+            (root / "link").symlink_to("b")
+
+        def link_to_file(root: Path) -> None:
+            (root / "link").unlink()
+            write(root / "link", "x")
+
+        def file_to_link(root: Path) -> None:
+            (root / "b").unlink()
+            (root / "b").symlink_to("a")
+
+        return {
+            "the bytes of a file": lambda root: (root / "a").write_bytes(b"two"),
+            "the mode of a file": lambda root: (root / "b").chmod(0o644),
+            "a file removed": lambda root: (root / "a").unlink(),
+            "a file added": lambda root: write(root / "new", "x"),
+            "a file replaced by a directory": replace_with_directory,
+            "a directory replaced by a file": replace_directory_with_file,
+            "a directory removed": lambda root: shutil.rmtree(root / "d"),
+            "an empty directory removed": lambda root: (root / "empty").rmdir(),
+            "a directory added with a file": lambda root: write(root / "n/m/o", "x"),
+            "the mode of a directory": lambda root: (root / "d").chmod(0o700),
+            "a link retargeted": retarget,
+            "a link replaced by a file": link_to_file,
+            "a file replaced by a link": file_to_link,
+            "a file written through a link": lambda root: (root / "link").write_text("through"),
+        }
+
+    def test_every_kind_of_change_is_seen_and_undone(self) -> None:
+        for name, change in self.changes().items():
+            with self.subTest(name):
+                change(self.root)
+                self.assertNotEqual(tree_snapshot(self.root), self.snapshot, "the change is seen")
+                restore_tree(self.root, self.snapshot)
+                self.assertEqual(tree_snapshot(self.root), self.snapshot)
+                self.assertEqual((self.root / "a").read_text(), "one\n")
+                self.assertEqual((self.root / "b").stat().st_mode & 0o777, 0o755)
+
+    def test_the_changes_of_one_test_together_are_undone(self) -> None:
+        for name in (
+            "the bytes of a file",
+            "the mode of a file",
+            "a file added",
+            "a directory added with a file",
+            "the mode of a directory",
+            "a link retargeted",
+            "an empty directory removed",
+        ):
+            self.changes()[name](self.root)
+        restore_tree(self.root, self.snapshot)
+        self.assertEqual(tree_snapshot(self.root), self.snapshot)
+
+    def test_a_tree_that_is_not_as_it_was_after_the_restore_fails(self) -> None:
+        with mock.patch.object(Path, "write_bytes", lambda path, data: len(data)):
+            (self.root / "a").write_text("changed")
+            with self.assertRaisesRegex(AssertionError, "was not restored: .*'a'"):
+                restore_tree(self.root, self.snapshot)
 
 
 class SealedAudit(unittest.TestCase):
@@ -969,13 +2027,344 @@ class ImageContract(unittest.TestCase):
         self.refused(r"/var/lib/dbus")
 
     def test_the_package_database_stays_in_the_image(self) -> None:
-        shutil.rmtree(self.root / "var/lib/dpkg")
-        (self.root / "var/lib/dpkg").symlink_to("/userdata/var/lib/dpkg")
-        self.refused("package database")
+        database = self.root / "var/lib/pacman"
+        moved = self.directory / "pacman"
+        database.rename(moved)
+        database.symlink_to("/userdata/var/lib/pacman")
+        self.refused("package database must stay in the image's own /var")
+        database.unlink()
+        database.symlink_to(moved)
+        self.refused("package database must stay in the image's own /var")
+        database.unlink()
+        moved.rename(database)
+        image.check_contract(self.root)
+
+    def test_the_package_database_is_pacmans_local_directory(self) -> None:
+        local = self.root / "var/lib/pacman/local"
+        moved = self.directory / "local"
+        local.rename(moved)
+        self.refused("package database must stay in the image's own /var")
+        local.write_text("not a directory")
+        self.refused("package database must stay in the image's own /var")
+        local.unlink()
+        local.symlink_to("../../../../userdata/local")
+        self.refused("package database must stay in the image's own /var")
+        local.unlink()
+        moved.rename(local)
+        image.check_contract(self.root)
+
+    def test_an_image_with_a_debian_package_database_is_refused(self) -> None:
+        dpkg = self.root / "var/lib/dpkg"
+        dpkg.mkdir()
+        self.refused("carries a Debian package database")
+        dpkg.rmdir()
+        dpkg.symlink_to("/userdata/var/lib/dpkg")
+        self.refused("carries a Debian package database")
+        dpkg.unlink()
+        write(dpkg, "status")
+        self.refused("carries a Debian package database")
+        dpkg.unlink()
+        image.check_contract(self.root)
+
+    def test_the_image_is_arch_linux(self) -> None:
+        release = self.root / "etc/os-release"
+        for content in (
+            "ID=debian\nVERSION_ID=13\n",
+            "ID_LIKE=arch\n",
+            "ID=archlinux\n",
+            " ID=arch\n",
+            "# ID=arch\n",
+            "",
+        ):
+            with self.subTest(content=content):
+                release.write_text(content)
+                self.refused("the image is not Arch Linux")
+        release.write_text("NAME=Arch\nID=arch\nBUILD_ID=rolling")
+        image.check_contract(self.root)
+
+    def test_the_system_settings_the_first_start_pages_choose_are_where_the_system_reads_them(
+        self,
+    ) -> None:
+        for name in ("etc/localtime", "etc/locale.conf"):
+            with self.subTest(name=name):
+                link = self.root / name
+                target = os.readlink(link)
+                link.unlink()
+                link.symlink_to("/usr/share/zoneinfo/UTC")
+                self.refused(f"the image's /{name} must be the link to")
+                link.unlink()
+                write(link, "plain file")
+                self.refused(f"the image's /{name} must be the link to")
+                link.unlink()
+                link.symlink_to(target)
+        image.check_contract(self.root)
+
+    def test_the_image_is_no_factory_image_and_generates_the_locales_of_steams_languages(
+        self,
+    ) -> None:
+        factory = self.root / "etc/steamos-oobe-image"
+        write(factory, "")
+        self.refused("must not carry /etc/steamos-oobe-image")
+        factory.unlink()
+        factory.symlink_to("/nowhere")
+        self.refused("must not carry /etc/steamos-oobe-image")
+        factory.unlink()
+        locales = self.root / "etc/locale.gen"
+        original = locales.read_text()
+        for text in (
+            original + "xx_XX.UTF-8 UTF-8\n",
+            original.replace("de_DE.UTF-8 UTF-8\n", ""),
+            "",
+        ):
+            with self.subTest(text=text[-30:]):
+                locales.write_text(text)
+                self.refused("generate exactly the locales")
+        locales.write_text(original)
+        image.check_contract(self.root)
+
+    def test_the_files_the_build_writes_are_the_ones_the_audit_holds_the_image_to(self) -> None:
+        self.assertEqual(
+            {path: mode for path, (mode, _) in BUILT.items() if path.startswith("etc/N")},
+            {
+                "etc/NetworkManager/conf.d/20-deckarium.conf": "0644",
+                "etc/NetworkManager/system-connections/wired.nmconnection": "0600",
+            },
+        )
+        self.assertEqual(
+            built_links(),
+            {
+                "etc/localtime": "/run/kernarium/localtime",
+                "etc/locale.conf": "/run/kernarium/locale.conf",
+            },
+        )
+        for path in (
+            "etc/systemd/sleep.conf.d/10-deckarium.conf",
+            "etc/systemd/logind.conf.d/10-deckarium.conf",
+            "etc/NetworkManager/conf.d/20-deckarium.conf",
+            "etc/NetworkManager/system-connections/wired.nmconnection",
+        ):
+            write(self.root / path, BUILT[path][1])
+        self.assertNotIn("20-wired.network", (ROOT / PRODUCER / "build.sh").read_text())
+        image.check_contract(self.root)
+
+    def test_the_network_is_networkmanagers_with_its_wired_profile(self) -> None:
+        wants = self.root / "etc/systemd/system/multi-user.target.wants"
+        wants.mkdir(parents=True, exist_ok=True)
+        (wants / "systemd-networkd.service").symlink_to(
+            "/usr/lib/systemd/system/systemd-networkd.service"
+        )
+        self.refused("must run NetworkManager")
+        (wants / "systemd-networkd.service").unlink()
+        profile = self.root / "etc/NetworkManager/system-connections/wired.nmconnection"
+        profile.chmod(0o644)
+        self.refused("wired connection profile")
+        profile.chmod(0o600)
+        profile.unlink()
+        self.refused("wired connection profile")
+        for broken, message in (
+            ("[connection]\n", "connection id"),
+            (WIRED_PROFILE.replace("autoconnect=true", "# autoconnect=true"), "autoconnect"),
+            (WIRED_PROFILE.replace("type=ethernet", "type=wifi"), "connection type"),
+            (WIRED_PROFILE.replace("method=auto", "method=manual"), "ipv4 method"),
+            (WIRED_PROFILE.replace("uuid=63346376-cebb-43c8-8b28-5065e7bae09a\n", ""), "no uuid"),
+            ("[ipv4]\nid=Wired\n" + WIRED_PROFILE.split("\n", 1)[1], "connection id"),
+        ):
+            with self.subTest(broken=message):
+                write(profile, broken)
+                profile.chmod(0o600)
+                self.refused(message)
+        write(profile, WIRED_PROFILE)
+        profile.chmod(0o600)
+        image.check_contract(self.root)
+
+    def test_networkmanagers_effective_settings_hand_the_names_to_resolved(self) -> None:
+        conf = self.root / "etc/NetworkManager/conf.d/20-deckarium.conf"
+        for broken in (
+            None,
+            "",
+            "[main]\n",
+            "[main]\n# dns=systemd-resolved\nno-auto-default=*\n",
+            "[main]\ndns=default\nno-auto-default=*\n",
+            "[main]\ndns=systemd-resolved\n",
+            "dns=systemd-resolved\nno-auto-default=*\n[main]\n",
+            NETWORK_SETTINGS + "[main]\ndns=none\n",
+        ):
+            with self.subTest(broken=broken):
+                conf.unlink(missing_ok=True)
+                if broken is not None:
+                    write(conf, broken)
+                self.refused("NetworkManager's effective")
+        write(conf, NETWORK_SETTINGS)
+        # A drop-in that sorts later overrides, and one of the same name in /etc masks the package's.
+        later = self.root / "etc/NetworkManager/conf.d/90-later.conf"
+        write(later, "[main]\ndns=default\n")
+        self.refused("NetworkManager's effective")
+        later.unlink()
+        write(self.root / "usr/lib/NetworkManager/conf.d/20-deckarium.conf", "[main]\ndns=none\n")
+        image.check_contract(self.root)
+
+    def test_the_system_does_not_suspend_whatever_the_comments_and_later_files_say(self) -> None:
+        sleeping = self.root / "etc/systemd/sleep.conf.d/10-deckarium.conf"
+        keys = ("AllowSuspend", "AllowHibernation", "AllowSuspendThenHibernate", "AllowHybridSleep")
+        for broken in (
+            "[Sleep]\nAllowSuspend=yes\n",
+            SLEEP_SETTINGS.replace("AllowSuspend=no", "#AllowSuspend=no"),
+            SLEEP_SETTINGS.replace("AllowSuspend=no", ";AllowSuspend=no"),
+            "AllowSuspend=no\n[Sleep]\n",
+            SLEEP_SETTINGS.replace("AllowSuspend=no", "AllowSuspend="),
+            *(SLEEP_SETTINGS.replace(f"{key}=no\n", "") for key in keys),
+            *(SLEEP_SETTINGS.replace(f"{key}=no", f"{key}=yes") for key in keys),
+            "[Sleep]\n",
+        ):
+            with self.subTest(broken=broken):
+                write(sleeping, broken)
+                self.refused("must not suspend")
+        write(sleeping, SLEEP_SETTINGS)
+        image.check_contract(self.root)
+        later = self.root / "etc/systemd/sleep.conf.d/90-later.conf"
+        write(later, "[Sleep]\nAllowHibernation=yes\n")
+        self.refused("must not suspend")
+        later.unlink()
+        write(self.root / "usr/lib/systemd/sleep.conf", "[Sleep]\nAllowSuspend=yes\n")
+        image.check_contract(self.root)
+        write(self.root / "etc/systemd/sleep.conf", "[Sleep]\nAllowHybridSleep=yes\n")
+        sleeping.unlink()
+        self.refused("must not suspend")
+
+    def test_the_keys_and_the_lid_that_would_sleep_do_nothing_and_the_power_key_powers_off(
+        self,
+    ) -> None:
+        conf = self.root / "etc/systemd/logind.conf.d/10-deckarium.conf"
+        for broken in (
+            None,
+            "[Login]\n",
+            LOGIND_SETTINGS.replace("HandleLidSwitch=ignore", "#HandleLidSwitch=ignore"),
+            LOGIND_SETTINGS.replace("HandleSuspendKey=ignore", "HandleSuspendKey=suspend"),
+            LOGIND_SETTINGS.replace("HandleHibernateKey=ignore\n", ""),
+        ):
+            with self.subTest(broken=broken):
+                conf.unlink(missing_ok=True)
+                if broken is not None:
+                    write(conf, broken)
+                self.refused("logind's effective")
+        write(conf, LOGIND_SETTINGS + "HandlePowerKey=ignore\n")
+        self.refused("power key")
+        write(conf, LOGIND_SETTINGS + "HandlePowerKey=poweroff\n")
+        image.check_contract(self.root)
+
+    def test_every_locale_of_the_languages_is_compiled_not_only_named(self) -> None:
+        archive = self.root / "usr/lib/locale/locale-archive"
+        original = archive.read_bytes()
+        archive.write_bytes(original.replace(b"de_DE.utf8", b"de_DX.utf8"))
+        self.refused("no compiled locale de_DE.UTF-8")
+        archive.unlink()
+        self.refused("no compiled locale")
+        # The directory form of the same locales is as good.
+        for locale in kernarium_system.LOCALES:
+            folder = self.root / "usr/lib/locale" / locale.replace("UTF-8", "utf8")
+            write(folder / "LC_CTYPE", "x")
+        image.check_contract(self.root)
+        (self.root / "usr/lib/locale/de_DE.utf8/LC_CTYPE").unlink()
+        self.refused("no compiled locale de_DE.UTF-8")
+
+    def test_every_zone_of_the_database_index_is_data_the_system_accepts(self) -> None:
+        zoneinfo = self.root / "usr/share/zoneinfo"
+        (zoneinfo / "Europe/Berlin").write_text("not data\n")
+        self.refused("no time zone data for Europe/Berlin")
+        (zoneinfo / "Europe/Berlin").unlink()
+        self.refused("no time zone data for Europe/Berlin")
+        write(zoneinfo / "Europe/Berlin", "TZif2\n")
+        (zoneinfo / "UTC").unlink()
+        self.refused("no time zone data for UTC")
+        write(zoneinfo / "UTC", "TZif2\n")
+        (zoneinfo / "tzdata.zi").write_text("# version 2026b\nL Europe/Berlin Alias/1\n")
+        self.refused("names no zone")
+        (zoneinfo / "tzdata.zi").unlink()
+        self.refused("lacks the time zone index")
+
+    def test_an_enabled_unit_is_a_link_to_its_unit_file_in_the_image(self) -> None:
+        name = "steam-gaming.service"
+        link = self.root / "etc/systemd/system/graphical.target.wants" / name
+        original = os.readlink(link)
+        link.unlink()
+        write(link, "")
+        self.refused("is not a link")
+        link.unlink()
+        link.symlink_to("/usr/lib/systemd/system/missing.service")
+        self.refused("does not lead to a unit file")
+        link.unlink()
+        link.symlink_to(f"/usr/lib/systemd/system/{name}")
+        self.refused("leads to no unit file")
+        write(self.root / "usr/lib/systemd/system" / name, "[Unit]\n")
+        image.check_contract(self.root)
+        link.unlink()
+        write(self.root / "elsewhere" / name, "[Unit]\n")
+        link.symlink_to(f"/elsewhere/{name}")
+        self.refused("does not lead to a unit file")
+        link.unlink()
+        link.symlink_to(f"../../../../../{name}")
+        self.refused("leaves the image")
+        link.unlink()
+        link.symlink_to(original)
+        (self.root / "etc/systemd/system" / name).unlink()
+        write(self.root / "etc/systemd/system" / name, "")
+        (self.root / "etc/systemd/system" / name).chmod(0o644)
+        # The unit file itself is the overlay's, which the overlay check holds to its bytes.
+        self.refused("overlay")
+
+    def test_the_storage_stage_carries_the_policys_layout_numbers(self) -> None:
+        loads = json.loads
+        for constant, key in (
+            ("SUPPORTED_MIN_LAYOUT", "supported_min_layout"),
+            ("CURRENT_BREAKING_LAYOUT", "current_breaking_layout"),
+            ("CURRENT_REVISION", "current_revision"),
+        ):
+            with self.subTest(constant=constant):
+
+                def changed(text, *args, key=key, **options):
+                    document = loads(text, *args, **options)
+                    if isinstance(document, dict) and key in document:
+                        document[key] += 1
+                    return document
+
+                with mock.patch.object(image.json, "loads", changed):
+                    self.refused(f"{constant} is not the disk policy's")
+        image.check_contract(self.root)
+
+    def test_the_os_release_may_be_a_link_inside_the_image(self) -> None:
+        release = self.root / "etc/os-release"
+        target = self.root / "usr/lib/os-release"
+        release.rename(target)
+        release.symlink_to("../usr/lib/os-release")
+        image.check_contract(self.root)
+        target.write_text("ID=debian\n")
+        self.refused("the image is not Arch Linux")
 
     def test_the_home_skeleton_links_steam(self) -> None:
         (self.root / image.HOME_PATHS[1] / ".steam/steam").unlink()
         self.refused("home skeleton")
+
+    def test_the_home_skeleton_is_what_useradd_copies_from_etc_skel(self) -> None:
+        # Without /proc in its root, useradd reports EBADF for the skeleton files, copies them
+        # empty or not at all, and still exits 0; the audit compares the copy with the original.
+        image.check_contract(self.root)
+        for name in (".bash_logout", ".bash_profile", ".bashrc"):
+            with self.subTest(name=name):
+                copy = self.root / image.HOME_PATHS[1] / name
+                original = copy.read_bytes()
+                copy.write_bytes(b"")
+                self.refused(f"home skeleton's {name} is not /etc/skel's")
+                copy.unlink()
+                self.refused(f"home skeleton's {name} is not /etc/skel's")
+                copy.symlink_to("/etc/skel/" + name)
+                self.refused(f"home skeleton's {name} is not /etc/skel's")
+                copy.unlink()
+                copy.write_bytes(original)
+        write(self.root / "etc/skel/.config", "a file the package ships and the home lacks")
+        self.refused("home skeleton's .config is not /etc/skel's")
+        (self.root / "etc/skel/.config").unlink()
+        shutil.rmtree(self.root / "etc/skel")
+        self.refused("no /etc/skel")
 
 
 def shutdown_request() -> str:
@@ -987,12 +2376,19 @@ def shutdown_request() -> str:
 
 
 def run_steam_shutdown(
-    case: unittest.TestCase, progress: Path, *, helper: bool, polls: int, top_down_status: int = 0
+    case: unittest.TestCase,
+    progress: Path,
+    *,
+    helper: bool,
+    polls: int,
+    top_down_status: int = 0,
+    compositor_polls: int = 0,
 ) -> list[str]:
     """Run steam-shutdown against stand-ins for its commands and the given progress directory.
 
     The stand-in `pgrep` finds the web helper while `helper` is set, then finds the client
-    `polls` more times. The result is the commands the script ran.
+    `polls` more times, and finds the compositor `compositor_polls` times. The result is the
+    commands the script ran.
     """
     script = (OVERLAY / "usr/local/libexec/steam-shutdown").read_text()
     marker_directory = str(kernarium_markers.STEAM_PROGRESS)
@@ -1001,6 +2397,7 @@ def run_steam_shutdown(
     if helper:
         (directory / "helper").touch()
     (directory / "polls").write_text(f"{polls}\n")
+    (directory / "compositor-polls").write_text(f"{compositor_polls}\n")
     stubs = directory / "bin"
     stubs.mkdir()
     bodies = {
@@ -1008,10 +2405,13 @@ def run_steam_shutdown(
         "pgrep": "\n".join(
             [
                 f'case "$*" in *steamwebhelper*) [ -e "{directory}/helper" ]; exit;; esac',
-                f'n=$(cat "{directory}/polls"); [ "$n" -gt 0 ] || exit 1',
-                f'echo $((n - 1)) > "{directory}/polls"',
+                f'counter="{directory}/polls"',
+                f'case "$*" in *gamescope-wl*) counter="{directory}/compositor-polls";; esac',
+                'n=$(cat "$counter"); [ "$n" -gt 0 ] || exit 1',
+                'echo $((n - 1)) > "$counter"',
             ]
         ),
+        "pkill": 'echo "pkill $*" >> "$LOG"',
         "timeout": (
             'echo "timeout $*" >> "$LOG"\n'
             'if [ "$1" = "-k" ]; then\n'
@@ -1045,6 +2445,167 @@ def run_steam_shutdown(
 
 
 class Overlay(unittest.TestCase):
+    def gaming_unit_settings(self) -> dict[str, dict[str, list[str]]]:
+        """The unit's directives by section, with an empty ExecStartPre= resetting the list."""
+        sections: dict[str, dict[str, list[str]]] = {}
+        directives: dict[str, list[str]] = {}
+        for line in (OVERLAY / SESSION_UNIT).read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith(("#", ";")):
+                continue
+            if line.startswith("[") and line.endswith("]"):
+                directives = sections.setdefault(line[1:-1], {})
+                continue
+            key, value = (part.strip() for part in line.split("=", 1))
+            assignments = directives.setdefault(key, [])
+            if key == "ExecStartPre" and not value:
+                assignments.clear()
+            else:
+                assignments.append(value)
+        return sections
+
+    def gaming_pre_steps(self) -> tuple[str, str]:
+        """The seat step and the supervisor step among the unit's ExecStartPre lines, found by purpose."""
+        pre = self.gaming_unit_settings().get("Service", {}).get("ExecStartPre", [])
+        seat = [step for step in pre if "kernarium-session clear-seat" in step]
+        supervisor = [step for step in pre if "kernarium-steam.py --stop" in step]
+        self.assertEqual((len(seat), len(supervisor)), (1, 1), pre)
+        self.assertLess(pre.index(seat[0]), pre.index(supervisor[0]), "the seat is cleared first")
+        return seat[0], supervisor[0]
+
+    def test_the_gaming_session_restarts_failures_with_a_start_limit_and_a_free_lock(self) -> None:
+        sections = self.gaming_unit_settings()
+        for section, key, value in (
+            ("Unit", "StartLimitIntervalSec", "300"),
+            ("Unit", "StartLimitBurst", "3"),
+            ("Service", "Restart", "on-failure"),
+            ("Service", "RestartSec", "2"),
+            # The directory holding the supervisor's lock outlives a stop: a replacement start must
+            # lock the file an old supervisor still holds, not one made in a directory systemd removed.
+            ("Service", "RuntimeDirectoryPreserve", "yes"),
+        ):
+            with self.subTest(section=section, key=key):
+                self.assertEqual(sections.get(section, {}).get(key, [])[-1:], [value])
+        progress = session_launcher.STEAM_PROGRESS
+        self.assertEqual(sections["Service"]["RuntimeDirectory"][-1:], [progress.name])
+        _seat, supervisor = self.gaming_pre_steps()
+        # A leading '+' runs the step as root; a '-' would forgive its failure, and a start whose
+        # lock stays busy has to fail so that Restart= tries again within the start limit.
+        prefix = re.match(r"[-+!@:]*", supervisor)[0]
+        self.assertIn("+", prefix)
+        self.assertNotIn("-", prefix)
+        for path in (session_launcher.SUPERVISOR_PID, session_launcher.SUPERVISOR_LOCK):
+            self.assertIn(str(progress / path), supervisor)
+        # The wait for the lock is a start step. A stop waits for nothing of the supervisor's.
+        for key in ("ExecStop", "ExecStopPost", "ExecReload"):
+            for command in sections["Service"].get(key, []):
+                with self.subTest(key=key, command=command):
+                    self.assertNotIn("flock", command)
+                    self.assertNotIn(session_launcher.SUPERVISOR_LOCK, command)
+
+    def run_lock_wait(
+        self, directory: Path, *, pid: bool, lock: bool, stop_rc: int, flock_rc: int
+    ) -> tuple[int, list[str]]:
+        """Run the unit's second pre-start step against stand-ins for timeout and flock."""
+        progress = session_launcher.STEAM_PROGRESS
+        words = shlex.split(self.gaming_pre_steps()[1].lstrip("-+!@:"))
+        self.assertEqual(words[:2], ["/bin/sh", "-c"])
+        run = directory / "run"
+        run.mkdir()
+        bin_dir = directory / "bin"
+        bin_dir.mkdir()
+        log = directory / "calls"
+        for name, rc in (("timeout", stop_rc), ("flock", flock_rc)):
+            stub = bin_dir / name
+            stub.write_text(f'#!/bin/sh\necho "{name} $*" >> {log}\nexit {rc}\n')
+            stub.chmod(0o755)
+        script = (
+            words[2]
+            .replace(str(progress), str(run))
+            .replace("/usr/bin/flock", str(bin_dir / "flock"))
+        )
+        if pid:
+            (run / "supervisor.pid").touch()
+        if lock:
+            (run / "supervisor.lock").touch()
+        result = subprocess.run(
+            ["/bin/sh", "-c", script],
+            env={"PATH": f"{bin_dir}:/usr/bin:/bin"},
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        calls = log.read_text().splitlines() if log.exists() else []
+        self.assertEqual(
+            sorted(path.name for path in run.iterdir()),
+            sorted(
+                name
+                for name, present in (("supervisor.pid", pid), ("supervisor.lock", lock))
+                if present
+            ),
+            "the step makes no file: a lock made by root would lock the session out",
+        )
+        return result.returncode, [call.replace(str(run), "<run>") for call in calls]
+
+    def test_the_lock_wait_stops_a_stale_supervisor_then_requires_the_lock(self) -> None:
+        cases = (
+            # (pid file, lock file, stop rc, flock rc) -> (exit, calls)
+            ((False, False, 0, 0), (0, [])),
+            ((False, True, 0, 0), (0, ["flock -w 12 -F <run>/supervisor.lock /bin/true"])),
+            (
+                (True, True, 0, 0),
+                (
+                    0,
+                    [
+                        "timeout -k 1 10 python3 -B /usr/local/libexec/kernarium-steam.py --stop",
+                        "flock -w 12 -F <run>/supervisor.lock /bin/true",
+                    ],
+                ),
+            ),
+            (
+                (True, True, 124, 0),
+                (
+                    0,
+                    [
+                        "timeout -k 1 10 python3 -B /usr/local/libexec/kernarium-steam.py --stop",
+                        "flock -w 12 -F <run>/supervisor.lock /bin/true",
+                    ],
+                ),
+            ),
+            (
+                (True, True, 0, 1),
+                (
+                    1,
+                    [
+                        "timeout -k 1 10 python3 -B /usr/local/libexec/kernarium-steam.py --stop",
+                        "flock -w 12 -F <run>/supervisor.lock /bin/true",
+                    ],
+                ),
+            ),
+            # A stop that failed or timed out does not excuse a lock that stays busy: the start fails.
+            (
+                (True, True, 124, 1),
+                (
+                    1,
+                    [
+                        "timeout -k 1 10 python3 -B /usr/local/libexec/kernarium-steam.py --stop",
+                        "flock -w 12 -F <run>/supervisor.lock /bin/true",
+                    ],
+                ),
+            ),
+        )
+        for (pid, lock, stop_rc, flock_rc), expected in cases:
+            with (
+                self.subTest(pid=pid, lock=lock, stop_rc=stop_rc, flock_rc=flock_rc),
+                tempfile.TemporaryDirectory() as folder,
+            ):
+                self.assertEqual(
+                    self.run_lock_wait(
+                        Path(folder), pid=pid, lock=lock, stop_rc=stop_rc, flock_rc=flock_rc
+                    ),
+                    expected,
+                )
+
     def test_progress_has_its_own_reporter_and_neither_client_nor_compositor_stdout(self) -> None:
         units = OVERLAY / "etc/systemd/system"
         unit = (units / "steam-gaming.service").read_text()
@@ -1053,7 +2614,7 @@ class Overlay(unittest.TestCase):
         reporter = (units / "kernarium-steam-progress.service").read_text()
         self.assertIn("\nStandardOutput=file:/dev/console\n", reporter)
         watcher = (units / "kernarium-steam-progress.path").read_text()
-        for stage in ("steam-starting", "steam-ready"):
+        for stage in ("steam-starting", kernarium_markers.STEAM_STATUS, "steam-ready"):
             self.assertIn(f"PathExists={kernarium_markers.STEAM_PROGRESS / stage}", watcher)
         self.assertIn(
             "kernarium-steam-progress.path",
@@ -1093,6 +2654,16 @@ class Overlay(unittest.TestCase):
                     if len(partial) > max(map(len, allowed)):
                         partial = None
         self.assertEqual(found, [b"DECKARIUM stage steam-starting"])
+
+    def test_a_crash_leaves_no_dump_and_is_not_piped_to_systemd_coredump(self) -> None:
+        """The file has the name of the one systemd-coredump ships, so /etc replaces it; the pattern is Debian's."""
+        settings = OVERLAY / "etc/sysctl.d/50-coredump.conf"
+        lines = [
+            line.strip()
+            for line in settings.read_text().splitlines()
+            if line.strip() and not line.startswith("#")
+        ]
+        self.assertEqual(lines, ["kernel.core_pattern=core"])
 
     def test_the_input_rules_cover_uinput_and_hidraw_for_the_input_group(self) -> None:
         rules = (OVERLAY / "etc/udev/rules.d/70-uml-steam-input.rules").read_text()
@@ -1168,13 +2739,37 @@ class Overlay(unittest.TestCase):
         self.assertIn("RemainAfterExit=yes", unit)
         self.assertIn("ExecStop=/usr/local/libexec/steam-shutdown", unit)
         script = (OVERLAY / "usr/local/libexec/steam-shutdown").read_text()
-        # 25 seconds for the request, up to 15 more (30 polls of half a second) for the process to leave.
+        # 25 seconds for the request, up to 15 more (30 polls of half a second) for the process to leave,
+        # up to 10 for the supervisor stop and 4 (8 polls) for the compositor to follow.
         self.assertIn("timeout 25", script)
         self.assertIn("-lt 30", script)
         self.assertIn("timeout -k 1 9", script)
+        self.assertIn('"$waited" -ge 8', script)
         self.assertTrue(script.rstrip().endswith("exit 0"))
         timeout = int(unit.split("TimeoutStopSec=")[1].split()[0])
-        self.assertGreater(timeout, 25 + 30 * 0.5 + 10)
+        self.assertGreater(timeout, 25 + 30 * 0.5 + 10 + 8 * 0.5)
+
+    def test_the_shutdown_runs_in_order_ask_wait_supervisor_compositor_then_the_scope_signals(
+        self,
+    ) -> None:
+        # Systemd stops in the reverse of its start order: the scope that holds the session is
+        # ordered before the shutdown unit, which follows the session unit, so it is stopped last.
+        dropin = (
+            OVERLAY / "etc/systemd/system/session-.scope.d/10-steam-shutdown.conf"
+        ).read_text()
+        self.assertIn("\n[Unit]\nBefore=steam-shutdown.service\n", dropin)
+        unit = (OVERLAY / "etc/systemd/system/steam-shutdown.service").read_text()
+        self.assertIn("\nAfter=steam-gaming.service\n", unit)
+        script = (OVERLAY / "usr/local/libexec/steam-shutdown").read_text()
+        steps = (
+            "/usr/local/bin/steam -shutdown",
+            "-lt 30",
+            "kernarium-steam.py --stop",
+            "-x gamescope-wl",
+            "pkill -KILL -u",
+        )
+        positions = [script.index(step) for step in steps]
+        self.assertEqual(positions, sorted(positions), steps)
 
     @unittest.skipUnless(
         (ROOT / "Deckarium/DeckariumTests/RunSteamSmokeTests.swift").exists(),
@@ -1240,6 +2835,35 @@ class Overlay(unittest.TestCase):
         )
         self.assertEqual(run_steam_shutdown(self, directory, helper=False, polls=0), top_down)
 
+    def test_shutdown_gives_the_compositor_four_seconds_after_the_client_and_then_ends_it(
+        self,
+    ) -> None:
+        # The compositor's seat release can wait out a 25 second D-Bus timeout after logind has
+        # answered; with the client gone, it is ended 4 seconds after the supervisor stop.
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (directory / "supervisor.pid").touch()
+        (directory / kernarium_markers.CLIENT_SHOWN).touch()
+        request = shutdown_request()
+        stop = "runuser -u deck -- /usr/bin/python3 -B /usr/local/libexec/kernarium-steam.py --stop"
+        asked = [f"timeout 25 {request}", request, "sleep 0.5", f"timeout -k 1 9 {stop}", stop]
+        kill = "pkill -KILL -u deck -x gamescope-wl"
+        for left in (0, 3, 8):
+            with self.subTest(compositor_polls=left):
+                ran = run_steam_shutdown(
+                    self, directory, helper=True, polls=1, compositor_polls=left
+                )
+                self.assertEqual(ran, [*asked, *["sleep 0.5"] * left])
+        ran = run_steam_shutdown(self, directory, helper=True, polls=1, compositor_polls=1000)
+        self.assertEqual(ran, [*asked, *["sleep 0.5"] * 8, kill])
+        # A client that did not leave keeps its compositor for the scope stop to signal.
+        ran = run_steam_shutdown(self, directory, helper=True, polls=1000, compositor_polls=1000)
+        self.assertEqual(ran.count("sleep 0.5"), 30)
+        self.assertNotIn(kill, ran)
+        # With no client to ask the compositor is still waited for, after the supervisor stop.
+        (directory / kernarium_markers.CLIENT_SHOWN).unlink()
+        ran = run_steam_shutdown(self, directory, helper=False, polls=0, compositor_polls=1000)
+        self.assertEqual(ran, [*asked[3:], *["sleep 0.5"] * 8, kill])
+
     def test_shutdown_returns_success_for_the_scope_stop_when_the_helper_times_out(self) -> None:
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (directory / "supervisor.pid").touch()
@@ -1255,19 +2879,8 @@ class Overlay(unittest.TestCase):
         ]
         self.assertEqual(len(units), len(set(units)))
         for unit in units:
-            if not unit.startswith("systemd-"):
+            if not unit.startswith("systemd-") and unit != "NetworkManager.service":
                 self.assertTrue((OVERLAY / "etc/systemd/system" / unit).is_file(), unit)
-
-    def test_the_splash_shows_the_clients_need_to_be_online(self) -> None:
-        line = "[2026-11-26 15:46:01] Error: Steam needs to be online to update. Check your connection."
-        self.assertEqual(
-            session_launcher.progress(line),
-            ("Steam needs to be online to update. Check your connection; trying again.", None),
-        )
-        self.assertEqual(
-            session_launcher.progress("Update complete, launching Steam")[0],
-            "Steam is ready • starting Big Picture",
-        )
 
     def test_a_parked_pointer_is_moved_to_the_middle_and_another_is_left_alone(self) -> None:
         for pointer, expected in (
@@ -1318,7 +2931,6 @@ class Overlay(unittest.TestCase):
         text = (ROOT / PRODUCER / "enabled-units.txt").read_text()
         self.assertNotIn("kernarium-gamepad.service", text.splitlines())
 
-    @unittest.skipUnless(shutil.which("c++"), "a C++ compiler is unavailable")
     def test_the_shared_relay_actually_compiles_with_the_linux_compatibility_headers(self) -> None:
         shared = ROOT / "android/lineage-24/overlay/gamepad"
         compat = ROOT / PRODUCER / "relay/compat"
@@ -1342,123 +2954,15 @@ class Overlay(unittest.TestCase):
         build = (ROOT / PRODUCER / "build.sh").read_text()
         self.assertIn('cp -a --no-preserve=ownership "$here/overlay/." "$root/"', build)
 
-    def run_splash_handover(
-        self,
-        command_line: bytes = b"/usr/local/libexec/kernarium-screen\0--framebuffer\0",
-        *,
-        open_error: OSError | None = None,
-        read_error: OSError | None = None,
-        signal_error: OSError | None = None,
-        exit_events: tuple[list, ...] = (),
-        exit_message: str | None = None,
-    ) -> mock.Mock:
-        script = str(OVERLAY / "usr/local/libexec/kernarium-stop-splash.py")
-        calls = mock.Mock()
-        calls.open_pidfd.return_value = 7
-        calls.open_pidfd.side_effect = open_error
-        calls.read_command.return_value = command_line
-        calls.read_command.side_effect = read_error
-        calls.poll.side_effect = exit_events
-        calls.signal_pidfd.side_effect = signal_error
-        poller = mock.Mock(register=calls.register, poll=calls.poll)
-        expected_exit = (
-            self.assertRaisesRegex(SystemExit, exit_message)
-            if exit_message is not None
-            else contextlib.nullcontext()
+    def test_the_build_runs_the_account_tools_where_proc_is_mounted(self) -> None:
+        # In a bare chroot shadow's useradd reports EBADF for /etc/skel's files and exits 0.
+        build = (ROOT / PRODUCER / "build.sh").read_text()
+        self.assertNotRegex(
+            build, r"chroot \"\$root\" (useradd|groupadd|usermod|passwd|locale-gen)"
         )
-        with (
-            mock.patch.object(Path, "touch", calls.request_stop),
-            mock.patch.object(Path, "read_text", return_value="128"),
-            mock.patch.object(Path, "read_bytes", calls.read_command),
-            mock.patch.object(os, "pidfd_open", calls.open_pidfd, create=True),
-            mock.patch.object(os, "close", calls.close_pidfd),
-            mock.patch.object(os, "kill", side_effect=AssertionError("numeric PID signalled")),
-            mock.patch.object(select, "poll", return_value=poller),
-            mock.patch.object(signal, "pidfd_send_signal", calls.signal_pidfd, create=True),
-            expected_exit,
-        ):
-            runpy.run_path(script, run_name="__main__")
-        calls.request_stop.assert_called_once()
-        calls.open_pidfd.assert_called_once_with(128)
-        return calls
-
-    def test_a_splash_that_leaves_in_time_is_not_signalled(self) -> None:
-        calls = self.run_splash_handover(exit_events=([(7, select.POLLIN)],))
-        calls.register.assert_called_once_with(7, select.POLLIN)
-        calls.poll.assert_called_once_with(10_000)
-        calls.signal_pidfd.assert_not_called()
-        calls.close_pidfd.assert_called_once_with(7)
-
-    def test_a_late_splash_is_killed_and_the_hand_over_waits_for_exit(self) -> None:
-        calls = self.run_splash_handover(exit_events=([], [(7, select.POLLIN)]))
-        self.assertEqual(
-            calls.mock_calls,
-            [
-                mock.call.request_stop(),
-                mock.call.open_pidfd(128),
-                mock.call.read_command(),
-                mock.call.register(7, select.POLLIN),
-                mock.call.poll(10_000),
-                mock.call.signal_pidfd(7, signal.SIGKILL),
-                mock.call.poll(5_000),
-                mock.call.close_pidfd(7),
-            ],
-        )
-
-    def test_an_already_gone_splash_does_not_fail_the_hand_over(self) -> None:
-        calls = self.run_splash_handover(open_error=ProcessLookupError())
-        calls.read_command.assert_not_called()
-        calls.signal_pidfd.assert_not_called()
-        calls.close_pidfd.assert_not_called()
-
-    def test_a_splash_that_outlasts_sigkill_fails_the_hand_over(self) -> None:
-        calls = self.run_splash_handover(
-            exit_events=([], []),
-            exit_message="Kernarium splash did not release the display after SIGKILL",
-        )
-        calls.signal_pidfd.assert_called_once_with(7, signal.SIGKILL)
-        self.assertEqual(calls.poll.call_args_list, [mock.call(10_000), mock.call(5_000)])
-        calls.close_pidfd.assert_called_once_with(7)
-
-    def test_a_splash_vanishing_at_signal_time_does_not_fail_the_hand_over(self) -> None:
-        calls = self.run_splash_handover(exit_events=([],), signal_error=ProcessLookupError())
-        calls.signal_pidfd.assert_called_once_with(7, signal.SIGKILL)
-        calls.poll.assert_called_once_with(10_000)
-        calls.close_pidfd.assert_called_once_with(7)
-
-    def test_an_empty_splash_command_line_gets_a_bounded_wait_without_signalling(self) -> None:
-        calls = self.run_splash_handover(b"", exit_events=([],))
-        calls.register.assert_called_once_with(7, select.POLLIN)
-        calls.poll.assert_called_once_with(10_000)
-        calls.signal_pidfd.assert_not_called()
-        calls.close_pidfd.assert_called_once_with(7)
-
-    def test_the_steam_session_has_a_soft_ordered_splash_hand_over_dependency(self) -> None:
-        unit = (OVERLAY / "etc/systemd/system/steam-gaming.service").read_text()
-        directives = (line.split("=", 1) for line in unit.splitlines() if "=" in line)
-        splash_unit = "kernarium-splash-stop.service"
-        self.assertEqual(
-            {key for key, value in directives if splash_unit in value.split()}, {"After", "Wants"}
-        )
-
-    def test_a_reused_splash_pid_is_not_signalled(self) -> None:
-        calls = self.run_splash_handover(
-            b"/usr/bin/sleep\0infinity\0", exit_events=([], [(7, select.POLLIN)])
-        )
-        calls.poll.assert_not_called()
-        calls.signal_pidfd.assert_not_called()
-        calls.close_pidfd.assert_called_once_with(7)
-
-    def test_a_splash_that_leaves_while_it_is_read_does_not_fail_the_hand_over(self) -> None:
-        for error in (FileNotFoundError(), ProcessLookupError()):
-            with self.subTest(error=type(error).__name__):
-                calls = self.run_splash_handover(read_error=error)
-                calls.signal_pidfd.assert_not_called()
-                calls.close_pidfd.assert_called_once_with(7)
-
-    def test_the_splash_reads_the_installed_runtime_record(self) -> None:
-        source = (ROOT / PRODUCER / "splash/screen.cpp").read_text()
-        self.assertIn("/usr/share/uml-vulkan/guest-runtime.json", source)
+        for tool in ("useradd -m", "groupadd", "usermod", "passwd -d", "locale-gen"):
+            self.assertTrue(re.search(rf"(?m)^\s*in_root {tool}", build), tool)
+        self.assertIn('"$here/run-in-root.sh" "$root" "$@"', build)
 
 
 class SupervisorStop(unittest.TestCase):
@@ -1548,6 +3052,85 @@ class SupervisorStop(unittest.TestCase):
         self.stop(exited=False).open_pidfd.assert_not_called()
 
 
+REAL_ASK_TO_EXIT = session_launcher.ask_steam_to_exit
+REAL_CLIENT_PROCESSES = session_launcher.client_processes
+REAL_EXIT_REQUESTABLE = session_launcher.exit_requestable
+REAL_SIGNAL_PROCESS = session_launcher.signal_process
+
+
+class FontRule(unittest.TestCase):
+    """The fontconfig rule that keeps Latin, Greek and Cyrillic out of the Japanese, Korean and Chinese font."""
+
+    RULE = OVERLAY / "etc/fonts/conf.d/55-kernarium-noto-sans-first.conf"
+
+    @staticmethod
+    def applied(root: ElementTree.Element, families: list[str]) -> list[str]:
+        """The family list of a pattern after the rule's matches, read as fontconfig reads them: a test that is
+        `all` holds when every family is the string, `any` when one is; `prepend` puts the string first."""
+        families = list(families)
+        for match in root.findall("match"):
+            assert match.get("target") == "pattern"
+            holds = True
+            for test in match.findall("test"):
+                assert test.get("name") == "family" and test.get("compare", "eq") == "eq"
+                wanted = test.findtext("string")
+                found = [family == wanted for family in families]
+                holds = holds and (all(found) if test.get("qual", "any") == "all" else any(found))
+            if holds:
+                for edit in match.findall("edit"):
+                    assert edit.get("name") == "family"
+                    text = edit.findtext("string")
+                    families = (
+                        [text, *families] if edit.get("mode") == "prepend" else [*families, text]
+                    )
+        return families
+
+    def test_the_rule_ranks_noto_sans_first_for_the_generic_sans_serif_alone(self) -> None:
+        root = ElementTree.parse(self.RULE).getroot()
+        self.assertEqual(root.tag, "fontconfig")
+        self.assertEqual(self.applied(root, ["sans-serif"])[0], "Noto Sans")
+        # A request that names a family, or asks for another generic one, is the font of that name.
+        for families in (
+            ["monospace"],
+            ["serif"],
+            ["Hack", "sans-serif"],
+            ["Source Han Sans", "sans-serif"],
+            ["Foo"],
+        ):
+            with self.subTest(families):
+                self.assertEqual(self.applied(root, families), families)
+
+    def test_the_rule_beats_the_font_that_matches_the_language_and_nothing_else_changes(
+        self,
+    ) -> None:
+        root = ElementTree.parse(self.RULE).getroot()
+        (match,) = root.findall("match")
+        self.assertEqual(match.get("target"), "pattern", "a font rule would not change the order")
+        (edit,) = match.findall("edit")
+        # Strong: a weak family ranks below the font whose language matches, which is how Source Han Sans
+        # came first for Cyrillic under a Japanese locale. The weight and the language are left to the match.
+        self.assertEqual(
+            (edit.get("name"), edit.get("mode"), edit.get("binding")),
+            ("family", "prepend", "strong"),
+        )
+        self.assertFalse(root.findall(".//*[@name='lang']") + root.findall(".//*[@name='weight']"))
+        self.assertFalse(root.findall(".//*[@name='charset']"))
+
+    def test_the_rule_carries_the_mark_by_which_the_launcher_knows_it_for_the_images_own(
+        self,
+    ) -> None:
+        self.assertIn(session_launcher.FONT_RULE_MARK, self.RULE.read_text())
+        self.assertEqual(session_launcher.FONT_RULE, Path("/etc/fonts/conf.d") / self.RULE.name)
+        self.assertEqual(session_launcher.USER_FONT_RULES, ".config/fontconfig/conf.d")
+
+    def test_the_launcher_copies_the_rule_byte_for_byte(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            self.assertTrue(session_launcher.install_font_rule(home, self.RULE))
+            copy = home / session_launcher.USER_FONT_RULES / self.RULE.name
+            self.assertEqual(copy.read_bytes(), self.RULE.read_bytes())
+
+
 class SessionLauncher(unittest.TestCase):
     """`main()` of the session launcher against a scripted Steam, a fake clock and a fake log."""
 
@@ -1568,14 +3151,73 @@ class SessionLauncher(unittest.TestCase):
         self.clock = 0.0
         self.sleeps: list[tuple[float, str]] = []
         self.started: list[str] = []
+        self.environments: list[dict[str, str]] = []
+        self.commands: list[list[str]] = []
         self.runs: list[dict] = []
         self.visible_after: int | None = None
-        status = self.runtime / "kernarium-install.status"
+        # What the launcher told the app, with the time it was told.
+        self.told: list[tuple[float, str]] = []
+        send = session_launcher.Reporter.send
+
+        def tell(reporter, line: str) -> None:
+            before = reporter.line
+            send(reporter, line)
+            if reporter.line != before:
+                self.told.append((self.clock, line))
 
         def sleep(seconds: float) -> None:
             self.clock += seconds
-            self.sleeps.append((seconds, status.read_text() if status.exists() else ""))
+            self.sleeps.append((seconds, [line for _, line in self.told]))
 
+        self.enterContext(mock.patch.object(session_launcher.Reporter, "send", tell))
+
+        # The requests that the client exit (`steam -shutdown`), and the processes called `steam`
+        # that outlive the client, by the number of looks it takes them to leave.
+        self.asked: list[float] = []
+        self.remnants = 0
+        self.current_run: dict | None = None
+
+        def ask_to_exit() -> None:
+            self.asked.append(self.clock)
+            leaves = (self.current_run or {}).get("leaves_on_ask", 1 << 30)
+            if len(self.asked) >= leaves and self.current is not None:
+                self.current.returncode = 0
+
+        # The processes the client leaves in the session, as (pid, start time), and what is done to them.
+        self.leftover: list[tuple[int, int]] = []
+        self.ended: list[tuple[int, int, int]] = []
+        self.requestable = True
+
+        def client_processes() -> list[tuple[int, int]]:
+            if self.remnants:
+                self.remnants -= 1
+                return [(4001, 7)]
+            return list(self.leftover)
+
+        def signal_process(pid: int, start_time: int, number: int) -> bool:
+            self.ended.append((pid, start_time, number))
+            self.launches_at_signal.append(len(self.started))
+            if not self.leftover_survives and (
+                number == signal.SIGKILL or self.leftover_ends_on_term
+            ):
+                self.leftover = [one for one in self.leftover if one != (pid, start_time)]
+            return True
+
+        self.launches_at_signal: list[int] = []
+        self.leftover_ends_on_term = self.leftover_survives = False
+        self.enterContext(mock.patch.object(session_launcher, "ask_steam_to_exit", ask_to_exit))
+        self.enterContext(mock.patch.object(session_launcher, "client_processes", client_processes))
+        self.enterContext(mock.patch.object(session_launcher, "signal_process", signal_process))
+        self.enterContext(
+            mock.patch.object(session_launcher, "exit_requestable", lambda: self.requestable)
+        )
+
+        self.system_state = self.directory / "system"
+        self.system_state.mkdir()
+        self.enterContext(mock.patch.object(session_launcher, "SYSTEM_STATE", self.system_state))
+        # The kernel command line of the guest the test runs in is not this test's: none by default.
+        self.cmdline = self.directory / "cmdline"
+        self.enterContext(mock.patch.object(session_launcher, "CMDLINE", self.cmdline))
         self.enterContext(mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(self.runtime)}))
         self.enterContext(mock.patch.object(Path, "home", return_value=self.directory))
         self.enterContext(mock.patch.object(session_launcher.subprocess, "Popen", self.popen))
@@ -1615,13 +3257,116 @@ class SessionLauncher(unittest.TestCase):
             [mock.call("stage steam-starting"), mock.call("stage steam-ready")],
         )
         self.assertEqual(self.started.count("steam"), 3)
+        self.assertFalse(
+            any(line.startswith("boot-error") for _, line in self.told), "nothing went wrong"
+        )
+
+    def test_the_app_is_told_each_phase_of_the_clients_setup_in_order(self) -> None:
+        self.runs = [
+            {
+                "script": {
+                    1: ["Checking for available updates", "Verifying installation"],
+                    2: ["Downloading update (100 of 4,000 KB)"],
+                    3: ["Extracting package", "Installing update", "Cleaning up"],
+                    4: ["Update complete, launching Steam"],
+                },
+                "polls": 5,
+                "code": 0,
+            },
+            {"visible_after": 1, "polls": 3},
+        ]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(
+            [line for _, line in self.told],
+            [
+                "steam-progress check",
+                "steam-progress download 102400 4096000",
+                "steam-progress install",
+                "steam-progress launch",
+            ],
+        )
+
+    def test_counted_progress_is_told_slowly_and_only_forward(self) -> None:
+        # Thirty log lines in as many polls: half a second apart on the launcher's clock.
+        lines = {poll: [f"Downloading update ({poll * 100} of 3,000 KB)"] for poll in range(1, 31)}
+        self.runs = [{"script": lines, "polls": 33, "code": 1}]
+        self.assertEqual(session_launcher.main(), 1)
+        counted = [
+            (when, line) for when, line in self.told if re.search(r"download \d+ \d+$", line)
+        ]
+        self.assertGreaterEqual(len(counted), 2)
+        self.assertLessEqual(len(counted), 9, "a count at most every two seconds, not one per line")
+        for (before, _), (after, _) in zip(counted, counted[1:], strict=False):
+            self.assertGreaterEqual(after - before, session_launcher.STATUS_INTERVAL)
+        done = [int(line.split()[-2]) for _, line in counted]
+        self.assertEqual(done, sorted(set(done)), "the count only grows")
+
+    def test_nothing_is_told_once_steam_is_ready(self) -> None:
+        events: list[str] = []
+        mark = session_launcher.mark
+        tell = session_launcher.Reporter.send
+        close = session_launcher.Reporter.close
+
+        def marking(stage: str) -> None:
+            events.append(f"mark {stage}")
+            mark(stage)
+
+        def closing(reporter) -> None:
+            events.append("close")
+            close(reporter)
+
+        def telling(reporter, line: str) -> None:
+            before = reporter.line
+            tell(reporter, line)
+            if reporter.line != before:
+                events.append(f"told {line}")
+
+        self.runs = [
+            {
+                "visible_after": 1,
+                "polls": 8,
+                "code": 1,
+                "script": {
+                    3: ["Downloading update (1 of 2 KB)", "Fatal Error: nothing is wrong now"],
+                    5: ["Update complete, launching Steam", self.OFFLINE],
+                },
+            }
+        ]
+        with (
+            mock.patch.object(session_launcher, "mark", marking),
+            mock.patch.object(session_launcher.Reporter, "send", telling),
+            mock.patch.object(session_launcher.Reporter, "close", closing),
+        ):
+            self.assertEqual(session_launcher.main(), 1)
+        self.assertIn("mark steam-ready", events)
+        self.assertLess(
+            events.index("close"), events.index("mark steam-ready"), "closed before ready"
+        )
+        after = events[events.index("mark steam-ready") + 1 :]
+        self.assertEqual(after, [], "no status follows readiness: not a phase, and not an error")
+
+    def test_a_client_that_ends_before_big_picture_is_told_as_failed(self) -> None:
+        for name, run in (
+            ("a failed exit", {"polls": 1, "code": 1}),
+            ("a fatal line", {"log": ["Fatal Error: could not write"], "polls": 1, "code": 1}),
+            ("a crash", {"polls": 1, "code": -11}),
+            ("a quiet exit", {"polls": 1, "code": 0}),
+        ):
+            with self.subTest(name):
+                self.told.clear()
+                (self.progress / "steam-status").unlink(missing_ok=True)
+                self.runs = [run]
+                session_launcher.main()
+                self.assertEqual(self.told[-1][1], "boot-error failed", name)
 
     def test_an_exited_client_does_not_publish_steam_ready(self) -> None:
         self.runs.append({"code": 1})
         self.assertEqual(session_launcher.main(), 1)
         self.assertEqual(
-            sorted(p.name for p in self.progress.iterdir()), ["steam-starting", "supervisor.lock"]
+            sorted(p.name for p in self.progress.iterdir()),
+            ["steam-starting", "steam-status", "supervisor.lock"],
         )
+        self.assertEqual((self.progress / "steam-status").read_text(), "boot-error failed\n")
 
     def test_a_stop_after_big_picture_was_reported_still_reaches_the_running_client(self) -> None:
         # The path unit reports steam-ready and removes it while the client keeps running, so
@@ -1702,12 +3447,14 @@ class SessionLauncher(unittest.TestCase):
         return False
 
     def popen(self, argv, **options):
+        environment = options.pop("env", None)
         self.assertEqual(options, {"start_new_session": True, "stdout": 2})
-        if argv[0].endswith("kernarium-screen"):
-            self.started.append("screen")
-            return self.process(None)
+        self.assertIsInstance(environment, dict)
+        self.environments.append(environment)
+        self.commands.append(list(argv))
         self.started.append("steam")
         run = self.runs.pop(0)
+        self.current_run = run
         self.visible_after = run.get("visible_after")
         self.current = self.process(run)
         return self.current
@@ -1758,27 +3505,852 @@ class SessionLauncher(unittest.TestCase):
         "[2026-11-26 15:46:01] Error: Steam needs to be online to update. Check your connection."
     )
 
+    DECK = list(session_launcher.DECK_OPTIONS)
+
+    @property
+    def pages_log(self) -> Path:
+        return self.log.parent / "webhelper_js.txt"
+
+    @property
+    def first_start_record(self) -> Path:
+        return self.directory / session_launcher.FIRST_START_RECORD
+
+    def complete_pages(self) -> None:
+        with self.pages_log.open("a") as stream:
+            stream.write("[2026-12-16 10:00:00] BuildPageMenu\nSetOOBEComplete\n")
+
+    def test_a_first_start_runs_the_deck_interface_with_its_first_start_pages(self) -> None:
+        self.assertEqual(self.DECK, ["-steamos3", "-steamdeck", "-gamepadui"])
+        self.runs = [{"visible_after": 1}]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(self.commands, [[session_launcher.STEAM_COMMAND, *self.DECK, "-testoobe"]])
+        self.assertFalse(self.first_start_record.exists(), "nothing was completed")
+
+    def started_with(self, *words: str, record: bool) -> list[str]:
+        """The options of the one client a start launches, with the kernel command line `words`."""
+        if words:
+            write(self.cmdline, "quiet root=/dev/ubda " + " ".join(words) + " ro\n")
+        if record:
+            write(self.first_start_record, "done\n")
+        self.runs = [{"visible_after": 1}]
+        self.assertEqual(session_launcher.main(), 0)
+        (command,) = self.commands
+        self.assertEqual(command[0], session_launcher.STEAM_COMMAND)
+        return command[1:]
+
+    def test_a_kernel_word_starts_the_client_without_the_handhelds_options(self) -> None:
+        self.assertEqual(self.started_with("kernarium.deck=0", record=True), ["-gamepadui"])
+
+    def test_the_handhelds_options_stay_for_every_other_kernel_command_line(self) -> None:
+        for words in (
+            (),
+            ("kernarium.deck=1",),
+            ("kernarium.deck=off",),
+            ("kernarium.deck",),
+            ("deck=0",),
+        ):
+            with self.subTest(words=words):
+                self.commands.clear()
+                self.assertEqual(self.started_with(*words, record=True), self.DECK)
+                self.cmdline.unlink(missing_ok=True)
+
+    def test_kernel_words_force_the_first_start_pages_on_or_off_whatever_the_disk_says(
+        self,
+    ) -> None:
+        self.assertEqual(
+            self.started_with("kernarium.oobe=1", record=True), [*self.DECK, "-testoobe"]
+        )
+        self.commands.clear()
+        self.cmdline.unlink()
+        self.first_start_record.unlink()
+        self.assertEqual(self.started_with("kernarium.oobe=0", record=False), self.DECK)
+        self.assertFalse(self.first_start_record.exists(), "a switch writes no record")
+
+    def test_both_kernel_words_work_together_and_the_last_of_one_name_counts(self) -> None:
+        self.assertEqual(
+            self.started_with(
+                "kernarium.deck=1", "kernarium.deck=0", "kernarium.oobe=0", record=False
+            ),
+            ["-gamepadui"],
+        )
+
+    def test_a_kernel_word_with_another_value_is_no_switch(self) -> None:
+        words = ("kernarium.deck=0", "kernarium.deck=maybe", "kernarium.oobe=2")
+        self.assertEqual(self.started_with(*words, record=True), self.DECK)
+
+    def test_the_kernel_switches_read_the_last_word_and_survive_an_unreadable_command_line(
+        self,
+    ) -> None:
+        name = session_launcher.DECK_SWITCH
+        self.assertIsNone(session_launcher.kernel_switch(name), "no command line at all")
+        write(self.cmdline, f"{name}=1 x {name}=0\n")
+        self.assertIs(session_launcher.kernel_switch(name), False)
+        write(self.cmdline, f"{name}=0 {name}=1\n")
+        self.assertIs(session_launcher.kernel_switch(name), True)
+        self.cmdline.write_bytes(b"\xff\xfe " + name.encode() + b"=0\n")
+        self.assertIsNone(session_launcher.kernel_switch(name), "bytes that are no text")
+
+    def test_the_pages_are_remembered_when_the_client_says_they_are_complete_and_not_shown_again(
+        self,
+    ) -> None:
+        self.runs = [
+            {"visible_after": 1, "polls": 6, "code": 42, "on_poll": {2: self.complete_pages}},
+            {"visible_after": 1},
+        ]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(
+            self.commands,
+            [
+                [session_launcher.STEAM_COMMAND, *self.DECK, "-testoobe"],
+                [session_launcher.STEAM_COMMAND, *self.DECK],
+            ],
+        )
+        self.assertEqual(self.first_start_record.read_text(), "done\n")
+
+    def test_a_client_that_restarts_itself_when_the_pages_end_is_asked_to_exit_and_started_without_them(
+        self,
+    ) -> None:
+        # The client restarts inside its launcher with the options it has: it never ends by itself.
+        recorded: list[float] = []
+        self.runs = [
+            {
+                "visible_after": 1,
+                "polls": 1000,
+                "leaves_on_ask": 1,
+                "on_poll": {3: self.complete_pages, 4: lambda: recorded.append(self.clock)},
+            },
+            {"visible_after": 1},
+        ]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(
+            self.commands,
+            [
+                [session_launcher.STEAM_COMMAND, *self.DECK, "-testoobe"],
+                [session_launcher.STEAM_COMMAND, *self.DECK],
+            ],
+        )
+        self.assertEqual(self.first_start_record.read_text(), "done\n")
+        self.assertEqual(len(self.asked), 1)
+        waited = self.asked[0] - recorded[0]
+        self.assertGreaterEqual(waited, session_launcher.PAGES_END_SECONDS - 2)
+        self.assertLessEqual(waited, session_launcher.PAGES_END_SECONDS + 2)
+
+    def test_the_request_is_made_again_until_the_restarted_client_answers_it(self) -> None:
+        self.runs = [
+            {
+                "visible_after": 1,
+                "polls": 1000,
+                "leaves_on_ask": 3,
+                "on_poll": {3: self.complete_pages},
+            },
+            {"visible_after": 1},
+        ]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(len(self.asked), 3)
+        self.assertEqual(
+            [
+                round(later - earlier)
+                for earlier, later in zip(self.asked, self.asked[1:], strict=False)
+            ],
+            [session_launcher.PAGES_ASK_SECONDS] * 2,
+        )
+        self.assertEqual([command.count("-testoobe") for command in self.commands], [1, 0])
+
+    def test_a_client_that_never_answers_is_stopped_after_the_last_request(self) -> None:
+        self.runs = [
+            {"visible_after": 1, "polls": 5000, "on_poll": {3: self.complete_pages}},
+            {"visible_after": 1},
+        ]
+        with mock.patch("builtins.print") as printed:
+            self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(len(self.asked), session_launcher.PAGES_ASKS)
+        self.assertIn((1001, signal.SIGTERM), self.signalled)
+        self.assertTrue(any("did not exit" in str(call.args[0]) for call in printed.call_args_list))
+        self.assertEqual([command.count("-testoobe") for command in self.commands], [1, 0])
+
+    def test_the_request_to_exit_is_the_clients_own_command_and_is_bounded(self) -> None:
+        with mock.patch.object(session_launcher.subprocess, "run") as run:
+            REAL_ASK_TO_EXIT()
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0], [session_launcher.STEAM_COMMAND, "-shutdown"])
+        self.assertLessEqual(run.call_args.kwargs["timeout"], 25)
+        for failure in (
+            OSError(2, "gone"),
+            session_launcher.subprocess.TimeoutExpired("steam", 25),
+        ):
+            with mock.patch.object(session_launcher.subprocess, "run", side_effect=failure):
+                REAL_ASK_TO_EXIT()
+
+    def fake_proc(self, session: str = "0::/system.slice/steam-gaming.service\n") -> Path:
+        proc = self.directory / "proc"
+        (proc / "self").mkdir(parents=True)
+        (proc / "self/cgroup").write_text(session)
+        return proc
+
+    def add_process(
+        self, proc: Path, pid: int, name: str, start: int = 5, session: str | None = None
+    ) -> None:
+        directory = proc / str(pid)
+        directory.mkdir()
+        (directory / "comm").write_text(name + "\n")
+        (directory / "cgroup").write_text(session or (proc / "self/cgroup").read_text())
+        zeros = " ".join(["0"] * 17)
+        (directory / "stat").write_text(f"{pid} ({name}) S 1 {zeros} {start}\n")
+
+    def test_the_client_is_a_process_of_the_user_and_the_session_called_steam_not_its_web_helper(
+        self,
+    ) -> None:
+        proc = self.fake_proc()
+        for pid, name in ((100, "steamwebhelper"), (101, "bash")):
+            self.add_process(proc, pid, name)
+        (proc / "102").mkdir()
+        (proc / "self/comm").write_text("steam\n")
+        self.assertEqual(
+            REAL_CLIENT_PROCESSES(proc), [], "no such process, and a name that is no process"
+        )
+        self.add_process(proc, 103, "steam", start=77)
+        self.assertEqual(REAL_CLIENT_PROCESSES(proc), [(103, 77)], "with its start time")
+        self.add_process(proc, 104, "steam", session="0::/user.slice/other.scope\n")
+        self.assertEqual(
+            REAL_CLIENT_PROCESSES(proc),
+            [(103, 77)],
+            "a Steam of another unit is not this session's",
+        )
+        with mock.patch.object(session_launcher.os, "getuid", return_value=os.getuid() + 1):
+            self.assertEqual(REAL_CLIENT_PROCESSES(proc), [], "another user's")
+
+    def test_the_client_may_be_asked_to_exit_only_when_it_has_shown_big_picture_and_has_its_helper(
+        self,
+    ) -> None:
+        proc = self.fake_proc()
+        self.assertFalse(REAL_EXIT_REQUESTABLE(proc))
+        self.add_process(proc, 100, "steamwebhelper")
+        self.assertFalse(
+            REAL_EXIT_REQUESTABLE(proc), "its helper alone is not a client that has shown it"
+        )
+        (self.progress / "client-shown").touch()
+        self.assertTrue(REAL_EXIT_REQUESTABLE(proc))
+        self.add_process(proc, 101, "steamwebhelper", session="0::/user.slice/other.scope\n")
+        (proc / "100/comm").write_text("bash\n")
+        self.assertFalse(REAL_EXIT_REQUESTABLE(proc), "a helper of another session does not count")
+        (proc / "100/comm").write_text("steamwebhelper\n")
+        (self.progress / "client-shown").unlink()
+        self.assertFalse(REAL_EXIT_REQUESTABLE(proc), "no client that has shown Big Picture")
+
+    def test_a_process_is_signalled_only_while_it_is_the_one_that_was_seen(self) -> None:
+        proc = self.fake_proc()
+        self.add_process(proc, 100, "steam", start=77)
+        with (
+            mock.patch.object(
+                session_launcher.os, "pidfd_open", create=True, return_value=900
+            ) as opened,
+            mock.patch.object(session_launcher.signal, "pidfd_send_signal", create=True) as sent,
+            mock.patch.object(session_launcher.os, "close") as closed,
+        ):
+            self.assertTrue(REAL_SIGNAL_PROCESS(100, 77, signal.SIGTERM, proc))
+            opened.assert_called_once_with(100)
+            sent.assert_called_once_with(900, signal.SIGTERM)
+            closed.assert_called_once_with(900)
+            sent.reset_mock()
+            self.assertFalse(REAL_SIGNAL_PROCESS(100, 78, signal.SIGKILL, proc), "a later process")
+            sent.assert_not_called()
+            opened.side_effect = ProcessLookupError()
+            self.assertFalse(REAL_SIGNAL_PROCESS(100, 77, signal.SIGKILL, proc), "already gone")
+
+    def test_the_new_client_waits_for_the_old_ones_processes_to_leave(self) -> None:
+        self.remnants = 3
+        self.runs = [
+            {
+                "visible_after": 1,
+                "polls": 1000,
+                "leaves_on_ask": 1,
+                "on_poll": {3: self.complete_pages},
+            },
+            {"visible_after": 1},
+        ]
+        before = len(self.sleeps)
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(self.remnants, 0, "looked until none was left")
+        waiting = [seconds for seconds, _ in self.sleeps[before:] if seconds == 0.5]
+        self.assertGreaterEqual(len(waiting), 3)
+
+    def pages_then_ask(self, **run) -> list[dict]:
+        """A first-start client that completes the pages, is asked to exit and leaves; then the plain start."""
+        return [
+            {
+                "visible_after": 1,
+                "polls": 1000,
+                "leaves_on_ask": 1,
+                "on_poll": {3: self.complete_pages},
+                **run,
+            },
+            {"visible_after": 1},
+        ]
+
+    def test_a_process_the_client_leaves_is_ended_by_what_it_was_seen_as_before_the_next_start(
+        self,
+    ) -> None:
+        self.leftover = [(4002, 9)]
+        self.runs = self.pages_then_ask()
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(
+            self.ended,
+            [(4002, 9, signal.SIGTERM), (4002, 9, signal.SIGKILL)],
+            "TERM first, then KILL for what stayed",
+        )
+        self.assertEqual(self.launches_at_signal, [1, 1], "both before the next client")
+        self.assertEqual([command.count("-testoobe") for command in self.commands], [1, 0])
+
+    def test_a_process_that_leaves_when_asked_is_not_killed(self) -> None:
+        self.leftover, self.leftover_ends_on_term = [(4002, 9)], True
+        self.runs = self.pages_then_ask()
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(self.ended, [(4002, 9, signal.SIGTERM)])
+
+    def test_a_client_that_cannot_be_made_to_leave_ends_the_session_as_failed_without_a_second_one(
+        self,
+    ) -> None:
+        self.leftover, self.leftover_survives = [(4002, 9)], True
+        self.runs = self.pages_then_ask()
+        with mock.patch("builtins.print") as printed:
+            self.assertEqual(session_launcher.main(), 1)
+        self.assertEqual(len(self.commands), 1, "no second client forwards to the one that stays")
+        self.assertTrue(
+            any("did not leave" in str(call.args[0]) for call in printed.call_args_list)
+        )
+        self.assertEqual([number for _, _, number in self.ended], [signal.SIGTERM, signal.SIGKILL])
+
+    def test_taking_the_client_down_after_the_pages_is_not_one_of_the_restarts_it_may_ask_for(
+        self,
+    ) -> None:
+        self.runs = [
+            *({"code": 42, "polls": 2} for _ in range(3)),
+            {
+                "polls": 1000,
+                "visible_after": 1,
+                "leaves_on_ask": 1,
+                "on_poll": {2: self.complete_pages},
+            },
+            {"visible_after": 1},
+        ]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual([command.count("-testoobe") for command in self.commands], [1, 1, 1, 1, 0])
+
+    def test_the_pages_are_remembered_even_if_the_client_then_ends_without_a_restart(self) -> None:
+        self.runs = [
+            {"visible_after": 1, "polls": 4, "code": 0, "on_poll": {1: self.complete_pages}},
+            {"visible_after": 1},
+        ]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(self.first_start_record.read_text(), "done\n")
+        self.assertEqual([command.count("-testoobe") for command in self.commands], [1, 0])
+        self.assertEqual(self.asked, [], "nothing was asked: it ended by itself")
+
+    def test_a_completion_written_as_the_client_ends_is_not_missed(self) -> None:
+        self.runs = [
+            {"visible_after": 1, "polls": 3, "code": 0, "on_poll": {4: self.complete_pages}},
+            {"visible_after": 1},
+        ]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(self.first_start_record.read_text(), "done\n")
+        self.assertEqual([command.count("-testoobe") for command in self.commands], [1, 0])
+
+    def test_a_client_that_crashes_before_the_first_request_is_still_started_without_the_pages(
+        self,
+    ) -> None:
+        self.runs = [
+            {
+                "visible_after": 1,
+                "polls": 10,
+                "code": -signal.SIGSEGV,
+                "on_poll": {2: self.complete_pages},
+            },
+            {"visible_after": 1},
+        ]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(self.asked, [])
+        self.assertEqual([command.count("-testoobe") for command in self.commands], [1, 0])
+        self.assertEqual(self.first_start_record.read_text(), "done\n")
+
+    def test_the_client_is_asked_to_exit_only_when_it_can_be_asked(self) -> None:
+        self.requestable = False
+        self.runs = self.pages_then_ask()
+        with mock.patch("builtins.print") as printed:
+            self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(self.asked, [], "a request to a client that is not up would start one")
+        self.assertIn(
+            (1001, signal.SIGTERM), self.signalled, "after the same bounded time it is stopped"
+        )
+        self.assertTrue(any("did not exit" in str(call.args[0]) for call in printed.call_args_list))
+        self.assertEqual([command.count("-testoobe") for command in self.commands], [1, 0])
+
+    def test_a_client_that_ended_before_the_pages_were_complete_shows_them_again(self) -> None:
+        self.runs = [{"code": 42, "polls": 2}, {"visible_after": 1}]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual([command.count("-testoobe") for command in self.commands], [1, 1])
+        self.assertFalse(self.first_start_record.exists())
+
+    def test_a_completion_of_an_earlier_run_is_not_this_runs(self) -> None:
+        self.pages_log.write_text("SetOOBEComplete\n")
+        self.runs = [{"visible_after": 1}]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertFalse(
+            self.first_start_record.exists(), "a line that was there before the client started"
+        )
+
+    def test_a_disk_that_was_signed_in_or_that_recorded_the_pages_never_shows_them(self) -> None:
+        for name, make in (
+            ("signed in", lambda: self.signed_in()),
+            ("recorded", lambda: session_launcher.record_first_start(self.directory)),
+        ):
+            with self.subTest(name):
+                self.commands.clear()
+                self.runs = [{"visible_after": 1}]
+                make()
+                self.assertEqual(session_launcher.main(), 0)
+                self.assertEqual(self.commands, [[session_launcher.STEAM_COMMAND, *self.DECK]])
+                (self.directory / session_launcher.LOGIN_USERS).unlink(missing_ok=True)
+                self.first_start_record.unlink(missing_ok=True)
+
+    def signed_in(self) -> None:
+        write(self.directory / session_launcher.LOGIN_USERS, '"users"\n{\n}\n')
+
+    def test_a_record_that_cannot_be_looked_up_counts_as_done(self) -> None:
+        with mock.patch.object(
+            session_launcher.Path, "lstat", side_effect=PermissionError(13, "denied")
+        ):
+            self.assertTrue(session_launcher.first_start_done(self.directory))
+        self.assertFalse(session_launcher.first_start_done(self.directory))
+
+    def test_a_record_that_cannot_be_written_is_tried_again_and_the_pages_are_not_shown_again(
+        self,
+    ) -> None:
+        self.runs = [
+            {"polls": 3, "code": 42, "on_poll": {1: self.complete_pages}},
+            {"visible_after": 1, "polls": 24, "code": 0},
+        ]
+        with (
+            mock.patch.object(
+                session_launcher, "record_first_start", side_effect=[OSError(28, "no space"), None]
+            ) as record,
+            mock.patch("builtins.print") as printed,
+        ):
+            self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(record.call_count, 2, "again after a wait, and not once it is written")
+        self.assertEqual([command.count("-testoobe") for command in self.commands], [1, 0])
+        self.assertTrue(any("not recorded" in str(call.args[0]) for call in printed.call_args_list))
+
+    def test_a_completion_whose_record_cannot_be_written_still_ends_the_pages(self) -> None:
+        self.runs = self.pages_then_ask()
+        with (
+            mock.patch.object(
+                session_launcher, "record_first_start", side_effect=OSError(28, "no space")
+            ) as record,
+            mock.patch("builtins.print"),
+        ):
+            self.assertEqual(session_launcher.main(), 0)
+        self.assertGreaterEqual(record.call_count, 1)
+        self.assertEqual(len(self.asked), 1)
+        self.assertEqual([command.count("-testoobe") for command in self.commands], [1, 0])
+
+    def test_the_vaapi_option_follows_the_deck_options(self) -> None:
+        self.signed_in()
+        self.runs = [{"visible_after": 1}]
+        with mock.patch.dict(os.environ, {"KERNARIUM_CEF_VAAPI": "1"}):
+            self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(
+            self.commands, [[session_launcher.STEAM_COMMAND, *self.DECK, "-cef-enable-vaapi"]]
+        )
+
+    FONT_RULE_TEXT = (OVERLAY / "etc/fonts/conf.d/55-kernarium-noto-sans-first.conf").read_text()
+
+    def font_rule(self) -> Path:
+        rule = self.directory / "image/55-kernarium-noto-sans-first.conf"
+        write(rule, self.FONT_RULE_TEXT)
+        self.enterContext(mock.patch.object(session_launcher, "FONT_RULE", rule))
+        return self.directory / session_launcher.USER_FONT_RULES / rule.name
+
+    def test_each_start_of_the_client_gives_its_runtime_the_font_rule(self) -> None:
+        installed = self.font_rule()
+        self.signed_in()
+        self.runs = [{"visible_after": 1, "polls": 4, "code": 42}, {"visible_after": 1}]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(len(self.commands), 2)
+        self.assertEqual(installed.read_text(), self.FONT_RULE_TEXT)
+
+    def test_a_font_rule_that_cannot_be_placed_does_not_hold_the_client_back(self) -> None:
+        self.font_rule()
+        self.signed_in()
+        write(self.directory / ".config", "a file where the folder should be")
+        self.runs = [{"visible_after": 1}]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(len(self.commands), 1)
+
+    def test_the_font_rule_is_copied_once_and_an_earlier_shipped_copy_is_replaced(self) -> None:
+        installed = self.font_rule()
+        self.assertTrue(session_launcher.install_font_rule(self.directory))
+        self.assertEqual(installed.read_text(), self.FONT_RULE_TEXT)
+        self.assertFalse(session_launcher.install_font_rule(self.directory), "already there")
+        earlier = self.FONT_RULE_TEXT.replace("Noto Sans", "An Earlier Font")
+        installed.write_text(earlier)
+        self.assertFalse(
+            session_launcher.install_font_rule(self.directory),
+            "a text no image shipped is not ours",
+        )
+        self.assertEqual(installed.read_text(), earlier)
+        digest = hashlib.sha256(earlier.encode()).hexdigest()
+        with mock.patch.object(session_launcher, "EARLIER_FONT_RULES", frozenset({digest})):
+            self.assertTrue(
+                session_launcher.install_font_rule(self.directory),
+                "a copy an earlier image shipped",
+            )
+        self.assertEqual(installed.read_text(), self.FONT_RULE_TEXT)
+
+    def test_an_edited_copy_stays_whether_or_not_it_keeps_the_mark(self) -> None:
+        installed = self.font_rule()
+        self.assertTrue(session_launcher.install_font_rule(self.directory))
+        shipped = hashlib.sha256(self.FONT_RULE_TEXT.encode()).hexdigest()
+        earlier = self.FONT_RULE_TEXT.replace("Noto Sans", "An Earlier Font")
+        earlier_digest = hashlib.sha256(earlier.encode()).hexdigest()
+        for name, text in (
+            ("a family changed", self.FONT_RULE_TEXT.replace("Noto Sans", "Their Font")),
+            ("a line added", self.FONT_RULE_TEXT + "<!-- mine -->\n"),
+            (
+                "the mark alone",
+                f"<fontconfig><!-- {session_launcher.FONT_RULE_MARK} --></fontconfig>\n",
+            ),
+            ("the shipped text with other line ends", self.FONT_RULE_TEXT.replace("\n", "\r\n")),
+            ("an earlier text, edited", earlier + " "),
+        ):
+            with (
+                self.subTest(name),
+                mock.patch.object(
+                    session_launcher, "EARLIER_FONT_RULES", frozenset({shipped, earlier_digest})
+                ),
+            ):
+                installed.write_bytes(text.encode())
+                self.assertFalse(session_launcher.install_font_rule(self.directory))
+                self.assertEqual(installed.read_bytes(), text.encode())
+
+    def test_the_digests_of_earlier_rules_are_digests(self) -> None:
+        for digest in session_launcher.EARLIER_FONT_RULES:
+            self.assertRegex(digest, r"[0-9a-f]{64}")
+            self.assertNotEqual(
+                digest,
+                hashlib.sha256(FontRule.RULE.read_bytes()).hexdigest(),
+                "this is the current text",
+            )
+
+    def test_a_rule_of_the_person_under_that_name_is_left_as_it_is(self) -> None:
+        installed = self.font_rule()
+        installed.parent.mkdir(parents=True)
+        for name, make in (
+            ("a file of their own", lambda: installed.write_text("<fontconfig/>\n")),
+            ("a link", lambda: installed.symlink_to(self.directory / "theirs.conf")),
+            ("a folder", lambda: installed.mkdir()),
+        ):
+            with self.subTest(name):
+                installed.unlink(missing_ok=True) if not installed.is_dir() else installed.rmdir()
+                make()
+                self.assertFalse(session_launcher.install_font_rule(self.directory))
+                self.assertTrue(installed.is_symlink() or installed.exists())
+                if name == "a file of their own":
+                    self.assertEqual(installed.read_text(), "<fontconfig/>\n")
+                if name == "a link":
+                    self.assertTrue(installed.is_symlink())
+
+    def test_no_rule_or_one_that_is_not_the_images_own_places_nothing(self) -> None:
+        installed = self.font_rule()
+        session_launcher.FONT_RULE.unlink()
+        self.assertFalse(session_launcher.install_font_rule(self.directory))
+        write(session_launcher.FONT_RULE, "<fontconfig/>\n")
+        self.assertFalse(session_launcher.install_font_rule(self.directory))
+        self.assertFalse(installed.parent.exists())
+
+    VULKAN_SETTINGS_FILE = OVERLAY / "etc/vulkan/loader_settings.d/vk_loader_settings.json"
+    VULKAN_SETTINGS_TEXT = VULKAN_SETTINGS_FILE.read_text()
+
+    # The SHA-256 of each text the settings file has had, oldest first; the last is the tracked file's.
+    # A new text adds a line and keeps the earlier ones, which a person's folder may still hold.
+    VULKAN_SETTINGS_DIGESTS = ("f1d1475fd478ebb3fb5e2775f615f153246336eb4cc9f005bd536ce177bf120f",)
+
+    def vulkan_settings(self) -> Path:
+        source = self.directory / "image/vk_loader_settings.json"
+        write(source, self.VULKAN_SETTINGS_TEXT)
+        self.enterContext(mock.patch.object(session_launcher, "VULKAN_LOADER_SETTINGS", source))
+        return self.directory / session_launcher.USER_VULKAN_LOADER_SETTINGS / source.name
+
+    def test_vulkan_loader_settings_disable_gamescope_wsi_for_steam_ui_only(self) -> None:
+        config = json.loads(self.VULKAN_SETTINGS_TEXT)
+        # No global "settings", which every other program would read.
+        self.assertEqual(sorted(config), ["file_format_version", "settings_array"])
+        # The loader ignores a whole file without the version.
+        self.assertEqual(config["file_format_version"], "1.0.1")
+        entries = config["settings_array"]
+        self.assertEqual(len(entries), 1)
+        entry = entries[0]
+        self.assertEqual(sorted(entry), ["app_keys", "layers"])
+        self.assertEqual(
+            entry["app_keys"],
+            [
+                "/home/deck/.local/share/Steam/steamrt64/steam",
+                "/home/deck/.local/share/Steam/steamrt64/steamwebhelper",
+                "/home/deck/.local/share/Steam/ubuntu12_64/gldriverquery",
+            ],
+        )
+        self.assertEqual(
+            entry["layers"],
+            [
+                {
+                    "name": WSI_LAYER,
+                    "path": "/" + WSI_MANIFEST,
+                    "treat_as_implicit_manifest": True,
+                    "control": "off",
+                },
+                {"control": "unordered_layer_location"},
+            ],
+        )
+        session = (OVERLAY / "usr/local/bin/steam-gaming-session").read_text()
+        self.assertNotIn("DISABLE_GAMESCOPE_WSI", session)
+        self.assertEqual(
+            session_launcher.VULKAN_LOADER_SETTINGS,
+            Path("/etc/vulkan/loader_settings.d/vk_loader_settings.json"),
+        )
+        self.assertEqual(
+            session_launcher.USER_VULKAN_LOADER_SETTINGS,
+            ".config/vulkan/loader_settings.d",
+        )
+
+    def test_vulkan_loader_settings_copy_replace_and_preserve_user_edits(self) -> None:
+        installed = self.vulkan_settings()
+        self.assertTrue(session_launcher.install_vulkan_loader_settings(self.directory))
+        self.assertEqual(installed.read_text(), self.VULKAN_SETTINGS_TEXT)
+        self.assertFalse(
+            session_launcher.install_vulkan_loader_settings(self.directory), "already there"
+        )
+        edited = self.VULKAN_SETTINGS_TEXT + "\n"
+        installed.write_text(edited)
+        self.assertFalse(session_launcher.install_vulkan_loader_settings(self.directory))
+        self.assertEqual(installed.read_text(), edited)
+        digest = hashlib.sha256(edited.encode()).hexdigest()
+        with mock.patch.object(
+            session_launcher, "EARLIER_VULKAN_LOADER_SETTINGS", frozenset({digest})
+        ):
+            self.assertTrue(session_launcher.install_vulkan_loader_settings(self.directory))
+        self.assertEqual(installed.read_text(), self.VULKAN_SETTINGS_TEXT)
+        installed.unlink()
+        installed.symlink_to(self.directory / "theirs.json")
+        self.assertFalse(session_launcher.install_vulkan_loader_settings(self.directory))
+        self.assertTrue(installed.is_symlink())
+
+    def test_each_start_of_the_client_finds_the_vulkan_loader_settings_in_place(self) -> None:
+        installed = self.vulkan_settings()
+        self.signed_in()
+        found: list[bool] = []
+        start = session_launcher.start
+
+        def starting(argv, **options):
+            found.append(installed.is_file() and installed.read_text() == self.VULKAN_SETTINGS_TEXT)
+            installed.unlink(missing_ok=True)  # the next start must place it again
+            return start(argv, **options)
+
+        self.runs = [{"visible_after": 1, "polls": 4, "code": 42}, {"visible_after": 1}]
+        with mock.patch.object(session_launcher, "start", starting):
+            self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(found, [True, True])
+
+    @unittest.skipIf(os.geteuid() == 0, "root writes into a folder without write permission")
+    def test_a_vulkan_settings_folder_that_cannot_be_written_does_not_hold_the_client_back(
+        self,
+    ) -> None:
+        installed = self.vulkan_settings()
+        self.signed_in()
+        installed.parent.mkdir(parents=True)
+        installed.parent.chmod(0o555)
+        self.addCleanup(installed.parent.chmod, 0o755)
+        self.runs = [{"visible_after": 1}]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(len(self.commands), 1)
+        self.assertFalse(installed.exists())
+
+    def test_a_vulkan_settings_file_of_the_person_under_that_name_is_left_as_it_is(self) -> None:
+        installed = self.vulkan_settings()
+        installed.parent.mkdir(parents=True)
+        earlier = self.VULKAN_SETTINGS_TEXT.replace('"1.0.1"', '"1.0.0"')
+        digest = hashlib.sha256(earlier.encode()).hexdigest()
+        for name, make in (
+            ("a file of their own", lambda: installed.write_text("{}\n")),
+            (
+                "the shipped text, edited",
+                lambda: installed.write_text(earlier.replace("off", "on")),
+            ),
+            ("an earlier text, edited", lambda: installed.write_text(earlier + " ")),
+            ("a link", lambda: installed.symlink_to(self.directory / "theirs.json")),
+            ("a folder", lambda: installed.mkdir()),
+        ):
+            with (
+                self.subTest(name),
+                mock.patch.object(
+                    session_launcher, "EARLIER_VULKAN_LOADER_SETTINGS", frozenset({digest})
+                ),
+            ):
+                make()
+                before = tree_entry(installed)
+                self.assertFalse(session_launcher.install_vulkan_loader_settings(self.directory))
+                self.assertEqual(tree_entry(installed), before)
+                installed.rmdir() if before[0] == "dir" else installed.unlink()
+
+    def test_no_image_file_places_no_vulkan_settings(self) -> None:
+        installed = self.vulkan_settings()
+        session_launcher.VULKAN_LOADER_SETTINGS.unlink()
+        self.assertFalse(session_launcher.install_vulkan_loader_settings(self.directory))
+        self.assertFalse(installed.parent.exists())
+
+    def test_a_changed_vulkan_settings_file_lists_the_texts_it_replaces(self) -> None:
+        current = hashlib.sha256(self.VULKAN_SETTINGS_FILE.read_bytes()).hexdigest()
+        self.assertEqual(
+            self.VULKAN_SETTINGS_DIGESTS[-1],
+            current,
+            "the settings file changed: add its digest to VULKAN_SETTINGS_DIGESTS, keep the earlier"
+            " ones, and list the one it replaces in EARLIER_VULKAN_LOADER_SETTINGS"
+            " (kernarium-steam.py)",
+        )
+        replaced = frozenset(self.VULKAN_SETTINGS_DIGESTS[:-1])
+        self.assertLessEqual(
+            replaced - {current},
+            session_launcher.EARLIER_VULKAN_LOADER_SETTINGS,
+            "a copy of an earlier text in a person's folder would shadow the image's file",
+        )
+        self.assertLessEqual(session_launcher.EARLIER_VULKAN_LOADER_SETTINGS, replaced)
+        for digest in self.VULKAN_SETTINGS_DIGESTS:
+            self.assertRegex(digest, r"^[0-9a-f]{64}$")
+
+    REGISTRY = (
+        '"Registry"\n{\n\t"HKCU"\n\t{\n\t\t"Software"\n\t\t{\n\t\t\t"Valve"\n\t\t\t{\n\t\t\t\t"Steam"\n'
+        '\t\t\t\t{\n\t\t\t\t\t"language"\t\t"%s"\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n}\n'
+    )
+
+    def choose(self, language: str) -> None:
+        write(self.directory / session_launcher.CLIENT_REGISTRY, self.REGISTRY % language)
+
+    def test_the_language_a_person_chose_is_the_clients_locale_from_its_next_start_and_is_kept(
+        self,
+    ) -> None:
+        self.signed_in()
+        with mock.patch.dict(os.environ, {"LANG": "C"}):
+            self.runs = [
+                {
+                    "visible_after": 1,
+                    "code": 42,
+                    "polls": 3,
+                    "on_poll": {1: lambda: self.choose("german")},
+                },
+                {"visible_after": 1},
+            ]
+            self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(
+            [environment["LANG"] for environment in self.environments], ["C", "de_DE.UTF-8"]
+        )
+        self.assertEqual((self.system_state / "locale.conf").read_text(), "LANG=de_DE.UTF-8\n")
+
+    def test_a_language_the_system_has_no_locale_for_gets_the_default_locale(self) -> None:
+        self.signed_in()
+        self.choose("klingon")
+        self.runs = [{"visible_after": 1}]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(self.environments[0]["LANG"], kernarium_system.DEFAULT_LOCALE)
+        self.assertEqual(
+            (self.system_state / "locale.conf").read_text(),
+            f"LANG={kernarium_system.DEFAULT_LOCALE}\n",
+        )
+
+    def test_without_a_chosen_language_the_environment_is_the_sessions_own(self) -> None:
+        self.signed_in()
+        self.runs = [{"visible_after": 1}]
+        with mock.patch.dict(os.environ, {"LANG": "C", "KERNARIUM_MARK": "x"}):
+            self.assertEqual(session_launcher.main(), 0)
+            self.assertEqual(self.environments[0], dict(os.environ))
+        self.assertEqual(list(self.system_state.iterdir()), [])
+
+    def zone_database(self) -> Path:
+        zones = self.directory / "zoneinfo"
+        for name in ("Europe/Berlin", "Pacific/Pago_Pago"):
+            write(zones / name, "TZif2" + "\0" * 40)
+        self.enterContext(mock.patch.object(session_launcher, "ZONEINFO", zones))
+        return zones
+
+    def test_the_zone_a_person_chose_is_named_to_the_client_at_every_start(self) -> None:
+        zones = self.zone_database()
+        self.signed_in()
+        kernarium_system.store_zone("Europe/Berlin", self.system_state, zones)
+        self.runs = [
+            {
+                "visible_after": 1,
+                "code": 42,
+                "polls": 3,
+                "on_poll": {
+                    1: lambda: kernarium_system.store_zone(
+                        "Pacific/Pago_Pago", self.system_state, zones
+                    )
+                },
+            },
+            {"visible_after": 1},
+        ]
+        with mock.patch.dict(os.environ, {"TZ": "Asia/Tokyo"}):
+            self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(
+            [environment["TZ"] for environment in self.environments],
+            ["Europe/Berlin", "Pacific/Pago_Pago"],
+        )
+
+    def test_a_zone_that_is_no_zone_of_the_system_is_not_named_to_the_client(self) -> None:
+        self.zone_database()
+        self.signed_in()
+        write(self.system_state / "timezone", "../../etc/hosts\n")
+        self.runs = [{"visible_after": 1}]
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("TZ", None)
+            self.assertEqual(session_launcher.main(), 0)
+        self.assertNotIn("TZ", self.environments[0])
+
+    def test_a_language_that_cannot_be_kept_does_not_stop_the_client(self) -> None:
+        self.signed_in()
+        self.choose("french")
+        self.runs = [{"visible_after": 1}]
+        with (
+            mock.patch.object(
+                session_launcher.system, "store_locale", side_effect=OSError(28, "no space")
+            ),
+            mock.patch("builtins.print") as printed,
+        ):
+            self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(self.environments[0]["LANG"], "fr_FR.UTF-8")
+        self.assertTrue(any("not kept" in str(call.args[0]) for call in printed.call_args_list))
+
     def test_without_a_network_the_message_stays_up_and_steam_is_asked_again(self) -> None:
         self.runs = [{"log": [self.OFFLINE], "polls": 1, "code": 1}] * 2 + [
             {"visible_after": 1, "polls": 5, "code": 0}
         ]
         self.assertEqual(session_launcher.main(), 0)
-        self.assertEqual(
-            self.started, ["screen", "steam", "steam", "steam"], "the splash is started once"
-        )
+        self.assertEqual(self.started, ["steam", "steam", "steam"])
         self.assertEqual(
             {number for _, number in self.signalled if number} - {signal.SIGTERM},
             set(),
             "each client's whole group gets SIGTERM, none a stronger signal",
         )
         retries = [
-            (seconds, status)
-            for seconds, status in self.sleeps
+            told
+            for seconds, told in self.sleeps
             if seconds == session_launcher.OFFLINE_RETRY_SECONDS
         ]
         self.assertEqual(len(retries), 2)
-        for _, status in retries:
-            self.assertIn("needs to be online", status)
+        for told in retries:
+            self.assertEqual(told[-1], "steam-progress offline")
+        self.assertEqual(
+            [line for _, line in self.told],
+            ["steam-progress check", "steam-progress offline"],
+            "each retry looks itself over and fails again; the app is told once, and it is not flashed",
+        )
 
     def test_waiting_for_the_network_is_not_a_restart_request(self) -> None:
         self.runs = [{"log": [self.OFFLINE], "polls": 0, "code": 1} for _ in range(7)] + [
@@ -1796,9 +4368,9 @@ class SessionLauncher(unittest.TestCase):
         self.runs = [{"polls": 1, "code": 42} for _ in range(6)]
         self.assertEqual(session_launcher.main(), 1)
         self.assertEqual(self.started.count("steam"), 4)
-        self.assertIn(
-            "repeatedly requested a restart",
-            (self.runtime / "kernarium-install.status").read_text(),
+        self.assertEqual(
+            [line for _, line in self.told],
+            ["steam-progress check", "steam-progress launch", "boot-error failed"],
         )
 
     def test_startup_ends_after_a_stall_and_progress_restarts_the_clock(self) -> None:
@@ -1807,7 +4379,7 @@ class SessionLauncher(unittest.TestCase):
         self.assertEqual(session_launcher.main(), 1)
         self.assertGreaterEqual(self.clock, stall)
         self.assertLess(self.clock, stall + 5)
-        self.assertIn("timed out", (self.runtime / "kernarium-install.status").read_text())
+        self.assertEqual(self.told[-1][1], "boot-error timeout")
         # A download line at poll 1000 (about 500 s in) moves the deadline out by a full stall.
         self.clock = 0.0
         self.log.unlink(missing_ok=True)
@@ -1822,7 +4394,7 @@ class SessionLauncher(unittest.TestCase):
         line = "[2026-11-26 15:46:01] Fatal Error: Steam needs to be online to update. Please confirm your network connection"
         self.assertEqual(session_launcher.classify(line)[0], "offline")
         startup = session_launcher.Startup(0.0)
-        self.assertIn("trying again", startup.note(line, 1.0)[0])
+        self.assertEqual(startup.note(line, 1.0), ("offline", None, None))
         self.assertEqual(startup.terminal, "offline")
         startup.note("Fatal Error: could not write the update to disk", 2.0)
         self.assertEqual(startup.terminal, "fatal", "the last terminal word decides")
@@ -1840,11 +4412,10 @@ class SessionLauncher(unittest.TestCase):
         ):
             with self.subTest(line=line):
                 session_launcher.classify(line)
-                session_launcher.progress(line)
                 session_launcher.Startup(0.0).note(line, 1.0)
         self.assertEqual(
-            session_launcher.classify("Downloading update (1,024 of 0 KB)")[2],
-            None,
+            session_launcher.classify("Downloading update (1,024 of 0 KB)"),
+            ("download", 1024, 0),
             "no division by zero",
         )
 
@@ -1958,7 +4529,6 @@ class SessionLauncher(unittest.TestCase):
         ):
             with self.subTest(line=line[:40]):
                 self.assertIsNone(session_launcher.classify(line))
-                self.assertIsNone(session_launcher.progress(line))
                 self.assertIsNone(session_launcher.Startup(0.0).note(line, 1.0))
         self.assertEqual(
             session_launcher.classify("Downloading update (999,999,999,999 of 999,999,999,999 KB)")[
@@ -2042,27 +4612,6 @@ class SessionLauncher(unittest.TestCase):
         self.assertEqual(session_launcher.main(), 0)
         self.assertEqual(self.started.count("steam"), 2)
 
-    def test_a_dead_splash_is_started_again_with_the_next_attempt(self) -> None:
-        self.runs = [
-            {"log": [self.OFFLINE], "polls": 1, "code": 1},
-            {"visible_after": 0, "polls": 2, "code": 0},
-        ]
-        original = self.popen
-
-        def popen(argv, **options):
-            process = original(argv, **options)
-            if argv[0].endswith("kernarium-screen"):
-                process.returncode = 0  # the splash ended on its own
-            return process
-
-        with mock.patch.object(session_launcher.subprocess, "Popen", popen):
-            self.assertEqual(session_launcher.main(), 0)
-        self.assertEqual(
-            self.started.count("screen"),
-            3,
-            "the first start, then again for each of the two attempts",
-        )
-
     def test_first_start_reports_before_fetch_and_runs_the_client_after_it(self) -> None:
         self.client.unlink()
         self.runs = [{"visible_after": 0, "polls": 2}]
@@ -2081,21 +4630,35 @@ class SessionLauncher(unittest.TestCase):
 
         with mock.patch.object(session_launcher.subprocess, "Popen", popen):
             self.assertEqual(session_launcher.main(), 0)
-        self.assertEqual(self.started, ["screen", "fetch", "steam"])
-        self.assertTrue(any(status.startswith("0.5\n") for _, status in self.sleeps))
+        self.assertEqual(self.started, ["fetch", "steam"])
+        self.assertEqual(
+            [line for _, line in self.told],
+            ["steam-progress fetch", "steam-progress check"],
+            "a fetch that was quick enough is told without its count",
+        )
 
     def test_fetch_states_keep_steam_from_starting(self) -> None:
         self.client.unlink()
-        for code, message in session_launcher.FETCH_MESSAGES.items():
+        # What the app is told after the first attempt that ends this way, before the launcher waits.
+        expected = {
+            session_launcher.FETCH_OFFLINE: ["steam-progress fetch", "steam-progress offline"],
+            session_launcher.FETCH_SERVER: ["steam-progress fetch"],
+            session_launcher.FETCH_CHECK_FAILED: ["steam-progress fetch"],
+            session_launcher.FETCH_TLS: ["steam-progress fetch"],
+            session_launcher.FETCH_OFFER_CHANGED: [
+                "steam-progress fetch",
+                "boot-error update-needed",
+            ],
+            session_launcher.FETCH_DISK: ["steam-progress fetch", "boot-error disk-full"],
+        }
+        for code, told in expected.items():
             with self.subTest(code=code):
                 self.started.clear()
-                self.sleeps.clear()
+                self.told.clear()
                 self.clock = 0
 
-                def sleep(seconds, expected_message=message):
+                def sleep(seconds):
                     self.clock += seconds
-                    status = (self.runtime / "kernarium-install.status").read_text()
-                    self.assertIn(expected_message, status)
                     raise SystemExit
 
                 with (
@@ -2106,17 +4669,170 @@ class SessionLauncher(unittest.TestCase):
                     self.assertRaises(SystemExit),
                 ):
                     session_launcher.main()
-                self.assertEqual(self.started, ["screen"])
+                self.assertEqual(self.started, [])
+                self.assertEqual([line for _, line in self.told], told)
+                (self.progress / "steam-status").unlink(missing_ok=True)
+
+    def test_a_fetch_tried_again_never_shows_the_count_of_the_try_before(self) -> None:
+        self.client.unlink()
+        reporter = session_launcher.Reporter(self.progress)
+        tries = []
+
+        def attempt(reporter, deadline, high_water):
+            tries.append(self.clock)
+            self.clock += 5
+            if len(tries) == 1:
+                reporter.counted("fetch", 900, 1000)
+                return session_launcher.FETCH_SERVER, deadline, 900
+            reporter.counted("fetch", 100, 1000)
+            self.place_client()
+            return 0, deadline, high_water
+
+        with mock.patch.object(session_launcher, "fetch_attempt", attempt):
+            self.assertEqual(session_launcher.await_client(self.client, reporter), 0)
+        self.assertEqual(
+            [line for _, line in self.told],
+            [
+                "steam-progress fetch",
+                "steam-progress fetch 900 1000",
+                "steam-progress fetch",
+                "steam-progress fetch 100 1000",
+            ],
+            "the second try's 10% is not shown as the first one's 90%",
+        )
+
+    def test_a_download_pass_after_another_starts_its_percent_again(self) -> None:
+        reporter = session_launcher.Reporter(self.progress)
+        for line in ("Downloading update (100 of 100 KB)", "Downloading update (100 of 2000 KB)"):
+            self.clock += 5
+            session_launcher.tell(reporter, session_launcher.classify(line))
+        self.assertEqual(
+            [line for _, line in self.told],
+            ["steam-progress download 102400 102400", "steam-progress download 102400 2048000"],
+        )
+
+    def refusing_markers(self, failures: dict[str, int | None]) -> list[tuple[float, str, bool]]:
+        """The filesystem refuses the marker of each stage in `failures`, that many times (None: always).
+
+        Returns the list the attempts are appended to: the time, the stage and whether it failed.
+        """
+        self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+        attempts: list[tuple[float, str, bool]] = []
+        touch = Path.touch
+
+        def refusing(path, *arguments, **options):
+            stage = path.name
+            if path.parent != self.progress or stage not in failures:
+                return touch(path, *arguments, **options)
+            refused = failures[stage] is None or failures[stage] > 0
+            attempts.append((self.clock, stage, refused))
+            if not refused:
+                return touch(path, *arguments, **options)
+            if failures[stage] is not None:
+                failures[stage] -= 1
+            raise OSError(errno.ENOMEM, "Cannot allocate memory")
+
+        self.enterContext(mock.patch.object(Path, "touch", refusing))
+        return attempts
+
+    def test_a_stage_that_could_not_be_queued_is_queued_again_after_a_growing_pause(self) -> None:
+        attempts = self.refusing_markers({"steam-ready": 4})
+        self.runs = [{"visible_after": 1, "polls": 80, "code": 0}]
+        self.assertEqual(session_launcher.main(), 0)
+        ready = [when for when, stage, _ in attempts if stage == "steam-ready"]
+        self.assertEqual(len(ready), 5, "four failures, then the marker")
+        self.assertEqual(
+            [round(later - earlier, 1) for earlier, later in zip(ready, ready[1:], strict=False)],
+            [1.0, 2.0, 4.0, 8.0],
+            "the pause doubles",
+        )
+        self.assertTrue((self.progress / "steam-ready").exists())
+
+    def test_a_stage_that_never_gets_queued_is_not_asked_in_a_tight_loop(self) -> None:
+        attempts = self.refusing_markers({"steam-ready": None})
+        # Two hundred polls of half a second: a hundred seconds of a client that stays up.
+        self.runs = [{"visible_after": 1, "polls": 200, "code": 0}]
+        self.assertEqual(session_launcher.main(), 0, "the session goes on without it")
+        times = [when for when, _, _ in attempts]
+        gaps = [round(later - earlier, 1) for earlier, later in zip(times, times[1:], strict=False)]
+        self.assertGreaterEqual(len(times), 7, "it is asked again")
+        self.assertLess(len(times), 10, "but not at every poll")
+        self.assertEqual(gaps[:6], [1.0, 2.0, 4.0, 8.0, 16.0, session_launcher.STAGE_RETRY_LONGEST])
+        self.assertLessEqual(max(gaps), session_launcher.STAGE_RETRY_LONGEST + 0.5)
+        self.assertFalse((self.progress / "steam-ready").exists())
+
+    def test_the_stages_are_never_queued_out_of_order(self) -> None:
+        attempts = self.refusing_markers({"steam-starting": 1, "steam-ready": 0})
+        self.runs = [{"visible_after": 1, "polls": 8, "code": 0}]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(
+            [(stage, refused) for _, stage, refused in attempts],
+            [("steam-starting", True), ("steam-starting", False), ("steam-ready", False)],
+            "ready is not queued while the start is waiting",
+        )
+
+    def test_a_stage_waiting_behind_another_keeps_its_place_and_its_own_first_pause(self) -> None:
+        attempts = self.refusing_markers({"steam-starting": 2, "steam-ready": 1})
+        self.runs = [{"visible_after": 1, "polls": 40, "code": 0}]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(
+            [(stage, refused) for _, stage, refused in attempts],
+            [
+                ("steam-starting", True),
+                ("steam-starting", True),
+                ("steam-starting", False),
+                ("steam-ready", True),
+                ("steam-ready", False),
+            ],
+            "ready is queued after the start although it was waiting while the start failed twice",
+        )
+        self.assertEqual(
+            [when for when, _, _ in attempts],
+            [0.0, 1.0, 3.0, 3.0, 4.0],
+            "the pause is the first one again once a stage was queued",
+        )
+
+    def test_a_client_that_cannot_be_started_is_told_as_failed(self) -> None:
+        with (
+            mock.patch.object(
+                session_launcher, "start", side_effect=OSError(errno.ENOMEM, "no memory")
+            ),
+            self.assertRaises(OSError),
+        ):
+            session_launcher.main()
+        self.assertEqual(self.told[-1][1], "boot-error failed")
+
+    def test_an_installer_that_cannot_be_started_is_told_as_failed(self) -> None:
+        self.client.unlink()
+        with (
+            mock.patch.object(
+                session_launcher, "start", side_effect=OSError(errno.ENOMEM, "no memory")
+            ),
+            self.assertRaises(OSError),
+        ):
+            session_launcher.main()
+        self.assertEqual(
+            [line for _, line in self.told], ["steam-progress fetch", "boot-error failed"]
+        )
+
+    def test_an_installer_fetch_that_ends_for_no_known_reason_is_told_as_failed(self) -> None:
+        self.client.unlink()
+        with mock.patch.object(session_launcher, "fetch_attempt", return_value=(99, 900, 0)):
+            self.assertEqual(session_launcher.main(), 99)
+        self.assertEqual(self.started, [])
+        self.assertEqual(
+            [line for _, line in self.told], ["steam-progress fetch", "boot-error failed"]
+        )
 
     def test_fetch_retry_policy(self) -> None:
         self.client.unlink()
 
-        def check_retry(code, retries, caption):
+        def check_retry(code, retries, reason):
             attempts = terminal_waits = 0
             self.clock = 0
-            display = mock.Mock()
+            reporter = session_launcher.Reporter(self.progress)
 
-            def attempt(show, deadline, high_water):
+            def attempt(told, deadline, high_water):
                 nonlocal attempts
                 attempts += 1
                 self.assertLessEqual(attempts, retries, "terminal refusal started another fetch")
@@ -2131,75 +4847,55 @@ class SessionLauncher(unittest.TestCase):
                 nonlocal terminal_waits
                 self.clock += seconds
                 if attempts == retries:
-                    self.assertEqual(display.call_args, mock.call(caption))
+                    self.assertEqual(reporter.line, f"boot-error {reason}")
                     terminal_waits += 1
                     if terminal_waits == 2:
                         raise SystemExit
+                else:
+                    self.assertEqual(reporter.line, "steam-progress fetch", "a retry is no error")
 
             with (
                 mock.patch.object(session_launcher, "fetch_attempt", attempt),
                 mock.patch.object(session_launcher.time, "sleep", sleep),
                 self.assertRaises(SystemExit),
             ):
-                session_launcher.await_client(self.client, display)
+                session_launcher.await_client(self.client, reporter)
             self.assertEqual(attempts, retries)
 
-        for code, retries, caption in (
-            (session_launcher.FETCH_SERVER, 2, "Could not reach Steam. Try again later."),
-            (
-                session_launcher.FETCH_TLS,
-                2,
-                "Could not connect safely to Steam. Check your network and try again.",
-            ),
-            (
-                session_launcher.FETCH_CHECK_FAILED,
-                3,
-                "The Steam installer download was damaged. Try again.",
-            ),
-            (
-                session_launcher.FETCH_DISK,
-                1,
-                "Could not save the Steam installer. Free up space, then try again.",
-            ),
-            (
-                session_launcher.FETCH_OFFER_CHANGED,
-                1,
-                "The Steam installer changed. Check for a Deckarium update.",
-            ),
+        for code, retries, reason in (
+            (session_launcher.FETCH_SERVER, 2, "server"),
+            (session_launcher.FETCH_TLS, 2, "tls"),
+            (session_launcher.FETCH_CHECK_FAILED, 3, "damaged"),
+            (session_launcher.FETCH_DISK, 1, "disk-full"),
+            (session_launcher.FETCH_OFFER_CHANGED, 1, "update-needed"),
         ):
             with self.subTest(code=code):
-                check_retry(code, retries, caption)
+                check_retry(code, retries, reason)
 
-    def test_manifest_failure_captions_distinguish_bad_response_and_changed_offer(self) -> None:
+    def test_manifest_failures_are_told_as_a_bad_response_or_a_changed_offer(self) -> None:
         fetcher = load_tool(
             "steam_caption_fetcher",
             f"{PRODUCER}/overlay/usr/local/libexec/kernarium-steam-fetch.py",
         )
-        for body, caption in (
-            (b"<html>", "Could not reach Steam. Try again later."),
-            (
-                b'"steamrt64" { "version" "1" "other" {} }',
-                "The Steam installer changed. Check for a Deckarium update.",
-            ),
+        for body, reason in (
+            (b"<html>", "server"),
+            (b'"steamrt64" { "version" "1" "other" {} }', "update-needed"),
         ):
             with self.subTest(body=body):
                 with self.assertRaises(fetcher.FetchError) as failure:
                     fetcher.parse_manifest(body)
-                self.assertEqual(session_launcher.FETCH_MESSAGES[failure.exception.state], caption)
+                self.assertEqual(session_launcher.FETCH_REASONS[failure.exception.state], reason)
 
-    def test_offline_caption_stays_until_download_progress_resumes(self) -> None:
+    def test_offline_stays_told_until_download_progress_resumes(self) -> None:
         self.client.unlink()
-        display = mock.Mock()
+        reporter = session_launcher.Reporter(self.progress)
 
-        def offline(show, deadline, high_water):
+        def offline(told, deadline, high_water):
             return session_launcher.FETCH_OFFLINE, deadline, high_water
 
-        def resume(show, deadline, high_water):
-            self.assertEqual(
-                display.call_args,
-                mock.call(session_launcher.FETCH_MESSAGES[session_launcher.FETCH_OFFLINE]),
-            )
-            show(session_launcher.FETCH_DOWNLOAD, 0.5)
+        def resume(told, deadline, high_water):
+            self.assertEqual(reporter.line, "steam-progress offline")
+            told.counted("fetch", 5, 10)
             self.place_client()
             return 0, deadline, high_water
 
@@ -2207,29 +4903,25 @@ class SessionLauncher(unittest.TestCase):
         with mock.patch.object(
             session_launcher, "fetch_attempt", side_effect=lambda *args: next(attempts)(*args)
         ):
-            self.assertEqual(session_launcher.await_client(self.client, display), 0)
+            self.assertEqual(session_launcher.await_client(self.client, reporter), 0)
         self.assertEqual(
-            display.call_args_list,
-            [
-                mock.call(session_launcher.FETCH_DOWNLOAD),
-                mock.call(session_launcher.FETCH_MESSAGES[session_launcher.FETCH_OFFLINE]),
-                mock.call(session_launcher.FETCH_MESSAGES[session_launcher.FETCH_OFFLINE]),
-                mock.call(session_launcher.FETCH_DOWNLOAD, 0.5),
-            ],
+            [line for _, line in self.told],
+            ["steam-progress fetch", "steam-progress offline", "steam-progress fetch"],
+            "two failed attempts told offline once, and the first real byte told the fetch",
         )
 
     def test_a_client_only_its_owner_may_execute_is_started(self) -> None:
         self.client.chmod(0o700)
         self.runs = [{"visible_after": 0, "polls": 2, "code": 0}]
         self.assertEqual(session_launcher.main(), 0)
-        self.assertEqual(self.started, ["screen", "steam"])
+        self.assertEqual(self.started, ["steam"])
 
     def test_the_client_steam_rewrites_to_0775_is_started_on_the_second_start(self) -> None:
         """Steam replaces its installer with itself and keeps group write access."""
         self.client.chmod(0o775)
         self.runs = [{"visible_after": 0, "polls": 2, "code": 0}]
         self.assertEqual(session_launcher.main(), 0)
-        self.assertEqual(self.started, ["screen", "steam"])
+        self.assertEqual(self.started, ["steam"])
         self.assertEqual(stat.S_IMODE(self.client.stat().st_mode), 0o775)
 
     def test_a_stalled_x_server_is_not_the_end_of_the_session(self) -> None:
@@ -2239,6 +4931,44 @@ class SessionLauncher(unittest.TestCase):
                 mock.patch.object(session_launcher.subprocess, "run", side_effect=error),
             ):
                 self.assertFalse(real_big_picture_visible())
+
+    def x_tree(self, window: str, viewable: bool = True):
+        """A fake `xwininfo`: the root's tree holds the web helper's windows and `window`'s line."""
+        tree = (
+            "xwininfo: Window id: 0x305 (the root window) (has no name)\n"
+            "     10 children:\n"
+            f"     {window}\n"
+            '     0x1200003 "steamwebhelper": ("steamwebhelper" "Steamwebhelper")  200x200+0+0  +0+0\n'
+            '     0xc00001 "steam": ("steam" "Steam")  10x10+10+10  +10+10\n'
+            '     0x200001 "steamcompmgr": ()  1x1+0+0  +0+0\n'
+        )
+        state = "  Map State: IsViewable\n" if viewable else "  Map State: IsUnMapped\n"
+
+        def run(command, **_):
+            return subprocess.CompletedProcess(
+                command, 0, stdout=state if "-id" in command else tree, stderr=""
+            )
+
+        return mock.patch.object(session_launcher.subprocess, "run", side_effect=run)
+
+    def test_the_client_window_is_found_in_every_language_of_its_title(self) -> None:
+        for window in (
+            '0x2200034 "Steam Big Picture Mode": ("steamwebhelper" "steam")  1280x800+0+0  +0+0',
+            '0x2200034 "Big-Picture-Modus": ("steamwebhelper" "steam")  1280x800+0+0  +0+0',
+            '0x2200034 "Mode Big Picture": ("steamwebhelper" "steam")  1280x800+0+0  +0+0',
+            '0x2200034 "Steam Big Picture Mode": ()  1280x800+0+0  +0+0',
+        ):
+            with self.subTest(window=window), self.x_tree(window):
+                self.assertTrue(real_big_picture_visible())
+
+    def test_the_client_window_counts_only_when_it_is_viewable(self) -> None:
+        window = '0x2200034 "Big-Picture-Modus": ("steamwebhelper" "steam")  1280x800+0+0  +0+0'
+        with self.x_tree(window, viewable=False):
+            self.assertFalse(real_big_picture_visible())
+
+    def test_the_windows_of_the_launcher_and_the_web_helper_are_not_the_client_window(self) -> None:
+        with self.x_tree('0x2200035 "Steam": ("steam" "Steam")  10x10+0+0  +0+0'):
+            self.assertFalse(real_big_picture_visible())
 
     def test_sigterm_runs_the_cleanup_and_stops_the_clients_whole_group(self) -> None:
         self.runs = [{"polls": 10**9}]
@@ -2259,9 +4989,7 @@ class SessionLauncher(unittest.TestCase):
             session_launcher.main()
         self.assertEqual(stopped.exception.code, 128 + signal.SIGTERM)
         groups = {pid for pid, number in self.signalled if number == signal.SIGTERM}
-        self.assertEqual(
-            len(groups), 2, "the client's group and the splash's group were both stopped"
-        )
+        self.assertEqual(len(groups), 1, "the client's group was stopped")
         self.assertEqual(
             signal.getsignal(signal.SIGTERM), signal.SIG_DFL, "the handler is put back"
         )
@@ -2315,7 +5043,9 @@ class SessionLauncher(unittest.TestCase):
             with self.subTest(code=code):
                 self.crash_marker.unlink(missing_ok=True)
                 self.runs = [{"code": code, "on_poll": {1: self.crash_marker.touch}}]
-                self.assertEqual(session_launcher.main(), code)
+                self.assertEqual(
+                    session_launcher.main(), code or 1, "never a clean end on a blank screen"
+                )
                 self.assertTrue(self.crash_marker.exists())
 
     def test_stop_after_the_client_crashed_preserves_its_marker(self) -> None:
@@ -2488,14 +5218,15 @@ class SessionLauncher(unittest.TestCase):
     def test_a_second_supervisor_cannot_publish_or_clean_up_the_active_session(self) -> None:
         record = self.progress / "supervisor.pid"
         shown = self.progress / kernarium_markers.CLIENT_SHOWN
-        status = self.runtime / "kernarium-install.status"
+        status = self.progress / "steam-status"
 
         def second_start():
-            snapshot = status.read_bytes()
+            told, snapshot = list(self.told), status.read_bytes()
             self.assertTrue(shown.exists())
             self.assertEqual(session_launcher.main(), 1)
             self.assertEqual(record.read_text(), "owner\n")
             self.assertTrue(shown.exists())
+            self.assertEqual(self.told, told, "the second supervisor told the app nothing")
             self.assertEqual(status.read_bytes(), snapshot)
 
         self.runs = [{"visible_after": 0, "on_poll": {2: second_start}}, {"polls": 0}]
@@ -2504,7 +5235,7 @@ class SessionLauncher(unittest.TestCase):
         ) as publish:
             self.assertEqual(session_launcher.main(), 0)
         publish.assert_called_once()
-        self.assertEqual(self.started, ["screen", "steam"])
+        self.assertEqual(self.started, ["steam"])
         self.assertFalse(record.exists())
         self.assertFalse(shown.exists())
         self.assertTrue((self.progress / "supervisor.lock").exists())
@@ -2519,8 +5250,8 @@ class SessionLauncherProcesses(unittest.TestCase):
         "sys.path.insert(0, str(Path(sys.argv[1]).parent))\n"
         "spec = importlib.util.spec_from_file_location('launcher', sys.argv[1])\n"
         "launcher = importlib.util.module_from_spec(spec); spec.loader.exec_module(launcher)\n"
-        "launcher.STEAM_COMMAND, launcher.SCREEN_COMMAND = sys.argv[2], sys.argv[3]\n"
-        "launcher.STEAM_PROGRESS = Path(sys.argv[4])\n"
+        "launcher.STEAM_COMMAND = sys.argv[2]\n"
+        "launcher.STEAM_PROGRESS = Path(sys.argv[3])\n"
         "launcher.OFFLINE_RETRY_SECONDS = 1\n"
         "launcher.big_picture_visible = lambda: False\n"
         "raise SystemExit(launcher.main())\n"
@@ -2580,10 +5311,8 @@ class SessionLauncherProcesses(unittest.TestCase):
             "fi\n"
             "wait\n"
         )
-        fake_screen = directory / "fake-screen"
-        fake_screen.write_text(f'#!/bin/sh\nsleep 300 &\necho "screen $$ $!" >> "{pids}"\nwait\n')
         (steam_dir / "steamrt64/steam").write_text("x")
-        for script in (fake_steam, fake_screen, steam_dir / "steamrt64/steam"):
+        for script in (fake_steam, steam_dir / "steamrt64/steam"):
             script.chmod(0o755)
         environment = {
             "PATH": os.environ["PATH"],
@@ -2600,7 +5329,6 @@ class SessionLauncherProcesses(unittest.TestCase):
                 self.DRIVER,
                 str(ROOT / PRODUCER / "overlay" / LAUNCHER),
                 str(fake_steam),
-                str(fake_screen),
                 str(directory / "run"),
             ],
             env=environment,
@@ -2625,14 +5353,11 @@ class SessionLauncherProcesses(unittest.TestCase):
             )
             first = [r for r in recorded() if r[0] == "steam"][0]
             second = [r for r in recorded() if r[0] == "steam"][1]
-            screen = [r for r in recorded() if r[0] == "screen"][0]
-            known |= {first[1], first[2], second[1], second[2], screen[1], screen[2]}
+            known |= {first[1], first[2], second[1], second[2]}
             self.wait_for(
                 lambda: not self.alive(first[2]), "the first client's leftover child to be stopped"
             )
-            self.assertTrue(
-                self.alive(second[1]) and self.alive(second[2]) and self.alive(screen[1])
-            )
+            self.assertTrue(self.alive(second[1]) and self.alive(second[2]))
             self.assertIsNone(driver.poll(), "the launcher keeps running through the retry")
             os.kill(driver.pid, signal.SIGTERM)
             self.assertEqual(driver.wait(timeout=20), 128 + signal.SIGTERM, errors.read_text())
@@ -2653,52 +5378,267 @@ class Lock(unittest.TestCase):
     def setUp(self) -> None:
         self.lock = lockfile.read_lock()
 
+    def changed(self, **changes) -> dict:
+        return {**json.loads(json.dumps(self.lock)), **changes}
+
+    def refused(self, lock: dict, message: str, error: type = RuntimeError) -> None:
+        with self.assertRaisesRegex(error, message):
+            inputs.validate_lock(lock)
+
     def test_the_tracked_lock_is_valid_and_its_policy_digest_is_stable(self) -> None:
         digest = inputs.validate_lock(self.lock)
         self.assertRegex(digest, r"^[0-9a-f]{64}$")
         self.assertEqual(digest, inputs.validate_lock(dict(self.lock)))
 
-    def test_the_lock_names_the_snapshot(self) -> None:
+    def test_the_lock_validates_from_the_command_line(self) -> None:
+        printed = io.StringIO()
+        with mock.patch("sys.stdout", printed):
+            inputs.main(["--validate-lock-only"])
+        self.assertIn("source lock is valid", printed.getvalue())
+        with (
+            mock.patch.object(lockfile, "read_lock", lambda: self.changed(schema=5)),
+            self.assertRaisesRegex(RuntimeError, "another product"),
+        ):
+            inputs.main(["--validate-lock-only"])
+
+    def test_the_lock_names_the_arch_day_the_keyring_and_the_host_packages(self) -> None:
         self.assertEqual(tuple(self.lock), lockfile.LOCK_KEYS)
         self.assertEqual(self.lock["schema"], lockfile.LOCK_SCHEMA)
-        lines = lockfile.snapshot_source_lines(self.lock)
-        self.assertTrue(all("check-valid-until=no" in line for line in lines))
-        self.assertTrue(any(self.lock["debian_security_snapshot"] in line for line in lines))
+        self.assertEqual(lockfile.LOCK_SCHEMA, 6)
+        self.assertEqual(list(self.lock["arch_repositories"]), ["core", "extra"])
+        self.assertEqual(sorted(self.lock["arch_keyring"]), sorted(lockfile.KEYRING_KEYS))
+        self.assertEqual(self.lock["arch_keyring"]["package"], "archlinux-keyring")
+        self.assertEqual(len(set(self.lock["arch_keyring"]["master_keys"])), 5)
+        self.assertEqual(
+            [entry["name"] for entry in self.lock["host_packages"]],
+            ["pacman-package-manager", "libalpm15", "libgpgme11t64", "makepkg"],
+        )
+        for entry in self.lock["host_packages"]:
+            self.assertEqual(sorted(entry), sorted(lockfile.HOST_PACKAGE_KEYS))
+
+    def test_the_urls_come_from_the_pinned_days(self) -> None:
+        lock = {"arch_snapshot": "2026/12/15", "debian_snapshot": "20261203T144808Z"}
+        self.assertEqual(
+            lockfile.arch_repository_url(lock, "core"),
+            "https://archive.archlinux.org/repos/2026/12/15/core/os/x86_64",
+        )
+        self.assertEqual(
+            inputs.arch_url(lock, "extra", "bash-1:5.3-2-x86_64.pkg.tar.zst"),
+            "https://archive.archlinux.org/repos/2026/12/15/extra/os/x86_64/bash-1%3A5.3-2-x86_64.pkg.tar.zst",
+        )
+        entry = {"filename": "pool/main/p/pacman-package-manager/makepkg_7.0.0-1+b1_amd64.deb"}
+        self.assertEqual(
+            lockfile.host_package_url(lock, entry),
+            "https://snapshot.debian.org/archive/debian/20261203T144808Z/"
+            "pool/main/p/pacman-package-manager/makepkg_7.0.0-1+b1_amd64.deb",
+        )
+        with self.assertRaises(ValueError):
+            lockfile.host_package_url({"debian_snapshot": "latest"}, entry)
+        with self.assertRaises(ValueError):
+            lockfile.arch_repository_url(lock, "multilib")
+        with self.assertRaises(ValueError):
+            lockfile.arch_repository_url({"arch_snapshot": "2026-12-15"}, "core")
+
+    def test_signatures_are_judged_at_the_last_second_of_the_pinned_day(self) -> None:
+        self.assertEqual(
+            lockfile.arch_verify_time({"arch_snapshot": "2026/12/15"}),
+            calendar.timegm((2026, 12, 15, 23, 59, 59, 0, 0, 0)),
+        )
+        self.assertEqual(
+            lockfile.arch_verify_time({"arch_snapshot": "2026/12/31"}),
+            calendar.timegm((2026, 12, 31, 23, 59, 59, 0, 0, 0)),
+        )
 
     def test_the_lock_pins_no_file_of_valves(self) -> None:
         self.assertFalse([key for key in self.lock if key.startswith("steam_")])
         self.assertFalse((ROOT / PRODUCER / "steam-client.manifest").exists())
 
-    def test_a_lock_that_does_not_describe_its_pins_is_refused(self) -> None:
+    def test_a_lock_with_altered_missing_or_extra_keys_is_refused(self) -> None:
+        for key in lockfile.LOCK_KEYS:
+            without = dict(self.lock)
+            del without[key]
+            with self.subTest(missing=key):
+                self.refused(without, "keys differ from the lock schema")
+            renamed = {
+                ("renamed" if name == key else name): value for name, value in self.lock.items()
+            }
+            with self.subTest(renamed=key):
+                self.refused(renamed, "keys differ from the lock schema")
+        self.refused({**self.lock, "extra": 1}, "keys differ from the lock schema")
+        self.refused({**self.lock, "debian_security_snapshot": "20261203T144808Z"}, "keys differ")
+        self.refused({**self.lock, "debian_inrelease_sha256": {}}, "keys differ")
+
+    def test_a_lock_of_another_schema_is_refused(self) -> None:
+        for schema in (5, 7, 0, "6", None):
+            with self.subTest(schema=schema):
+                self.refused(self.changed(schema=schema), "describes another product")
+
+    def test_the_arch_day_must_be_a_calendar_day_of_the_archive(self) -> None:
+        for day in ("latest", "2026-12-15", "2026/12/15 ", "2026/12/5", "", "20261215"):
+            with self.subTest(day=day):
+                self.refused(self.changed(arch_snapshot=day), "Arch Linux Archive day", ValueError)
+        with self.assertRaises(ValueError):
+            inputs.validate_lock(self.changed(arch_snapshot="2026/13/45"))
+
+    def test_the_lock_names_exactly_the_pinned_lists_with_sha256_digests(self) -> None:
+        lists = self.lock["arch_repositories"]
+        for name, change in {
+            "no extra": {"core": lists["core"]},
+            "no core": {"extra": lists["extra"]},
+            "multilib": {**lists, "multilib": lists["core"]},
+            "another name": {"core": lists["core"], "testing": lists["extra"]},
+            "none": {},
+        }.items():
+            with self.subTest(name):
+                self.refused(
+                    self.changed(arch_repositories=change),
+                    "must name exactly the pinned repositories",
+                )
+        for name in ("core", "extra"):
+            for bad in ("a" * 63, "A" * 64, "a" * 65, "", None, 5, ["a" * 64]):
+                with self.subTest(name=name, bad=bad):
+                    self.refused(
+                        self.changed(arch_repositories={**lists, name: bad}),
+                        f"the {name} list digest is not a SHA-256",
+                    )
+        for bad in ([], "core", None):
+            with self.subTest(bad=bad):
+                self.refused(
+                    self.changed(arch_repositories=bad), "must name exactly the pinned repositories"
+                )
+
+    def test_the_keyring_pin_has_its_own_keys_and_values(self) -> None:
+        keyring = self.lock["arch_keyring"]
+        for key in lockfile.KEYRING_KEYS:
+            with self.subTest(missing=key):
+                self.refused(
+                    self.changed(
+                        arch_keyring={name: value for name, value in keyring.items() if name != key}
+                    ),
+                    "arch_keyring keys differ",
+                )
+        self.refused(self.changed(arch_keyring={**keyring, "extra": 1}), "arch_keyring keys differ")
+        self.refused(self.changed(arch_keyring="archlinux-keyring"), "arch_keyring keys differ")
+        for name, change in {
+            "another package": {"package": "archlinux-keyring-git"},
+            "a short digest": {"sha256": "a" * 63},
+            "an uppercase digest": {"sha256": "A" * 64},
+            "no size": {"size": 0},
+            "a negative size": {"size": -1},
+            "a boolean size": {"size": True},
+            "a text size": {"size": "1273506"},
+            "no version": {"version": None},
+            "a numeric version": {"version": 20261204},
+        }.items():
+            with self.subTest(name):
+                self.refused(
+                    self.changed(arch_keyring={**keyring, **change}),
+                    "is not a pinned archlinux-keyring package",
+                )
+
+    def test_the_keyring_pins_exactly_five_distinct_master_keys(self) -> None:
+        masters = self.lock["arch_keyring"]["master_keys"]
+        other = f"{0xABCDEF:040X}"
         cases = {
-            "another schema": {"schema": 3},
-            "another product": {"debian_architecture": "arm64"},
-            "a malformed snapshot": {"debian_snapshot": "latest"},
-            "a missing suite": {"debian_inrelease_sha256": {"trixie": "a" * 64}},
-            "an extra suite": {
-                "debian_inrelease_sha256": {
-                    **self.lock["debian_inrelease_sha256"],
-                    "unstable": "a" * 64,
-                }
-            },
-            "a malformed suite digest": {
-                "debian_inrelease_sha256": {
-                    **self.lock["debian_inrelease_sha256"],
-                    "trixie-security": "a" * 63,
-                }
-            },
-            "a non-string suite digest": {
-                "debian_inrelease_sha256": {
-                    **self.lock["debian_inrelease_sha256"],
-                    "trixie-backports": None,
-                }
-            },
-            "an old installer key": {"steam_installer_member": "steamrt64/steam"},
-            "other graphics sources": {"guest_graphics_sources_sha256": "00" * 32},
+            "four keys": masters[:4],
+            "six keys": [*masters, other],
+            "none": [],
+            "a repeated key": [*masters[:4], masters[0]],
+            "a lowercase key": [*masters[:4], masters[4].lower()],
+            "a short key": [*masters[:4], masters[4][:39]],
+            "a long key": [*masters[:4], masters[4] + "0"],
+            "a key that is no hex": [*masters[:4], "G" * 40],
+            "a key that is no text": [*masters[:4], 5],
+            "a key that is a number of forty digits": [*masters[:4], int("1" * 40)],
+            "a repeated key beside five": [*masters, masters[0]],
+            "one text": " ".join(masters),
+            "no list": None,
+        }
+        for name, bad in cases.items():
+            with self.subTest(name):
+                self.refused(
+                    self.changed(arch_keyring={**self.lock["arch_keyring"], "master_keys": bad}),
+                    "exactly five distinct master key fingerprints",
+                )
+
+    def test_the_debian_snapshot_is_a_timestamp(self) -> None:
+        for bad in (
+            "latest",
+            "20261203",
+            "2026-12-03T14:48:08Z",
+            "20261203T144808",
+            "20261203T144808Zx",
+            "",
+        ):
+            with self.subTest(bad=bad):
+                self.refused(self.changed(debian_snapshot=bad), "snapshot timestamp", ValueError)
+
+    def test_the_host_packages_are_the_four_that_run_pacman_in_order(self) -> None:
+        hosts = self.lock["host_packages"]
+        cases = {
+            "none": [],
+            "a missing package": [*hosts[:3]],
+            "a leading missing package": [*hosts[1:]],
+            "a reordered pair": [hosts[1], hosts[0], *hosts[2:]],
+            "an extra package": [*hosts, {**hosts[0], "name": "extra-package"}],
+            "a repeated package": [*hosts, hosts[0]],
+            "an unknown package": [{**hosts[0], "name": "pacman"}, *hosts[1:]],
+            "no list": "pacman-package-manager",
+            "an entry that is no object": [*hosts, "x"],
+            "an entry that is no object among them": [hosts[0], 5, *hosts[1:]],
+        }
+        for name, bad in cases.items():
+            with self.subTest(name):
+                self.refused(
+                    self.changed(host_packages=bad),
+                    "host_packages must name exactly the pinned host",
+                )
+
+    def test_each_host_package_is_a_pinned_debian_package(self) -> None:
+        hosts = self.lock["host_packages"]
+        good = hosts[0]["filename"]
+        cases = {
+            "a key more": {"url": "https://example.invalid/x.deb"},
+            "a short digest": {"sha256": "a" * 63},
+            "an uppercase digest": {"sha256": "A" * 64},
+            "no size": {"size": 0},
+            "a boolean size": {"size": True},
+            "a text size": {"size": "100"},
+            "no version": {"version": None},
+            "no file name": {"filename": None},
+            "a file name outside the pool": {"filename": "dists/trixie/x.deb"},
+            "a file name that is a URL": {"filename": "https://example.invalid/" + good},
+            "a file name that is no package": {"filename": good[: -len(".deb")] + ".tar"},
+            "an absolute file name": {"filename": "/" + good},
+            "an uppercase file name": {"filename": good.replace("pool/main/p", "pool/main/P")},
         }
         for name, change in cases.items():
-            with self.subTest(name), self.assertRaises((RuntimeError, ValueError)):
-                inputs.validate_lock({**self.lock, **change})
+            with self.subTest(name):
+                entries = [{**hosts[0], **change}, *hosts[1:]]
+                self.refused(self.changed(host_packages=entries), "is not a pinned Debian package")
+        for key in lockfile.HOST_PACKAGE_KEYS[1:]:
+            with self.subTest(missing=key):
+                entry = {name: value for name, value in hosts[0].items() if name != key}
+                self.refused(
+                    self.changed(host_packages=[entry, *hosts[1:]]),
+                    "is not a pinned Debian package",
+                )
+
+    def test_the_graphics_sources_digest_is_the_tracked_lists(self) -> None:
+        for bad in ("a" * 63, "A" * 64, None, 5):
+            with self.subTest(bad=bad):
+                self.refused(
+                    self.changed(guest_graphics_sources_sha256=bad),
+                    "guest_graphics_sources_sha256 is not a SHA-256",
+                )
+        self.refused(
+            self.changed(guest_graphics_sources_sha256="00" * 32),
+            "graphics sources differ from the lock",
+        )
+        self.assertEqual(
+            self.lock["guest_graphics_sources_sha256"],
+            lockfile.sha256_file(ROOT / "tools/rootfs/vulkan/sources.tsv"),
+        )
 
     def test_a_lock_written_with_sorted_keys_is_the_same_lock(self) -> None:
         # resolve-pins.py writes its proposed lock with sorted keys.
@@ -2707,8 +5647,15 @@ class Lock(unittest.TestCase):
         self.assertEqual(inputs.validate_lock(sorted_lock), inputs.validate_lock(self.lock))
 
     def test_the_policy_digest_covers_every_file_the_roots_depend_on(self) -> None:
-        names = ["sources.json", "prepare-base.sh", "run-in-root.sh", "steam_inputs.py"]
+        names = [
+            "sources.json",
+            "prepare-base.sh",
+            "run-in-root.sh",
+            "steam_inputs.py",
+            "arch_repo.py",
+        ]
         names += [f"packages/{path.name}" for path in lockfile.PACKAGES.glob("*.txt")]
+        self.assertIn("packages/first.txt", names)
         for name in names:
             with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
                 kit = Path(directory)
@@ -2724,22 +5671,51 @@ class Lock(unittest.TestCase):
                         stream.write("\n# changed\n")
                     self.assertNotEqual(inputs.validate_lock(self.lock), before)
 
-    def test_a_lock_with_other_keys_is_refused(self) -> None:
-        with self.assertRaisesRegex(RuntimeError, "keys differ"):
-            inputs.validate_lock({**self.lock, "extra": 1})
-        without = dict(self.lock)
-        del without["guest_graphics_sources_sha256"]
-        with self.assertRaisesRegex(RuntimeError, "keys differ"):
-            inputs.validate_lock(without)
+    def test_the_policy_digest_covers_a_package_list_added_to_the_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            kit = Path(directory)
+            for source in (
+                "sources.json",
+                "prepare-base.sh",
+                "run-in-root.sh",
+                "steam_inputs.py",
+                "arch_repo.py",
+            ):
+                shutil.copy(ROOT / PRODUCER / source, kit / source)
+            shutil.copytree(ROOT / PRODUCER / "packages", kit / "packages")
+            with (
+                mock.patch.object(inputs, "HERE", kit),
+                mock.patch.object(lockfile, "PACKAGES", kit / "packages"),
+            ):
+                before = inputs.validate_lock(self.lock)
+                (kit / "packages/more.txt").write_text("more\n")
+                added = inputs.validate_lock(self.lock)
+                self.assertNotEqual(added, before)
+                # A list under another name is another list, whatever it holds.
+                (kit / "packages/more.txt").rename(kit / "packages/other.txt")
+                self.assertNotEqual(inputs.validate_lock(self.lock), added)
+                (kit / "packages/other.txt").rename(kit / "packages/more.txt")
+                self.assertEqual(inputs.validate_lock(self.lock), added)
+                (kit / "packages/more.txt").unlink()
+                self.assertEqual(inputs.validate_lock(self.lock), before)
 
     def test_the_package_lists_are_plain_and_distinct(self) -> None:
         seen: set[str] = set()
-        for name in ("base", "builder", "backports"):
+        for name in ("base", "desktop", "fonts", "builder"):
             names = lockfile.package_list(name)
             self.assertTrue(names)
             self.assertFalse(seen & set(names), name)
             seen |= set(names)
-        self.assertIn("gamescope", lockfile.package_list("backports"))
+        self.assertIn("gamescope", lockfile.package_list("base"))
+        self.assertIn("systemd", lockfile.package_list("base"))
+        # The first transaction's packages are part of the base root, and no list has a backports list.
+        self.assertTrue(set(lockfile.package_list("first")) <= set(lockfile.package_list("base")))
+        self.assertFalse((lockfile.PACKAGES / "backports.txt").exists())
+        with tempfile.TemporaryDirectory() as directory:
+            for text in ("not fine\n", "-leading\n", "UPPER\n", "a\na\n"):
+                (Path(directory) / "bad.txt").write_text(text)
+                with self.subTest(text=text), self.assertRaises(ValueError):
+                    lockfile.package_list("bad", Path(directory))
 
     def test_graphics_components_come_from_the_tracked_source_list(self) -> None:
         rows = inputs.graphics_rows()
@@ -2875,39 +5851,148 @@ def wayland_archive_fixture(manifest: Path) -> tuple[str, str, str, bytes]:
     return f"graphics-archives/{name}", url, digest, content
 
 
-class VerifyInputs(unittest.TestCase):
-    """`prepare-inputs.py --verify` and `--no-fetch` read what is there; they never fetch."""
+REAL_LOCK = lockfile.read_lock()
+REAL_FETCH_GRAPHICS_SOURCE = inputs.fetch_graphics_source
+REAL_PACKAGE_LIST = lockfile.package_list
+REAL_SHA256_FILE = lockfile.sha256_file
+REAL_SUBPROCESS_RUN = subprocess.run
+LIST_COLUMNS = (
+    "name version arch repository csize isize sha256 signature_sha256 reason root licences".split()
+)
+
+
+class ArchiveCase(unittest.TestCase):
+    """The preparation tool against a synthetic archive: no network, no root builder, no Git.
+
+    The lock is the tracked one with the digests of the synthetic lists, keyring and host packages.
+    `prepare_base` stands in for prepare-base.sh and leaves what that script leaves behind.
+    """
 
     def setUp(self) -> None:
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        self.lock = lockfile.read_lock()
         self.root = self.directory / "inputs"
-        self.root.mkdir()
+        self.archives = 0
+        self.use_archive()
+        self.after_roots = lambda: None
+        self.on_request = lambda url: None
+        self.record_sums = True
+        self.builds: list[dict] = []
+        self.graphics: list[tuple[str, bool]] = []
+        # Each request and graphics source fetch in order, and whether the package table was written by then.
+        self.trace: list[tuple[str, str, bool]] = []
         manifest = self.directory / "archives.tsv"
-        self.archive, url, digest, content = wayland_archive_fixture(manifest)
-        (self.root / self.archive).parent.mkdir(parents=True)
-        (self.root / self.archive).write_bytes(content)
-        self.enterContext(mock.patch.object(inputs, "GRAPHICS_ARCHIVES", manifest))
-        payloads = [
-            {"url": url, "file": self.archive, "sha256": digest},
-        ]
+        self.wayland, self.wayland_url, self.wayland_digest, self.wayland_content = (
+            wayland_archive_fixture(manifest)
+        )
+        self.printed = self.enterContext(mock.patch("builtins.print"))
+        for target, name, value in (
+            (lockfile, "read_lock", lambda: self.lock),
+            (lockfile, "package_list", self.package_list),
+            (lockfile, "sha256_file", self.sha256_file),
+            (inputs.platform, "system", lambda: "Linux"),
+            (inputs.platform, "machine", lambda: "x86_64"),
+            (inputs.shutil, "which", lambda name: "/bin/true"),
+            (inputs, "fetch_graphics_source", self.fetch_graphics),
+            (inputs, "GRAPHICS_ARCHIVES", manifest),
+            (inputs.urllib.request, "urlopen", self.serve),
+            (inputs.subprocess, "run", self.prepare_base),
+        ):
+            self.enterContext(mock.patch.object(target, name, value))
+
+    def use_archive(
+        self, sizes: dict[str, int] | None = None, installed: dict[str, int] | None = None
+    ) -> None:
+        """A fresh synthetic day; `sizes` and `installed` override the sizes a list row records."""
+        self.archives += 1
+        self.archive = FakeArchive(
+            self.directory / f"archive-{self.archives}", REAL_LOCK, sizes=sizes, installed=installed
+        )
+        self.lock = self.archive.lock
+
+    def package_list(self, name: str, directory: Path | None = None) -> list[str]:
+        return REAL_PACKAGE_LIST(name, directory or self.archive.package_lists)
+
+    def sha256_file(self, path: Path) -> str:
+        if path == inputs.HERE / "sources.json":
+            return hashlib.sha256(json.dumps(self.lock).encode()).hexdigest()
+        return REAL_SHA256_FILE(path)
+
+    def table_written(self) -> bool:
+        return (self.root / "packages.tsv").is_file()
+
+    def fetch_graphics(self, row, destination, *, fetch=True):
+        self.graphics.append((row["component"], fetch))
+        self.trace.append(("graphics", row["component"], self.table_written()))
+        return {"component": row["component"]}
+
+    def serve(self, request, timeout=None):
+        url = request.full_url
+        self.trace.append(("request", url, self.table_written()))
+        self.on_request(url)
+        if url == self.wayland_url:
+            self.archive.requested.append(url)
+            return io.BytesIO(self.wayland_content)
+        return self.archive.serve(request, timeout)
+
+    def prepare_base(self, command, check=False, pass_fds=(), env=None):
+        """What prepare-base.sh leaves behind: the four files and the digests it recorded for them."""
+        self.assertEqual(command[:2], ["bash", str(inputs.HERE / "prepare-base.sh")])
+        root, policy = Path(command[2]), command[3]
+        lock_file = root / ".prepare.lock"
+        self.builds.append(
+            {
+                "root": root,
+                "policy": policy,
+                "env": env,
+                "pass_fds": pass_fds,
+                "host": list(command[4:]),
+                "holds_lock": len(pass_fds) == 1
+                and os.fstat(pass_fds[0]).st_ino == lock_file.stat().st_ino,
+                "lists": {
+                    name: (root / f"{name}.pkgs").read_text().splitlines()
+                    for name in ("first", "base", "builder")
+                },
+                "packages_tsv": (root / "packages.tsv").read_text(),
+            }
+        )
         for name in inputs.ROOT_FILES:
-            (self.root / name).write_text(name)
-            payloads.append(
-                {
-                    "url": "prepared:debian-trixie-amd64",
-                    "file": name,
-                    "sha256": hashlib.sha256(name.encode()).hexdigest(),
-                }
+            (root / name).write_text(f"{name} of policy {policy}\n")
+        if self.record_sums:
+            (root / ".roots-sums").write_text(
+                "".join(
+                    f"{hashlib.sha256((root / name).read_bytes()).hexdigest()}  {name}\n"
+                    for name in inputs.ROOT_FILES
+                )
             )
-        self.receipt = {
-            **self.lock,
-            "policy_sha256": inputs.validate_lock(self.lock),
-            "payloads": payloads,
-        }
-        (self.root / "inputs.json").write_text(json.dumps(self.receipt))
-        self.enterContext(mock.patch.object(lockfile, "read_lock", lambda: self.lock))
-        self.enterContext(mock.patch("builtins.print"))
+            (root / ".roots-policy").write_text(policy + "\n")
+        self.after_roots()
+
+    def prepare(self, *flags: str) -> None:
+        inputs.main(["--root", str(self.root), *flags])
+
+    def receipt(self) -> dict:
+        return json.loads((self.root / "inputs.json").read_text())
+
+    def requested(self) -> list[str]:
+        return self.archive.requested
+
+    def package_requests(self) -> list[str]:
+        known = self.archive.package_urls() | self.archive.host_urls()
+        return [url for url in self.archive.requested if url in known]
+
+    def file_of(self, name: str, suffix: str = "") -> str:
+        """The cache-relative path of a package's file."""
+        return f"arch/packages/{self.archive.packages[name].filename}{suffix}"
+
+
+class VerifyInputs(ArchiveCase):
+    """`prepare-inputs.py --verify` and `--no-fetch` read what is there; they never fetch."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.prepare()
+        self.pristine = (self.root / "inputs.json").read_text()
+        self.requests_at_start = len(self.archive.requested)
         self.enterContext(
             mock.patch.object(
                 inputs.urllib.request, "urlopen", side_effect=AssertionError("fetched")
@@ -2920,9 +6005,36 @@ class VerifyInputs(unittest.TestCase):
             mock.patch.object(inputs.subprocess, "run", side_effect=AssertionError("prepared"))
         )
 
-    def verify(self, flag: str = "--verify") -> None:
-        with mock.patch.object(sys, "argv", ["prepare-inputs.py", "--root", str(self.root), flag]):
-            inputs.main()
+    def verify(self, flag: str = "--verify", *, real_graphics: bool = False) -> None:
+        with contextlib.ExitStack() as stack:
+            if real_graphics:
+                stack.enter_context(
+                    mock.patch.object(inputs, "fetch_graphics_source", REAL_FETCH_GRAPHICS_SOURCE)
+                )
+            self.prepare(flag)
+
+    def receipt(self) -> dict:
+        """The receipt the preparation wrote, whatever a test has written over it since."""
+        return json.loads(self.pristine)
+
+    def write_receipt(self, receipt: dict) -> None:
+        (self.root / "inputs.json").write_text(json.dumps(receipt))
+
+    def entry(self, receipt: dict, file: str) -> dict:
+        (found,) = [entry for entry in receipt["payloads"] if entry["file"] == file]
+        return found
+
+    def test_a_complete_cache_verifies_without_a_request(self) -> None:
+        for flag in ("--verify", "--no-fetch"):
+            with self.subTest(flag=flag):
+                self.verify(flag)
+        self.assertEqual(len(self.archive.requested), self.requests_at_start)
+        self.assertTrue(
+            any(
+                call.args[0].startswith("Verified Steam x86-64 build inputs")
+                for call in self.printed.call_args_list
+            )
+        )
 
     def test_a_missing_graphics_source_is_reported_and_never_fetched(self) -> None:
         for flag in ("--verify", "--no-fetch"):
@@ -2930,23 +6042,21 @@ class VerifyInputs(unittest.TestCase):
                 self.subTest(flag=flag),
                 self.assertRaisesRegex(RuntimeError, "prepared graphics source is missing"),
             ):
-                self.verify(flag)
+                self.verify(flag, real_graphics=True)
 
     def test_every_graphics_source_is_verified_without_fetching(self) -> None:
-        calls = []
-        with mock.patch.object(
-            inputs,
-            "fetch_graphics_source",
-            lambda row, destination, *, fetch=True: calls.append((row["component"], fetch)),
-        ):
-            self.verify()
+        self.graphics.clear()
+        self.verify()
         self.assertEqual(
-            sorted(component for component, _ in calls), sorted(inputs.GRAPHICS_COMPONENTS)
+            sorted(component for component, _ in self.graphics), sorted(inputs.GRAPHICS_COMPONENTS)
         )
-        self.assertEqual({fetch for _, fetch in calls}, {False})
+        self.assertEqual({fetch for _, fetch in self.graphics}, {False})
+
+    def test_verification_of_a_legacy_cache_creates_no_lock_and_refuses_a_new_writer(self) -> None:
+        (self.root / ".prepare.lock").unlink()
+        self.verify()
         self.assertFalse((self.root / ".prepare.lock").exists())
 
-    def test_verification_of_a_legacy_cache_refuses_a_new_writer_lock(self) -> None:
         def start_writer(row, destination, *, fetch=False):
             (self.root / ".prepare.lock").touch()
 
@@ -2957,15 +6067,16 @@ class VerifyInputs(unittest.TestCase):
             self.verify()
 
     def test_wayland_archive_is_required_and_rehashed_offline(self) -> None:
-        archive = self.root / self.archive
+        archive = self.root / self.wayland
         archive.unlink()
         with self.assertRaisesRegex(RuntimeError, "prepared payload is missing"):
             self.verify("--no-fetch")
         archive.write_bytes(b"changed")
         with self.assertRaisesRegex(RuntimeError, "cached payload checksum differs"):
             self.verify()
-        self.receipt["payloads"][0]["sha256"] = hashlib.sha256(b"changed").hexdigest()
-        (self.root / "inputs.json").write_text(json.dumps(self.receipt))
+        receipt = self.receipt()
+        self.entry(receipt, self.wayland)["sha256"] = hashlib.sha256(b"changed").hexdigest()
+        self.write_receipt(receipt)
         with self.assertRaisesRegex(RuntimeError, "receipt differs from its pin"):
             self.verify()
 
@@ -2973,45 +6084,70 @@ class VerifyInputs(unittest.TestCase):
         self.root = self.root.rename(self.directory / "relocated")
         with mock.patch.object(inputs, "fetch_graphics_source") as verify_graphics:
             self.verify()
+        self.assertEqual(len(verify_graphics.call_args_list), len(inputs.GRAPHICS_COMPONENTS))
         self.assertTrue(
             all(call.args[1].is_relative_to(self.root) for call in verify_graphics.call_args_list)
         )
 
     def test_payload_names_are_normalized_relative_paths(self) -> None:
-        for name in (
-            str(self.root / self.archive),
-            f"../inputs/{self.archive}",
-            f"./{self.archive}",
+        for file in (
+            self.wayland,
+            "packages.tsv",
+            "arch/core.db",
+            self.file_of("bash"),
+            self.file_of("bash", ".sig"),
+            "host/makepkg_7.0.0-1+b1_amd64.deb",
         ):
-            with (
-                self.subTest(name=name),
-                self.assertRaisesRegex(RuntimeError, "normalized relative path"),
-            ):
-                self.receipt["payloads"][0]["file"] = name
-                (self.root / "inputs.json").write_text(json.dumps(self.receipt))
-                self.verify()
+            for name in (str(self.root / file), f"../inputs/{file}", f"./{file}", f"{file}/"):
+                with (
+                    self.subTest(name=name),
+                    self.assertRaisesRegex(RuntimeError, "normalized relative path"),
+                ):
+                    receipt = self.receipt()
+                    self.entry(receipt, file)["file"] = name
+                    self.write_receipt(receipt)
+                    self.verify()
 
     def test_a_payload_directory_symlink_is_refused(self) -> None:
-        parent = (self.root / self.archive).parent
-        elsewhere = parent.rename(self.directory / "elsewhere")
-        parent.symlink_to(elsewhere, target_is_directory=True)
-        with self.assertRaisesRegex(RuntimeError, "payload path follows a symlink"):
-            self.verify()
+        for directory in ("graphics-archives", "arch", "arch/packages", "host"):
+            with self.subTest(directory=directory):
+                parent = self.root / directory
+                elsewhere = parent.rename(self.directory / "elsewhere")
+                parent.symlink_to(elsewhere, target_is_directory=True)
+                with self.assertRaisesRegex(RuntimeError, "payload path follows a symlink"):
+                    self.verify()
+                parent.unlink()
+                elsewhere.rename(parent)
+        self.verify()
 
     def test_a_changed_root_archive_fails_verification(self) -> None:
-        (self.root / "base.tar.zst").write_text("changed")
-        with self.assertRaisesRegex(RuntimeError, "cached payload checksum differs"):
-            self.verify()
+        for name in inputs.ROOT_FILES:
+            with self.subTest(name=name):
+                path = self.root / name
+                original = path.read_bytes()
+                path.write_text("changed")
+                with self.assertRaisesRegex(RuntimeError, "cached payload checksum differs"):
+                    self.verify()
+                path.write_bytes(original)
+        self.verify()
 
     def test_roots_whose_recorded_digests_do_not_match_are_not_receipted(self) -> None:
+        sums = self.root / ".roots-sums"
+        sums.unlink()
         with self.assertRaisesRegex(RuntimeError, "no recorded digests"):
             inputs.read_root_sums(self.root)
-        sums = self.root / ".roots-sums"
         sums.write_text("".join(f"{'0' * 64}  {name}\n" for name in inputs.ROOT_FILES))
         self.assertEqual(sorted(inputs.read_root_sums(self.root)), sorted(inputs.ROOT_FILES))
-        sums.write_text("not a digest  base.tar.zst\n")
-        with self.assertRaisesRegex(RuntimeError, "malformed"):
-            inputs.read_root_sums(self.root)
+        for line in (
+            "not a digest  base.tar.zst\n",
+            f"{'0' * 64}\n",
+            f"{'0' * 64}  \n",
+            f"{'A' * 64}  base.tar.zst\n",
+        ):
+            with self.subTest(line=line):
+                sums.write_text(line)
+                with self.assertRaisesRegex(RuntimeError, "malformed"):
+                    inputs.read_root_sums(self.root)
 
     def test_roots_sums_that_do_not_list_exactly_the_four_archives_are_refused(self) -> None:
         sums = self.root / ".roots-sums"
@@ -3033,204 +6169,981 @@ class VerifyInputs(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "no recorded digests"):
             inputs.read_root_sums(self.root)
 
+    def test_each_input_the_cache_must_hold_is_required(self) -> None:
+        required = [
+            "arch/core.db",
+            "arch/extra.db",
+            "packages.tsv",
+            self.wayland,
+            *inputs.ROOT_FILES,
+            *(
+                self.file_of(name, suffix)
+                for name in ("glibc", "systemd", "bash", "cmake", "archlinux-keyring")
+                for suffix in ("", ".sig")
+            ),
+            *(f"host/{Path(entry['filename']).name}" for entry in self.lock["host_packages"]),
+        ]
+        for flag in ("--verify", "--no-fetch"):
+            for file in required:
+                with self.subTest(flag=flag, file=file):
+                    path = self.root / file
+                    original = path.read_bytes()
+                    path.unlink()
+                    with self.assertRaisesRegex(
+                        RuntimeError, f"prepared payload is missing: .*{re.escape(path.name)}"
+                    ):
+                        self.verify(flag)
+                    path.write_bytes(original)
+        self.verify()
 
-class PrepareFlow(unittest.TestCase):
-    """The preparation run itself, with the network and the root builder replaced."""
+    def test_a_cached_list_that_differs_from_the_lock_is_refused_before_it_is_read(self) -> None:
+        for repository in ("core", "extra"):
+            with self.subTest(repository=repository):
+                path = self.root / f"arch/{repository}.db"
+                original = path.read_bytes()
+                write_list(path, [desc("other")])
+                with self.assertRaisesRegex(
+                    RuntimeError, f"cached payload checksum differs: .*{repository}.db"
+                ):
+                    self.verify()
+                path.write_bytes(original)
+        self.verify()
+
+    def test_a_cached_package_that_differs_from_its_row_is_refused(self) -> None:
+        for name in ("glibc", "bash", "cmake", "archlinux-keyring"):
+            with self.subTest(name=name):
+                path = self.root / self.file_of(name)
+                original = path.read_bytes()
+                path.write_bytes(b"another package of the same name")
+                with self.assertRaisesRegex(
+                    RuntimeError, "cached payload checksum differs: .*" + re.escape(path.name)
+                ):
+                    self.verify()
+                path.write_bytes(original)
+        self.verify()
+
+    def test_a_cached_signature_that_differs_from_its_row_is_refused(self) -> None:
+        path = self.root / self.file_of("systemd", ".sig")
+        original = path.read_bytes()
+        path.write_bytes(b"another signature")
+        with self.assertRaisesRegex(RuntimeError, "cached payload checksum differs: .*systemd"):
+            self.verify()
+        # A receipt that agrees with the changed file is no better: the list's row is the pin.
+        receipt = self.receipt()
+        self.entry(receipt, self.file_of("systemd", ".sig"))["sha256"] = sha(b"another signature")
+        self.write_receipt(receipt)
+        with self.assertRaisesRegex(RuntimeError, "receipt differs from its pin: .*systemd"):
+            self.verify()
+        path.write_bytes(original)
+
+    def test_a_signature_file_of_a_listed_package_that_differs_from_its_row_is_refused(
+        self,
+    ) -> None:
+        # `unused` is in the lists and in no closure: its signature file is no payload, and still it is read.
+        stray = self.root / self.file_of("unused", ".sig")
+        stray.write_bytes(self.archive.packages["unused"].signature)
+        self.verify()
+        stray.write_bytes(b"another signature")
+        with self.assertRaisesRegex(
+            RuntimeError, "signature file differs from the list's: unused-1-1"
+        ):
+            self.verify()
+
+    def test_a_cached_host_package_that_differs_from_the_lock_is_refused(self) -> None:
+        path = next((self.root / "host").glob("makepkg_*"))
+        path.write_bytes(b"another package")
+        with self.assertRaisesRegex(RuntimeError, "cached payload checksum differs: .*makepkg"):
+            self.verify()
+
+    def test_a_changed_package_list_is_refused(self) -> None:
+        path = self.root / "packages.tsv"
+        path.write_text(path.read_text() + "extra\n")
+        with self.assertRaisesRegex(
+            RuntimeError, "cached payload checksum differs: .*packages.tsv"
+        ):
+            self.verify()
+
+    def test_a_receipt_that_does_not_name_the_required_files_exactly_once_is_refused(self) -> None:
+        stray = {"url": "", "file": self.file_of("unused"), "sha256": "0" * 64}
+        for name, change in {
+            "a package left out": lambda payloads: [
+                entry for entry in payloads if entry["file"] != self.file_of("glibc")
+            ],
+            "a signature left out": lambda payloads: [
+                entry for entry in payloads if entry["file"] != self.file_of("glibc", ".sig")
+            ],
+            "the list tsv left out": lambda payloads: [
+                entry for entry in payloads if entry["file"] != "packages.tsv"
+            ],
+            "a host package left out": lambda payloads: [
+                entry for entry in payloads if not entry["file"].startswith("host/makepkg")
+            ],
+            "an entry twice": lambda payloads: [*payloads, payloads[0]],
+            "an unlisted file": lambda payloads: [*payloads, {**stray, "file": "stray"}],
+            "a package of the lists no closure needs": lambda payloads: [*payloads, stray],
+            "no payloads": lambda payloads: [],
+        }.items():
+            with self.subTest(name):
+                receipt = self.receipt()
+                receipt["payloads"] = change(receipt["payloads"])
+                self.write_receipt(receipt)
+                with self.assertRaisesRegex(
+                    RuntimeError, "does not name the required files exactly once"
+                ):
+                    self.verify()
+
+    def test_a_receipt_digest_that_differs_from_its_pin_is_refused(self) -> None:
+        for file, message in (
+            ("arch/core.db", "receipt differs from its pin: .*core.db"),
+            ("arch/extra.db", "receipt differs from its pin: .*extra.db"),
+            (self.file_of("glibc"), "receipt differs from its pin: .*glibc"),
+            (self.file_of("bash", ".sig"), "receipt differs from its pin: .*bash"),
+            ("host/libalpm15_15.0.0-1+b1_amd64.deb", "receipt differs from its pin: .*libalpm15"),
+            (self.wayland, "receipt differs from its pin: .*wayland"),
+        ):
+            with self.subTest(file=file):
+                receipt = self.receipt()
+                self.entry(receipt, file)["sha256"] = "1" * 64
+                self.write_receipt(receipt)
+                with self.assertRaisesRegex(RuntimeError, message):
+                    self.verify()
+        for bad in ("1" * 63, "A" * 64, None, 5):
+            with self.subTest(bad=bad):
+                receipt = self.receipt()
+                self.entry(receipt, self.file_of("glibc"))["sha256"] = bad
+                self.write_receipt(receipt)
+                with self.assertRaisesRegex(RuntimeError, "receipt lacks a SHA-256"):
+                    self.verify()
+
+    def test_a_receipt_of_another_lock_or_policy_is_refused(self) -> None:
+        for key, value in (
+            ("arch_snapshot", "2026/12/14"),
+            ("debian_snapshot", "20261126T023159Z"),
+            ("arch_repositories", {"core": "1" * 64, "extra": "2" * 64}),
+            ("host_packages", []),
+        ):
+            with self.subTest(key=key):
+                receipt = self.receipt()
+                receipt[key] = value
+                self.write_receipt(receipt)
+                with self.assertRaisesRegex(RuntimeError, "prepared input identities differ"):
+                    self.verify()
+        receipt = self.receipt()
+        del receipt["arch_keyring"]
+        self.write_receipt(receipt)
+        with self.assertRaisesRegex(RuntimeError, "prepared input identities differ"):
+            self.verify()
+        receipt = self.receipt()
+        receipt["policy_sha256"] = "3" * 64
+        self.write_receipt(receipt)
+        with self.assertRaisesRegex(RuntimeError, "prepared input policy differs"):
+            self.verify()
+
+    def test_a_lock_that_differs_from_the_receipt_is_refused(self) -> None:
+        self.lock["arch_keyring"]["size"] += 1
+        with self.assertRaisesRegex(RuntimeError, "prepared input identities differ"):
+            self.verify()
+
+
+class ListPackages(ArchiveCase):
+    """`prepare-inputs.py --list-packages` fetches the two lists and nothing else."""
 
     def setUp(self) -> None:
-        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        self.lock = lockfile.read_lock()
-        self.root = self.directory / "inputs"
-        self.after_roots = lambda: None
-        self.record_sums = True
-        self.run_subprocess = subprocess.run
-        self.enterContext(mock.patch.object(lockfile, "read_lock", lambda: self.lock))
-        self.enterContext(mock.patch("builtins.print"))
-        self.enterContext(mock.patch.object(inputs.platform, "system", return_value="Linux"))
-        self.enterContext(mock.patch.object(inputs.platform, "machine", return_value="x86_64"))
-        self.enterContext(mock.patch.object(inputs.shutil, "which", return_value="/bin/true"))
+        super().setUp()
+        self.tsv = self.directory / "reports/packages.tsv"
         self.enterContext(
             mock.patch.object(
-                inputs,
-                "fetch_graphics_source",
-                lambda row, destination, *, fetch=True: {"component": row["component"]},
+                inputs.subprocess, "run", side_effect=AssertionError("root builder ran")
             )
         )
-        manifest = self.directory / "archives.tsv"
-        self.archive, self.archive_url, self.archive_digest, self.archive_content = (
-            wayland_archive_fixture(manifest)
+
+    def list_packages(self) -> None:
+        self.prepare("--list-packages", str(self.tsv))
+
+    def test_only_the_two_lists_are_requested_and_the_package_list_is_written(self) -> None:
+        self.list_packages()
+        self.assertEqual(self.requested(), self.archive.list_urls())
+        self.assertEqual(self.package_requests(), [])
+        self.assertFalse((self.root / "arch/packages").exists())
+        self.assertEqual(
+            sorted(
+                path.relative_to(self.root).as_posix()
+                for path in self.root.rglob("*")
+                if path.is_file()
+            ),
+            [".prepare.lock", "arch/core.db", "arch/extra.db"],
         )
-        self.downloads: list[str] = []
-        self.enterContext(mock.patch.object(inputs, "GRAPHICS_ARCHIVES", manifest))
-        self.enterContext(mock.patch.object(inputs.urllib.request, "urlopen", self.serve))
-        self.enterContext(mock.patch.object(inputs.subprocess, "run", self.prepare_base))
+        for name in ("inputs.json", "base.pkgs", "builder.pkgs", "first.pkgs", "packages.tsv"):
+            self.assertFalse((self.root / name).exists(), name)
+        self.assertEqual(self.graphics, [])
+        self.assertEqual(self.builds, [])
+        summary = [
+            call.args[0]
+            for call in self.printed.call_args_list
+            if call.args[0].startswith("4 packages, ")
+        ]
+        self.assertEqual(len(summary), 1)
+        self.assertTrue(summary[0].endswith(f": {self.tsv}"))
 
-    def serve(self, url, *, timeout):
-        self.downloads.append(url)
-        self.assertEqual(url, self.archive_url)
-        return io.BytesIO(self.archive_content)
+    def test_the_summary_totals_the_download_and_the_installed_size(self) -> None:
+        # bash, glibc, systemd and cmake are the four packages; the keyring and the host packages are not counted.
+        self.use_archive(
+            sizes={"bash": 3 * 2**20 + 2**19, "glibc": 2**20, "unused": 2**30},
+            installed={"systemd": 10 * 2**20, "cmake": 2**20, "unused": 2**30},
+        )
+        self.list_packages()
+        summary = [
+            call.args[0]
+            for call in self.printed.call_args_list
+            if call.args[0].startswith("4 packages, ")
+        ]
+        self.assertEqual(
+            summary, [f"4 packages, 4.5 MiB to download, 11.0 MiB installed: {self.tsv}"]
+        )
 
-    def prepare_base(self, command, check=False, pass_fds=()):
-        """What prepare-base.sh leaves behind: the four files and the digests it recorded for them."""
-        self.builder_index_sums = (self.root / command[4] / "debian-inrelease.sha256").read_text()
-        for name in inputs.ROOT_FILES:
-            (self.root / name).write_text(f"{name} of policy {command[3]}\n")
-        if self.record_sums:
-            (self.root / ".roots-sums").write_text(
-                "".join(
-                    f"{hashlib.sha256((self.root / name).read_bytes()).hexdigest()}  {name}\n"
-                    for name in inputs.ROOT_FILES
+    def test_the_package_list_names_every_package_with_its_pins(self) -> None:
+        self.list_packages()
+        rows = [line.split("\t") for line in self.tsv.read_text().splitlines()]
+        self.assertEqual(rows[0], LIST_COLUMNS)
+        found = {row[0]: dict(zip(LIST_COLUMNS, row, strict=True)) for row in rows[1:]}
+        self.assertEqual(len(found), len(rows) - 1)
+        self.assertEqual(
+            {name: row["root"] for name, row in found.items()},
+            {
+                "bash": "base",
+                "glibc": "base",
+                "systemd": "base",
+                "cmake": "builder",
+                "archlinux-keyring": "host",
+                **{entry["name"]: "host" for entry in self.lock["host_packages"]},
+            },
+        )
+        self.assertEqual(
+            [row[0] for row in rows[-5:]], ["archlinux-keyring", *lockfile.HOST_PACKAGES]
+        )
+        bash = self.archive.packages["bash"]
+        self.assertEqual(
+            found["bash"],
+            {
+                "name": "bash",
+                "version": "1:5.3-2",
+                "arch": "x86_64",
+                "repository": "core",
+                "csize": str(len(bash.content)),
+                "isize": "3000",
+                "sha256": sha(bash.content),
+                "signature_sha256": sha(bash.signature),
+                "reason": "explicit",
+                "root": "base",
+                "licences": "MIT",
+            },
+        )
+        self.assertEqual(found["glibc"]["reason"], "dependency")
+        self.assertEqual(found["cmake"]["repository"], "extra")
+        keyring = self.archive.packages["archlinux-keyring"]
+        self.assertEqual(
+            found["archlinux-keyring"],
+            {
+                "name": "archlinux-keyring",
+                "version": keyring.version,
+                "arch": "x86_64",
+                "repository": "core",
+                "csize": str(len(keyring.content)),
+                "isize": "3000",
+                "sha256": sha(keyring.content),
+                "signature_sha256": sha(keyring.signature),
+                "reason": "keyring",
+                "root": "host",
+                "licences": "MIT",
+            },
+        )
+        for entry in self.lock["host_packages"]:
+            self.assertEqual(
+                found[entry["name"]],
+                {
+                    "name": entry["name"],
+                    "version": entry["version"],
+                    "arch": "amd64",
+                    "repository": f"debian-{self.lock['debian_snapshot']}",
+                    "csize": str(entry["size"]),
+                    "isize": "-",
+                    "sha256": entry["sha256"],
+                    "signature_sha256": "-",
+                    "reason": "host-tool",
+                    "root": "host",
+                    "licences": "-",
+                },
+            )
+        self.assertNotIn("unused", found)
+
+    def test_a_second_listing_reads_the_cached_lists_and_requests_nothing(self) -> None:
+        self.list_packages()
+        first = self.tsv.read_text()
+        self.tsv.unlink()
+        self.archive.requested.clear()
+        with mock.patch.object(
+            inputs.urllib.request, "urlopen", side_effect=AssertionError("fetched")
+        ):
+            self.list_packages()
+        self.assertEqual(self.tsv.read_text(), first)
+
+    def test_an_offline_listing_reads_the_cached_lists_and_requests_nothing(self) -> None:
+        self.list_packages()
+        first = self.tsv.read_text()
+        self.tsv.unlink()
+        with mock.patch.object(
+            inputs.urllib.request, "urlopen", side_effect=AssertionError("requested")
+        ):
+            self.prepare("--offline", "--list-packages", str(self.tsv))
+        self.assertEqual(self.tsv.read_text(), first)
+        self.assertEqual(self.graphics, [])
+
+    def test_an_offline_listing_without_the_lists_fails_and_requests_nothing(self) -> None:
+        for cached in ((), ("core",), ("extra",)):
+            with self.subTest(cached=cached):
+                shutil.rmtree(self.root, ignore_errors=True)
+                self.root.mkdir()
+                (self.root / "arch").mkdir()
+                for repository in cached:
+                    (self.root / f"arch/{repository}.db").write_bytes(
+                        self.archive.lists[repository]
+                    )
+                with (
+                    mock.patch.object(
+                        inputs.urllib.request, "urlopen", side_effect=AssertionError("requested")
+                    ),
+                    self.assertRaisesRegex(RuntimeError, "prepared payload is missing: .*\\.db"),
+                ):
+                    self.prepare("--offline", "--list-packages", str(self.tsv))
+                self.assertFalse(self.tsv.exists())
+        self.assertEqual(self.trace, [])
+
+    def test_a_list_that_differs_from_the_lock_is_refused_before_any_package_is_fetched(
+        self,
+    ) -> None:
+        for repository in ("core", "extra"):
+            with self.subTest(repository=repository):
+                shutil.rmtree(self.root, ignore_errors=True)
+                self.archive.requested.clear()
+                self.archive.replace_list(repository, [desc("other")])
+                with self.assertRaisesRegex(
+                    RuntimeError, f"downloaded checksum differs: {repository}.db"
+                ):
+                    self.list_packages()
+                self.assertEqual(self.package_requests(), [])
+                self.assertEqual(
+                    self.requested()[-1], self.archive.url(repository, f"{repository}.db")
                 )
-            )
-            (self.root / ".roots-policy").write_text(command[3] + "\n")
-        self.after_roots()
+                self.assertFalse((self.root / f"arch/{repository}.db").exists())
+                self.assertFalse(self.tsv.exists())
+                self.archive.contents[self.archive.url(repository, f"{repository}.db")] = (
+                    self.archive.lists[repository]
+                )
 
-    def prepare(self) -> None:
-        with mock.patch.object(sys, "argv", ["prepare-inputs.py", "--root", str(self.root)]):
-            inputs.main()
+    def test_a_package_list_that_the_lists_cannot_satisfy_is_refused_after_the_lists_only(
+        self,
+    ) -> None:
+        (self.archive.package_lists / "base.txt").write_text("bash\nnosuchpackage\n")
+        with self.assertRaisesRegex(arch_repo.RepositoryError, "no package nosuchpackage"):
+            self.list_packages()
+        self.assertEqual(self.requested(), self.archive.list_urls())
+        self.assertFalse(self.tsv.exists())
+
+    def test_a_keyring_row_that_the_lock_does_not_pin_is_refused(self) -> None:
+        keyring = self.lock["arch_keyring"]
+        for key, value in (
+            ("version", "20261203-1"),
+            ("sha256", "5" * 64),
+            ("size", keyring["size"] + 1),
+        ):
+            with self.subTest(key=key):
+                shutil.rmtree(self.root, ignore_errors=True)
+                self.lock["arch_keyring"] = {**keyring, key: value}
+                with self.assertRaisesRegex(
+                    RuntimeError, "keyring package is not the one the lock pins"
+                ):
+                    self.list_packages()
+                self.assertFalse(self.tsv.exists())
+        self.assertEqual(self.package_requests(), [])
+
+    def test_the_list_is_refused_for_a_lock_that_is_not_valid(self) -> None:
+        self.lock["schema"] = 5
+        with self.assertRaisesRegex(RuntimeError, "another product"):
+            self.list_packages()
+        self.assertEqual(self.requested(), [])
+        self.assertFalse(self.root.exists())
+
+    def test_a_busy_cache_is_not_listed(self) -> None:
+        self.root.mkdir()
+        descriptor = os.open(self.root / ".prepare.lock", os.O_RDWR | os.O_CREAT, 0o644)
+        self.addCleanup(os.close, descriptor)
+        fcntl.flock(descriptor, fcntl.LOCK_SH)
+        with self.assertRaisesRegex(RuntimeError, "input cache is busy"):
+            self.list_packages()
+        self.assertEqual(self.requested(), [])
+
+
+class PrepareFlow(ArchiveCase):
+    """The preparation run itself, with the network and the root builder replaced."""
 
     def test_the_receipt_holds_the_digests_the_root_builder_recorded(self) -> None:
         self.prepare()
-        receipt = json.loads((self.root / "inputs.json").read_text())
-        recorded = {Path(entry["file"]).name: entry["sha256"] for entry in receipt["payloads"]}
+        receipt = self.receipt()
+        recorded = {Path(entry["file"]).name: entry for entry in receipt["payloads"]}
         for name in inputs.ROOT_FILES:
             self.assertEqual(
-                recorded[name], hashlib.sha256((self.root / name).read_bytes()).hexdigest()
+                recorded[name]["sha256"],
+                hashlib.sha256((self.root / name).read_bytes()).hexdigest(),
             )
+            self.assertEqual(recorded[name]["url"], f"prepared:arch-{self.lock['arch_snapshot']}")
         self.assertEqual(receipt["policy_sha256"], inputs.validate_lock(self.lock))
+        self.assertEqual({key: receipt[key] for key in self.lock}, self.lock)
+        self.assertEqual(
+            sorted(entry["component"] for entry in receipt["graphics_sources"]),
+            sorted(inputs.GRAPHICS_COMPONENTS),
+        )
+
+    def test_the_receipt_names_every_file_of_the_build_exactly_once(self) -> None:
+        self.prepare()
+        payloads = self.receipt()["payloads"]
+        names = [entry["file"] for entry in payloads]
+        expected = {
+            "packages.tsv",
+            self.wayland,
+            "arch/core.db",
+            "arch/extra.db",
+            *inputs.ROOT_FILES,
+            *(
+                self.file_of(name, suffix)
+                for name in ("glibc", "systemd", "bash", "cmake", "archlinux-keyring")
+                for suffix in ("", ".sig")
+            ),
+            *(f"host/{Path(entry['filename']).name}" for entry in self.lock["host_packages"]),
+        }
+        self.assertEqual(len(names), len(set(names)))
+        self.assertEqual(set(names), expected)
+        for entry in payloads:
+            self.assertEqual(
+                entry["sha256"],
+                hashlib.sha256((self.root / entry["file"]).read_bytes()).hexdigest(),
+                entry["file"],
+            )
+            self.assertFalse(Path(entry["file"]).is_absolute())
+
+    def test_every_file_is_requested_once_from_the_pinned_day(self) -> None:
+        self.prepare()
+        day = self.lock["arch_snapshot"]
+        repos = f"https://archive.archlinux.org/repos/{day}"
+        packages = {
+            "glibc": "core",
+            "systemd": "core",
+            "archlinux-keyring": "core",
+            "cmake": "extra",
+        }
+        expected = {
+            self.wayland_url,
+            f"{repos}/core/os/x86_64/core.db",
+            f"{repos}/extra/os/x86_64/extra.db",
+            # The epoch of bash's version is the colon of its file name, which the archive's URL spells %3A.
+            f"{repos}/core/os/x86_64/bash-1%3A5.3-2-x86_64.pkg.tar.zst",
+            f"{repos}/core/os/x86_64/bash-1%3A5.3-2-x86_64.pkg.tar.zst.sig",
+        }
+        for name, repository in packages.items():
+            filename = self.archive.packages[name].filename
+            expected |= {
+                f"{repos}/{repository}/os/x86_64/{filename}",
+                f"{repos}/{repository}/os/x86_64/{filename}.sig",
+            }
+        for entry in self.lock["host_packages"]:
+            expected.add(
+                f"https://snapshot.debian.org/archive/debian/{self.lock['debian_snapshot']}/{entry['filename']}"
+            )
+        self.assertEqual(sorted(self.requested()), sorted(expected))
+        self.assertTrue((self.root / "arch/packages/bash-1:5.3-2-x86_64.pkg.tar.zst").is_file())
+        urls = {entry["file"]: entry["url"] for entry in self.receipt()["payloads"]}
+        self.assertEqual(
+            urls["arch/packages/bash-1:5.3-2-x86_64.pkg.tar.zst"],
+            f"{repos}/core/os/x86_64/bash-1%3A5.3-2-x86_64.pkg.tar.zst",
+        )
+
+    def test_the_lists_come_first_and_the_package_list_is_written_before_any_package(self) -> None:
+        seen = []
+
+        def look(url: str) -> None:
+            if url in self.archive.package_urls() | self.archive.host_urls():
+                tsv = self.root / "packages.tsv"
+                seen.append(
+                    (tsv.read_text() if tsv.is_file() else None, set(self.archive.requested))
+                )
+
+        self.on_request = look
+        self.prepare()
+        written = (self.root / "packages.tsv").read_text()
+        self.assertEqual(
+            len(seen), 14
+        )  # five packages and their signatures, and the four host packages
+        self.assertEqual(len(self.package_requests()), 14)
+        for text, before in seen:
+            self.assertEqual(text, written)
+            self.assertTrue(set(self.archive.list_urls()) <= before)
+        self.assertEqual(self.requested()[:2], self.archive.list_urls())
+
+    def test_nothing_is_requested_or_fetched_before_the_lists_and_the_package_table(self) -> None:
+        self.prepare()
+        # No filter: every request and every graphics source fetch of the run, in the order they happened.
+        before_table = [event for event in self.trace if not event[2]]
+        self.assertEqual(
+            before_table, [("request", url, False) for url in self.archive.list_urls()]
+        )
+        self.assertEqual(
+            [url for kind, url, _ in self.trace[:2] if kind == "request"], self.archive.list_urls()
+        )
+        after_table = self.trace[len(before_table) :]
+        self.assertTrue(all(written for _, _, written in after_table))
+        self.assertEqual(
+            sorted(name for kind, name, _ in after_table if kind == "graphics"),
+            sorted(inputs.GRAPHICS_COMPONENTS),
+        )
+        requested = [url for kind, url, _ in after_table if kind == "request"]
+        self.assertIn(self.wayland_url, requested)
+        self.assertEqual(len(requested), 1 + len(self.package_requests()))
+        # The lists are the only Arch index that is read, and no index of the Debian archive is.
+        self.assertFalse([url for url in self.requested() if "/dists/" in url])
+
+    def test_a_clean_run_whose_lists_do_not_resolve_requests_no_graphics_input(self) -> None:
+        def bad_extra_list() -> None:
+            self.archive.replace_list("extra", [desc("other")])
+
+        def bad_keyring_row() -> None:
+            self.lock["arch_keyring"]["sha256"] = "5" * 64
+
+        def unsatisfiable_list() -> None:
+            (self.archive.package_lists / "base.txt").write_text("bash\nnosuchpackage\n")
+
+        cases = {
+            "a list that is not the lock's": (bad_extra_list, RuntimeError, "checksum differs"),
+            "a keyring the lock does not pin": (bad_keyring_row, RuntimeError, "keyring package"),
+            "a package list the lists cannot satisfy": (
+                unsatisfiable_list,
+                arch_repo.RepositoryError,
+                "no package nosuchpackage",
+            ),
+        }
+        for name, (damage, error, message) in cases.items():
+            with self.subTest(name):
+                shutil.rmtree(self.root, ignore_errors=True)
+                self.use_archive()
+                self.trace.clear()
+                self.graphics.clear()
+                damage()
+                with self.assertRaisesRegex(error, message):
+                    self.prepare()
+                self.assertEqual(self.graphics, [])
+                self.assertFalse([event for event in self.trace if event[0] == "graphics"])
+                self.assertNotIn(self.wayland_url, self.requested())
+                self.assertEqual(self.package_requests(), [])
+                self.assertFalse((self.root / "graphics-archives").exists())
+                self.assertFalse((self.root / "graphics-sources").exists())
+                self.assertFalse((self.root / "inputs.json").exists())
+
+    def test_an_offline_run_without_the_lists_reaches_no_graphics_input(self) -> None:
+        with (
+            mock.patch.object(
+                inputs.urllib.request, "urlopen", side_effect=AssertionError("requested")
+            ),
+            self.assertRaisesRegex(RuntimeError, "prepared payload is missing: .*core.db"),
+        ):
+            self.prepare("--offline")
+        self.assertEqual(self.trace, [])
+        self.assertEqual(self.builds, [])
+
+    def test_the_package_list_is_written_before_a_failed_download_too(self) -> None:
+        url = self.archive.url("core", self.archive.packages["glibc"].filename)
+        self.archive.contents[url] = b"not glibc"
+        with self.assertRaisesRegex(RuntimeError, "downloaded checksum differs: glibc"):
+            self.prepare()
+        self.assertTrue((self.root / "packages.tsv").is_file())
+        self.assertFalse((self.root / "inputs.json").exists())
 
     def test_wayland_protocols_is_fetched_once_and_recorded_from_the_manifest(self) -> None:
         self.prepare()
+        requests = list(self.requested())
         self.prepare()
-        receipt = json.loads((self.root / "inputs.json").read_text())
-        self.assertEqual(self.downloads, [self.archive_url])
+        receipt = self.receipt()
+        self.assertEqual(self.requested(), requests)
+        self.assertEqual(self.requested().count(self.wayland_url), 1)
         self.assertIn(
-            {"url": self.archive_url, "file": self.archive, "sha256": self.archive_digest},
+            {"url": self.wayland_url, "file": self.wayland, "sha256": self.wayland_digest},
             receipt["payloads"],
         )
-        self.assertEqual((self.root / self.archive).read_bytes(), self.archive_content)
+        self.assertEqual((self.root / self.wayland).read_bytes(), self.wayland_content)
 
     def test_wrong_wayland_protocols_bytes_never_take_the_pinned_name(self) -> None:
-        self.archive_content = b"not the pinned archive"
+        self.wayland_content = b"not the pinned archive"
         with self.assertRaisesRegex(RuntimeError, "downloaded checksum differs: wayland-protocols"):
             self.prepare()
-        self.assertEqual(list((self.root / self.archive).parent.iterdir()), [])
+        self.assertEqual(list((self.root / self.wayland).parent.iterdir()), [])
+        self.assertFalse((self.root / "inputs.json").exists())
+        self.assertEqual(self.package_requests(), [])
+
+    def test_a_package_whose_bytes_are_not_its_rows_never_takes_its_name(self) -> None:
+        url = self.archive.url("core", self.archive.packages["systemd"].filename)
+        self.archive.contents[url] = b"another package"
+        with self.assertRaisesRegex(RuntimeError, "downloaded checksum differs: systemd-259-1"):
+            self.prepare()
+        self.assertEqual(list((self.root / "arch/packages").glob("systemd-*")), [])
+        self.assertEqual(list((self.root / "arch/packages").glob(".download-*")), [])
+        self.assertFalse((self.root / "inputs.json").exists())
+        self.assertEqual(self.builds, [])
+
+    def test_a_package_of_another_size_than_its_row_never_takes_its_name(self) -> None:
+        self.use_archive(sizes={"bash": 5})
+        with self.assertRaisesRegex(RuntimeError, "size differs from the lock: bash-1:5.3-2"):
+            self.prepare()
+        self.assertEqual(list((self.root / "arch/packages").glob("bash-*")), [])
+        self.assertEqual(self.builds, [])
+
+    def test_a_signature_file_that_is_not_its_rows_never_takes_its_name(self) -> None:
+        url = self.archive.url("core", self.archive.packages["glibc"].filename + ".sig")
+        self.archive.contents[url] = b"another signature"
+        with self.assertRaisesRegex(
+            RuntimeError, "downloaded checksum differs: glibc-2.42-1-x86_64.pkg.tar.zst.sig"
+        ):
+            self.prepare()
+        self.assertEqual(list((self.root / "arch/packages").glob("glibc-*.sig")), [])
+        self.assertEqual(self.builds, [])
+
+    def test_a_host_package_that_is_not_the_locks_never_takes_its_name(self) -> None:
+        entry = self.lock["host_packages"][2]
+        self.archive.contents[lockfile.host_package_url(self.lock, entry)] = b"another package"
+        with self.assertRaisesRegex(RuntimeError, "downloaded checksum differs: libgpgme11t64"):
+            self.prepare()
+        self.assertEqual(list((self.root / "host").glob("libgpgme*")), [])
+        self.assertEqual(self.builds, [])
+
+    def test_a_host_package_of_another_size_than_the_lock_never_takes_its_name(self) -> None:
+        self.lock["host_packages"][1]["size"] += 1
+        with self.assertRaisesRegex(RuntimeError, "size differs from the lock: libalpm15"):
+            self.prepare()
+        self.assertEqual(list((self.root / "host").glob("libalpm*")), [])
+        self.assertEqual(self.builds, [])
+
+    def test_a_root_file_the_root_builder_did_not_leave_is_missing_and_never_fetched(self) -> None:
+        self.after_roots = lambda: (self.root / "builder.packages.tsv").unlink()
+        requests = len(self.requested())
+        with self.assertRaisesRegex(
+            RuntimeError, "prepared payload is missing: .*builder.packages.tsv"
+        ):
+            self.prepare()
+        self.assertFalse((self.root / "inputs.json").exists())
+        self.assertNotIn("prepared:", " ".join(self.requested()[requests:]))
+
+    def test_a_list_that_differs_from_the_lock_is_refused_before_any_package_is_fetched(
+        self,
+    ) -> None:
+        self.archive.replace_list("extra", [desc("cmake", depends=("glibc",))])
+        with self.assertRaisesRegex(RuntimeError, "downloaded checksum differs: extra.db"):
+            self.prepare()
+        self.assertEqual(self.package_requests(), [])
+        self.assertFalse((self.root / "packages.tsv").exists())
+
+    def test_a_keyring_row_that_the_lock_does_not_pin_is_refused_before_any_package_is_fetched(
+        self,
+    ) -> None:
+        self.lock["arch_keyring"]["sha256"] = "5" * 64
+        with self.assertRaisesRegex(RuntimeError, "keyring package is not the one the lock pins"):
+            self.prepare()
+        self.assertEqual(self.package_requests(), [])
+        self.assertFalse((self.root / "packages.tsv").exists())
+
+    def test_the_root_builder_is_given_what_the_lock_pins(self) -> None:
+        self.prepare()
+        (build,) = self.builds
+        self.assertEqual(build["root"], self.root)
+        self.assertEqual(build["policy"], inputs.validate_lock(self.lock))
+        year, month, day = map(int, self.lock["arch_snapshot"].split("/"))
+        self.assertEqual(
+            build["env"]["ARCH_VERIFY_TIME"],
+            str(calendar.timegm((year, month, day, 23, 59, 59, 0, 0, 0))),
+        )
+        self.assertEqual(
+            build["env"]["ARCH_VERIFY_TIME"], str(lockfile.arch_verify_time(self.lock))
+        )
+        self.assertEqual(
+            build["env"]["ARCH_MASTER_KEYS"], " ".join(self.lock["arch_keyring"]["master_keys"])
+        )
+        self.assertEqual(len(build["env"]["ARCH_MASTER_KEYS"].split()), 5)
+        self.assertEqual(build["env"]["PATH"], os.environ["PATH"])
+        self.assertTrue(build["holds_lock"], "the root builder keeps the cache lock")
+
+    def test_the_root_builder_installs_the_package_files_each_list_names(self) -> None:
+        self.prepare()
+        (build,) = self.builds
+        packages = self.archive.packages
+        file = lambda *names: sorted(packages[name].filename for name in names)  # noqa: E731
+        # first.txt names systemd; the closure adds glibc, which systemd needs.
+        self.assertEqual(sorted(build["lists"]["first"]), file("glibc", "systemd"))
+        self.assertEqual(sorted(build["lists"]["base"]), file("bash", "glibc", "systemd"))
+        self.assertEqual(
+            sorted(build["lists"]["builder"]), file("bash", "glibc", "systemd", "cmake")
+        )
+        self.assertEqual(build["packages_tsv"], (self.root / "packages.tsv").read_text())
+        self.assertNotIn(packages["archlinux-keyring"].filename, build["lists"]["builder"])
+
+    def pinned_host_arguments(self) -> list[str]:
+        return [
+            f"{entry['sha256']}:{Path(entry['filename']).name}"
+            for entry in self.lock["host_packages"]
+        ]
+
+    def test_the_root_builder_is_told_exactly_the_host_packages_the_lock_pins(self) -> None:
+        self.prepare()
+        (build,) = self.builds
+        self.assertEqual(build["host"], self.pinned_host_arguments())
+        self.assertEqual(len(build["host"]), 4)
+
+    def host_files(self) -> dict[str, bytes]:
+        return {path.name: path.read_bytes() for path in (self.root / "host").iterdir()}
+
+    def advance_the_debian_pin(self, content: bytes, *, serve: bool) -> dict:
+        """Move only the Debian pin of makepkg (the Arch day and the graphics sources stay); the entry it had."""
+        entry = self.lock["host_packages"][3]
+        earlier = dict(entry)
+        entry.update(
+            version="7.0.1-1",
+            filename="pool/main/p/pacman-package-manager/makepkg_7.0.1-1_amd64.deb",
+            sha256=sha(content),
+            size=len(content),
+        )
+        if serve:
+            self.archive.contents[lockfile.host_package_url(self.lock, entry)] = content
+        return earlier
+
+    def return_to_the_debian_pin(self, earlier: dict) -> None:
+        self.lock["host_packages"][3].clear()
+        self.lock["host_packages"][3].update(earlier)
+
+    def test_a_host_file_the_lock_does_not_name_stays_and_never_reaches_the_root_builder(
+        self,
+    ) -> None:
+        self.prepare()
+        pinned = self.host_files()
+        self.assertEqual(len(pinned), 4)
+        host = self.root / "host"
+        stale = {
+            "pacman-package-manager_9.9.9-1_amd64.deb": b"a later version",
+            "zzz_1_amd64.deb": b"a name that sorts last",
+            "notes.txt": b"no package",
+        }
+        for name, content in stale.items():
+            (host / name).write_bytes(content)
+        (host / "linked.deb").symlink_to(host / next(iter(pinned)))
+        (host / ".download-crash").mkdir()
+        self.builds.clear()
+        self.prepare()
+        self.assertEqual(
+            sorted(path.name for path in host.iterdir()),
+            sorted([*pinned, *stale, "linked.deb", ".download-crash"]),
+        )
+        (build,) = self.builds
+        self.assertEqual(build["host"], self.pinned_host_arguments())
+
+    def test_an_offline_run_for_a_debian_pin_the_cache_lacks_fails_and_deletes_nothing(
+        self,
+    ) -> None:
+        self.prepare()
+        cache = self.host_files()
+        requests = list(self.requested())
+        earlier = self.advance_the_debian_pin(b"a newer makepkg", serve=False)
+        self.builds.clear()
+        with self.assertRaisesRegex(RuntimeError, "prepared payload is missing: .*makepkg_7.0.1-1"):
+            self.prepare("--offline")
+        self.assertEqual(self.host_files(), cache)
+        self.assertEqual(self.builds, [])
+        self.assertEqual(self.requested(), requests)
+        # The pin the cache was prepared for still prepares offline, with every file it needs.
+        self.return_to_the_debian_pin(earlier)
+        self.prepare("--offline")
+        (build,) = self.builds
+        self.assertEqual(build["host"], self.pinned_host_arguments())
+        self.assertEqual(self.host_files(), cache)
+        self.assertEqual(self.requested(), requests)
+
+    def test_a_cache_with_two_debian_pins_rebuilds_the_roots_from_the_pin_it_is_asked_for(
+        self,
+    ) -> None:
+        self.prepare()
+        earlier = self.advance_the_debian_pin(b"a newer makepkg", serve=True)
+        self.prepare()
+        (first, second) = self.builds
+        self.assertNotEqual(first["host"], second["host"])
+        both = self.host_files()
+        self.assertEqual(len(both), 5)
+        self.return_to_the_debian_pin(earlier)
+        self.builds.clear()
+        self.prepare("--offline")
+        (build,) = self.builds
+        self.assertEqual(build["host"], self.pinned_host_arguments())
+        self.assertEqual(len(build["host"]), 4)
+        self.assertEqual(self.host_files(), both)
+
+    def test_the_first_transaction_must_be_part_of_the_base_root(self) -> None:
+        (self.archive.package_lists / "first.txt").write_text("cmake\n")
+        with self.assertRaisesRegex(
+            RuntimeError, "packages/first.txt needs packages the base root does not hold"
+        ):
+            self.prepare()
+        self.assertEqual(self.builds, [])
+        self.assertFalse((self.root / "inputs.json").exists())
+        (self.archive.package_lists / "first.txt").write_text("nosuchpackage\n")
+        with self.assertRaisesRegex(arch_repo.RepositoryError, "no package nosuchpackage"):
+            self.prepare()
+
+    def test_a_package_list_the_lists_cannot_satisfy_fetches_no_package(self) -> None:
+        (self.archive.package_lists / "builder.txt").write_text("nosuchpackage\n")
+        with self.assertRaisesRegex(arch_repo.RepositoryError, "no package nosuchpackage"):
+            self.prepare()
+        self.assertEqual(self.package_requests(), [])
+        self.assertEqual(self.builds, [])
+
+    def test_an_offline_rebuild_from_a_complete_cache_makes_no_request(self) -> None:
+        self.prepare()
+        first = self.receipt()
+        for name in (
+            *inputs.ROOT_FILES,
+            "inputs.json",
+            ".roots-sums",
+            ".roots-policy",
+            "base.pkgs",
+            "builder.pkgs",
+            "first.pkgs",
+        ):
+            (self.root / name).unlink()
+        self.graphics.clear()
+        with mock.patch.object(
+            inputs.urllib.request, "urlopen", side_effect=AssertionError("requested")
+        ):
+            self.prepare("--offline")
+        self.assertEqual(self.receipt(), first)
+        self.assertEqual(len(self.builds), 2)
+        self.assertEqual({fetch for _, fetch in self.graphics}, {False})
+        self.assertEqual(
+            sorted(component for component, _ in self.graphics), sorted(inputs.GRAPHICS_COMPONENTS)
+        )
+        self.assertEqual(self.builds[1]["lists"], self.builds[0]["lists"])
+
+    def test_an_offline_run_without_an_input_fails_and_requests_nothing(self) -> None:
+        self.prepare()
+        requests = list(self.requested())
+        inputs_needed = [
+            self.wayland,
+            "arch/core.db",
+            "arch/extra.db",
+            self.file_of("glibc"),
+            self.file_of("systemd", ".sig"),
+            self.file_of("archlinux-keyring"),
+            self.file_of("cmake"),
+            "host/libalpm15_15.0.0-1+b1_amd64.deb",
+        ]
+        for file in inputs_needed:
+            with self.subTest(file=file):
+                path = self.root / file
+                original = path.read_bytes()
+                path.unlink()
+                with (
+                    mock.patch.object(
+                        inputs.urllib.request, "urlopen", side_effect=AssertionError("requested")
+                    ),
+                    self.assertRaisesRegex(
+                        RuntimeError, f"prepared payload is missing: .*{re.escape(path.name)}"
+                    ),
+                ):
+                    self.prepare("--offline")
+                path.write_bytes(original)
+        self.assertEqual(self.requested(), requests)
+        # The same cache is complete again, and the same run goes through.
+        self.prepare("--offline")
+
+    def test_an_offline_run_never_creates_a_cache(self) -> None:
+        with (
+            mock.patch.object(
+                inputs.urllib.request, "urlopen", side_effect=AssertionError("requested")
+            ),
+            self.assertRaisesRegex(RuntimeError, "prepared payload is missing"),
+        ):
+            self.prepare("--offline")
+        self.assertEqual(self.builds, [])
         self.assertFalse((self.root / "inputs.json").exists())
 
-    def test_the_builder_receives_the_pin_for_each_apt_index(self) -> None:
+    def test_the_receipt_is_written_only_after_the_roots_are_made(self) -> None:
+        def look() -> None:
+            self.assertFalse((self.root / "inputs.json").exists())
+
+        self.after_roots = look
         self.prepare()
-        rows = dict(line.split("  ")[::-1] for line in self.builder_index_sums.splitlines())
-        self.assertEqual(
-            rows,
-            {
-                f"snapshot.debian.org_archive_debian_{self.lock['debian_snapshot']}_dists_trixie_InRelease": self.lock[
-                    "debian_inrelease_sha256"
-                ]["trixie"],
-                f"snapshot.debian.org_archive_debian_{self.lock['debian_snapshot']}_dists_trixie-updates_InRelease": self.lock[
-                    "debian_inrelease_sha256"
-                ]["trixie-updates"],
-                f"snapshot.debian.org_archive_debian_{self.lock['debian_snapshot']}_dists_trixie-backports_InRelease": self.lock[
-                    "debian_inrelease_sha256"
-                ]["trixie-backports"],
-                f"snapshot.debian.org_archive_debian-security_{self.lock['debian_security_snapshot']}_dists_trixie-security_InRelease": self.lock[
-                    "debian_inrelease_sha256"
-                ]["trixie-security"],
-            },
-        )
+        self.assertTrue((self.root / "inputs.json").is_file())
 
-    def test_a_rejected_lock_leaves_the_cached_checksums_and_links_intact(self) -> None:
-        cache = self.root / "debian-inrelease.sha256"
-        receipt = self.root / "inputs.json"
-        original_sha256 = lockfile.sha256_file
+    def test_a_lock_that_changes_the_policy_is_rejected_by_the_root_builder_and_the_cache_stays(
+        self,
+    ) -> None:
+        self.prepare()
+        kept = {
+            name: (self.root / name).read_bytes()
+            for name in (*inputs.ROOT_FILES, "inputs.json", ".roots-sums", ".roots-policy")
+        }
+        policy = inputs.validate_lock(self.lock)
+        self.assertEqual((self.root / ".roots-policy").read_text().strip(), policy)
+        snapshot = self.lock["debian_snapshot"]
+        # Another valid snapshot of the Debian host packages: the lock, and so the policy, differ.
+        self.lock["debian_snapshot"] = "20261126T023159Z"
 
-        def fixture_sha256(path):
-            if path == inputs.HERE / "sources.json":
-                return hashlib.sha256(json.dumps(self.lock).encode()).hexdigest()
-            return original_sha256(path)
-
-        resolver = self.directory / "no-nameserver"
-        resolver.touch()
-
-        def check_real_policy(command, *, check, pass_fds):
-            # A missing nameserver prevents any sudo call if the policy is accepted.
-            return self.run_subprocess(
-                [*command, str(resolver)],
+        def real_script(command, check=False, pass_fds=(), env=None):
+            return REAL_SUBPROCESS_RUN(
+                command,
                 check=check,
                 capture_output=True,
                 pass_fds=pass_fds,
+                env=env,
                 text=True,
-                timeout=10,
+                timeout=30,
             )
 
-        with mock.patch.object(lockfile, "sha256_file", fixture_sha256):
-            self.prepare()
-            old_sums = cache.read_bytes()
-            old_receipt = receipt.read_bytes()
-            hard_link = self.directory / "retained-hard-link"
-            hard_link.hardlink_to(cache)
-            symlink_target = self.directory / "retained-symlink-target"
-            symlink_target.write_bytes(old_sums)
-            self.lock["debian_inrelease_sha256"]["trixie-updates"] = "4" * 64
+        with mock.patch.object(inputs.subprocess, "run", real_script):
+            with self.assertRaises(subprocess.CalledProcessError) as rejected:
+                self.prepare()
+        self.assertIn("the prepared roots belong to another lock", rejected.exception.stderr)
+        self.assertNotEqual(inputs.validate_lock(self.lock), policy)
+        self.assertEqual({name: (self.root / name).read_bytes() for name in kept}, kept)
+        self.assertEqual(list(self.root.glob(".download-*")), [])
+        # The lock that made the roots goes through, and the receipt is the one it made.
+        self.lock["debian_snapshot"] = snapshot
+        self.prepare()
+        self.assertEqual(self.receipt()["policy_sha256"], policy)
 
-            with mock.patch.object(inputs.subprocess, "run", check_real_policy):
-                for linked in (False, True):
-                    with self.subTest(cache_is_symlink=linked):
-                        if linked:
-                            cache.unlink()
-                            cache.symlink_to(symlink_target)
-                        with self.assertRaises(subprocess.CalledProcessError) as rejected:
-                            self.prepare()
-                        self.assertIn(
-                            "the prepared roots belong to another lock", rejected.exception.stderr
-                        )
-                        self.assertEqual(receipt.read_bytes(), old_receipt)
-                        for path in (cache, hard_link, symlink_target):
-                            self.assertEqual(path.read_bytes(), old_sums)
-                        self.assertEqual(cache.is_symlink(), linked)
-                        self.assertEqual(list(self.root.glob(".inrelease-*")), [])
-
-            for name in inputs.ROOT_FILES:
-                (self.root / name).unlink()
-
-            def check_before_publish():
-                self.assertTrue(cache.is_symlink())
-                self.assertEqual(cache.read_bytes(), old_sums)
-
-            self.after_roots = check_before_publish
-            self.prepare()
-        self.assertFalse(cache.is_symlink())
-        self.assertEqual(cache.read_text(), self.builder_index_sums)
-        self.assertNotEqual(cache.read_bytes(), old_sums)
-        self.assertEqual(hard_link.read_bytes(), old_sums)
-        self.assertEqual(symlink_target.read_bytes(), old_sums)
-        self.assertEqual(list(self.root.glob(".inrelease-*")), [])
-
-    def check_concurrent_preparation(self, *, before_checksum_rename: bool) -> None:
+    def check_concurrent_preparation(self, *, pause: str) -> None:
         self.root.mkdir()
         alias = self.directory / "cache-alias"
         alias.symlink_to(self.root, target_is_directory=True)
         first = self.lock
         second = json.loads(json.dumps(first))
         second["debian_snapshot"] = "20261126T023159Z"
-        second["debian_inrelease_sha256"]["trixie-updates"] = "4" * 64
         request = local()
-        original_sha = lockfile.sha256_file
         original_read_sums = inputs.read_root_sums
-        original_replace = Path.replace
+        original_write_text = Path.write_text
         first_base_ready = Event()
         second_checked_cache = Event()
-        first_at_publication = Event()
+        first_at_pause = Event()
         finish_first_roots = Event()
         finish_second_roots = Event()
-        finish_publication = Event()
+        finish_pause = Event()
 
         def await_step(event: Event, description: str) -> None:
             self.assertTrue(event.wait(12), description)
 
-        def fixture_sha(path):
+        def sha256_file(path):
             if path == inputs.HERE / "sources.json":
                 return hashlib.sha256(json.dumps(request.lock).encode()).hexdigest()
-            return original_sha(path)
+            return REAL_SHA256_FILE(path)
 
         def run(lock, root, *flags):
             request.lock = lock
@@ -3242,7 +7155,7 @@ class PrepareFlow(unittest.TestCase):
                 if lock is second and not flags:
                     second_checked_cache.set()
 
-        def prepare_roots(command, *, check, pass_fds):
+        def prepare_roots(command, *, check=False, pass_fds=(), env=None):
             # Model the builder's policy check, which only rejects a different
             # policy once both archives exist. Pause A with only its base present.
             base = self.root / "base.tar.zst"
@@ -3256,32 +7169,28 @@ class PrepareFlow(unittest.TestCase):
             else:
                 second_checked_cache.set()
                 await_step(finish_second_roots, "waiting to finish second roots")
-            self.prepare_base(command, check=check, pass_fds=pass_fds)
+            self.prepare_base(command, check=check, pass_fds=pass_fds, env=env)
 
-        def pause_first_publication() -> None:
-            first_at_publication.set()
-            await_step(finish_publication, "waiting to publish the first cache")
+        def pause_first() -> None:
+            first_at_pause.set()
+            await_step(finish_pause, "waiting to publish the first cache")
 
         def read_sums(root):
-            if not before_checksum_rename and request.lock is first:
-                pause_first_publication()
+            if pause == "sums" and request.lock is first:
+                pause_first()
             return original_read_sums(root)
 
-        def replace(path, target):
-            if (
-                before_checksum_rename
-                and path.name == "debian-inrelease.sha256"
-                and request.lock is first
-            ):
-                pause_first_publication()
-            return original_replace(path, target)
+        def write_text(path, *arguments, **keywords):
+            if pause == "receipt" and path.name == "inputs.json" and request.lock is first:
+                pause_first()
+            return original_write_text(path, *arguments, **keywords)
 
         with (
             mock.patch.object(lockfile, "read_lock", lambda: request.lock),
-            mock.patch.object(lockfile, "sha256_file", fixture_sha),
+            mock.patch.object(lockfile, "sha256_file", sha256_file),
             mock.patch.object(inputs.subprocess, "run", prepare_roots),
             mock.patch.object(inputs, "read_root_sums", read_sums),
-            mock.patch.object(Path, "replace", replace),
+            mock.patch.object(Path, "write_text", write_text),
             ThreadPoolExecutor(max_workers=2) as pool,
         ):
             try:
@@ -3290,30 +7199,24 @@ class PrepareFlow(unittest.TestCase):
                 second_result = pool.submit(run, second, alias)
                 await_step(second_checked_cache, "waiting for the second cache check")
                 finish_first_roots.set()
-                await_step(first_at_publication, "waiting for the first publication to pause")
-                if before_checksum_rename:
-                    during_publication = run(first, alias, "--verify")
+                await_step(first_at_pause, "waiting for the first publication to pause")
+                during_publication = run(first, alias, "--verify")
                 finish_second_roots.set()
                 contender_error = second_result.result(timeout=12)
-                finish_publication.set()
+                finish_pause.set()
                 self.assertIsNone(first_result.result(timeout=12))
             finally:
                 finish_first_roots.set()
                 finish_second_roots.set()
-                finish_publication.set()
+                finish_pause.set()
 
             request.lock = first
             policy = inputs.validate_lock(first)
             receipt = json.loads((self.root / "inputs.json").read_text())
-            sums = self.root / "debian-inrelease.sha256"
             self.assertEqual(
-                (
-                    receipt["policy_sha256"],
-                    (self.root / ".roots-policy").read_text().strip(),
-                    original_sha(sums),
-                ),
-                (policy, policy, hashlib.sha256(inputs.inrelease_sums(first).encode()).hexdigest()),
-                "receipt, roots policy and checksum record must all belong to the first lock",
+                (receipt["policy_sha256"], (self.root / ".roots-policy").read_text().strip()),
+                (policy, policy),
+                "receipt and roots policy must both belong to the first lock",
             )
             self.assertEqual(
                 {key: receipt[key] for key in first}, first, "receipt contains the wrong lock"
@@ -3323,14 +7226,13 @@ class PrepareFlow(unittest.TestCase):
             self.assertIsNone(run(first, self.root, "--verify"))
             self.assertIn("prepared input identities differ", run(second, alias, "--verify"))
             self.assertIn("input cache is busy", contender_error or "")
-            if before_checksum_rename:
-                self.assertIn("input cache is busy", during_publication or "")
+            self.assertIn("input cache is busy", during_publication or "")
 
     def test_concurrent_preparation_cannot_mix_roots_before_receipting(self) -> None:
-        self.check_concurrent_preparation(before_checksum_rename=False)
+        self.check_concurrent_preparation(pause="sums")
 
-    def test_concurrent_preparation_cannot_mix_checksums_before_rename(self) -> None:
-        self.check_concurrent_preparation(before_checksum_rename=True)
+    def test_concurrent_preparation_cannot_publish_a_receipt_beside_another_lock(self) -> None:
+        self.check_concurrent_preparation(pause="receipt")
 
     def test_a_root_archive_changed_after_its_digest_was_recorded_is_not_receipted(self) -> None:
         self.after_roots = lambda: (self.root / "base.tar.zst").write_text("replaced")
@@ -3343,6 +7245,23 @@ class PrepareFlow(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "no recorded digests"):
             self.prepare()
         self.assertFalse((self.root / "inputs.json").exists())
+
+    def test_a_native_x86_64_linux_host_with_its_tools_is_required_to_prepare(self) -> None:
+        with mock.patch.object(inputs.platform, "system", lambda: "Darwin"):
+            with self.assertRaisesRegex(RuntimeError, "requires native x86-64 Linux"):
+                self.prepare()
+        with mock.patch.object(inputs.platform, "machine", lambda: "arm64"):
+            with self.assertRaisesRegex(RuntimeError, "requires native x86-64 Linux"):
+                self.prepare()
+        with mock.patch.object(
+            inputs.shutil, "which", lambda name: None if name == "dpkg-deb" else "/bin/true"
+        ):
+            with self.assertRaisesRegex(RuntimeError, "the build host lacks: dpkg-deb"):
+                self.prepare()
+        self.assertEqual(self.requested(), [])
+        # Listing and verifying need none of it.
+        with mock.patch.object(inputs.platform, "system", lambda: "Darwin"):
+            self.prepare("--list-packages", str(self.directory / "list.tsv"))
 
 
 class GraphicsSource(unittest.TestCase):
@@ -3422,6 +7341,342 @@ class GraphicsSource(unittest.TestCase):
             )
 
 
+def write_needing(path: Path, *needed: str) -> None:
+    """An x86-64 ELF shared object whose dynamic section needs the given sonames, as `readelf -d` shows them."""
+    names, offsets = b"\0", []
+    for name in needed:
+        offsets.append(len(names))
+        names += name.encode() + b"\0"
+    program, dynamic_size = 64, 16 * (len(needed) + 2)
+    dynamic_at, base = program + 2 * 56, 0x400000
+    strtab_at = dynamic_at + dynamic_size
+    total = strtab_at + len(names)
+    header = bytearray(64)
+    header[:6] = b"\x7fELF\x02\x01"
+    header[16:20] = struct.pack("<HH", 3, AMD64)
+    struct.pack_into("<Q", header, 32, program)
+    struct.pack_into("<HHH", header, 54, 56, 2, 0)
+    load = struct.pack("<IIQQQQQQ", 1, 5, 0, base, base, total, total, 0x1000)
+    dyn = struct.pack(
+        "<IIQQQQQQ",
+        2,
+        6,
+        dynamic_at,
+        base + dynamic_at,
+        base + dynamic_at,
+        dynamic_size,
+        dynamic_size,
+        8,
+    )
+    entries = b"".join(struct.pack("<qQ", 1, offset) for offset in offsets)
+    entries += struct.pack("<qQ", 5, base + strtab_at) + struct.pack("<qQ", 0, 0)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(bytes(header) + load + dyn + entries + names)
+
+
+class Omitted(unittest.TestCase):
+    """What the image leaves out of its packages: the list, its removal and the audit that nothing is left."""
+
+    HEADER = omitted.HEADER + "\n"
+
+    def setUp(self) -> None:
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = self.directory / "root"
+        self.list = self.directory / "omitted.tsv"
+        self.rows = [
+            "package\tleaver\tleaver\t2-1\ta reason",
+            "file\tusr/lib/stayer/plugin.so\tstayer\t1:3-1\tneeds leaver",
+            "library\tlibleave.so.2\tleaver\t2-1\tleft out with its package",
+        ]
+        write(self.list, "# a comment\n" + self.HEADER + "".join(row + "\n" for row in self.rows))
+        write_package(
+            self.root,
+            "leaver",
+            "2-1",
+            [
+                "usr/lib/libleave.so.2",
+                "usr/lib/leave/data",
+                "usr/share/shared/leaver.txt",
+                "usr/bin/leave-link",
+            ],
+        )
+        write(self.root / "usr/lib/libleave.so.2", "x")
+        write(self.root / "usr/lib/leave/data", "x")
+        write(self.root / "usr/share/shared/leaver.txt", "x")
+        (self.root / "usr/bin").mkdir(parents=True, exist_ok=True)
+        (self.root / "usr/bin/leave-link").symlink_to("../lib/libleave.so.2")
+        write_package(
+            self.root,
+            "stayer",
+            "1:3-1",
+            ["usr/lib/stayer/plugin.so", "usr/share/shared/stayer.txt", "usr/share/stayer.desktop"],
+        )
+        write_needing(self.root / "usr/lib/stayer/plugin.so", "libleave.so.2", "libc.so.6")
+        write(self.root / "usr/share/shared/stayer.txt", "x")
+        write(self.root / "usr/share/stayer.desktop", "x")
+
+    def installed(self):
+        return licences.installed_database(self.root)
+
+    def read(self, *rows: str, header: str | None = None) -> list:
+        write(self.list, (header or self.HEADER) + "".join(row + "\n" for row in rows))
+        return omitted.read(self.list)
+
+    def test_the_tracked_list_is_read_and_names_the_four_packages_with_their_plug_ins(self) -> None:
+        entries = omitted.read()
+        self.assertEqual(
+            omitted.package_names(entries),
+            ["kdsoap-ws-discovery-client", "libfdk-aac", "ripgrep", "ripgrep-all"],
+        )
+        by_kind = {kind: [e.name for e in entries if e.kind == kind] for kind in omitted.KINDS}
+        self.assertIn("usr/lib/qt6/plugins/kf6/kio/smb.so", by_kind["file"])
+        self.assertIn("usr/lib/spa-0.2/bluez5/libspa-codec-bluez5-aac.so", by_kind["file"])
+        self.assertEqual(by_kind["library"], ["libKDSoapWSDiscoveryClient.so.0", "libfdk-aac.so.2"])
+        self.assertTrue(all(entry.reason for entry in entries))
+
+    def test_a_malformed_list_is_refused(self) -> None:
+        good = self.rows[0]
+        cases = {
+            "a wrong header": ([good], "kind\tname\tpackage\tversion\n"),
+            "a short row": (["package\tleaver\tleaver\t2-1"], None),
+            "an empty reason": (["package\tleaver\tleaver\t2-1\t"], None),
+            "an unknown kind": (["unit\tleaver\tleaver\t2-1\tr"], None),
+            "a package row naming another package": (["package\tleaver\tother\t2-1\tr"], None),
+            "an invalid package name": (["package\tLeaver\tLeaver\t2-1\tr"], None),
+            "a version with a space": (["package\tleaver\tleaver\t2 1\tr"], None),
+            "an absolute file": (["file\t/usr/lib/x\tstayer\t1-1\tr"], None),
+            "a file with a parent step": (["file\tusr/../x\tstayer\t1-1\tr"], None),
+            "a file that is a directory": (["file\tusr/lib/\tstayer\t1-1\tr"], None),
+            "a library that is a path": (
+                ["package\tleaver\tleaver\t2-1\tr", "library\tusr/lib/libx.so.2\tleaver\t2-1\tr"],
+                None,
+            ),
+            "a library that is not a soname": (
+                ["package\tleaver\tleaver\t2-1\tr", "library\tlibleave\tleaver\t2-1\tr"],
+                None,
+            ),
+            "a library of a package that stays": (["library\tlibx.so.1\tstayer\t1-1\tr"], None),
+            "a library at another version": (
+                ["package\tleaver\tleaver\t2-1\tr", "library\tlibx.so.1\tleaver\t3-1\tr"],
+                None,
+            ),
+            "a file of an omitted package": (
+                ["package\tleaver\tleaver\t2-1\tr", "file\tusr/lib/x\tleaver\t2-1\tr"],
+                None,
+            ),
+            "rows out of order": (["package\tzed\tzed\t1-1\tr", "package\tabc\tabc\t1-1\tr"], None),
+            "a row twice": ([good, good], None),
+            "kinds out of order": (
+                ["library\tlibx.so.1\tleaver\t2-1\tr", "package\tleaver\tleaver\t2-1\tr"],
+                None,
+            ),
+        }
+        self.assertEqual(len(self.read(good)), 1)
+        for name, (rows, header) in cases.items():
+            with self.subTest(name):
+                with self.assertRaises(ValueError):
+                    self.read(*rows, header=header)
+        write(self.list, "")
+        with self.assertRaises(ValueError):
+            omitted.read(self.list)
+
+    def test_the_pins_must_hold_for_the_root(self) -> None:
+        entries = self.read(*self.rows)
+        omitted.check_pins(self.installed(), entries)
+        cases = {
+            "the package moved past its pin": ("leaver", "leaver-2-1", "2-2", "leaver"),
+            "the owner of a file moved": ("stayer", "stayer-1:3-1", "1:4-1", "stayer"),
+        }
+        for name, (package, directory, version, expect) in cases.items():
+            with self.subTest(name):
+                root = self.directory / f"moved-{package}"
+                shutil.copytree(self.root, root, symlinks=True)
+                database = root / "var/lib/pacman/local"
+                (database / directory).rename(database / f"{package}-{version}")
+                desc = database / f"{package}-{version}/desc"
+                desc.write_text(desc.read_text().replace(directory.split("-", 1)[1], version))
+                with self.assertRaisesRegex(
+                    ValueError, f"{expect} .*{re.escape(directory.split('-', 1)[1])}"
+                ):
+                    omitted.check_pins(licences.installed_database(root), entries)
+        for name, rows, text in (
+            (
+                "a package that is not installed",
+                ["package\tmissing\tmissing\t1-1\tr"],
+                "missing 1-1",
+            ),
+            (
+                "a file its owner does not list",
+                ["file\tusr/lib/other.so\tstayer\t1:3-1\tr"],
+                "not a file of stayer",
+            ),
+            (
+                "a library its package does not provide",
+                [self.rows[0], "library\tlibother.so.1\tleaver\t2-1\tr"],
+                "not a library of leaver",
+            ),
+        ):
+            with self.subTest(name):
+                with self.assertRaisesRegex(ValueError, text):
+                    omitted.check_pins(self.installed(), self.read(*rows))
+
+    def test_apply_removes_the_package_its_files_and_the_file_row_and_nothing_else(self) -> None:
+        entries = self.read(*self.rows)
+        before = {package.name: package for package in self.installed()}
+        omitted.apply(self.root, self.installed(), entries)
+        root = self.root
+        for gone in (
+            "usr/lib/libleave.so.2",
+            "usr/lib/leave",
+            "usr/share/shared/leaver.txt",
+            "usr/lib/stayer/plugin.so",
+            "var/lib/pacman/local/leaver-2-1",
+        ):
+            self.assertFalse(os.path.lexists(root / gone), gone)
+        self.assertFalse((root / "usr/bin/leave-link").is_symlink())
+        # What the other package owns stays, with the directory both listed and its own database entry.
+        for kept in (
+            "usr/share/shared/stayer.txt",
+            "usr/share/stayer.desktop",
+            "usr/lib/stayer",
+            "usr/share/shared",
+        ):
+            self.assertTrue(os.path.lexists(root / kept), kept)
+        after = {package.name: package for package in self.installed()}
+        self.assertEqual(sorted(after), ["stayer"])
+        self.assertEqual(after["stayer"], before["stayer"])
+        with self.assertRaisesRegex(ValueError, "leaver 2-1: not installed"):
+            omitted.apply(self.root, self.installed(), entries)
+
+    def test_apply_keeps_a_directory_that_holds_what_no_listed_file_is_or_that_another_package_lists(
+        self,
+    ) -> None:
+        write(self.root / "usr/lib/leave/unlisted", "x")
+        omitted.apply(self.root, self.installed(), self.read(self.rows[0]))
+        self.assertFalse((self.root / "usr/lib/leave/data").exists())
+        self.assertEqual((self.root / "usr/lib/leave/unlisted").read_text(), "x")
+        self.assertTrue((self.root / "usr/share/shared").is_dir())
+
+    def test_apply_keeps_an_empty_directory_another_package_lists_and_removes_one_only_it_lists(
+        self,
+    ) -> None:
+        for package, directory in (
+            ("leaver-2-1", "usr/share/common/"),
+            ("stayer-1:3-1", "usr/share/common/"),
+        ):
+            files = self.root / "var/lib/pacman/local" / package / "files"
+            files.write_text(files.read_text() + directory + "\n")
+        files = self.root / "var/lib/pacman/local/leaver-2-1/files"
+        files.write_text(files.read_text() + "usr/share/only-leaver/\n")
+        (self.root / "usr/share/common").mkdir()
+        (self.root / "usr/share/only-leaver").mkdir()
+        omitted.apply(self.root, self.installed(), self.read(self.rows[0]))
+        self.assertTrue((self.root / "usr/share/common").is_dir())
+        self.assertFalse((self.root / "usr/share/only-leaver").exists())
+
+    def test_apply_does_not_follow_a_listed_path_out_of_the_image(self) -> None:
+        outside = self.directory / "outside"
+        write(outside / "victim", "keep")
+        (self.root / "usr/escape").symlink_to(outside)
+        add = self.root / "var/lib/pacman/local/leaver-2-1/files"
+        add.write_text(add.read_text() + "usr/escape/victim\n")
+        with self.assertRaisesRegex(ValueError, "leaves the image"):
+            omitted.apply(self.root, self.installed(), self.read(self.rows[0]))
+        self.assertEqual((outside / "victim").read_text(), "keep")
+
+    def test_a_file_row_whose_file_is_absent_is_refused(self) -> None:
+        (self.root / "usr/lib/stayer/plugin.so").unlink()
+        with self.assertRaisesRegex(ValueError, "the file is not in the root"):
+            omitted.apply(self.root, self.installed(), self.read(*self.rows))
+
+    def test_needed_reads_what_readelf_shows(self) -> None:
+        path = self.directory / "libx.so"
+        write_needing(path, "libfdk-aac.so.2", "libc.so.6", "libm.so.6")
+        self.assertEqual(omitted.needed(path), ["libfdk-aac.so.2", "libc.so.6", "libm.so.6"])
+        write_needing(path)
+        self.assertEqual(omitted.needed(path), [])
+        for name, data in (
+            (
+                "a text file",
+                b"not an ELF file at all, and long enough to be read as a header.....................",
+            ),
+            ("a short file", b"\x7fELF"),
+            ("an empty file", b""),
+            ("an ELF without program headers", bytes(bytearray(b"\x7fELF\x02\x01") + bytes(58))),
+        ):
+            with self.subTest(name):
+                path.write_bytes(data)
+                self.assertEqual(omitted.needed(path), [])
+        write_needing(path, "libfdk-aac.so.2")
+        path.write_bytes(path.read_bytes()[:-8])
+        with self.assertRaisesRegex(ValueError, "unreadable dynamic section"):
+            omitted.needed(path)
+
+    def test_the_audit_refuses_what_is_left_of_what_the_image_leaves_out(self) -> None:
+        entries = self.read(*self.rows)
+        observed = ["usr/lib/stayer/plugin.so"]
+        with self.assertRaisesRegex(
+            ValueError, "leaver is installed.*plugin.so is in the image.*needs libleave.so.2"
+        ):
+            omitted.check_tree(self.root, self.installed(), entries, observed)
+        omitted.apply(self.root, self.installed(), entries)
+        omitted.check_tree(self.root, self.installed(), entries, [])
+        write_needing(self.root / "usr/lib/other.so", "libc.so.6", "libleave.so.2")
+        with self.assertRaisesRegex(
+            ValueError, "usr/lib/other.so needs libleave.so.2, which leaver provided"
+        ):
+            omitted.check_tree(self.root, self.installed(), entries, ["usr/lib/other.so"])
+        write_needing(self.root / "usr/lib/other.so", "libc.so.6")
+        omitted.check_tree(self.root, self.installed(), entries, ["usr/lib/other.so"])
+
+    def test_the_image_audit_reads_the_tracked_list(self) -> None:
+        self.root = self.directory / "image"
+        build_image(self.root)
+        fake_owners(self)
+        fake_modes(self)
+        image.inventory(self.root)
+        write_package(self.root, "stray", "1-1", ["usr/lib/stray.so"])
+        write_needing(self.root / "usr/lib/stray.so", "libfdk-aac.so.2")
+        with self.assertRaisesRegex(
+            RuntimeError, "stray.so needs libfdk-aac.so.2, which libfdk-aac provided"
+        ):
+            image.inventory(self.root)
+        write_needing(self.root / "usr/lib/stray.so", "libKDSoapWSDiscoveryClient.so.0")
+        with self.assertRaisesRegex(RuntimeError, "needs libKDSoapWSDiscoveryClient.so.0"):
+            image.inventory(self.root)
+        write_needing(self.root / "usr/lib/stray.so", "libc.so.6")
+        image.inventory(self.root)
+        write_package(self.root, "ripgrep-all", "0.10.10-3", ["usr/bin/rga"])
+        with self.assertRaisesRegex(RuntimeError, "ripgrep-all is installed"):
+            image.inventory(self.root)
+
+    def test_the_licence_inventory_refuses_a_package_inventory_that_names_an_omitted_package(
+        self,
+    ) -> None:
+        packages, rows = self.directory / "packages.tsv", self.directory / "licences.tsv"
+        header = "package\tversion\tarchitecture\n"
+        write(rows, "package\tversion\tarchitecture\tlicences\tnotice_sha256\n")
+        write(packages, header + "libfdk-aac\t3.0.0-1\tx86_64\n")
+        with self.assertRaisesRegex(ValueError, "leaves out: libfdk-aac"):
+            licences.verify_inventory(
+                packages, rows, self.directory / "none.tar.gz", {}, reviewed={}
+            )
+        write(packages, header + "ripgrep\t15.2.0-1\tx86_64\nbash\t5-1\tx86_64\n")
+        with self.assertRaisesRegex(ValueError, "leaves out: ripgrep"):
+            licences.verify_inventory(
+                packages, rows, self.directory / "none.tar.gz", {}, reviewed={}
+            )
+
+    def test_the_build_removes_what_is_left_out_before_it_reads_the_root(self) -> None:
+        build = (ROOT / PRODUCER / "build.sh").read_text()
+        applied = build.index('python3 -B "$here/omitted.py" --root "$root" --apply')
+        self.assertLess(build.index('-xf "$inputs/base.tar.zst" -C "$root"'), applied)
+        self.assertLess(applied, build.index('cp -a --no-preserve=ownership "$here/overlay/."'))
+        self.assertLess(applied, build.index("in_root useradd"))
+        self.assertLess(applied, build.index('licences.py" --root'))
+        self.assertEqual(build.count("omitted.py"), 1)
+
+
 class Licences(unittest.TestCase):
     DEP5 = "Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/\n"
 
@@ -3447,21 +7702,526 @@ class Licences(unittest.TestCase):
         write(self.sources / "Vulkan-Loader/LICENSE.txt", "Loader notice\n")
         write(self.root / licences.IMAGE_NOTICE, "GNU General Public License\n")
         write(self.root / licences.RELAY_NOTICE, "Apache License\n")
-        write(
-            self.root / "var/lib/dpkg/status",
-            "Package: bash\nStatus: install ok installed\nVersion: 5.2\nArchitecture: amd64\n\n"
-            "Package: gap\nStatus: hold ok installed\nVersion: 2\nArchitecture: all\n\n"
-            "Package: gone\nStatus: deinstall ok config-files\nVersion: 1\nArchitecture: amd64\n",
+        # bash declares a reviewed identifier, ships a licence file and has its SPDX text from `licenses`;
+        # gap declares a licence that no reviewed identifier names and ships its terms in a file of its own.
+        write(self.root / "usr/share/licenses/bash/COPYING", "bash licence file\n")
+        write(self.root / "usr/share/licenses/spdx/GPL-3.0-or-later.txt", "GPL-3.0 text\n")
+        write(self.root / "usr/share/licenses/gap/LICENSE", "gap terms; copy; without\n")
+        write_package(
+            self.root,
+            "bash",
+            "5.3-1",
+            ["usr/bin/bash", "usr/share/licenses/bash/COPYING"],
+            licences=("GPL-3.0-or-later",),
         )
-        write(self.packages, licences.PACKAGE_HEADER + "\nbash\t5.2\tamd64\ngap\t2\tall\n")
-        write(
-            self.root / "usr/share/doc/bash/copyright",
-            self.DEP5 + "\nFiles: *\nLicense: GPL-2.0-or-later or MIT\n",
+        write_package(
+            self.root,
+            "gap",
+            "2-1",
+            ["usr/share/licenses/gap/LICENSE"],
+            licences=("custom:Redistribution",),
+            architecture="any",
         )
-        # The prose looks named to the old regex and still ships verbatim.
-        write(self.root / "usr/share/doc/gap/copyright", "License: Redistribution; copy; without\n")
+        write_package(
+            self.root,
+            "licenses",
+            "20240101-1",
+            ["usr/share/licenses/spdx/GPL-3.0-or-later.txt"],
+            licences=("LicenseRef-spdx",),
+        )
+        licences.write_packages(self.root, self.packages)
 
-    def test_licences_come_only_from_authoritative_short_fields(self) -> None:
+    def notice(self, text: str) -> bytes:
+        return text.encode()
+
+    HOLDER = (
+        "== package file usr/share/licenses/x/COPYING ==\nCopyright (c) 2024 The Holder\nterms\n"
+    )
+    # A licence file of its own: another text, not the same one under another name.
+    OTHER = "== package file usr/share/licenses/x/LICENSE ==\nCopyright (c) 2024 Another Holder\nterms\n"
+    UNSIGNED = "== package file usr/share/licenses/x/COPYING ==\nterms; copy; without\n"
+
+    @staticmethod
+    def spdx(*names: str) -> str:
+        return "".join(f"== SPDX text {name} ==\n{name} text\n" for name in names)
+
+    @staticmethod
+    def exceptions(*names: str) -> str:
+        return "".join(f"== SPDX exception text {name} ==\n{name} text\n" for name in names)
+
+    def test_licences_come_from_the_declared_terms_of_an_arch_notice(self) -> None:
+        holder, spdx, exceptions = self.HOLDER, self.spdx, self.exceptions
+        # Every reviewed identifier of the table has its evidence, so a row that fails does so for its terms.
+        everything = (
+            holder
+            + spdx(
+                "MIT",
+                "ISC",
+                "Zlib",
+                "Apache-2.0",
+                "BSD-3-Clause",
+                "GPL-2.0-only",
+                "GPL-2.0-or-later",
+                "GPL-3.0-only",
+                "GPL-3.0-or-later",
+                "LGPL-2.0-or-later",
+            )
+            + exceptions(*(exception for _, exception in sorted(licences.EXCEPTION_PAIRS)))
+        )
+        # A second file of its own: another text, not the same one under another name.
+        other = self.OTHER
+        for declared, rest, expected in (
+            ("GPL-3.0-or-later", spdx("GPL-3.0-or-later"), "GPL-3.0-or-later"),
+            ("GPL-3.0-or-later", self.UNSIGNED + spdx("GPL-3.0-or-later"), "GPL-3.0-or-later"),
+            ("MIT", holder, "MIT"),
+            ("MIT", holder + spdx("MIT"), "MIT"),
+            # Several licences that each name a holder are read by a person, whatever files there are.
+            ("MIT; ISC", holder + other, ""),
+            ("ISC; ISC; MIT", holder + other, ""),
+            ("ISC; ISC; ISC", holder + other, "ISC"),
+            ("MIT; ISC", holder + holder, ""),
+            (
+                "GPL-2.0-or-later or MIT",
+                holder + spdx("GPL-2.0-or-later"),
+                "GPL-2.0-or-later OR MIT",
+            ),
+            ("(MIT OR ISC) and Zlib", holder + other, ""),
+            ("MIT OR ISC and Zlib", holder + other, "MIT OR ISC AND Zlib"),
+            (
+                "GPL-3.0-or-later WITH GCC-exception-3.1",
+                spdx("GPL-3.0-or-later") + exceptions("GCC-exception-3.1"),
+                "GPL-3.0-or-later WITH GCC-exception-3.1",
+            ),
+            (
+                "Apache-2.0 with LLVM-exception",
+                spdx("Apache-2.0") + exceptions("LLVM-exception"),
+                "Apache-2.0 WITH LLVM-exception",
+            ),
+            # A licence whose text is a template without a holder needs a package file with a copyright
+            # statement; the SPDX text alone and a file without one do not settle it.
+            ("MIT", "", ""),
+            ("MIT", spdx("MIT"), ""),
+            ("MIT", self.UNSIGNED, ""),
+            ("MIT", self.UNSIGNED + spdx("MIT"), ""),
+            ("MIT", holder.replace("Copyright (c)", "Licence"), ""),
+            ("MIT", spdx("ISC"), ""),
+            ("MIT; ISC", spdx("MIT", "ISC"), ""),
+            # Any other licence stands on its own SPDX text, never on a package file.
+            ("GPL-3.0-or-later", holder, ""),
+            ("GPL-3.0-or-later", spdx("GPL-2.0-or-later"), ""),
+            ("GPL-2.0-or-later AND MIT", holder, ""),
+            ("GPL-2.0-or-later AND MIT", spdx("GPL-2.0-or-later"), ""),
+            ("GPL-2.0-or-later OR MIT", "", ""),
+            ("GPL-2.0-or-later OR MIT", spdx("ISC"), ""),
+            # An exception stands on its own SPDX exception text.
+            ("GPL-3.0-or-later WITH GCC-exception-3.1", spdx("GPL-3.0-or-later"), ""),
+            ("GPL-3.0-or-later WITH GCC-exception-3.1", exceptions("GCC-exception-3.1"), ""),
+            ("GPL-3.0-or-later WITH GCC-exception-3.1", holder + spdx("GPL-3.0-or-later"), ""),
+            (
+                "GPL-3.0-or-later WITH GCC-exception-3.1",
+                spdx("GPL-3.0-or-later") + exceptions("LLVM-exception"),
+                "",
+            ),
+            ("GPL-2.0-only WITH Made-Up-exception", everything, ""),
+            # An exception stands only with the licences it is the exception of.
+            ("GPL-2.0-only WITH GCC-exception-3.1", everything, ""),
+            ("GPL-2.0-only WITH LLVM-exception", everything, ""),
+            ("GPL-3.0-or-later WITH LLVM-exception", everything, ""),
+            ("Apache-2.0 WITH GCC-exception-3.1", everything, ""),
+            ("MIT WITH GCC-exception-3.1", everything, ""),
+            ("GPL-3.0-only WITH GCC-exception-3.1", everything, ""),
+            ("GPL-2.0-only WITH Qt-GPL-exception-1.0", everything, ""),
+            ("GPL-2.0-or-later WITH Autoconf-exception-3.0", everything, ""),
+            ("GPL3", everything, ""),
+            ("GPL", everything, ""),
+            ("custom:Redistribution", everything, ""),
+            ("custom", everything, ""),
+            ("LicenseRef-custom", everything, ""),
+            ("unknown", everything, ""),
+            ("MIT AND", everything, ""),
+            ("MIT OR (ISC", everything, ""),
+            ("MIT ISC", everything, ""),
+            ("(MIT", everything, ""),
+            ("MIT)", everything, ""),
+            ("MIT) AND (MIT", everything, ""),
+            ("(MIT OR ISC) WITH LLVM-exception", everything, ""),
+            ("(Apache-2.0) WITH LLVM-exception", everything, ""),
+            ("Apache-2.0 WITH LLVM-exception WITH Linux-syscall-note", everything, ""),
+            ("Apache-2.0 WITH (LLVM-exception)", everything, ""),
+            ("WITH MIT", everything, ""),
+            ("none declared", everything, ""),
+            ("", everything, ""),
+        ):
+            with self.subTest(declared=declared, rest=rest):
+                self.assertEqual(
+                    licences.licence_names(self.notice(f"Declared licence: {declared}\n{rest}")),
+                    expected,
+                )
+        self.assertEqual(licences.licence_names(b"Declared licence: MIT\n\xff\xfe"), "")
+        self.assertEqual(
+            licences.licence_names(b"Declared licence: MIT\xff\n== package file x ==\n"), ""
+        )
+
+    def test_a_copyright_statement_names_a_holder_by_the_word_a_symbol_or_the_sign(self) -> None:
+        for statement in (
+            "Copyright 2024 A",
+            "Copyright (c) The Holder",
+            "Copyright by The Holder",
+            "COPYRIGHT 1999-2004 A",
+            "(C) 2024 A",
+            "\u00a9 2024 A",
+            "\u00a9 The Holder",
+            "Copyright (c) 2001-2005, 2007 The Holder",
+            "Copyright 2001-05 The Holder",
+            "Copyright 1999-2001, 03 The Holder",
+            "Copyright 2024 by The Holder",
+            "Copyright (C) 2024 Joe <joe@example.org>",
+            "\u00a9 2024 <joe@example.org>",
+            # The holder alone on the next line, as BSD notices set it.
+            "Copyright (c) 1992, 1993\n The Regents of the University of California.  All rights reserved.",
+            "Copyright 2024\nThe Holder",
+        ):
+            with self.subTest(statement=statement):
+                notice = f"Declared licence: ISC\n\n== package file x/LICENSE ==\n{statement}\n"
+                self.assertEqual(licences.licence_names(notice.encode()), "ISC")
+        for statement in (
+            "The terms follow.",
+            "Permission is granted",
+            "c) is not a symbol",
+            # The wording of a template names no holder.
+            "The above copyright notice and this permission notice shall be included",
+            "IN NO EVENT SHALL THE COPYRIGHT HOLDERS BE LIABLE",
+            "Copyright Notice",
+            "Copyright [yyyy] [name of copyright owner]",
+            "Copyright (c) <year> <owner>",
+            "(c) Neither the name of the organisation",
+            "(c) A",
+            "COPYRIGHT A",
+            # A number that is no year names no holder either.
+            "Copyright 3001 A",
+            "(c) 42 times",
+            "(C) 20245",
+            # A year alone is no holder, whatever stands around it.
+            "Copyright 2024",
+            "Copyright (c) 2024",
+            "Copyright (c) 2001-2005, 2007",
+            "\u00a9 2024.",
+            "Copyright 2024 - ",
+            "Copyright (c) 2024. All rights reserved.",
+            "Copyright 2024 All Rights Reserved",
+            "Copyright 2024 Rights reserved",
+            "Copyright (c) 2024 <owner>",
+            "Copyright (c) 2024 [name of copyright owner]",
+            "Copyright (c) 2024 <copyright holders>",
+            # A word of a licence template after the years names no holder.
+            "Copyright 2024 holders of this file",
+            "Copyright (c) 2024 notice of terms",
+            "Copyright 2024 licence terms",
+            # Nothing on the next line that names a holder: a blank line, licence wording, another notice.
+            "Copyright 2024\n\nThe Holder",
+            "Copyright 2024\nPermission is hereby granted, free of charge, to any person",
+            "Copyright 2024\nThis software is provided as is",
+            "Copyright 2024\nAll rights reserved.",
+            "Copyright (c) 2024\nTHE SOFTWARE IS PROVIDED AS IS",
+        ):
+            with self.subTest(statement=statement):
+                notice = f"Declared licence: ISC\n\n== package file x/LICENSE ==\n{statement}\n"
+                self.assertEqual(licences.licence_names(notice.encode()), "")
+
+    TEMPLATE = (
+        "== package file usr/share/licenses/x/LICENSE ==\n"
+        "Permission is hereby granted, free of charge, to any person obtaining a copy\n"
+        "The above copyright notice and this permission notice shall be included\n"
+        "IN NO EVENT SHALL THE COPYRIGHT HOLDERS BE LIABLE\n"
+    )
+    PLACEHOLDER = (
+        "== package file usr/share/licenses/x/LICENSE ==\n"
+        "Licensed under the Apache License, Version 2.0\n"
+        "Copyright [yyyy] [name of copyright owner]\n"
+    )
+
+    def test_the_wording_of_a_licence_template_is_no_copyright_statement(self) -> None:
+        # The first fault: a template that names no holder counted as one, so a bare MIT file and an
+        # Apache notice with its placeholder settled a package (and, once OFL-1.1-no-RFN is reviewed, noto-fonts).
+        spdx = self.spdx
+        for declared, rest in (
+            ("MIT", self.TEMPLATE),
+            ("BSD-3-Clause", self.TEMPLATE),
+            ("OFL-1.1-no-RFN", self.PLACEHOLDER + spdx("OFL-1.1-no-RFN")),
+        ):
+            with self.subTest(declared=declared):
+                names, missing = licences.declared_evidence(
+                    f"Declared licence: {declared}\n{rest}".encode()
+                )
+                self.assertEqual(names, declared)
+                self.assertEqual([m.split(":")[0] for m in missing], [declared])
+        self.assertEqual(
+            licences.licence_names(f"Declared licence: OFL-1.1-no-RFN\n{self.HOLDER}".encode()),
+            "OFL-1.1-no-RFN",
+        )
+        self.assertEqual(
+            licences.licence_names(
+                f"Declared licence: MIT\n{self.TEMPLATE}Copyright (c) 2024 The Holder\n".encode()
+            ),
+            "MIT",
+        )
+
+    def test_several_licences_that_each_name_a_holder_are_not_settled_by_counting_files(
+        self,
+    ) -> None:
+        # The second fault: one file with a copyright statement settled every such licence of a package, so
+        # libtirpc's SISSL and poppler's MIT stood on a BSD file and the GNU texts. Counting distinct files
+        # does not cure it: the same text under two holders is two files, and a file of another text is one
+        # too. Which file is which licence is for a person to read.
+        holder = self.HOLDER
+        copy = holder.replace("usr/share/licenses/x/COPYING", "usr/share/licenses/x/LICENSE.second")
+        second = copy.replace("The Holder", "Another Holder")
+        respaced = (
+            "== package file usr/share/licenses/x/LICENSE.third ==\n"
+            "COPYRIGHT  (C) 2024   THE HOLDER\n\nTERMS\n"
+        )
+        gnu = (
+            "== package file usr/share/licenses/x/COPYING3 ==\n"
+            "                    GNU GENERAL PUBLIC LICENSE\n"
+            "                       Version 3, 29 June 2007\n"
+            "Copyright (C) 2007 Free Software Foundation, Inc. <https://fsf.org/>\n"
+        )
+        for title in (
+            "GNU LESSER GENERAL PUBLIC LICENSE",
+            "GNU LIBRARY GENERAL PUBLIC LICENSE",
+            "GNU AFFERO GENERAL PUBLIC LICENSE",
+            "GNU Free Documentation License",
+        ):
+            with self.subTest(title=title):
+                text = gnu.replace("GNU GENERAL PUBLIC LICENSE", title)
+                self.assertEqual(
+                    licences.licence_names(f"Declared licence: MIT\n{text}".encode()), ""
+                )
+        for declared, rest, expected in (
+            ("BSD-3-Clause; SISSL", holder, ""),
+            ("BSD-3-Clause; SISSL", holder + second, ""),
+            # The same text under another name, or with other spacing and case, is the one file.
+            ("BSD-3-Clause; SISSL", holder + copy, ""),
+            ("BSD-3-Clause; SISSL", holder + respaced, ""),
+            ("BSD-3-Clause; SISSL", holder + copy + respaced, ""),
+            ("MIT; MIT-open-group; X11", holder + second, ""),
+            ("MIT AND ISC", holder, ""),
+            ("MIT OR ISC", holder, "MIT OR ISC"),
+            (
+                "MIT; GPL-3.0-or-later",
+                holder + self.spdx("GPL-3.0-or-later"),
+                "GPL-3.0-or-later; MIT",
+            ),
+            ("MIT; GPL-3.0-or-later", gnu + self.spdx("GPL-3.0-or-later"), ""),
+            ("MIT", gnu, ""),
+            ("MIT", gnu + holder, "MIT"),
+        ):
+            with self.subTest(declared=declared, files=rest.count("== package file")):
+                self.assertEqual(
+                    licences.licence_names(f"Declared licence: {declared}\n{rest}".encode()),
+                    expected,
+                )
+        names, missing = licences.declared_evidence(
+            f"Declared licence: MIT AND ISC\n{holder}".encode()
+        )
+        self.assertEqual(
+            missing,
+            [
+                "ISC, MIT: 2 licences that each name a holder; counting licence files cannot tell"
+                " which is whose, a reading of the notice is needed"
+            ],
+        )
+        # More files do not settle it, and a single template licence still asks only for a file.
+        for rest in (holder + self.OTHER, ""):
+            self.assertEqual(
+                licences.declared_evidence(f"Declared licence: MIT AND ISC\n{rest}".encode())[1],
+                [
+                    "ISC, MIT: 2 licences that each name a holder; counting licence files cannot"
+                    " tell which is whose, a reading of the notice is needed"
+                ],
+            )
+
+    def test_the_exception_of_a_parenthesised_term_is_read_by_name(self) -> None:
+        # The third fault: the closing parenthesis was taken for part of the exception's name, so the
+        # exception text was never fetched and the package never settled.
+        self.assertEqual(
+            licences.exception_names("(GPL-2.0-only WITH GCC-exception-3.1)"), ["GCC-exception-3.1"]
+        )
+        self.assertEqual(
+            licences.exception_names("(A WITH X-1.0) AND (B WITH Y+)) OR C WITH Z"),
+            ["X-1.0", "Y+", "Z"],
+        )
+        self.assertEqual(licences.exception_names("MIT"), [])
+        write(self.root / "usr/share/licenses/spdx/GPL-3.0-or-later.txt", "GPL-3.0 text\n")
+        write(
+            self.root / "usr/share/licenses/spdx/exceptions/GCC-exception-3.1.txt",
+            "exception text\n",
+        )
+        write_package(
+            self.root, "wrapped", "1-1", [], licences=("(GPL-3.0-or-later WITH GCC-exception-3.1)",)
+        )
+        notice = licences.package_notice(self.root, self.package("wrapped"))
+        self.assertIn(b"== SPDX exception text GCC-exception-3.1 ==\nexception text\n", notice)
+        self.assertEqual(
+            licences.licence_names(notice), "(GPL-3.0-or-later WITH GCC-exception-3.1)"
+        )
+
+    def test_an_exception_may_be_the_text_of_a_licence_file_of_the_package(self) -> None:
+        # The fourth fault, in two parts. The runtime exception of the GCC libraries, the LLVM exceptions, PCRE2's
+        # and Qt's travel as licence files of the package and not as SPDX exception texts.
+        spdx = self.spdx
+        gcc = (
+            "== package file usr/share/licenses/libgcc/RUNTIME.LIBRARY.EXCEPTION ==\n"
+            "GCC RUNTIME LIBRARY EXCEPTION\n\nVersion 3.1, 31 March 2009\n"
+        )
+        llvm = (
+            "== package file usr/share/licenses/llvm/LICENSE ==\n"
+            "---- LLVM Exceptions to the Apache 2.0 License ----\n"
+        )
+        # The texts are wrapped where the packages wrap them.
+        pcre2 = (
+            "== package file usr/share/licenses/pcre2/PCRE2-exception.txt ==\n"
+            "The second\ncondition in the BSD licence (covering binary\nredistributions) does\n"
+            "not apply all the way down a chain of software. If binary package A includes\n"
+        )
+        # A part of the sentence does not say it.
+        pcre2_start = (
+            "== package file usr/share/licenses/pcre2/PCRE2-exception.txt ==\n"
+            "The second condition in the BSD licence (covering binary redistributions) is met.\n"
+        )
+        pcre2_end = (
+            "== package file usr/share/licenses/pcre2/PCRE2-exception.txt ==\n"
+            "This does not apply all the way down a chain of software.\n"
+        )
+        qt = (
+            "== package file usr/share/licenses/qt6-base/Qt-GPL-exception-1.0.txt ==\n"
+            "The Qt Company GPL Exception 1.0\n"
+        )
+        for declared, rest, expected in (
+            (
+                "GPL-3.0-or-later WITH GCC-exception-3.1",
+                gcc + spdx("GPL-3.0-or-later"),
+                "GPL-3.0-or-later WITH GCC-exception-3.1",
+            ),
+            (
+                "Apache-2.0 WITH LLVM-exception",
+                llvm + spdx("Apache-2.0"),
+                "Apache-2.0 WITH LLVM-exception",
+            ),
+            (
+                "BSD-3-Clause WITH PCRE2-exception",
+                pcre2 + self.HOLDER,
+                "BSD-3-Clause WITH PCRE2-exception",
+            ),
+            (
+                "GPL-3.0-only WITH Qt-GPL-exception-1.0",
+                qt + spdx("GPL-3.0-only"),
+                "GPL-3.0-only WITH Qt-GPL-exception-1.0",
+            ),
+            ("BSD-3-Clause WITH PCRE2-exception", self.HOLDER, ""),
+            ("BSD-3-Clause WITH PCRE2-exception", pcre2_start + self.HOLDER, ""),
+            ("BSD-3-Clause WITH PCRE2-exception", pcre2_end + self.HOLDER, ""),
+            ("BSD-3-Clause WITH PCRE2-exception", qt + self.HOLDER, ""),
+            ("GPL-3.0-only WITH Qt-GPL-exception-1.0", pcre2 + spdx("GPL-3.0-only"), ""),
+            ("GPL-3.0-or-later WITH GCC-exception-3.1", spdx("GPL-3.0-or-later"), ""),
+            ("GPL-3.0-or-later WITH GCC-exception-3.1", llvm + spdx("GPL-3.0-or-later"), ""),
+            ("Apache-2.0 WITH LLVM-exception", gcc + spdx("Apache-2.0"), ""),
+            ("GPL-3.0-or-later WITH GCC-exception-3.1", gcc, ""),
+            ("GPL-2.0-only WITH Libtool-exception", spdx("GPL-2.0-only"), ""),
+        ):
+            with self.subTest(declared=declared, rest=rest[:40]):
+                self.assertEqual(
+                    licences.licence_names(f"Declared licence: {declared}\n{rest}".encode()),
+                    expected,
+                )
+
+    def test_one_operand_of_an_or_is_enough_and_every_operand_of_an_and_is_needed(self) -> None:
+        # The other part of the fourth fault: the evidence of every operand was wanted under an OR, so a
+        # package that offers a licence it carries the text of waited for the text of the other.
+        spdx, holder = self.spdx, self.HOLDER
+        for declared, rest, expected in (
+            (
+                "CC-BY-SA-3.0 OR LGPL-3.0-only",
+                spdx("LGPL-3.0-only"),
+                "CC-BY-SA-3.0 OR LGPL-3.0-only",
+            ),
+            (
+                "CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception",
+                spdx("CC0-1.0"),
+                "CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception",
+            ),
+            ("MIT OR ISC AND Zlib", holder, "MIT OR ISC AND Zlib"),
+            ("(MIT OR ISC) AND Zlib", holder, ""),
+            ("MIT AND (ISC OR Zlib)", holder + self.OTHER, ""),
+            ("MIT AND (ISC OR Zlib)", holder + holder, ""),
+            ("CC-BY-SA-3.0 AND LGPL-3.0-only", spdx("LGPL-3.0-only"), ""),
+            ("CC-BY-SA-3.0 OR LGPL-3.0-only", "", ""),
+            ("LGPL-3.0-only; CC-BY-SA-3.0 OR LGPL-2.1-only", spdx("LGPL-3.0-only"), ""),
+        ):
+            with self.subTest(declared=declared):
+                self.assertEqual(
+                    licences.licence_names(f"Declared licence: {declared}\n{rest}".encode()),
+                    expected,
+                )
+
+    def test_a_package_that_lacks_evidence_says_what_is_missing(self) -> None:
+        holder, spdx, exceptions = self.HOLDER, self.spdx, self.exceptions
+
+        def lacks(declared: str, rest: str = "") -> list[str]:
+            return licences.declared_evidence(f"Declared licence: {declared}\n{rest}".encode())[1]
+
+        self.assertEqual(lacks("MIT", holder), [])
+        self.assertEqual(
+            lacks(
+                "MIT",
+                "The package installs no licence file and the image carries no SPDX text for it.\n",
+            ),
+            [
+                "MIT: no licence file of the package with a copyright statement"
+                " (the package installs no licence file)"
+            ],
+        )
+        self.assertEqual(
+            lacks("MIT", self.UNSIGNED),
+            ["MIT: no licence file of the package with a copyright statement"],
+        )
+        self.assertEqual(
+            lacks("GPL-3.0-or-later WITH GCC-exception-3.1 AND ISC", spdx("ISC")),
+            [
+                "GPL-3.0-or-later: no SPDX text in the image",
+                "ISC: no licence file of the package with a copyright statement"
+                " (the package installs no licence file)",
+                "exception GCC-exception-3.1: no SPDX exception text in the image",
+            ],
+        )
+        self.assertEqual(
+            lacks("GPL3", holder + spdx("GPL3")),
+            ["declared term is not a reviewed SPDX expression: GPL3"],
+        )
+        self.assertEqual(
+            lacks(
+                "GPL-3.0-or-later WITH GCC-exception-3.1",
+                spdx("GPL-3.0-or-later") + exceptions("GCC-exception-3.1"),
+            ),
+            [],
+        )
+        self.assertEqual(
+            licences.declared_evidence(b"Declared licence: MIT\n\xff")[1],
+            ["the notice is not UTF-8 text"],
+        )
+
+    def test_a_notice_that_does_not_begin_with_the_declared_licence_is_no_arch_notice(self) -> None:
+        self.assertEqual(
+            licences.licence_names(b"Original notice\nSPDX-License-Identifier: (MIT OR ISC)\n"), ""
+        )
+        self.assertEqual(
+            licences.licence_names(b"declared licence: MIT\n== package file x ==\n"), ""
+        )
+        self.assertEqual(
+            licences.licence_names(b" Declared licence: MIT\n== package file x ==\n"), ""
+        )
+
+    def test_a_debian_copyright_of_an_earlier_release_is_still_read(self) -> None:
         text = (
             self.DEP5
             + "\nFiles: *\nLicense: GPL-2.0-or-later or MIT\n\nLicense: BSD-3-Clause\n Text.\n"
@@ -3470,9 +8230,6 @@ class Licences(unittest.TestCase):
             licences.licence_names(text.encode()), "BSD-3-Clause; GPL-2.0-or-later OR MIT"
         )
         self.assertEqual(licences.licence_names(b"License: Redistribution; copy; without\n"), "")
-        self.assertEqual(
-            licences.licence_names(b"Original notice\nSPDX-License-Identifier: (MIT OR ISC)\n"), ""
-        )
         self.assertEqual(
             licences.licence_names(
                 (text + "\nFiles: docs/*\nLicense:  \n Original notice\n").encode()
@@ -3483,18 +8240,339 @@ class Licences(unittest.TestCase):
             self.assertEqual(
                 licences.licence_names((self.DEP5 + f"\nLicense: {name}\n").encode()), ""
             )
+        # Only the machine-readable format counts, and only as text.
+        self.assertEqual(
+            licences.licence_names(b"Format: https://example.org/other/1.0/\n\nLicense: MIT\n"), ""
+        )
+        self.assertEqual(licences.licence_names((self.DEP5 + "\nLicense: MIT\n").encode()), "MIT")
+        self.assertEqual(
+            licences.licence_names((self.DEP5 + "\nLicense: MIT\n").encode() + b"\xff"), ""
+        )
+
+    def test_a_debian_copyright_is_read_with_the_vocabulary_it_was_accepted_with(self) -> None:
+        # The earlier releases' rows keep their terms when the Arch vocabulary grows: an identifier the
+        # Debian reading never knew stays unreviewed there.
+        self.assertLess(licences.DEBIAN_NAMES, licences.CANONICAL_NAMES)
+        self.assertLessEqual(licences.DEBIAN_EXCEPTIONS, licences.CANONICAL_EXCEPTIONS)
+        for name in sorted(licences.CANONICAL_NAMES - licences.DEBIAN_NAMES):
+            with self.subTest(name=name):
+                notice = self.DEP5 + f"\nLicense: {name}\n"
+                self.assertEqual(licences.licence_names(notice.encode()), "")
+        # The Debian pairs are the Arch pairs whose exception that vocabulary knew, and some pairs are not.
+        self.assertEqual(
+            licences.DEBIAN_EXCEPTION_PAIRS,
+            {pair for pair in licences.EXCEPTION_PAIRS if pair[1] in licences.DEBIAN_EXCEPTIONS},
+        )
+        self.assertIn(("Apache-2.0", "LLVM-exception"), licences.DEBIAN_EXCEPTION_PAIRS)
+        self.assertIn(("GPL-3.0-or-later", "GCC-exception-3.1"), licences.EXCEPTION_PAIRS)
+        self.assertNotIn(("GPL-3.0-or-later", "GCC-exception-3.1"), licences.DEBIAN_EXCEPTION_PAIRS)
+        for name, exception in sorted(licences.EXCEPTION_PAIRS - licences.DEBIAN_EXCEPTION_PAIRS):
+            with self.subTest(name=name, exception=exception):
+                self.assertNotIn(exception, licences.DEBIAN_EXCEPTIONS)
+                notice = self.DEP5 + f"\nLicense: {name} WITH {exception}\n"
+                self.assertEqual(licences.licence_names(notice.encode()), "")
+        for name in sorted(licences.DEBIAN_NAMES):
+            with self.subTest(name=name):
+                notice = self.DEP5 + f"\nLicense: {name}\n"
+                self.assertEqual(licences.licence_names(notice.encode()), name)
+        # A Debian exception stands with the licences it is an exception of, as the Arch reading has it.
+        for name, exception in sorted(licences.DEBIAN_EXCEPTION_PAIRS):
+            with self.subTest(name=name, exception=exception):
+                notice = self.DEP5 + f"\nLicense: {name} WITH {exception}\n"
+                self.assertEqual(
+                    licences.licence_names(notice.encode()), f"{name} WITH {exception}"
+                )
+        for name in ("Apache-2.0", "GPL-3.0-or-later"):
+            notice = self.DEP5 + f"\nLicense: {name} WITH Classpath-exception-2.0\n"
+            self.assertEqual(licences.licence_names(notice.encode()), "")
+        self.assertEqual(licences.licence_names((self.DEP5 + "\nLicense: ICU\n").encode()), "")
+
+    def package(self, name: str) -> licences.Installed:
+        (found,) = [item for item in licences.installed_database(self.root) if item.name == name]
+        return found
+
+    def test_the_installed_packages_are_read_from_the_pacman_database(self) -> None:
+        self.assertEqual(
+            licences.installed_database(self.root),
+            [
+                licences.Installed(
+                    "bash",
+                    "5.3-1",
+                    "x86_64",
+                    ("GPL-3.0-or-later",),
+                    (
+                        "usr/",
+                        "usr/bin/",
+                        "usr/bin/bash",
+                        "usr/share/",
+                        "usr/share/licenses/",
+                        "usr/share/licenses/bash/",
+                        "usr/share/licenses/bash/COPYING",
+                    ),
+                ),
+                licences.Installed(
+                    "gap",
+                    "2-1",
+                    "any",
+                    ("custom:Redistribution",),
+                    (
+                        "usr/",
+                        "usr/share/",
+                        "usr/share/licenses/",
+                        "usr/share/licenses/gap/",
+                        "usr/share/licenses/gap/LICENSE",
+                    ),
+                ),
+                licences.Installed(
+                    "licenses",
+                    "20240101-1",
+                    "x86_64",
+                    ("LicenseRef-spdx",),
+                    (
+                        "usr/",
+                        "usr/share/",
+                        "usr/share/licenses/",
+                        "usr/share/licenses/spdx/",
+                        "usr/share/licenses/spdx/GPL-3.0-or-later.txt",
+                    ),
+                ),
+            ],
+        )
+        self.assertEqual(
+            licences.installed_packages(self.root),
+            {
+                ("bash", "5.3-1", "x86_64"),
+                ("gap", "2-1", "any"),
+                ("licenses", "20240101-1", "x86_64"),
+            },
+        )
+
+    def test_a_package_without_a_declared_licence_reads_none_declared(self) -> None:
+        write_package(self.root, "plain", "1-1", [])
+        self.assertEqual(self.package("plain").licences, ())
+        notice = licences.package_notice(self.root, self.package("plain"))
+        self.assertEqual(
+            notice,
+            b"Declared licence: none declared\n\n"
+            b"The package installs no licence file and the image carries no SPDX text for it.\n",
+        )
+        self.assertEqual(licences.licence_names(notice), "")
+
+    def test_the_notice_of_a_package_is_its_declared_licence_its_files_and_the_spdx_text(
+        self,
+    ) -> None:
+        notice = licences.package_notice(self.root, self.package("bash")).decode()
+        self.assertEqual(
+            notice,
+            "Declared licence: GPL-3.0-or-later\n\n"
+            "== package file usr/share/licenses/bash/COPYING ==\nbash licence file\n\n"
+            "== SPDX text GPL-3.0-or-later ==\nGPL-3.0 text\n",
+        )
+        self.assertEqual(licences.licence_names(notice.encode()), "GPL-3.0-or-later")
+        gap = licences.package_notice(self.root, self.package("gap")).decode()
+        self.assertEqual(
+            gap,
+            "Declared licence: custom:Redistribution\n\n"
+            "== package file usr/share/licenses/gap/LICENSE ==\ngap terms; copy; without\n",
+        )
+        # The spdx directory is the licences package's own files, not licence files of its declaration.
+        spdx = licences.package_notice(self.root, self.package("licenses")).decode()
+        self.assertEqual(spdx.count("== package file"), 0)
+        self.assertEqual(
+            spdx,
+            "Declared licence: LicenseRef-spdx\n\n"
+            "The package installs no licence file and the image carries no SPDX text for it.\n",
+        )
+
+    def test_the_spdx_text_of_an_exception_follows_the_licence_it_belongs_to(self) -> None:
+        write(self.root / "usr/share/licenses/spdx/GPL-3.0-or-later.txt", "GPL-3.0 text\n")
+        write(
+            self.root / "usr/share/licenses/spdx/exceptions/GCC-exception-3.1.txt",
+            "exception text\n",
+        )
+        write_package(
+            self.root, "gcc-libs", "15-1", [], licences=("GPL-3.0-or-later WITH GCC-exception-3.1",)
+        )
+        self.assertEqual(
+            licences.package_notice(self.root, self.package("gcc-libs")).decode(),
+            "Declared licence: GPL-3.0-or-later WITH GCC-exception-3.1\n\n"
+            "== SPDX text GPL-3.0-or-later ==\nGPL-3.0 text\n\n"
+            "== SPDX exception text GCC-exception-3.1 ==\nexception text\n",
+        )
+        notice = licences.package_notice(self.root, self.package("gcc-libs"))
+        self.assertEqual(licences.licence_names(notice), "GPL-3.0-or-later WITH GCC-exception-3.1")
+        (self.root / "usr/share/licenses/spdx/exceptions/GCC-exception-3.1.txt").unlink()
+        # Without the exception's text the terms are not settled: the package is pending.
+        notice = licences.package_notice(self.root, self.package("gcc-libs"))
+        self.assertNotIn(b"exception text", notice)
+        self.assertEqual(licences.licence_names(notice), "")
+        self.assertEqual(
+            licences.declared_evidence(notice),
+            (
+                "GPL-3.0-or-later WITH GCC-exception-3.1",
+                ["exception GCC-exception-3.1: no SPDX exception text in the image"],
+            ),
+        )
+
+    def test_a_declared_licence_is_never_read_as_a_path(self) -> None:
+        write(self.root / "etc/secret", "not a licence\n")
+        for name in ("../../../etc/secret", "a/../../../etc/secret", "/etc/secret", ".hidden"):
+            with self.subTest(name=name):
+                write_package(self.root, "bad", "1-1", [], licences=(name,))
+                notice = licences.package_notice(self.root, self.package("bad"))
+                self.assertNotIn(b"not a licence", notice)
+                self.assertNotIn(b"== SPDX", notice)
+                shutil.rmtree(self.root / "var/lib/pacman/local/bad-1-1")
+
+    def test_a_declared_licence_or_exception_names_no_file_outside_the_spdx_directory(self) -> None:
+        # Each probe is a real file that the name, taken as a path, would reach.
+        write(self.root / "etc/secret.txt", "not a licence\n")
+        write(self.root / "usr/share/licenses/probe.txt", "not an spdx text\n")
+        for declared in (
+            "../../../../etc/secret",
+            "../probe",
+            "GPL-2.0-only WITH ../../../../../etc/secret",
+            "GPL-2.0-only WITH ../../probe",
+        ):
+            with self.subTest(declared=declared):
+                write_package(self.root, "bad", "1-1", [], licences=(declared,))
+                notice = licences.package_notice(self.root, self.package("bad"))
+                self.assertNotIn(b"not a licence", notice)
+                self.assertNotIn(b"not an spdx text", notice)
+                self.assertNotIn(b"== SPDX", notice)
+                shutil.rmtree(self.root / "var/lib/pacman/local/bad-1-1")
+
+    def test_a_declared_licence_never_spans_lines(self) -> None:
+        package = licences.Installed("odd", "1-1", "x86_64", ("MIT\nISC",), ())
+        with self.assertRaisesRegex(ValueError, "odd: the declared licence spans lines"):
+            licences.package_notice(self.root, package)
+
+    def test_only_the_licence_files_below_usr_share_licenses_are_the_packages_own(self) -> None:
+        write(self.root / "usr/share/licenses/multi/a/COPYING", "a\n")
+        write(self.root / "usr/share/licenses/multi/b", "b\n")
+        write(self.root / "usr/share/licenses/multi/c/d/NOTICE", "d\n")
+        write(self.root / "usr/share/doc/multi/COPYING", "doc\n")
+        write(self.root / "usr/share/licenses/other/OTHER", "another package's\n")
+        write_package(
+            self.root,
+            "multi",
+            "1-1",
+            [
+                "usr/share/licenses/multi/",
+                "usr/share/doc/multi/COPYING",
+                "usr/share/licenses/spdx/MIT.txt",
+                "usr/share/licenses/missing/X",
+            ],
+            licences=("MIT",),
+        )
+        write(self.root / "usr/share/licenses/spdx/MIT.txt", "MIT text\n")
+        self.assertEqual(
+            [path for path, _ in licences.package_files(self.root, self.package("multi"))],
+            [
+                "usr/share/licenses/multi/a/COPYING",
+                "usr/share/licenses/multi/b",
+                "usr/share/licenses/multi/c/d/NOTICE",
+            ],
+        )
+
+    def test_a_licence_file_may_be_a_link_inside_the_image_and_never_one_that_leaves_it(
+        self,
+    ) -> None:
+        write(self.root / "usr/share/licenses/common/Artistic", "artistic\n")
+        write_package(
+            self.root,
+            "linked",
+            "1-1",
+            ["usr/share/licenses/linked/LICENSE"],
+            licences=("custom:linked",),
+        )
+        link = self.root / "usr/share/licenses/linked/LICENSE"
+        link.parent.mkdir(parents=True)
+        link.symlink_to("../common/Artistic")
+        # The piece names the file the link leads to.
+        expected = [("usr/share/licenses/common/Artistic", "artistic\n")]
+        self.assertEqual(licences.package_files(self.root, self.package("linked")), expected)
+        link.unlink()
+        link.symlink_to("/usr/share/licenses/common/Artistic")
+        self.assertEqual(licences.package_files(self.root, self.package("linked")), expected)
+        # Five steps up from the link's directory leave the image; four end at its root.
+        write(self.root.parent / "outside-licence", "outside\n")
+        self.addCleanup((self.root.parent / "outside-licence").unlink)
+        link.unlink()
+        link.symlink_to("../../../../outside-licence")
+        self.assertEqual(licences.package_files(self.root, self.package("linked")), [])
+        for target in ("../../../../../outside-licence", "../../../../../../../../../tmp/x"):
+            with self.subTest(target=target):
+                link.unlink()
+                link.symlink_to(target)
+                with self.assertRaisesRegex(ValueError, "linked: link leaves the image"):
+                    licences.package_files(self.root, self.package("linked"))
+        link.unlink()
+        link.symlink_to("LICENSE")
+        with self.assertRaisesRegex(ValueError, "linked: link loop"):
+            licences.package_files(self.root, self.package("linked"))
+
+    def test_a_licence_file_is_followed_through_at_most_forty_links(self) -> None:
+        write(self.root / "usr/share/licenses/common/Artistic", "artistic\n")
+        for count, followed in ((40, True), (41, False)):
+            with self.subTest(count=count):
+                directory = self.root / "usr/share/licenses/chain"
+                write_package(
+                    self.root,
+                    "chain",
+                    "1-1",
+                    ["usr/share/licenses/chain/L1"],
+                    licences=("custom:chain",),
+                )
+                directory.mkdir(parents=True, exist_ok=True)
+                for number in range(1, count + 1):
+                    (directory / f"L{number}").symlink_to(
+                        f"L{number + 1}" if number < count else "../common/Artistic"
+                    )
+                if followed:
+                    self.assertEqual(
+                        licences.package_files(self.root, self.package("chain")),
+                        [("usr/share/licenses/common/Artistic", "artistic\n")],
+                    )
+                else:
+                    with self.assertRaisesRegex(ValueError, "chain: link loop"):
+                        licences.package_files(self.root, self.package("chain"))
+                shutil.rmtree(directory)
+                shutil.rmtree(self.root / "var/lib/pacman/local/chain-1-1")
+
+    def test_a_licence_file_is_read_whole_and_never_larger_than_a_mebibyte(self) -> None:
+        write_package(
+            self.root, "big", "1-1", ["usr/share/licenses/big/LICENSE"], licences=("custom:big",)
+        )
+        path = self.root / "usr/share/licenses/big/LICENSE"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"x" * licences.MAX_NOTICE_FILE)
+        self.assertEqual(
+            len(licences.package_files(self.root, self.package("big"))[0][1]),
+            licences.MAX_NOTICE_FILE,
+        )
+        path.write_bytes(b"x" * (licences.MAX_NOTICE_FILE + 1))
+        with self.assertRaisesRegex(
+            ValueError, "big: usr/share/licenses/big: licence file is larger than 1048576 bytes"
+        ):
+            licences.package_notice(self.root, self.package("big"))
+        path.write_bytes("caf\xe9 terms\n".encode("latin-1"))
+        self.assertEqual(
+            licences.package_files(self.root, self.package("big"))[0][1], "caf\xe9 terms\n"
+        )
 
     def test_every_package_tuple_has_its_original_notice_and_optional_names(self) -> None:
-        path = self.root / "usr/share/doc/gap/copyright"
-        original = path.read_bytes()
-        path.unlink()
-        write(self.root / "usr/share/doc/shared/copyright", original.decode())
-        path.symlink_to("/usr/share/doc/shared/copyright")
         licences.add_graphics_notices(self.receipt, self.sources)
         rows, notices = licences.inventory(self.root, self.packages)
-        self.assertEqual(rows[0][:4], ("bash", "5.2", "amd64", "GPL-2.0-or-later OR MIT"))
-        self.assertEqual(rows[1], ("gap", "2", "all", "", hashlib.sha256(original).hexdigest()))
-        self.assertEqual(notices[rows[1][-1]], original)
+        bash = licences.package_notice(self.root, self.package("bash"))
+        gap = licences.package_notice(self.root, self.package("gap"))
+        self.assertEqual(
+            rows[0],
+            ("bash", "5.3-1", "x86_64", "GPL-3.0-or-later", hashlib.sha256(bash).hexdigest()),
+        )
+        self.assertEqual(rows[1], ("gap", "2-1", "any", "", hashlib.sha256(gap).hexdigest()))
+        self.assertEqual(rows[2][:4], ("licenses", "20240101-1", "x86_64", ""))
+        self.assertEqual(notices[rows[1][-1]], gap)
         self.assertIn(
             (
                 "mesa",
@@ -3516,32 +8594,482 @@ class Licences(unittest.TestCase):
             rows,
         )
         self.assertNotIn(licences.INSTALLER_ROW, {row[0] for row in rows})
+        self.assertEqual(licences.pending_names(rows), ["gap", "licenses"])
         licence_tsv, archive = self.root / "licences.tsv", self.root / "copyrights.tar.gz"
         components = licences.direct_records(licences.direct_rows(self.root))
         licences.write_inventory(licence_tsv, archive, rows, notices)
         licences.verify_inventory(self.packages, licence_tsv, archive, components)
-        print(f"Fixture copyright archive: {archive.stat().st_size} bytes")
         for altered in ([rows[0], *rows[2:]], [(*rows[0][:3], "invented", rows[0][-1]), *rows[1:]]):
             licences.write_inventory(licence_tsv, archive, altered, notices)
             with self.assertRaisesRegex(ValueError, "differ"):
                 licences.verify_inventory(self.packages, licence_tsv, archive, components)
 
-    def test_a_package_missing_from_the_list_or_missing_its_notice_fails(self) -> None:
+    def test_the_rows_and_the_archive_of_a_verified_inventory_have_no_repeat_and_no_swapped_notice(
+        self,
+    ) -> None:
         licences.add_graphics_notices(self.receipt, self.sources)
-        path = self.root / "usr/share/doc/gap/copyright"
-        path.unlink()
-        with self.assertRaisesRegex(ValueError, "gap: no copyright file"):
-            licences.inventory(self.root, self.packages)
-        write(self.packages, licences.PACKAGE_HEADER + "\nbash\t5.2\tamd64\n")
-        with self.assertRaisesRegex(ValueError, "differs from the installed dpkg status"):
+        rows, notices = licences.inventory(self.root, self.packages)
+        licence_tsv, archive = self.root / "licences.tsv", self.root / "copyrights.tar.gz"
+        components = licences.direct_records(licences.direct_rows(self.root))
+        # A package listed twice, in both lists alike, is still one package too many.
+        repeated = self.root / "repeated.tsv"
+        first = next(row for row in rows if row[2] != "-")
+        write(repeated, self.packages.read_text() + "\t".join(first[:3]) + "\n")
+        licences.write_inventory(licence_tsv, archive, [*rows, first], notices)
+        with self.assertRaisesRegex(ValueError, "licence rows differ from the package inventory"):
+            licences.verify_inventory(repeated, licence_tsv, archive, components)
+        # A notice filed under the digest of another is no notice of that digest.
+        direct = [row[-1] for row in rows if row[2] == "-"]
+        self.assertGreaterEqual(len(direct), 2)
+        swapped = {**notices, direct[0]: notices[direct[1]], direct[1]: notices[direct[0]]}
+        licences.write_inventory(licence_tsv, archive, rows, swapped)
+        with self.assertRaisesRegex(ValueError, "copyright archive has an invalid notice"):
+            licences.verify_inventory(self.packages, licence_tsv, archive, components)
+        licences.write_inventory(licence_tsv, archive, rows, notices)
+        licences.verify_inventory(self.packages, licence_tsv, archive, components)
+
+    def test_the_inventory_rows_follow_the_package_names_and_not_the_database_directories(
+        self,
+    ) -> None:
+        # "foo+-1-1" sorts before "foo-1-1" in the database's directory order and after it by name.
+        write_package(self.root, "foo", "1-1", [])
+        write_package(self.root, "foo+", "1-1", [])
+        licences.write_packages(self.root, self.packages)
+        licences.add_graphics_notices(self.receipt, self.sources)
+        rows, _ = licences.inventory(self.root, self.packages)
+        self.assertEqual(
+            [row[0] for row in rows if row[2] != "-"], ["bash", "foo", "foo+", "gap", "licenses"]
+        )
+
+    def test_a_licence_file_without_a_final_newline_ends_its_piece_with_one(self) -> None:
+        write(self.root / "usr/share/licenses/bare/LICENSE", "no newline at the end")
+        write_package(
+            self.root, "bare", "1-1", ["usr/share/licenses/bare/LICENSE"], licences=("custom:bare",)
+        )
+        self.assertEqual(
+            licences.package_notice(self.root, self.package("bare")).decode(),
+            "Declared licence: custom:bare\n\n== package file usr/share/licenses/bare/LICENSE ==\n"
+            "no newline at the end\n",
+        )
+
+    def test_the_names_a_notice_gives_must_be_the_names_the_inventory_records(self) -> None:
+        licences.add_graphics_notices(self.receipt, self.sources)
+        rows, notices = licences.inventory(self.root, self.packages)
+        licence_tsv, archive = self.root / "licences.tsv", self.root / "copyrights.tar.gz"
+        components = licences.direct_records(licences.direct_rows(self.root))
+        invented = [(*rows[0][:3], "MIT", rows[0][-1]), *rows[1:]]
+        licences.write_inventory(licence_tsv, archive, invented, notices)
+        with self.assertRaisesRegex(ValueError, "package licence terms differ from the notice"):
+            licences.verify_inventory(self.packages, licence_tsv, archive, components)
+
+    def test_the_package_inventory_is_the_pacman_database_and_nothing_else(self) -> None:
+        licences.add_graphics_notices(self.receipt, self.sources)
+        header = licences.PACKAGE_HEADER
+        rows = ["bash\t5.3-1\tx86_64", "gap\t2-1\tany", "licenses\t20240101-1\tx86_64"]
+        cases = {
+            "a package left out": rows[:2],
+            "a package more": [*rows, "extra\t1-1\tx86_64"],
+            "another version": ["bash\t5.3-2\tx86_64", *rows[1:]],
+            "another architecture": ["bash\t5.3-1\tany", *rows[1:]],
+            "a package twice": [*rows, rows[0]],
+            "no rows": [],
+        }
+        for name, listed in cases.items():
+            with self.subTest(name):
+                write(self.packages, header + "\n" + "".join(f"{row}\n" for row in listed))
+                with self.assertRaisesRegex(
+                    ValueError, "package inventory differs from the installed pacman database"
+                ):
+                    licences.inventory(self.root, self.packages)
+        write(self.packages, "\n".join([header, *rows]) + "\n")
+        licences.inventory(self.root, self.packages)
+        for text, message in (
+            ("package\tversion\n" + "\n".join(rows) + "\n", "wrong header"),
+            (header + "\nbash\t5.3-1\n", "malformed rows"),
+            (header + "\nbash\t\tx86_64\n", "malformed rows"),
+            (header + "\nbash\t5.3-1\tx86_64\textra\n", "malformed rows"),
+        ):
+            with self.subTest(text=text):
+                write(self.packages, text)
+                with self.assertRaisesRegex(ValueError, message):
+                    licences.inventory(self.root, self.packages)
+
+    def test_a_root_without_a_pacman_database_has_no_inventory(self) -> None:
+        shutil.rmtree(self.root / "var/lib/pacman")
+        with self.assertRaisesRegex(ValueError, "the root has no pacman database"):
+            licences.installed_database(self.root)
+        write(self.root / "var/lib/dpkg/status", "Package: bash\nStatus: install ok installed\n")
+        with self.assertRaisesRegex(ValueError, "the root has no pacman database"):
+            licences.installed_database(self.root)
+
+    def test_a_pacman_database_that_is_a_link_is_no_database(self) -> None:
+        local = self.root / "var/lib/pacman/local"
+        local.rename(self.root / "var/lib/pacman/elsewhere")
+        local.symlink_to("elsewhere")
+        with self.assertRaisesRegex(ValueError, "the root has no pacman database"):
+            licences.installed_database(self.root)
+
+    def test_a_section_name_of_the_database_may_hold_digits(self) -> None:
+        # A digit-named section (the checksum of a package) never gives its lines to the section before it.
+        entry = self.root / "var/lib/pacman/local/bash-5.3-1"
+        write(entry / "desc", (entry / "desc").read_text() + "\n%SHA256SUM%\nabcdef\n")
+        (found,) = [item for item in licences.installed_database(self.root) if item.name == "bash"]
+        self.assertEqual(found.licences, ("GPL-3.0-or-later",))
+
+    def test_a_damaged_pacman_database_is_refused(self) -> None:
+        local = self.root / "var/lib/pacman/local"
+        entry = local / "bash-5.3-1"
+        original = {name: (entry / name).read_text() for name in ("desc", "files")}
+        cases = {
+            "a files list that is a link": (
+                lambda: ((entry / "files").unlink(), (entry / "files").symlink_to("desc")),
+                "bash-5.3-1/files is not a regular file",
+            ),
+            "a missing desc": (
+                lambda: (entry / "desc").unlink(),
+                "bash-5.3-1/desc is not a regular file",
+            ),
+            "an entry that is a link": (
+                lambda: (local / "other-1-1").symlink_to("bash-5.3-1"),
+                "unexpected entry in the pacman database: other-1-1",
+            ),
+            "a stray file": (
+                lambda: write(local / "stray", "x"),
+                "unexpected entry in the pacman database: stray",
+            ),
+            "an entry of another name": (
+                lambda: write(entry / "desc", original["desc"].replace("bash", "renamed")),
+                "does not match the package renamed 5.3-1",
+            ),
+            "an entry of another version": (
+                lambda: write(entry / "desc", original["desc"].replace("5.3-1", "5.3-2")),
+                "does not match the package bash 5.3-2",
+            ),
+            "a repeated package": (
+                lambda: write_package(self.root, "bash", "5.4-1", []),
+                "duplicate installed package",
+            ),
+            "no architecture": (
+                lambda: write(entry / "desc", original["desc"].replace("%ARCH%\nx86_64\n", "")),
+                "name, version or architecture is missing or repeated",
+            ),
+            "two names": (
+                lambda: write(
+                    entry / "desc", original["desc"].replace("%NAME%\nbash\n", "%NAME%\nbash\nsh\n")
+                ),
+                "name, version or architecture is missing or repeated",
+            ),
+            "a repeated section": (
+                lambda: write(entry / "files", original["files"] + "\n%FILES%\nusr/bin/x\n"),
+                "repeats the section FILES",
+            ),
+            "text before the first section": (
+                lambda: write(entry / "desc", "text\n" + original["desc"]),
+                "text before the first section",
+            ),
+        }
+        for name, (damage, message) in cases.items():
+            with self.subTest(name):
+                damage()
+                with self.assertRaisesRegex(ValueError, message):
+                    licences.installed_database(self.root)
+                shutil.rmtree(local)
+                write_package(self.root, "bash", "5.3-1", [])
+                write(entry / "desc", original["desc"])
+                write(entry / "files", original["files"])
+        self.assertEqual(len(licences.installed_database(self.root)), 1)
+
+    def test_a_package_name_must_be_a_plain_name(self) -> None:
+        write_package(self.root, "Bad", "1-1", [])
+        with self.assertRaisesRegex(ValueError, "invalid package name: 'Bad'"):
+            licences.installed_database(self.root)
+
+    def test_pending_names_are_the_installed_packages_without_reviewed_terms(self) -> None:
+        rows = [
+            ("zlib", "1", "x86_64", "Zlib", "a" * 64),
+            ("b", "1", "x86_64", "", "b" * 64),
+            ("a", "1", "any", "", "c" * 64),
+            ("a", "2", "any", "", "d" * 64),
+            ("mesa", "1", "-", "", "e" * 64),
+        ]
+        self.assertEqual(licences.pending_names(rows), ["a", "b"])
+        self.assertEqual(licences.pending_names([]), [])
+
+    def reviewed_file(self, *rows: str, header: str = licences.REVIEWED_HEADER) -> Path:
+        path = self.root / "reviewed.tsv"
+        write(
+            path,
+            "# SPDX-License-Identifier: GPL-2.0-or-later\n"
+            + header
+            + "\n"
+            + "".join(f"{r}\n" for r in rows),
+        )
+        return path
+
+    def test_the_tracked_reviewed_terms_are_well_formed(self) -> None:
+        licences.reviewed_licences()
+
+    def test_reviewed_terms_are_sorted_canonical_expressions_by_package_and_digest(self) -> None:
+        digest = "ab" * 32
+        other = "cd" * 32
+        good = self.reviewed_file(
+            f"gap\t{digest}\tLicenseRef-libglvnd; MIT OR Zlib",
+            f"gap\t{other}\tGPL-3.0-or-later WITH GCC-exception-3.1",
+        )
+        self.assertEqual(
+            licences.reviewed_licences(good),
+            {
+                ("gap", digest): "LicenseRef-libglvnd; MIT OR Zlib",
+                ("gap", other): "GPL-3.0-or-later WITH GCC-exception-3.1",
+            },
+        )
+        for label, rows, header in (
+            ("another header", [], "package\tnotice_sha256"),
+            ("a short row", [f"gap\t{digest}"], licences.REVIEWED_HEADER),
+            ("a long row", [f"gap\t{digest}\tMIT\textra"], licences.REVIEWED_HEADER),
+            ("an upper-case digest", [f"gap\t{'AB' * 32}\tMIT"], licences.REVIEWED_HEADER),
+            ("a short digest", [f"gap\t{'ab' * 31}\tMIT"], licences.REVIEWED_HEADER),
+            ("a bad package name", [f"Gap\t{digest}\tMIT"], licences.REVIEWED_HEADER),
+            ("an alias", [f"gap\t{digest}\tGPL3"], licences.REVIEWED_HEADER),
+            ("custom", [f"gap\t{digest}\tcustom"], licences.REVIEWED_HEADER),
+            ("a bare reference", [f"gap\t{digest}\tLicenseRef-"], licences.REVIEWED_HEADER),
+            # A reference stands only if the list of acknowledgements names it.
+            ("an unnamed reference", [f"gap\t{digest}\tLicenseRef-gap"], licences.REVIEWED_HEADER),
+            (
+                "an exception of another licence",
+                [f"gap\t{digest}\tGPL-2.0-only WITH GCC-exception-3.1"],
+                licences.REVIEWED_HEADER,
+            ),
+            ("an empty term", [f"gap\t{digest}\t"], licences.REVIEWED_HEADER),
+            ("unsorted declarations", [f"gap\t{digest}\tZlib; MIT"], licences.REVIEWED_HEADER),
+            ("a repeated declaration", [f"gap\t{digest}\tMIT; MIT"], licences.REVIEWED_HEADER),
+            (
+                "an unlisted exception",
+                [f"gap\t{digest}\tMIT WITH Invented-exception"],
+                licences.REVIEWED_HEADER,
+            ),
+            (
+                "one notice twice",
+                [f"gap\t{digest}\tMIT", f"gap\t{digest}\tZlib"],
+                licences.REVIEWED_HEADER,
+            ),
+        ):
+            with self.subTest(label), self.assertRaises(ValueError):
+                licences.reviewed_licences(self.reviewed_file(*rows, header=header))
+        empty = self.root / "empty.tsv"
+        write(empty, "# only a comment\n")
+        with self.assertRaises(ValueError):
+            licences.reviewed_licences(empty)
+
+    def test_a_reviewed_package_has_its_terms_and_is_no_longer_pending(self) -> None:
+        licences.add_graphics_notices(self.receipt, self.sources)
+        gap = hashlib.sha256(licences.package_notice(self.root, self.package("gap"))).hexdigest()
+        reviewed = {("gap", gap): "LicenseRef-gap-terms"}
+        rows, notices = licences.inventory(self.root, self.packages, reviewed)
+        self.assertEqual(next(row for row in rows if row[0] == "gap")[3], "LicenseRef-gap-terms")
+        self.assertEqual(licences.pending_names(rows), ["licenses"])
+        licence_tsv, archive = self.root / "licences.tsv", self.root / "copyrights.tar.gz"
+        components = licences.direct_records(licences.direct_rows(self.root))
+        licences.write_inventory(licence_tsv, archive, rows, notices)
+        licences.verify_inventory(
+            self.packages, licence_tsv, archive, components, reviewed=reviewed
+        )
+        # The same rows are no verified inventory where the review is not recorded, or recorded for another
+        # package or another notice, or recorded with other terms.
+        for label, other in (
+            ("not recorded", {}),
+            ("another package", {("licenses", gap): "LicenseRef-gap-terms"}),
+            ("another notice", {("gap", "0" * 64): "LicenseRef-gap-terms"}),
+            ("other terms", {("gap", gap): "LicenseRef-other"}),
+        ):
+            with self.subTest(label), self.assertRaisesRegex(ValueError, "differ from the notice"):
+                licences.verify_inventory(
+                    self.packages, licence_tsv, archive, components, reviewed=other
+                )
+
+    def test_a_name_the_declaration_cannot_settle_is_only_a_reviewed_name(self) -> None:
+        # WTFPL has its SPDX text and a package that declares it stays pending; a reviewer may name it. The
+        # licences that wait for the owner are in no vocabulary.
+        notice = b"Declared licence: WTFPL\n\n== SPDX text WTFPL ==\nterms\n"
+        self.assertEqual(licences.licence_names(notice), "")
+        digest = hashlib.sha256(notice).hexdigest()
+        self.assertEqual(
+            licences.reviewed_licences(self.reviewed_file(f"zimg\t{digest}\tWTFPL")),
+            {("zimg", digest): "WTFPL"},
+        )
+        for name in ("AGPL-3.0-or-later", "FDK-AAC", "WTFPL-2", "LicenseRef"):
+            with self.subTest(name), self.assertRaises(ValueError):
+                licences.reviewed_licences(self.reviewed_file(f"zimg\t{digest}\t{name}"))
+        self.assertNotIn("WTFPL", licences.CANONICAL_NAMES)
+        for name in ("AGPL-3.0-or-later", "FDK-AAC"):
+            self.assertNotIn(name, licences.CANONICAL_NAMES | licences.REVIEWED_ONLY_NAMES)
+        # The same holds for every name of the set: a declaration that carries it, with the text and a holder,
+        # leaves the package pending; a reviewer's row may name it, alone or with a reviewed name.
+        self.assertFalse(licences.REVIEWED_ONLY_NAMES & licences.CANONICAL_NAMES)
+        for name in sorted(licences.REVIEWED_ONLY_NAMES):
+            with self.subTest(reviewed_only=name):
+                notice = (
+                    f"Declared licence: {name}\n\n{self.HOLDER}\n== SPDX text {name} ==\nterms\n"
+                ).encode()
+                self.assertEqual(licences.licence_names(notice), "")
+                digest = hashlib.sha256(notice).hexdigest()
+                for terms in (name, "; ".join(sorted({"MIT", name}))):
+                    self.assertEqual(
+                        licences.reviewed_licences(self.reviewed_file(f"zimg\t{digest}\t{terms}")),
+                        {("zimg", digest): terms},
+                    )
+
+    def test_a_review_of_another_package_or_notice_does_not_apply(self) -> None:
+        licences.add_graphics_notices(self.receipt, self.sources)
+        gap = hashlib.sha256(licences.package_notice(self.root, self.package("gap"))).hexdigest()
+        for label, reviewed in (
+            ("another package", {("licenses", gap): "LicenseRef-x"}),
+            ("another notice", {("gap", "0" * 64): "LicenseRef-x"}),
+        ):
+            with self.subTest(label):
+                rows, _ = licences.inventory(self.root, self.packages, reviewed)
+                self.assertEqual(licences.pending_names(rows), ["gap", "licenses"])
+
+    def test_a_review_outranks_the_declared_terms_of_the_same_notice(self) -> None:
+        # A person who read the notice knows what the declaration omits or states wrongly; the row is bound
+        # to the notice that was read.
+        licences.add_graphics_notices(self.receipt, self.sources)
+        bash = hashlib.sha256(licences.package_notice(self.root, self.package("bash"))).hexdigest()
+        rows, _ = licences.inventory(
+            self.root, self.packages, {("bash", bash): "GPL-3.0-or-later; MIT"}
+        )
+        self.assertEqual(next(row for row in rows if row[0] == "bash")[3], "GPL-3.0-or-later; MIT")
+        # A row for another notice of the package is no reading of this one, and the declaration does not
+        # stand in for it: the notice changed, so a person reads it again.
+        rows, _ = licences.inventory(self.root, self.packages, {("bash", "0" * 64): "MIT"})
+        self.assertEqual(next(row for row in rows if row[0] == "bash")[3], "")
+        # The inventory is verified against the review as well: a row that keeps the weaker declared terms
+        # of a reviewed notice, and a row that states terms the review does not, are refused.
+        reviewed = {("bash", bash): "GPL-3.0-or-later; MIT"}
+        licence_tsv, archive = self.root / "licences.tsv", self.root / "copyrights.tar.gz"
+        components = licences.direct_records(licences.direct_rows(self.root))
+        rows, notices = licences.inventory(self.root, self.packages, reviewed)
+        licences.write_inventory(licence_tsv, archive, rows, notices)
+        licences.verify_inventory(
+            self.packages, licence_tsv, archive, components, reviewed=reviewed
+        )
+        with self.assertRaisesRegex(ValueError, "differ from the notice"):
+            licences.verify_inventory(self.packages, licence_tsv, archive, components, reviewed={})
+        weaker, _ = licences.inventory(self.root, self.packages, {})
+        licences.write_inventory(licence_tsv, archive, weaker, notices)
+        with self.assertRaisesRegex(ValueError, "differ from the notice"):
+            licences.verify_inventory(
+                self.packages, licence_tsv, archive, components, reviewed=reviewed
+            )
+        # The declared terms do not stand in for a notice that only another notice's row reviewed.
+        with self.assertRaisesRegex(ValueError, "differ from the notice"):
+            licences.verify_inventory(
+                self.packages,
+                licence_tsv,
+                archive,
+                components,
+                reviewed={("bash", "0" * 64): "MIT"},
+            )
+
+    def test_a_held_package_is_settled_by_a_reviewed_row_alone(self) -> None:
+        # The owner decides how each of these is offered: whatever the notice declares and however sufficient
+        # its evidence, the inventory and its verification share one reading, and only a row of the reviewed
+        # table for this very notice settles the package.
+        self.assertEqual(
+            licences.HELD_PACKAGES,
+            {"aom", "libgcrypt", "rav1e", "svt-av1"},
+        )
+        licences.add_graphics_notices(self.receipt, self.sources)
+        components = licences.direct_records(licences.direct_rows(self.root))
+        licence_tsv, archive = self.root / "licences.tsv", self.root / "copyrights.tar.gz"
+        for held in sorted(licences.HELD_PACKAGES) + ["not-held"]:
+            with self.subTest(held=held):
+                write(
+                    self.root / f"usr/share/licenses/{held}/LICENSE",
+                    "Copyright (c) 2024 The Holder\nterms\n",
+                )
+                write_package(
+                    self.root,
+                    held,
+                    "1-1",
+                    [f"usr/share/licenses/{held}/LICENSE"],
+                    licences=("MIT",),
+                    architecture="any",
+                )
+                licences.write_packages(self.root, self.packages)
+                data = licences.package_notice(self.root, self.package(held))
+                self.assertEqual(licences.licence_names(data), "MIT")
+                checksum = hashlib.sha256(data).hexdigest()
+                reviewed = {(held, checksum): "MIT"}
+                rows, _ = licences.inventory(self.root, self.packages, {})
+                declared = next(row for row in rows if row[0] == held)[3]
+                self.assertEqual(
+                    held in licences.pending_names(rows), held in licences.HELD_PACKAGES
+                )
+                self.assertEqual(declared, "" if held in licences.HELD_PACKAGES else "MIT")
+                self.assertEqual(licences.package_terms({}, held, data), declared)
+                rows, notices = licences.inventory(self.root, self.packages, reviewed)
+                self.assertEqual(next(row for row in rows if row[0] == held)[3], "MIT")
+                licences.write_inventory(licence_tsv, archive, rows, notices)
+                licences.verify_inventory(
+                    self.packages, licence_tsv, archive, components, reviewed=reviewed
+                )
+                # Without the row, a recorded row that states the declared terms is refused.
+                if held in licences.HELD_PACKAGES:
+                    for other in ({}, {(held, "0" * 64): "MIT"}):
+                        with self.assertRaisesRegex(ValueError, "differ from the notice"):
+                            licences.verify_inventory(
+                                self.packages, licence_tsv, archive, components, reviewed=other
+                            )
+                else:
+                    licences.verify_inventory(
+                        self.packages, licence_tsv, archive, components, reviewed={}
+                    )
+                shutil.rmtree(self.root / f"var/lib/pacman/local/{held}-1-1")
+
+    def test_the_package_inventory_is_written_sorted_from_the_database(self) -> None:
+        output = self.root / "written.tsv"
+        licences.write_packages(self.root, output)
+        self.assertEqual(
+            output.read_text(),
+            licences.PACKAGE_HEADER
+            + "\nbash\t5.3-1\tx86_64\ngap\t2-1\tany\nlicenses\t20240101-1\tx86_64\n",
+        )
+        command = [sys.executable, "-B", str(ROOT / PRODUCER / "licences.py")]
+        result = subprocess.run(
+            [*command, "--root", str(self.root), "--write-packages", str(self.root / "cli.tsv")],
+            capture_output=True,
+            timeout=15,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / "cli.tsv").read_text(), output.read_text())
+        result = subprocess.run(
+            [*command, "--write-packages", str(self.root / "no-root.tsv")],
+            capture_output=True,
+            timeout=15,
+            text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--write-packages needs --root", result.stderr)
+        shutil.rmtree(self.root / "var/lib/pacman")
+        result = subprocess.run(
+            [*command, "--root", str(self.root), "--write-packages", str(self.root / "none.tsv")],
+            capture_output=True,
+            timeout=15,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("licences.py: the root has no pacman database", result.stderr)
+
+    def test_a_package_missing_from_the_list_or_missing_its_database_entry_fails(self) -> None:
+        licences.add_graphics_notices(self.receipt, self.sources)
+        write(self.packages, licences.PACKAGE_HEADER + "\nbash\t5.3-1\tx86_64\n")
+        with self.assertRaisesRegex(ValueError, "differs from the installed pacman database"):
             licences.inventory(self.root, self.packages)
 
-    def test_candidate_inventory_has_no_installer_or_pending_licence(self) -> None:
-        licences.add_graphics_notices(self.receipt, self.sources)
-        output = self.root / "licences.tsv"
-        archive = self.root / "copyrights.tar.gz"
-        manifest = self.root / "candidate-manifest.json"
-        subprocess.run(
+    def run_inventory(self) -> subprocess.CompletedProcess:
+        return subprocess.run(
             [
                 sys.executable,
                 "-B",
@@ -3551,18 +9079,95 @@ class Licences(unittest.TestCase):
                 "--packages",
                 str(self.packages),
                 "--output",
-                str(output),
+                str(self.root / "licences.tsv"),
                 "--copyrights",
-                str(archive),
+                str(self.root / "copyrights.tar.gz"),
                 "--candidate-manifest",
-                str(manifest),
+                str(self.root / "candidate-manifest.json"),
             ],
-            check=True,
             capture_output=True,
             timeout=15,
+            text=True,
         )
-        self.assertEqual(json.loads(manifest.read_text()), {"pending_licences": []})
-        self.assertNotIn(licences.INSTALLER_ROW, output.read_text())
+
+    def test_the_inventory_needs_every_option_including_the_candidate_manifest(self) -> None:
+        licences.add_graphics_notices(self.receipt, self.sources)
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(ROOT / PRODUCER / "licences.py"),
+                "--root",
+                str(self.root),
+                "--packages",
+                str(self.packages),
+                "--output",
+                str(self.root / "licences.tsv"),
+                "--copyrights",
+                str(self.root / "copyrights.tar.gz"),
+            ],
+            capture_output=True,
+            timeout=15,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("--candidate-manifest are required", result.stderr)
+        self.assertFalse((self.root / "licences.tsv").exists())
+
+    def test_the_candidate_manifest_lists_the_packages_whose_licence_is_pending(self) -> None:
+        licences.add_graphics_notices(self.receipt, self.sources)
+        result = self.run_inventory()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            json.loads((self.root / "candidate-manifest.json").read_text()),
+            {"pending_licences": ["gap", "licenses"]},
+        )
+        self.assertIn("1/3 (2 pending: gap, licenses)", result.stdout)
+        self.assertNotIn(licences.INSTALLER_ROW, (self.root / "licences.tsv").read_text())
+
+    def test_a_candidate_inventory_with_reviewed_terms_has_nothing_pending(self) -> None:
+        licences.add_graphics_notices(self.receipt, self.sources)
+        write(self.root / "usr/share/licenses/gap/LICENSE", "Copyright (c) Gap\nterms\n")
+        write_package(
+            self.root,
+            "gap",
+            "2-1",
+            ["usr/share/licenses/gap/LICENSE"],
+            licences=("MIT",),
+            architecture="any",
+        )
+        # The licence package of the fixture is a package of the real reviewed table, whose row is for another
+        # notice: a package by another name carries the SPDX text here.
+        shutil.rmtree(self.root / "var/lib/pacman/local/licenses-20240101-1")
+        write_package(self.root, "spdx-fixture", "20240101-1", [], licences=("MPL-2.0",))
+        write(self.root / "usr/share/licenses/spdx/MPL-2.0.txt", "MPL text\n")
+        licences.write_packages(self.root, self.packages)
+        result = self.run_inventory()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            json.loads((self.root / "candidate-manifest.json").read_text()),
+            {"pending_licences": []},
+        )
+        self.assertIn("3/3 (0 pending: none)", result.stdout)
+        # The same declared terms, without a holder in the package's licence file, are pending.
+        write(self.root / "usr/share/licenses/gap/LICENSE", "terms\n")
+        result = self.run_inventory()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            json.loads((self.root / "candidate-manifest.json").read_text()),
+            {"pending_licences": ["gap"]},
+        )
+
+    def test_a_candidate_inventory_of_another_package_set_fails_with_its_reason(self) -> None:
+        licences.add_graphics_notices(self.receipt, self.sources)
+        write(self.packages, licences.PACKAGE_HEADER + "\nbash\t5.3-1\tx86_64\n")
+        result = self.run_inventory()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(
+            "licences.py: package inventory differs from the installed pacman database",
+            result.stderr,
+        )
+        self.assertFalse((self.root / "candidate-manifest.json").exists())
 
     def test_notice_and_version_cannot_be_forged_in_the_receipt(self) -> None:
         for _, pin, _, directory, notice, _ in licences.GRAPHICS:
@@ -3636,6 +9241,97 @@ class BootCommand(unittest.TestCase):
                     [argument],
                 )
 
+    def test_a_disk_path_the_kernel_command_line_would_split_is_refused(self) -> None:
+        for name in (
+            "/support dir/Application Support/data.img",
+            "/tab\tbed/data.img",
+            "/line\nbreak/data.img",
+            '/quoted"/data.img',
+            "/comma,/data.img",
+            "/colon:/data.img",
+            "/\u00e0/data.img",  # UTF-8 c3 a0: the kernel's whitespace table has byte 0xa0
+        ):
+            for role, rootfs, userdata in (
+                ("user-data disk", Path("/root.erofs"), Path(name)),
+                ("root image", Path(name), Path("/data.img")),
+            ):
+                with (
+                    self.subTest(name=name, role=role),
+                    self.assertRaisesRegex(
+                        ValueError, f"{role} path cannot be named on the kernel"
+                    ),
+                ):
+                    boot.command(Path("/emulator"), rootfs, userdata, "8G", "graphical.target", [])
+        self.assertIn(
+            "ubd1=/mnt/data-1_a.b/disk.img",
+            boot.command(
+                Path("/emulator"),
+                Path("/root.erofs"),
+                Path("/mnt/data-1_a.b/disk.img"),
+                "8G",
+                "graphical.target",
+                [],
+            ),
+        )
+
+    def test_a_refused_disk_path_makes_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            for name in ("emulator", "root.erofs"):
+                (base / name).write_text("")
+            for extra in ([], ["--dry-run"]):
+                args = boot.parser().parse_args(
+                    [
+                        "--emulator",
+                        str(base / "emulator"),
+                        "--rootfs",
+                        str(base / "root.erofs"),
+                        "--userdata",
+                        str(base / "with space" / "data.img"),
+                        *extra,
+                    ]
+                )
+                with self.assertRaisesRegex(ValueError, "kernel command line"):
+                    boot.launch(args)
+            self.assertEqual(
+                sorted(path.name for path in base.iterdir()), ["emulator", "root.erofs"]
+            )
+
+    def test_the_disk_check_accepts_the_partition_name_of_every_layout(self) -> None:
+        table = (
+            "Number  Start (sector)    End (sector)  Size       Code  Name\n"
+            "   1            2048         8388574   4.0 GiB     8300  %s\n"
+        )
+        for name, accepted in (
+            ("kernarium-data", True),
+            ("kernarium-data-v3", True),
+            ("kernarium-data-v12", True),
+            ("kernarium-data-v", False),
+            ("kernarium-data-vx", False),
+            ("kernarium-data-v3x", False),
+            ("kernarium-data2", False),
+            ("other-kernarium-data", False),
+        ):
+            with (
+                self.subTest(name=name),
+                tempfile.TemporaryDirectory() as directory,
+                mock.patch.object(
+                    boot,
+                    "disk_command",
+                    side_effect=lambda *args, name=name: (
+                        "No problems found.\n" if args[0] == "--verify" else table % name
+                    ),
+                ),
+            ):
+                disk = Path(directory) / "data.img"
+                disk.write_bytes(b"")
+                if accepted:
+                    boot.prepare_disk(disk, 4)
+                else:
+                    with self.assertRaisesRegex(ValueError, "GPT is invalid"):
+                        boot.prepare_disk(disk, 4)
+                self.assertEqual(disk.read_bytes(), b"", "an existing disk is never written")
+
     def test_there_is_no_seed_option(self) -> None:
         options = {option for action in boot.parser()._actions for option in action.option_strings}
         self.assertNotIn("--seed", options)
@@ -3648,17 +9344,32 @@ class Provenance(unittest.TestCase):
             base = Path(directory)
             prepared = base / "inputs"
             prepared.mkdir()
+            inventories = []
+            for name in ("builder.packages.tsv", "base.packages.tsv"):
+                (prepared / name).write_text(f"{name}\tbash\t5.3\n")
+                inventories.append(
+                    {
+                        "url": "prepared:arch-2026/12/15",
+                        "file": name,
+                        "sha256": hashlib.sha256((prepared / name).read_bytes()).hexdigest(),
+                    }
+                )
+            roots = {
+                "policy_sha256": "ab" * 32,
+                "builder_packages_sha256": inventories[0]["sha256"],
+                "base_packages_sha256": inventories[1]["sha256"],
+            }
+            package = {
+                "url": "https://example.invalid/pkg.zip",
+                "file": str(prepared / "graphics-archives/pkg.zip"),
+                "sha256": "11" * 32,
+            }
             (prepared / "inputs.json").write_text(
                 json.dumps(
                     {
                         **lockfile.read_lock(),
-                        "payloads": [
-                            {
-                                "url": "https://example.invalid/pkg.zip",
-                                "file": str(prepared / "graphics-archives/pkg.zip"),
-                                "sha256": "11" * 32,
-                            }
-                        ],
+                        "policy_sha256": roots["policy_sha256"],
+                        "payloads": [package, *inventories],
                         "graphics_sources": [
                             {
                                 "component": "mesa",
@@ -3674,7 +9385,7 @@ class Provenance(unittest.TestCase):
             metadata.parent.mkdir(parents=True)
             metadata.write_text(json.dumps({"mesa": {"patched_tree": "0" * 40}}))
             receipt = base / "receipt.json"
-            receipt.write_text("{}")
+            receipt.write_text(json.dumps({"prepared_roots": roots}))
             output = base / "provenance.json"
             sample = base / "build-inputs.json"
             with mock.patch.object(sys, "argv", ["provenance.py", "--sample-inputs", str(sample)]):
@@ -3698,13 +9409,13 @@ class Provenance(unittest.TestCase):
             ):
                 record.main()
             recorded = json.loads(output.read_text())
+            receipt_sha256 = hashlib.sha256(receipt.read_bytes()).hexdigest()
         self.assertEqual(recorded["vulkan_runtime"]["mesa"]["patched_tree"], "0" * 40)
-        self.assertEqual(
-            recorded["vulkan_runtime_receipt_sha256"], hashlib.sha256(b"{}").hexdigest()
-        )
+        self.assertEqual(recorded["vulkan_runtime_receipt_sha256"], receipt_sha256)
+        self.assertEqual(recorded["vulkan_runtime_prepared_roots"], roots)
         self.assertEqual(
             recorded["payloads"],
-            [{"url": "https://example.invalid/pkg.zip", "file": "pkg.zip", "sha256": "11" * 32}],
+            [{**package, "file": "pkg.zip"}, *inventories],
         )
         self.assertEqual(recorded["graphics_sources"], [{"component": "mesa", "commit": "22" * 20}])
         self.assertNotIn("steam_installer", recorded)
@@ -3757,7 +9468,7 @@ class Provenance(unittest.TestCase):
             f"{PRODUCER}/build.sh",
             f"{PRODUCER}/verify-image.py",
             f"{PRODUCER}/overlay/{LAUNCHER}",
-            f"{PRODUCER}/splash/screen.cpp",
+            f"{PRODUCER}/overlay/usr/local/libexec/kernarium_markers.py",
             "tools/video/va-v4l2/driver.cpp",
             "scripts/patch_series.py",
             "tools/rootfs/vulkan/patches/mesa/series.tsv",
@@ -3851,7 +9562,7 @@ class Provenance(unittest.TestCase):
         sample = build.index('provenance.py" --sample-inputs "$work_dir/build-inputs.json"')
         for copied in (
             'cp -a --no-preserve=ownership "$here/overlay/."',
-            'cp -a "$here/splash"',
+            'cp -a "$here/relay"',
             'cp -a "$repository/tools/video/va-v4l2"',
         ):
             self.assertLess(sample, build.index(copied), copied)
@@ -3895,7 +9606,11 @@ class DiskGrowth(unittest.TestCase):
         self.data = directory / "userdata"
         self.data.mkdir()
         self.layout = self.data / storage.LAYOUT_FILE
-        self.layout.write_text(f"{storage.DATA_LAYOUT}\n")
+        self.layout.write_text(f"{storage.LEGACY_LAYOUT}\n")
+        self.record = self.data / storage.LAYOUT_RECORD
+        self.record.write_text(
+            storage.layout_text(storage.CURRENT_BREAKING_LAYOUT, storage.CURRENT_REVISION)
+        )
         self.mountinfo = directory / "mountinfo"
         self.mountinfo.touch()
         self.console = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
@@ -3914,14 +9629,36 @@ class DiskGrowth(unittest.TestCase):
         self.resize_result = 0
         self.bad_header = False
         self.resize_effective = True
-        self.frames = self.enterContext(mock.patch.object(storage, "emit"))
+        self.frames = self.enterContext(
+            mock.patch.object(storage, "emit", side_effect=lambda line: self.order.append(line))
+        )
         self.enterContext(mock.patch.object(storage, "MOUNTINFO", self.mountinfo))
         self.enterContext(mock.patch.object(storage, "DATA", self.data))
         self.enterContext(mock.patch.object(storage, "RUNTIME", directory))
-        self.enterContext(mock.patch.object(storage, "STATUS", directory / "progress"))
-        self.bind_var = self.enterContext(mock.patch.object(storage, "bind_user_var"))
-        self.bind_homes = self.enterContext(mock.patch.object(storage, "bind_persistent"))
+        self.bind_var = self.enterContext(
+            mock.patch.object(
+                storage,
+                "bind_user_var",
+                side_effect=lambda *a, **k: self.order.append("bind_user_var"),
+            )
+        )
+        self.bind_homes = self.enterContext(
+            mock.patch.object(
+                storage,
+                "bind_persistent",
+                side_effect=lambda *a, **k: self.order.append("bind_persistent"),
+            )
+        )
+        self.order: list[str] = []
+        self.system = self.enterContext(
+            mock.patch.object(
+                storage,
+                "prepare_system",
+                side_effect=lambda *a, **k: self.order.append("prepare_system"),
+            )
+        )
         self.enterContext(mock.patch.object(storage.subprocess, "run", self.run_tool))
+        self.full: set[str] = set()
 
         original = Path.stat
         original_exists = Path.exists
@@ -3961,7 +9698,8 @@ class DiskGrowth(unittest.TestCase):
         elif name == "mkfs.ext4":
             self.assertFalse(self.device_readonly)
             initial_root = Path(args[args.index("-d") + 1])
-            self.layout.write_bytes((initial_root / storage.LAYOUT_FILE).read_bytes())
+            for name in (storage.LAYOUT_FILE, storage.LAYOUT_RECORD):
+                (self.data / name).write_bytes((initial_root / name).read_bytes())
         elif name == "mount":
             mode = "ro" if "ro" in args[4].split(",") else "rw"
             if mode == "ro" and self.fail_readonly_mount:
@@ -3996,6 +9734,8 @@ class DiskGrowth(unittest.TestCase):
             rc = self.resize_result
             if not rc and self.resize_effective:
                 self.count = int(args[-1])
+                # A disk that was full has room once the filesystem has grown.
+                self.full.clear()
         else:
             self.fail(f"unexpected command {args}")
         result = subprocess.CompletedProcess(args, rc, stdout=answer)
@@ -4040,6 +9780,133 @@ class DiskGrowth(unittest.TestCase):
             self.marks(), ["DECKARIUM disk-growth grown", "DECKARIUM stage game-disk-ready"]
         )
 
+    @contextlib.contextmanager
+    def no_room_for(self, *names: str):
+        """Creating a staged record fails with ENOSPC until the filesystem grows."""
+        self.full.update(names)
+        opened = os.open
+
+        def deny(path, flags, *arguments, **options):
+            if path in self.full:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return opened(path, flags, *arguments, **options)
+
+        with mock.patch.object(storage.os, "open", deny):
+            yield
+
+    def bare_disk(self) -> None:
+        """A disk of layout 3 that no image of this scheme has opened yet."""
+        self.layout.write_text(f"{storage.DATA_LAYOUT}\n")
+        self.record.unlink(missing_ok=True)
+
+    def test_a_full_disk_that_a_person_enlarged_grows_before_any_record_is_written(self) -> None:
+        for staged in (storage.LAYOUT_RECORD + ".new", storage.LAYOUT_FILE + ".new"):
+            with self.subTest(refused=staged):
+                self.commands.clear()
+                self.frames.reset_mock()
+                self.system.reset_mock()
+                self.mountinfo.write_text("")
+                self.bare_disk()
+                self.capacity, self.count = 2048 * self.block_size, 1024
+                with self.no_room_for(staged):
+                    storage.prepare()
+                names = [command[0] for command in self.commands]
+                self.assertIn("resize2fs", names)
+                self.assertEqual(self.layout.read_text(), f"{storage.LEGACY_LAYOUT}\n")
+                self.assertEqual(
+                    self.record.read_text(),
+                    storage.layout_text(storage.CURRENT_BREAKING_LAYOUT, storage.CURRENT_REVISION),
+                )
+                self.assertEqual(sorted(p.name for p in self.data.glob("*.new")), [])
+                self.assertEqual(
+                    self.marks(), ["DECKARIUM disk-growth grown", "DECKARIUM stage game-disk-ready"]
+                )
+                self.system.assert_called_once()
+
+    def test_a_disk_with_no_room_even_after_growth_is_said_to_be_full_and_nothing_is_erased(
+        self,
+    ) -> None:
+        for staged in (storage.LAYOUT_RECORD + ".new", storage.LAYOUT_FILE + ".new"):
+            with self.subTest(refused=staged):
+                self.commands.clear()
+                self.frames.reset_mock()
+                self.system.reset_mock()
+                self.bind_homes.reset_mock()
+                self.mountinfo.write_text("")
+                self.bare_disk()
+                self.capacity = self.count * self.block_size
+                with self.no_room_for(staged), self.assertRaises(storage.DiskFull) as caught:
+                    storage.prepare()
+                self.assertEqual(storage.refusal_reason(caught.exception), "disk-full")
+                self.assertIn("full", str(caught.exception))
+                self.assertNotIn("resize2fs", [command[0] for command in self.commands])
+                self.assertEqual(sorted(p.name for p in self.data.glob("*.new")), [])
+                self.assertEqual(self.layout.read_text(), f"{storage.DATA_LAYOUT}\n")
+                self.assertEqual(self.marks(), ["DECKARIUM disk-growth unchanged"])
+                self.system.assert_not_called()
+                self.bind_homes.assert_not_called()
+                self.bind_var.assert_not_called()
+
+    def test_a_record_left_by_a_full_disk_is_finished_when_there_is_room(self) -> None:
+        self.bare_disk()
+        with self.no_room_for(storage.LAYOUT_FILE + ".new"), self.assertRaises(storage.DiskFull):
+            storage.prepare()
+        # The first record is in place, the marker is still the old one.
+        self.assertEqual(self.layout.read_text(), f"{storage.DATA_LAYOUT}\n")
+        self.assertTrue(self.record.exists())
+        self.mountinfo.write_text("")
+        self.frames.reset_mock()
+        storage.prepare()
+        self.assertEqual(self.layout.read_text(), f"{storage.LEGACY_LAYOUT}\n")
+        self.assertEqual(
+            self.marks(), ["DECKARIUM disk-growth unchanged", "DECKARIUM stage game-disk-ready"]
+        )
+
+    def test_a_newer_reader_record_beside_a_bare_3_is_refused_before_anything_is_written(
+        self,
+    ) -> None:
+        self.layout.write_text(f"{storage.DATA_LAYOUT}\n")
+        newer = storage.layout_text(storage.CURRENT_BREAKING_LAYOUT + 1, 0)
+        self.record.write_text(newer)
+        with self.assertRaises(storage.NewerDisk) as caught:
+            storage.prepare()
+        self.assertEqual(storage.refusal_reason(caught.exception), "newer-disk")
+        self.assertEqual(self.record.read_text(), newer)
+        self.assertEqual(self.layout.read_text(), f"{storage.DATA_LAYOUT}\n")
+        names = [command[0] for command in self.commands]
+        self.assertNotIn("resize2fs", names)
+        self.assertEqual(self.marks(), ["DECKARIUM disk-growth refused"])
+        self.system.assert_not_called()
+
+    def test_an_accepted_boot_prepares_the_system_settings_before_it_binds_and_says_ready(
+        self,
+    ) -> None:
+        storage.prepare()
+        self.system.assert_called_once_with(self.data)
+        self.assertEqual(
+            self.order,
+            [
+                "disk-growth unchanged",
+                "prepare_system",
+                "bind_user_var",
+                "bind_persistent",
+                "stage game-disk-ready",
+            ],
+        )
+
+    def test_a_refused_boot_prepares_nothing_and_binds_nothing(self) -> None:
+        self.layout.write_text(f"{storage.LEGACY_LAYOUT + 1}\n")
+        with self.assertRaises(storage.NewerDisk):
+            storage.prepare()
+        self.layout.write_text("2\n")
+        self.mountinfo.write_text("")
+        with self.assertRaises(storage.OldDisk):
+            storage.prepare()
+        self.system.assert_not_called()
+        self.bind_var.assert_not_called()
+        self.bind_homes.assert_not_called()
+        self.assertNotIn("stage game-disk-ready", self.order)
+
     def test_same_size_does_not_call_resize(self) -> None:
         storage.prepare()
         self.assertNotIn("resize2fs", [command[0] for command in self.commands])
@@ -4051,6 +9918,7 @@ class DiskGrowth(unittest.TestCase):
         self.probe_type = ""
         self.probe_result = 2
         self.layout.unlink()
+        self.record.unlink()
         original = Path.open
 
         def open_device(path, *args, **kwargs):
@@ -4070,18 +9938,28 @@ class DiskGrowth(unittest.TestCase):
             [command[0] for command in self.commands[:6]],
             ["blockdev", "blkid", "blockdev", "mkfs.ext4", "e2fsck", "mount"],
         )
-        self.assertEqual(self.layout.read_text(), f"{storage.DATA_LAYOUT}\n")
+        self.assertEqual(self.layout.read_text(), f"{storage.LEGACY_LAYOUT}\n")
+        self.assertEqual(
+            json.loads(self.record.read_text()),
+            {
+                "min_reader_layout": storage.CURRENT_BREAKING_LAYOUT,
+                "schema_revision": storage.CURRENT_REVISION,
+            },
+        )
 
     def test_interrupted_format_with_a_clean_empty_filesystem_finishes(self) -> None:
         self.layout.unlink()
+        self.record.unlink()
         (self.data / "lost+found").mkdir()
         storage.prepare()
-        self.assertEqual(self.layout.read_text(), f"{storage.DATA_LAYOUT}\n")
+        self.assertEqual(self.layout.read_text(), f"{storage.LEGACY_LAYOUT}\n")
+        self.assertTrue(self.record.is_file())
         self.assertNotIn("mkfs.ext4", [command[0] for command in self.commands])
         self.bind_homes.assert_called_once()
 
     def test_empty_filesystem_without_formatter_evidence_is_refused(self) -> None:
         self.layout.unlink()
+        self.record.unlink()
         (self.data / "lost+found").mkdir()
         for label, features in (
             ("other", "has_journal"),
@@ -4134,7 +10012,7 @@ class DiskGrowth(unittest.TestCase):
         self.assertEqual(self.marks(), ["DECKARIUM disk-growth refused"])
 
     def test_earlier_unrecognised_or_newer_layout_never_reaches_a_writable_stage(self) -> None:
-        for marker in (None, "1\n", "2\n", "4\n"):
+        for marker in (None, "1\n", "2\n", f"{storage.LEGACY_LAYOUT + 1}\n"):
             with self.subTest(marker=marker):
                 if marker is None:
                     self.layout.unlink()
@@ -4158,6 +10036,95 @@ class DiskGrowth(unittest.TestCase):
                 self.assertEqual(self.marks(), ["DECKARIUM disk-growth refused"])
                 self.bind_var.assert_not_called()
                 self.bind_homes.assert_not_called()
+
+    def refused_through_main(self) -> list[str]:
+        """`main` on this disk: what it told the app. The boot of the refusal target is stubbed."""
+        self.frames.reset_mock()
+        with (
+            mock.patch.object(storage, "boot_refusal") as refused,
+            mock.patch.object(storage.time, "sleep"),
+        ):
+            storage.main()
+        refused.assert_called_once_with()
+        return self.marks()
+
+    def test_the_reason_the_app_is_told_is_the_one_the_real_probe_found(self) -> None:
+        # Through `main` and the real layout checks: an injected exception would skip the probe.
+        text_read = Path.read_text
+        looked = os.lstat
+
+        def unreadable_text(path, *arguments, **options):
+            if path == self.layout:
+                raise OSError(errno.EIO, "Input/output error")
+            return text_read(path, *arguments, **options)
+
+        def unreadable_lookup(path, *arguments, **options):
+            if str(path) == str(self.layout):
+                raise OSError(errno.EIO, "Input/output error")
+            return looked(path, *arguments, **options)
+
+        for name, layout, reason in (
+            ("layout 1", "1\n", "old-disk"),
+            ("layout 2", "2\n", "old-disk"),
+            ("a newer layout", f"{storage.LEGACY_LAYOUT + 1}\n", "newer-disk"),
+            ("another layout", "3x\n", "disk-repair"),
+            ("malformed text", "bad\n", "disk-repair"),
+            ("an empty record", "", "disk-repair"),
+        ):
+            with self.subTest(name):
+                self.layout.write_text(layout)
+                self.mountinfo.write_text("")
+                self.assertEqual(
+                    self.refused_through_main(),
+                    ["DECKARIUM disk-growth refused", f"DECKARIUM boot-error {reason}"],
+                )
+        for name, patched in (
+            ("a read that fails for good", mock.patch.object(Path, "read_text", unreadable_text)),
+            (
+                "a lookup that fails for good",
+                mock.patch.object(storage.os, "lstat", unreadable_lookup),
+            ),
+        ):
+            with self.subTest(name), patched:
+                self.layout.write_text(f"{storage.LEGACY_LAYOUT}\n")
+                self.mountinfo.write_text("")
+                self.assertEqual(
+                    self.refused_through_main(),
+                    ["DECKARIUM disk-growth refused", "DECKARIUM boot-error disk-unreadable"],
+                    "a disk that cannot be read is not one that needs repair",
+                )
+                self.assertEqual(self.layout.read_bytes(), f"{storage.LEGACY_LAYOUT}\n".encode())
+
+    def test_a_filesystem_the_partition_cannot_hold_still_needs_repair(self) -> None:
+        self.capacity -= self.block_size
+        self.assertEqual(
+            self.refused_through_main(),
+            ["DECKARIUM disk-growth refused", "DECKARIUM boot-error disk-repair"],
+        )
+
+    def test_a_probe_read_that_stops_is_not_taken_for_a_damaged_filesystem(self) -> None:
+        text_read = Path.read_text
+        reads = []
+
+        def unreadable_text(path, *arguments, **options):
+            if path == self.layout:
+                reads.append(1)
+                raise OSError(errno.EIO, "Input/output error")
+            return text_read(path, *arguments, **options)
+
+        with (
+            mock.patch.object(Path, "read_text", unreadable_text),
+            mock.patch.object(storage.time, "sleep"),
+            self.assertRaises(storage.DiskUnreadable),
+        ):
+            storage.prepare()
+        self.assertEqual(len(reads), storage.LOOKUP_ATTEMPTS, "tried a few times, then stopped")
+        self.assertEqual(
+            [command[0] for command in self.commands],
+            ["blockdev", "blkid", "dumpe2fs", "blockdev", "mount", "umount"],
+            "the probe mount was undone; the device was never made writable or checked",
+        )
+        self.assertTrue(self.device_readonly)
 
     def test_refusal_preserves_an_existing_client_and_game_tree(self) -> None:
         old = self.data / "home/uml"
@@ -4333,37 +10300,58 @@ class StorageStage(unittest.TestCase):
 
     def test_a_new_disk_records_the_layout(self) -> None:
         (self.data / "lost+found").mkdir()
-        self.assertEqual(storage.settle_layout(self.data, unfinished=True), 0)
-        self.assertEqual((self.data / ".layout").read_text(), f"{storage.DATA_LAYOUT}\n")
-        self.assertEqual(storage.settle_layout(self.data), storage.DATA_LAYOUT)
+        self.assertEqual(
+            storage.settle_layout(self.data, unfinished=True).bare, storage.LEGACY_LAYOUT
+        )
+        self.assertEqual((self.data / ".layout").read_text(), f"{storage.LEGACY_LAYOUT}\n")
+        self.assertEqual(
+            json.loads((self.data / ".layout.json").read_text()),
+            {
+                "min_reader_layout": storage.CURRENT_BREAKING_LAYOUT,
+                "schema_revision": storage.CURRENT_REVISION,
+            },
+        )
+        self.assertTrue(storage.settle_layout(self.data).complete)
 
     def test_a_disk_of_a_newer_layout_is_refused_untouched(self) -> None:
-        (self.data / ".layout").write_text(f"{storage.DATA_LAYOUT + 1}\n")
+        (self.data / ".layout").write_text(f"{storage.LEGACY_LAYOUT + 1}\n")
         with self.assertRaisesRegex(RuntimeError, "newer version"):
             storage.settle_layout(self.data)
-        self.assertEqual((self.data / ".layout").read_text(), f"{storage.DATA_LAYOUT + 1}\n")
+        self.assertEqual((self.data / ".layout").read_text(), f"{storage.LEGACY_LAYOUT + 1}\n")
 
-    def test_every_reported_refusal_keeps_the_splash_and_boots_the_power_key_target(self) -> None:
-        splash = types.SimpleNamespace(pid=42)
+    def test_every_reported_refusal_tells_the_app_and_boots_the_power_key_target(self) -> None:
         dbus_state = self.directory / "volatile-dbus"
         dbus_state.mkdir()
         unit = OVERLAY / "etc/systemd/system" / storage.REFUSAL_TARGET
         self.assertIn("Wants=basic.target systemd-logind.service", unit.read_text())
         self.assertNotIn("graphical.target", unit.read_text())
-        for error in (RuntimeError(storage.OLD_DISK_MESSAGE), RuntimeError(storage.REPAIR_MESSAGE)):
+        refusals = (
+            (storage.OldDisk(storage.OLD_DISK_MESSAGE), "old-disk"),
+            (storage.NewerDisk("This data disk is from a newer version."), "newer-disk"),
+            (storage.Refusal(storage.REPAIR_MESSAGE), "disk-repair"),
+            (RuntimeError(storage.REPAIR_MESSAGE), "disk-repair"),
+            (storage.DiskUnreadable("The data disk could not be read."), "disk-unreadable"),
+            (OSError("the mount failed"), "disk-repair"),
+        )
+        for error, reason in refusals:
             with (
                 self.subTest(error=error),
                 mock.patch.object(storage, "RUNTIME", self.directory),
-                mock.patch.object(storage, "STATUS", self.directory / "status"),
                 mock.patch.object(storage, "DBUS_STATE", dbus_state),
                 mock.patch.object(storage, "prepare", side_effect=error),
-                mock.patch.object(storage.subprocess, "Popen", return_value=splash),
+                mock.patch.object(storage, "emit") as told,
+                mock.patch("builtins.print") as console,
                 mock.patch.object(storage.os, "execv") as execute,
             ):
                 self.commands.clear()
                 (dbus_state / "machine-id").unlink(missing_ok=True)
 
-                def check_boot(*_):
+                def check_boot(*_, reason=reason):
+                    self.assertEqual(
+                        told.call_args_list,
+                        [mock.call(f"boot-error {reason}")],
+                        "the app is told before the power-key target boots",
+                    )
                     self.assertEqual(
                         self.commands,
                         [
@@ -4385,7 +10373,7 @@ class StorageStage(unittest.TestCase):
                 execute.assert_called_once_with(
                     storage.SYSTEMD, [storage.SYSTEMD, f"--unit={storage.REFUSAL_TARGET}"]
                 )
-                self.assertIn(str(error), storage.STATUS.read_text())
+                console.assert_called_once_with(f"Kernarium boot failed: {error}", flush=True)
                 self.assertIn(
                     "StateDirectory=",
                     (
@@ -4404,8 +10392,8 @@ class StorageStage(unittest.TestCase):
         var = self.directory / "var"
         for name in storage.USER_VAR:
             (var / name).mkdir(parents=True)
-        (var / "lib/dpkg").mkdir(parents=True)
-        (var / "lib/dpkg/status").write_text("x")
+        (var / "lib/pacman/local").mkdir(parents=True)
+        (var / "lib/pacman/local/ALPM_DB_VERSION").write_text("9\n")
         (var / "cache").rmdir()
         (var / "cache").symlink_to(var / "log")
         with mock.patch.object(storage.subprocess, "run") as copy:
@@ -4417,7 +10405,7 @@ class StorageStage(unittest.TestCase):
         )
         self.assertEqual(len(self.commands), len(bound))
         self.assertTrue(all(command[:2] == ("mount", "--bind") for command in self.commands))
-        self.assertFalse(any("dpkg" in " ".join(command) for command in self.commands))
+        self.assertFalse(any("pacman" in " ".join(command) for command in self.commands))
 
     def test_a_subtree_already_on_the_disk_is_not_seeded_again(self) -> None:
         var = self.directory / "var"
@@ -4605,6 +10593,20 @@ class StorageStage(unittest.TestCase):
                     )
                     for name in storage.USER_VAR:
                         image = str(self.var / name)
+                        if name in storage.DISK_ONLY_VAR and name in failing:
+                            # The Flatpak store is never memory: it stays the image's read-only copy.
+                            self.assertNotIn(image, self.binds, f"{name} is not bound at all")
+                            self.assertFalse(os.path.lexists(self.data / "var" / name))
+                            self.assertFalse(os.path.lexists(self.scratch / name.replace("/", "-")))
+                            self.assertFalse(
+                                [
+                                    c
+                                    for c in self.commands
+                                    if c[:2] == ("mount", "-t") and name in " ".join(c)
+                                ]
+                            )
+                            self.assertIn(f"/var/{name} was not seeded", self.logged())
+                            continue
                         source, tree = self.binds[image]
                         self.assertEqual(tree, self.tree(self.var / name), f"{name} is bound whole")
                         if name in failing:
@@ -4644,6 +10646,66 @@ class StorageStage(unittest.TestCase):
                             )
                     leftovers = [path for path in (self.data / "var").rglob(".*kernarium-seed")]
                     self.assertEqual(leftovers, [], "no staging entry is left behind")
+
+    def test_the_flatpak_store_is_never_given_memory_when_the_disk_has_no_room(self) -> None:
+        # An earlier disk of the complete layout that has no store subtree and no room for one: every other
+        # subtree is the disk's, and the store stays the image's read-only copy rather than a 32 MiB tmpfs.
+        self.var_stage()
+        with self.disk_full("mkdir", storage.DISK_ONLY_VAR):
+            bound = self.seed_var()
+        self.assertEqual(bound, [n for n in storage.USER_VAR if n not in storage.DISK_ONLY_VAR])
+        store = str(self.var / "lib/flatpak")
+        self.assertNotIn(store, self.binds)
+        self.assertEqual(
+            [c for c in self.commands if c[:3] == ("mount", "-t", "tmpfs")],
+            [],
+            "no tmpfs for anything: only the store lacked room",
+        )
+        self.assertIn("stays the image's read-only copy", self.logged())
+
+    def test_the_store_is_bound_when_the_person_made_room_and_not_before(self) -> None:
+        self.var_stage()
+        with self.disk_full("mkdir", storage.DISK_ONLY_VAR):
+            self.seed_var()
+        self.var_stage_reset()
+        store = self.var / "lib/flatpak"
+        with (
+            mock.patch.object(storage.os.path, "ismount", lambda path: False),
+            self.disk_full("mkdir", storage.DISK_ONLY_VAR),
+        ):
+            self.assertEqual(storage.bind_flatpak_store(self.data, self.var), 1)
+        self.assertNotIn(str(store), self.binds, "no room: nothing bound, nothing made")
+        self.assertFalse(os.path.lexists(self.data / "var/lib/flatpak"))
+        self.assertFalse([c for c in self.commands if c[:3] == ("mount", "-t", "tmpfs")])
+        self.assertFalse([c for c in self.commands if c[:1] == ("systemctl",)])
+        with mock.patch.object(storage.os.path, "ismount", lambda path: False):
+            self.assertEqual(storage.bind_flatpak_store(self.data, self.var), 0)
+        source, tree = self.binds[str(store)]
+        self.assertEqual(source, str(self.data / "var/lib/flatpak"))
+        self.assertEqual(tree, self.tree(store), "bound whole")
+        self.assertIn(("systemctl", "stop", "flatpak-system-helper.service"), self.commands)
+
+    def test_a_store_that_is_bound_is_left_alone(self) -> None:
+        self.var_stage()
+        with mock.patch.object(storage.os.path, "ismount", lambda path: True):
+            self.assertEqual(storage.bind_flatpak_store(self.data, self.var), 0)
+        self.assertEqual(self.commands, [])
+        self.assertEqual(self.cp_calls, [])
+
+    def test_the_store_is_not_bound_from_a_disk_that_is_not_ours(self) -> None:
+        self.var_stage()
+        (self.data / "var").mkdir()
+        (self.data / "var/lib").symlink_to(self.directory)
+        with mock.patch.object(storage.os.path, "ismount", lambda path: False):
+            self.assertEqual(storage.bind_flatpak_store(self.data, self.var), 1)
+        self.assertEqual(self.binds, {})
+        self.assertIn("was not bound from the data disk", self.logged())
+
+    def test_the_bind_of_the_store_is_the_command_of_the_module(self) -> None:
+        text = (ROOT / PRODUCER / "overlay" / STORAGE).read_text()
+        self.assertIn("--bind-flatpak", text)
+        self.assertEqual(storage.DISK_ONLY_VAR, ("lib/flatpak",))
+        self.assertIn(storage.DISK_ONLY_VAR[0], storage.USER_VAR)
 
     def var_stage_reset(self) -> None:
         self.commands.clear()
@@ -4930,9 +10992,10 @@ class StorageStage(unittest.TestCase):
     ) -> None:
         self.stage()
         marker = self.data / ".layout"
+        (self.data / ".layout.json").write_text(storage.layout_text(1, 0))
         for text, expected in (
-            (f"{storage.DATA_LAYOUT + 1}\n", "newer version"),
-            (f"{storage.DATA_LAYOUT}\n", None),
+            (f"{storage.LEGACY_LAYOUT + 1}\n", "newer version"),
+            (f"{storage.LEGACY_LAYOUT}\n", None),
         ):
             with self.subTest(text=text.strip()):
                 marker.write_text(text)
@@ -4952,7 +11015,7 @@ class StorageStage(unittest.TestCase):
                         with self.assertRaisesRegex(RuntimeError, expected):
                             storage.settle_layout(self.data)
                     else:
-                        self.assertEqual(storage.settle_layout(self.data), storage.DATA_LAYOUT)
+                        self.assertTrue(storage.settle_layout(self.data).complete)
                 self.assertEqual(marker.read_text(), text)
 
     def test_a_layout_record_that_cannot_be_read_and_a_home_that_cannot_be_found_stop_the_boot(
@@ -4960,14 +11023,14 @@ class StorageStage(unittest.TestCase):
     ) -> None:
         self.stage()
         marker = self.data / ".layout"
-        marker.write_text(f"{storage.DATA_LAYOUT + 1}\n")
+        marker.write_text(f"{storage.LEGACY_LAYOUT + 1}\n")
         denied = OSError(errno.EIO, "Input/output error")
         with (
             mock.patch.object(Path, "read_text", side_effect=denied),
             self.assertRaises(storage.DiskUnreadable),
         ):
             storage.settle_layout(self.data)
-        self.assertEqual(marker.read_text(), f"{storage.DATA_LAYOUT + 1}\n")
+        self.assertEqual(marker.read_text(), f"{storage.LEGACY_LAYOUT + 1}\n")
         marker.unlink()
         with self.unreadable(self.data / "home"), self.assertRaises(storage.DiskUnreadable):
             storage.settle_layout(self.data)
@@ -5298,15 +11361,16 @@ class StorageStage(unittest.TestCase):
     def test_new_home_waits_for_a_layout_record(self) -> None:
         (self.data / "lost+found").mkdir()
         self.stage()
-        with self.layout_record_full(), self.assertRaises(OSError):
+        with self.layout_record_full(), self.assertRaises(storage.DiskFull):
             storage.settle_layout(self.data, unfinished=True)
         self.assertFalse((self.data / ".layout").exists())
         self.assertFalse((self.data / "home").exists())
+        self.assertEqual(sorted(p.name for p in self.data.glob(".layout*.new")), [])
 
     def test_the_layout_refusals_still_stop_the_boot_on_a_full_disk(self) -> None:
         self.stage()
         with self.layout_record_full():
-            (self.data / ".layout").write_text(f"{storage.DATA_LAYOUT + 1}\n")
+            (self.data / ".layout").write_text(f"{storage.LEGACY_LAYOUT + 1}\n")
             with self.assertRaisesRegex(RuntimeError, "newer version"):
                 storage.settle_layout(self.data)
             (self.data / ".layout").write_text("two\n")
@@ -5321,7 +11385,6 @@ class StorageStage(unittest.TestCase):
         """Use a stand-in image directory and return the path a client would use."""
         image_directory = self.directory / "image"
         self.enterContext(mock.patch.object(storage, "IMAGE", image_directory))
-        self.enterContext(mock.patch.object(storage, "STATUS", self.directory / "status"))
         self.owned: list[tuple[int, int, int]] = []
         self.enterContext(
             mock.patch.object(
@@ -5609,19 +11672,18 @@ class StorageStage(unittest.TestCase):
         keep = self.directory / "keep"
         write(keep / "precious", "p")
         (home / ".uml.kernarium-seed").symlink_to(keep)
-        with mock.patch.object(storage, "STATUS", self.directory / "status"):
-            storage.seed_tree(source, home / "uml", "caption")
+        storage.seed_tree(source, home / "uml")
         self.assertEqual((keep / "precious").read_text(), "p")
         self.assertEqual((home / "uml/file").read_text(), "x")
         (home / "link").symlink_to(keep)
-        storage.seed_tree(source, home / "link", "caption")
+        storage.seed_tree(source, home / "link")
         self.assertEqual(
             sorted(path.name for path in keep.iterdir()),
             ["precious"],
             "a link in the way is not seeded through",
         )
         (home / "dangling").symlink_to(self.directory / "absent")
-        storage.seed_tree(source, home / "dangling", "caption")
+        storage.seed_tree(source, home / "dangling")
         self.assertEqual(
             os.readlink(home / "dangling"),
             str(self.directory / "absent"),
@@ -5635,10 +11697,9 @@ class StorageStage(unittest.TestCase):
         (source / "dir/file").chmod(0o750)
         (source / "link").symlink_to("dir/file")
         destination = self.directory / "home"
-        with mock.patch.object(storage, "STATUS", self.directory / "status"):
-            storage.seed_tree(source, destination, "caption")
-            (destination / "dir/file").write_text("changed")
-            storage.seed_tree(source, destination, "caption")
+        storage.seed_tree(source, destination)
+        (destination / "dir/file").write_text("changed")
+        storage.seed_tree(source, destination)
         self.assertEqual(
             (destination / "dir/file").read_text(),
             "changed",
@@ -5651,5 +11712,43 @@ class StorageStage(unittest.TestCase):
         )
 
 
+# The audits of the image are many (every file of the overlay and of the privileged table is tried in each way
+# the audit must refuse it), so ctest runs the module as SHARDS tests side by side: `--shard INDEX/SHARDS`
+# (automation_shards.py) runs every SHARDS-th test of the module sorted by name, and together they run each
+# test once. The count is set in ToolingTests.cmake.
+SHARDS = 16
+
+
+class Registration(unittest.TestCase):
+    """The module runs whole, and ctest runs it as SHARDS shards of it."""
+
+    def test_ctest_runs_one_shard_for_each_part(self) -> None:
+        registry = (Path(__file__).parent / "ToolingTests.cmake").read_text()
+        self.assertRegex(registry, rf"set\(UML_IMAGE_AUDIT_SHARDS {SHARDS}\)\n")
+        self.assertRegex(
+            registry,
+            r"NAME rootfs-steam-x86-64-image-audit-shard\$\{_number\}\n"
+            r"\s+COMMAND \$\{Python3_EXECUTABLE\} -B\n"
+            r"\s+\$\{PROJECT_SOURCE_DIR\}/tests/tooling/rootfs/test_steam_x86_64_image\.py\n"
+            r"\s+--shard \$\{_index\}/\$\{UML_IMAGE_AUDIT_SHARDS\}\n",
+        )
+
+    def test_no_shard_holds_more_than_twice_its_share_of_the_long_tests(self) -> None:
+        loader = unittest.TestLoader()
+        names = sorted(
+            test.id()
+            for test in automation_shards.flatten(loader.loadTestsFromModule(sys.modules[__name__]))
+        )
+        heavy = {name for name in names if name.rpartition(".")[2] in HEAVY_FILE_TESTS}
+        self.assertEqual(len(heavy), len(OVERLAY_FILE_TESTS) + len(PRIVILEGED_FILE_TESTS))
+        for index in range(SHARDS):
+            shard = [name for place, name in enumerate(names) if place % SHARDS == index]
+            self.assertLessEqual(
+                len([name for name in shard if name in heavy]),
+                2 * len(heavy) // SHARDS,
+                f"shard {index} holds more than twice its share of the long tests",
+            )
+
+
 if __name__ == "__main__":
-    unittest.main()
+    automation_shards.main()

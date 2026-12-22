@@ -25,6 +25,29 @@ uml_add_unit_test(
     LABELS tsan
 )
 
+# The bounded settling of the host's GPU work before the process ends without
+# unwinding: the callbacks and their bound, the terminating signal's order and
+# second signal, the guest kernel's exit and crash, a hibernation that cannot
+# be restored, and a host fault. Each case forks a child.
+add_executable(uml_runtime_exit_drain_tests exit_drain_tests.cpp)
+target_link_libraries(
+    uml_runtime_exit_drain_tests
+    PRIVATE
+        UML::BridgeAbi
+        UML::DeviceGuestEnd
+        UML::DeviceHostFault
+        UML::DeviceSocketPaths
+        UML::Emulator
+        UML::RuntimeHibernation
+)
+target_include_directories(uml_runtime_exit_drain_tests PRIVATE ${PROJECT_SOURCE_DIR}/darwin)
+foreach(_uml_exit_drain_mode IN ITEMS drain signal exit fault)
+    uml_add_unit_test(
+        NAME runtime-exit-drain-${_uml_exit_drain_mode}
+        COMMAND uml_runtime_exit_drain_tests ${_uml_exit_drain_mode}
+    )
+endforeach()
+
 add_executable(uml_runtime_kernel_signal_scope_tests kernel_signal_scope_tests.cpp)
 target_link_libraries(uml_runtime_kernel_signal_scope_tests PRIVATE UML::RuntimeKernelSignals)
 uml_add_unit_test(
@@ -519,7 +542,7 @@ target_link_libraries(
         UML::RuntimeKernelWaits
         UML::RuntimeSessionRecord
         UML::RuntimeStallRecord
-        UML::RuntimeStallWatch
+        UML::RuntimeStallWatchTestVariant
         UML::RuntimeThreadFence
         UML::PlatformContract
         "-framework Foundation"

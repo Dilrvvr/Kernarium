@@ -5,11 +5,21 @@ from pathlib import Path
 
 STUBS = {
     "app/Activity": """
-public class Activity {
+public class Activity extends android.content.Context {
     public static java.util.Map<Integer, String> resources;
     public final android.widget.TextView paragraph = new android.widget.TextView();
     public int layout;
+    public android.content.Intent intent = new android.content.Intent();
+    public int resultCode = Integer.MIN_VALUE;
+    public android.content.Intent result;
+    public boolean finished;
     protected void onCreate(android.os.Bundle saved) {}
+    public android.content.Intent getIntent() { return intent; }
+    public final void setResult(int resultCode, android.content.Intent data) {
+        this.resultCode = resultCode;
+        result = data;
+    }
+    public void finish() { finished = true; }
     public void setContentView(int layout) { this.layout = layout; }
     public final CharSequence getText(int id) { return resources.get(id); }
     public final String getString(int id) { return resources.get(id); }
@@ -60,6 +70,7 @@ public class Context {
     private BroadcastReceiver registered;
     private final android.content.pm.PackageManager packages = new android.content.pm.PackageManager();
     public Context createDeviceProtectedStorageContext() { return this; }
+    public String getPackageName() { return "android.kernarium.speech"; }
     public void registerReceiver(BroadcastReceiver receiver, IntentFilter filter, int flags) { registered = receiver; }
     public void unregisterReceiver(BroadcastReceiver receiver) { registered = null; }
     public void dispatchBroadcast(Intent intent) { registered.onReceive(this, intent); }
@@ -80,7 +91,19 @@ public class Intent {
     public static final String EXTRA_REPLACING = "replacing";
     private final String action;
     private boolean replacing;
+    private final java.util.Map<String, Object> extras = new java.util.HashMap<>();
+    public Intent() { this(null); }
     public Intent(String action) { this.action = action; }
+    public Intent putExtra(String name, String value) { extras.put(name, value); return this; }
+    public Intent putStringArrayListExtra(String name, java.util.ArrayList<String> value) {
+        extras.put(name, value);
+        return this;
+    }
+    public String getStringExtra(String name) { return (String) extras.get(name); }
+    @SuppressWarnings("unchecked")
+    public java.util.ArrayList<String> getStringArrayListExtra(String name) {
+        return (java.util.ArrayList<String>) extras.get(name);
+    }
     public Intent replacing() { replacing = true; return this; }
     public Intent setPackage(String packageName) { return this; }
     public String getAction() { return action; }
@@ -271,6 +294,9 @@ public final class TextToSpeech {
     public static final int LANG_AVAILABLE = 0, LANG_COUNTRY_AVAILABLE = 1, LANG_COUNTRY_VAR_AVAILABLE = 2;
     public static class Engine {
         public static final String INTENT_ACTION_TTS_SERVICE = "tts";
+        public static final int CHECK_VOICE_DATA_PASS = 1;
+        public static final String EXTRA_AVAILABLE_VOICES = "availableVoices";
+        public static final String EXTRA_UNAVAILABLE_VOICES = "unavailableVoices";
         public static final String KEY_PARAM_RATE = "rate", KEY_PARAM_PITCH = "pitch";
     }
     public interface OnInitListener { void onInit(int status); }
@@ -309,6 +335,20 @@ public final class TextToSpeech {
     }
     public int stop() { stops.add(true); return SUCCESS; }
     public void shutdown() { shutdowns.add(true); }
+}""",
+    "speech/tts/TtsEngines": """
+public class TtsEngines {
+    /** What the person chose for the engine in Settings; null where nothing was chosen. */
+    public static java.util.Locale preferred;
+    /** The locale the framework falls back to where nothing was chosen. */
+    public static java.util.Locale fallback = java.util.Locale.US;
+    /** The framework cannot say. */
+    public static boolean failing;
+    public TtsEngines(android.content.Context context) {}
+    public java.util.Locale getLocalePrefForEngine(String engine) {
+        if (failing) throw new IllegalStateException("no settings");
+        return preferred != null ? preferred : fallback;
+    }
 }""",
     "speech/tts/TextToSpeechService": """
 public abstract class TextToSpeechService extends android.content.Context {

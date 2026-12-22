@@ -514,6 +514,73 @@ void forwardCheckTests()
     selectedApi.store(nullptr);
 }
 
+/* The capture entry (runtime API 66) is forwarded as given, and the loader
+ * names an unloaded runtime without calling the callback. */
+void captureTests()
+{
+    struct Seen {
+        unsigned calls = 0;
+        std::uint32_t geometry = 0;
+        kernarium_runtime_capture_callback callback = nullptr;
+        void* context = nullptr;
+    };
+    static Seen seen;
+    static int token;
+    static unsigned delivered;
+    const auto delivery = [](void*, const kernarium_runtime_capture*) { ++delivered; };
+
+    kernarium_runtime_api api {};
+    api.capture_guest_frame = [](std::uint32_t geometry, kernarium_runtime_capture_callback callback, void* context) {
+        ++seen.calls;
+        seen.geometry = geometry;
+        seen.callback = callback;
+        seen.context = context;
+        return callback == nullptr ? -EINVAL : 0;
+    };
+    selectedApi.store(nullptr);
+    check(kernarium_runtime_loader_capture_guest_frame(KERNARIUM_RUNTIME_CAPTURE_PRESENTED, delivery, &token) == -ENODEV,
+        "an unloaded runtime accepted a capture");
+    check(seen.calls == 0 && delivered == 0, "an unloaded runtime was asked for a capture");
+    selectedApi.store(&api);
+    check(kernarium_runtime_loader_capture_guest_frame(KERNARIUM_RUNTIME_CAPTURE_PRESENTED, delivery, &token) == 0 &&
+            seen.calls == 1 && seen.geometry == KERNARIUM_RUNTIME_CAPTURE_PRESENTED && seen.callback == delivery &&
+            seen.context == &token,
+        "a capture did not reach the runtime as given");
+    check(kernarium_runtime_loader_capture_guest_frame(KERNARIUM_RUNTIME_CAPTURE_SCANOUT, delivery, nullptr) == 0 &&
+            seen.calls == 2 && seen.geometry == KERNARIUM_RUNTIME_CAPTURE_SCANOUT && seen.context == nullptr,
+        "a scanout capture did not reach the runtime as given");
+    check(kernarium_runtime_loader_capture_guest_frame(KERNARIUM_RUNTIME_CAPTURE_SCANOUT, nullptr, nullptr) == -EINVAL &&
+            seen.calls == 3 && seen.callback == nullptr,
+        "the runtime's refusal of a capture was not reported");
+    selectedApi.store(nullptr);
+}
+
+/* The loader hands the runtime the bound a termination settles in, and the
+ * runtime's answer back; with no runtime loaded it answers -1 and asks nothing. */
+void settleForTerminationTests()
+{
+    static int boundAsked;
+    static unsigned calls;
+    static int answer;
+    kernarium_runtime_api api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.settle_for_termination = [](int bound) {
+        boundAsked = bound;
+        ++calls;
+        return answer;
+    };
+    selectedApi.store(nullptr);
+    check(kernarium_runtime_loader_settle_for_termination(1500) == -1 && calls == 0,
+        "an unloaded runtime was asked to settle for the termination");
+    selectedApi.store(&api);
+    answer = 1;
+    check(kernarium_runtime_loader_settle_for_termination(1500) == 1 && calls == 1 && boundAsked == 1500,
+        "the settle for the termination did not reach the runtime as asked");
+    answer = 0;
+    check(kernarium_runtime_loader_settle_for_termination(250) == 0 && calls == 2 && boundAsked == 250,
+        "the runtime's answer to the termination settle was not reported");
+    selectedApi.store(nullptr);
+}
+
 /* The loader takes the table of its own version and refuses one of any other,
  * a table too short for the entries it reads, and one that lacks an entry
  * added since version 39. Versions 49, 50, 51, 52, 53, 54, 55, 56, 57, 58 and 59 are
@@ -672,9 +739,24 @@ void tableTests()
     check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX),
         "a full-size table without a forward check was taken");
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.struct_size = offsetof(kernarium_runtime_api, capture_guest_frame);
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table truncated before the capture entry was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.capture_guest_frame = nullptr;
+    check(api.struct_size == sizeof(api), "the table with no capture entry is not of full size");
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a full-size table without a capture entry was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.struct_size = offsetof(kernarium_runtime_api, settle_for_termination);
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table truncated before the termination entry was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.settle_for_termination = nullptr;
+    check(api.struct_size == sizeof(api), "the table with no termination entry is not of full size");
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a full-size table without a termination entry was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
     check(validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "the table with every entry was refused");
 
     jitQueryTests();
+    settleForTerminationTests();
     gpuIdleHoldTests();
     displayEdgesTests();
     backgroundQosTests();
@@ -682,6 +764,7 @@ void tableTests()
     audioCushionTests();
     stylusTests();
     forwardCheckTests();
+    captureTests();
 
     std::puts("loader table: ok");
     std::fflush(stdout);
@@ -1022,13 +1105,33 @@ void replacementStormTests()
 {
     __block int heardByLast = 0;
     const int onSound = blocksReleasedOnASoundThread.load();
+    /* Events wait only while a handler is set, whichever row ran before this one. */
+    kernarium_runtime_loader_set_audio_activity_handler(^(int, int) {});
     std::atomic<bool> replacing {true};
-    std::thread sound([&replacing] {
+    std::mutex reportedMutex;
+    std::condition_variable reportedChanged;
+    bool reported = false;
+    std::thread sound([&] {
         const SoundThreadScope scope;
         int detail = 0;
-        while (replacing.load())
+        while (replacing.load()) {
             fakeAudio.callback(fakeAudio.context, KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND, detail++);
+            if (detail == 1) {
+                {
+                    const std::lock_guard lock(reportedMutex);
+                    reported = true;
+                }
+                reportedChanged.notify_all();
+            }
+        }
     });
+    /* The replacements begin once the sound thread has reported: a thread that the host starts after them would leave
+     * nothing waiting for the last handler. */
+    {
+        std::unique_lock lock(reportedMutex);
+        check(reportedChanged.wait_for(lock, std::chrono::seconds(10), [&] { return reported; }),
+            "the sound thread never reported");
+    }
     int mostLive = 0;
     constexpr int replacements = 10000;
     for (int index = 0; index < replacements; ++index) {

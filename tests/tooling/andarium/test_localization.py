@@ -30,6 +30,7 @@ BOUND_SECONDS = 120
 
 NOTE = "Browse the virtual machine’s storage."
 JIT_NOTE = "Start with JIT from StikDebug."
+BACKGROUND_NOTE = "Pause Android while you are away."
 PERMISSION = "Andarium records from the microphone only when you turn on Microphone."
 LANGS = ("ja", "zh-Hans", "zh-Hant", "es", "ar")
 # The languages whose plural has "other" alone; Spanish has "one" and "other", Arabic all six.
@@ -49,12 +50,12 @@ WORD = {
     "es": "micrófono",
     "ar": "الميكروفون",
 }
-WORD_BLUETOOTH = {
-    "ja": "蓝牙",
-    "zh-Hans": "蓝牙",
-    "zh-Hant": "藍牙",
-    "es": "Bluetooth",
-    "ar": "بلوتوث",
+WORD_CONTACTS = {
+    "ja": "連絡先",
+    "zh-Hans": "联系人",
+    "zh-Hant": "聯絡人",
+    "es": "contactos",
+    "ar": "جهات الاتصال",
 }
 # The feedback line "That's on purpose. Why": its first words and the table's own "Why", in every language.
 CUE = "That\u2019s on purpose. Why"
@@ -188,6 +189,17 @@ class Tree:
                     "Retina": {"shouldTranslate": False},
                 }
             ),
+            "Background": catalog(
+                {
+                    "Pause Android": entry(
+                        ja="Androidを一時停止",
+                        zh_Hans="暂停Android",
+                        zh_Hant="暫停Android",
+                        es="Pausar Android",
+                        ar="إيقاف Android مؤقتًا",
+                    )
+                }
+            ),
             "JIT": catalog(
                 {
                     "Preparing JIT": entry(
@@ -300,6 +312,20 @@ class Tree:
                     },
                 }
             ),
+            "WhatsNewBackground": catalog(
+                {
+                    BACKGROUND_NOTE: {
+                        "extractionState": "manual",
+                        **entry(
+                            ja="離れている間はAndroidを一時停止します。",
+                            zh_Hans="离开时暂停Android。",
+                            zh_Hant="離開時暫停Android。",
+                            es="Android se pausa mientras estás fuera.",
+                            ar="يتوقف Android مؤقتًا أثناء غيابك.",
+                        ),
+                    },
+                }
+            ),
             "WhatsNewJIT": catalog(
                 {
                     JIT_NOTE: {
@@ -331,6 +357,7 @@ class Tree:
         }
         self.sources = {"Andarium/Andarium/Shared/Dev.swift": 'Text(verbatim: "JIT")\n'}
         self.whats_new = [{"entries": [{"text": NOTE}]}]
+        self.whats_new_background = [{"build": 1, "entries": [{"text": BACKGROUND_NOTE}]}]
         self.whats_new_jit = [{"build": 1, "entries": [{"text": JIT_NOTE}]}]
         self.project = (
             '{ "localizations": { "development": "en", "supported": [ "Base", "ar", "es", "ja", "zh-Hans", "zh-Hant", ], },\n'
@@ -344,6 +371,10 @@ class Tree:
             self.put(relative, json.dumps(self.files[name], ensure_ascii=False, indent=2))
         self.put(self.script.ENGLISH_ONLY, json.dumps(self.english_only, indent=2))
         self.put(self.script.NOTE_FILES["WhatsNew"], json.dumps(self.whats_new, ensure_ascii=False))
+        self.put(
+            self.script.NOTE_FILES["WhatsNewBackground"],
+            json.dumps(self.whats_new_background, ensure_ascii=False),
+        )
         self.put(
             self.script.NOTE_FILES["WhatsNewJIT"],
             json.dumps(self.whats_new_jit, ensure_ascii=False),
@@ -2639,6 +2670,17 @@ class CheckTests(unittest.TestCase):
             any("is missing" in problem for problem in self.script.check(self.tree.root))
         )
 
+    def test_a_missing_background_catalog(self) -> None:
+        self.tree.write()
+        (self.tree.root / self.script.CATALOGS["Background"]).unlink()
+        self.assertTrue(
+            any("is missing" in problem for problem in self.script.check(self.tree.root))
+        )
+
+    def test_a_background_string_without_a_language(self) -> None:
+        del self.tree.string("Background", "Pause Android")["localizations"]["es"]
+        self.assertFinds("has no es translation")
+
     def test_a_jit_string_without_a_language(self) -> None:
         del self.tree.string("JIT", "Preparing JIT")["localizations"]["zh-Hant"]
         self.assertFinds("has no zh-Hant translation")
@@ -2694,7 +2736,7 @@ class CheckTests(unittest.TestCase):
         )
         self.assertEqual(self.problems(), [])
 
-    DEBUG_TEXT = "Andarium uses Bluetooth only when you turn on Bluetooth."
+    DEBUG_TEXT = "Andarium uses contacts only when you turn on contacts."
 
     def with_debug_only_key(
         self, text: str = DEBUG_TEXT, entry_text: str | None = DEBUG_TEXT
@@ -2702,14 +2744,14 @@ class CheckTests(unittest.TestCase):
         """The project sets a permission text for the Debug configuration alone; the catalog has its entry."""
         self.tree.project = self.tree.project.replace(
             '    "INFOPLIST_KEY_NSMicrophoneUsageDescription"',
-            f'    "INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription[config=Debug]": "{text}",\n'
+            f'    "INFOPLIST_KEY_NSContactsUsageDescription[config=Debug]": "{text}",\n'
             '    "INFOPLIST_KEY_NSMicrophoneUsageDescription"',
         )
         if entry_text is not None:
-            self.tree.files["InfoPlist"]["strings"]["NSBluetoothAlwaysUsageDescription"] = {
+            self.tree.files["InfoPlist"]["strings"]["NSContactsUsageDescription"] = {
                 "localizations": {
                     "en": unit(entry_text),
-                    **{lang: unit(tagged(lang, WORD_BLUETOOTH[lang])) for lang in LANGS},
+                    **{lang: unit(tagged(lang, WORD_CONTACTS[lang])) for lang in LANGS},
                 }
             }
 
@@ -2717,12 +2759,12 @@ class CheckTests(unittest.TestCase):
         self.with_debug_only_key()
         self.assertEqual(self.problems(), [])
         self.with_debug_only_key(entry_text=None)
-        del self.tree.files["InfoPlist"]["strings"]["NSBluetoothAlwaysUsageDescription"]
-        self.assertFinds("has no entry for NSBluetoothAlwaysUsageDescription")
+        del self.tree.files["InfoPlist"]["strings"]["NSContactsUsageDescription"]
+        self.assertFinds("has no entry for NSContactsUsageDescription")
 
     def test_a_permission_entry_that_differs_from_the_text_of_one_configuration(self) -> None:
         self.with_debug_only_key(entry_text="Something else.")
-        self.assertFinds("NSBluetoothAlwaysUsageDescription differs from the project's text")
+        self.assertFinds("NSContactsUsageDescription differs from the project's text")
 
     def test_every_text_a_key_has_must_be_the_catalogs_english(self) -> None:
         # The key is set for every configuration, and again for one with another text.
@@ -2736,17 +2778,17 @@ class CheckTests(unittest.TestCase):
     def test_a_catalog_entry_for_a_key_no_configuration_sets_is_refused(self) -> None:
         self.with_debug_only_key()
         self.tree.project = self.tree.project.replace(
-            f'    "INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription[config=Debug]": "{self.DEBUG_TEXT}",\n',
+            f'    "INFOPLIST_KEY_NSContactsUsageDescription[config=Debug]": "{self.DEBUG_TEXT}",\n',
             "",
         )
         self.assertFinds(
-            "NSBluetoothAlwaysUsageDescription is not a permission text of the Andarium target"
+            "NSContactsUsageDescription is not a permission text of the Andarium target"
         )
 
     def test_a_permission_text_of_one_configuration_in_another_target_is_not_expected(self) -> None:
         self.tree.project = self.tree.project.replace(
             '"settings": {} } ] }',
-            '"settings": { "INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription[config=Debug]": "Text." } } ] }',
+            '"settings": { "INFOPLIST_KEY_NSContactsUsageDescription[config=Debug]": "Text." } } ] }',
         )
         self.assertEqual(self.problems(), [])
 
@@ -2778,6 +2820,34 @@ class CheckTests(unittest.TestCase):
         )
         self.assertFinds("WhatsNewJIT.xcstrings")
         self.assertFinds("has no entry for the note 'A new JIT point'")
+
+    def test_a_note_of_the_background_file_needs_an_entry_in_its_own_table(self) -> None:
+        self.tree.whats_new_background[0]["entries"].append(
+            {"title": "More", "points": ["A new background point"]}
+        )
+        self.assertFinds("WhatsNewBackground.xcstrings")
+        self.assertFinds("has no entry for the note 'A new background point'")
+
+    def test_a_background_note_in_the_table_of_the_jit_file_is_no_note_of_it(self) -> None:
+        self.tree.files["WhatsNewJIT"]["strings"][BACKGROUND_NOTE] = {
+            "extractionState": "manual",
+            **entry(ja="a", zh_Hans="b", zh_Hant="c", es="d", ar="e"),
+        }
+        self.assertFinds("is no note of")
+
+    def test_the_additions_are_set_in_the_order_the_application_sets_them(self) -> None:
+        # The background file comes first: an entry of the JIT's file may follow one of its.
+        self.assertEqual(self.script.ADDITION_TABLES, ("WhatsNewBackground", "WhatsNewJIT"))
+        self.tree.whats_new = [{"build": 1, "entries": [{"id": "speed", "text": NOTE}]}]
+        self.tree.whats_new_background[0].update(
+            after="speed", entries=[{"id": "away", "text": BACKGROUND_NOTE}]
+        )
+        self.tree.whats_new_jit[0]["after"] = "away"
+        self.assertEqual(self.problems(), [])
+        # The other way round the JIT's entry would follow one that does not exist yet.
+        self.tree.whats_new_jit[0].update(after="speed")
+        self.tree.whats_new_background[0].update(after="jit")
+        self.assertFinds("`after` names 'jit'", "build 1")
 
     def test_a_jit_note_in_the_table_of_the_other_file_is_no_note_of_it(self) -> None:
         self.tree.files["WhatsNew"]["strings"][JIT_NOTE] = {
@@ -2837,6 +2907,7 @@ class SyncTests(unittest.TestCase):
         self,
         *keys: str,
         jit: tuple[str, ...] = ("Preparing JIT",),
+        background: tuple[str, ...] = ("Pause Android",),
         feedback: tuple[str, ...] = FEEDBACK_KEYS,
         follow: tuple[str, ...] = ("Follow developer on %@",),
         shortcuts: tuple[str, ...] = (PHRASE,),
@@ -2854,6 +2925,7 @@ class SyncTests(unittest.TestCase):
             "tables": {
                 "Localizable": table(keys),
                 "JIT": table(jit),
+                "Background": table(background),
                 "Feedback": table(feedback),
                 "FollowX": table(follow),
                 "AppShortcuts": [

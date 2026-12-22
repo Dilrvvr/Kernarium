@@ -14,44 +14,91 @@ __import__("sys").dont_write_bytecode = True
 
 import argparse
 import hashlib
+import base64
 import json
+import mmap
 import os
 from pathlib import Path
 import re
 import stat
+import struct
 import sys
 
 HERE = Path(__file__).resolve().parent
 OVERLAY = HERE / "overlay"
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(OVERLAY / "usr/local/libexec"))
 import steam_inputs as lockfile  # noqa: E402
 import licences  # noqa: E402
+import omitted  # noqa: E402
+import kernarium_system  # noqa: E402
 
 ELF_MACHINES = {3: "I386", 62: "AMD64", 183: "AArch64"}
 ELF_CLASS64, ELF_LITTLE_ENDIAN = 2, 1
+# v4l-utils ships its infrared keymap programs as BPF objects. They run in the kernel's BPF machine and
+# are not code of any CPU, so they are no binary of the inventory; nowhere else is the machine accepted.
+ELF_BPF = 247
+BPF_OBJECT_DIRECTORY = "usr/lib/udev/rc_keymaps/"
 REQUIRED_ELF = (
-    "usr/local/libexec/kernarium-screen",
     "usr/local/libexec/kernarium-gamepad",
-    "usr/sbin/blockdev",
-    "usr/sbin/dumpe2fs",
-    "usr/sbin/resize2fs",
+    "usr/bin/blockdev",
+    "usr/bin/dumpe2fs",
+    "usr/bin/resize2fs",
     "usr/bin/lsof",
-    "usr/games/gamescope",
-    "usr/games/gamescopereaper",
+    "usr/bin/gamescope",
+    "usr/bin/gamescopereaper",
+    "usr/bin/NetworkManager",
 )
 # Also catch the old image's installer if it was copied to an unrecognizable path.
 FORMER_INSTALLER_SIZE = 11917320
 FORMER_INSTALLER_SHA256 = "bfe832f9f5883d3114425a53b7a170f11784508641a0ae407f237848fa33c387"
 FORMER_INSTALLER_DIRECTORY = "usr/share/uml-steam/installer"
+# The desktop every image carries, and the programs its launchers, its session and its return path run:
+# each program is an executable file of the image, each library a file.
+DESKTOP_PROGRAMS = (
+    "usr/bin/startplasma-wayland", "usr/bin/kwin_wayland", "usr/bin/plasmashell", "usr/bin/systemsettings",
+    "usr/bin/dolphin", "usr/bin/konsole", "usr/bin/kate", "usr/bin/ark", "usr/bin/kdialog", "usr/bin/flatpak",
+    "usr/bin/bwrap", "usr/bin/fusermount3", "usr/bin/dbus-send", "usr/bin/dbus-run-session",
+    "usr/bin/ksmserver", "usr/bin/kwriteconfig6", "usr/bin/loginctl", "usr/bin/pgrep", "usr/bin/flock",
+    "usr/bin/lslocks", "usr/bin/mountpoint", "usr/bin/curl",
+)
+DESKTOP_LIBRARIES = ("usr/lib/libfuse.so.2",)
+DESKTOP_REQUIRED = (*DESKTOP_PROGRAMS, *DESKTOP_LIBRARIES)
+# The Flathub remote that Flatpak's own package defines: the repository's address and the digest of the key its
+# commits are signed with. A definition that differs is not Flathub's.
+FLATHUB_REMOTE = "usr/share/flatpak/remotes.d/flathub.flatpakrepo"
+FLATHUB_URL = "https://dl.flathub.org/repo/"
+FLATHUB_KEY_SHA256 = "8bdc20abc4e19c0796460beb5bfe0e7aa4138716999e19c6f2dbdd78cc41aeaa"
+DESKTOP_REJECTED = (
+    "usr/bin/startxfce4", "usr/bin/gnome-session", "usr/bin/sddm", "usr/bin/gdm", "usr/bin/lightdm",
+    "usr/bin/plasma-discover", "usr/bin/plasma-welcome",
+)
+# A unit of these names enabled anywhere starts a desktop, a display manager or an updater with the system.
+DESKTOP_NEVER_ENABLED = re.compile(r"^(kernarium-desktop|kernarium-session-|sddm|gdm|lightdm|plasma-|kde|"
+                                   r"packagekit|flatpak-|pcscd|bluetooth|upower|udisks|accounts-daemon)")
+# A font for each script of the languages Steam offers, for the other scripts Noto covers and for emoji;
+# the Chinese, Japanese and Korean one is a single family with the four regional forms of the same glyphs.
+# Each entry names the characters the font must have a glyph for, read from its character map: a file of the
+# right name that lacks the script (a stub, a different subset) fails.
+LATIN = "AaÉéÇçÑñßŁłƠơẠạ" + "ΩωΣσ" + "ЖжЯя"
+FONTS_REQUIRED = (
+    ("Latin, Greek, Cyrillic and Vietnamese", "usr/share/fonts/noto/NotoSans-Regular.ttf", LATIN),
+    ("bold Latin, Greek, Cyrillic and Vietnamese", "usr/share/fonts/noto/NotoSans-Bold.ttf", LATIN),
+    ("Thai", "usr/share/fonts/noto/NotoSansThai-Regular.ttf", "กอ๙"),
+    ("Arabic", "usr/share/fonts/noto/NotoSansArabic-Regular.ttf", "ابم"),
+    ("Hebrew", "usr/share/fonts/noto/NotoSansHebrew-Regular.ttf", "אתש"),
+    ("Devanagari", "usr/share/fonts/noto/NotoSansDevanagari-Regular.ttf", "अक"),
+    ("emoji", "usr/share/fonts/noto/NotoColorEmoji.ttf", "😀👍"),
+    ("Chinese, Japanese and Korean", "usr/share/fonts/adobe-source-han-sans/SourceHanSans.ttc",
+     "中日語あアカ한가"),
+)
 REQUIRED_LIBRARIES = (
-    "usr/lib/x86_64-linux-gnu/libcairo.so.2",
-    "usr/lib/x86_64-linux-gnu/libX11.so.6",
-    "usr/lib/x86_64-linux-gnu/libdrm.so.2",
-    "usr/lib/x86_64-linux-gnu/libgtk-x11-2.0.so.0",
-    "usr/lib/x86_64-linux-gnu/libopenal.so.1",
-    "usr/lib/x86_64-linux-gnu/libnm.so.0",
+    "usr/lib/libX11.so.6",
+    "usr/lib/libdrm.so.2",
+    "usr/lib/libopenal.so.1",
+    "usr/lib/libnm.so.0",
     # The image's own VA-API backend over the Virtio video decoder.
-    "usr/lib/x86_64-linux-gnu/dri/uml_drv_video.so",
+    "usr/lib/dri/uml_drv_video.so",
 )
 # Names only Valve's client carries. The client is downloaded onto the data disk.
 VALVE_NAMES = frozenset({
@@ -59,19 +106,23 @@ VALVE_NAMES = frozenset({
     "chromehtml.so", "steamerrorreporter", "steam.sh", "steam_msg.sh", "steamrt64", "steamrt32",
     "ubuntu12_32", "ubuntu12_64", "steam-runtime-steamrt-amd64",
 })
-USER_VAR = ("log", "cache", "tmp", "spool", "lib/systemd", "lib/private", "lib/dbus", "lib/polkit-1")
+USER_VAR = ("log", "cache", "tmp", "spool", "lib/systemd", "lib/private", "lib/dbus", "lib/polkit-1",
+            "lib/NetworkManager", "lib/flatpak")
+# The overlay's settings that turn a Vulkan layer off for the programs of Steam's own UI.
+VULKAN_LOADER_SETTINGS = "etc/vulkan/loader_settings.d/vk_loader_settings.json"
 
-# The setuid and setgid files Debian's packages ship, with their modes: any other is refused.
+# The setuid and setgid files Arch's packages ship, with their modes: any other is refused.
 PRIVILEGED = {
-    "usr/bin/chage": 0o2755, "usr/bin/expiry": 0o2755, "usr/sbin/unix_chkpwd": 0o2755,
-    "usr/lib/dbus-1.0/dbus-daemon-launch-helper": 0o4754,
-    "usr/bin/chfn": 0o4755, "usr/bin/chsh": 0o4755, "usr/bin/gpasswd": 0o4755, "usr/bin/mount": 0o4755,
-    "usr/bin/newgrp": 0o4755, "usr/bin/passwd": 0o4755, "usr/bin/pkexec": 0o4755, "usr/bin/su": 0o4755,
-    "usr/bin/sudo": 0o4755, "usr/bin/umount": 0o4755, "usr/lib/polkit-1/polkit-agent-helper-1": 0o4755,
+    "usr/bin/chage": 0o4755, "usr/bin/chfn": 0o4755, "usr/bin/chsh": 0o4755, "usr/bin/gpasswd": 0o4755,
+    "usr/bin/fusermount": 0o4755, "usr/bin/fusermount3": 0o4755,
+    "usr/bin/ksu": 0o4755, "usr/bin/mount": 0o4755, "usr/bin/mount.cifs": 0o6755, "usr/bin/newgrp": 0o4755, "usr/bin/passwd": 0o4755,
+    "usr/bin/pkexec": 0o4755, "usr/bin/su": 0o4755, "usr/bin/sudo": 0o4755, "usr/bin/umount": 0o4755,
+    "usr/bin/unix_chkpwd": 0o6755, "usr/bin/wall": 0o2755, "usr/bin/write": 0o2755,
+    "usr/lib/dbus-daemon-launch-helper": 0o4110, "usr/lib/utempter/utempter": 0o2755,
 }
 # Regular files belong to root, and to one of these groups where a package says so (the shadow
-# database, the login records, the system bus's helper). The login user owns only its own home.
-FILE_GROUPS = ("shadow", "utmp", "messagebus")
+# database, the login records, the terminal writers, the system bus's helper). The login user owns only its own home.
+FILE_GROUPS = ("shadow", "utmp", "tty", "dbus")
 # The one group a file may be writable by besides its owner: the login records.
 WRITABLE_GROUP = "utmp"
 LOGIN_USER = "deck"
@@ -87,10 +138,9 @@ PROGRAM_DIRECTORIES = ("usr/bin", "usr/sbin", "usr/games", "usr/libexec", "usr/l
 BUILD_OUTPUTS = (
     *(path for path, _, _ in licences.LOCAL_COMPONENTS.values() if path is not None),
     "usr/share/uml-steam/data-layout",
-    *(f"{HOME_PATHS[1]}/{file}" for file in (".bash_logout", ".bashrc", ".profile")),
+    *(f"{HOME_PATHS[1]}/{file}" for file in (".bash_logout", ".bash_profile", ".bashrc")),
     "usr/share/uml-vulkan/guest-runtime.json",
 )
-PACKAGE_SCRIPT = re.compile(r"^var/lib/dpkg/info/[^/]+\.(preinst|postinst|prerm|postrm|config)$")
 
 
 def entry_ids(status: os.stat_result, relative: str) -> tuple[int, int]:
@@ -121,6 +171,9 @@ def walk_elf(root: Path) -> dict[str, str]:
             if len(header) != 20:
                 raise RuntimeError(f"invalid ELF payload: {relative}")
             machine = int.from_bytes(header[18:20], "little")
+            if (machine == ELF_BPF and relative.startswith(BPF_OBJECT_DIRECTORY)
+                    and header[4] == ELF_CLASS64 and header[5] == ELF_LITTLE_ENDIAN):
+                continue
             if machine == 183:
                 raise RuntimeError(f"unexpected foreign ELF payload: {relative}")
             if machine == 3:
@@ -178,9 +231,349 @@ def check_overlay(root: Path) -> None:
             raise RuntimeError(f"the image's {relative} does not have the overlay's mode and owner")
 
 
+def parse_settings(text: str) -> dict[tuple[str, str], str]:
+    """The last value of each `Key=Value` of each `[Section]` of a systemd or NetworkManager file.
+
+    A comment is a line that starts with `#` or `;`, so a commented setting is no setting.
+    """
+    values: dict[tuple[str, str], str] = {}
+    section = None
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line[0] in "#;":
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1]
+        elif section is not None and "=" in line:
+            key, _, value = line.partition("=")
+            values[(section, key.strip())] = value.strip()
+    return values
+
+
+def read_settings(root: Path, relative: str) -> dict[tuple[str, str], str]:
+    path = root / relative
+    if path.is_symlink() or not path.is_file():
+        raise RuntimeError(f"the image's /{relative} is not a regular file")
+    return parse_settings(path.read_text(encoding="utf-8", errors="replace"))
+
+
+def effective_settings(root: Path, mains: tuple[str, ...], dropins: tuple[str, ...]) -> dict[tuple[str, str], str]:
+    """What the service reads: the first main file there is, then the drop-ins by name, a later one over an earlier.
+
+    A drop-in of a directory named later masks one of the same name in an earlier directory, and a link to
+    /dev/null removes it. An empty value is the value, and is none of the ones the checks ask for.
+    """
+    values: dict[tuple[str, str], str] = {}
+    for main in mains:
+        if os.path.lexists(root / main):
+            values.update(read_settings(root, main))
+            break
+    chosen: dict[str, str] = {}
+    for directory in dropins:
+        folder = root / directory
+        if folder.is_dir() and not folder.is_symlink():
+            for entry in sorted(folder.glob("*.conf")):
+                if entry.is_symlink() and os.readlink(entry) == "/dev/null":
+                    chosen.pop(entry.name, None)
+                else:
+                    chosen[entry.name] = f"{directory}/{entry.name}"
+    for name in sorted(chosen):
+        values.update(read_settings(root, chosen[name]))
+    return values
+
+
+def unit_files(root: Path, unit: str) -> list[Path]:
+    return [root / directory / unit for directory in ("etc/systemd/system", "usr/lib/systemd/system")]
+
+
+def enabled_through(root: Path, unit: str) -> list[str]:
+    """The `*.wants` links of `unit` that lead to its unit file in the image; a link that does not is an error."""
+    found = []
+    for link in sorted((root / "etc/systemd/system").glob(f"*.wants/{unit}")):
+        target = os.readlink(link) if link.is_symlink() else None
+        if target is None:
+            raise RuntimeError(f"the image's enabling of {unit} through {link.parent.name} is not a link")
+        resolved = Path(os.path.normpath(root / target.lstrip("/") if target.startswith("/") else link.parent / target))
+        try:
+            resolved.relative_to(root)
+        except ValueError:
+            raise RuntimeError(f"the image's link {link.name} in {link.parent.name} leaves the image") from None
+        if resolved.name != unit or resolved not in [Path(os.path.normpath(path)) for path in unit_files(root, unit)]:
+            raise RuntimeError(f"the image's link {link.name} in {link.parent.name} does not lead to a unit file")
+        if resolved.is_symlink() or not resolved.is_file():
+            raise RuntimeError(f"the image's link {link.name} in {link.parent.name} leads to no unit file")
+        found.append(link.parent.name)
+    return found
+
+
+def check_system_settings(root: Path) -> None:
+    """What Steam's first-start pages and the system settings under them rely on is there."""
+    for name, target in (("etc/localtime", "/run/kernarium/localtime"), ("etc/locale.conf", "/run/kernarium/locale.conf")):
+        link = root / name
+        if not link.is_symlink() or os.readlink(link) != target:
+            raise RuntimeError(f"the image's /{name} must be the link to {target}")
+    # The client takes an image with this file for a factory image and never counts its first-start pages done.
+    if os.path.lexists(root / "etc/steamos-oobe-image"):
+        raise RuntimeError("the image must not carry /etc/steamos-oobe-image")
+    wanted = sorted(f"{locale} UTF-8" for locale in kernarium_system.LOCALES)
+    generated = sorted((root / "etc/locale.gen").read_text().split("\n")[:-1])
+    if generated != wanted:
+        raise RuntimeError("the image does not generate exactly the locales of the languages Steam offers")
+    check_locales(root)
+    check_zones(root)
+    # One network service: the client's Network page reads NetworkManager.
+    if list((root / "etc/systemd/system").glob("*.wants/systemd-networkd.service")):
+        raise RuntimeError("the image must run NetworkManager, not systemd-networkd")
+    connection = root / "etc/NetworkManager/system-connections/wired.nmconnection"
+    if not connection.is_file() or connection.is_symlink() or stat.S_IMODE(connection.lstat().st_mode) != 0o600:
+        raise RuntimeError("the image lacks its wired connection profile, a regular file of mode 0600")
+    profile = read_settings(root, "etc/NetworkManager/system-connections/wired.nmconnection")
+    for key, value in ((("connection", "id"), "Wired"), (("connection", "type"), "ethernet"),
+                       (("connection", "autoconnect"), "true"), (("ipv4", "method"), "auto")):
+        if profile.get(key) != value:
+            raise RuntimeError(f"the image's wired profile does not set {key[0]} {key[1]} to {value}")
+    if not profile.get(("connection", "uuid")):
+        raise RuntimeError("the image's wired profile has no uuid")
+    network = effective_settings(
+        root, ("etc/NetworkManager/NetworkManager.conf",),
+        ("usr/lib/NetworkManager/conf.d", "etc/NetworkManager/conf.d"),
+    )
+    for key, value in ((("main", "dns"), "systemd-resolved"), (("main", "no-auto-default"), "*")):
+        if network.get(key) != value:
+            raise RuntimeError(f"NetworkManager's effective {key[0]} {key[1]} is not {value}")
+    sleeping = effective_settings(
+        root, ("etc/systemd/sleep.conf", "usr/lib/systemd/sleep.conf"),
+        ("usr/lib/systemd/sleep.conf.d", "etc/systemd/sleep.conf.d"),
+    )
+    for key in ("AllowSuspend", "AllowHibernation", "AllowSuspendThenHibernate", "AllowHybridSleep"):
+        if sleeping.get(("Sleep", key)) != "no":
+            raise RuntimeError("the image must not suspend")
+    # The power key keeps logind's own answer; the keys that would sleep, and the lid, do nothing.
+    logind = effective_settings(
+        root, ("etc/systemd/logind.conf", "usr/lib/systemd/logind.conf"),
+        ("usr/lib/systemd/logind.conf.d", "etc/systemd/logind.conf.d"),
+    )
+    for key in ("HandleSuspendKey", "HandleHibernateKey", "HandleLidSwitch"):
+        if logind.get(("Login", key)) != "ignore":
+            raise RuntimeError(f"logind's effective {key} is not ignore")
+    if logind.get(("Login", "HandlePowerKey"), "poweroff") != "poweroff":
+        raise RuntimeError("logind's power key must power off")
+
+
+def check_desktop(root: Path) -> None:
+    """The Plasma desktop is there, and no unit starts it or a display manager with the system.
+
+    Its settings are overlay files, which the overlay check holds to the tracked bytes.
+    """
+    for relative in DESKTOP_REJECTED:
+        if os.path.lexists(root / relative):
+            raise RuntimeError(f"the image must not carry {relative}")
+    for relative in DESKTOP_REQUIRED:
+        # A library name is a link to its versioned file; the link must end at a file of the image.
+        resolved = (root / relative).resolve()
+        if not resolved.is_relative_to(root.resolve()) or not resolved.is_file():
+            raise RuntimeError(f"the desktop is incomplete: /{relative} is missing")
+        if relative in DESKTOP_PROGRAMS and not resolved.stat().st_mode & 0o111:
+            raise RuntimeError(f"the desktop is incomplete: /{relative} is not executable")
+    check_flathub_remote(root)
+    for directory in ("etc/systemd/system", "usr/lib/systemd/system", "usr/lib/systemd/user", "etc/systemd/user"):
+        for link in (root / directory).glob("*.wants/*"):
+            if DESKTOP_NEVER_ENABLED.match(link.name):
+                raise RuntimeError(f"the image enables a unit that starts the desktop or its services: {link.relative_to(root)}")
+
+
+def check_flathub_remote(root: Path) -> None:
+    """The remote Flatpak installs from is Flathub's: the file is Flatpak's own, and names Flathub's address and key."""
+    path = root / FLATHUB_REMOTE
+    if path.is_symlink() or not path.is_file():
+        raise RuntimeError(f"the image has no definition of the Flathub remote: /{FLATHUB_REMOTE}")
+    if FLATHUB_REMOTE not in packaged_paths(root):
+        raise RuntimeError(f"the Flathub remote is not a file of a package: /{FLATHUB_REMOTE}")
+    settings = parse_settings(path.read_text())
+    if settings.get(("Flatpak Repo", "Url")) != FLATHUB_URL:
+        raise RuntimeError(f"the Flathub remote does not name {FLATHUB_URL}")
+    try:
+        key = base64.b64decode(settings.get(("Flatpak Repo", "GPGKey"), ""), validate=True)
+    except ValueError:
+        key = b""
+    if hashlib.sha256(key).hexdigest() != FLATHUB_KEY_SHA256:
+        raise RuntimeError("the Flathub remote does not carry the key Flathub signs with")
+
+
+# --- the character map of a font file: which characters it has a glyph for
+def read_sfnt(data, offset: int, form: str) -> int:
+    try:
+        return struct.unpack_from(form, data, offset)[0]
+    except struct.error as error:
+        raise ValueError("the font file is cut short") from error
+
+
+def cmap_glyph(data, subtable: int, codepoint: int) -> int:
+    """The glyph a cmap subtable gives a character, 0 when it has none or is a format that is not read."""
+    form = read_sfnt(data, subtable, ">H")
+    if form == 0:
+        return data[subtable + 6 + codepoint] if codepoint < 256 else 0
+    if form == 4:
+        if codepoint > 0xFFFF:
+            return 0
+        width = read_sfnt(data, subtable + 6, ">H")
+        ends, starts = subtable + 14, subtable + 16 + width
+        deltas, offsets = starts + width, starts + 2 * width
+        for segment in range(width // 2):
+            if codepoint > read_sfnt(data, ends + 2 * segment, ">H"):
+                continue
+            start = read_sfnt(data, starts + 2 * segment, ">H")
+            if codepoint < start:
+                return 0
+            delta = read_sfnt(data, deltas + 2 * segment, ">h")
+            shift = read_sfnt(data, offsets + 2 * segment, ">H")
+            if shift == 0:
+                return (codepoint + delta) & 0xFFFF
+            glyph = read_sfnt(data, offsets + 2 * segment + shift + 2 * (codepoint - start), ">H")
+            return (glyph + delta) & 0xFFFF if glyph else 0
+        return 0
+    if form == 6:
+        first, count = read_sfnt(data, subtable + 6, ">H"), read_sfnt(data, subtable + 8, ">H")
+        return read_sfnt(data, subtable + 10 + 2 * (codepoint - first), ">H") if first <= codepoint < first + count else 0
+    if form in (12, 13):
+        low, high = 0, read_sfnt(data, subtable + 12, ">I")
+        while low < high:
+            middle = (low + high) // 2
+            start, end, glyph = struct.unpack_from(">III", data, subtable + 16 + 12 * middle)
+            if codepoint < start:
+                high = middle
+            elif codepoint > end:
+                low = middle + 1
+            else:
+                return glyph + (codepoint - start if form == 12 else 0)
+        return 0
+    return 0
+
+
+def cmap_subtables(data, face: int) -> list[int]:
+    """The offsets of the Unicode subtables of the cmap of the font that starts at `face`."""
+    table = None
+    for index in range(read_sfnt(data, face + 4, ">H")):
+        record = face + 12 + 16 * index
+        if data[record:record + 4] == b"cmap":
+            table = read_sfnt(data, record + 8, ">I")
+    if table is None:
+        raise ValueError("the font has no character map")
+    found = []
+    for index in range(read_sfnt(data, table + 2, ">H")):
+        platform, encoding, offset = struct.unpack_from(">HHI", data, table + 4 + 8 * index)
+        if platform == 0 or (platform == 3 and encoding in (1, 10)):
+            found.append(table + offset)
+    return found
+
+
+def font_lacks(path: Path, text: str) -> list[str]:
+    """The characters of `text` that no font of the file has a glyph for; ValueError for a file that is not a font."""
+    with path.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        if data[:4] == b"ttcf":
+            faces = [read_sfnt(data, 12 + 4 * index, ">I") for index in range(min(read_sfnt(data, 8, ">I"), 64))]
+        elif data[:4] in (b"\x00\x01\x00\x00", b"OTTO", b"true"):
+            faces = [0]
+        else:
+            raise ValueError("the file is not a font")
+        subtables = []
+        problem = None
+        for face in faces:
+            try:
+                subtables.extend(cmap_subtables(data, face))
+            except (ValueError, struct.error) as error:
+                problem = error
+        if not subtables:
+            raise ValueError(str(problem or "the font has no Unicode character map"))
+        lacking = []
+        for character in text:
+            if character.isspace():
+                continue
+            try:
+                has = any(cmap_glyph(data, subtable, ord(character)) for subtable in subtables)
+            except (ValueError, IndexError, struct.error):
+                has = False
+            if not has:
+                lacking.append(character)
+        return lacking
+
+
+def check_fonts(root: Path) -> None:
+    """Every script of the languages Steam offers, and emoji, has a font file that has its characters."""
+    resolved_root = root.resolve()
+    for script, relative, text in FONTS_REQUIRED:
+        resolved = (root / relative).resolve()
+        if not resolved.is_relative_to(resolved_root) or not resolved.is_file() or resolved.stat().st_size == 0:
+            raise RuntimeError(f"the image has no font for {script}: /{relative}")
+        try:
+            lacking = font_lacks(resolved, text)
+        except (OSError, ValueError) as error:
+            raise RuntimeError(f"the image has no font for {script}: /{relative} is not readable ({error})") from error
+        if lacking:
+            names = " ".join(f"U+{ord(character):04X}" for character in lacking)
+            raise RuntimeError(f"the image has no font for {script}: /{relative} has no glyph for {names}")
+
+
+def check_locales(root: Path) -> None:
+    """Every locale of the languages Steam offers is compiled in the image, not only named in locale.gen."""
+    archive = root / "usr/lib/locale/locale-archive"
+    names = None
+    if archive.is_file() and not archive.is_symlink():
+        names = archive.read_bytes()
+    for locale in sorted(kernarium_system.LOCALES):
+        compiled = locale.replace("UTF-8", "utf8")
+        folder = root / "usr/lib/locale" / compiled
+        if not ((names is not None and compiled.encode() + b"\0" in names)
+                or (folder.is_dir() and not folder.is_symlink() and (folder / "LC_CTYPE").is_file())):
+            raise RuntimeError(f"the image has no compiled locale {locale}")
+
+
+def check_zones(root: Path) -> None:
+    """The time zone database has every zone the client's page can name, as data the system accepts."""
+    zoneinfo = root / "usr/share/zoneinfo"
+    index = zoneinfo / "tzdata.zi"
+    if index.is_symlink() or not index.is_file():
+        raise RuntimeError("the image lacks the time zone index")
+    zones = [fields[1] for fields in (line.split() for line in index.read_text().splitlines())
+             if len(fields) > 1 and fields[0] == "Z"]
+    if not zones:
+        raise RuntimeError("the image's time zone index names no zone")
+    for zone in (*zones, kernarium_system.DEFAULT_ZONE):
+        if kernarium_system.zone_file(zone, zoneinfo) is None:
+            raise RuntimeError(f"the image has no time zone data for {zone}")
+
+
+def check_layer_settings(root: Path) -> None:
+    """Each layer that the image's Vulkan Loader settings turn off is named by its manifest in the image.
+
+    The loader matches a layer by its name: one that a package has renamed is loaded again, and nothing
+    says so.
+    """
+    settings = json.loads((root / VULKAN_LOADER_SETTINGS).read_text())
+    turned_off = [layer for entry in settings["settings_array"] for layer in entry["layers"]
+                  if layer.get("control") == "off"]
+    if not turned_off:
+        raise RuntimeError("the image's Vulkan Loader settings turn no layer off")
+    for layer in turned_off:
+        relative = layer["path"].lstrip("/")
+        manifest = (root / relative).resolve()
+        if not manifest.is_relative_to(root.resolve()) or not manifest.is_file():
+            raise RuntimeError(f"the image has no manifest of a layer its settings turn off: /{relative}")
+        try:
+            content = json.loads(manifest.read_text())
+            names = [item["name"] for item in content.get("layers") or [content["layer"]]]
+        except (ValueError, KeyError, TypeError, AttributeError) as error:
+            raise RuntimeError(f"the image's /{relative} is not a layer manifest") from error
+        if layer["name"] not in names:
+            raise RuntimeError(f"the image's /{relative} does not name the layer {layer['name']}, "
+                               "which the Vulkan Loader settings turn off")
+
+
 def check_contract(root: Path) -> None:
     """What the image's init, session and shutdown rely on is there."""
     check_overlay(root)
+    check_layer_settings(root)
+    check_system_settings(root)
     repository = HERE.parents[2]
     for relative, label in ((licences.RELAY_NOTICE, "controller relay's Apache-2.0"),
                             (licences.IMAGE_NOTICE, "producer's GPL")):
@@ -195,11 +588,12 @@ def check_contract(root: Path) -> None:
     wants = f"{unit_dir}/paths.target.wants"
     link = root / wants.lstrip("/") / progress
     if (link.parent.is_symlink() or not link.is_symlink()
-            or os.readlink(link) not in (f"{unit_dir}/{progress}", f"../{progress}")):
+            or os.readlink(link) not in (f"{unit_dir}/{progress}", f"../{progress}")
+            or "paths.target.wants" not in enabled_through(root, progress)):
         raise RuntimeError(f"the image must enable {progress} through paths.target with its tracked unit")
     for line in (HERE / "enabled-units.txt").read_text().splitlines():
         if line.strip() and not line.startswith("#"):
-            if not list((root / "etc/systemd/system").glob(f"*.wants/{line.strip()}")):
+            if not enabled_through(root, line.strip()):
                 raise RuntimeError(f"the image does not enable {line.strip()}")
     layout = (root / "usr/share/uml-steam/data-layout").read_text().strip()
     policy = json.loads((HERE / "metadata/disk-policy.json").read_text())
@@ -208,6 +602,11 @@ def check_contract(root: Path) -> None:
     storage = (root / "usr/local/libexec/kernarium-storage.py").read_text()
     if f"DATA_LAYOUT = {layout}\n" not in storage:
         raise RuntimeError("the storage stage does not manage the image's data layout")
+    for constant, key in (("SUPPORTED_MIN_LAYOUT", "supported_min_layout"),
+                          ("CURRENT_BREAKING_LAYOUT", "current_breaking_layout"),
+                          ("CURRENT_REVISION", "current_revision")):
+        if f"\n{constant} = {policy[key]}\n" not in storage:
+            raise RuntimeError(f"the storage stage's {constant} is not the disk policy's {key}")
     if policy.get("grows_filesystem") is not True:
         raise RuntimeError("the disk policy does not advertise ext4 growth")
     if os.path.lexists(root / "usr/share/uml-steam/seed") or os.path.lexists(root / "usr/share/uml-steam/home-mode"):
@@ -217,8 +616,22 @@ def check_contract(root: Path) -> None:
             raise RuntimeError(f"the data disk's /var/{name} has no mount point in the image")
     if not (root / HOME_PATHS[1] / ".steam/steam").is_symlink():
         raise RuntimeError("the home skeleton lacks Steam's links")
-    if (root / "var/lib/dpkg").is_symlink():
+    # useradd copies /etc/skel into the new home, and exits 0 when it copies none of it.
+    skeleton = root / "etc/skel"
+    if skeleton.is_symlink() or not skeleton.is_dir():
+        raise RuntimeError("the image has no /etc/skel")
+    for name in sorted(path.name for path in skeleton.iterdir()):
+        original, copy = skeleton / name, root / HOME_PATHS[1] / name
+        if (original.is_symlink() or copy.is_symlink() or not copy.is_file()
+                or copy.read_bytes() != original.read_bytes()):
+            raise RuntimeError(f"the home skeleton's {name} is not /etc/skel's")
+    if (root / "var/lib/pacman").is_symlink() or not (root / "var/lib/pacman/local").is_dir():
         raise RuntimeError("the package database must stay in the image's own /var")
+    if os.path.lexists(root / "var/lib/dpkg"):
+        raise RuntimeError("the image carries a Debian package database")
+    release = (root / "etc/os-release").read_text(encoding="utf-8", errors="replace").splitlines()
+    if "ID=arch" not in release:
+        raise RuntimeError("the image is not Arch Linux")
 
 
 def check_login(root: Path) -> None:
@@ -294,11 +707,12 @@ def packaged_paths(root: Path) -> set[str]:
         return "/".join([*done, leaf])
 
     paths: set[str] = set()
-    info = root / "var/lib/dpkg/info"
-    for listing in sorted(info.glob("*.list")):
-        if listing.is_symlink():
-            raise RuntimeError(f"a package file list is a link: {listing.name}")
-        for line in listing.read_text(errors="replace").splitlines():
+    try:
+        packages = licences.installed_database(root)
+    except ValueError as error:
+        raise RuntimeError(str(error)) from error
+    for package in packages:
+        for line in package.files:
             resolved = resolve(line)
             if resolved:
                 paths.add(resolved)
@@ -323,8 +737,6 @@ def unaccounted_programs(root: Path, recorded: dict) -> list[str]:
                 continue
             with path.open("rb") as stream:
                 elf = stream.read(4) == b"\x7fELF"
-            if not elf and PACKAGE_SCRIPT.fullmatch(relative):
-                continue  # dpkg's own maintainer scripts
             if elf or status.st_mode & 0o111 or any(
                     relative == prefix or relative.startswith(prefix + "/") for prefix in PROGRAM_DIRECTORIES):
                 found.append(relative)
@@ -372,10 +784,20 @@ def check_ownership(root: Path) -> None:
                     raise RuntimeError(f"unexpected owner of link {relative}: {uid}:{gid}")
 
 
+def check_omitted(root: Path, elf_files: list[str]) -> None:
+    """The tree holds nothing the image leaves out (metadata/omitted.tsv): none of its packages or files, and no
+    ELF file that still needs a library of an omitted package."""
+    try:
+        omitted.check_tree(root, licences.installed_database(root), omitted.read(), elf_files)
+    except ValueError as error:
+        raise RuntimeError(str(error)) from error
+
+
 def inventory(root: Path) -> list[tuple[str, str, str]]:
     """Audit the system tree; return the rows of the binary inventory."""
     observed = walk_elf(root)
     entries = [(relative, "ELF", machine) for relative, machine in observed.items()]
+    check_omitted(root, sorted(observed))
     leaked = valve_files(root)
     if leaked:
         raise RuntimeError(f"the system image holds files of Valve's: {leaked[:5]}")
@@ -393,9 +815,8 @@ def inventory(root: Path) -> list[tuple[str, str, str]]:
     check_contract(root)
     if (root / "opt").exists() and any((root / "opt").iterdir()):
         raise RuntimeError("the image bundles no compatibility tool")
-    for executable in ("usr/bin/startxfce4", "usr/bin/gnome-session", "usr/bin/startplasma-wayland"):
-        if os.path.lexists(root / executable):
-            raise RuntimeError(f"desktop environment was installed: {executable}")
+    check_desktop(root)
+    check_fonts(root)
     if not list((root / "usr/share/vulkan/icd.d").glob("*.json")):
         raise RuntimeError("Mesa Vulkan ICDs are absent")
     graphics = root / "usr/share/uml-vulkan/guest-runtime.json"

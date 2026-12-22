@@ -23,29 +23,24 @@ struct ReleaseBootOptionsTests {
         #expect(ReleaseBootOptions.safeModeName == "safe_mode")
     }
 
-    @Test func aReleaseThatNamesBluetoothOffersItAndTheTwoNamesAreIndependent() {
-        #expect(ReleaseBootOptions.bluetoothName == "bluetooth")
-        #expect(ReleaseBootOptions(manifest: manifest(["bluetooth"])) == ReleaseBootOptions(bluetooth: true))
-        #expect(ReleaseBootOptions(manifest: manifest(["safe_mode", "bluetooth"])) == ReleaseBootOptions(safeMode: true, bluetooth: true))
-        #expect(!ReleaseBootOptions(manifest: manifest(["safe_mode"])).bluetooth)
-        for options in [["Bluetooth"], ["bluetooth "], ["blue_tooth"], ["ble"]] {
-            #expect(!ReleaseBootOptions(manifest: manifest(options)).bluetooth, "options \(options)")
-        }
-        #expect(!ReleaseBootOptions(manifest: manifest(nil)).bluetooth)
-        #expect(!ReleaseBootOptions(manifest: manifest(["bluetooth", "bluetooth"])).bluetooth)
-        #expect(ReleaseBootOptions().bluetooth == false)
+    /// A release made before Bluetooth LE was dropped still names `bluetooth`: it offers nothing now.
+    @Test func aReleaseThatNamesBluetoothOffersNothingAndTheOtherNamesStillCount() {
+        #expect(ReleaseBootOptions(manifest: manifest(["bluetooth"])) == ReleaseBootOptions())
+        #expect(ReleaseBootOptions(manifest: manifest(["safe_mode", "bluetooth"])) == ReleaseBootOptions(safeMode: true))
+        #expect(
+            ReleaseBootOptions(manifest: manifest(["safe_mode", "bluetooth", "edges", "clipboard"]))
+                == ReleaseBootOptions(safeMode: true, edges: true, clipboard: true))
     }
 
     @Test func aReleaseThatNamesTheClipboardOffersItAndTheNamesAreIndependent() {
         #expect(ReleaseBootOptions.clipboardName == "clipboard")
         #expect(ReleaseBootOptions(manifest: manifest(["clipboard"])) == ReleaseBootOptions(clipboard: true))
         #expect(
-            ReleaseBootOptions(manifest: manifest(["safe_mode", "bluetooth", "edges", "clipboard"]))
-                == ReleaseBootOptions(safeMode: true, bluetooth: true, edges: true, clipboard: true))
+            ReleaseBootOptions(manifest: manifest(["safe_mode", "edges", "clipboard"]))
+                == ReleaseBootOptions(safeMode: true, edges: true, clipboard: true))
         for other in ["safe_mode", "bluetooth", "edges"] {
             #expect(!ReleaseBootOptions(manifest: manifest([other])).clipboard, "option \(other)")
         }
-        #expect(!ReleaseBootOptions(manifest: manifest(["clipboard"])).bluetooth)
         #expect(!ReleaseBootOptions(manifest: manifest(["clipboard"])).edges)
         for options in [["Clipboard"], ["clipboard "], ["clip_board"], ["copy_paste"]] {
             #expect(!ReleaseBootOptions(manifest: manifest(options)).clipboard, "options \(options)")
@@ -60,15 +55,70 @@ struct ReleaseBootOptionsTests {
         #expect(ReleaseBootOptions().clipboard == false)
     }
 
+    @Test func aReleaseThatNamesTheSensorOffersFaceIDAndTheNamesAreIndependent() {
+        #expect(ReleaseBootOptions.biometricName == "biometric")
+        #expect(ReleaseBootOptions(manifest: manifest(["biometric"])) == ReleaseBootOptions(biometric: true))
+        #expect(
+            ReleaseBootOptions(manifest: manifest(["safe_mode", "clipboard", "biometric", "edges"]))
+                == ReleaseBootOptions(safeMode: true, edges: true, clipboard: true, biometric: true))
+        for other in ["safe_mode", "bluetooth", "edges", "clipboard"] {
+            #expect(!ReleaseBootOptions(manifest: manifest([other])).biometric, "option \(other)")
+        }
+        #expect(!ReleaseBootOptions(manifest: manifest(["biometric"])).clipboard)
+        for options in [["Biometric"], ["biometric "], ["fingerprint"], ["face_id"]] {
+            #expect(!ReleaseBootOptions(manifest: manifest(options)).biometric, "options \(options)")
+        }
+        // An image made before the sensor, no list, no android section, no JSON, repeated names or another
+        // kind of list: no sensor, which is what a release that is accepted today carries.
+        #expect(!ReleaseBootOptions(manifest: manifest(["safe_mode", "clipboard", "edges"])).biometric)
+        #expect(!ReleaseBootOptions(manifest: manifest(nil)).biometric)
+        #expect(!ReleaseBootOptions(manifest: manifest(nil, android: false)).biometric)
+        #expect(!ReleaseBootOptions(manifest: Data("not json".utf8)).biometric)
+        #expect(!ReleaseBootOptions(manifest: manifest(["biometric", "biometric"])).biometric)
+        #expect(!ReleaseBootOptions(manifest: manifest(["biometric", 7])).biometric)
+        #expect(ReleaseBootOptions(manifest: manifest(["something_new", "biometric"])).biometric)
+        #expect(ReleaseBootOptions().biometric == false)
+    }
+
+    @Test func aReleaseThatNamesWideColourOffersItAndTheNamesAreIndependent() {
+        #expect(ReleaseBootOptions.wideColourName == "wide_colour")
+        #expect(ReleaseBootOptions(manifest: manifest(["wide_colour"])) == ReleaseBootOptions(wideColour: true))
+        #expect(
+            ReleaseBootOptions(manifest: manifest(["safe_mode", "clipboard", "biometric", "edges", "wide_colour"]))
+                == ReleaseBootOptions(
+                    safeMode: true, edges: true, clipboard: true, biometric: true, wideColour: true))
+        for other in ["safe_mode", "bluetooth", "edges", "clipboard", "biometric"] {
+            #expect(!ReleaseBootOptions(manifest: manifest([other])).wideColour, "option \(other)")
+        }
+        #expect(!ReleaseBootOptions(manifest: manifest(["wide_colour"])).edges)
+        for options in [["Wide_Colour"], ["wide_colour "], ["wide-colour"], ["wide_color"], ["widecolour"], ["hdr"]] {
+            #expect(!ReleaseBootOptions(manifest: manifest(options)).wideColour, "options \(options)")
+        }
+        // An image made before it, no list, no android section, no JSON, repeated names or another kind of list:
+        // no wide colour, which is what every release accepted before this one carries.
+        #expect(!ReleaseBootOptions(manifest: manifest(["safe_mode", "clipboard", "biometric", "edges"])).wideColour)
+        #expect(!ReleaseBootOptions(manifest: manifest(nil)).wideColour)
+        #expect(!ReleaseBootOptions(manifest: manifest(nil, android: false)).wideColour)
+        #expect(!ReleaseBootOptions(manifest: Data("not json".utf8)).wideColour)
+        #expect(!ReleaseBootOptions(manifest: manifest(["wide_colour", "wide_colour"])).wideColour)
+        #expect(!ReleaseBootOptions(manifest: manifest(["wide_colour", 7])).wideColour)
+        #expect(ReleaseBootOptions(manifest: manifest(["something_new", "wide_colour"])).wideColour)
+        #expect(ReleaseBootOptions().wideColour == false)
+        // The five names the publisher can derive fit in the list (the most is eight).
+        let all = [
+            "safe_mode", "clipboard", "biometric", "edges", "wide_colour", "later_one", "later_two", "later_three",
+        ]
+        #expect(ReleaseBootOptions(manifest: manifest(all)).wideColour)
+    }
+
     @Test func aReleaseThatNamesEdgesTakesTheScreensShapeAtBootAndTheNamesAreIndependent() {
         #expect(ReleaseBootOptions.edgesName == "edges")
         #expect(ReleaseBootOptions(manifest: manifest(["edges"])) == ReleaseBootOptions(edges: true))
         #expect(
-            ReleaseBootOptions(manifest: manifest(["safe_mode", "bluetooth", "edges"]))
-                == ReleaseBootOptions(safeMode: true, bluetooth: true, edges: true))
-        #expect(!ReleaseBootOptions(manifest: manifest(["safe_mode", "bluetooth"])).edges)
+            ReleaseBootOptions(manifest: manifest(["safe_mode", "edges"]))
+                == ReleaseBootOptions(safeMode: true, edges: true))
+        #expect(!ReleaseBootOptions(manifest: manifest(["safe_mode"])).edges)
         #expect(!ReleaseBootOptions(manifest: manifest(["edges"])).safeMode)
-        #expect(!ReleaseBootOptions(manifest: manifest(["edges"])).bluetooth)
         // A release that does not name it is told the shape after boot, as before.
         #expect(!ReleaseBootOptions(manifest: manifest(nil)).edges)
         #expect(!ReleaseBootOptions(manifest: manifest(nil, android: false)).edges)

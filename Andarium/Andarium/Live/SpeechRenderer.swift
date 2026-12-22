@@ -31,19 +31,25 @@ final class SpeechRenderer: SpeechRendering {
     private var voices: [RetainedVoice] = []
     private var slot = 0
     private var afterStop = false
+    private var lastPrewarmSlot: Int?
     private var lastToken: UInt64?
     private weak var lastSynthesizer: (any SpeechSynthesizing)?
 
     private struct RetainedVoice {
         let voice: AVSpeechSynthesisVoice
-        var warmedBy: Set<ObjectIdentifier> = []
     }
+
+    /// When each synthesizer last rendered each voice to its end: a voice is warm on a synthesizer only for a while
+    /// after that, so a start on one that has cooled counts as cold.
+    private var warmth = SpeechWarmth()
 
     private struct PreparedRender {
         let token: UInt64
         let voice: AVSpeechSynthesisVoice
         let slot: Int
         let prewarm: Bool
+        /// Set for the system's own choice of voice: it speaks as the voice for this language tag.
+        let languageTag: String?
     }
 
     private struct ActiveRender {
@@ -63,15 +69,25 @@ final class SpeechRenderer: SpeechRendering {
          makeSynthesizer: (@MainActor () -> any SpeechSynthesizing)? = nil) {
         self.alternate = alternate
         self.now = now
-        self.makeSynthesizer = makeSynthesizer ?? {
-            let synth = AVSpeechSynthesizer()
-            Self.configureAudioSession(onMac: onMac) { synth.usesApplicationAudioSession = $0 }
-            return synth
-        }
+        self.makeSynthesizer = makeSynthesizer ?? { Self.makeDefaultSynthesizer(onMac: onMac) }
+    }
+
+    static func makeDefaultSynthesizer(onMac: Bool = ProcessInfo.processInfo.isiOSAppOnMac) -> any SpeechSynthesizing {
+        let synth = AVSpeechSynthesizer()
+        configureAudioSession(onMac: onMac) { synth.usesApplicationAudioSession = $0 }
+        return synth
     }
 
     nonisolated static func availableVoices() -> [SpeechVoice] {
-        AVSpeechSynthesisVoice.speechVoices().map { voice in
+        // One system lookup per language tag; the choice is never stored, as identifiers change.
+        var asked: Set<String> = []
+        var choices: [String: String] = [:]
+        return AVSpeechSynthesisVoice.speechVoices().map { voice in
+            if asked.insert(voice.language).inserted,
+                let choice = AVSpeechSynthesisVoice(language: voice.language)?.identifier
+            {
+                choices[voice.language] = choice
+            }
             let quality: SpeechVoice.Quality
             switch voice.quality {
             case .premium: quality = .premium
@@ -80,16 +96,34 @@ final class SpeechRenderer: SpeechRendering {
             }
             return SpeechVoice(identifier: voice.identifier, tag: voice.language, quality: quality,
                                personal: voice.voiceTraits.contains(.isPersonalVoice),
-                               novelty: voice.voiceTraits.contains(.isNoveltyVoice))
+                novelty: voice.voiceTraits.contains(.isNoveltyVoice),
+                systemChoice: choices[voice.language] == voice.identifier)
         }
     }
 
-    static func utterance(_ text: String, voice: AVSpeechSynthesisVoice, rate: SpeechRate) -> AVSpeechUtterance {
+    /// A voice by identifier speaks as that voice. The system's own choice for a language speaks as the voice for the
+    /// language with the assistive settings on: with VoiceOver on, that is the voice a person set for the language
+    /// in VoiceOver's rotor, and with it off nothing changes. VoiceOver replaces exactly the default rate with its
+    /// own, so the request avoids that value.
+    static func utterance(
+        _ text: String, voice: AVSpeechSynthesisVoice, rate: SpeechRate,
+        languageTag: String? = nil
+    ) -> AVSpeechUtterance {
         let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = voice
-        utterance.prefersAssistiveTechnologySettings = false
-        utterance.rate = rate.apple == 1 ? AVSpeechUtteranceMaximumSpeechRate
-            : max(AVSpeechUtteranceMinimumSpeechRate, rate.apple)
+        let apple: Float
+        if let languageTag, let system = AVSpeechSynthesisVoice(language: languageTag) {
+            utterance.voice = system
+            utterance.prefersAssistiveTechnologySettings = true
+            apple = rate.appleKeepingRate
+        } else {
+            utterance.voice = voice
+            utterance.prefersAssistiveTechnologySettings = false
+            apple = rate.apple
+        }
+        utterance.rate =
+            apple == 1
+            ? AVSpeechUtteranceMaximumSpeechRate
+            : max(AVSpeechUtteranceMinimumSpeechRate, apple)
         utterance.pitchMultiplier = rate.pitch
         return utterance
     }
@@ -104,12 +138,27 @@ final class SpeechRenderer: SpeechRendering {
               resolved.voiceTraits.intersection([.isPersonalVoice, .isNoveltyVoice]).isEmpty
         else { return nil }
         let retained = voices.first { $0.voice.identifier == voice.identifier }
-        let renderSlot = !prewarm && afterStop && alternate ? 1 - slot : slot
-        let warm = synthesizers[renderSlot].map { synth in
-            retained?.warmedBy.contains(ObjectIdentifier(synth)) == true
-        } ?? false
-        prepared = PreparedRender(token: token, voice: retained?.voice ?? resolved,
-                                  slot: renderSlot, prewarm: prewarm)
+        let time = now()
+        func isWarm(_ slot: Int) -> Bool {
+            synthesizers[slot] != nil && warmth.isWarm(voice.identifier, slot: slot, at: time)
+        }
+        // Speech alternates between the two synthesizers after a stop, so a pre-warm warms the voice on both: first
+        // on the one whose warmth is gone or due for renewal, and on repeated requests on the one it did not warm
+        // last.
+        let renderSlot: Int
+        if prewarm, alternate {
+            renderSlot =
+                [slot, 1 - slot].first {
+                    synthesizers[$0] == nil || warmth.needsRefresh(voice.identifier, slot: $0, at: time)
+                }
+                ?? 1 - (lastPrewarmSlot ?? 1 - slot)
+        } else {
+            renderSlot = !prewarm && afterStop && alternate ? 1 - slot : slot
+        }
+        let warm = isWarm(renderSlot)
+        prepared = PreparedRender(
+            token: token, voice: retained?.voice ?? resolved, slot: renderSlot,
+            prewarm: prewarm, languageTag: voice.systemChoice ? voice.tag : nil)
         if afterStop { return warm ? .afterStop : .coldAfterStop }
         return warm ? .warm : .cold
     }
@@ -123,6 +172,7 @@ final class SpeechRenderer: SpeechRendering {
         let renderSlot = prepared.slot
         let synth = synthesizers[renderSlot] ?? makeSynthesizer()
         synthesizers[renderSlot] = synth
+        if prepared.prewarm { lastPrewarmSlot = renderSlot }
         // Only a speech submission consumes the alternation left by a stop.
         if !prepared.prewarm {
             slot = renderSlot
@@ -143,9 +193,10 @@ final class SpeechRenderer: SpeechRendering {
             case .pcm: self.current?.produced = true
             case .finished:
                 self.current = nil
-                if current.produced, self.synthesizers.contains(where: { $0 === current.synthesizer }),
-                   let index = self.voices.firstIndex(where: { $0.voice.identifier == current.voice }) {
-                    self.voices[index].warmedBy.insert(ObjectIdentifier(current.synthesizer))
+                if current.produced, let slot = self.synthesizers.firstIndex(where: { $0 === current.synthesizer }),
+                    self.voices.contains(where: { $0.voice.identifier == current.voice })
+                {
+                    self.warmth.warmed(current.voice, slot: slot, at: self.now())
                 }
             case .failed, .truncated:
                 if current.isPrewarm { self.cancelPrewarm(token: token) }
@@ -156,7 +207,7 @@ final class SpeechRenderer: SpeechRendering {
         }
         current = ActiveRender(token: token, voice: prepared.voice.identifier, synthesizer: synth,
                                callbacks: callbacks, isPrewarm: prepared.prewarm)
-        let utterance = Self.utterance(text, voice: prepared.voice, rate: rate)
+        let utterance = Self.utterance(text, voice: prepared.voice, rate: rate, languageTag: prepared.languageTag)
         submitted()
         synth.write(utterance, buffer: { callbacks.buffer($0) }, markers: { callbacks.markers($0) })
     }
@@ -188,14 +239,19 @@ final class SpeechRenderer: SpeechRendering {
 
     func retainVoices(_ identifiers: Set<String>) {
         voices.removeAll { !identifiers.contains($0.voice.identifier) }
+        warmth.keepOnly(identifiers)
     }
+
+    func keepWarmDue(for voice: SpeechVoice) -> [TimeInterval] { warmth.due(voice.identifier) }
 
     func release() {
         prepared = nil
         if let current { stop(token: current.token) }
         synthesizers = [nil, nil]
         voices.removeAll()
+        warmth.removeAll()
         afterStop = false
+        lastPrewarmSlot = nil
         lastToken = nil
         lastSynthesizer = nil
     }
@@ -203,8 +259,7 @@ final class SpeechRenderer: SpeechRendering {
     private func retire(_ synthesizer: any SpeechSynthesizing) -> Bool {
         guard let slot = synthesizers.firstIndex(where: { $0 === synthesizer }) else { return false }
         synthesizers[slot] = nil
-        let identity = ObjectIdentifier(synthesizer)
-        for index in voices.indices { voices[index].warmedBy.remove(identity) }
+        warmth.retire(slot: slot)
         return true
     }
 
@@ -212,7 +267,7 @@ final class SpeechRenderer: SpeechRendering {
         let existing = voices.firstIndex { $0.voice.identifier == voice.identifier }
         let retained = existing.map { voices.remove(at: $0) } ?? RetainedVoice(voice: voice)
         voices.insert(retained, at: 0)
-        if voices.count > 4 { voices.removeLast() }
+        if voices.count > 4 { warmth.forget(voices.removeLast().voice.identifier) }
     }
 }
 

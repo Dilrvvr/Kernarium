@@ -232,9 +232,9 @@ struct CpuState final {
 	 * gadget_fp_active is set, holds the Standard FPSCR value that Advanced
 	 * SIMD floating point runs under when a32_fp_standard is 1 and the
 	 * guest's FPCR when it is 0. The gadgets (engine/a32.inc) and the JIT's
-	 * translations that need one switch to it, and what activates the
-	 * environment clears this; it means nothing while gadget_fp_active is
-	 * clear. */
+	 * translations that need one switch to it, and whatever activates the
+	 * environment for an AArch32 guest clears this; it means nothing while
+	 * gadget_fp_active is clear. */
 	std::uint8_t a32_fp_standard{};
 	/* Context synchronization, appended so that no earlier offset moves:
 	 * the running address space's code-change sequence

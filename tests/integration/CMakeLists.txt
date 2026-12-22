@@ -431,6 +431,22 @@ if(NOT UML_LTP_JOBS MATCHES "^[1-9][0-9]*$")
     message(FATAL_ERROR "UML_LTP_JOBS must be a positive integer")
 endif()
 
+# The LTP campaigns boot the LTP root image of the release tools/rootfs/
+# ltp-release.env pins, which run_guest_ltp.py finds in the shared image store,
+# unless UML_LTP_ROOTFS names another root image.
+set(UML_LTP_ROOTFS
+    ""
+    CACHE FILEPATH
+    "Root image the LTP campaigns boot (default: the pinned release's arm64 LTP image)"
+)
+set(_uml_ltp_rootfs_options "")
+if(UML_LTP_ROOTFS)
+    if(NOT EXISTS "${UML_LTP_ROOTFS}")
+        message(FATAL_ERROR "UML_LTP_ROOTFS does not exist: ${UML_LTP_ROOTFS}")
+    endif()
+    set(_uml_ltp_rootfs_options --rootfs "${UML_LTP_ROOTFS}")
+endif()
+
 # These are explicit guest campaigns, deliberately outside ordinary CTest.
 add_custom_target(
     guest-smp-parallel
@@ -451,7 +467,7 @@ function(uml_add_ltp_engine_campaign ENGINE)
         COMMAND
             ${CMAKE_COMMAND} -E env PYTHONDONTWRITEBYTECODE=1 ${Python3_EXECUTABLE}
             ${PROJECT_SOURCE_DIR}/tests/integration/ltp/run_guest_ltp.py --emulator
-            $<TARGET_FILE:uml-darwin> --rootfs ${UML_INTEGRATION_ROOTFS} --manifest
+            $<TARGET_FILE:uml-darwin> ${_uml_ltp_rootfs_options} --manifest
             ${PROJECT_SOURCE_DIR}/tests/integration/ltp/verified-tests.tsv --modules-builtin
             ${_uml_integration_modules_builtin} --engine ${ENGINE} --results-dir ${_results} --jobs
             ${UML_LTP_JOBS}
@@ -1837,8 +1853,10 @@ uml_add_integration_test(
 
 # Faults of the Virtio-GPU's host, on an in-process device: a backend lost
 # while resources are being created fails every creation at once with no
-# handle and no reference kept, and a vCPU held back while it runs a CRTC's
-# vblank timer leaves a restart from another vCPU on the current vblank.
+# handle and no reference kept, a vCPU held back while it runs a CRTC's
+# vblank timer leaves a restart from another vCPU on the current vblank, and
+# a Virgl file's fence is signalled by its own host answer alone when the
+# kernel and the device both have the fence timelines of a file.
 uml_add_freestanding_cxx_payload(
     UML_GUEST_VIRTGPU_HOST_FAULT_INIT
     guest-virtgpu-host-fault-init
@@ -1861,11 +1879,15 @@ target_link_options(
 )
 add_dependencies(uml_virtgpu_host_fault_tests "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}")
 add_dependencies(integration-test-binaries uml_virtgpu_host_fault_tests)
-foreach(_uml_case IN ITEMS backend-loss vblank-restart)
+foreach(_uml_case IN ITEMS backend-loss vblank-restart fence-timeline fence-timeline-unoffered)
+    set(_uml_case_scratch virtgpu-host-fault)
     if(_uml_case STREQUAL "backend-loss")
         set(_uml_case_argument loss)
-    else()
+    elseif(_uml_case STREQUAL "vblank-restart")
         set(_uml_case_argument vblank)
+    else()
+        set(_uml_case_argument ${_uml_case})
+        set(_uml_case_scratch virtgpu-${_uml_case})
     endif()
     uml_add_integration_test(
         NAME guest-virtgpu-${_uml_case}
@@ -1873,7 +1895,7 @@ foreach(_uml_case IN ITEMS backend-loss vblank-restart)
             ${_uml_case_argument}
             ${_uml_vhost_user_round_trips_kernel}
             ${UML_GUEST_VIRTGPU_HOST_FAULT_INIT}
-            ${CMAKE_CURRENT_BINARY_DIR}/virtgpu-host-fault
+            ${CMAKE_CURRENT_BINARY_DIR}/${_uml_case_scratch}
         LABELS guest;kernel
         TIMEOUT 300
         PROCESSORS 4
@@ -1913,6 +1935,36 @@ uml_add_integration_test(
         ${_uml_vhost_user_round_trips_kernel}
         ${UML_GUEST_VHOST_USER_SUSPEND_DRAIN_INIT}
         ${CMAKE_CURRENT_BINARY_DIR}/vhost-user-suspend-drain
+    LABELS guest;kernel
+    TIMEOUT 300
+    PROCESSORS 2
+    RESOURCE_GROUPS cpus:2
+)
+
+# The public lifecycle calls against a real guest's management console, on the
+# socket the host passes in where the kernel takes one and on the kernel's own
+# socket otherwise; one guest has its freezer held, so its suspend is aborted.
+uml_add_freestanding_cxx_payload(
+    UML_GUEST_CONSOLE_HOST_INIT
+    guest-console-host-init
+    kernel/console_host_init.cpp
+    COMMENT "Building the freestanding arm64 init of the console host test"
+    ARCH_OPTIONS -march=armv8-a
+)
+add_executable(uml_console_host_tests kernel/console_host_tests.cpp)
+target_link_libraries(uml_console_host_tests PRIVATE UML::BootInitramfs UML::Emulator)
+target_link_options(
+    uml_console_host_tests
+    PRIVATE "LINKER:-export_dynamic" "LINKER:-force_load,$<TARGET_FILE:uml_emulator>"
+)
+add_dependencies(uml_console_host_tests "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}")
+add_dependencies(integration-test-binaries uml_console_host_tests)
+uml_add_integration_test(
+    NAME guest-console-host
+    COMMAND uml_console_host_tests
+        ${_uml_vhost_user_round_trips_kernel}
+        ${UML_GUEST_CONSOLE_HOST_INIT}
+        ${CMAKE_CURRENT_BINARY_DIR}/console-host
     LABELS guest;kernel
     TIMEOUT 300
     PROCESSORS 2

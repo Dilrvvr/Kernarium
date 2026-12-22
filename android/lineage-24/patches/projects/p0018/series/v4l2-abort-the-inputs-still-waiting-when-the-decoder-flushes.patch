@@ -1,0 +1,659 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 09:44:26 +0900
+Subject: [PATCH] v4l2: abort the inputs still waiting when the decoder flushes
+
+flush() abandons the inputs at the device, but it left those that still
+waited for a V4L2 buffer, and a drain that waited behind them, in the
+request queue. They reached the device with the next input, although the
+component had already given their works back, and their completion
+looked up a work that was gone. Abort them with the others.
+
+The test runs the decoder against a fake device in place of /dev/video0
+and checks both this and how long the blocks of the inputs are held: a
+block that the device may still read is not handed to the pool before the
+input queue has stopped, and a flushed input is reported aborted and a
+returned one done. It also checks the buffer size the decoder reports.
+The test builds for the primary ABI only; its libraries' 32-bit variants
+otherwise land in the product's out directory, where an image build
+packages them.
+---
+ tests/v4l2_decoder_input/Android.bp           |  59 ++
+ .../V4L2DecoderInputTest.cpp                  | 542 ++++++++++++++++++
+ v4l2/V4L2Decoder.cpp                          |   8 +
+ 3 files changed, 609 insertions(+)
+ create mode 100644 tests/v4l2_decoder_input/Android.bp
+ create mode 100644 tests/v4l2_decoder_input/V4L2DecoderInputTest.cpp
+
+diff --git a/tests/v4l2_decoder_input/Android.bp b/tests/v4l2_decoder_input/Android.bp
+new file mode 100644
+index 0000000000000000000000000000000000000000..2f4477de788227e73b8e80709d31ba00e9c05e23
+--- /dev/null
++++ b/tests/v4l2_decoder_input/Android.bp
+@@ -0,0 +1,59 @@
++package {
++    // See: http://go/android-license-faq
++    // A large-scale-change added 'default_applicable_licenses' to import
++    // all of the 'license_kinds' from "external_v4l2_codec2_license"
++    // to get the below license kinds:
++    //   SPDX-license-identifier-BSD
++    default_applicable_licenses: ["external_v4l2_codec2_license"],
++}
++
++// The decoder against a fake V4L2 device. Run it as root from /data/local/tests/vendor.
++cc_test {
++    name: "v4l2_decoder_input_test",
++    vendor: true,
++    // The product's primary ABI only: a test builds both by default, and the 32-bit variants of
++    // its libraries land in the product's out directory, from which an image build packages them.
++    compile_multilib: "first",
++
++    defaults: [
++        "libcodec2-hidl-defaults",
++    ],
++
++    srcs: [
++        "V4L2DecoderInputTest.cpp",
++    ],
++
++    header_libs: [
++        "libcodec2_internal",
++    ],
++    static_libs: [
++        "libv4l2_codec2_v4l2",
++    ],
++    shared_libs: [
++        "android.hardware.graphics.common@1.0",
++        "libc2plugin_store",
++        "libchrome",
++        "libcodec2_soft_common",
++        "libcodec2_vndk",
++        "libcutils",
++        "liblog",
++        "libsfplugin_ccodec_utils",
++        "libstagefright_bufferqueue_helper",
++        "libstagefright_foundation",
++        "libui",
++        "libutils",
++        "libv4l2_codec2_common",
++        "libv4l2_codec2_components",
++    ],
++
++    cflags: [
++        "-Werror",
++        "-Wall",
++        "-Wno-unused-parameter",  // needed for libchrome/base codes
++    ],
++    ldflags: [
++        "-Wl,--wrap=open",
++        "-Wl,--wrap=__open_2",
++        "-Wl,--wrap=ioctl",
++    ],
++}
+diff --git a/tests/v4l2_decoder_input/V4L2DecoderInputTest.cpp b/tests/v4l2_decoder_input/V4L2DecoderInputTest.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..b4305c87e60833d7107db41d3f6091a0c25fc078
+--- /dev/null
++++ b/tests/v4l2_decoder_input/V4L2DecoderInputTest.cpp
+@@ -0,0 +1,542 @@
++// Copyright 2026 The Android Open Source Project
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// How long V4L2Decoder keeps the blocks of its inputs, and what it tells the component when it
++// drops them, against a fake device in place of /dev/video0. The linker wraps open() and ioctl(),
++// so the decoder, its queues and its poller run as they are. The inputs are staged as
++// DecodeComponent stages a small one: in a pooled block that only the decode request refers to.
++
++#include <errno.h>
++#include <fcntl.h>
++#include <linux/videodev2.h>
++#include <stdarg.h>
++#include <string.h>
++#include <sys/mman.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#include <algorithm>
++#include <chrono>
++#include <condition_variable>
++#include <deque>
++#include <functional>
++#include <map>
++#include <mutex>
++#include <set>
++#include <string>
++#include <vector>
++
++#include <C2Buffer.h>
++#include <C2Component.h>
++#include <C2PlatformSupport.h>
++#include <base/at_exit.h>
++#include <base/bind.h>
++#include <base/synchronization/waitable_event.h>
++#include <base/threading/thread.h>
++#include <gtest/gtest.h>
++
++#include <v4l2_codec2/plugin_store/DmabufHelpers.h>
++#include <v4l2_codec2/v4l2/V4L2Decoder.h>
++
++namespace android {
++namespace {
++
++// libchrome's threads need one.
++::base::AtExitManager gAtExitManager;
++
++constexpr size_t kBlockSize = 64 * 1024;
++constexpr size_t kPacketSize = 512;
++
++// The parts of a V4L2 stateful decoder that V4L2Decoder uses until its first resolution change.
++// The decoder thread calls ioctl(), the test thread completes and reads the inputs.
++class FakeDevice {
++public:
++    static FakeDevice& get() {
++        static FakeDevice* device = new FakeDevice();
++        return *device;
++    }
++
++    int open() { return fcntl(mPipe[0], F_DUPFD_CLOEXEC, 0); }
++
++    bool owns(int fd) const {
++        struct stat sb{};
++        return fstat(fd, &sb) == 0 && S_ISFIFO(sb.st_mode) && sb.st_ino == mPipeInode;
++    }
++
++    void reset() {
++        std::lock_guard<std::mutex> lock(mLock);
++        stopInputLocked();
++        for (const Input& input : mQueued) close(input.fd);
++        mQueued.clear();
++        mInputSizeFloor = 0;
++        mOnInputStreamOff = nullptr;
++        mInputStreamOffs = 0;
++    }
++
++    // The coded buffer size the device settles on for the input queue is at least |size|, whatever
++    // a client asks for, as a device that needs a larger buffer for its pictures does.
++    void setInputSizeFloor(size_t size) {
++        std::lock_guard<std::mutex> lock(mLock);
++        mInputSizeFloor = size;
++    }
++
++    // Runs |hook| on the decoder's thread as the device is told to stop reading its input, before it
++    // does, and counts the times it is told.
++    void onInputStreamOff(std::function<void()> hook) {
++        std::lock_guard<std::mutex> lock(mLock);
++        mOnInputStreamOff = std::move(hook);
++    }
++
++    size_t inputStreamOffs() {
++        std::lock_guard<std::mutex> lock(mLock);
++        return mInputStreamOffs;
++    }
++
++    // Hands the oldest input at the device back, as the device does once it has read it.
++    void completeInput() {
++        std::lock_guard<std::mutex> lock(mLock);
++        ASSERT_FALSE(mPending.empty());
++        mDone.push_back(mPending.front());
++        mPending.pop_front();
++        const char byte = 0;
++        ASSERT_EQ(1, write(mPipe[1], &byte, 1));
++    }
++
++    // The number of inputs queued since reset().
++    size_t queuedCount() {
++        std::lock_guard<std::mutex> lock(mLock);
++        return mQueued.size();
++    }
++
++    // What the device finds in the |i|th queued input if it reads it now.
++    std::string read(size_t i) {
++        std::lock_guard<std::mutex> lock(mLock);
++        if (i >= mQueued.size()) return "no such input";
++        void* map = mmap(nullptr, kBlockSize, PROT_READ, MAP_SHARED, mQueued[i].fd, 0);
++        if (map == MAP_FAILED) return "cannot map the input";
++        const std::string data(static_cast<const char*>(map) + mQueued[i].offset,
++                               mQueued[i].end - mQueued[i].offset);
++        munmap(map, kBlockSize);
++        return data;
++    }
++
++    size_t inputSlots() {
++        std::lock_guard<std::mutex> lock(mLock);
++        return mInputSlots;
++    }
++
++    int ioctl(unsigned request, void* arg) {
++        if (request == VIDIOC_STREAMOFF && isInput(*static_cast<int*>(arg))) {
++            std::function<void()> hook;
++            {
++                std::lock_guard<std::mutex> lock(mLock);
++                hook = mOnInputStreamOff;
++            }
++            if (hook) hook();
++        }
++        std::lock_guard<std::mutex> lock(mLock);
++        switch (request) {
++        case VIDIOC_QUERYCAP:
++            static_cast<v4l2_capability*>(arg)->capabilities =
++                    V4L2_CAP_VIDEO_M2M_MPLANE | V4L2_CAP_STREAMING;
++            return 0;
++
++        case VIDIOC_ENUM_FMT: {
++            auto* desc = static_cast<v4l2_fmtdesc*>(arg);
++            if (desc->index != 0) return fail(EINVAL);
++            desc->pixelformat = isInput(desc->type) ? V4L2_PIX_FMT_VP9 : V4L2_PIX_FMT_NV12;
++            return 0;
++        }
++
++        case VIDIOC_ENUM_FRAMESIZES: {
++            auto* sizes = static_cast<v4l2_frmsizeenum*>(arg);
++            if (sizes->index != 0) return fail(EINVAL);
++            sizes->type = V4L2_FRMSIZE_TYPE_STEPWISE;
++            sizes->stepwise = {128, 4096, 2, 128, 4096, 2};
++            return 0;
++        }
++
++        case VIDIOC_S_FMT: {
++            auto* format = static_cast<v4l2_format*>(arg);
++            v4l2_pix_format_mplane& pix = format->fmt.pix_mp;
++            pix.num_planes = 1;
++            if (!isInput(format->type)) {
++                pix.plane_fmt[0].bytesperline = pix.width;
++                pix.plane_fmt[0].sizeimage = pix.width * pix.height * 3 / 2;
++            } else if (pix.plane_fmt[0].sizeimage < mInputSizeFloor) {
++                pix.plane_fmt[0].sizeimage = mInputSizeFloor;
++            }
++            mFormats[format->type] = *format;
++            return 0;
++        }
++
++        case VIDIOC_G_FMT: {
++            auto* format = static_cast<v4l2_format*>(arg);
++            const auto it = mFormats.find(format->type);
++            if (it == mFormats.end()) return fail(EINVAL);
++            *format = it->second;
++            return 0;
++        }
++
++        case VIDIOC_REQBUFS: {
++            auto* buffers = static_cast<v4l2_requestbuffers*>(arg);
++            if (isInput(buffers->type) && buffers->count > 0) mInputSlots = buffers->count;
++            return 0;
++        }
++
++        case VIDIOC_QUERYBUF: {
++            auto* buffer = static_cast<v4l2_buffer*>(arg);
++            buffer->length = 1;
++            buffer->m.planes[0].length = mFormats[buffer->type].fmt.pix_mp.plane_fmt[0].sizeimage;
++            return 0;
++        }
++
++        case VIDIOC_QBUF: {
++            auto* buffer = static_cast<v4l2_buffer*>(arg);
++            if (!isInput(buffer->type)) return 0;
++            const v4l2_plane& plane = buffer->m.planes[0];
++            const int fd = fcntl(plane.m.fd, F_DUPFD_CLOEXEC, 0);
++            if (fd < 0) return -1;
++            const Input input{buffer->index, fd, plane.data_offset, plane.bytesused,
++                              buffer->timestamp};
++            mQueued.push_back(input);
++            mPending.push_back(input);
++            return 0;
++        }
++
++        case VIDIOC_DQBUF: {
++            auto* buffer = static_cast<v4l2_buffer*>(arg);
++            if (!isInput(buffer->type) || mDone.empty()) return fail(EAGAIN);
++            char byte;
++            if (::read(mPipe[0], &byte, 1) != 1) return -1;
++            buffer->index = mDone.front().index;
++            buffer->timestamp = mDone.front().timestamp;
++            mDone.pop_front();
++            return 0;
++        }
++
++        case VIDIOC_STREAMOFF:
++            if (isInput(*static_cast<int*>(arg))) {
++                mInputStreamOffs++;
++                stopInputLocked();
++            }
++            return 0;
++
++        case VIDIOC_G_CTRL:
++            static_cast<v4l2_control*>(arg)->value = 1;
++            return 0;
++
++        case VIDIOC_STREAMON:
++        case VIDIOC_SUBSCRIBE_EVENT:
++        case VIDIOC_DECODER_CMD:
++        case VIDIOC_TRY_DECODER_CMD:
++            return 0;
++
++        default:
++            return fail(EINVAL);
++        }
++    }
++
++private:
++    struct Input {
++        uint32_t index;
++        int fd;  // a duplicate of the queued dma-buf
++        size_t offset;
++        size_t end;
++        struct timeval timestamp;
++    };
++
++    FakeDevice() {
++        struct stat sb{};
++        if (pipe2(mPipe, O_CLOEXEC | O_NONBLOCK) != 0 || fstat(mPipe[0], &sb) != 0) abort();
++        mPipeInode = sb.st_ino;
++    }
++
++    static bool isInput(uint32_t type) { return type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE; }
++
++    static int fail(int error) {
++        errno = error;
++        return -1;
++    }
++
++    void stopInputLocked() {
++        mPending.clear();
++        mDone.clear();
++        char byte;
++        while (::read(mPipe[0], &byte, 1) == 1) {
++        }
++    }
++
++    int mPipe[2] = {-1, -1};
++    ino_t mPipeInode = 0;
++
++    std::mutex mLock;
++    std::map<uint32_t, v4l2_format> mFormats;
++    size_t mInputSlots = 0;
++    size_t mInputSizeFloor = 0;
++    size_t mInputStreamOffs = 0;
++    std::function<void()> mOnInputStreamOff;
++    std::vector<Input> mQueued;
++    std::deque<Input> mPending;
++    std::deque<Input> mDone;
++};
++
++// The pool of the staged blocks belongs to a component; this one does nothing.
++class NullComponent : public C2Component {
++public:
++    c2_status_t setListener_vb(const std::shared_ptr<Listener>&, c2_blocking_t) override {
++        return C2_OK;
++    }
++    c2_status_t queue_nb(std::list<std::unique_ptr<C2Work>>* const) override { return C2_OMITTED; }
++    c2_status_t announce_nb(const std::vector<C2WorkOutline>&) override { return C2_OMITTED; }
++    c2_status_t flush_sm(flush_mode_t, std::list<std::unique_ptr<C2Work>>* const) override {
++        return C2_OMITTED;
++    }
++    c2_status_t drain_nb(drain_mode_t) override { return C2_OMITTED; }
++    c2_status_t start() override { return C2_OK; }
++    c2_status_t stop() override { return C2_OK; }
++    c2_status_t reset() override { return C2_OK; }
++    c2_status_t release() override { return C2_OK; }
++    std::shared_ptr<C2ComponentInterface> intf() override { return nullptr; }
++};
++
++std::unique_ptr<VideoFramePool> noFramePool(const ui::Size&, HalPixelFormat, size_t) {
++    return nullptr;
++}
++
++void noOutput(std::unique_ptr<VideoFrame>) {}
++
++class V4L2DecoderInputTest : public ::testing::Test {
++public:
++    void createDecoder() {
++        mDecoder = V4L2Decoder::Create(
++                0, VideoCodec::VP9, kBlockSize, ui::Size(320, 240), 4,
++                ::base::BindRepeating(&noFramePool), ::base::BindRepeating(&noOutput),
++                ::base::BindRepeating(&V4L2DecoderInputTest::onError, ::base::Unretained(this)),
++                mThread.task_runner(), false);
++    }
++
++    void destroyDecoder() { mDecoder.reset(); }
++
++    // Stops the decoder and starts another against the device as it is now.
++    void restartDecoder() {
++        run(::base::BindOnce(&V4L2DecoderInputTest::destroyDecoder, ::base::Unretained(this)));
++        run(::base::BindOnce(&V4L2DecoderInputTest::createDecoder, ::base::Unretained(this)));
++    }
++
++    // The size of the coded buffers the running decoder reported, or 0 without one.
++    size_t codedBufferSize() const { return mDecoder ? mDecoder->codedBufferSize() : 0; }
++
++protected:
++    void SetUp() override {
++        FakeDevice::get().reset();
++        mComponent = std::make_shared<NullComponent>();
++        ASSERT_EQ(C2_OK,
++                  CreateCodec2BlockPool(C2PlatformAllocatorStore::DMABUFHEAP, mComponent, &mPool));
++        ASSERT_TRUE(mThread.Start());
++        run(::base::BindOnce(&V4L2DecoderInputTest::createDecoder, ::base::Unretained(this)));
++        ASSERT_NE(nullptr, mDecoder);
++    }
++
++    void TearDown() override {
++        if (mThread.IsRunning()) {
++            run(::base::BindOnce(&V4L2DecoderInputTest::destroyDecoder, ::base::Unretained(this)));
++            mThread.Stop();
++        }
++        EXPECT_EQ(0, mErrors);
++    }
++
++    // Takes a block from the pool, as the component does for an input, and returns its dma-buf ID.
++    // The caller keeps the block.
++    unique_id_t fetchBlock(std::shared_ptr<C2LinearBlock>* block) {
++        EXPECT_EQ(C2_OK, mPool->fetchLinearBlock(
++                                 kBlockSize,
++                                 C2MemoryUsage(C2MemoryUsage::CPU_READ | C2MemoryUsage::CPU_WRITE),
++                                 block));
++        if (!*block) return 0;
++        const C2ConstLinearBlock whole = (*block)->share(0, kPacketSize, C2Fence());
++        return getDmabufId(whole.handle()->data[0]).value_or(0);
++    }
++
++    // Queues a packet of |fill| bytes and drops every reference to its block, as the component
++    // does after decode(). Returns the dma-buf ID of the block.
++    unique_id_t decodePacket(int32_t id, char fill) {
++        std::shared_ptr<C2LinearBlock> block;
++        const unique_id_t blockId = fetchBlock(&block);
++        if (!block) return 0;
++        C2WriteView view = block->map().get();
++        EXPECT_EQ(C2_OK, view.error());
++        if (view.error() != C2_OK) return 0;
++        memset(view.base(), fill, kPacketSize);
++        const C2ConstLinearBlock input = block->share(0, kPacketSize, C2Fence());
++        run(::base::BindOnce(
++                &VideoDecoder::decode, ::base::Unretained(mDecoder.get()),
++                std::make_unique<ConstBitstreamBuffer>(id, input, input.offset(), input.size()),
++                ::base::BindOnce(&V4L2DecoderInputTest::onDone, ::base::Unretained(this))));
++        return blockId;
++    }
++
++    void flush() {
++        run(::base::BindOnce(&VideoDecoder::flush, ::base::Unretained(mDecoder.get())));
++    }
++
++    // Waits until |count| decode callbacks have run.
++    bool waitForDone(size_t count) {
++        std::unique_lock<std::mutex> lock(mLock);
++        return mChanged.wait_for(lock, std::chrono::seconds(5),
++                                 [this, count] { return mDone >= count; });
++    }
++
++    // The number of decode callbacks that have run with |status|.
++    size_t countDone(VideoDecoder::DecodeStatus status) {
++        std::lock_guard<std::mutex> lock(mLock);
++        return std::count(mStatuses.begin(), mStatuses.end(), status);
++    }
++
++private:
++    void onDone(VideoDecoder::DecodeStatus status) {
++        std::lock_guard<std::mutex> lock(mLock);
++        mDone++;
++        mStatuses.push_back(status);
++        mChanged.notify_all();
++    }
++
++    void onError() { mErrors++; }
++
++    void run(::base::OnceClosure task) {
++        ::base::WaitableEvent done;
++        mThread.task_runner()->PostTask(
++                FROM_HERE, ::base::BindOnce(
++                                   [](::base::OnceClosure task, ::base::WaitableEvent* done) {
++                                       std::move(task).Run();
++                                       done->Signal();
++                                   },
++                                   std::move(task), &done));
++        done.Wait();
++    }
++
++    ::base::Thread mThread{"V4L2DecoderInputTest"};
++    std::shared_ptr<NullComponent> mComponent;
++    std::shared_ptr<C2BlockPool> mPool;
++    std::unique_ptr<VideoDecoder> mDecoder;
++
++    std::mutex mLock;
++    std::condition_variable mChanged;
++    size_t mDone = 0;
++    std::vector<VideoDecoder::DecodeStatus> mStatuses;
++    int mErrors = 0;
++};
++
++TEST_F(V4L2DecoderInputTest, QueuedInputKeepsItsBlock) {
++    decodePacket(1, 'A');
++    decodePacket(2, 'B');
++    ASSERT_EQ(2u, FakeDevice::get().queuedCount());
++    // The device reads the first packet only now.
++    EXPECT_EQ(std::string(kPacketSize, 'A'), FakeDevice::get().read(0));
++    EXPECT_EQ(std::string(kPacketSize, 'B'), FakeDevice::get().read(1));
++}
++
++TEST_F(V4L2DecoderInputTest, ReturnedInputGivesItsBlockBack) {
++    const unique_id_t first = decodePacket(1, 'A');
++    FakeDevice::get().completeInput();
++    ASSERT_TRUE(waitForDone(1));
++    EXPECT_EQ(1u, countDone(VideoDecoder::DecodeStatus::kOk));
++    EXPECT_EQ(first, decodePacket(2, 'B'));
++}
++
++TEST_F(V4L2DecoderInputTest, FlushGivesQueuedBlocksBack) {
++    const std::set<unique_id_t> queued{decodePacket(1, 'A'), decodePacket(2, 'B')};
++    ASSERT_EQ(2u, queued.size());
++    // The device may read an input until it is told to stop, so the pool must not have a queued
++    // block to give while that happens: ask it for as many blocks as were queued then.
++    std::vector<std::shared_ptr<C2LinearBlock>> others;
++    std::set<unique_id_t> offered;
++    FakeDevice::get().onInputStreamOff([&] {
++        for (size_t i = 0; i < queued.size(); i++) {
++            others.emplace_back();
++            offered.insert(fetchBlock(&others.back()));
++        }
++    });
++    flush();
++    FakeDevice::get().onInputStreamOff(nullptr);
++    ASSERT_EQ(1u, FakeDevice::get().inputStreamOffs());
++    ASSERT_TRUE(waitForDone(2));
++    EXPECT_EQ(2u, countDone(VideoDecoder::DecodeStatus::kAborted));
++    EXPECT_EQ(queued.size(), offered.size());
++    for (const unique_id_t id : offered) EXPECT_EQ(0u, queued.count(id));
++    // Once the input queue has stopped, the blocks are free again. |others| keeps its own.
++    const std::set<unique_id_t> next{decodePacket(3, 'C'), decodePacket(4, 'D')};
++    EXPECT_EQ(queued, next);
++}
++
++TEST_F(V4L2DecoderInputTest, FlushAbortsWaitingInputs) {
++    const size_t slots = FakeDevice::get().inputSlots();
++    ASSERT_GT(slots, 0u);
++    for (size_t i = 0; i <= slots; i++) decodePacket(i + 1, static_cast<char>('a' + i));
++    ASSERT_EQ(slots, FakeDevice::get().queuedCount());
++    flush();
++    ASSERT_TRUE(waitForDone(slots + 1));
++    EXPECT_EQ(slots + 1, countDone(VideoDecoder::DecodeStatus::kAborted));
++    decodePacket(100, 'N');
++    ASSERT_EQ(slots + 1, FakeDevice::get().queuedCount());
++    EXPECT_EQ(std::string(kPacketSize, 'N'), FakeDevice::get().read(slots));
++}
++
++TEST_F(V4L2DecoderInputTest, ReportsTheCodedBufferSizeTheDeviceSettledOn) {
++    // The decoder asks for the size of the input blocks.
++    EXPECT_EQ(kBlockSize, codedBufferSize());
++    // A device that needs larger buffers for its pictures states the size it needs.
++    FakeDevice::get().setInputSizeFloor(2 * kBlockSize);
++    restartDecoder();
++    EXPECT_EQ(2 * kBlockSize, codedBufferSize());
++}
++
++}  // namespace
++}  // namespace android
++
++extern "C" {
++
++int __real_open(const char* path, int flags, ...);
++int __real___open_2(const char* path, int flags);
++int __real_ioctl(int fd, int request, ...);
++
++static bool isVideoNode(const char* path) {
++    return strncmp(path, "/dev/video", strlen("/dev/video")) == 0;
++}
++
++static int openVideoNode(const char* path) {
++    if (strcmp(path, "/dev/video0") == 0) return android::FakeDevice::get().open();
++    errno = ENOENT;
++    return -1;
++}
++
++int __wrap_open(const char* path, int flags, ...) {
++    int mode = 0;
++    if (flags & O_CREAT) {
++        va_list args;
++        va_start(args, flags);
++        mode = va_arg(args, int);
++        va_end(args);
++    }
++    if (isVideoNode(path)) return openVideoNode(path);
++    return __real_open(path, flags, mode);
++}
++
++int __wrap___open_2(const char* path, int flags) {
++    if (isVideoNode(path)) return openVideoNode(path);
++    return __real___open_2(path, flags);
++}
++
++int __wrap_ioctl(int fd, int request, ...) {
++    va_list args;
++    va_start(args, request);
++    void* arg = va_arg(args, void*);
++    va_end(args);
++    if (android::FakeDevice::get().owns(fd)) {
++        return android::FakeDevice::get().ioctl(static_cast<unsigned>(request), arg);
++    }
++    return __real_ioctl(fd, request, arg);
++}
++
++}  // extern "C"
+diff --git a/v4l2/V4L2Decoder.cpp b/v4l2/V4L2Decoder.cpp
+index 9c25a65d40b76f80e826127b3b22d809be1b08a2..d066254889deee553f4b6e1f9a601453ac033cd5 100644
+--- a/v4l2/V4L2Decoder.cpp
++++ b/v4l2/V4L2Decoder.cpp
+@@ -567,6 +567,14 @@ void V4L2Decoder::flush() {
+     ALOGV("%s()", __func__);
+     ALOG_ASSERT(mTaskRunner->RunsTasksInCurrentSequence());
+ 
++    // The inputs still waiting for a V4L2 buffer belong to works that the flush abandons. Left in
++    // the queue, they would reach the device after the flush.
++    while (!mDecodeRequests.empty()) {
++        auto request = std::move(mDecodeRequests.front());
++        mDecodeRequests.pop();
++        std::move(request.decodeCb).Run(VideoDecoder::DecodeStatus::kAborted);
++    }
++
+     if (mState == State::Idle) {
+         ALOGV("Nothing need to flush, ignore.");
+         return;

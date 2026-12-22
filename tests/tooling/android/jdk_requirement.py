@@ -1,29 +1,35 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The JDK a host-side Java tooling test runs on, chosen one way for every runner.
+"""The JDK the host-side Java tooling tests run on, chosen one way for all of them.
 
-The JDK is the first javac on PATH. A runner states the lowest Java version its
-sources need; a host whose first javac is older, or that has none, skips with
-status 77 and a line that names the version. A javac that cannot report its
-version is no old JDK: it fails the run. The one exception is the stub macOS
-leaves at /usr/bin/javac on a host with no JDK installed, which is a host
-without a JDK.
+It is the JDK in JAVA_HOME/bin when JAVA_HOME is set and not empty, else that of
+the first javac on PATH, and it is MINIMUM or newer. A test that finds no such
+JDK fails: a JAVA_HOME that does not hold one is not replaced by the PATH's, and
+nothing skips.
+
+All of its tools come from one directory, the one that holds the compiler after
+following its links. That directory also goes first on this process's PATH, so
+that code under test which runs keytool or jarsigner by name gets the same JDK.
 """
 
 from __future__ import annotations
 
 __import__("sys").dont_write_bytecode = True
 
+import os  # noqa: E402
 import re
 import shutil
 import subprocess
 
-SKIP = 77
+MINIMUM = 17
+TOOLS = ("javac", "java", "keytool", "jarsigner")
 
 
-def javac_major(javac: str) -> int | None:
-    """The major version of this javac, or None for the macOS stub of a host with no JDK installed.
+class JdkUnavailable(Exception):
+    """There is no JDK the Java tooling tests can run on. The message says what was found."""
 
-    Any other javac that cannot say fails the run: only a JDK known to be old, or none at all, skips."""
+
+def version_of(javac: str) -> str:
+    """The version this javac states, such as 17.0.2 or 1.8.0_292."""
     try:
         probe = subprocess.run(
             [javac, "-version"],
@@ -34,39 +40,71 @@ def javac_major(javac: str) -> int | None:
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
-        raise SystemExit(f"{javac} -version could not be run: {error}")
+        raise JdkUnavailable(f"{javac} -version could not be run: {error}") from error
     # JDK 8 prints the version on stderr, later ones on stdout; a JAVA_TOOL_OPTIONS notice may come first.
     text = probe.stdout + probe.stderr
+    # The stub macOS leaves at /usr/bin/javac on a host with no JDK installed.
     if probe.returncode == 1 and "Unable to locate a Java Runtime" in text:
-        return None
-    found = re.search(r"^javac\s+(\d+)(?:\.(\d+))?", text, re.MULTILINE)
+        raise JdkUnavailable(f"{javac} finds no installed JDK")
+    found = re.search(r"^javac\s+(\d+[\w.]*)", text, re.MULTILINE)
     if probe.returncode or not found:
-        raise SystemExit(
+        raise JdkUnavailable(
             f"{javac} -version failed (status {probe.returncode}) or gave no version:\n{text}"
         )
-    major, minor = int(found.group(1)), int(found.group(2) or 0)
-    # JDK 8 and older number themselves 1.x.
-    return minor if major == 1 else major
+    return found.group(1)
 
 
-def find_jdk(
-    subject: str, minimum: int, other_tools: tuple[str, ...] = ()
-) -> dict[str, str] | None:
-    """The paths of javac, java and each of other_tools on PATH, or None after printing why the runner skips.
+def major_of(version: str) -> int:
+    """17 for 17.0.2; JDK 8 and older number themselves 1.x."""
+    numbers = [int(number) for number in re.findall(r"\d+", version)]
+    return numbers[1] if numbers[0] == 1 and len(numbers) > 1 else numbers[0]
 
-    The runner returns SKIP when this returns None. minimum is the lowest Java version that the sources it
-    compiles need: a javac older than that skips, whatever else is installed."""
-    paths = {name: shutil.which(name) for name in ("javac", "java", *other_tools)}
-    needs = " and ".join((*other_tools, f"a JDK {minimum} or newer"))
-    missing = f"SKIP {subject} checks require {needs}"
-    if not all(paths.values()):
-        print(missing)
-        return None
-    major = javac_major(paths["javac"])
-    if major is None:
-        print(missing)
-        return None
-    if major < minimum:
-        print(f"SKIP {subject} checks require JDK {minimum} or newer")
-        return None
-    return paths
+
+def locate() -> tuple[dict[str, str], str]:
+    """The tools of the chosen JDK and its version, or JdkUnavailable."""
+    home = os.environ.get("JAVA_HOME")
+    if home:
+        directory = os.path.join(os.path.abspath(home), "bin")
+        source = f"JAVA_HOME={home}"
+        javac = shutil.which("javac", path=directory)
+        if javac is None:
+            raise JdkUnavailable(f"{source} has no bin/javac")
+    else:
+        javac = shutil.which("javac")
+        if javac is None:
+            raise JdkUnavailable("JAVA_HOME is not set and there is no javac on PATH")
+        source = "the first javac on PATH"
+    version = version_of(javac)
+    if major_of(version) < MINIMUM:
+        raise JdkUnavailable(f"found JDK {version} at {javac} ({source})")
+    # A directory of links may gather tools of several JDKs: the compiler's own siblings are one JDK's.
+    directory = os.path.dirname(os.path.realpath(javac))
+    tools = {name: shutil.which(name, path=directory) for name in TOOLS}
+    missing = [name for name, path in tools.items() if path is None]
+    if missing:
+        raise JdkUnavailable(f"the JDK at {directory} ({source}) has no {' or '.join(missing)}")
+    path = os.environ.get("PATH", os.defpath)
+    if path.split(os.pathsep)[0] != directory:
+        os.environ["PATH"] = directory + os.pathsep + path
+    return tools, version
+
+
+def find_jdk() -> dict[str, str]:
+    """The paths of javac, java, keytool and jarsigner of the chosen JDK.
+
+    Raises JdkUnavailable, which fails a unittest row that calls this."""
+    try:
+        return locate()[0]
+    except JdkUnavailable as error:
+        raise JdkUnavailable(
+            f"the Java tooling tests need a JDK {MINIMUM} or newer, from JAVA_HOME/bin when "
+            f"JAVA_HOME is set and else the first javac on PATH: {error}"
+        ) from error
+
+
+def require_jdk(subject: str) -> dict[str, str]:
+    """find_jdk for a script: without a JDK it ends the run with status 1 and one line."""
+    try:
+        return find_jdk()
+    except JdkUnavailable as error:
+        raise SystemExit(f"FAIL {subject}: {error}") from None

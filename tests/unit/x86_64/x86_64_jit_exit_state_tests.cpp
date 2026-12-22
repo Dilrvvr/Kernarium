@@ -27,6 +27,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <iterator>
 #include <optional>
 #include <string>
 #include <vector>
@@ -516,6 +517,204 @@ void stepped_locked_add()
 	expect(machine.get(data_base + 0x10c) == before + 5, "step locked", "operand");
 }
 
+/* RDTSC, RDTSCP, the 256-bit AES round and the 256-bit carry-less product
+ * write no flag. A load or a store after one faults before a CMP that writes
+ * every flag, so the state saved at the fault carries the flags the guest set
+ * on entry, never the ones of an operation the translation used inside. The
+ * control is the same shape around a plain move. */
+void timestamp_flags()
+{
+	using Bytes = std::vector<std::uint8_t>;
+	struct Read {
+		const char *name;
+		std::vector<Bytes> instructions;
+		bool counter;
+	};
+	static const Read reads[] = {
+		{"rdtsc", {{0x0f, 0x31}}, true},
+		{"rdtscp", {{0x0f, 0x01, 0xf9}}, true},
+		{"control", {{0x4d, 0x89, 0xda}}, false},  /* mov r10, r11 */
+		{"vaesenc", {{0xc4, 0xe2, 0x75, 0xdc, 0xc2}}, false},  /* ymm0, ymm1, ymm2 */
+		{"vpclmulqdq", {{0xc4, 0xe3, 0x75, 0x44, 0xc2, 0x00}}, false},
+		/* vaesenc ymm12, ymm13, ymm14; vpclmulqdq ymm12, ymm13, ymm14, 0x11 */
+		{"vaesenc, vpclmulqdq high",
+			{{0xc4, 0x42, 0x15, 0xdc, 0xe6}, {0xc4, 0x43, 0x15, 0x44, 0xe6, 0x11}}, false},
+	};
+	/* Subsets of CF, PF, AF, ZF, SF and OF. */
+	static constexpr std::uint64_t seeds[] = {0, 0x40, 0x880, 0x1, 0x8d5, 0x8c4};
+	for (const auto &read : reads) {
+		for (const bool store : {false, true}) {
+			Program program;
+			for (const auto &instruction : read.instructions)
+				program.add_bytes(instruction);
+			const std::size_t faulting = read.instructions.size();
+			if (store)
+				program.add({0x48, 0x89, 0x1f});  /* mov [rdi], rbx */
+			else
+				program.add({0x48, 0x8b, 0x1f});  /* mov rbx, [rdi] */
+			program.add({0x45, 0x39, 0xc8})           /* cmp r8d, r9d */
+				.add({0x0f, 0x05});               /* syscall */
+			for (const std::uint64_t seed : seeds) {
+				const std::string label = std::string{"timestamp flags "} +
+					read.name + (store ? " store " : " load ") +
+					std::to_string(seed);
+				for (const bool stepped : {false, true}) {
+					const std::string how = label + (stepped ? " stepped" : "");
+					/* Each run starts a thread whose last value is zero. */
+					Machine machine{program};
+					fill(machine);
+					auto cpu = entry_state();
+					cpu.rflags |= seed;
+					cpu.gpr(Register::rdi) = unmapped + 16;
+					cpu.gpr(Register::rax) = 0;
+					cpu.gpr(Register::rdx) = 0;
+					uml::cpu::ExecutionResult result;
+					if (stepped) {
+						for (std::size_t index = 0; index < faulting; ++index) {
+							result = machine.run(cpu, 1, true);
+							dump(how + " step " + std::to_string(index), result, cpu,
+								machine.digest());
+							expect(result.reason == ExitReason::instruction_budget &&
+								cpu.rip == program.at[index + 1], how,
+								"stops after the instruction");
+							expect((cpu.rflags & flag_mask) == seed, how,
+								"flags after the instruction");
+						}
+						result = machine.run(cpu, 1, true);
+					} else {
+						result = machine.run(cpu, 100);
+					}
+					dump(how, result, cpu, machine.digest());
+					expect(result.reason == ExitReason::memory_fault, how, "reason");
+					expect_fault(result, unmapped + 16,
+						store ? MemoryAccess::write : MemoryAccess::read, how);
+					expect(cpu.rip == program.at[faulting], how, "rip");
+					expect(result.retired_instructions == (stepped ? 0U : faulting), how,
+						"retired");
+					expect((cpu.rflags & flag_mask) == seed, how,
+						"flags at the fault");
+					expect(((cpu.gpr(Register::rax) | cpu.gpr(Register::rdx)) != 0) ==
+						read.counter, how, "the counter");
+				}
+			}
+		}
+	}
+	/* Nothing after the read but a system call: the flags go out unchanged. */
+	for (const std::uint64_t seed : seeds) {
+		Program program;
+		program.add({0x0f, 0x31}).add({0x0f, 0x05});  /* rdtsc; syscall */
+		const std::string label = "timestamp flags to a system call " +
+			std::to_string(seed);
+		Machine machine{program};
+		fill(machine);
+		auto cpu = entry_state();
+		cpu.rflags |= seed;
+		const auto result = machine.run(cpu, 100);
+		dump(label, result, cpu, machine.digest());
+		expect(result.reason == ExitReason::system_call, label, "reason");
+		expect((cpu.rflags & flag_mask) == seed, label, "flags at the exit");
+	}
+}
+
+/* Three reads of the counter, the last two in one block behind an instruction
+ * that may leave it, each above the one before it however the guest leaves the
+ * block between the first and the second: a fault the guest resolves, a
+ * cooperative yield inside a string instruction, a trap flag, and a request to
+ * retire one instruction. The reads are compared and not printed; the second
+ * and third read follow each other closely enough to take the same value if
+ * the third did not follow the second. */
+void timestamp_between_exits()
+{
+	using Bytes = std::vector<std::uint8_t>;
+	struct Read {
+		const char *name;
+		Bytes bytes;
+	};
+	const Read reads[] = {{"rdtsc", {0x0f, 0x31}}, {"rdtscp", {0x0f, 0x01, 0xf9}}};
+	enum class Exit { fault, yield, trap_flag, single };
+	struct Way {
+		const char *name;
+		Exit exit;
+	};
+	const Way ways[] = {{"fault", Exit::fault}, {"yield", Exit::yield},
+		{"trap flag", Exit::trap_flag}, {"single", Exit::single}};
+	constexpr std::size_t yield_bytes = 64 * 1024;
+	constexpr unsigned repeats = 300;
+	for (const auto &read : reads) {
+		for (const auto &way : ways) {
+			const std::string label = std::string{"timestamp reads around "} + way.name +
+				" " + read.name;
+			Program program;
+			const auto take = [&](std::initializer_list<std::uint8_t> into) {
+				program.add_bytes(read.bytes)
+					.add({0x48, 0xc1, 0xe2, 0x20}) /* shl rdx, 32 */
+					.add({0x48, 0x09, 0xd0}) /* or rax, rdx */
+					.add(into);
+			};
+			take({0x49, 0x89, 0xc0}); /* mov r8, rax */
+			std::size_t leaving = 0;
+			if (way.exit == Exit::yield) {
+				program.add({0x4c, 0x89, 0xd9}); /* mov rcx, r11 */
+				leaving = program.at.size();
+				program.add({0xf3, 0xaa}); /* rep stosb */
+			} else {
+				leaving = program.at.size();
+				program.add(way.exit == Exit::fault ?
+					std::initializer_list<std::uint8_t>{0x48, 0x8b, 0x1f} /* mov rbx, [rdi] */ :
+					std::initializer_list<std::uint8_t>{0x48, 0x8b, 0x1e}); /* mov rbx, [rsi] */
+			}
+			take({0x49, 0x89, 0xc1}); /* mov r9, rax */
+			take({0x49, 0x89, 0xc2}); /* mov r10, rax */
+			program.add({0x0f, 0x05}); /* syscall */
+			const std::uint64_t end = program.at.back();
+			Machine machine{program};
+			fill(machine);
+			machine.memory.add_region(data_end, yield_bytes + 0x1000, false);
+			bool pass = true;
+			bool left = way.exit != Exit::fault && way.exit != Exit::yield;
+			unsigned exits = 0;
+			for (unsigned round = 0; round < repeats && pass; ++round) {
+				auto cpu = entry_state();
+				cpu.gpr(Register::rdi) = way.exit == Exit::fault ? unmapped + 16 : data_end;
+				cpu.gpr(Register::r11) = yield_bytes + 1;
+				std::atomic_bool interrupted{way.exit == Exit::yield};
+				machine.interrupt.stop = way.exit == Exit::yield ? &interrupted : nullptr;
+				if (way.exit == Exit::trap_flag)
+					cpu.rflags |= trap_flag;
+				bool done = false;
+				for (unsigned run = 0; run < 64 && !done && pass; ++run) {
+					const auto result = way.exit == Exit::single ? machine.run(cpu, 1, true) :
+						machine.run(cpu, 4096);
+					switch (result.reason) {
+					case ExitReason::system_call:
+						done = true;
+						break;
+					case ExitReason::memory_fault:
+						pass = way.exit == Exit::fault && cpu.rip == program.at[leaving];
+						left = true;
+						cpu.gpr(Register::rdi) = data_end;
+						break;
+					case ExitReason::instruction_budget:
+					case ExitReason::single_step:
+						left = left || (way.exit == Exit::yield && cpu.rip == program.at[leaving]);
+						interrupted = false;
+						done = cpu.rip == end && way.exit == Exit::trap_flag;
+						break;
+					default:
+						pass = false;
+					}
+					exits += result.reason != ExitReason::system_call;
+				}
+				pass = pass && done;
+				pass = pass && cpu.gpr(Register::r9) > cpu.gpr(Register::r8) &&
+					cpu.gpr(Register::r10) > cpu.gpr(Register::r9);
+			}
+			expect(pass, label, "each read above the one before it");
+			expect(left && exits >= repeats, label, "the guest left the block between the reads");
+		}
+	}
+}
+
 /* These exits observe the state between guest instructions, before a corpus
  * program could reach its final HLT. MMX and x87 alias the same registers,
  * so exercise each in a separate dispatch. */
@@ -869,6 +1068,174 @@ void far(std::uint32_t buffer_bytes)
 		static_cast<unsigned long long>(machine.engine.code_buffer_wraps()));
 }
 
+/* Register-only vector instructions run on the translator without publishing
+ * the registers that have no host register between them: the next instruction
+ * that can fault or leave the block publishes them. A block of such
+ * instructions followed by each kind of exit must leave the state that the
+ * same instructions leave one dispatch at a time, where every instruction
+ * boundary is an exit. The sequences write the same registers more than once,
+ * with a destination that is also the key or the state of an AES round. The
+ * exits include the memory forms of the same instructions, which are never
+ * deferred: a fault in one must find every register of the instructions
+ * before it. */
+void deferred_publication()
+{
+	using Bytes = std::vector<std::uint8_t>;
+	struct Step {
+		Bytes bytes;
+		const char *text;
+	};
+	const Step aes_chain[] = {
+		{{0xc4, 0xe2, 0x7d, 0xdc, 0xc1}, "vaesenc ymm0, ymm0, ymm1"},
+		{{0xc4, 0xe2, 0x7d, 0xdc, 0xc2}, "vaesenc ymm0, ymm0, ymm2"},
+		{{0xc4, 0xe2, 0x7d, 0xdd, 0xc3}, "vaesenclast ymm0, ymm0, ymm3"},
+		{{0xc4, 0xe2, 0x5d, 0xde, 0xe1}, "vaesdec ymm4, ymm4, ymm1"},
+		{{0xc4, 0xe2, 0x5d, 0xdf, 0xe3}, "vaesdeclast ymm4, ymm4, ymm3"},
+		{{0xc4, 0xe2, 0x7d, 0xdc, 0xc9}, "vaesenc ymm1, ymm0, ymm1"},
+		{{0xc4, 0xe2, 0x55, 0xde, 0xed}, "vaesdec ymm5, ymm5, ymm5"},
+	};
+	const Step product_chain[] = {
+		{{0xc4, 0xe3, 0x75, 0x44, 0xf2, 0x00}, "vpclmulqdq ymm6, ymm1, ymm2, 0x00"},
+		{{0xc5, 0xdd, 0xef, 0xe6}, "vpxor ymm4, ymm4, ymm6"},
+		{{0xc4, 0xe3, 0x75, 0x44, 0xf2, 0x11}, "vpclmulqdq ymm6, ymm1, ymm2, 0x11"},
+		{{0xc5, 0xd5, 0xef, 0xee}, "vpxor ymm5, ymm5, ymm6"},
+		{{0xc4, 0xe3, 0x75, 0x44, 0xfa, 0x01}, "vpclmulqdq ymm7, ymm1, ymm2, 0x01"},
+		{{0xc4, 0xe3, 0x75, 0x44, 0xfa, 0x10}, "vpclmulqdq ymm7, ymm1, ymm2, 0x10"},
+		{{0xc5, 0xd5, 0xef, 0xef}, "vpxor ymm5, ymm5, ymm7"},
+	};
+	const Step mixed_chain[] = {
+		{{0xc5, 0xf5, 0xdb, 0xce}, "vpand ymm1, ymm1, ymm6"},
+		{{0xc5, 0xed, 0xeb, 0xd7}, "vpor ymm2, ymm2, ymm7"},
+		{{0xc4, 0xe2, 0x65, 0x00, 0xdd}, "vpshufb ymm3, ymm3, ymm5"},
+		{{0xc5, 0xfd, 0x6f, 0xf4}, "vmovdqa ymm6, ymm4"},
+		{{0xc4, 0xe3, 0x7d, 0x39, 0xf7, 0x01}, "vextracti128 xmm7, ymm6, 1"},
+		{{0xc4, 0xe3, 0x75, 0x38, 0xcf, 0x01}, "vinserti128 ymm1, ymm1, xmm7, 1"},
+		{{0xc4, 0xe2, 0x7d, 0xdc, 0xc1}, "vaesenc ymm0, ymm0, ymm1"},
+		{{0xc5, 0xe9, 0xef, 0xd2}, "vpxor xmm2, xmm2, xmm2"},
+		{{0xc5, 0xf8, 0x77}, "vzeroupper"},
+		{{0xc4, 0xe3, 0x75, 0x44, 0xf2, 0x00}, "vpclmulqdq ymm6, ymm1, ymm2, 0x00"},
+	};
+	/* What each exit does, alone and at the end of a run: the reason that ends
+	 * the dispatch, and whether the instruction retires and RIP moves past it,
+	 * or it stops at its own address with a fault. */
+	struct Exit {
+		Bytes bytes;
+		const char *text;
+		ExitReason reason;
+		bool retires;
+	};
+	const Exit exits[] = {
+		{{0x0f, 0x05}, "syscall", ExitReason::system_call, true},
+		{{0x48, 0x8b, 0x06}, "mov rax, [rsi]", ExitReason::memory_fault, false},
+		{{0xc5, 0xfe, 0x6f, 0x16}, "vmovdqu ymm2, [rsi]", ExitReason::memory_fault, false},
+		{{0xc5, 0xe5, 0xef, 0x1e}, "vpxor ymm3, ymm3, [rsi]", ExitReason::memory_fault, false},
+		{{0xc4, 0xe2, 0x75, 0xdc, 0x0e}, "vaesenc ymm1, ymm1, [rsi]",
+			ExitReason::memory_fault, false},
+		{{0xc4, 0xe3, 0x75, 0x44, 0x0e, 0x00}, "vpclmulqdq ymm1, ymm1, [rsi], 0x00",
+			ExitReason::memory_fault, false},
+		{{0x0f, 0xae, 0x17}, "ldmxcsr [rdi]", ExitReason::instruction_budget, true},
+		{{0xcc}, "int3", ExitReason::breakpoint, true},
+		{{0x48, 0xf7, 0xf1}, "div rcx", ExitReason::floating_point_trap, false},
+	};
+	struct Chain {
+		const char *name;
+		const Step *steps;
+		std::size_t count;
+	};
+	const Chain chains[] = {
+		{"AES rounds", aes_chain, std::size(aes_chain)},
+		{"carry-less products", product_chain, std::size(product_chain)},
+		{"mixed", mixed_chain, std::size(mixed_chain)},
+	};
+	std::uint64_t seed = 0x243f6a8885a308d3ULL;
+	const auto next = [&seed] {
+		seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+		return static_cast<std::byte>(seed >> 56);
+	};
+	for (const auto &chain : chains) {
+		for (const auto &exit : exits) {
+			/* No instruction before the exit, the first alone, then all. */
+			for (const std::size_t length : {std::size_t{0}, std::size_t{1}, chain.count}) {
+				const std::string label = std::string{"deferred "} + chain.name + " (" +
+					std::to_string(length) + ") then " + exit.text;
+				Program program;
+				for (std::size_t index = 0; index < length; ++index)
+					program.add_bytes(chain.steps[index].bytes);
+				program.add_bytes(exit.bytes).add({0x0f, 0x05});
+				x86_64::CpuState start = entry_state();
+				for (auto &vector : start.vectors)
+					for (auto &byte : vector)
+						byte = next();
+				start.gpr(Register::rsi) = unmapped;
+				start.gpr(Register::rdi) = first_load;
+				start.gpr(Register::rcx) = 0;
+				Machine whole{program};
+				Machine steps{program};
+				for (auto *machine : {&whole, &steps}) {
+					fill(*machine);
+					/* Flush-to-zero, which ends the dispatch for LDMXCSR. */
+					machine->put(first_load, 0x9f80);
+				}
+				/* Where the exit leaves RIP, and what has retired by then. */
+				const auto exit_rip = program.at[length + (exit.retires ? 1 : 0)];
+				const std::size_t exit_retired = length + (exit.retires ? 1 : 0);
+				const auto expect_exit = [&](const uml::cpu::ExecutionResult &result,
+					const x86_64::CpuState &cpu, ExitReason reason, std::size_t retired,
+					const char *which) {
+					const std::string where = label + " " + which;
+					expect(result.reason == reason, where, "reason");
+					expect(result.retired_instructions == retired, where, "retired");
+					expect(cpu.rip == exit_rip, where, "rip");
+					if (reason == ExitReason::memory_fault)
+						expect_fault(result, unmapped, MemoryAccess::read, where);
+					/* The one exit that ends the dispatch with a retired instruction
+					 * and no event is the flush-to-zero change, which has taken effect. */
+					if (reason == ExitReason::instruction_budget)
+						expect(cpu.mxcsr == 0x9f80, where, "mxcsr");
+				};
+
+				/* One instruction at a time, a budget of one: each setup step
+				 * retires and advances, so the exit is the instruction the
+				 * run stops at. */
+				auto one_by_one = start;
+				bool reached = true;
+				for (std::size_t index = 0; index < length && reached; ++index) {
+					const auto step = steps.run(one_by_one, 1, true);
+					reached = step.reason == ExitReason::instruction_budget &&
+						step.retired_instructions == 1 &&
+						one_by_one.rip == program.at[index + 1];
+					expect(reached, label, "a setup step retires one instruction and advances");
+					if (!reached)
+						std::printf("  step %zu: reason=%d retired=%zu rip=%llx, expected rip=%llx\n",
+							index, static_cast<int>(step.reason), step.retired_instructions,
+							static_cast<unsigned long long>(one_by_one.rip),
+							static_cast<unsigned long long>(program.at[index + 1]));
+				}
+				if (!reached)
+					continue;
+				const auto last = steps.run(one_by_one, 1, true);
+				expect_exit(last, one_by_one, exit.reason, exit.retires ? 1 : 0, "on its own");
+
+				/* The whole run reaches the same exit with the same state. */
+				auto together = start;
+				const auto after = whole.run(together, 4096);
+				dump(label, after, together, whole.digest());
+				expect_exit(after, together, exit.reason, exit_retired, "in the run");
+				expect(together.registers == one_by_one.registers, label, "registers");
+				expect(together.mxcsr == one_by_one.mxcsr, label, "mxcsr");
+				bool same = true;
+				bool changed = length == 0;
+				for (std::size_t reg = 0; reg < together.vectors.size(); ++reg) {
+					same = same && together.vectors[reg] == one_by_one.vectors[reg];
+					changed = changed || together.vectors[reg] != start.vectors[reg];
+				}
+				expect(same, label, "vector registers");
+				expect(changed, label, "the instructions before the exit changed a register");
+			}
+		}
+	}
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -904,8 +1271,11 @@ int main(int argc, char **argv)
 			steps(by_flag, 2);
 		}
 		stepped_locked_add();
+		timestamp_flags();
+		timestamp_between_exits();
 		vector_exits();
 		redefinitions();
+		deferred_publication();
 	}
 	std::printf("exit state checks: %d, failed: %d\n", cases, failures);
 	return failures != 0 ? 1 : 0;

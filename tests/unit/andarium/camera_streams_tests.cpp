@@ -8,11 +8,12 @@
 // of a request for every stream that the request does not use. A request holds
 // the pipeline for as long as it takes, and the streams it uses are used again
 // when it ends, as the HAL stamps a stream when it queues a buffer and when it
-// collects it.
+// collects it. The refusal of dma-bufs, which belongs to one stream, is held here as well.
 #include <cstdint>
 #include <functional>
 #include <map>
 #include <set>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -371,6 +372,29 @@ void check_two_outputs()
     require(hal.open(recording) && !hal.open(preview), "the recording goes on");
 }
 
+// The refusal of dma-bufs is the stream's: the other streams of the camera, even of the same size, keep sharing.
+void check_a_refusal_of_dma_bufs_is_the_streams()
+{
+    // A stream's key as the frame source forms it: the output (0 for a still), the format and the size.
+    using Key = std::tuple<int, int, int, int>;
+    const Key preview_key{preview, 0, 1920, 1080};
+    const Key recording_key{recording, 0, 1920, 1080};
+    const Key still_key{0, 1, 4000, 3000};
+    DmabufRefusals<Key> refusals;
+    require(!refusals.refused(preview_key) && !refusals.refused(recording_key) && !refusals.refused(still_key),
+            "a new frame source has refused nothing");
+    refusals.refuse(still_key);
+    require(refusals.refused(still_key), "the still that was refused copies");
+    require(!refusals.refused(preview_key) && !refusals.refused(recording_key), "the video outputs keep sharing");
+    refusals.refuse(recording_key);
+    refusals.refuse(recording_key);
+    require(refusals.refused(recording_key) && !refusals.refused(preview_key),
+            "an output of the same size as the preview does not take the preview's sharing away");
+    // A reconfiguration makes a new frame source, which tries again.
+    const DmabufRefusals<Key> next;
+    require(!next.refused(still_key) && !next.refused(recording_key), "the next frame source tries again");
+}
+
 } // namespace
 
 int main()
@@ -381,5 +405,6 @@ int main()
     check_boundary();
     check_an_output_that_leaves_the_requests();
     check_two_outputs();
+    check_a_refusal_of_dma_bufs_is_the_streams();
     return 0;
 }

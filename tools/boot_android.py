@@ -45,7 +45,12 @@ import android_provision  # noqa: E402
 _GUEST_SUPPORT = str(REPO_ROOT / "tests/integration/support")
 if _GUEST_SUPPORT not in sys.path:
     sys.path.insert(0, _GUEST_SUPPORT)
-from guest import remove_emulator_run_directories  # noqa: E402
+from guest import (  # noqa: E402
+    EmulatorExitStuck,
+    refuse_beside_stuck_exit,
+    remove_emulator_run_directories,
+    require_not_in_exit,
+)
 
 ACCEPTED_RELEASE = REPO_ROOT / "android/lineage-24/metadata/accepted-release.env"
 RELEASES_ROOT = REPO_ROOT / ".build/android/releases"
@@ -60,6 +65,8 @@ DEFAULT_INSTANCE = INSTANCES_ROOT / "android-17"
 # The signals that ask the emulator to stop, each with its grace period,
 # before it is killed.
 GUEST_STOP_STAGES = ((signal.SIGINT, 10), (signal.SIGTERM, 5))
+# How long the killed emulator may take to be reaped before stopping it fails.
+GUEST_KILL_SECONDS = 30
 # Below this a value cannot be a guest's memory, whatever its unit: it is
 # a number of megabytes or gigabytes given as bytes.
 MINIMUM_GUEST_MEMORY = 64 * 1024 * 1024
@@ -277,10 +284,10 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
     parser.add_argument("--cpus", type=positive_integer, default=10)
     parser.add_argument(
         "--memory",
-        default="8G",
+        default="4G",
         help=(
             "guest memory, the kernel's mem= argument: a number with the unit "
-            "K, M or G; a number without a unit is bytes (default: 8G)"
+            "K, M or G; a number without a unit is bytes (default: 4G)"
         ),
     )
     parser.add_argument(
@@ -405,6 +412,16 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
             "tell Android the screen's shape at every boot but recovery's "
             "(--android-display-edges: 1/WxH/top/bottom/rt/rb/pad, the boot form "
             "of the display edges request; W and H are the guest display's pixels)"
+        ),
+    )
+    parser.add_argument(
+        "--language",
+        metavar="TAG",
+        help=(
+            "tell a new Android the language its Setup Wizard starts in "
+            "(--android-language: the tag Android stores for it, for example ja or "
+            "zh-Hans-CN; every boot but recovery's carries it, and the guest takes "
+            "it only while it has never run Android and holds no language of its own)"
         ),
     )
     parser.add_argument(
@@ -552,6 +569,11 @@ def emulator_command(
             if getattr(options, "display_edges", None) is not None
             else []
         ),
+        *(
+            [f"--android-language={options.language}"]
+            if getattr(options, "language", None) is not None
+            else []
+        ),
         f"--net-forward=tcp:127.0.0.1:{options.adb_port}-{GUEST_ADB_PORT}",
         "--gpu",
         f"--gpu-display={options.display}",
@@ -645,21 +667,26 @@ def wait_for_adb(
 def start_guest(command: list[str]) -> subprocess.Popen[bytes]:
     """The emulator leads its own process group, so stopping it reaches the
     helpers it starts."""
+    refuse_beside_stuck_exit()
     return subprocess.Popen(command, start_new_session=True)
 
 
 def signal_guest(guest: subprocess.Popen[bytes], signum: int) -> None:
     try:
         os.killpg(guest.pid, signum)
-    except ProcessLookupError:
-        # No group has the emulator's ID, so it leads none. That is no
-        # evidence it exited: signal the emulator itself.
+    except (ProcessLookupError, PermissionError):
+        # No group has the emulator's ID, or (macOS) the group holds only an
+        # ended process that nothing has reaped. Neither says the emulator
+        # exited: signal the emulator itself, which reaps one that did.
         guest.send_signal(signum)
 
 
 def stop_guest(guest: subprocess.Popen[bytes]) -> None:
     """Return only after the emulator has been reaped, and remove the run
-    directories that one ended with SIGKILL could not."""
+    directories that one ended with SIGKILL could not.  An emulator that is
+    not reaped GUEST_KILL_SECONDS after SIGKILL raises LauncherError, and its
+    directories stay."""
+    reaped = True
     try:
         for signum, timeout in GUEST_STOP_STAGES:
             if guest.poll() is not None:
@@ -669,13 +696,30 @@ def stop_guest(guest: subprocess.Popen[bytes]) -> None:
                 guest.wait(timeout=timeout)
                 return
             except subprocess.TimeoutExpired:
+                # One in the kernel's exit takes no signal: it is its own
+                # error, and the kill that follows would only wait out its
+                # bound.
+                try:
+                    require_not_in_exit(guest.pid, f"{timeout} s after it was signalled")
+                except EmulatorExitStuck:
+                    reaped = False
+                    raise
                 continue
         if guest.poll() is not None:
             return
         signal_guest(guest, signal.SIGKILL)
-        guest.wait()
+        try:
+            guest.wait(timeout=GUEST_KILL_SECONDS)
+        except subprocess.TimeoutExpired:
+            reaped = False
+            require_not_in_exit(guest.pid, f"{GUEST_KILL_SECONDS} s after SIGKILL")
+            raise LauncherError(
+                f"the emulator (process {guest.pid}) did not end "
+                f"{GUEST_KILL_SECONDS} s after SIGKILL"
+            ) from None
     finally:
-        remove_emulator_run_directories(guest.pid)
+        if reaped:
+            remove_emulator_run_directories(guest.pid)
 
 
 def install_shutdown_handlers() -> None:

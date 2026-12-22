@@ -197,10 +197,11 @@ private struct Rig {
     }
 }
 
+/// Polls `condition`. The bound counts its own polls, not host time, which the
+/// package's other tests can hold for longer than any bound here.
 private func eventually(_ condition: () -> Bool) async -> Bool {
-    // A bound only for a test that fails: a loaded host takes long over the 85 attempts of a refused boot.
-    let deadline = ContinuousClock.now + .seconds(60)
-    while !condition(), ContinuousClock.now < deadline {
+    for _ in 0..<30_000 {
+        if condition() { return true }
         try? await Task.sleep(for: .milliseconds(2))
     }
     return condition()

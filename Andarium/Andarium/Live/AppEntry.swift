@@ -157,9 +157,15 @@ struct AppEntry {
     /// What a deleted virtual machine leaves outside its folder: its adb key
     /// and its remembered text-message sender. False where the key could not be
     /// removed, which the next start tries again.
-    static func forgetMachine(_ id: VirtualMachineID, defaults: UserDefaults = .standard) -> Bool {
+    static func forgetMachine(
+        _ id: VirtualMachineID, defaults: UserDefaults = .standard,
+        generations: () -> PairingGenerations? = { PairingGenerations.standard() }
+    ) -> Bool {
         GuestSms.SenderMemory(defaults: defaults, owner: id).forget()
-        return machineKeyStore(id).delete()
+        // No tag the machine made is made again, whoever restores its files.
+        // A store that cannot be opened retires nothing: the delete stays pending and is tried again.
+        let generation = generations()?.retire(PairingMachine.key(id)) ?? false
+        return machineKeyStore(id).delete() && generation
     }
 
     /// The folder of the guest this launch runs.
@@ -215,15 +221,16 @@ struct AppEntry {
     /// `environment` is the launch's unless a test supplies another.
     /// `packagedKernel` is the release of the kernel the application carries
     /// unless a test states another.
+    /// `systemFolder` is the system the application carries (its bundle's) unless a test states another.
     func makeModel(
         freeSpace: @escaping @Sendable () -> UInt64 = { AppEntry.freeStorageBytes() },
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        packagedKernel: String? = AppEntry.packagedKernel
+        packagedKernel: String? = AppEntry.packagedKernel,
+        systemFolder: URL? = Bundle.main.resourceURL?.appendingPathComponent(SystemFolder.name)
     ) -> AppModel {
         let launch = overrides
         let bundle = Bundle.main
         let version = Self.appVersion(bundle)
-        let systemFolder = bundle.resourceURL?.appendingPathComponent(SystemFolder.name)
         let host = Self.hostDevice()
         // A UI test of the hardware keyboard and mouse opens the session with
         // no guest behind it.
@@ -294,6 +301,8 @@ struct AppEntry {
         )
         if let id = target.machineID { model.smsSender = GuestSms.SenderMemory(defaults: defaults, owner: id) }
         model.machines = makeSwitcher(for: model)
+        // Without a usable system there is no runtime to make below, and no start to offer.
+        model.carriesNoSystem = carried == nil
         // An iPhone's guest follows the device's orientation; a harness launch
         // may state it for another device.
         model.followsDeviceOrientation = launch.followsDeviceOrientation
@@ -307,6 +316,10 @@ struct AppEntry {
         // A build whose gate counts no attached debugger as serving (Debug
         // without `ANDARIUM_JIT_DEBUGGER=1`) is offered no call to make.
         if model.jitAvailable { model.stikDebug = JitDebugger().offering(.live) }
+        #endif
+        #if !NO_JIT
+        // A process that another application hosts words Home's steps for it.
+        model.jitHosting = .of(executablePath: ProcessExecutable.path(), mainBundlePath: Bundle.main.bundlePath)
         #endif
         // The rulers offer no size the carried system's data disk would refuse.
         model.releaseMaximumGiB = storage.release.maximumGiB
@@ -356,6 +369,13 @@ struct AppEntry {
             stated: HighRefreshLaunch.stated(in: environment))
         model.highRefreshOn = refresh.isOn
         model.highRefreshDecidedByLaunch = !refresh.keepsChanges
+        // The Display sheet's "Wide colour" is the person's last choice, on at first, unless the launch
+        // is a harness's and decides for its run alone (`WideColourPreference`).
+        let wideColour = WideColourPreference().launch(
+            automated: !Self.isPersonsLaunch(overrides: launch, environment: environment),
+            stated: WideColourLaunch.stated(in: environment))
+        model.wideColourOn = wideColour.isOn
+        model.wideColourDecidedByLaunch = !wideColour.keepsChanges
         // The translated libraries run wherever the build carries the
         // translated-code framework (what Acknowledgements reads); only a
         // harness launch keeps them out of its run (`ANDARIUM_AOT=0`).
@@ -371,8 +391,9 @@ struct AppEntry {
         // A harness launch can keep the device's haptics silent for its run
         // (`HapticsLaunch`); the person's switch stays as stored.
         model.hapticsSilencedByLaunch = HapticsLaunch.silences(in: environment)
+        #if !NO_BACKGROUND_MODES
         model.backgroundModes = BackgroundModesLaunch.availability(in: environment)
-        model.bluetoothLE = BluetoothLELaunch.availability(in: environment)
+        #endif
 
         // What a run leaves for the next launch to read (the pause and edges
         // markers, the session and start records and their copies) belongs to
@@ -414,22 +435,28 @@ struct AppEntry {
             model.rootAvailable = carried?.root != nil
             // "Start in safe mode" is offered only where the image turns the argument on.
             model.rootSafeModeAvailable = carried?.root != nil && carried?.bootOptions.safeMode == true
-            runtime.bluetoothOffered = carried?.bootOptions.bluetooth == true
             // A release that names `edges` takes the screen's shape at boot: the start tells it (`AppModel.edgesToldAtBoot`).
             model.releaseTakesEdgesAtBoot = carried?.bootOptions.edges == true
+            // Only a release that names wide colour among its boot options offers it (`AppModel.wideColourUnavailable`).
+            model.adoptReleaseBootOptions(carried?.bootOptions)
             // The boot that told it and did not reach Android's completion is remembered across a relaunch.
             model.edgesBootMarker = model.releaseTakesEdgesAtBoot
                 ? PauseMarker(url: recordsDirectory.appendingPathComponent("edges-boot.json")) : nil
-            // Home shows the Bluetooth row only in a build that has it, for a release that names it, in a launch that
-            // offers Bluetooth LE (`AppModel.bluetoothOffered`).
-            model.bluetoothReleaseOffers = BluetoothFeature.offered(byRelease: runtime.bluetoothOffered)
             // Only a release that names the clipboard gives a run its bridge (`AppModel.clipboardOffered`).
             runtime.clipboardOffered = carried?.bootOptions.clipboard == true
             runtime.speechOffered = system.supportsHostSpeech
-            if Self.isPersonsLaunch(overrides: launch, environment: environment) {
+            if Self.isPersonsLaunch(overrides: launch, environment: environment)
+                || SpeechCheckLaunch.requested(in: environment)
+            {
                 runtime.observeSpeechCheck(appVersion: version)
             }
             model.clipboardOffered = runtime.clipboardOffered
+            // Only a release that names the sensor offers Face ID, and only then is the device asked what it has.
+            runtime.faceIDOffered = carried?.bootOptions.biometric == true
+            runtime.faceIDMachine = PairingMachine.key(target.machineID, instance: launch.instance)
+            model.faceID.offered = runtime.faceIDOffered
+            model.faceIDAvailabilityReader = { FaceIDInstall.reading() }
+            model.refreshFaceIDAvailability()
             model.driver = runtime
             // A start with root that the last session's record shows ended
             // before Android booted was found before there was a driver.
@@ -447,7 +474,6 @@ struct AppEntry {
             model.microphone?.refresh()
             model.location?.refresh()
             model.camera?.refresh()
-            model.bluetooth?.refresh()
             #if !NO_JIT
             // A guest the launch is about to make is the one the debugger
             // prepares for once the first screen has rendered.
@@ -510,13 +536,19 @@ struct AppEntry {
         model.highRefreshOn = HighRefreshPreference().launch(
             automated: true, stated: HighRefreshLaunch.stated(in: environment)).isOn
         model.highRefreshDecidedByLaunch = true
+        model.wideColourOn =
+            WideColourPreference().launch(
+                automated: true, stated: WideColourLaunch.stated(in: environment)
+            ).isOn
+        model.wideColourDecidedByLaunch = true
         model.sideKeysIdleOpacity = SideKeysPreference().launch(automated: true).idleOpacity
         model.sideKeysIdleOpacityDecidedByLaunch = true
         // The side keys play their feedback here too: a launch that keeps the
         // phone silent does so on this path as on the ordinary one.
         model.hapticsSilencedByLaunch = HapticsLaunch.silences(in: environment)
+        #if !NO_BACKGROUND_MODES
         model.backgroundModes = BackgroundModesLaunch.availability(in: environment)
-        model.bluetoothLE = BluetoothLELaunch.availability(in: environment)
+        #endif
         let probe = InputProbe()
         model.inputProbe = probe
         // A probe that states iOS's thermal state runs the thermal session
@@ -664,6 +696,17 @@ struct AppEntry {
         )) ?? FileManager.default.temporaryDirectory
     }
 
+    /// Whether iOS shows a Picture in Picture window for Android. A build
+    /// without background modes (`NO_BACKGROUND_MODES`) carries no window.
+    @MainActor
+    private static var systemSupportsPictureInPicture: Bool {
+        #if NO_BACKGROUND_MODES
+        false
+        #else
+        GuestPictureInPicture.isSupported
+        #endif
+    }
+
     @MainActor
     static func hostDevice(camera: CameraPlatform? = nil) -> HostDevice {
         let info = ProcessInfo.processInfo
@@ -694,7 +737,7 @@ struct AppEntry {
             idiom: idiom, hasHaptics: DeviceHaptics.isAvailable,
             hasCompass: MotionSensors().compassAvailable, hasCamera: (camera ?? .system).hasCamera,
             memoryEntitlements: entitlements,
-            supportsPictureInPicture: GuestPictureInPicture.isSupported,
+            supportsPictureInPicture: systemSupportsPictureInPicture,
             // The iPad app on a Vision Pro has the iPad's idiom and no Pencil.
             isiOSAppOnVision: IPadAppHost.system.isiOSAppOnVision
         )

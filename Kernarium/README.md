@@ -35,11 +35,18 @@ FEX, and no other framework carries FEXCore or the x86-64 engine
 `package-ios-frameworks.sh --runtimes x86_64` packages it. Framework names remain
 stable across patch releases and kernel commits, and each carries its kernel
 ELF in signed Mach-O `__TEXT`
-([architecture](../docs/architecture.md#memory-and-executable-code)). Packaging
-bundles each runtime's dSYM in its XCFramework (enriched with kernel ELF
-symbols by `scripts/kernel-dsym-symbols.py`) and strips the framework binary
-with `strip -S` so build-host debug-map paths do not ship while keeping the
-matching UUID.
+([architecture](../docs/architecture.md#memory-and-executable-code)). Its
+`Info.plist` records that kernel's full release (`KernariumKernelRelease`), from
+the accepted bundle's manifest; applications name the kernel from it.
+Packaging refuses a runtime that records another release than the kernel it
+embeds, and `scripts/check-embedded-artifacts.py` holds the record to the
+accepted bundle: a Release archive runs it for both runtimes (the "Check
+embedded artifacts" build phase) and stops on a kernel that is not the
+accepted one or is behind its patch series. Packaging bundles each runtime's
+dSYM in its XCFramework (enriched with kernel ELF symbols by
+`scripts/kernel-dsym-symbols.py`) and strips the framework binary with
+`strip -S` so build-host debug-map paths do not ship while keeping the matching
+UUID.
 
 Kernarium executes one run per launch on the `uml-launcher` thread, leaving the
 main thread to UIKit and MetalKit. Guest-initiated restarts reboot inside the
@@ -178,9 +185,15 @@ per-installation identity
 ([`darwin/device/block/README.md#installation-identity`](../darwin/device/block/README.md#installation-identity)),
 AOT disable (`android_aot_disabled`), root/safe-mode boot selection
 ([`darwin/device/block/README.md#boot-selection`](../darwin/device/block/README.md#boot-selection),
-[Android](../android/lineage-24/README.md#root-files)), and display edges
+[Android](../android/lineage-24/README.md#root-files)), display edges
 (`android_display_edges` / `set_android_display_edges`, validated via
-`uml::android::checkDisplayEdges`, invalid values dropped with a log line).
+`uml::android::checkDisplayEdges`, invalid values dropped with a log line), and
+the language a new Android's Setup Wizard starts in (`android_language`, API 68,
+validated via `uml::android::validLanguageTag`, an invalid tag dropped with a
+log line; [Android](../android/lineage-24/README.md#language) owns what the
+guest does with it). The `androidboot.kernarium.wide_colour=` argument is the
+host-feature table's alone and the colour test launcher's, and is reserved
+too, so no command-line file turns wide colour on.
 See `Kernarium/Runtime/KernariumRuntime.h` for request fields and defaults;
 Kernarium sends none of the Andarium-only options.
 
@@ -217,6 +230,12 @@ Kernarium attaches:
   runtime answers `-ENODEV` and Kernarium uses none of them;
 - Virtio-GPU Metal framebuffer and `ttyS0` mirrored to a terminal view.
 
+A hardware keyboard types into the guest from launch while the guest runs and
+the framebuffer is in front, with no keyboard button pressed; Settings, the
+serial console and a guest paused for space take the keys away
+(`GuestKeyFocus`). The text path reaches the guest as the English letters,
+digits and symbols `LinuxKeyboard` maps.
+
 Point mode maps safe-area points at 160 DPI; Retina multiplies geometry and DPI
 by `nativeScale`. Hosts short on hibernation space quiesce resident via
 `quiesce_resident` ([architecture](../docs/architecture.md#hibernation)).
@@ -229,6 +248,25 @@ Shader cache policies are in
 [`graphics.md`](../docs/graphics.md#metal-shader-cache). Kernarium supports
 only a single scene (one guest per process) and follows window geometry,
 tiling, Slide Over, Full Screen Apps, and rotation.
+
+### Guest display capture
+
+`capture_guest_frame` (runtime API 66; `kernarium_runtime_loader_capture_guest_frame`)
+asks the guest's display for a PNG of its newest frame and answers through a
+callback that runs once, on a runtime thread and never inside the call (it may
+begin before the call has returned to its caller). The call only queues the
+capture, so the main thread may make it. The geometry is `SCANOUT` (the frame
+as the guest drew it) or `PRESENTED` (the picture the display view shows, at
+its drawable's size); the PNG carries the frame's encoding, which the capture
+also states. `bit_depth` is the depth of the file's codes: 8 is an 8-bit PNG,
+10 is a 16-bit PNG whose samples are the codes scaled by 65535 / 1023 (a
+reader finds a code again by `(1023 * v + 32767) / 65535`); only a `SCANOUT`
+capture of a frame the display shows at ten bits is 10, and a `PRESENTED`
+picture is always 8. A capture nothing completes ends as `FAILED` after
+fifteen seconds, one made before the previous capture's file is written is
+`BUSY`, and one made while the guest's GPU is held is `GPU_HELD`. Andarium's
+Send feedback screenshot is this picture. The display's contract is in
+[`darwin/device/gpu`](../darwin/device/gpu/README.md#capture).
 
 ### Display refresh rate
 
@@ -249,6 +287,24 @@ under screen/EDID/Low Power Mode ceilings and bounded drawable waits
 in `Info.plist` permits >60 Hz on iPhone. Guest behavior is in
 [`android/lineage-24/README.md`](../android/lineage-24/README.md).
 
+### Display wide colour
+
+With `KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR` (API 69) the runtime decides
+once at boot whether to grant wide colour (`NativeDisplay::grantedWideColour`):
+the boot view's own screen must have a Display P3 gamut, and it is never the
+iOS Simulator, macOS or an iPad app on a Mac or a Vision Pro. When granted, the
+run's display states the P3 gamut and offers the 10-bit formats together
+(`InProcessGpuOptions::wideColour`,
+[`darwin/device/gpu`](../darwin/device/gpu/README.md#colour-description)), and
+each Android boot receives `androidboot.kernarium.wide_colour=1`; a Recovery
+boot never does (`hostfeatures::forBoot` takes the bit away like the
+biometric one), so a run that starts in Recovery has wide colour once it goes
+on to Android. When refused, the bit is dropped with a log line and the run's
+display is the sRGB display it has always been, byte for byte. The decision is the run's: the glass shows Display
+P3 frames on any screen (the system maps the gamut for one that cannot show
+it), so a window that moves to a standard screen while Android runs keeps its
+10-bit pictures and needs no restart.
+
 ### Microphone
 
 The Microphone setting is off by default (guest records silence, no prompt).
@@ -262,7 +318,10 @@ recording under the `audio` background mode
 
 Kernarium syncs the guest on focus loss, quiesces on background/termination,
 and resumes on foregrounding
-([architecture](../docs/architecture.md#guest-lifecycle), `GuestSettle`). Keys
+([architecture](../docs/architecture.md#guest-lifecycle), `GuestSettle`). The
+termination edge quiesces the guest and then settles the host's GPU and video
+work (`settle_for_termination`, runtime API 70, at most 1.5 s of the edge's
+wait; the [exit drain](../darwin/device/gpu/README.md#leaving-the-process)). Keys
 and game-controller buttons (`wake_for_input`) wake a self-suspended guest;
 touches do not. Every host-initiated stop routes through
 `EmulatorLauncher.stop()`, requesting a bounded guest sync off the main actor
@@ -335,9 +394,14 @@ the host and sees its heartbeat advance. Status reports the time since the
 last inferred human approval for that device.
 Reload the watch with no manual start in flight.
 
-Script options live in each script's `--help` or header. Two non-obvious rules:
-`package-ios-frameworks.sh` overwrites one shared output directory, so re-run
-the full set after `--runtimes android` before building Kernarium; and
-`audio-interrupter.py build` signs using
+Script options live in each script's `--help` or header. Three non-obvious
+rules: `package-ios-frameworks.sh` overwrites one shared output directory, so
+re-run the full set after `--runtimes android` before building Kernarium;
+it packages the GPU prefix its runtime trees were configured with
+(`-DUML_APPLE_GPU_DEPENDENCY_PREFIX`, also for a rebuild of a tag), fails
+on a `KERNARIUM_DEVICE_GPU_PREFIX` or `KERNARIUM_SIMULATOR_GPU_PREFIX` that
+names another, and fails on a runtime whose build did not record that prefix
+as the one it linked (a configure alone relinks nothing: build the tree
+again); and `audio-interrupter.py build` signs using
 [`GuestHost/Config/Signing.local.xcconfig`](../GuestHost/README.md#signing) or
 `UML_DEVELOPMENT_TEAM`.

@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools/aot"))
 
 import release_artifact  # noqa: E402
 from release_common import (  # noqa: E402
+    PARTITIONS_SCHEMA,
     fail,
     load_manifest,
     payload_specs,
@@ -74,7 +75,15 @@ def main() -> None:
     if args.print_acceptance:
         if args.destination_root or args.acceptance or args.aot_artifact:
             fail("--print-acceptance takes only --source")
-        text = render_acceptance(load_manifest(source))
+        manifest = load_manifest(source)
+        # An accepted descriptor binds every partition of a new acceptance. The
+        # releases older descriptors accepted stay valid against those alone.
+        if manifest["schema_version"] < PARTITIONS_SCHEMA:
+            fail(
+                f"a schema {manifest['schema_version']} release records no digest of every "
+                f"partition and cannot be accepted anew; publish it as schema {PARTITIONS_SCHEMA}"
+            )
+        text = render_acceptance(manifest)
         with tempfile.TemporaryDirectory(prefix="print-acceptance.") as scratch:
             descriptor = Path(scratch) / "accepted-release.env"
             descriptor.write_text(text, encoding="utf-8")

@@ -55,6 +55,7 @@ foreach(
         runner-lint-fixtures
         runner-lint-rekey-fixtures
         runner-lint-sweep-fixtures
+        runner-lint-batch-fixtures
         reformat-branch-fixture
         workflow-isolation
 )

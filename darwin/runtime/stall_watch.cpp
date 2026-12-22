@@ -7,6 +7,9 @@
 #include "session_record.hpp"
 #include "stall_record.hpp"
 #include "vcpu_carrier_name.hpp"
+#ifdef UML_STALL_WATCH_TESTING
+#include "stall_watch_testing.hpp"
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -29,6 +32,21 @@
 #include <utility>
 
 namespace uml::runtime {
+
+#ifdef UML_STALL_WATCH_TESTING
+namespace {
+std::atomic<testing::StallWatchLookHook> look_hook{nullptr};
+std::atomic<void *> look_hook_context{nullptr};
+} // namespace
+
+void testing::set_stall_watch_look_hook(StallWatchLookHook hook,
+	void *context) noexcept
+{
+	look_hook_context.store(context, std::memory_order_release);
+	look_hook.store(hook, std::memory_order_release);
+}
+#endif
+
 namespace {
 
 using namespace ::uml::runtime::stall;
@@ -647,6 +665,18 @@ struct StallWatch::State final {
 			poll_host(now_ns);
 			next_poll_ns = now_ns + host_poll_ms * nanoseconds_per_millisecond;
 		}
+#ifdef UML_STALL_WATCH_TESTING
+		if (const auto hook = look_hook.load(std::memory_order_acquire)) {
+			testing::StallWatchLook look;
+			look.at_ns = now_ns;
+			look.late_ms = late_ms;
+			look.after_sleep = rebaseline;
+			look.sampled = recent_count != 0 &&
+				recent[recent_count - 1].at_ns == now_ns;
+			look.events = record.events.total();
+			hook(look, look_hook_context.load(std::memory_order_acquire));
+		}
+#endif
 	}
 
 	/* Asks the host observer for a reading, by a write to a pipe that is a
@@ -902,7 +932,14 @@ std::unique_ptr<StallWatch> start_stall_watch(
 {
 	if (!session_record_open())
 		return nullptr;
-	return std::make_unique<StallWatch>(std::move(thermal));
+	try {
+		return std::make_unique<StallWatch>(std::move(thermal));
+	} catch (...) {
+		/* The run ends before its kernel runs: its record says why, as it
+		 * does for a kernel the loader refused. */
+		note_loader_failure("UML host: the stall watch could not start\n");
+		throw;
+	}
 }
 
 } // namespace uml::runtime

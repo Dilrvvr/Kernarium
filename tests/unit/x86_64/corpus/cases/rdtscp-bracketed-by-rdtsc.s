@@ -5,7 +5,7 @@
  * R14: a later read must advance the counter within 64 attempts.
  */
 /* CONFIG
-{"RegData": {"R8": "1", "R9": "1", "R14": "1"}}
+{"PinCPU": true, "RegData": {"R8": "1", "R9": "1", "R14": "1"}}
 */
 	.text
 	.globl _start

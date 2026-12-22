@@ -116,13 +116,29 @@ struct AndroidStatusBar: View {
 /// Android's three-button navigation: back, home, recents. While the
 /// keyboard is up, Back turns into a down arrow that hides it and a
 /// keyboard switcher appears at the end.
+///
+/// While the key bar shows, Andarium has switched Android to gesture navigation, so the
+/// picture has Android's pill in place of the three buttons.
 struct AndroidNavBar: View {
     var color: Color = .white
     var keyboardUp = false
     var onBack: () -> Void = {}
     var onHome: () -> Void = {}
+    @Environment(AppModel.self) private var model: AppModel?
 
     var body: some View {
+        if model?.keyBarGivesRoom == true {
+            Capsule().fill(color).frame(width: 108, height: 4)
+                .accessibilityIdentifier("android-navigation-gestures")
+                .frame(height: 48, alignment: .bottom)
+                .frame(maxWidth: .infinity)
+                .padding(.bottom, 4)
+        } else {
+            buttons
+        }
+    }
+
+    private var buttons: some View {
         ZStack {
             HStack {
                 Spacer()
@@ -163,6 +179,7 @@ struct AndroidNavBar: View {
         }
         .frame(height: 48)
         .frame(maxWidth: .infinity)
+        .accessibilityIdentifier("android-navigation-buttons")
     }
 }
 
@@ -395,6 +412,7 @@ struct GuestVolumePanel: View {
         .accessibilityElement()
         .accessibilityLabel(Text(verbatim: "Volume"))
         .accessibilityValue(Text(verbatim: "\(level) of \(maximum)"))
+        .accessibilityIdentifier("guest-volume-panel")
     }
 }
 

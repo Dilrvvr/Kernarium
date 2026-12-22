@@ -1,0 +1,160 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 07:11:38 +0900
+Subject: [PATCH] venus: split a host's unified memory type behind its
+ device-only one
+
+The renderer gave a guest a separate host-visible memory type, which it
+imports as anonymous guest memory, only when the host had exactly one
+type. A host driver that also has storage the CPU can never map, such as
+the placement of an acceleration structure, lists that device-only type
+in front of the unified one, and the guest then saw the unified type as
+the host has it, with no device-local type that the host can still copy
+images to and from.
+
+Such a host now gets three guest types: the device-only type as the host
+has it, the unified type without its host-visible properties, and the
+unified type with them, bounded by the blob aperture as before. The
+guest's memory type bits follow the same mapping, so a device-only
+allocation and a host-visible one are never mixed up. A host with one
+type, or with two that are not a device-only and a unified type, is
+served exactly as before.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/venus/vkr_physical_device.c | 118 +++++++++++++++++++-------------
+ 1 file changed, 70 insertions(+), 48 deletions(-)
+
+diff --git a/src/venus/vkr_physical_device.c b/src/venus/vkr_physical_device.c
+index a37a71f975b833f7f1e5ca4be55b0246766a5e84..6e0942c194ace5336c3b9b23a1a48d0a74b623b1 100644
+--- a/src/venus/vkr_physical_device.c
++++ b/src/venus/vkr_physical_device.c
+@@ -185,58 +185,80 @@ vkr_physical_device_init_memory_properties(struct vkr_physical_device *physical_
+     * device-local type but require heap-backed memory for optimal images.  A
+     * second virtual type keeps those images on native device memory while
+     * retaining zero-copy host-visible allocations for buffers.
++    *
++    * A driver that also has storage the CPU can never map, such as the
++    * placement of an acceleration structure, lists it as a device-only type
++    * in front of the unified one.  The guest keeps that type as it is, and the
++    * unified type is split the same way, so the guest sees the device-only
++    * type, the device-local type and the host-visible type, in that order.
+     */
+-   if (physical_dev->EXT_external_memory_host &&
+-       physical_dev->memory_properties.memoryTypeCount == 1) {
+-      const VkMemoryType host_type =
+-         physical_dev->host_memory_properties.memoryTypes[0];
++   uint32_t unified_host_index = VK_MAX_MEMORY_TYPES;
++   if (physical_dev->EXT_external_memory_host) {
++      const VkPhysicalDeviceMemoryProperties *host =
++         &physical_dev->host_memory_properties;
+       const VkMemoryPropertyFlags unified_flags =
+          VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+ 
+-      if ((host_type.propertyFlags & unified_flags) == unified_flags) {
+-         VkMemoryType *device_type =
+-            &physical_dev->memory_properties.memoryTypes[0];
+-         VkMemoryType *host_visible_type =
+-            &physical_dev->memory_properties.memoryTypes[1];
+-
+-         device_type->propertyFlags &=
+-            ~(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+-              VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+-              VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+-         *host_visible_type = host_type;
+-         physical_dev->memory_properties.memoryTypeCount = 2;
+-         physical_dev->memory_type_guest_to_host[1] = 0;
+-         physical_dev->host_visible_memory_type_bits = 1u << 1;
+-         physical_dev->separate_external_host_memory = true;
+-
+-         /* The guest reaches this type through a fixed blob aperture rather
+-          * than through its own pages, so the heap the guest is shown has to
+-          * describe the aperture and not the host's system memory. A guest
+-          * that sizes its largest host-visible mapping from the heap -- the
+-          * conformance suite does, at up to a quarter of it -- otherwise asks
+-          * for a mapping the aperture can never place, and it fails with
+-          * VK_ERROR_OUT_OF_DEVICE_MEMORY instead of the allocation failing
+-          * where the guest could have coped. The split is the same one a
+-          * discrete GPU makes between its VRAM and the visible window into
+-          * it.
+-          */
+-         const uint64_t aperture =
+-            vkr_renderer_get_host_visible_aperture_size();
+-         VkPhysicalDeviceMemoryProperties *props =
+-            &physical_dev->memory_properties;
+-         const uint32_t host_heap_index = device_type->heapIndex;
+-         if (aperture && props->memoryHeapCount < VK_MAX_MEMORY_HEAPS &&
+-             aperture < props->memoryHeaps[host_heap_index].size) {
+-            const uint32_t heap_index = props->memoryHeapCount++;
+-            props->memoryHeaps[heap_index] = (VkMemoryHeap){
+-               .size = aperture,
+-               .flags = props->memoryHeaps[host_heap_index].flags,
+-            };
+-            physical_dev->memory_heap_guest_to_host[heap_index] =
+-               host_heap_index;
+-            host_visible_type->heapIndex = heap_index;
+-            physical_dev->bounded_host_visible_heap = true;
+-         }
++      if (host->memoryTypeCount == 1) {
++         if ((host->memoryTypes[0].propertyFlags & unified_flags) == unified_flags)
++            unified_host_index = 0;
++      } else if (host->memoryTypeCount == 2) {
++         const VkMemoryType *device_only = &host->memoryTypes[0];
++         const VkMemoryType *unified = &host->memoryTypes[1];
++         if (device_only->propertyFlags == VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT &&
++             (unified->propertyFlags & unified_flags) == unified_flags &&
++             device_only->heapIndex == unified->heapIndex)
++            unified_host_index = 1;
++      }
++   }
++
++   if (unified_host_index != VK_MAX_MEMORY_TYPES) {
++      const uint32_t host_type_count =
++         physical_dev->host_memory_properties.memoryTypeCount;
++      const VkMemoryType host_type =
++         physical_dev->host_memory_properties.memoryTypes[unified_host_index];
++      VkMemoryType *device_type =
++         &physical_dev->memory_properties.memoryTypes[unified_host_index];
++      VkMemoryType *host_visible_type =
++         &physical_dev->memory_properties.memoryTypes[host_type_count];
++
++      device_type->propertyFlags &=
++         ~(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
++           VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
++           VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
++      *host_visible_type = host_type;
++      physical_dev->memory_properties.memoryTypeCount = host_type_count + 1;
++      physical_dev->memory_type_guest_to_host[host_type_count] = unified_host_index;
++      physical_dev->host_visible_memory_type_bits = 1u << host_type_count;
++      physical_dev->separate_external_host_memory = true;
++
++      /* The guest reaches this type through a fixed blob aperture rather
++       * than through its own pages, so the heap the guest is shown has to
++       * describe the aperture and not the host's system memory. A guest
++       * that sizes its largest host-visible mapping from the heap -- the
++       * conformance suite does, at up to a quarter of it -- otherwise asks
++       * for a mapping the aperture can never place, and it fails with
++       * VK_ERROR_OUT_OF_DEVICE_MEMORY instead of the allocation failing
++       * where the guest could have coped. The split is the same one a
++       * discrete GPU makes between its VRAM and the visible window into
++       * it.
++       */
++      const uint64_t aperture =
++         vkr_renderer_get_host_visible_aperture_size();
++      VkPhysicalDeviceMemoryProperties *props =
++         &physical_dev->memory_properties;
++      const uint32_t host_heap_index = device_type->heapIndex;
++      if (aperture && props->memoryHeapCount < VK_MAX_MEMORY_HEAPS &&
++          aperture < props->memoryHeaps[host_heap_index].size) {
++         const uint32_t heap_index = props->memoryHeapCount++;
++         props->memoryHeaps[heap_index] = (VkMemoryHeap){
++            .size = aperture,
++            .flags = props->memoryHeaps[host_heap_index].flags,
++         };
++         physical_dev->memory_heap_guest_to_host[heap_index] =
++            host_heap_index;
++         host_visible_type->heapIndex = heap_index;
++         physical_dev->bounded_host_visible_heap = true;
+       }
+    }
+ 

@@ -21,7 +21,9 @@ R2	tests/tooling/network/slirp_forward_probe.cpp	192\.168\.64\.1	fixture for a p
 R3	Kernarium/Kernarium.xcodeproj/project.pbxproj	PRODUCT_BUNDLE_IDENTIFIER = com.imxieyi.Kernarium(?:Tests|UITests|Automation)?;	project signing identity
 R3	Kernarium/Runtime/CMakeLists.txt	MACOSX_FRAMEWORK_IDENTIFIER	project signing identity
 R3	Andarium/Andarium.xcodeproj/project.xcproj	"PRODUCT_BUNDLE_IDENTIFIER": "com.imxieyi.(?:andarium(?:\$\(BUNDLE_IDENTIFIER_SUFFIX\))?|Andarium(?:Preview(?:UITests)?|(?:UI)?Tests|Automation))"	project signing identity
-R2	tests/tooling/network/slirp_dns_probe.cpp	uml-dns-probe-alias\.local	fixture for a parser or validator
+R2	tests/tooling/network/slirp_dns_probe.cpp	uml-dns-probe-(?:alias|v4only|v6only)\.local	fixture for a parser or validator
 R7	dependencies/patches/talkback/*.patch	^From:	outside contributor's own patch
 R7	dependencies/patches/espeak-ng/*.patch	^From:	outside contributor's own patch
 R7	android/lineage-24/patches/projects/p0034/series/*.patch	^From:	outside contributor's own patch
+R1	tools/rootfs/steam-x86_64/overlay/etc/vulkan/loader_settings.d/vk_loader_settings.json	^\s*"/home/deck/\.local/share/Steam/(?:steamrt64/(?:steam|steamwebhelper)|ubuntu12_64/gldriverquery)",?$	guest-image path
+R1	tests/tooling/rootfs/test_steam_x86_64_image.py	^\s*"/home/deck/\.local/share/Steam/(?:steamrt64/(?:steam|steamwebhelper)|ubuntu12_64/gldriverquery)",?$	guest-image path

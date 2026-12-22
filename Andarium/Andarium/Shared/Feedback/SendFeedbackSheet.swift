@@ -765,7 +765,7 @@ struct SendFeedbackSheet: View {
                         table: "Feedback").keepingTogether)
                         .font(.subheadline.weight(.semibold))
                         .fixedSize(horizontal: false, vertical: true)
-                    SendFeedbackSteps(font: .footnote)
+                    SendFeedbackSteps(font: .footnote, keyBar: model.app.keyBarGivesRoom)
                 }
             }
             Spacer(minLength: 0)
@@ -790,15 +790,27 @@ struct SendFeedbackSheet: View {
 struct SendFeedbackSteps: View {
     @ScaledMetric(relativeTo: .subheadline) private var badge: CGFloat = 20
     var font: Font = .subheadline
+    /// The run will have the key bar (`AppModel.keyBarGivesRoom`): Settings is a key in its row,
+    /// and there are no side keys to tap.
+    var keyBar = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             step(1, LocalizedStringResource("Start the virtual machine.", table: "Feedback"))
             step(2, LocalizedStringResource("Make the problem happen again.", table: "Feedback"))
-            step(3, LocalizedStringResource(
-                "Tap the side keys, then Settings \u{203A} Send feedback, and attach a bug report.", table: "Feedback"))
+            step(3, Self.lastStep(keyBar: keyBar))
         }
         .accessibilityElement(children: .combine)
+    }
+
+    /// Where Settings is: a side key, or a key of the bar that a VoiceOver user has instead.
+    static func lastStep(keyBar: Bool) -> LocalizedStringResource {
+        keyBar
+            ? LocalizedStringResource(
+                "Open Settings from the keys at the bottom of the screen, then Send feedback, and attach a bug report.",
+                table: "Feedback")
+            : LocalizedStringResource(
+                "Tap the side keys, then Settings \u{203A} Send feedback, and attach a bug report.", table: "Feedback")
     }
 
     private func step(_ number: Int, _ words: LocalizedStringResource) -> some View {

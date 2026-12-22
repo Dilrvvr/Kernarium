@@ -1,52 +1,24 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Added to the base root to make the builder root: the splash renderer, the
-# VA-API backend and the guest graphics runtime are compiled against exactly
-# the libraries the image ships. The builder never enters the image.
-cmake
-ninja-build
-g++
+# Added to the base root, without the base's NoExtract, to make the builder
+# root: the VA-API backend, the controller relay and the guest graphics runtime
+# are compiled against exactly the libraries the image ships. The headers of
+# those libraries come in their own packages. The builder never enters the image.
+gcc
 make
+cmake
+ninja
+meson
 git
 pkgconf
-libcairo2-dev
-libdrm-dev
-libgbm-dev
-libegl-dev
-libgles-dev
-libx11-dev
-libva-dev
-meson
-python3-mako
-python3-yaml
-python3-packaging
-python3-ply
-python3-pycparser
-python3-lxml
-python3-setuptools
 flex
 bison
-glslang-tools
-libexpat1-dev
-zlib1g-dev
-libzstd-dev
-libxext-dev
-libxcb1-dev
-libx11-xcb-dev
-libxcb-dri2-0-dev
-libxcb-dri3-dev
-libxcb-present-dev
-libxcb-sync-dev
-libxcb-xfixes0-dev
-libxcb-randr0-dev
-libxcb-glx0-dev
-libxcb-shm0-dev
-libxxf86vm-dev
-libxrandr-dev
-libxfixes-dev
-libxshmfence-dev
-libwayland-dev
+glslang
 wayland-protocols
-libwayland-egl-backend-dev
-libglvnd-dev
-libwayland-bin
-libxdamage-dev
+xorgproto
+python-mako
+python-yaml
+python-packaging
+python-ply
+python-pycparser
+python-lxml
+python-setuptools

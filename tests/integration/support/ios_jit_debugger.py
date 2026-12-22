@@ -455,7 +455,7 @@ class DebuggerError(RuntimeError):
 
 
 def device_command(*arguments: str) -> list[str]:
-    return ["xcrun", "devicectl", *arguments]
+    return ios_device.device_command(*arguments)
 
 
 def attach_command(
@@ -516,15 +516,29 @@ def find_pids(listing: object, process_name: str) -> set[int]:
     return found
 
 
-def application_pids(device: str, process_name: str) -> set[int]:
-    """The pids the device lists for the application now."""
+def device_listing(
+    device: str,
+    subcommand: str,
+    key: str,
+    *options: str,
+    before_command: Callable[[], None] | None = None,
+) -> list[object]:
+    """The list ``key`` of the result of ``devicectl device info <subcommand>``.
+
+    The command has to succeed and its result has to hold the list: a failed
+    command that printed ``{}`` is not an empty device. An empty list that the
+    result does hold is returned as it is. ``before_command`` is called right
+    before the device is asked, and what it raises ends the listing there."""
+    if before_command is not None:
+        before_command()
     completed = subprocess.run(
         device_command(
             "device",
             "info",
-            "processes",
+            subcommand,
             "--device",
             device,
+            *options,
             "--json-output",
             "-",
             "--quiet",
@@ -535,11 +549,100 @@ def application_pids(device: str, process_name: str) -> set[int]:
         stdin=subprocess.DEVNULL,
         timeout=60,
     )
+    failure = f"the device did not list its {subcommand}"
+    if completed.returncode != 0:
+        raise DebuggerError(f"{failure} (devicectl exit status {completed.returncode})")
     try:
         listing = json.loads(completed.stdout)
     except (TypeError, ValueError):
-        raise DebuggerError("the device did not list its processes") from None
-    return find_pids(listing, process_name)
+        raise DebuggerError(failure) from None
+    result = listing.get("result") if isinstance(listing, dict) else None
+    entries = result.get(key) if isinstance(result, dict) else None
+    if not isinstance(entries, list):
+        raise DebuggerError(f"{failure} (the reply has no {key})")
+    return entries
+
+
+def application_pids(device: str, process_name: str) -> set[int]:
+    """The pids the device lists for the application now."""
+    return find_pids(device_listing(device, "processes", "runningProcesses"), process_name)
+
+
+def location(url: object) -> str | None:
+    """The path of a ``file:`` URL of the device, ``/private/var`` and ``/var``
+    spelled alike; none for anything else."""
+    import urllib.parse
+
+    if not isinstance(url, str):
+        return None
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme != "file" or not parts.path.startswith("/"):
+        return None
+    path = urllib.parse.unquote(parts.path)
+    return path[len("/private") :] if path.startswith("/private/var/") else path
+
+
+def installed_application(
+    device: str, bundle_id: str, *, before_command: Callable[[], None] | None = None
+) -> str:
+    """The directory of the application the device has installed under
+    ``bundle_id``, with a trailing slash.
+
+    The identifier is compared as it stands: an application's name and its
+    identifier have nothing to do with each other. A device that lists none,
+    or more than one, or one without a location, does not say where the
+    application is, which raises."""
+    found = [
+        entry
+        for entry in device_listing(
+            device, "apps", "apps", "--include-all-apps", before_command=before_command
+        )
+        if isinstance(entry, dict) and entry.get("bundleIdentifier") == bundle_id
+    ]
+    if not found:
+        raise DebuggerError(f"{bundle_id} is not installed on the device")
+    if len(found) > 1:
+        raise DebuggerError(f"the device lists {len(found)} installed applications as {bundle_id}")
+    path = location(found[0].get("url"))
+    if path is None:
+        raise DebuggerError(f"the device gives no location for the installed {bundle_id}")
+    return path.rstrip("/") + "/"
+
+
+def main_executable_pids(processes: list[object], application: str) -> set[int]:
+    """The pids of the processes whose executable lies directly in the
+    application's directory: its main executable, not an extension's or a
+    framework's, which a bundle holds in a directory of its own."""
+    found: set[int] = set()
+    for entry in processes:
+        if not isinstance(entry, dict):
+            continue
+        path = location(entry.get("executable"))
+        pid = entry.get("processIdentifier")
+        if (
+            path is not None
+            and isinstance(pid, int)
+            and path.startswith(application)
+            and path[len(application) :]
+            and "/" not in path[len(application) :]
+        ):
+            found.add(pid)
+    return found
+
+
+def bundle_pids(
+    device: str, bundle_id: str, *, before_command: Callable[[], None] | None = None
+) -> set[int]:
+    """The pids the device lists for the main executable of the application
+    installed as ``bundle_id``. It raises when the device does not say which
+    application that is or does not list its processes; an empty set is an
+    application with no process. ``before_command`` is called before each of
+    the two device commands."""
+    application = installed_application(device, bundle_id, before_command=before_command)
+    return main_executable_pids(
+        device_listing(device, "processes", "runningProcesses", before_command=before_command),
+        application,
+    )
 
 
 def launched_pid(device: str, process_name: str, before: set[int], timeout: float) -> int:
@@ -725,6 +828,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     ios_device_reports.add_arguments(parser)
     options = parser.parse_args(argv)
+    if ios_device.device_route() is not None:
+        # lldb attaches only to a device this Mac sees: it runs on the Mac the device is cabled to
+        print(
+            "ios_jit_debugger.py: the device is reached through the device route, and lldb "
+            "attaches only to a device this Mac sees",
+            file=sys.stderr,
+        )
+        return 2
     try:
         settings = launch_settings(
             options.bundle_id,

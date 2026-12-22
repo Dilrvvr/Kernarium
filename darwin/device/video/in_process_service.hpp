@@ -8,7 +8,10 @@
 
 namespace uml::video {
 
-/* `regions` is the shared-memory index of the backend that owns the guest's
+/* Both services close the guest's open streams at an exit that unwinds
+ * nothing (`streams_exit_drain.hpp`), for as long as the service lives.
+ *
+ * `regions` is the shared-memory index of the backend that owns the guest's
  * host-visible region, when the guest has one. With it the decoder can fill
  * a capture buffer that lives in that region. */
 [[nodiscard]] std::unique_ptr<uml::gpu::InProcessVhostUserService>

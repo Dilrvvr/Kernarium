@@ -73,7 +73,9 @@ struct SendFeedbackScreenTests {
             composer.open(request, finish)
             return true
         }
-        services.captureScreen = { _ in screen }
+        // The runtime hands the application the PNG file it made of the display.
+        let png = screen?.pngData()
+        services.captureScreen = { _ in png }
         services.runningSeconds = { _ in 125 }
         app.feedbackServices = services
         let root = FileManager.default.temporaryDirectory
@@ -115,6 +117,11 @@ struct SendFeedbackScreenTests {
         func wait() {
             let deadline = ContinuousClock.now + .seconds(20)
             while !isOpen && ContinuousClock.now < deadline { usleep(2000) }
+        }
+        /// The same, without holding the thread: for a wait inside an `async` stand-in.
+        func opened() async {
+            let deadline = ContinuousClock.now + .seconds(20)
+            while !isOpen && ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(2)) }
         }
     }
 
@@ -323,8 +330,9 @@ struct SendFeedbackScreenTests {
 
     // MARK: Screenshot
 
-    @Test func aScreenshotIsAPNGOfTheDisplayAtItsOwnPixels() async throws {
-        let fixture = fixture(screen: Self.picture(width: 120, height: 200))
+    @Test func aScreenshotIsTheRuntimesPNGOfTheDisplayAtItsOwnPixels() async throws {
+        let picture = Self.picture(width: 120, height: 200)
+        let fixture = fixture(screen: picture)
         let sheet = fixture.sheet()
         sheet.takeScreenshot()
         #expect(await eventually { sheet.form.attachments.items.first?.kind == .screenshot })
@@ -334,22 +342,24 @@ struct SendFeedbackScreenTests {
         let data = try Data(contentsOf: shot.url)
         #expect(Array(data.prefix(4)) == [0x89, 0x50, 0x4E, 0x47])
         #expect(UInt64(data.count) == shot.bytes)
+        #expect(data == picture.pngData(), "the file is the runtime's, not made again")
         #expect(await eventually { sheet.thumbnails[shot.id] != nil })
         #expect(!sheet.state.takingScreenshot)
         sheet.close()
     }
 
-    /// The writer encodes the picture off the main thread and only then reserves its path in the sheet's folder.
+    /// The runtime makes the picture off the main thread and only then is the path reserved in the sheet's folder.
     /// A sheet discarded in between (and, in the second case, let go of too) must not have the folder made again
     /// with a PNG in it: nothing is left behind, with or without a model to clean up.
     @Test(arguments: [false, true])
-    func aScreenshotStillBeingWrittenWhenTheDraftIsDiscardedLeavesNothingBehind(modelLetGo: Bool) async throws {
+    func aScreenshotStillBeingMadeWhenTheDraftIsDiscardedLeavesNothingBehind(modelLetGo: Bool) async throws {
         let gate = Gate()
         let fixture = fixture()
-        // The picture is encoded off the main thread, before the path is reserved: hold it there.
-        fixture.app.feedbackServices.encodeScreenshot = { image in
-            gate.wait()
-            return image.pngData()
+        let png = try #require(Self.picture().pngData())
+        // The runtime's picture comes after the sheet's end: hold it.
+        fixture.app.feedbackServices.captureScreen = { _ in
+            await gate.opened()
+            return png
         }
         var sheet: SendFeedbackModel? = fixture.sheet()
         let folder = try #require(sheet).folder.url
@@ -361,14 +371,67 @@ struct SendFeedbackScreenTests {
         await writing.value
         #expect(!FileManager.default.fileExists(atPath: folder.path), "no folder and no PNG after the draft ended")
         #expect(sheet?.form.attachments.isEmpty ?? true && sheet?.failure == nil)
+        #expect(!(sheet?.form.takingScreenshot ?? false))
         gate.release()
         sheet?.close()
     }
 
-    @Test func aDisplayThatIsNotThereGivesAnAlertAndNoRow() {
+    @Test func aScreenshotNotMadeAfterTheDraftEndedGivesNoAlert() async throws {
+        let gate = Gate()
+        let fixture = fixture()
+        fixture.app.feedbackServices.captureScreen = { _ in
+            await gate.opened()
+            return nil
+        }
+        let sheet = fixture.sheet()
+        sheet.takeScreenshot()
+        let writing = try #require(sheet.screenshotWriting)
+        sheet.close()
+        gate.release()
+        await writing.value
+        #expect(sheet.failure == nil && fixture.app.alert == nil && !sheet.form.takingScreenshot)
+    }
+
+    @Test func aScreenshotIsOneAtATimeAndTheSheetIsBusyWhileTheRuntimeMakesIt() async throws {
+        let gate = Gate()
+        let fixture = fixture()
+        let png = try #require(Self.picture().pngData())
+        var asked = 0
+        fixture.app.feedbackServices.captureScreen = { _ in
+            asked += 1
+            await gate.opened()
+            return png
+        }
+        let sheet = fixture.sheet()
+        sheet.takeScreenshot()
+        #expect(sheet.state.takingScreenshot && !sheet.state.canTakeScreenshot)
+        sheet.takeScreenshot()
+        #expect(await eventually { asked == 1 })
+        #expect(sheet.form.attachments.isEmpty && sheet.failure == nil)
+        gate.release()
+        #expect(await eventually { sheet.form.attachments.count == 1 })
+        #expect(asked == 1 && !sheet.state.takingScreenshot)
+        sheet.close()
+    }
+
+    @Test func aFileThatIsNoPictureGivesAnAlertAndNoRow() async throws {
+        let fixture = fixture()
+        fixture.app.feedbackServices.captureScreen = { _ in Data("not a picture".utf8) }
+        let sheet = fixture.sheet()
+        let folder = sheet.folder.url
+        sheet.takeScreenshot()
+        #expect(await eventually { sheet.failure != nil })
+        #expect(sheet.failure?.title == "Screenshot not taken")
+        #expect(sheet.form.attachments.isEmpty && !sheet.state.takingScreenshot)
+        #expect(!FileManager.default.fileExists(atPath: folder.path), "nothing was written")
+        sheet.close()
+    }
+
+    @Test func aDisplayThatIsNotThereGivesAnAlertAndNoRow() async {
         let fixture = fixture(screen: nil)
         let sheet = fixture.sheet()
         sheet.takeScreenshot()
+        #expect(await eventually { sheet.failure != nil })
         #expect(sheet.failure?.title == "Screenshot not taken")
         #expect(sheet.form.attachments.isEmpty && !sheet.state.takingScreenshot)
         sheet.close()

@@ -5,6 +5,7 @@
  * and in the arena. The executor with the legacy backend, a diagnostics
  * switch, is the same program run beside it: it compiles nothing with v2.
  */
+#include "arm64_exclusive_retry.hpp"
 #include "arm64_jit_gadget_reference.hpp"
 #include "jit_exclusive_run_support.hpp"
 #include "jit_test_support.hpp"
@@ -965,11 +966,79 @@ void streaming_tracked_stores_publish_only_their_writes()
 	std::puts("native streaming tracked stores: sparse hole preserved, active lanes and STP Q invalidate");
 }
 
+/* What the fused run of the row below, entered with no reservation held,
+ * leaves for the row to look at: the instructions it retired, the vCPU it
+ * ended in, every word of the guest's data, and how the executor entered it
+ * and left it (the fused runs entered, the dispatches tracked and the
+ * terminal exits taken, as they rose in this run). */
+struct NoStatusRun final {
+	std::size_t retired{};
+	arm64::CpuState cpu;
+	std::vector<std::uint64_t> data;
+	std::uint64_t fused_entries{};
+	std::uint64_t tracked_dispatches{};
+	std::uint64_t terminals{};
+};
+
+/* What the run starts in and what it reads: the state, the data as the world
+ * resets it, the word of the data at the address the pair uses, and where the
+ * program is mapped. */
+struct NoStatusModel final {
+	arm64::CpuState start;
+	std::vector<std::uint64_t> data;
+	std::size_t word{};
+	std::uint64_t base{};
+};
+
+/* The state the program ends in, whether or not its store was made: x0 raised,
+ * the loaded word in x1, the pc after the system call, the monitor the run
+ * ends, and everything else as it began. */
+[[nodiscard]] arm64::CpuState no_status_end(const NoStatusModel &model)
+{
+	auto cpu = model.start;
+	cpu.registers[0] = model.start.registers[0] + 1U;
+	cpu.registers[1] = model.data[model.word];
+	cpu.pc = model.base + 16U;
+	cpu.exclusive_size = 0;
+	cpu.exclusive_key = 0;
+	return cpu;
+}
+
+[[nodiscard]] bool same_no_status_state(const arm64::CpuState &a, const arm64::CpuState &b)
+{
+	return a.registers == b.registers && a.sp == b.sp && a.pc == b.pc && a.nzcv == b.nzcv &&
+	       a.fpcr == b.fpcr && a.fpsr == b.fpsr &&
+	       std::memcmp(a.vectors.data(), b.vectors.data(), sizeof(a.vectors)) == 0 &&
+	       a.exclusive_address == b.exclusive_address && a.exclusive_key == b.exclusive_key &&
+	       a.exclusive_value == b.exclusive_value &&
+	       a.exclusive_value2 == b.exclusive_value2 &&
+	       a.exclusive_version == b.exclusive_version && a.exclusive_size == b.exclusive_size;
+}
+
+/* The store of a fused run may lose the host's monitor to an interrupt or a
+ * preemption between the load and the store, as the architecture allows any
+ * to; with no status to say so, the guest could not tell, and the run is the
+ * one a store made is but for the memory, which is the data as it began. A
+ * lost store is the run that retired the four instructions through the one
+ * fused run, none tracked, in every register, flag, vector and field of the
+ * monitor as a stored run leaves them, and with every word of the data as the
+ * world reset it: any other result is not a loss, and is no run again. */
+[[nodiscard]] bool a_lost_store_with_no_status(const NoStatusRun &run, const NoStatusModel &model)
+{
+	return run.retired == 4 && run.fused_entries == 1 && run.tracked_dispatches == 0 &&
+	       run.terminals == 0 && same_no_status_state(run.cpu, no_status_end(model)) && run.data == model.data;
+}
+
 /* A store-exclusive whose status is the zero register cannot tell a store
  * made from one that failed, so a dispatch tracked for another vCPU's
  * reservation does not fuse it with its load: the store still lands, and
  * it ends that reservation if it is on the granule and not otherwise. With
- * no reservation held the same three words are one fused run. */
+ * no reservation held the same three words are one fused run, whose store
+ * lands unless the host's monitor ended between its load and its store: the
+ * run is run again for exactly that (a_lost_store_with_no_status), at most
+ * exclusive_attempts times, and the run that is not must have stored. The
+ * other two are the executor's own compare-and-swap, which only another
+ * vCPU's store fails, and run once. */
 void a_store_exclusive_with_no_status_is_not_fused_while_a_reservation_is_held()
 {
 	using namespace a64;
@@ -990,8 +1059,19 @@ void a_store_exclusive_with_no_status_is_not_fused_while_a_reservation_is_held()
 		auto executor = make_executor();
 		StaticGuestMemory memory;
 		arm64::CpuState cpu{};
+		for (unsigned reg = 0; reg < 31; ++reg)
+			cpu.registers[reg] = 0x0101'0101'0000'0000ULL * (reg + 1U) + reg;
 		cpu.registers[2] = held == Held::other_granule ? granule + 256 : granule;
 		cpu.registers[4] = 0xfeedU;
+		cpu.sp = 0x7fff'1234'5670ULL;
+		cpu.nzcv = 0x6000'0000U;
+		cpu.fpcr = 0x0100'0000U;
+		cpu.fpsr = 0x10U;
+		for (std::size_t vector = 0; vector < cpu.vectors.size(); ++vector)
+			for (std::size_t byte = 0; byte < 16; ++byte)
+				cpu.vectors[vector].bytes[byte] =
+					static_cast<std::byte>(vector * 16U + byte + 1U);
+		const auto start_state = cpu;
 		const auto run = [&](std::uint64_t pc) {
 			cpu.pc = pc;
 			require(executor.begin_execution(world.generation(), pc));
@@ -1012,24 +1092,151 @@ void a_store_exclusive_with_no_status_is_not_fused_while_a_reservation_is_held()
 		 * run below is not cut by the refill of a first access. */
 		require(run(base + warm_code) == 2);
 		world.reset_data();
+		if (held == Held::none) {
+			const NoStatusModel model{start_state, world.data(),
+						  (granule - base - World::page) / 8U, base};
+			/* One run of the program from the state the row starts it in,
+			 * with the data as the world resets it. */
+			const auto attempt = [&] {
+				world.reset_data();
+				cpu = start_state;
+				const auto before = executor.cache_validation_diagnostics();
+				const auto retired = run(base);
+				const auto after = executor.cache_validation_diagnostics();
+				return NoStatusRun{retired, cpu, world.data(),
+						   after.v2_exclusive_run_entries -
+							   before.v2_exclusive_run_entries,
+						   after.v2_tracked_dispatches -
+							   before.v2_tracked_dispatches,
+						   after.v2_terminals - before.v2_terminals};
+			};
+			const auto run_until_stored = run_exclusive(attempt, [&](const NoStatusRun &seen) {
+				return a_lost_store_with_no_status(seen, model);
+			});
+			require(!run_until_stored.lost, "the store was lost in every attempt");
+			const auto &seen = run_until_stored.result;
+			require(seen.retired == 4);
+			require(seen.data[model.word] == 0xfeedU);
+			require(seen.fused_entries == 1 && seen.tracked_dispatches == 0 &&
+				seen.terminals == 0);
+			/* The state of a run that stored, and the data but for the one
+			 * word as it began. */
+			require(same_no_status_state(seen.cpu, no_status_end(model)));
+			auto expected = model.data;
+			expected[model.word] = 0xfeedU;
+			require(seen.data == expected);
+			continue;
+		}
 		const auto before = executor.cache_validation_diagnostics();
 		std::optional<Holder> holder;
-		if (held != Held::none) {
-			holder.emplace(world, base, granule);
-			holder->reserve();
-		}
+		holder.emplace(world, base, granule);
+		holder->reserve();
 		require(run(base) == 4);
 		require(world.backing().get64(cpu.registers[2] - base) == 0xfeedU);
-		if (holder)
-			require(holder->stores() == (held == Held::other_granule));
+		require(holder->stores() == (held == Held::other_granule));
 		const auto diagnostics = executor.cache_validation_diagnostics();
-		require(diagnostics.v2_exclusive_run_entries -
-				before.v2_exclusive_run_entries ==
-			(held == Held::none ? 1U : 0U));
-		require(diagnostics.v2_tracked_dispatches -
-				before.v2_tracked_dispatches ==
-			(held == Held::none ? 0U : 1U));
+		require(diagnostics.v2_exclusive_run_entries - before.v2_exclusive_run_entries == 0U);
+		require(diagnostics.v2_tracked_dispatches - before.v2_tracked_dispatches == 1U);
 	}
+}
+
+/* What the row above runs again is a store that lost its monitor and nothing
+ * else: for the run that stored, and every result that differs from a loss in
+ * one observable (the retired count, how the run was entered and left, each of the
+ * thirty-one registers, each vector, the pc, sp, flags, floating-point
+ * control and status, each field of the monitor, and every word of the data),
+ * are no loss and are run no more; a loss is run again at most
+ * exclusive_attempts times. */
+void the_run_with_no_status_is_run_again_for_a_lost_store_and_nothing_else()
+{
+	arm64::CpuState start{};
+	for (unsigned reg = 0; reg < 31; ++reg)
+		start.registers[reg] = 0x0101'0101'0000'0000ULL * (reg + 1U) + reg;
+	start.sp = 0x7fff'1234'5670ULL;
+	start.nzcv = 0x6000'0000U;
+	start.fpcr = 0x0100'0000U;
+	start.fpsr = 0x10U;
+	for (std::size_t vector = 0; vector < start.vectors.size(); ++vector)
+		for (std::size_t byte = 0; byte < 16; ++byte)
+			start.vectors[vector].bytes[byte] =
+				static_cast<std::byte>(vector * 16U + byte + 1U);
+	constexpr std::uint64_t base = 0xba'0000;
+	std::vector<std::uint64_t> data;
+	for (std::size_t word = 0; word < 2 * World::page / 8; ++word)
+		data.push_back(0x1111'0000'0000'0000ULL + World::page + 8U * word);
+	const NoStatusModel model{start, data, 0x200U / 8U, base};
+	const auto is_lost = [&](const NoStatusRun &seen) {
+		return a_lost_store_with_no_status(seen, model);
+	};
+	const NoStatusRun lost{4, no_status_end(model), data, 1, 0, 0};
+	require(is_lost(lost));
+	/* The run that stored: the word written, the rest as it began. */
+	auto stored = lost;
+	stored.data[model.word] = 0xfeedU;
+	require(!is_lost(stored));
+	/* Each observable of a loss, taken alone to another value, is no loss and
+	 * is the last run: it is not run again. */
+	const auto other = [&](auto change) {
+		auto seen = lost;
+		change(seen);
+		require(!is_lost(seen));
+		unsigned runs = 0;
+		const auto once = run_exclusive([&] { return ++runs == 1 ? seen : stored; }, is_lost);
+		require(runs == 1 && once.attempts == 1 && !once.lost);
+	};
+	other([](NoStatusRun &seen) { seen.retired = 3; });
+	other([](NoStatusRun &seen) { seen.retired = 5; });
+	other([](NoStatusRun &seen) { seen.retired = 0; });
+	other([](NoStatusRun &seen) { seen.fused_entries = 0; });
+	other([](NoStatusRun &seen) { seen.fused_entries = 2; });
+	other([](NoStatusRun &seen) { seen.tracked_dispatches = 1; });
+	other([](NoStatusRun &seen) { seen.terminals = 1; });
+	for (unsigned reg = 0; reg < 31; ++reg)
+		other([&](NoStatusRun &seen) { seen.cpu.registers[reg] ^= 1U; });
+	other([](NoStatusRun &seen) { seen.cpu.registers[0] = seen.cpu.registers[0] - 1U; });
+	other([&](NoStatusRun &seen) { seen.cpu.registers[1] = start.registers[1]; });
+	other([](NoStatusRun &seen) { seen.cpu.pc += 4U; });
+	other([](NoStatusRun &seen) { seen.cpu.pc -= 4U; });
+	other([&](NoStatusRun &seen) { seen.cpu.pc = base; });
+	other([](NoStatusRun &seen) { ++seen.cpu.sp; });
+	other([](NoStatusRun &seen) { seen.cpu.nzcv ^= 0x4000'0000U; });
+	other([](NoStatusRun &seen) { seen.cpu.nzcv = 0; });
+	other([](NoStatusRun &seen) { seen.cpu.fpcr ^= 1U; });
+	other([](NoStatusRun &seen) { seen.cpu.fpsr ^= 1U; });
+	for (std::size_t vector = 0; vector < lost.cpu.vectors.size(); ++vector) {
+		other([&](NoStatusRun &seen) { seen.cpu.vectors[vector].bytes[0] ^= std::byte{1}; });
+		other([&](NoStatusRun &seen) { seen.cpu.vectors[vector].bytes[15] ^= std::byte{1}; });
+	}
+	other([](NoStatusRun &seen) { ++seen.cpu.exclusive_address; });
+	other([](NoStatusRun &seen) { seen.cpu.exclusive_address = 0; });
+	other([](NoStatusRun &seen) { seen.cpu.exclusive_size = 8; });
+	other([](NoStatusRun &seen) { seen.cpu.exclusive_key = 1; });
+	other([](NoStatusRun &seen) { ++seen.cpu.exclusive_value; });
+	other([](NoStatusRun &seen) { ++seen.cpu.exclusive_value2; });
+	other([](NoStatusRun &seen) { ++seen.cpu.exclusive_version; });
+	/* The data: the word at the address as a store leaves it (with the rest
+	 * changed), written otherwise, and every other word changed. */
+	other([&](NoStatusRun &seen) { seen.data[model.word] = 0; });
+	other([&](NoStatusRun &seen) { ++seen.data[model.word]; });
+	other([&](NoStatusRun &seen) { seen.data[model.word + 1U] = 0xfeedU; });
+	other([](NoStatusRun &seen) { seen.data.pop_back(); });
+	other([](NoStatusRun &seen) { seen.data.push_back(0); });
+	auto word_changed = lost;
+	for (std::size_t word = 0; word < word_changed.data.size(); ++word) {
+		word_changed.data[word] ^= 1U;
+		require(!is_lost(word_changed));
+		word_changed.data[word] ^= 1U;
+	}
+	require(is_lost(word_changed));
+	/* A loss is run again, and the run that stored ends it. */
+	unsigned runs = 0;
+	const auto retried = run_exclusive([&] { return ++runs < 3 ? lost : stored; }, is_lost);
+	require(runs == 3 && retried.attempts == 3 && !retried.lost);
+	/* A store that is lost in every run is run exclusive_attempts times and is
+	 * still a loss. */
+	runs = 0;
+	const auto never = run_exclusive([&] { ++runs; return lost; }, is_lost);
+	require(runs == exclusive_attempts && never.attempts == exclusive_attempts && never.lost);
 }
 
 /* A store that faults in the middle of a unit leaves the stores before it
@@ -1179,6 +1386,7 @@ int main()
 	a_stepped_store_is_tracked_while_a_reservation_is_held();
 	streaming_tracked_stores_publish_only_their_writes();
 	a_store_exclusive_with_no_status_is_not_fused_while_a_reservation_is_held();
+	the_run_with_no_status_is_run_again_for_a_lost_store_and_nothing_else();
 	a_faulting_store_leaves_the_earlier_stores_drained_and_its_own_unrecorded();
 	a_step_between_an_exit_and_its_target_makes_no_link();
 	a_full_arena_resets_and_the_next_units_run();

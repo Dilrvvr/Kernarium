@@ -88,9 +88,11 @@ add_library(
     KernariumAdbChannel.hpp
     KernariumAndroidRoot.hpp
     KernariumCamera.hpp
+    KernariumCapture.hpp
     KernariumConsoleInput.hpp
     KernariumConsoleOutput.hpp
     KernariumGpuHold.hpp
+    KernariumGuestLanguage.hpp
     KernariumGuestTimeZone.hpp
     KernariumHostFeatures.hpp
     KernariumIdentity.hpp
@@ -166,6 +168,7 @@ target_link_libraries(
         UML::BatteryDevice
         UML::GpuDevice
         UML::DeviceGuestEnd
+        UML::DeviceHostFault
         UML::ConsoleDevice
         UML::VsockDevice
         UML::GnssDevice
@@ -244,6 +247,11 @@ set_property(TARGET KernariumRuntime APPEND PROPERTY LINK_DEPENDS "${_kernarium_
 # CMake fills the template from the MACOSX_FRAMEWORK_ properties below. The
 # header is read at configure time, so a change of its number configures again:
 # a build that only compiled would leave the bundle version behind.
+# The template also records the full release of the kernel the framework
+# carries, which only the bundle knows; the variable's name is the template's.
+# The record is written at configure time and the kernel at link time, so
+# packaging compares them (scripts/check-runtime-kernel-release.py).
+uml_kernel_artifact_release("${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}" KERNARIUM_KERNEL_RELEASE)
 set_property(
     DIRECTORY
     APPEND
@@ -316,6 +324,15 @@ add_custom_command(
         "${CMAKE_CURRENT_BINARY_DIR}/${KERNARIUM_RUNTIME_FRAMEWORK_NAME}.framework.dSYM/Contents/Resources/DWARF/${KERNARIUM_RUNTIME_FRAMEWORK_NAME}"
     COMMENT "Generating Kernarium runtime debug symbols"
     VERBATIM
+)
+
+# Which GPU prefix this runtime linked, for packaging (GpuPrefixRecord.cmake).
+# The record is the last step of the build, after the symbols.
+include("${CMAKE_CURRENT_SOURCE_DIR}/GpuPrefixRecord.cmake")
+kernarium_record_gpu_prefix(
+    KernariumRuntime
+    "${UML_APPLE_GPU_DEPENDENCY_PREFIX}"
+    "${CMAKE_CURRENT_BINARY_DIR}/${KERNARIUM_RUNTIME_FRAMEWORK_NAME}.framework.gpu-prefix"
 )
 
 if(UML_X86_TRANSLATED_CODE_MEASUREMENT)

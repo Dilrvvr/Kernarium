@@ -1,7 +1,8 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Ask the running Steam client to exit and wait for it. Allow 25 seconds for
-# the request, 15 for the client to leave and up to 10 for the reaper to exit.
+# the request, 15 for the client to leave, up to 10 for the reaper to exit and
+# 4 for the compositor to follow it.
 # The session's scope is stopped only after this runs (session-.scope.d), so a
 # client that is up is still there to be asked. Only the client that has shown
 # Big Picture is asked: kernarium-steam.py keeps client-shown while it runs.
@@ -28,5 +29,22 @@ fi
 if [ -f /run/kernarium-steam-progress/supervisor.pid ]; then
 	timeout -k 1 9 runuser -u "$user" -- /usr/bin/python3 -B \
 		/usr/local/libexec/kernarium-steam.py --stop >/dev/null 2>&1
+fi
+# With the client and the reaper gone the compositor has no primary child and
+# leaves within a second. Now and then its seat release waits out the 25 second
+# D-Bus timeout instead: logind answers the XWM thread's ReleaseDevice call
+# within milliseconds, and the reply never reaches that thread. Give the
+# compositor 4 seconds, then end it; nothing of the session is left to save.
+# A client that is still up keeps its compositor for the scope stop to signal.
+if ! pgrep -u "$user" -x steam >/dev/null 2>&1; then
+	waited=0
+	while pgrep -u "$user" -x gamescope-wl >/dev/null 2>&1; do
+		if [ "$waited" -ge 8 ]; then
+			pkill -KILL -u "$user" -x gamescope-wl >/dev/null 2>&1
+			break
+		fi
+		sleep 0.5
+		waited=$((waited + 1))
+	done
 fi
 exit 0

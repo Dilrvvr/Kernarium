@@ -346,3 +346,66 @@ endfunction()
 function(uml_add_integration_test)
     _uml_add_suite_test(integration ${ARGN})
 endfunction()
+
+# Registers COUNT tooling tests, NAME-shard1 to NAME-shardCOUNT, that together
+# run one Python test module as `SCRIPT --shard INDEX/COUNT [ARGS]`. A module
+# whose tests start many processes or wait in real time runs its shards side by
+# side. The module's main is tests/tooling/kernarium/automation_shards.py, or
+# it takes the same option itself: every test runs in exactly one shard, and a
+# test added to the module joins a shard on its own. LABELS and TIMEOUT apply
+# to each shard.
+function(uml_add_tooling_shards)
+    cmake_parse_arguments(SHARDS "" "NAME;SCRIPT;COUNT;TIMEOUT" "ARGS;LABELS" ${ARGN})
+    if(NOT SHARDS_NAME OR NOT SHARDS_SCRIPT OR NOT SHARDS_COUNT OR NOT SHARDS_TIMEOUT)
+        message(FATAL_ERROR "uml_add_tooling_shards requires NAME, SCRIPT, COUNT and TIMEOUT")
+    endif()
+    math(EXPR _last "${SHARDS_COUNT} - 1")
+    foreach(_index RANGE ${_last})
+        math(EXPR _number "${_index} + 1")
+        uml_add_tooling_test(
+            NAME ${SHARDS_NAME}-shard${_number}
+            COMMAND ${Python3_EXECUTABLE} -B ${SHARDS_SCRIPT}
+                --shard ${_index}/${SHARDS_COUNT} ${SHARDS_ARGS}
+            LABELS ${SHARDS_LABELS}
+            TIMEOUT ${SHARDS_TIMEOUT}
+        )
+    endforeach()
+endfunction()
+
+# The tests that open hardware video encoder or decoder sessions. The system
+# limits those sessions across every process, so these tests run one at a
+# time: within one CTest run by a resource lock, and across the runs of every
+# worktree of the user on the host by the lock file the tests themselves take
+# (tests/support/video/hardware_lock.hpp). A test that finds the file held
+# waits at most UML_VIDEO_HARDWARE_LOCK_WAIT_SECONDS and then fails with the
+# holder named. CTest's TIMEOUT counts that wait, so it grows by the same
+# bound. Call it after the tests are registered, in the directory that
+# registered them.
+set(UML_VIDEO_HARDWARE_LOCK_WAIT_SECONDS
+    1200
+    CACHE STRING
+    "Seconds a hardware video test waits for the video hardware lock"
+)
+function(uml_video_hardware_tests)
+    foreach(_test IN LISTS ARGN)
+        if(NOT TEST "${_test}")
+            message(FATAL_ERROR "uml_video_hardware_tests: no test ${_test} in this directory")
+        endif()
+        get_test_property("${_test}" TIMEOUT _timeout)
+        if(NOT _timeout)
+            set(_timeout "${UML_UNIT_TEST_DEFAULT_TIMEOUT}")
+        endif()
+        math(EXPR _timeout "${_timeout} + ${UML_VIDEO_HARDWARE_LOCK_WAIT_SECONDS}")
+        set_tests_properties(
+            "${_test}"
+            PROPERTIES RESOURCE_LOCK video-encoder-hardware TIMEOUT "${_timeout}"
+        )
+        set_property(
+            TEST "${_test}"
+            APPEND
+            PROPERTY
+                ENVIRONMENT
+                    "UML_VIDEO_HARDWARE_LOCK_WAIT_SECONDS=${UML_VIDEO_HARDWARE_LOCK_WAIT_SECONDS}"
+        )
+    endforeach()
+endfunction()

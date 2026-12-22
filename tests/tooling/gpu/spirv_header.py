@@ -3,8 +3,9 @@
 """Compile regression shaders offline and embed them as a C++ header.
 
 Every generate_*.py beside this module names its shaders and calls generate().
-Each shader is compiled with glslc for Vulkan 1.1 from tests/unit/gpu/shaders,
-optionally rewritten and validated, and written as a constexpr word array.
+Each shader is compiled with glslc for Vulkan 1.1 (or the target environment
+it names) from tests/unit/gpu/shaders, optionally rewritten and validated, and
+written as a constexpr word array.
 """
 
 from __future__ import annotations
@@ -30,6 +31,8 @@ class Shader:
     name: str
     source: str
     flags: Sequence[str] = ()
+    # The glslc and validator target environment.
+    target_env: str = "vulkan1.1"
     # Edits the compiled words in place before validation and embedding.
     rewrite: Callable[[list[int]], None] | None = None
 
@@ -70,7 +73,7 @@ def generate(
             subprocess.run(
                 [
                     options.glslc,
-                    "--target-env=vulkan1.1",
+                    f"--target-env={shader.target_env}",
                     optimization,
                     *shader.flags,
                     str(SHADERS / shader.source),
@@ -86,7 +89,8 @@ def generate(
                 binary.write_bytes(struct.pack(f"<{len(words)}I", *words))
             if validator and options.spirv_val:
                 subprocess.run(
-                    [options.spirv_val, "--target-env", "vulkan1.1", str(binary)], check=True
+                    [options.spirv_val, "--target-env", shader.target_env, str(binary)],
+                    check=True,
                 )
             output.append(f"constexpr std::array<uint32_t, {len(words)}> {shader.name}{{")
             for start in range(0, len(words), 6):

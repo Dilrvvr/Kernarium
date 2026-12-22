@@ -747,7 +747,9 @@ enum class Admission : std::uint8_t { admitted, inputRefused, formatRefused, vid
 
 // A running stream changes size or rate: the durations first, then the video
 // output's size; a refusal puts the device's timing back as `snapshotTiming` took
-// it before `setDurations` ran (the device's own values, as for AdmitSteps).
+// it before `setDurations` ran (the device's own values, as for AdmitSteps). A
+// change that has a size is made inside one configuration of the session (`begin`,
+// `commit`); a rate alone is not, and the session's capture runs on.
 struct ResizeSteps {
     std::function<void()> begin;
     std::function<void()> commit;
@@ -787,6 +789,16 @@ struct StreamCache {
     // they were not known, and the settings written before are to be written again.
     bool timingWritten() noexcept;
 };
+
+// Whether an admission writes the settings the camera was applied before once more, though they compare equal to the ones
+// to be applied: the device may have lost them. It was moved to another format, its durations were written again after a
+// restore that was refused (`timingStale`), or its input was added to the session anew (`inputAdded`: a stream that was
+// stopped and is started again, a still that takes the camera back into the session). A camera nothing was applied to
+// has nothing to write.
+[[nodiscard]] constexpr bool settingsWrittenAgain(bool applied, bool formatChanged, bool timingStale, bool inputAdded) noexcept
+{
+    return applied && (formatChanged || timingStale || inputAdded);
+}
 
 // Applies a camera's settings: the stabilization wish is noted and `stabilize` runs first, whatever the other settings
 // are, and `write` puts the other settings unless they may be left (`unchanged`: they are the ones applied; see

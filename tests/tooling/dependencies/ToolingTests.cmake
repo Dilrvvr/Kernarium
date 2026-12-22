@@ -86,12 +86,19 @@ uml_add_tooling_test(
 )
 set_tests_properties(dependency-ios-x86-builder PROPERTIES SKIP_RETURN_CODE 77)
 
-uml_add_tooling_test(
-    NAME dependency-ios-x86-prefix-verifier
-    COMMAND ${PROJECT_SOURCE_DIR}/tests/tooling/dependencies/test_verify_ios_x86_prefix.sh
-    LABELS dependency
-    TIMEOUT 120
-)
+# Each shard runs every COUNTth check of the script (--shard INDEX/COUNT).
+set(_ios_x86_prefix_verifier_shards 4)
+math(EXPR _ios_x86_prefix_verifier_last "${_ios_x86_prefix_verifier_shards} - 1")
+foreach(_shard RANGE ${_ios_x86_prefix_verifier_last})
+    math(EXPR _number "${_shard} + 1")
+    uml_add_tooling_test(
+        NAME dependency-ios-x86-prefix-verifier-shard${_number}
+        COMMAND ${PROJECT_SOURCE_DIR}/tests/tooling/dependencies/test_verify_ios_x86_prefix.sh
+            --shard ${_shard}/${_ios_x86_prefix_verifier_shards}
+        LABELS dependency
+        TIMEOUT 120
+    )
+endforeach()
 
 uml_add_tooling_test(
     NAME dependency-kernel-host-tools-prefix-verifier
@@ -149,10 +156,10 @@ uml_add_tooling_test(
     TIMEOUT 60
 )
 
-uml_add_tooling_test(
+uml_add_tooling_shards(
     NAME dependency-kosmickrisp-spirv
-    COMMAND ${Python3_EXECUTABLE}
-        ${PROJECT_SOURCE_DIR}/tests/tooling/dependencies/test_kosmickrisp_spirv.py
+    SCRIPT ${PROJECT_SOURCE_DIR}/tests/tooling/dependencies/test_kosmickrisp_spirv.py
+    COUNT 2
     LABELS dependency gpu
     TIMEOUT 60
 )

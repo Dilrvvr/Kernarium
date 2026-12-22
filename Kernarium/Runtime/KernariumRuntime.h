@@ -18,8 +18,13 @@
  * 60 adds the x86-64 guest flavour; 61 adds the image boot request's
  * fields to the boot request; 62 adds set_memory_planning_limit at the
  * end of the table; 63 adds port forwarding; 64 adds the image data layout
- * to the boot request; 65 adds the image data layout mismatch result. */
-#define KERNARIUM_RUNTIME_API_VERSION 65U
+ * to the boot request; 65 adds the image data layout mismatch result;
+ * 66 adds capture_guest_frame at the end of the table; 67 adds
+ * KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC to the Android host options; 68
+ * adds android_language at the end of the boot request; 69 adds
+ * KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR to the Android host options;
+ * 70 adds settle_for_termination at the end of the table. */
+#define KERNARIUM_RUNTIME_API_VERSION 70U
 
 #if defined(__OBJC__)
 @class MTKView;
@@ -102,12 +107,6 @@ enum {
      * the display and the guest are what they have always been. The
      * statistics' display_refresh_hz says what the run was granted. */
     KERNARIUM_RUNTIME_ANDROID_HOST_HIGH_REFRESH = 1u << 3,
-    /* The application serves the guest a Bluetooth Low Energy controller
-     * (runtime API 48): it is the application's own, which the runtime neither
-     * starts nor reaches. The guest then declares Bluetooth Low Energy and runs
-     * its Bluetooth stack against that controller; without the bit it declares
-     * neither and starts no Bluetooth at all, as an image that has none does. */
-    KERNARIUM_RUNTIME_ANDROID_HOST_BLUETOOTH = 1u << 4,
     /* The application copies text between the guest's clipboard and the
      * device's (runtime API 59): it is the application's own, which the runtime
      * neither starts nor reaches. The guest's image then starts its clipboard
@@ -115,6 +114,27 @@ enum {
      * without the bit it starts neither, as an image that has none does. The
      * bit is the run's: every boot of a run states it alike. */
     KERNARIUM_RUNTIME_ANDROID_HOST_CLIPBOARD = 1u << 5,
+    /* The application approves the guest's fingerprint sensor with the
+     * device's own Face ID or Touch ID (runtime API 67): it is the
+     * application's own, which the runtime neither starts nor reaches. The
+     * guest then runs the sensor, which waits for the application on a vsock
+     * port, and offers fingerprint settings; without the bit it has no sensor,
+     * as an image that has none. The bit goes with the SKU of the haptics
+     * feature as one argument, and is the run's: every boot but a recovery one
+     * states it (Android's recovery has no fingerprint sensor), and the normal
+     * boot after it states it again. */
+    KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC = 1u << 6,
+    /* The application asks for wide colour (runtime API 69): the run's display
+     * states the Display P3 gamut and offers the 10-bit scanout, and the
+     * guest then composes in Display P3 at ten bits. The runtime decides once
+     * at the start, against the boot view's own screen (a Display P3 gamut)
+     * and the host (never the iOS Simulator); refused, or without the bit,
+     * the display and the guest are what they have always been, and the run's
+     * log says why. The bit is the run's, and each boot's mark says whether
+     * that boot has it: every boot but a recovery one states it (Android's
+     * recovery draws none), as for the fingerprint sensor, so a run that
+     * starts in recovery has it once it reboots to Android. */
+    KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR = 1u << 7,
 };
 
 /* What the camera does for an Android guest this run (runtime API 37), the
@@ -252,11 +272,9 @@ enum {
  * or a measurement wants. An Android guest otherwise has an identity of its
  * own: the runtime keeps a random serial number and a random eth0 address in
  * identity.json beside the data disk, made at the first start of a data disk
- * (and of an installation that has none), and gives them to the guest; the
- * file beside it, identity.json.bluetooth, keeps the Bluetooth address and salt
- * that the application's controller reads (runtime API 48), which no request
- * states and no guest argument carries. A request that states either value gets that one value, and the
- * file is neither read nor written. The other stays what the release and the
+ * (and of an installation that has none), and gives them to the guest. A
+ * request that states either value gets that one value, and the file is
+ * neither read nor written. The other stays what the release and the
  * user network have without an identity: a request that states only the address
  * gets the release's own fallback serial number, and one that states only the
  * serial number gets the user network's default eth0 address. The serial is 6 through 20 characters of A-Z a-z
@@ -313,6 +331,21 @@ enum {
  * value; set_android_display_edges gives the boots of a restart theirs. A
  * recovery boot carries none, and a Linux guest ignores the field.
  *
+ * android_language (runtime API 68) is the language a new Android guest's Setup
+ * Wizard starts in: the tag Android itself stores when a person chooses the
+ * language in the wizard (for example en-US, zh-Hans-CN, ja), or null for none.
+ * It is a language of two or three lowercase letters, optionally followed by a
+ * script of four letters, the first a capital, and a region of two capital
+ * letters or three digits, each after a hyphen, in at most 12 characters
+ * (android_language.hpp states the form). The runtime reads it only from a
+ * request whose struct_size covers it, passes a valid tag as
+ * androidboot.kernarium.language to every boot of the run but a recovery boot,
+ * and drops anything else with a line on stderr: a language never fails a boot.
+ * The caller gives it only for a guest that has not finished its first start,
+ * and the guest takes it only while it has never run Android and holds no
+ * language of its own (android/lineage-24/README.md, "Language"); an Android
+ * that has been set up is never changed by it. A Linux guest ignores it.
+ *
  * stylus (runtime API 58) asks for the guest's stylus, a direct tablet device
  * that send_stylus feeds (darwin/device/input/README.md): a nonzero value adds
  * the device after every other device of every boot of the run, in either guest
@@ -356,6 +389,7 @@ typedef struct kernarium_runtime_boot {
     uint32_t data_gib;
     const char* seed_path;
     uint32_t data_layout;
+    const char* android_language;
 } kernarium_runtime_boot;
 
 /* The value of kernarium_runtime_boot.use_jit. */
@@ -686,6 +720,18 @@ typedef int (*kernarium_runtime_hold_gpu_when_idle_function)(
     uint32_t quiet_ms,
     uint32_t limit_ms,
     kernarium_runtime_gpu_idle_hold* report);
+/* Settles the host's GPU and video work for a process the system is about to
+ * end (the application's termination notification), after the guest has been
+ * quiesced: the guest's Venus queues stop taking work and finish what they
+ * hold, the GPU service holds its requests, the presentation's frames leave
+ * the GPU and the video encoder discovery stops, all within `bound_ms` (limited
+ * to 100 to 5000 ms) as the process's other ends that unwind nothing do. It
+ * runs once for the process; a later call finds nothing to do.
+ *
+ * Returns 1 when every device settled within the bound, 0 when the bound ran
+ * out or a drain was already under way, and -1 when the drain's thread could
+ * not start (nothing was waited for). The call waits on the caller's thread. */
+typedef int (*kernarium_runtime_settle_for_termination_function)(int bound_ms);
 /* Whether the guest's display is on: 1 while it has its primary scanout, 0
  * while it has none, as an Android screen that is off has not, and -1 when no
  * guest is running or its GPU has not started. A request the guest sent behind
@@ -696,7 +742,15 @@ typedef int (*kernarium_runtime_guest_display_active_function)(void);
  * IOSurface-backed 32BGRA buffer from a pool, turned the way the user turned
  * the display, no wider than the width asked for. The buffer is borrowed for
  * the call; a receiver that keeps it retains it. It runs on a runtime thread
- * and must return promptly. */
+ * and must return promptly.
+ *
+ * An sRGB frame carries no colour attachment. A frame the guest describes as
+ * Display P3 carries the colour space (kCVImageBufferCGColorSpaceKey), the
+ * primaries (kCVImageBufferColorPrimariesKey, P3 D65) and the transfer function
+ * (kCVImageBufferTransferFunctionKey, sRGB). A receiver that makes a format
+ * description of a buffer, as an AVSampleBufferDisplayLayer needs, makes it
+ * again when those values differ from the buffer the description was made from:
+ * CoreMedia refuses a sample whose buffer does not match its description. */
 typedef void (*kernarium_runtime_frame_sink)(void* context, void* pixel_buffer);
 /* Mirrors the guest's display to `sink`, for a view of it that the
  * application shows while its own window cannot, such as Picture in Picture.
@@ -1512,9 +1566,13 @@ typedef int (*kernarium_runtime_set_audio_background_function)(int mode);
  * guest's periods keep completing at the rate the output would have kept, and
  * the engine starts again, off the sound thread, at the first period that is
  * not silent and when the level goes off, the mode leaves media, or the host
- * holds the guest. Nothing else the output does depends on it, and the output
- * on macOS never rests. The application clears it when the media session plays,
- * ends or is gone, and when the guest is quiesced. */
+ * holds the guest. While the mode is media and the level is on, an output on
+ * iOS whose media the cushion holds (KERNARIUM_RUNTIME_AUDIO_CUSHION_HOLD)
+ * pauses its engine too, without waiting for silence: it keeps what it holds,
+ * completing none of it, and starts the engine again, off the sound thread,
+ * when the hold ends. Nothing else the output does depends on the level, and
+ * the output on macOS does neither. The application clears it when the media
+ * session plays, ends or is gone, and when the guest is quiesced. */
 typedef int (*kernarium_runtime_set_audio_media_paused_function)(int paused);
 
 /* The longest media cushion the output accepts, in milliseconds. */
@@ -1669,6 +1727,86 @@ typedef int (*kernarium_runtime_port_forward_states_function)(
     kernarium_runtime_port_forward_state* states, size_t capacity);
 typedef int (*kernarium_runtime_check_port_forwards_function)(void);
 
+/* A picture of the guest's display, as a PNG file tagged with the encoding of
+ * its codes. KERNARIUM_RUNTIME_CAPTURE_SCANOUT is the guest's own frame at its
+ * own size and way up. KERNARIUM_RUNTIME_CAPTURE_PRESENTED is the picture the
+ * display view shows: its size is the view's drawable, its rotation, bars and
+ * aspect fit are the view's, and its codes are the ones on the glass. */
+enum {
+    KERNARIUM_RUNTIME_CAPTURE_SCANOUT = 0,
+    KERNARIUM_RUNTIME_CAPTURE_PRESENTED = 1,
+};
+
+enum {
+    KERNARIUM_RUNTIME_CAPTURE_OK = 0,
+    /* No guest runs, or its display has not started. */
+    KERNARIUM_RUNTIME_CAPTURE_NO_GUEST = 1,
+    /* The display holds no frame of the guest's to read. */
+    KERNARIUM_RUNTIME_CAPTURE_NO_FRAME = 2,
+    /* A presented capture while the display view is in no window, hidden, or
+     * has no drawable, or on a display with no view. */
+    KERNARIUM_RUNTIME_CAPTURE_NOT_ON_SCREEN = 3,
+    /* The frame's encoding is not one the capture writes without changing a
+     * code. */
+    KERNARIUM_RUNTIME_CAPTURE_UNSUPPORTED_ENCODING = 4,
+    /* Another capture has not finished. */
+    KERNARIUM_RUNTIME_CAPTURE_BUSY = 5,
+    KERNARIUM_RUNTIME_CAPTURE_FAILED = 6,
+    /* The guest's GPU is held, as it is for the application's time in the
+     * background: no GPU work was begun. */
+    KERNARIUM_RUNTIME_CAPTURE_GPU_HELD = 7,
+};
+
+enum {
+    KERNARIUM_RUNTIME_CAPTURE_PRIMARIES_SRGB = 0,
+    KERNARIUM_RUNTIME_CAPTURE_PRIMARIES_DISPLAY_P3 = 1,
+    KERNARIUM_RUNTIME_CAPTURE_PRIMARIES_BT2020 = 2,
+};
+
+enum {
+    KERNARIUM_RUNTIME_CAPTURE_TRANSFER_SRGB = 0,
+    KERNARIUM_RUNTIME_CAPTURE_TRANSFER_PQ = 1,
+    KERNARIUM_RUNTIME_CAPTURE_TRANSFER_HLG = 2,
+};
+
+/* What a capture was. `png` holds the file and is valid only during the
+ * callback, and only for KERNARIUM_RUNTIME_CAPTURE_OK; `width` and `height` are
+ * the picture's pixels. The encoding fields state the codes in the file: the
+ * primaries, the transfer function and the bits of each colour code. */
+typedef struct kernarium_runtime_capture {
+    uint32_t struct_size;
+    uint32_t status;
+    uint32_t geometry;
+    uint32_t primaries;
+    uint32_t transfer;
+    uint32_t bit_depth;
+    uint32_t width;
+    uint32_t height;
+    const uint8_t* png;
+    size_t png_size;
+} kernarium_runtime_capture;
+
+typedef void (*kernarium_runtime_capture_callback)(
+    void* context, const kernarium_runtime_capture* capture);
+
+/* Runtime API 66. Starts a capture and returns 0, or -EINVAL for a null
+ * callback or a geometry this API does not name, in which case nothing runs.
+ * The callback then runs exactly once, on a runtime thread, never on the
+ * calling thread inside this function, with the capture or the reason it was
+ * not made. It may begin on its own thread before this function has returned
+ * to the caller, so the context is complete before the call. A capture that
+ * nothing completes within fifteen seconds is completed as
+ * KERNARIUM_RUNTIME_CAPTURE_FAILED. Only one capture runs at a time; another
+ * made meanwhile completes as KERNARIUM_RUNTIME_CAPTURE_BUSY. While the
+ * guest's GPU is held, or when it is held before the capture's GPU work
+ * begins, the capture completes as KERNARIUM_RUNTIME_CAPTURE_GPU_HELD.
+ * This function never waits for the runtime's locks, the guest's GPU or the
+ * display: it only queues the capture, so the main thread may call it. */
+typedef int (*kernarium_runtime_capture_guest_frame_function)(
+    uint32_t geometry,
+    kernarium_runtime_capture_callback callback,
+    void* context);
+
 /* The application resolves only this versioned getter after loading exactly
  * one runtime framework. The table is immutable and remains valid until
  * process exit. The selected framework owns one host runtime and its
@@ -1743,6 +1881,8 @@ typedef struct kernarium_runtime_api {
     kernarium_runtime_enable_port_forwarding_function enable_port_forwarding;
     kernarium_runtime_port_forward_states_function port_forward_states;
     kernarium_runtime_check_port_forwards_function check_port_forwards;
+    kernarium_runtime_capture_guest_frame_function capture_guest_frame;
+    kernarium_runtime_settle_for_termination_function settle_for_termination;
 } kernarium_runtime_api;
 
 #if defined(__GNUC__)

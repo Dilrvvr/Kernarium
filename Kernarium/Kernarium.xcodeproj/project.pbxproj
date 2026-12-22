@@ -200,6 +200,7 @@
 				A10000000000000000000020 /* Embed Frameworks */,
 				A10000000000000000000040 /* Embed KosmicKrisp (device only) */,
 				A10000000000000000000042 /* Embed Lavapipe (Simulator only) */,
+				A10000000000000000000044 /* Check embedded artifacts */,
 				A10000000000000000000043 /* Check no FEXCore */,
 			);
 			buildRules = (
@@ -452,6 +453,25 @@
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
 			shellScript = "case \"$CONFIGURATION\" in Release) ;; *) exit 0 ;; esac\n[ \"$ACTION\" = install ] || exit 0\n/usr/bin/env python3 -B \"$SRCROOT/../scripts/check-no-fexcore.py\" \"$TARGET_BUILD_DIR/$WRAPPER_NAME\" &&\n/usr/bin/env python3 -B \"$SRCROOT/../scripts/check-no-x86-engine.py\" \"$TARGET_BUILD_DIR/$WRAPPER_NAME\"\n";
+		};
+		A10000000000000000000044 /* Check embedded artifacts */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Check embedded artifacts";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "case \"$CONFIGURATION\" in Release) ;; *) exit 0 ;; esac\n[ \"$ACTION\" = install ] || exit 0\n/usr/bin/env python3 -B \"$SRCROOT/../scripts/check-embedded-artifacts.py\" --app \"$TARGET_BUILD_DIR/$WRAPPER_NAME\" --kernel arm64 --kernel android\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 

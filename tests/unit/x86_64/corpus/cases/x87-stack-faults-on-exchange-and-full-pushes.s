@@ -80,5 +80,6 @@ _start:
 	movzwl 0x20000080, %eax
 	movzwl 0x20000082, %esp
 	hlt
+uml_corpus_text_end:
 unmask_invalid:
 	.short 0x037e

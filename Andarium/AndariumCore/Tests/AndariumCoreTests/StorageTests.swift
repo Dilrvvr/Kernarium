@@ -26,9 +26,87 @@ private func makeStorage(release: ReleaseIdentity = releaseIdentity()) throws ->
     return (storage, root)
 }
 
+/// A count a `@Sendable` closure advances and a test reads.
+private final class LockedCount: @unchecked Sendable {
+    private let lock = NSLock()
+    private var counted = 0
+    var count: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return counted
+    }
+    func next() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        counted += 1
+        return counted
+    }
+}
+
+/// A flag a `@Sendable` closure reads and a test sets.
+private final class LockedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var raised = false
+    var value: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return raised
+    }
+    func set() {
+        lock.lock()
+        raised = true
+        lock.unlock()
+    }
+}
+
 private let host = HostDevice(
     name: "iPad", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]), freeStorageBytes: 40_000_000_000
 )
+
+struct SpeechDefaultSetUpTests {
+    private struct Refused: Error {}
+
+    /// The guest `storage` set up, taken to the start that makes its data disk.
+    private func start(_ guest: Guest, _ storage: TwoDiskStorage) async throws -> InstanceFiles {
+        try await storage.prepareStart(guest, progress: { _ in })
+        return InstanceFiles(directory: storage.locations.directory)
+    }
+
+    @Test func aGuestThatIsSetUpOwesItsDefaultSpeechEngineAtItsFirstStart() async throws {
+        let (storage, root) = try makeStorage()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let guest = try await storage.create(Guest.fresh(on: host))
+        #expect(InstanceFiles(directory: storage.locations.directory).speechDefaultPending)
+        #expect(try await start(guest, storage).speechDefaultPending)
+    }
+
+    @Test func aGuestAnEarlierVersionSetUpOwesNoneAtItsFirstStart() async throws {
+        let (storage, root) = try makeStorage()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let guest = try await storage.create(Guest.fresh(on: host))
+        // As an earlier version's Set Up leaves it.
+        let files = InstanceFiles(directory: storage.locations.directory)
+        try FileManager.default.removeItem(at: files.speechDefault)
+        #expect(try await !start(guest, storage).speechDefaultPending)
+    }
+
+    @Test func aMarkerThatCannotBeWrittenAtSetUpIsNotTriedAgain() async throws {
+        let (made, root) = try makeStorage()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var full = SnapshotFileOperations.live
+        let write = full.write
+        full.write = { data, file in
+            if file.lastPathComponent == InstanceFiles.speechDefaultMarker { throw Refused() }
+            try write(data, file)
+        }
+        let storage = TwoDiskStorage(
+            locations: made.locations, release: releaseIdentity(), releaseDirectory: made.releaseDirectory,
+            snapshotIO: full)
+        let guest = try await storage.create(Guest.fresh(on: host))
+        #expect(!InstanceFiles(directory: storage.locations.directory).speechDefaultPending)
+        #expect(try await !start(guest, storage).speechDefaultPending)
+    }
+}
 
 /// Set up never replaces files the rules would not let a new guest replace
 /// when an unsigned proof is involved: a guest whose settings file is missing
@@ -263,10 +341,112 @@ struct StorageTests {
         #expect(next.cores == host.processorCount)
     }
 
-    /// The serial number and eth0 address the runtime keeps beside the data disk,
-    /// and the Bluetooth address and salt it keeps in the file beside those,
+    // MARK: An erase that is cut short leaves no consent behind
+
+    @Test func anEraseThatIsCutShortAfterItBeganLeavesNoOnSwitchForTheNextAndroid() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("andarium-core-tests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var io = SnapshotFileOperations.live
+        let cut = LockedFlag()
+        io.remove = { url in
+            if cut.value { throw POSIXError(.EIO) }
+            try FileManager.default.removeItem(at: url)
+        }
+        let storage = TwoDiskStorage(
+            locations: GuestLocations(directory: root.appendingPathComponent("Guest")),
+            release: releaseIdentity(), releaseDirectory: root.appendingPathComponent("andarium-system"),
+            snapshotIO: io)
+        var guest = Guest.fresh(on: host)
+        guest.faceID = true
+        _ = try await storage.create(guest)
+        try Data(repeating: 1, count: 4096).write(to: storage.locations.data)
+        cut.set()
+        await #expect(throws: (any Error).self) { try await storage.erase() }
+        // The settings are what the next launch loads: the old guest's switch is off in them.
+        #expect(try storage.load()?.faceID == false)
+    }
+
+    /// A guest with the Face ID switch on, its data and a snapshot, in a storage whose listings and removals
+    /// the test can cut.
+    private func faceIDGuest(
+        io: SnapshotFileOperations = .live
+    ) async throws -> (storage: TwoDiskStorage, root: URL) {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("andarium-core-tests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let storage = TwoDiskStorage(
+            locations: GuestLocations(directory: root.appendingPathComponent("Guest")),
+            release: releaseIdentity(), releaseDirectory: root.appendingPathComponent("andarium-system"),
+            snapshotIO: io)
+        var guest = Guest.fresh(on: host)
+        guest.faceID = true
+        _ = try await storage.create(guest)
+        try Data(repeating: 1, count: 4096).write(to: storage.locations.data)
+        return (storage, root)
+    }
+
+    @Test func anEraseWhoseSecondListingFailsAfterTheDataWentHasTheSwitchOffOnDisk() async throws {
+        let listings = LockedCount()
+        let erasing = LockedFlag()
+        var io = SnapshotFileOperations.live
+        io.list = { url in
+            // The listing of the data's removal passes, the one of the first release's images fails.
+            if erasing.value, listings.next() == 2 { throw POSIXError(.EIO) }
+            return try FileManager.default.contentsOfDirectory(atPath: url.path)
+        }
+        let (storage, root) = try await faceIDGuest(io: io)
+        defer { try? FileManager.default.removeItem(at: root) }
+        erasing.set()
+        await #expect(throws: (any Error).self) { try await storage.erase() }
+        #expect(listings.count == 2, "the erase reached its second listing")
+        #expect(!FileManager.default.fileExists(atPath: storage.locations.data.path), "the data went")
+        // What the next launch (or a start) loads has the consent withdrawn.
+        #expect(try storage.load()?.faceID == false)
+    }
+
+    @Test func anEraseWhoseSettingsCannotBeReadRemovesNothing() async throws {
+        let (storage, root) = try await faceIDGuest()
+        let settings = storage.locations.settings
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: settings.path)
+            try? FileManager.default.removeItem(at: root)
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: settings.path)
+        await #expect(throws: (any Error).self) { try await storage.erase() }
+        // Consent that cannot be seen is not consent that was withdrawn: no data went, and the guest is whole.
+        #expect(FileManager.default.fileExists(atPath: storage.locations.data.path))
+        #expect(FileManager.default.fileExists(atPath: storage.locations.instance.path))
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: settings.path)
+        #expect(try storage.load()?.faceID == true)
+    }
+
+    @Test func settingsThatCannotBeDecodedAreErasedLikeAnyOther() async throws {
+        let (storage, root) = try await faceIDGuest()
+        defer { try? FileManager.default.removeItem(at: root) }
+        // A guest of an earlier layout holds no choice that anything loads now.
+        try Data("{ not a guest".utf8).write(to: storage.locations.settings)
+        try await storage.erase()
+        #expect(!FileManager.default.fileExists(atPath: storage.locations.settings.path))
+        #expect(!FileManager.default.fileExists(atPath: storage.locations.data.path))
+    }
+
+    @Test func theWithdrawalAloneTurnsTheSwitchOffAndTouchesNothingElse() async throws {
+        let (storage, root) = try await faceIDGuest()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try storage.withdrawFaceID()
+        #expect(try storage.load()?.faceID == false)
+        #expect(FileManager.default.fileExists(atPath: storage.locations.data.path))
+        // Again, and where there is no file at all, it is the same.
+        try storage.withdrawFaceID()
+        try await storage.erase()
+        try storage.withdrawFaceID()
+    }
+
+    /// The serial number and eth0 address the runtime keeps beside the data disk
     /// belong to the installation: a start, a resize and a clean shutdown leave
-    /// them, and an erase deletes them, and what a cut-short write of either
+    /// them, and an erase deletes them, and what a cut-short write of them
     /// left, so that the next installation has values of its own (the content is
     /// synthetic).
     @Test func theInstallationIdentityLastsUntilTheGuestIsErased() async throws {
@@ -274,20 +454,14 @@ struct StorageTests {
         defer { try? FileManager.default.removeItem(at: root) }
         var guest = try await storage.create(Guest.fresh(on: host))
         let content = Data(#"{"ethernet_mac": "02:aa:bb:cc:dd:ee", "schema": 1, "serialno": "0123456789abcdef"}"#.utf8)
-        let bluetoothContent = Data(
-            (#"{"bluetooth_address": "0a:51:62:73:84:95", "bluetooth_salt": ""#
-                + String(repeating: "ab", count: 32)
-                + #"", "schema": 1, "serialno": "0123456789abcdef"}"#).utf8)
         let directory = storage.locations.directory
         let identity = directory.appendingPathComponent(InstanceFiles.identityFile)
-        let bluetooth = directory.appendingPathComponent(InstanceFiles.bluetoothFile)
         let leftovers = [
             directory.appendingPathComponent(InstanceFiles.identityFile + ".tmp-77"),
-            directory.appendingPathComponent(InstanceFiles.bluetoothFile + ".tmp-78-0a1b2c3d"),
+            directory.appendingPathComponent(InstanceFiles.identityFile + ".tmp-78-0a1b2c3d"),
         ]
         try Data(repeating: 1, count: 4096).write(to: storage.locations.data)
         try content.write(to: identity)
-        try bluetoothContent.write(to: bluetooth)
 
         try await storage.prepareStart(guest)
         guest.pendingCapacityGiB = guest.effectiveCapacityGiB + 8
@@ -295,11 +469,10 @@ struct StorageTests {
         try storage.bootCompleted()
         try storage.completeRun()
         #expect(try Data(contentsOf: identity) == content)
-        #expect(try Data(contentsOf: bluetooth) == bluetoothContent)
 
         for leftover in leftovers { try Data("half".utf8).write(to: leftover) }
         try await storage.erase()
-        for gone in [identity, bluetooth] + leftovers {
+        for gone in [identity] + leftovers {
             #expect(!FileManager.default.fileExists(atPath: gone.path), "\(gone.lastPathComponent)")
         }
     }
@@ -313,8 +486,8 @@ struct StorageTests {
         _ = try await storage.create(Guest.fresh(on: host))
         let directory = storage.locations.directory
         let links = [
-            directory.appendingPathComponent(InstanceFiles.bluetoothFile),
-            directory.appendingPathComponent(InstanceFiles.bluetoothFile + ".tmp-5-0a1b2c3d"),
+            directory.appendingPathComponent(InstanceFiles.identityFile),
+            directory.appendingPathComponent(InstanceFiles.identityFile + ".tmp-5-0a1b2c3d"),
             directory.appendingPathComponent(InstanceFiles.identityFile + ".tmp-6"),
         ]
         for link in links {

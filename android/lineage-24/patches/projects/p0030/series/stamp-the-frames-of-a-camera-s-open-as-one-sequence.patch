@@ -1,0 +1,196 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 14:07:17 +0900
+Subject: [PATCH] stamp the frames of a camera's open as one sequence
+
+A reconfiguration (every createCaptureSession of an application) destroys the
+pipelines and builds them again, and the new pipeline makes a new frame source.
+The offset of the frame stamps to CLOCK_BOOTTIME that the first source measured
+was lost with it and measured again, a little differently each time, so the
+stamps of one opened camera stepped by a few hundred microseconds at each
+reconfiguration. And the stamps went back or tied where a frame is older than
+the one the guest was given before it: a real frame after a stand-in, a video
+frame after a still.
+
+The opened session already outlives its sources (SessionHealth,
+camera_session.hpp). It now holds the camera's SensorClock, which every stream
+of the open stamps with (camera_clock.hpp): the offset is the first frame's, the
+best of several samples, and moves forward only when a frame's own reading says
+the guest slept (the monotonic clock stops while the boot-time clock, which the
+audio reads, does not); and a stamp is later than every stamp before it.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ devices/EmulatedCamera/hwl/V4l2FrameSource.cpp | 13 +++++++++++--
+ devices/EmulatedCamera/hwl/V4l2FrameSource.h   | 10 ++++++++--
+ devices/EmulatedCamera/hwl/V4l2Stream.cpp      |  6 +++++-
+ devices/EmulatedCamera/hwl/V4l2Stream.h        |  5 +++--
+ devices/EmulatedCamera/hwl/V4l2Utils.cpp       | 14 +++++++++-----
+ devices/EmulatedCamera/hwl/V4l2Utils.h         |  7 +++++--
+ 6 files changed, 41 insertions(+), 14 deletions(-)
+
+diff --git a/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp b/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
+index d6b3e0a7959db45d363836410801207143476616..59d826da17c47a96b243cf4572e40f82415a751c 100644
+--- a/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
++++ b/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
+@@ -153,7 +153,6 @@ std::unique_ptr<V4l2FrameSource> V4l2FrameSource::Create(const LogicalCharacteri
+   camera.sizes = andarium::camera::derive_sizes(nodes.formats);
+   camera.buffers = kStreamSlots;
+   camera.use_dmabuf = property_get_bool("vendor.camera.v4l2.dmabuf", true);
+-  camera.boottime_offset = v4l2cam::BoottimeOffset();
+ 
+   camera.control_fd.reset(open(nodes.capture_path.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC));
+   if (!camera.control_fd.valid()) {
+@@ -167,6 +166,16 @@ std::unique_ptr<V4l2FrameSource> V4l2FrameSource::Create(const LogicalCharacteri
+   return source;
+ }
+ 
++void V4l2FrameSource::TakeSessionMemory() {
++  if (health_ == nullptr) {
++    return;
++  }
++  for (auto& entry : cameras_) {
++    Camera& camera = entry.second;
++    camera.clock = health_->clock();
++  }
++}
++
+ V4l2FrameSource::~V4l2FrameSource() {
+   pending_.clear();
+   cameras_.clear();
+@@ -265,7 +274,7 @@ V4l2Stream* V4l2FrameSource::StreamFor(Camera* camera, const StreamKey& key) {
+   params.buffers = camera->buffers;
+   const bool refused = camera->dmabuf_refusals.refused(key);
+   params.try_dmabuf = camera->use_dmabuf && !key.derived && !refused;
+-  params.boottime_offset = camera->boottime_offset;
++  params.clock = camera->clock;
+   auto stream = V4l2Stream::Create(params);
+   if (stream == nullptr) {
+     return nullptr;
+diff --git a/devices/EmulatedCamera/hwl/V4l2FrameSource.h b/devices/EmulatedCamera/hwl/V4l2FrameSource.h
+index a396edff80720893606851536c32915a5c1b839c..c872129fa534742c54ff546b3c4abd013cdb31e5 100644
+--- a/devices/EmulatedCamera/hwl/V4l2FrameSource.h
++++ b/devices/EmulatedCamera/hwl/V4l2FrameSource.h
+@@ -70,6 +70,7 @@ class V4l2FrameSource : public IFrameSource {
+   }
+   void SetSessionHealth(std::shared_ptr<andarium::camera::SessionHealth> health) override {
+     health_ = std::move(health);
++    TakeSessionMemory();
+   }
+   status_t ProduceBlob(uint32_t camera_id, const SensorSettings& settings,
+                        SensorBuffer* buffer, HalCameraMetadata* result_metadata,
+@@ -151,8 +152,9 @@ class V4l2FrameSource : public IFrameSource {
+     // its frames from then on, and the camera's other streams keep sharing theirs.
+     // A new source (a reconfiguration) tries again.
+     andarium::camera::DmabufRefusals<StreamKey> dmabuf_refusals;
+-    // CLOCK_BOOTTIME less CLOCK_MONOTONIC, the same for every stream of the camera.
+-    nsecs_t boottime_offset = 0;
++    // The stamps of the camera's frames, one sequence for every stream of the camera (SensorClock). The opened
++    // session's, once it is given (SetSessionHealth), so that a reconfiguration continues it.
++    std::shared_ptr<andarium::camera::SensorClock> clock = std::make_shared<andarium::camera::SensorClock>();
+     // The sizes the camera serves, with how each is made.
+     andarium::camera::StreamSizes sizes;
+     // The host ended the camera's video and the session goes on: its video streams are to be closed.
+@@ -169,6 +171,10 @@ class V4l2FrameSource : public IFrameSource {
+ 
+   V4l2FrameSource() = default;
+ 
++  // What the opened session learned of its cameras before this source (a reconfiguration makes a new
++  // source): the stamps of their frames.
++  void TakeSessionMemory();
++
+   static Route RouteOf(const Camera& camera, const SensorBuffer& buffer);
+   v4l2cam::V4l2Stream* StreamFor(Camera* camera, const StreamKey& key);
+   void CloseIdleStreams(Camera* camera, const std::set<StreamKey>& used);
+diff --git a/devices/EmulatedCamera/hwl/V4l2Stream.cpp b/devices/EmulatedCamera/hwl/V4l2Stream.cpp
+index 5ac642a133951fb12c94782ffa2067c0531d6ae0..340f12cc9abe370ee152e9704831dfd853966794 100644
+--- a/devices/EmulatedCamera/hwl/V4l2Stream.cpp
++++ b/devices/EmulatedCamera/hwl/V4l2Stream.cpp
+@@ -41,6 +41,9 @@ constexpr size_t kMetaRecordsKept = 64;
+ 
+ std::unique_ptr<V4l2Stream> V4l2Stream::Create(const Params& params) {
+   std::unique_ptr<V4l2Stream> stream(new V4l2Stream(params));
++  if (stream->params_.clock == nullptr) {
++    stream->params_.clock = std::make_shared<andarium::camera::SensorClock>();
++  }
+   if (stream->Initialize() != OK) {
+     return nullptr;
+   }
+@@ -257,9 +260,10 @@ status_t V4l2Stream::DequeueLocked() {
+   slot.queued = false;
+   slot.done = true;
+   slot.completion.sequence = buffer.sequence;
+-  slot.completion.timestamp = BufferTimeAsBoottime(buffer.timestamp, params_.boottime_offset);
+   slot.completion.bytes_used = planes[0].bytesused;
+   slot.completion.error = (buffer.flags & V4L2_BUF_FLAG_ERROR) != 0;
++  // A buffer the host failed is discarded, so it takes no place in the sequence of stamps.
++  slot.completion.timestamp = slot.completion.error ? 0 : StampOfBuffer(buffer.timestamp, *params_.clock);
+   return OK;
+ }
+ 
+diff --git a/devices/EmulatedCamera/hwl/V4l2Stream.h b/devices/EmulatedCamera/hwl/V4l2Stream.h
+index 500153659d3c8f90483399401adec2d78f2b972c..8f232d322258bc2f2ad4ea4f109cade455dfc297 100644
+--- a/devices/EmulatedCamera/hwl/V4l2Stream.h
++++ b/devices/EmulatedCamera/hwl/V4l2Stream.h
+@@ -51,8 +51,9 @@ class V4l2Stream {
+     uint32_t fps = 0;
+     uint32_t buffers = 4;
+     bool try_dmabuf = true;
+-    // What turns a buffer's CLOCK_MONOTONIC stamp into CLOCK_BOOTTIME (BoottimeOffset()).
+-    nsecs_t boottime_offset = 0;
++    // What stamps the buffers on CLOCK_BOOTTIME, for every stream of the camera's open (StampOfBuffer()); a stream
++    // given none stamps by a clock of its own.
++    std::shared_ptr<andarium::camera::SensorClock> clock;
+   };
+ 
+   struct Completion {
+diff --git a/devices/EmulatedCamera/hwl/V4l2Utils.cpp b/devices/EmulatedCamera/hwl/V4l2Utils.cpp
+index f520bf7cc269da27b4306917aa919b71777831ec..1b02a0f3009e7afe24221e2cf0df3fd603b8b631 100644
+--- a/devices/EmulatedCamera/hwl/V4l2Utils.cpp
++++ b/devices/EmulatedCamera/hwl/V4l2Utils.cpp
+@@ -80,11 +80,15 @@ nsecs_t BoottimeOffset() {
+   return andarium::camera::best_clock_offset(samples);
+ }
+ 
+-nsecs_t BufferTimeAsBoottime(const struct timeval& timestamp, nsecs_t offset) {
+-  return andarium::camera::boottime_of(
+-      static_cast<nsecs_t>(timestamp.tv_sec) * 1000000000LL +
+-          static_cast<nsecs_t>(timestamp.tv_usec) * 1000LL,
+-      offset);
++nsecs_t StampOfBuffer(const struct timeval& timestamp, andarium::camera::SensorClock& clock) {
++  // This frame's own reading of the offset: one sample, which says whether the guest slept.
++  andarium::camera::ClockSample sample;
++  sample.monotonic_before_ns = ClockNanoseconds(CLOCK_MONOTONIC);
++  sample.boottime_ns = ClockNanoseconds(CLOCK_BOOTTIME);
++  sample.monotonic_after_ns = ClockNanoseconds(CLOCK_MONOTONIC);
++  return clock.stamp(static_cast<nsecs_t>(timestamp.tv_sec) * 1000000000LL +
++                         static_cast<nsecs_t>(timestamp.tv_usec) * 1000LL,
++                     andarium::camera::clock_offset(sample), [] { return BoottimeOffset(); });
+ }
+ 
+ namespace {
+diff --git a/devices/EmulatedCamera/hwl/V4l2Utils.h b/devices/EmulatedCamera/hwl/V4l2Utils.h
+index 448384f62cc8ad25a98095bd8de715b951caffa1..40f9deba9f3bd6378c75bb3b365f537281316ec7 100644
+--- a/devices/EmulatedCamera/hwl/V4l2Utils.h
++++ b/devices/EmulatedCamera/hwl/V4l2Utils.h
+@@ -29,6 +29,7 @@
+ #include <vector>
+ 
+ #include "camera_abi.hpp"
++#include "camera_clock.hpp"
+ #include "camera_controls.hpp"
+ #include "camera_plan.hpp"
+ 
+@@ -87,8 +88,10 @@ int Ioctl(int fd, unsigned long request, void* arg);
+ // is opened reads it once, so that the stamps of its frames keep the interval of the frames.
+ nsecs_t BoottimeOffset();
+ 
+-// The CLOCK_MONOTONIC time of a V4L2 buffer's timestamp as CLOCK_BOOTTIME, by that offset.
+-nsecs_t BufferTimeAsBoottime(const struct timeval& timestamp, nsecs_t offset);
++// The stamp of a V4L2 buffer on CLOCK_BOOTTIME: its CLOCK_MONOTONIC timestamp by the offset the
++// camera's open keeps, which follows a sleep of the guest, and later than every stamp of the open
++// before it (SensorClock).
++nsecs_t StampOfBuffer(const struct timeval& timestamp, andarium::camera::SensorClock& clock);
+ 
+ // One camera as its nodes present it.
+ struct CameraNodes {

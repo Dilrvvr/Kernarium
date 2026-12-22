@@ -54,7 +54,7 @@ answered, so one task can neither freeze nor be killed by the freezer's fake
 signal, and the guest's suspend keeps failing every 20 s. A host that waits for
 the suspend's reply must stop at its deadline: the guest replies to nothing in
 eight seconds, a ``wake`` is answered ``running`` while the suspend blocks, and
-the suspend's own socket then carries its ``Suspend failed: -16`` within two
+the suspend's own reply is then ``Suspend failed: -16`` within two
 seconds, with the PM core reporting that freezing user space was aborted. The
 shell answers, and once the holder is released the next suspend holds and wakes.
 The arm checks the kernel half of the host's abort; the host half is the
@@ -85,6 +85,7 @@ REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 
 from guest import Guest, GuestFile  # noqa: E402
+from guest_console import GuestConsole, Request, console_argument  # noqa: E402
 
 
 VCPUS = 2
@@ -105,9 +106,6 @@ CHURN_PERIOD_MS = 50
 # acknowledged them again.
 CHURN_MINIMUM_CHANGES = 10
 SERVER_EXIT_SECONDS = 20
-MCONSOLE_MAGIC = 0xCAFEBABE
-MCONSOLE_VERSION = 2
-MCONSOLE_DATA = 512
 SUSPEND_ENTRY = "PM: suspend entry"
 SUSPEND_EXIT = "PM: suspend exit"
 # Printed once the PM core has begun preparing the suspend, so a wake sent
@@ -199,7 +197,7 @@ FREEZER_SILENCE_SECONDS = 8.0
 # The PM core's report that a wake ended the freezing, which proves the abort
 # came from the wake and not from the freezer's own timeout.
 FREEZER_ABORTED = "Freezing user space processes aborted"
-# How soon after the wake the aborted suspend's own socket reports its end.
+# How soon after the wake the aborted suspend reports its end.
 FREEZER_FINAL_SECONDS = 2.0
 # The holder with no readers only suspends and reports. Before a suspend,
 # the sync arms leave dirty data on a loop device whose backing file is on a
@@ -284,56 +282,16 @@ CHURN_MARK = re.compile(rb"vhost-user churn mark: (\d+)")
 CHURN_SUMMARY = re.compile(rb"vhost-user churn: (\d+) config changes raised")
 
 
-class Request:
-    """One management-console request, answered at a socket of its own."""
-
-    def __init__(self, directory: pathlib.Path, command: str, name: str) -> None:
-        console = directory / "mconsole"
-        if not console.is_socket():
-            raise RuntimeError(f"the guest's management console is not {console}")
-        self.command = command
-        self._reply = directory / f"mc-suspend-{name}"
-        self._reply.unlink(missing_ok=True)
-        self._endpoint = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
-        try:
-            self._endpoint.bind(str(self._reply))
-            data = command.encode()
-            self._endpoint.sendto(
-                struct.pack("<III", MCONSOLE_MAGIC, MCONSOLE_VERSION, len(data))
-                + data.ljust(MCONSOLE_DATA, b"\0"),
-                str(console),
-            )
-            self._endpoint.setblocking(False)
-        except BaseException:
-            self.close()
-            raise
-
-    def answer(self) -> tuple[int, str] | None:
-        """The reply's error flag and text, or None while there is none."""
-        try:
-            data = self._endpoint.recv(12 + MCONSOLE_DATA)
-        except BlockingIOError:
-            return None
-        error, _, length = struct.unpack_from("<III", data)
-        return error, data[12 : 12 + length].decode(errors="replace").rstrip("\0")
-
-    def close(self) -> None:
-        self._endpoint.close()
-        self._reply.unlink(missing_ok=True)
-
-
 class ManagementConsole:
     """Requests to the guest's management console that keep its serial
     console drained while they wait, so console output never stalls it."""
 
     def __init__(self, guest: Guest, private: pathlib.Path) -> None:
         self._guest = guest
-        self._directory = private / f"uml-kern{guest.process_id}"
-        self._sent = 0
+        self._console = GuestConsole(private)
 
     def send(self, command: str) -> Request:
-        self._sent += 1
-        return Request(self._directory, command, str(self._sent))
+        return self._console.send(command)
 
     def collect(self, request: Request) -> tuple[int, str]:
         deadline = time.monotonic() + REQUEST_SECONDS
@@ -542,7 +500,11 @@ def run_network(arguments, private: pathlib.Path) -> None:
         arguments.rootfs,
         "1G",
         "tmpfs",
-        (f"ncpus={VCPUS}", f"--net-forward=tcp:127.0.0.1:{port}-{GUEST_PORT}"),
+        (
+            f"ncpus={VCPUS}",
+            console_argument(private),
+            f"--net-forward=tcp:127.0.0.1:{port}-{GUEST_PORT}",
+        ),
         overlay_shell=True,
         engine=arguments.engine,
         payloads={ECHO: GuestFile(ECHO_SERVER.encode(), 0o755)},
@@ -588,7 +550,11 @@ def run_network_wake(arguments, private: pathlib.Path) -> None:
         arguments.rootfs,
         "1G",
         "tmpfs",
-        (f"ncpus={VCPUS}", f"--net-forward=tcp:127.0.0.1:{port}-{GUEST_PORT}"),
+        (
+            f"ncpus={VCPUS}",
+            console_argument(private),
+            f"--net-forward=tcp:127.0.0.1:{port}-{GUEST_PORT}",
+        ),
         overlay_shell=True,
         engine=arguments.engine,
         payloads={ECHO: GuestFile(ECHO_SERVER.encode(), 0o755)},
@@ -667,7 +633,7 @@ def run_console(arguments, private: pathlib.Path) -> None:
         arguments.rootfs,
         "512M",
         "tmpfs",
-        (f"ncpus={VCPUS}",),
+        (f"ncpus={VCPUS}", console_argument(private)),
         init_shell=True,
         engine=arguments.engine,
     ) as guest:
@@ -718,6 +684,7 @@ def run_vhost_user(arguments, private: pathlib.Path) -> None:
                 "tmpfs",
                 (
                     f"ncpus={VCPUS}",
+                    console_argument(private),
                     f"virtio_uml.device=fd={guest_end.fileno()}:{CHURN_DEVICE}",
                 ),
                 init_shell=True,
@@ -770,7 +737,7 @@ def run_early_wake(arguments, private: pathlib.Path) -> None:
         arguments.rootfs,
         "512M",
         "tmpfs",
-        (f"ncpus={VCPUS}",),
+        (f"ncpus={VCPUS}", console_argument(private)),
         init_shell=True,
         engine=arguments.engine,
     ) as guest:
@@ -823,7 +790,7 @@ def run_self_wake(arguments, private: pathlib.Path) -> None:
         arguments.rootfs,
         "1G",
         "tmpfs",
-        (f"ncpus={VCPUS}",),
+        (f"ncpus={VCPUS}", console_argument(private)),
         overlay_shell=True,
         engine=arguments.engine,
         payloads={HOLDER: GuestFile(HOLDER_SOURCE.encode(), 0o755)},
@@ -892,7 +859,7 @@ def sync_guest(arguments, private: pathlib.Path, arm: str) -> Guest:
         arguments.rootfs,
         "1G",
         "tmpfs",
-        (f"ncpus={VCPUS}", f"ubd1={disk}"),
+        (f"ncpus={VCPUS}", console_argument(private), f"ubd1={disk}"),
         overlay_shell=True,
         engine=arguments.engine,
         payloads={HOLDER: GuestFile(HOLDER_SOURCE.encode(), 0o755)},
@@ -1128,6 +1095,7 @@ def run_power(arguments, private: pathlib.Path) -> None:
         "tmpfs",
         (
             f"ncpus={VCPUS}",
+            console_argument(private),
             "--gpu",
             "--gpu-display=vnc",
             f"--gpu-vnc-port={port}",
@@ -1199,13 +1167,13 @@ def wait_for_answer(guest: Guest, request: Request, seconds: float) -> tuple[int
 def run_freezer_hold(arguments, private: pathlib.Path) -> None:
     """A suspend whose freezer is held stays unanswered, and the host's abort
     is a wake: answered while the suspend blocks, and followed by the
-    suspend's own failure on the request's socket."""
+    suspend's own failure."""
     with Guest(
         arguments.emulator,
         arguments.rootfs,
         "1G",
         "tmpfs",
-        (f"ncpus={VCPUS}",),
+        (f"ncpus={VCPUS}", console_argument(private)),
         overlay_shell=True,
         engine=arguments.engine,
         payloads={FREEZER_HOLDER: GuestFile(FREEZER_HOLDER_SOURCE.encode(), 0o755)},
@@ -1249,7 +1217,7 @@ def run_freezer_hold(arguments, private: pathlib.Path) -> None:
                 raise RuntimeError(f"freezer-hold: wake replied {(error, text)!r}")
             answered = time.monotonic() - woken
 
-            # The aborted suspend reports its own end on its own socket.
+            # The aborted suspend reports its own end.
             final = wait_for_answer(guest, suspend, FREEZER_FINAL_SECONDS)
             if final is None:
                 raise RuntimeError(

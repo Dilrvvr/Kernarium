@@ -10,43 +10,52 @@ frameworks link small libraries with the iPhone SDK's compiler: what the build
 host leaves in them (a linker debug map, a home, volume or temporary path), a
 guest section that carries such paths on purpose, the test bundles and
 frameworks that run tests, a linked test-support library, and the name of a
-setting that only the Simulator's runtimes read, and Bluetooth LE, which every
-archive carries (the usage text and a load command for the system's
-CoreBluetooth in every slice of the application's own executable) together with
-the Bluetooth keys and modes it must not carry. The libraries link
-CoreBluetooth unless a case says otherwise, and a bundle with no compiled
-executable has a minimal one that loads it, so that the application executable
-of a fixture that is to pass is one that carries the radio. A malformed
-executable is a valid one with a single field changed, so that it fails for
-that reason alone.
+setting that only the Simulator's runtimes read, and Bluetooth, which no archive
+carries (no usage text, no background mode, no required capability and no load
+command for the system's CoreBluetooth in any slice of the application's
+executable, a dylib beside it or an embedded framework), and Face ID in
+Android (the usage text the project states, and the load command for the
+system's LocalAuthentication in the application's code). The libraries link
+CoreBluetooth only where a case says so and LocalAuthentication unless it does,
+and a bundle with no compiled executable has a minimal one that loads only
+libSystem and LocalAuthentication. A malformed executable is a
+valid one with a single field changed, so that it fails for that reason
+alone.
 """
 
 from __future__ import annotations
 
 __import__("sys").dont_write_bytecode = True
 
+import importlib.util  # noqa: E402
+import io  # noqa: E402
 import plistlib
 import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+import traceback  # noqa: E402
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "support"))
 import application_executable as minimal  # noqa: E402
 
-SCRIPT = Path(__file__).resolve().parents[3] / "Andarium" / "scripts" / "check-release-archive.py"
+REPOSITORY = Path(__file__).resolve().parents[3]
+SCRIPT = REPOSITORY / "Andarium" / "scripts" / "check-release-archive.py"
 HANDLE_KEY = "AndariumFollowXHandle"
 FEEDBACK_KEY = "AndariumFeedbackAddress"
+FACE_ID_KEY = minimal.FACE_ID_KEY
+FACE_ID_TEXT = minimal.FACE_ID_TEXT
 USAGE_KEY = "NSBluetoothAlwaysUsageDescription"
 USAGE_TEXT = "Fixture text of the Bluetooth prompt."
 
 
-def run(app: Path) -> subprocess.CompletedProcess[str]:
+def run_command(app: Path, *options: str) -> subprocess.CompletedProcess[str]:
+    """The script as the build phase starts it: a process of its own."""
     return subprocess.run(
-        [sys.executable, "-B", str(SCRIPT), str(app)],
+        [sys.executable, "-B", str(SCRIPT), *options, str(app)],
         check=False,
         stdin=subprocess.DEVNULL,
         capture_output=True,
@@ -55,14 +64,59 @@ def run(app: Path) -> subprocess.CompletedProcess[str]:
     )
 
 
+def script_module():
+    spec = importlib.util.spec_from_file_location("check_release_archive", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+CHECK = script_module()
+
+
+def run(app: Path, *options: str) -> subprocess.CompletedProcess[str]:
+    """The script's main() with the command line of `run_command`, and what it reports.
+
+    The result carries the exit status the interpreter would report and the
+    script's two streams: a script that exits with a message reports status 1
+    and prints it, and an uncaught exception reports status 1 and prints its
+    traceback. The cases run the script more than a thousand times, a process
+    each would spend most of its time starting Python; `CommandLine` runs it as
+    a command.
+    """
+    streams = [io.TextIOWrapper(io.BytesIO(), encoding="utf-8") for _ in range(2)]
+    saved = sys.argv, sys.stdout, sys.stderr
+    sys.argv = [str(SCRIPT), *options, str(app)]
+    sys.stdout, sys.stderr = streams
+    status = 0
+    try:
+        try:
+            status = CHECK.main()
+        except SystemExit as stop:
+            if isinstance(stop.code, int) or stop.code is None:
+                status = stop.code or 0
+            else:
+                print(stop.code, file=sys.stderr)
+                status = 1
+        except Exception:  # noqa: BLE001 - the traceback is what a command would report
+            traceback.print_exc()
+            status = 1
+        for stream in streams:
+            stream.flush()
+    finally:
+        sys.argv, sys.stdout, sys.stderr = saved
+    out, err = (stream.buffer.getvalue().decode("utf-8") for stream in streams)
+    return subprocess.CompletedProcess([sys.executable, str(SCRIPT)], status, out, err)
+
+
 class Fixtures(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.count = 0
 
     def app(self, **info: object) -> Path:
-        """A bundle with an Info.plist of `info` and the minimal executable that loads CoreBluetooth; a value of
-        None leaves the key out."""
+        """A bundle with an Info.plist of `info` and the minimal executable; a value of None leaves the key out."""
         return self.app_with(minimal.executable(), **info)
 
     def app_with(self, code: bytes, **info: object) -> Path:
@@ -74,7 +128,7 @@ class Fixtures(unittest.TestCase):
         keys = {
             "CFBundleIdentifier": "org.example.Fixture",
             "CFBundleExecutable": "Andarium",
-            USAGE_KEY: USAGE_TEXT,
+            FACE_ID_KEY: FACE_ID_TEXT,
             **info,
         }
         (app / "Info.plist").write_bytes(
@@ -86,17 +140,56 @@ class Fixtures(unittest.TestCase):
         done = run(app)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
-    def refuses(self, app: Path, expect: str) -> None:
+    def refuses(self, app: Path, expect: str) -> subprocess.CompletedProcess[str]:
         done = run(app)
         self.assertNotEqual(done.returncode, 0, done.stdout)
         self.assertIn(expect, done.stderr)
         self.assertNotIn("App Store", done.stdout + done.stderr)
         self.assertNotIn("Traceback", done.stderr)
+        return done
 
     def refuses_alone(self, app: Path, expect: str) -> None:
         """Refused for `expect` and for nothing else: one line."""
-        self.refuses(app, expect)
-        self.assertEqual(len(run(app).stderr.strip().splitlines()), 1, run(app).stderr)
+        done = self.refuses(app, expect)
+        self.assertEqual(len(done.stderr.strip().splitlines()), 1, done.stderr)
+
+
+class CommandLine(Fixtures):
+    """The script as the build phase runs it, a command: its status and its two streams."""
+
+    def test_a_bundle_that_passes_is_ready_to_archive_and_exits_zero(self) -> None:
+        done = run_command(self.app())
+        self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
+        self.assertIn("ready to archive", done.stdout)
+
+    def test_a_refusal_exits_nonzero_and_says_why_on_standard_error(self) -> None:
+        done = run_command(self.app(**{HANDLE_KEY: "with space"}))
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(HANDLE_KEY, done.stderr)
+        self.assertNotIn("ready to archive", done.stdout)
+        self.assertNotIn("Traceback", done.stderr)
+
+    def test_the_command_and_the_in_process_run_agree(self) -> None:
+        background = self.app(UIBackgroundModes=["audio"])
+        for app, options, expected_nonzero in (
+            (self.app(), (), False),
+            (self.app(**{HANDLE_KEY: "with space"}), (), True),
+            (self.root / "missing", (), True),
+            (background, ("--configuration", "Release"), False),
+            (background, ("--configuration", "AltStore"), True),
+        ):
+            with self.subTest(app=app.name, options=options):
+                command, inside = run_command(app, *options), run(app, *options)
+                self.assertEqual(command.returncode != 0, expected_nonzero, command.stderr)
+                self.assertEqual(
+                    (command.returncode, command.stdout, command.stderr),
+                    (inside.returncode, inside.stdout, inside.stderr),
+                )
+
+    def test_a_configuration_the_script_does_not_know_is_a_usage_error(self) -> None:
+        done = run_command(self.app(), "--configuration", "Nonsense")
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("--configuration", done.stderr)
 
 
 class FollowXHandle(Fixtures):
@@ -350,17 +443,18 @@ HARMLESS_PATHS = (
     "};\n"
 )
 # A symbol of the test-support library, as Swift mangles a type of its module.
-TEST_SUPPORT_SYMBOL = (
-    "int _s23AndariumCoreTestSupport24BluetoothHostFrameReaderVMn(void) { return 1; }\n"
-)
+TEST_SUPPORT_SYMBOL = "int _s23AndariumCoreTestSupport17NetworkPathScriptVMn(void) { return 1; }\n"
 GUEST_HOST_TEST_SUPPORT_SYMBOL = (
     "int _s24GuestHostCoreTestSupport13GamepadScriptV5namesSaySSGvgZ(void) { return 1; }\n"
 )
 # The name of the setting that asks a Simulator runtime for the silent audio output, as that runtime
 # keeps it.
 SIMULATOR_SETTING = 'const char *fixture(void) { return "KERNARIUM_AUDIO_OUTPUT"; }\n'
+DEBUG_SETTING = 'const char *fixture(void) { return "ANDARIUM_SPEECH_CHECK"; }\n'
 SDK = ["xcrun", "--sdk", "iphoneos", "clang", "-target", "arm64-apple-ios27.0"]
 LINK_BLUETOOTH = ["-framework", "CoreBluetooth"]
+# The application's code loads this for Face ID: every library the cases link has it unless a case says not.
+LINK_LOCAL_AUTHENTICATION = ["-framework", "LocalAuthentication"]
 SDK_ARM64E = ["xcrun", "--sdk", "iphoneos", "clang", "-target", "arm64e-apple-ios27.0"]
 
 
@@ -388,8 +482,11 @@ class Libraries(Fixtures):
         cls.addClassCleanup(shutil.rmtree, cls.libraries, True)
 
     @classmethod
-    def build(cls, name: str, source: str, *extra: str, bluetooth: bool = True) -> Path:
-        """A library of `source`; it links CoreBluetooth unless `bluetooth` is False."""
+    def build(
+        cls, name: str, source: str, *extra: str, bluetooth: bool = False, face_id: bool = True
+    ) -> Path:
+        """A library of `source`; it links CoreBluetooth only if `bluetooth` is True, and LocalAuthentication,
+        which the application's code loads for Face ID, unless `face_id` is False."""
         output = cls.libraries / f"lib{name}.dylib"
         if not output.exists():
             (cls.libraries / f"{name}.c").write_text(source, encoding="utf-8")
@@ -401,6 +498,7 @@ class Libraries(Fixtures):
                     "-o",
                     str(output),
                     f"-Wl,-install_name,@rpath/{output.name}",
+                    *(LINK_LOCAL_AUTHENTICATION if face_id else []),
                     *extra,
                     *(LINK_BLUETOOTH if bluetooth else []),
                 ]
@@ -414,11 +512,10 @@ class Libraries(Fixtures):
             f"stub-{name}",
             f"int stub_{name.replace('-', '_')}(void) {{ return 1; }}\n",
             f"-Wl,-install_name,{install_name}",
-            bluetooth=False,
         )
 
     @classmethod
-    def build_loading(cls, name: str, *stubs: Path, bluetooth: bool = True) -> Path:
+    def build_loading(cls, name: str, *stubs: Path, bluetooth: bool = False) -> Path:
         """A library that links the `stubs`, so that its load commands name their install names."""
         output = cls.libraries / f"lib{name}.dylib"
         if not output.exists():
@@ -432,6 +529,7 @@ class Libraries(Fixtures):
                     "-o",
                     str(output),
                     f"-Wl,-install_name,@rpath/{output.name}",
+                    *LINK_LOCAL_AUTHENTICATION,
                     *(LINK_BLUETOOTH if bluetooth else []),
                 ]
             )
@@ -477,7 +575,7 @@ class Libraries(Fixtures):
                     "-o",
                     str(output),
                     f"-Wl,-install_name,@rpath/{output.name}",
-                    *LINK_BLUETOOTH,
+                    *LINK_LOCAL_AUTHENTICATION,
                 ]
             )
             assert f"/{work_name}/".encode() in output.read_bytes(), (
@@ -494,11 +592,8 @@ class Libraries(Fixtures):
             tool(["xcrun", "--sdk", "iphoneos", "strip", "-S", str(stripped)])
         return stripped
 
-    def bundle(
-        self, executable: Path, framework: Path | None = None, usage: object = USAGE_TEXT
-    ) -> Path:
-        """An application whose executable is `executable`, whose Bluetooth usage text is `usage` (None leaves the key
-        out) and which embeds `framework` as Runtime."""
+    def bundle(self, executable: Path, framework: Path | None = None) -> Path:
+        """An application whose executable is `executable` and which embeds `framework` as Runtime."""
         self.count += 1
         app = self.root / f"bundle-{self.count}" / "Andarium.app"
         app.mkdir(parents=True)
@@ -506,11 +601,9 @@ class Libraries(Fixtures):
         info = {
             "CFBundleIdentifier": "org.example.Fixture",
             "CFBundleExecutable": "Andarium",
-            USAGE_KEY: usage,
+            FACE_ID_KEY: FACE_ID_TEXT,
         }
-        (app / "Info.plist").write_bytes(
-            plistlib.dumps({key: value for key, value in info.items() if value is not None})
-        )
+        (app / "Info.plist").write_bytes(plistlib.dumps(info))
         if framework is not None:
             runtime = app / "Frameworks" / "Runtime.framework"
             runtime.mkdir(parents=True)
@@ -831,13 +924,27 @@ class SimulatorOnlySettings(Libraries):
         self.passes(self.bundle(self.build("clean", CLEAN), framework=carrier))
 
 
+class DebugOnlySettings(Libraries):
+    """A Release build compiles out the launch settings that only a Debug build reads."""
+
+    def test_the_name_of_the_speech_check_switch_is_refused_in_the_executable_and_in_a_framework(
+        self,
+    ) -> None:
+        named, clean = self.build("debug-setting", DEBUG_SETTING), self.build("clean", CLEAN)
+        self.assertIn(b"ANDARIUM_SPEECH_CHECK", named.read_bytes())
+        self.refuses(self.bundle(named), "Andarium: carries ANDARIUM_SPEECH_CHECK")
+        self.refuses(
+            self.bundle(clean, framework=named),
+            "Runtime.framework/Runtime: carries ANDARIUM_SPEECH_CHECK",
+        )
+
+
 class BluetoothArchive(Libraries):
-    """An archive carries Bluetooth LE for the guest, central only: the usage text of its prompt and a load command
-    for CoreBluetooth in the application's own code, and no peripheral usage text, no background mode and no required
-    capability that names Bluetooth."""
+    """An archive carries nothing of Bluetooth: no usage text, no background mode, no required capability that names
+    it and no load command for CoreBluetooth in any code of the application."""
 
     CORE_BLUETOOTH = "/System/Library/Frameworks/CoreBluetooth.framework/CoreBluetooth"
-    NO_BLUETOOTH = "loads no CoreBluetooth.framework"
+    HAS_BLUETOOTH = "loads CoreBluetooth.framework"
 
     @classmethod
     def build_weakly_loading(cls, name: str, stub: Path) -> Path:
@@ -854,42 +961,26 @@ class BluetoothArchive(Libraries):
                     "-o",
                     str(output),
                     f"-Wl,-install_name,@rpath/{output.name}",
+                    *LINK_LOCAL_AUTHENTICATION,
                 ]
             )
         return output
 
     @classmethod
-    def without_core_bluetooth(cls) -> Path:
-        return cls.build("without-core-bluetooth", CLEAN, bluetooth=False)
+    def with_core_bluetooth(cls) -> Path:
+        return cls.build("with-core-bluetooth", CLEAN, bluetooth=True)
 
-    @classmethod
-    def debug_loader(cls) -> Path:
-        """An executable that has no CoreBluetooth and loads @rpath/Andarium.debug.dylib, as a debug build's does."""
-        return cls.build_loading(
-            "debug-loader", cls.stub("debug-dylib", "@rpath/Andarium.debug.dylib"), bluetooth=False
-        )
-
-    def test_an_application_with_the_text_and_the_framework_passes(self) -> None:
+    def test_an_application_without_the_text_or_the_framework_passes(self) -> None:
         clean = self.build("clean", CLEAN)
-        self.assertIn(self.CORE_BLUETOOTH.encode(), clean.read_bytes())
+        self.assertNotIn(b"CoreBluetooth", clean.read_bytes())
         self.passes(self.bundle(clean))
         self.passes(self.bundle(clean, framework=clean))
 
-    def test_the_text_is_required_as_a_non_empty_string(self) -> None:
-        for text in (None, "", " \n", 7, True, [USAGE_TEXT]):
-            with self.subTest(text=text):
-                self.refuses(self.app(**{USAGE_KEY: text}), USAGE_KEY)
-                self.refuses(self.bundle(self.build("clean", CLEAN), usage=text), USAGE_KEY)
-
-    def test_the_peripheral_usage_text_is_refused_by_name(self) -> None:
-        self.refuses(
-            self.app(NSBluetoothPeripheralUsageDescription="Any text"),
-            "NSBluetoothPeripheralUsageDescription",
-        )
-        self.refuses(
-            self.app(NSBluetoothPeripheralUsageDescription="Any text", **{USAGE_KEY: None}),
-            USAGE_KEY,
-        )
+    def test_a_usage_text_is_refused_by_name(self) -> None:
+        for key in (USAGE_KEY, "NSBluetoothPeripheralUsageDescription"):
+            for text in (USAGE_TEXT, "", " \n", 7, True, [USAGE_TEXT]):
+                with self.subTest(key=key, text=text):
+                    self.refuses_alone(self.app(**{key: text}), key)
 
     def test_a_background_mode_that_names_bluetooth_is_refused(self) -> None:
         self.passes(self.app(UIBackgroundModes=["audio"]))
@@ -924,23 +1015,26 @@ class BluetoothArchive(Libraries):
                     "UIRequiredDeviceCapabilities names",
                 )
 
-    def test_an_executable_that_does_not_load_core_bluetooth_is_refused(self) -> None:
-        # The condition that compiles the radio in is not defined: the Home row and the whole feature are gone.
-        without = self.without_core_bluetooth()
-        self.assertNotIn(b"CoreBluetooth", without.read_bytes())
-        self.refuses_alone(self.bundle(without), f"Andarium: {self.NO_BLUETOOTH}")
+    def test_an_executable_that_loads_core_bluetooth_is_refused(self) -> None:
+        radio = self.with_core_bluetooth()
+        self.assertIn(self.CORE_BLUETOOTH.encode(), radio.read_bytes())
+        self.refuses_alone(self.bundle(radio), f"Andarium: {self.HAS_BLUETOOTH}")
         self.refuses_alone(
-            self.bundle(without, framework=self.build("clean", CLEAN)),
-            f"Andarium: {self.NO_BLUETOOTH}",
+            self.bundle(radio, framework=self.build("clean", CLEAN)),
+            f"Andarium: {self.HAS_BLUETOOTH}",
+        )
+        self.refuses_alone(
+            self.app_with(minimal.executable((self.CORE_BLUETOOTH, minimal.LOCAL_AUTHENTICATION))),
+            f"Andarium: {self.HAS_BLUETOOTH}",
         )
 
-    def test_a_framework_that_loads_core_bluetooth_is_not_the_applications_radio(self) -> None:
-        self.refuses(
-            self.bundle(self.without_core_bluetooth(), framework=self.build("clean", CLEAN)),
-            self.NO_BLUETOOTH,
+    def test_a_framework_that_loads_core_bluetooth_is_refused_too(self) -> None:
+        self.refuses_alone(
+            self.bundle(self.build("clean", CLEAN), framework=self.with_core_bluetooth()),
+            f"Runtime.framework/Runtime: {self.HAS_BLUETOOTH}",
         )
 
-    def test_a_weak_load_command_is_enough(self) -> None:
+    def test_a_weak_load_command_is_refused_too(self) -> None:
         weak = self.build_weakly_loading(
             "weak-core-bluetooth", self.stub("core-bluetooth", self.CORE_BLUETOOTH)
         )
@@ -953,58 +1047,22 @@ class BluetoothArchive(Libraries):
             timeout=120,
         ).stdout
         self.assertIn("LC_LOAD_WEAK_DYLIB", listing)
-        self.passes(self.bundle(weak))
+        self.refuses_alone(self.bundle(weak), f"Andarium: {self.HAS_BLUETOOTH}")
 
-    def test_the_debug_dylib_the_executable_loads_may_carry_it(self) -> None:
+    def test_a_dylib_beside_the_executable_is_refused_when_it_loads_core_bluetooth(self) -> None:
         # A debug build of the application keeps its code in Andarium.debug.dylib, which its executable loads.
-        loader = self.debug_loader()
-        listing = subprocess.run(
-            ["xcrun", "otool", "-L", str(loader)],
-            check=True,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=120,
-        ).stdout
-        self.assertIn("@rpath/Andarium.debug.dylib", listing)
-        self.assertNotIn("CoreBluetooth", listing)
-        app = self.bundle(loader)
-        shutil.copyfile(self.build("clean", CLEAN), app / "Andarium.debug.dylib")
-        self.passes(app)
-        # The dylib is the code, so it is the one that must carry the radio.
-        app = self.bundle(loader)
-        shutil.copyfile(self.without_core_bluetooth(), app / "Andarium.debug.dylib")
-        self.refuses_alone(app, f"Andarium.debug.dylib: {self.NO_BLUETOOTH}")
-
-    def test_a_dylib_the_executable_does_not_load_is_not_its_code(self) -> None:
         clean = self.build("clean", CLEAN)
-        without = self.without_core_bluetooth()
-        # Beside the executable, with the debug dylib's name, and unrelated: neither is loaded by it.
-        app = self.bundle(without)
-        shutil.copyfile(clean, app / "Andarium.debug.dylib")
-        shutil.copyfile(clean, app / "Unrelated.dylib")
-        self.refuses_alone(app, f"Andarium: {self.NO_BLUETOOTH}")
-        # The executable loads another dylib of the bundle, which is not its own debug dylib.
-        other = self.stub("other-dylib", "@rpath/Other.dylib")
-        app = self.bundle(self.build_loading("loads-other", other, bluetooth=False))
-        shutil.copyfile(clean, app / "Other.dylib")
-        self.refuses_alone(app, f"Andarium: {self.NO_BLUETOOTH}")
-
-    def test_the_debug_dylib_the_executable_loads_must_be_there_and_be_a_mach_o(self) -> None:
-        loader = self.debug_loader()
-        self.refuses_alone(
-            self.bundle(loader),
-            "Andarium.debug.dylib: Andarium loads its code from it, and it is no Mach-O",
+        loader = self.build_loading(
+            "debug-loader", self.stub("debug-dylib", "@rpath/Andarium.debug.dylib")
         )
-        script = self.libraries / "script-dylib.sh"
-        script.write_bytes(b"#!/bin/sh\nexit 0\n")
         app = self.bundle(loader)
-        shutil.copyfile(script, app / "Andarium.debug.dylib")
-        self.refuses_alone(
-            app, "Andarium.debug.dylib: Andarium loads its code from it, and it is no Mach-O"
-        )
+        shutil.copyfile(clean, app / "Andarium.debug.dylib")
+        self.passes(app)
+        app = self.bundle(loader)
+        shutil.copyfile(self.with_core_bluetooth(), app / "Andarium.debug.dylib")
+        self.refuses_alone(app, f"Andarium.debug.dylib: {self.HAS_BLUETOOTH}")
 
-    def test_only_the_systems_core_bluetooth_by_its_install_name_is_the_radio(self) -> None:
+    def test_only_the_systems_core_bluetooth_by_its_install_name_is_refused(self) -> None:
         for index, name in enumerate(
             (
                 "@rpath/CoreBluetooth.framework/CoreBluetooth",
@@ -1018,26 +1076,121 @@ class BluetoothArchive(Libraries):
         ):
             with self.subTest(name):
                 like = self.stub(f"like-{index}", name)
-                self.refuses_alone(
-                    self.bundle(self.build_loading(f"loading-like-{index}", like, bluetooth=False)),
-                    f"Andarium: {self.NO_BLUETOOTH}",
-                )
+                self.passes(self.bundle(self.build_loading(f"loading-like-{index}", like)))
 
-    def test_the_versioned_install_name_of_the_framework_is_the_radio_too(self) -> None:
+    def test_the_versioned_install_name_of_the_framework_is_refused_too(self) -> None:
         versioned = self.stub(
             "versioned-core-bluetooth",
             "/System/Library/Frameworks/CoreBluetooth.framework/Versions/A/CoreBluetooth",
         )
-        self.passes(
-            self.bundle(self.build_loading("loading-versioned", versioned, bluetooth=False))
+        self.refuses_alone(
+            self.bundle(self.build_loading("loading-versioned", versioned)),
+            f"Andarium: {self.HAS_BLUETOOTH}",
         )
 
     def test_the_message_names_the_framework_and_the_key(self) -> None:
-        app = self.bundle(self.without_core_bluetooth(), usage=None)
+        app = self.app_with(minimal.executable((self.CORE_BLUETOOTH,)), **{USAGE_KEY: USAGE_TEXT})
         done = run(app)
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("CoreBluetooth", done.stderr)
         self.assertIn(USAGE_KEY, done.stderr)
+
+
+class FaceIdArchive(Libraries):
+    """An archive carries what Face ID in Android needs: the usage text the application states in its Info.plist,
+    and code that loads the system's LocalAuthentication."""
+
+    NO_TEXT = f"has no {FACE_ID_KEY}"
+    OTHER_TEXT = f"{FACE_ID_KEY} is not the text the application states for Face ID"
+    NO_FRAMEWORK = "the application's code does not load LocalAuthentication.framework"
+
+    def test_the_text_in_the_project_is_the_text_the_check_requires(self) -> None:
+        project = (REPOSITORY / "Andarium/Andarium.xcodeproj/project.xcproj").read_text(
+            encoding="utf-8"
+        )
+        prefix = f'"INFOPLIST_KEY_{FACE_ID_KEY}": "'
+        texts = [
+            line.strip().removeprefix(prefix).removesuffix('",')
+            for line in project.splitlines()
+            if line.strip().startswith(prefix)
+        ]
+        self.assertEqual(texts, [FACE_ID_TEXT] * 2, "the Debug and the Release configuration")
+        self.passes(self.app())
+
+    def test_a_usage_text_that_is_missing_is_refused(self) -> None:
+        self.refuses_alone(self.app(**{FACE_ID_KEY: None}), self.NO_TEXT)
+
+    def test_a_usage_text_that_is_not_the_one_the_application_states_is_refused(self) -> None:
+        for text in (
+            "",
+            " ",
+            "Fixture text of the Face ID prompt.",
+            FACE_ID_TEXT + " ",
+            FACE_ID_TEXT.rstrip("."),
+            7,
+            True,
+            [FACE_ID_TEXT],
+        ):
+            with self.subTest(text=text):
+                self.refuses_alone(self.app(**{FACE_ID_KEY: text}), self.OTHER_TEXT)
+
+    def test_an_executable_that_does_not_load_local_authentication_is_refused(self) -> None:
+        self.refuses_alone(
+            self.app_with(minimal.executable((minimal.LIBSYSTEM,))), self.NO_FRAMEWORK
+        )
+        self.refuses_alone(
+            self.bundle(self.build("no-face-id", CLEAN, face_id=False)), self.NO_FRAMEWORK
+        )
+        self.refuses_alone(
+            self.bundle(
+                self.build("no-face-id", CLEAN, face_id=False),
+                framework=self.build("clean", CLEAN),
+            ),
+            self.NO_FRAMEWORK,
+        )
+
+    def test_only_the_systems_local_authentication_by_its_install_name_counts(self) -> None:
+        for name in (
+            "/usr/local/lib/LocalAuthentication.framework/LocalAuthentication",
+            "@rpath/LocalAuthentication.framework/LocalAuthentication",
+            "/System/Library/Frameworks/LocalAuthenticationEmbeddedUI.framework/LocalAuthenticationEmbeddedUI",
+        ):
+            with self.subTest(name=name):
+                self.refuses_alone(
+                    self.app_with(minimal.executable((minimal.LIBSYSTEM, name))), self.NO_FRAMEWORK
+                )
+
+    def test_a_framework_loaded_by_either_install_name_or_weakly_counts(self) -> None:
+        plain = minimal.LOCAL_AUTHENTICATION
+        versioned = plain.replace(
+            "LocalAuthentication.framework/", "LocalAuthentication.framework/Versions/A/"
+        )
+        for name in (plain, versioned):
+            with self.subTest(name=name):
+                self.passes(self.app_with(minimal.executable((minimal.LIBSYSTEM, name))))
+        weak = self.build(
+            "weak-local-authentication",
+            CLEAN,
+            "-weak_framework",
+            "LocalAuthentication",
+            face_id=False,
+        )
+        self.passes(self.bundle(weak))
+
+    def test_a_dylib_beside_the_executable_may_load_it(self) -> None:
+        # A debug build of the application keeps its code in Andarium.debug.dylib, which its executable loads.
+        loader = self.build("no-face-id", CLEAN, face_id=False)
+        app = self.bundle(loader)
+        shutil.copyfile(self.build("clean", CLEAN), app / "Andarium.debug.dylib")
+        self.passes(app)
+        app = self.bundle(loader)
+        shutil.copyfile(loader, app / "Andarium.debug.dylib")
+        self.refuses_alone(app, self.NO_FRAMEWORK)
+
+    def test_a_file_this_check_cannot_read_is_left_to_the_other_checks(self) -> None:
+        for name, code in (("a script", b"#!/bin/sh\nexit 0\n"), ("empty", b"")):
+            with self.subTest(name):
+                self.refuses_alone(self.app_with(code), "Andarium: is no Mach-O executable")
 
 
 class MalformedApplications(Fixtures):
@@ -1132,12 +1285,12 @@ class MalformedApplications(Fixtures):
         self.refuses_alone(self.app_with(bytes(code)), "bytes of load commands run past its slice")
 
     def test_a_command_the_header_counts_but_the_commands_do_not_hold_is_refused(self) -> None:
-        # Two commands are counted and one is there: the walk reaches the end of the commands.
+        # Three commands are counted and two are there: the walk reaches the end of the commands.
         code = self.valid()
-        struct.pack_into("<I", code, 16, 2)
+        struct.pack_into("<I", code, 16, 3)
         self.refuses_alone(
             self.app_with(bytes(code)),
-            "Andarium: is a Mach-O whose load command 1 lies past its load commands",
+            "Andarium: is a Mach-O whose load command 2 lies past its load commands",
         )
 
     def test_a_library_name_that_lies_outside_its_command_is_refused(self) -> None:
@@ -1149,8 +1302,10 @@ class MalformedApplications(Fixtures):
                     self.app_with(bytes(code)),
                     "Andarium: is a Mach-O with a load command that names a library outside itself",
                 )
+        # The last command is made too small; the one before it keeps its place.
         code = self.valid()
-        struct.pack_into("<I", code, self.HEADER + 4, 16)
+        last = self.HEADER + len(minimal.library_command(minimal.LIBSYSTEM))
+        struct.pack_into("<I", code, last + 4, 16)
         self.refuses_alone(
             self.app_with(bytes(code)),
             "Andarium: is a Mach-O with a library load command too small to name a library",
@@ -1280,11 +1435,17 @@ class UniversalBinaries(Libraries):
 
     @classmethod
     def thin(
-        cls, name: str, arch: str, guest: bool = False, marked: bool = False, bluetooth: bool = True
+        cls,
+        name: str,
+        arch: str,
+        guest: bool = False,
+        marked: bool = False,
+        bluetooth: bool = False,
+        face_id: bool = True,
     ) -> Path:
         """A library for `arch` that names the setting in its host code (`marked`), or only in the guest
-        section the runtime carries its kernel in (`guest`), or nowhere, and links CoreBluetooth unless
-        `bluetooth` is False."""
+        section the runtime carries its kernel in (`guest`), or nowhere, and links CoreBluetooth only if
+        `bluetooth` is True and LocalAuthentication unless `face_id` is False."""
         output = cls.libraries / f"lib{name}-{arch}.dylib"
         if not output.exists():
             source = cls.libraries / f"{name}-{arch}.c"
@@ -1302,6 +1463,7 @@ class UniversalBinaries(Libraries):
                     "-o",
                     str(output),
                     f"-Wl,-install_name,@rpath/{output.name}",
+                    *(LINK_LOCAL_AUTHENTICATION if face_id else []),
                     *extra,
                     *(LINK_BLUETOOTH if bluetooth else []),
                 ]
@@ -1396,50 +1558,65 @@ class UniversalBinaries(Libraries):
             with self.subTest(wide=wide):
                 self.passes(self.bundle(self.universal(f"clean-{wide}", clean, other, wide)))
 
-    def test_core_bluetooth_is_required_in_every_slice_of_the_executable(self) -> None:
-        radio, bare = self.thin("radio", "arm64"), self.thin("bare", "arm64", bluetooth=False)
-        radio_e, bare_e = self.thin("radio", "arm64e"), self.thin("bare", "arm64e", bluetooth=False)
+    def test_core_bluetooth_is_refused_in_any_slice_of_the_executable(self) -> None:
+        bare, bare_e = self.thin("bare", "arm64"), self.thin("bare", "arm64e")
+        radio = self.thin("radio", "arm64", bluetooth=True)
+        radio_e = self.thin("radio", "arm64e", bluetooth=True)
         for wide in (False, True):
             with self.subTest(wide=wide):
-                self.passes(self.bundle(self.universal(f"radio-both-{wide}", radio, radio_e, wide)))
+                self.passes(self.bundle(self.universal(f"bare-both-{wide}", bare, bare_e, wide)))
                 self.refuses_alone(
                     self.bundle(self.universal(f"radio-first-{wide}", radio, bare_e, wide)),
-                    "Andarium: loads no CoreBluetooth.framework in its arm64e slice",
+                    "Andarium: loads CoreBluetooth.framework in its arm64 slice",
                 )
                 self.refuses_alone(
                     self.bundle(self.universal(f"radio-last-{wide}", bare, radio_e, wide)),
-                    "Andarium: loads no CoreBluetooth.framework in its arm64 slice",
+                    "Andarium: loads CoreBluetooth.framework in its arm64e slice",
                 )
-                neither = self.bundle(self.universal(f"radio-neither-{wide}", bare, bare_e, wide))
-                self.refuses(
-                    neither, "Andarium: loads no CoreBluetooth.framework in its arm64 slice"
-                )
-                self.refuses(
-                    neither, "Andarium: loads no CoreBluetooth.framework in its arm64e slice"
-                )
+                both = self.bundle(self.universal(f"radio-both-{wide}", radio, radio_e, wide))
+                self.refuses(both, "Andarium: loads CoreBluetooth.framework in its arm64 slice")
+                self.refuses(both, "Andarium: loads CoreBluetooth.framework in its arm64e slice")
 
-    def test_every_slice_of_the_debug_dylib_must_carry_it_too(self) -> None:
-        radio, bare_e = self.thin("radio", "arm64"), self.thin("bare", "arm64e", bluetooth=False)
-        radio_e = self.thin("radio", "arm64e")
+    def test_local_authentication_is_required_in_every_slice_of_the_executable(self) -> None:
+        bare, bare_e = self.thin("bare", "arm64"), self.thin("bare", "arm64e")
+        plain = self.thin("no-face-id", "arm64", face_id=False)
+        plain_e = self.thin("no-face-id", "arm64e", face_id=False)
+        no_framework = "the application's code does not load LocalAuthentication.framework"
+        for wide in (False, True):
+            with self.subTest(wide=wide):
+                self.passes(self.bundle(self.universal(f"face-id-both-{wide}", bare, bare_e, wide)))
+                for name, first, second in (
+                    ("first", plain, bare_e),
+                    ("last", bare, plain_e),
+                    ("neither", plain, plain_e),
+                ):
+                    self.refuses_alone(
+                        self.bundle(self.universal(f"face-id-{name}-{wide}", first, second, wide)),
+                        no_framework,
+                    )
+
+    def test_core_bluetooth_is_refused_in_any_slice_of_the_debug_dylib(self) -> None:
+        bare, bare_e = self.thin("bare", "arm64"), self.thin("bare", "arm64e")
+        radio_e = self.thin("radio", "arm64e", bluetooth=True)
         loader = self.build_loading(
-            "debug-loader", self.stub("debug-dylib", "@rpath/Andarium.debug.dylib"), bluetooth=False
+            "debug-loader", self.stub("debug-dylib", "@rpath/Andarium.debug.dylib")
         )
         for wide in (False, True):
             with self.subTest(wide=wide):
                 app = self.bundle(loader)
                 shutil.copyfile(
-                    self.universal(f"debug-both-{wide}", radio, radio_e, wide),
+                    self.universal(f"debug-bare-{wide}", bare, bare_e, wide),
                     app / "Andarium.debug.dylib",
                 )
                 self.passes(app)
                 app = self.bundle(loader)
                 shutil.copyfile(
-                    self.universal(f"debug-one-{wide}", radio, bare_e, wide),
+                    self.universal(f"debug-one-{wide}", bare, radio_e, wide),
                     app / "Andarium.debug.dylib",
                 )
                 self.refuses_alone(
                     app,
-                    "Andarium.debug.dylib: loads no CoreBluetooth.framework in its arm64e slice",
+                    "Andarium.debug.dylib: loads CoreBluetooth.framework in its arm64e slice",
                 )
 
     def test_a_container_the_check_does_not_read_is_refused_by_name(self) -> None:
@@ -1492,6 +1669,848 @@ class UniversalBinaries(Libraries):
         text = self.libraries / "script.sh"
         text.write_bytes(b"#!/bin/sh\nexit 0\n")
         self.passes(self.bundle(self.build("clean", CLEAN), framework=text))
+
+
+def running_as_root() -> bool:
+    """Whether this run is root's, for which a file whose mode is 0 is readable all the same."""
+    import os
+
+    return os.geteuid() == 0
+
+
+class BackgroundModes(Libraries):
+    """The AltStore build has no background mode: no Info.plist of its archive declares a background key, no
+    Mach-O file of it loads AVKit (the Picture in Picture window), MediaPlayer (the Now Playing card), CallKit (the
+    call probe) or BackgroundTasks, names a type of those surfaces or the system's side of them, and none of its
+    string tables holds their words. Release and Debug carry the mode and the surfaces, so the same bundles pass
+    for them."""
+
+    ALTSTORE = ("--configuration", "AltStore")
+    AVKIT = "/System/Library/Frameworks/AVKit.framework/AVKit"
+    MEDIA_PLAYER = "/System/Library/Frameworks/MediaPlayer.framework/MediaPlayer"
+    CALLKIT = "/System/Library/Frameworks/CallKit.framework/CallKit"
+    BACKGROUND_TASKS = "/System/Library/Frameworks/BackgroundTasks.framework/BackgroundTasks"
+    LC_LOAD_WEAK_DYLIB = 0x80000018
+    LC_REEXPORT_DYLIB = 0x8000001F
+    KEYS = (
+        "UIBackgroundModes",
+        "WKBackgroundModes",
+        "BGTaskSchedulerPermittedIdentifiers",
+        "NSLocationAlwaysAndWhenInUseUsageDescription",
+        "NSLocationAlwaysUsageDescription",
+    )
+    # The types of the window, the card, the choice and the call probe, as the AltStore build's source names them.
+    TYPES = (
+        "AlbumArtImage",
+        "AudioActivityBridge",
+        "AudioCushionLaunch",
+        "AudioSessionObserver",
+        "BackgroundModeRow",
+        "BackgroundModesLaunch",
+        "BackgroundQoSLaunch",
+        "BackgroundSection",
+        "BackgroundWords",
+        "GuestPictureInPicture",
+        "LiveCallProbe",
+        "MediaBridgeChannel",
+        "MediaChannel",
+        "MediaMinuteSync",
+        "NowPlayingCenter",
+        "PictureInPictureFeed",
+        "PictureInPictureWindow",
+        "RemoteCommandSurface",
+        "StoredMediaApps",
+        "SystemNowPlayingInfo",
+        "SystemRemoteCommands",
+    )
+    # What a binary that uses the system's side of those surfaces names.
+    SYSTEM_NAMES = (
+        "AVPictureInPictureController",
+        "BGTaskScheduler",
+        "CXCallObserver",
+        "MPNowPlayingInfoCenter",
+        "MPRemoteCommandCenter",
+        "beginReceivingRemoteControlEvents",
+    )
+
+    @staticmethod
+    def loading(*libraries: str) -> bytes:
+        """A minimal executable that loads what an application's code loads (libSystem and LocalAuthentication)
+        and `libraries`."""
+        return minimal.executable((minimal.LIBSYSTEM, minimal.LOCAL_AUTHENTICATION, *libraries))
+
+    def altstore_passes(self, app: Path, *options: str) -> None:
+        done = run(app, *self.ALTSTORE, *options)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def altstore_refuses(self, app: Path, expect: str, *options: str) -> None:
+        done = run(app, *self.ALTSTORE, *options)
+        self.assertNotEqual(done.returncode, 0, done.stdout)
+        self.assertIn(expect, done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+
+    def every_configuration_passes(self, app: Path) -> None:
+        self.passes(app)
+        for configuration in ("Debug", "Release", "AltStore"):
+            with self.subTest(configuration=configuration):
+                done = run(app, "--configuration", configuration)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def release_and_debug_pass(self, app: Path) -> None:
+        self.passes(app)
+        for configuration in ("Debug", "Release"):
+            with self.subTest(configuration=configuration):
+                done = run(app, "--configuration", configuration)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_a_bundle_with_no_mode_and_no_surface_passes_every_configuration(self) -> None:
+        self.every_configuration_passes(self.app())
+
+    def test_the_key_in_info_plist_is_refused_for_altstore_whatever_it_lists(self) -> None:
+        for modes in (["audio"], [], ["audio", "fetch"], "audio", ["picture-in-picture"], {}, 0):
+            with self.subTest(modes=modes):
+                app = self.app(UIBackgroundModes=modes)
+                self.altstore_refuses(app, "Info.plist: declares UIBackgroundModes")
+                self.release_and_debug_pass(app)
+
+    def test_the_configuration_is_a_known_one(self) -> None:
+        done = run(self.app(), "--configuration", "Altstore")
+        self.assertEqual(done.returncode, 2, done.stdout)
+        self.assertIn("invalid choice", done.stderr)
+        done = run(self.app(UIBackgroundModes=["audio"]))
+        self.assertEqual(done.returncode, 0, "no configuration is Release's rule: " + done.stderr)
+
+    def test_a_load_command_for_avkit_or_mediaplayer_is_refused_for_altstore(self) -> None:
+        for library in (
+            self.AVKIT,
+            self.MEDIA_PLAYER,
+            "/System/Library/Frameworks/AVKit.framework/Versions/A/AVKit",
+            "@rpath/MediaPlayer.framework/MediaPlayer",
+        ):
+            code = self.loading(library)
+            with self.subTest(library=library):
+                app = self.app_with(code)
+                self.altstore_refuses(
+                    app, f"Andarium: loads {library}, which only the background modes need"
+                )
+                self.release_and_debug_pass(app)
+
+    def test_a_weak_or_reexported_load_command_is_refused_as_well(self) -> None:
+        for command in (self.LC_LOAD_WEAK_DYLIB, self.LC_REEXPORT_DYLIB):
+            code = bytearray(minimal.executable())
+            extra = minimal.library_command(self.AVKIT, command)
+            code[16:20] = struct.pack("<I", struct.unpack_from("<I", code, 16)[0] + 1)
+            code[20:24] = struct.pack("<I", struct.unpack_from("<I", code, 20)[0] + len(extra))
+            code += extra
+            with self.subTest(command=hex(command)):
+                self.altstore_refuses(self.app_with(bytes(code)), "loads " + self.AVKIT)
+
+    def test_the_load_of_another_library_whose_name_is_alike_is_no_load_of_the_frameworks(
+        self,
+    ) -> None:
+        code = self.loading(
+            "/System/Library/Frameworks/AVFoundation.framework/AVFoundation",
+            "/System/Library/Frameworks/MediaToolbox.framework/MediaToolbox",
+            "@rpath/NotAVKit.framework/NotAVKit",
+            "/usr/lib/libAVKit.dylib",
+        )
+        self.altstore_passes(self.app_with(code))
+
+    def test_a_framework_that_links_avkit_or_mediaplayer_is_refused_for_altstore(self) -> None:
+        # What the system's compiler writes for -framework: the install name of the real framework.
+        clean = self.build("clean", CLEAN)
+        for framework in ("AVKit", "MediaPlayer"):
+            linked = self.build(f"links-{framework.lower()}", CLEAN, "-framework", framework)
+            with self.subTest(framework=framework):
+                app = self.bundle(clean, framework=linked)
+                self.altstore_refuses(
+                    app,
+                    f"Runtime.framework/Runtime: loads /System/Library/Frameworks/{framework}.framework/",
+                )
+                self.release_and_debug_pass(app)
+                self.altstore_passes(self.bundle(clean, framework=clean))
+                self.altstore_refuses(
+                    self.bundle(linked), f"Andarium: loads /System/Library/Frameworks/{framework}"
+                )
+
+    def test_the_debug_dylib_of_the_application_is_read_like_the_executable(self) -> None:
+        for name, code, expect in (
+            (
+                "AVKit",
+                minimal.executable((minimal.LIBSYSTEM, self.AVKIT)),
+                "Andarium.debug.dylib: loads",
+            ),
+            (
+                "name",
+                minimal.executable() + b"\0NowPlayingCenter\0",
+                "Andarium.debug.dylib: carries the type",
+            ),
+        ):
+            app = self.app()
+            (app / "Andarium.debug.dylib").write_bytes(code)
+            with self.subTest(name):
+                self.altstore_refuses(app, expect)
+                self.release_and_debug_pass(app)
+
+    def test_the_name_of_a_type_of_the_surfaces_in_the_code_is_refused_for_altstore(self) -> None:
+        for name in self.TYPES:
+            # As a C string and as the length-prefixed name a Swift symbol or type reference carries it.
+            for carried in (f"\0{name}\0", f"$s8Andarium{len(name)}{name}C"):
+                code = minimal.executable() + carried.encode()
+                with self.subTest(name=name, carried=carried):
+                    app = self.app_with(code)
+                    self.altstore_refuses(
+                        app, f"Andarium: carries the type {name} of the background modes"
+                    )
+                    self.release_and_debug_pass(app)
+
+    def test_the_system_names_of_the_surfaces_are_refused_for_altstore(self) -> None:
+        for name in self.SYSTEM_NAMES:
+            # As a string or a selector, and as the symbol of the class the Objective-C runtime links.
+            for carried in (f"\0{name}\0", f"\0_OBJC_CLASS_$_{name}\0"):
+                code = minimal.executable() + carried.encode()
+                with self.subTest(name=name, carried=carried):
+                    app = self.app_with(code)
+                    self.altstore_refuses(
+                        app, f"Andarium: carries {name}, the system's side of the background modes"
+                    )
+                    self.release_and_debug_pass(app)
+
+    def test_a_name_inside_a_longer_word_is_refused_and_a_near_miss_is_not(self) -> None:
+        self.altstore_refuses(
+            self.app_with(minimal.executable() + b"\0LiveMediaChannelState\0"),
+            "carries the type MediaChannel",
+        )
+        near = b"\0NowPlaying\0Center\0Media Channel\0nowplayingcenter\0MediaChanne1\0Picture\0InPicture\0"
+        self.altstore_passes(self.app_with(minimal.executable() + near))
+
+    def test_the_name_in_a_guest_section_is_not_host_code_and_the_name_in_a_framework_is(
+        self,
+    ) -> None:
+        # A guest section carries what was built elsewhere: the names of the types are the host's.
+        guest = self.libraries / "guest-types.bin"
+        guest.write_bytes(b"\0UML_ROOTFS\0NowPlayingCenter\0")
+        carrier = self.build(
+            "carrier-types", CLEAN, "-Wl,-sectcreate,__TEXT,__uml_elf," + str(guest)
+        )
+        self.assertIn(b"NowPlayingCenter", carrier.read_bytes())
+        self.altstore_passes(self.bundle(self.build("clean", CLEAN), framework=carrier))
+        self.altstore_passes(self.bundle(carrier))
+        # The framework's own code is read like the executable's.
+        named = self.build(
+            "framework-names", 'const char *fixture(void) { return "NowPlayingCenter"; }\n'
+        )
+        app = self.bundle(self.build("clean", CLEAN), framework=named)
+        self.altstore_refuses(
+            app,
+            "Runtime.framework/Runtime: carries the type NowPlayingCenter of the background modes",
+        )
+        self.release_and_debug_pass(app)
+
+    def mixed_with_debug_map(self, name: str, work_name: str) -> Path:
+        """A universal library of an arm64 and an arm64e slice, each linked from an object compiled with -g in
+        `work_name` below the fixtures' directory, so that the debug map of each slice names the object there."""
+        output = self.libraries / f"lib{name}.dylib"
+        if not output.exists():
+            work = self.libraries / work_name
+            work.mkdir(parents=True, exist_ok=True)
+            slices = []
+            for arch, compiler in (("arm64", SDK), ("arm64e", SDK_ARM64E)):
+                source = work / f"{name}-{arch}.c"
+                source.write_text(CLEAN, encoding="utf-8")
+                tool([*compiler, "-g", "-c", str(source), "-o", str(work / f"{name}-{arch}.o")])
+                part = self.libraries / f"lib{name}-{arch}.dylib"
+                tool(
+                    [
+                        *compiler,
+                        "-dynamiclib",
+                        str(work / f"{name}-{arch}.o"),
+                        "-o",
+                        str(part),
+                        f"-Wl,-install_name,@rpath/{output.name}",
+                        *LINK_LOCAL_AUTHENTICATION,
+                    ]
+                )
+                slices.append(str(part))
+            tool(["xcrun", "lipo", "-create", *slices, "-output", str(output)])
+            assert output.read_bytes().count(f"/{work_name}/".encode()) >= 2, (
+                "the debug map of each slice names its object under the directory"
+            )
+        return output
+
+    def test_a_name_in_a_debug_map_only_is_no_trace_of_the_surfaces(self) -> None:
+        # A build with a debug map names the object files of the sources that compile to nothing (a Debug
+        # build's GuestPictureInPicture.o), and Xcode strips the map when it archives: only a name that the
+        # code itself carries counts.
+        mapped = self.build_with_debug_map(
+            "mapped-types", "/derived/NowPlayingCenter-build/src", "derived/NowPlayingCenter-build"
+        )
+        self.assertIn(b"NowPlayingCenter-build", mapped.read_bytes())
+        self.altstore_passes(self.bundle(mapped))
+        carried = self.build_with_debug_map(
+            "mapped-types-code",
+            None,
+            "derived/Other-build",
+            source='const char *fixture(void) { return "NowPlayingCenter"; }\n',
+        )
+        self.altstore_refuses(
+            self.bundle(carried),
+            "Andarium: carries the type NowPlayingCenter of the background modes",
+        )
+
+    def test_the_debug_map_of_every_slice_is_no_trace_of_the_surfaces(self) -> None:
+        universal = self.mixed_with_debug_map("mapped-universal", "derived/NowPlayingCenter-build")
+        # The check's other rules find the build directory in the second slice's map (an application's
+        # executable is a thin file, and Xcode strips its map); the types of the surfaces are not found there.
+        done = run(self.bundle(universal), *self.ALTSTORE)
+        self.assertNotIn("carries the type", done.stderr)
+        self.assertNotIn("the system's side", done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+
+    def test_the_string_tables_and_the_release_notes_of_the_surfaces_are_refused_for_altstore(
+        self,
+    ) -> None:
+        for relative in (
+            "en.lproj/Background.strings",
+            "ja.lproj/Background.strings",
+            "Base.lproj/Background.stringsdict",
+            "es.lproj/WhatsNewBackground.strings",
+            "WhatsNewBackground.json",
+            "Resources/WhatsNewBackground.json",
+        ):
+            app = self.app()
+            (app / relative).parent.mkdir(parents=True, exist_ok=True)
+            (app / relative).write_text("{}")
+            with self.subTest(relative=relative):
+                self.altstore_refuses(app, f"{relative}: a string table or release-note file")
+                self.release_and_debug_pass(app)
+
+    def test_the_tables_that_stay_are_no_trouble(self) -> None:
+        app = self.app()
+        for relative in (
+            "en.lproj/Localizable.strings",
+            "en.lproj/WhatsNew.strings",
+            "WhatsNew.json",
+            "en.lproj/BackgroundNotes.strings",
+            "en.lproj/NotBackground.strings",
+        ):
+            (app / relative).parent.mkdir(parents=True, exist_ok=True)
+            (app / relative).write_text("{}")
+        (app / "en.lproj" / "Background.strings.d").mkdir()
+        self.altstore_passes(app)
+
+    # --- every Info.plist of the bundle
+
+    def test_every_background_key_is_refused_in_the_applications_info_plist(self) -> None:
+        for key in self.KEYS:
+            for value in (["audio"], [], "yes", {}, 0, True):
+                with self.subTest(key=key, value=value):
+                    app = self.app(**{key: value})
+                    self.altstore_refuses(app, f"Info.plist: declares {key}")
+                    self.release_and_debug_pass(app)
+
+    def test_every_info_plist_of_the_bundle_is_read_wherever_it_is(self) -> None:
+        for relative in (
+            "Frameworks/Runtime.framework/Info.plist",
+            "PlugIns/Widget.appex/Info.plist",
+            "PlugIns/Widget.appex/Frameworks/Inner.framework/Info.plist",
+            "Resources/Bundle.bundle/Info.plist",
+        ):
+            for key in self.KEYS:
+                app = self.app()
+                path = app / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(
+                    plistlib.dumps({"CFBundleIdentifier": "org.example.Nested", key: ["audio"]})
+                )
+                with self.subTest(relative=relative, key=key):
+                    self.altstore_refuses(app, f"{relative}: declares {key}")
+                    self.release_and_debug_pass(app)
+        clean = self.app()
+        nested = clean / "PlugIns" / "Widget.appex"
+        nested.mkdir(parents=True)
+        (nested / "Info.plist").write_bytes(
+            plistlib.dumps({"CFBundleIdentifier": "org.example.Widget"})
+        )
+        self.altstore_passes(clean)
+
+    def test_an_info_plist_that_cannot_be_read_is_refused_for_altstore(self) -> None:
+        app = self.app()
+        (app / "PlugIns" / "Widget.appex").mkdir(parents=True)
+        (app / "PlugIns" / "Widget.appex" / "Info.plist").write_bytes(b"not a property list")
+        self.altstore_refuses(
+            app, "PlugIns/Widget.appex/Info.plist: cannot be read as a property list"
+        )
+        self.release_and_debug_pass(app)
+
+    # --- every Mach-O file of the bundle
+
+    def test_a_load_command_for_callkit_or_backgroundtasks_is_refused_for_altstore(self) -> None:
+        for library in (
+            self.CALLKIT,
+            self.BACKGROUND_TASKS,
+            "/System/Library/Frameworks/CallKit.framework/Versions/A/CallKit",
+            "@rpath/BackgroundTasks.framework/BackgroundTasks",
+        ):
+            code = self.loading(library)
+            with self.subTest(library=library):
+                app = self.app_with(code)
+                self.altstore_refuses(
+                    app, f"Andarium: loads {library}, which only the background modes need"
+                )
+                self.release_and_debug_pass(app)
+
+    def test_a_framework_that_links_callkit_or_backgroundtasks_is_refused_for_altstore(
+        self,
+    ) -> None:
+        clean = self.build("clean", CLEAN)
+        for framework in ("CallKit", "BackgroundTasks"):
+            linked = self.build(f"links-{framework.lower()}", CLEAN, "-framework", framework)
+            with self.subTest(framework=framework):
+                app = self.bundle(clean, framework=linked)
+                self.altstore_refuses(
+                    app,
+                    f"Runtime.framework/Runtime: loads /System/Library/Frameworks/{framework}.framework/",
+                )
+                self.release_and_debug_pass(app)
+
+    def test_every_mach_o_file_of_the_bundle_is_read_wherever_it_is(self) -> None:
+        linked = self.build("links-callkit", CLEAN, "-framework", "CallKit")
+        named = self.build(
+            "carrier-names",
+            'const char *fixture(void) { return "AVPictureInPictureController"; }\n',
+        )
+        for relative in (
+            "PlugIns/Widget.appex/Widget",
+            "Frameworks/Inner.framework/Inner",
+            "Frameworks/Runtime.framework/Nested/Deep",
+            "Resources/blob.bin",
+            "libextra.dylib",
+        ):
+            with self.subTest(relative=relative):
+                app = self.app()
+                path = app / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(linked, path)
+                self.altstore_refuses(
+                    app, f"{relative}: loads /System/Library/Frameworks/CallKit.framework/"
+                )
+                self.release_and_debug_pass(app)
+                other = self.app()
+                path = other / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(named, path)
+                self.altstore_refuses(
+                    other, f"{relative}: carries AVPictureInPictureController, the system's side"
+                )
+                self.release_and_debug_pass(other)
+
+    def test_a_file_that_is_no_mach_o_is_not_read_as_one(self) -> None:
+        app = self.app()
+        (app / "Resources").mkdir()
+        # The names and the frameworks as text, and bytes that begin like nothing this check reads.
+        (app / "Resources" / "notes.txt").write_text(
+            "NowPlayingCenter AVKit.framework CallKit.framework"
+        )
+        (app / "Resources" / "data.bin").write_bytes(b"\0\1\2NowPlayingCenter\0")
+        (app / "Resources" / "empty").write_bytes(b"")
+        (app / "Resources" / "short").write_bytes(b"\xcf")
+        self.altstore_passes(app)
+
+    def test_a_container_the_check_does_not_read_is_refused_for_altstore_wherever_it_is(
+        self,
+    ) -> None:
+        for relative, head in (
+            ("Frameworks/Old.framework/Old", bytes.fromhex("cefaedfe") + bytes(60)),
+            ("Resources/libold.a", b"!<arch>\n" + bytes(60)),
+            ("PlugIns/Widget.appex/Widget", struct.pack(">II", 0xCAFEBABE, 99) + bytes(60)),
+        ):
+            with self.subTest(relative=relative):
+                app = self.app()
+                path = app / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(head)
+                self.altstore_refuses(app, f"{relative}: is ")
+                self.altstore_refuses(app, "which this check does not read")
+                self.release_and_debug_pass(app)
+
+    @unittest.skipIf(running_as_root(), "a file the owner cannot read is readable to root")
+    def test_a_file_that_cannot_be_read_is_refused_for_altstore_wherever_it_is(self) -> None:
+        for relative in ("Frameworks/Locked.framework/Locked", "Resources/locked.bin"):
+            with self.subTest(relative=relative):
+                app = self.app()
+                path = app / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                # Its first bytes cannot be read, so nothing says whether it is a Mach-O: it is a finding.
+                path.write_bytes(minimal.executable())
+                path.chmod(0)
+                self.addCleanup(path.chmod, 0o600)
+                self.altstore_refuses(app, f"{relative}: cannot be read")
+                self.release_and_debug_pass(app)
+
+    def mixed(
+        self,
+        name: str,
+        arm64: tuple[str, ...] = (),
+        arm64e: tuple[str, ...] = (),
+        arm64_source: str = CLEAN,
+        arm64e_source: str = CLEAN,
+    ) -> Path:
+        """A universal library of an arm64 and an arm64e slice, each of its own source and linked with its own
+        options; both link LocalAuthentication, as the application's code does."""
+        output = self.libraries / f"lib{name}.dylib"
+        if not output.exists():
+            slices = []
+            for arch, compiler, source, extra in (
+                ("arm64", SDK, arm64_source, arm64),
+                ("arm64e", SDK_ARM64E, arm64e_source, arm64e),
+            ):
+                part = self.libraries / f"lib{name}-{arch}.dylib"
+                (self.libraries / f"{name}-{arch}.c").write_text(source, encoding="utf-8")
+                tool(
+                    [
+                        *compiler,
+                        "-dynamiclib",
+                        str(self.libraries / f"{name}-{arch}.c"),
+                        "-o",
+                        str(part),
+                        f"-Wl,-install_name,@rpath/{output.name}",
+                        *extra,
+                        *LINK_LOCAL_AUTHENTICATION,
+                    ]
+                )
+                slices.append(str(part))
+            tool(["xcrun", "lipo", "-create", *slices, "-output", str(output)])
+        return output
+
+    def test_every_slice_of_a_universal_file_is_read_for_the_frameworks(self) -> None:
+        for name, slice_name, first, second in (
+            ("avkit-first", "arm64", ("-framework", "AVKit"), ()),
+            ("callkit-second", "arm64e", (), ("-framework", "CallKit")),
+            ("mediaplayer-second", "arm64e", (), ("-framework", "MediaPlayer")),
+            ("tasks-second", "arm64e", (), ("-framework", "BackgroundTasks")),
+        ):
+            universal = self.mixed(f"load-{name}", first, second)
+            with self.subTest(name=name):
+                for app in (
+                    self.bundle(universal),
+                    self.bundle(self.build("clean", CLEAN), framework=universal),
+                ):
+                    self.altstore_refuses(
+                        app, f" in its {slice_name} slice, which only the background modes need"
+                    )
+                    self.release_and_debug_pass(app)
+        clean = self.mixed("load-nothing")
+        self.altstore_passes(self.bundle(clean))
+
+    def test_every_slice_of_a_universal_file_is_read_for_the_names(self) -> None:
+        for slice_name, source_arm64, source_arm64e in (
+            ("arm64", 'const char *fixture(void) { return "LiveCallProbe"; }\n', CLEAN),
+            ("arm64e", CLEAN, 'const char *fixture(void) { return "LiveCallProbe"; }\n'),
+        ):
+            universal = self.mixed(
+                f"name-{slice_name}", arm64_source=source_arm64, arm64e_source=source_arm64e
+            )
+            with self.subTest(slice=slice_name):
+                app = self.bundle(universal)
+                self.altstore_refuses(
+                    app, "Andarium: carries the type LiveCallProbe of the background modes"
+                )
+                self.release_and_debug_pass(app)
+        # A name that only a guest section carries, in either slice, is not the host's.
+        guest = self.libraries / "guest-universal.bin"
+        guest.write_bytes(b"\0UML_ROOTFS\0LiveCallProbe\0")
+        section = "-Wl,-sectcreate,__TEXT,__uml_elf," + str(guest)
+        self.altstore_passes(self.bundle(self.mixed("guest-both", (section,), (section,))))
+
+    # --- the words of the surfaces, by what the bundle's tables hold
+
+    WORDS = ("Fixture setting title", "Fixture setting sentence.")
+
+    def sources(
+        self, words: tuple[str, ...] = WORDS, ids: tuple[str, ...] = ("fixture-note",)
+    ) -> Path:
+        """A directory of the shape of Andarium/ that names `words` as the strings of its catalogs and `ids` as
+        the entries of its release notes."""
+        import json
+
+        root = self.root / f"sources-{self.count}"
+        self.count += 1
+        (root / "Localization").mkdir(parents=True)
+        (root / "Andarium" / "Shared").mkdir(parents=True)
+        catalog = {
+            "sourceLanguage": "en",
+            "version": "1.0",
+            "strings": {word: {} for word in words},
+        }
+        for name in ("Background", "WhatsNewBackground"):
+            (root / "Localization" / f"{name}.xcstrings").write_text(json.dumps(catalog))
+        notes = [
+            {
+                "build": 19,
+                "after": "screen-area",
+                "entries": [
+                    {
+                        "id": note,
+                        "title": "Fixture title",
+                        "text": "Fixture text.",
+                        "symbol": "star",
+                    }
+                    for note in ids
+                ],
+            }
+        ]
+        (root / "Andarium" / "Shared" / "WhatsNewBackground.json").write_text(json.dumps(notes))
+        return root
+
+    def table(self, app: Path, relative: str, content: bytes | str) -> None:
+        path = app / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(content, str):
+            path.write_text(content, encoding="utf-8")
+        else:
+            path.write_bytes(content)
+
+    def test_a_table_that_holds_a_word_of_the_surfaces_is_refused_whatever_it_is_called(
+        self,
+    ) -> None:
+        word = self.WORDS[0]
+        binary = lambda table: plistlib.dumps(table, fmt=plistlib.FMT_BINARY)  # noqa: E731
+        tables = {
+            "en.lproj/Localizable.strings": binary({word: word}),
+            "es.lproj/Localizable.strings": binary({"Another key": word}),
+            "en.lproj/Localizable.stringsdict": binary(
+                {word: {"NSStringLocalizedFormatKey": "%#@n@"}}
+            ),
+            "Resources/Words.loctable": binary({"en": {word: word}, "LocProvenance": {}}),
+            "Resources/Plain.strings": plistlib.dumps({word: "x"}),
+            "Resources/Text.strings": f'/* c */\n"{word}" = "x";\n',
+            "Resources/Utf16.strings": f'"{word}" = "x";\n'.encode("utf-16"),
+            "Resources/Notes.json": f'[{{"id": "x", "text": "{word}"}}]',
+            "Resources/Nested/Deeper/Table.strings": binary({word: word}),
+        }
+        for relative, content in tables.items():
+            app = self.app()
+            self.table(app, relative, content)
+            with self.subTest(relative=relative):
+                self.altstore_refuses(
+                    app,
+                    f"{relative}: holds words of the background modes",
+                    "--sources",
+                    str(self.sources()),
+                )
+                self.release_and_debug_pass(app)
+
+    def test_the_second_word_and_the_release_note_ids_are_words_too(self) -> None:
+        sources = self.sources(ids=("fixture-note",))
+        for word in (self.WORDS[1], "fixture-note", "Fixture title", "Fixture text."):
+            app = self.app()
+            self.table(
+                app,
+                "en.lproj/Localizable.strings",
+                plistlib.dumps({word: "x"}, fmt=plistlib.FMT_BINARY),
+            )
+            with self.subTest(word=word):
+                self.altstore_refuses(
+                    app,
+                    "en.lproj/Localizable.strings: holds words of the background modes",
+                    "--sources",
+                    str(sources),
+                )
+        # The fields of the notes that are not words, and the entry they follow, are the notes' own.
+        app = self.app()
+        self.table(
+            app,
+            "WhatsNew.json",
+            '[{"build": 19, "after": "screen-area", "entries": [{"id": "screen-area", "symbol": "star"}]}]',
+        )
+        self.altstore_passes(app, "--sources", str(sources))
+
+    def test_a_table_of_other_words_is_no_trouble(self) -> None:
+        sources = self.sources()
+        app = self.app()
+        binary = plistlib.dumps(
+            {"Fixture setting": "x", "Another setting sentence": "y", "id": "z"},
+            fmt=plistlib.FMT_BINARY,
+        )
+        for relative, content in {
+            "en.lproj/Localizable.strings": binary,
+            "en.lproj/Localizable.stringsdict": binary,
+            "en.lproj/WhatsNew.strings": '"Fixture setting title and more" = "x";\n',
+            "en.lproj/Broken.strings": b"\xff\xfe\x00 not a table",
+            "WhatsNew.json": '[{"id": "fixture", "title": "Fixture setting", "text": "Fixture"}]',
+            "Resources/Empty.json": "{}",
+            "Resources/Plain.json": '"just a string"',
+            "Resources/Deep.json": "[" * 5000,
+            "Resources/Words.txt": f'"{self.WORDS[0]}"',
+        }.items():
+            self.table(app, relative, content)
+        self.altstore_passes(app, "--sources", str(sources))
+
+    @unittest.skipIf(running_as_root(), "a file the owner cannot read is readable to root")
+    def test_a_table_that_cannot_be_read_is_refused_for_altstore_only(self) -> None:
+        app = self.app()
+        self.table(app, "en.lproj/Locked.strings", '"Anything" = "x";\n')
+        locked = app / "en.lproj" / "Locked.strings"
+        locked.chmod(0)
+        self.addCleanup(locked.chmod, 0o600)
+        self.altstore_refuses(
+            app, "en.lproj/Locked.strings: cannot be read", "--sources", str(self.sources())
+        )
+        self.release_and_debug_pass(app)
+
+    def test_a_link_to_a_table_is_not_read_through_and_the_table_is_read_where_it_is(self) -> None:
+        sources = self.sources()
+        app = self.app()
+        (app / "en.lproj").mkdir()
+        (app / "en.lproj" / "Gone.strings").symlink_to(self.root / "nowhere.strings")
+        self.altstore_passes(app, "--sources", str(sources))
+        outside = self.root / "outside.strings"
+        outside.write_text(f'"{self.WORDS[0]}" = "x";\n', encoding="utf-8")
+        (app / "en.lproj" / "Outside.strings").symlink_to(outside)
+        self.altstore_passes(app, "--sources", str(sources))
+
+    def test_a_catalog_left_in_the_bundle_is_read_by_what_it_holds(self) -> None:
+        import json
+
+        # Xcode compiles a catalog to its tables, but a file of the form that stays is held to the same words:
+        # the texts it holds for a language, as the parser reads them.
+        app = self.app()
+        catalog = {
+            "sourceLanguage": "en",
+            "strings": {"key": {"localizations": {"en": {"stringUnit": {"value": self.WORDS[0]}}}}},
+            "version": "1.0",
+        }
+        self.table(app, "Resources/Other.xcstrings", json.dumps(catalog))
+        self.altstore_refuses(
+            app,
+            "Resources/Other.xcstrings: holds words of the background modes",
+            "--sources",
+            str(self.sources()),
+        )
+        self.release_and_debug_pass(app)
+
+    def test_the_words_of_a_json_table_are_its_values_as_the_parser_reads_them(self) -> None:
+        import json
+
+        sources = self.sources(words=("Caf\u00e9 setting",))
+        # The escapes of a JSON text are read, so that a word with an accent or in another script is found.
+        app = self.app()
+        self.table(app, "Resources/Notes.json", json.dumps({"text": "Caf\u00e9 setting"}))
+        self.assertIn("\\u00e9", (app / "Resources" / "Notes.json").read_text(encoding="utf-8"))
+        self.altstore_refuses(
+            app,
+            "Resources/Notes.json: holds words of the background modes",
+            "--sources",
+            str(sources),
+        )
+        # A field of a document is named, not worded: it is no word of the surfaces when it spells one.
+        app = self.app()
+        self.table(app, "Resources/Notes.json", json.dumps({"Fixture title": "Another sentence"}))
+        self.altstore_passes(app, "--sources", str(self.sources()))
+
+    def test_the_words_of_the_real_catalogs_are_read_without_an_option(self) -> None:
+        import json
+
+        real = Path(__file__).resolve().parents[3] / "Andarium"
+        for name in ("Background", "WhatsNewBackground"):
+            catalog = json.loads(
+                (real / "Localization" / f"{name}.xcstrings").read_text(encoding="utf-8")
+            )
+            word = sorted(catalog["strings"], key=len)[-1]
+            app = self.app()
+            self.table(
+                app,
+                "en.lproj/Localizable.strings",
+                plistlib.dumps({word: word}, fmt=plistlib.FMT_BINARY),
+            )
+            with self.subTest(catalog=name, word=word):
+                self.altstore_refuses(
+                    app, "en.lproj/Localizable.strings: holds words of the background modes"
+                )
+                self.release_and_debug_pass(app)
+        note = json.loads(
+            (real / "Andarium" / "Shared" / "WhatsNewBackground.json").read_text(encoding="utf-8")
+        )[0]["entries"][0]["id"]
+        app = self.app()
+        self.table(app, "WhatsNew.json", json.dumps([{"entries": [{"id": note}]}]))
+        self.altstore_refuses(app, "WhatsNew.json: holds words of the background modes")
+
+    def test_words_that_cannot_be_read_are_refused_for_altstore_and_only_for_it(self) -> None:
+        import json
+
+        app = self.app()
+        for broken in (
+            "Localization/Background.xcstrings",
+            "Localization/WhatsNewBackground.xcstrings",
+            "Andarium/Shared/WhatsNewBackground.json",
+        ):
+            sources = self.sources()
+            (sources / broken).unlink()
+            with self.subTest(missing=broken):
+                self.altstore_refuses(app, f"{broken}: cannot be read", "--sources", str(sources))
+                done = run(app, "--sources", str(sources))
+                self.assertEqual(done.returncode, 0, done.stderr)
+        for relative, content in (
+            ("Localization/Background.xcstrings", "not json"),
+            ("Localization/Background.xcstrings", json.dumps({"strings": {}})),
+            ("Andarium/Shared/WhatsNewBackground.json", "[]"),
+            ("Andarium/Shared/WhatsNewBackground.json", json.dumps([{"entries": []}])),
+        ):
+            sources = self.sources()
+            (sources / relative).write_text(content)
+            with self.subTest(relative=relative, content=content):
+                self.altstore_refuses(app, f"{relative}: ", "--sources", str(sources))
+        self.altstore_refuses(app, "cannot be read", "--sources", str(self.root / "nowhere"))
+
+    def test_the_two_always_location_strings_are_words_of_every_table(self) -> None:
+        sources = self.sources()
+        for key in (
+            "NSLocationAlwaysAndWhenInUseUsageDescription",
+            "NSLocationAlwaysUsageDescription",
+        ):
+            app = self.app()
+            self.table(app, "en.lproj/InfoPlist.strings", f'"{key}" = "Always.";\n')
+            with self.subTest(key=key):
+                self.altstore_refuses(
+                    app,
+                    "en.lproj/InfoPlist.strings: holds words of the background modes",
+                    "--sources",
+                    str(sources),
+                )
+                self.release_and_debug_pass(app)
+        app = self.app()
+        self.table(
+            app,
+            "en.lproj/InfoPlist.strings",
+            '"NSLocationWhenInUseUsageDescription" = "In use.";\n',
+        )
+        self.altstore_passes(app, "--sources", str(sources))
+
+    def test_the_tables_are_refused_by_name_in_every_form(self) -> None:
+        for relative in (
+            "Background.xcstrings",
+            "WhatsNewBackground.xcstrings",
+            "en.lproj/Background.loctable",
+            "Resources/WhatsNewBackground.loctable",
+            "en.lproj/WhatsNewBackground.stringsdict",
+        ):
+            app = self.app()
+            self.table(app, relative, "{}")
+            with self.subTest(relative=relative):
+                self.altstore_refuses(app, f"{relative}: a string table or release-note file")
+                self.release_and_debug_pass(app)
+
+    def test_every_finding_is_reported_not_only_the_first(self) -> None:
+        app = self.app_with(
+            self.loading(self.AVKIT, self.MEDIA_PLAYER) + b"\0NowPlayingCenter\0",
+            UIBackgroundModes=["audio"],
+        )
+        (app / "en.lproj").mkdir()
+        (app / "en.lproj" / "Background.strings").write_text("{}")
+        done = run(app, *self.ALTSTORE)
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(len(done.stderr.strip().splitlines()), 5, done.stderr)
 
 
 if __name__ == "__main__":

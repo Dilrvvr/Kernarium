@@ -331,8 +331,7 @@ def emit_move_select(asm) -> None:
     """A conditional VMOV between S or D registers as a select of the
     source and the destination's old value, as generate_a32.py's
     conditional data processing does: the word is d[0:16] m[16:32] and the
-    condition's truth table over NZCV in [32:48]. After every other gadget of
-    the part so that the bank before them keeps its layout."""
+    condition's truth table over NZCV in [32:48]."""
     for r in "sd":
         asm.gadget(
             f"vfp_vmov_{r}_select",
@@ -356,8 +355,7 @@ def emit_move_select(asm) -> None:
 
 
 def emit_compare_apsr(asm) -> None:
-    """The compares fused with VMRS APSR_nzcv, after every other gadget of
-    the part so that the bank before them keeps its layout."""
+    """The compares fused with VMRS APSR_nzcv."""
     for width in "sdh":
         for signaling in (False, True):
             for zero in (False, True):
@@ -1009,6 +1007,14 @@ def emit(asm) -> None:
     emit_vfp_core(asm)
     emit_vfp_system(asm)
     emit_vfp_memory(asm)
+
+
+def emit_bank_tail(asm) -> None:
+    """The specialized forms, after every other gadget of the part so that
+    the bank before them keeps its layout."""
+    emit_compare_apsr(asm)
+    emit_move_select(asm)
+    a32_neon.emit_product_sum(asm)
 
 
 def header_tables(names: set[str]) -> list[str]:

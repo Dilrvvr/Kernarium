@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Desktop Entry]
+Type=Application
+Name=Return to Gaming Mode
+Name[ja]=ゲーミングモードに戻る
+Name[zh_CN]=返回游戏模式
+Name[zh_TW]=返回遊戲模式
+Comment=Go back to Steam
+Comment[ja]=Steamに戻る
+Comment[zh_CN]=回到Steam
+Comment[zh_TW]=回到Steam
+Exec=steamos-session-select gamescope
+Icon=input-gaming
+Terminal=false
+Categories=System;

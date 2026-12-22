@@ -1536,6 +1536,81 @@ void codedBufferFollowsPicture()
     video.device.reset();
 }
 
+/* A client that sets a coded buffer larger than its picture's gets it, up to
+ * the largest packet the device takes. One that asks for less, or for nothing,
+ * keeps the picture's buffer, so a smaller request after a larger one brings
+ * the size back down. A JPEG stream keeps the full packet whatever it asks. A
+ * request without a plane is no request. */
+void codedBufferHonoursRequest()
+{
+    constexpr std::uint32_t kibibyte = 1u << 10;
+    constexpr std::uint32_t mebibyte = 1u << 20;
+    VideoFixture video(14, 8 * page, [](auto) { return std::make_unique<Decoder>(false); },
+                       {{VideoCodec::h264, VideoProfile::h264High, 8192, 4320, 62, 8},
+                        {VideoCodec::jpeg, VideoProfile::jpegBaseline, 8192, 4320, 0, 8}});
+    video.createStream();
+    const auto codedSize = [&video] {
+        std::vector<std::uint8_t> request;
+        append(request, virtio_video_get_params{{VIRTIO_VIDEO_CMD_GET_PARAMS, video.stream},
+                                                VIRTIO_VIDEO_QUEUE_TYPE_INPUT, {}});
+        const auto params = load<virtio_video_get_params_resp>(
+            video.device.processQueue(0, video.next++, request, 16384).response).params;
+        require(params.num_planes == 1, "the coded queue is not one plane");
+        return params.plane_formats[0].plane_size;
+    };
+    const auto state = [&video](std::uint32_t format, std::uint32_t width, std::uint32_t height,
+                                std::uint32_t requested, bool withPlane = true) {
+        virtio_video_set_params set {};
+        set.hdr = {VIRTIO_VIDEO_CMD_SET_PARAMS, video.stream};
+        set.params.queue_type = VIRTIO_VIDEO_QUEUE_TYPE_INPUT;
+        set.params.format = format;
+        set.params.frame_width = width; set.params.frame_height = height;
+        set.params.num_planes = withPlane ? 1 : 0;
+        set.params.plane_formats[0].plane_size = requested;
+        video.ok(set);
+    };
+    struct Case { std::uint32_t width, height, requested, expected; };
+    // One stream states several requests in turn: the size follows each, not the largest before it.
+    for (const auto& c : {Case {4096, 2304, 6 * mebibyte, 6 * mebibyte},
+                          Case {4096, 2304, 12 * mebibyte, 8 * mebibyte},
+                          Case {4096, 2304, 8 * mebibyte, 8 * mebibyte},
+                          Case {4096, 2304, 4 * mebibyte + 1, 4 * mebibyte + 1},
+                          Case {4096, 2304, 4 * mebibyte, 4 * mebibyte},
+                          Case {4096, 2304, 512 * kibibyte, 4 * mebibyte},
+                          Case {4096, 2304, 0, 4 * mebibyte},
+                          Case {4096, 2304, 0xFFFFFFFFu, 8 * mebibyte},
+                          Case {1920, 1080, 2 * mebibyte, 2 * mebibyte},
+                          Case {1920, 1080, 3 * mebibyte, 3 * mebibyte},
+                          Case {1920, 1080, 1 * mebibyte, 2 * mebibyte},
+                          Case {1280, 720, 5 * mebibyte, 5 * mebibyte},
+                          Case {1280, 720, 512 * kibibyte, mebibyte},
+                          Case {64, 64, 7 * mebibyte, 7 * mebibyte},
+                          Case {5120, 2880, 6 * mebibyte, 8 * mebibyte},
+                          Case {4096, 2304, 6 * mebibyte, 6 * mebibyte}}) {
+        state(VIRTIO_VIDEO_FORMAT_H264, c.width, c.height, c.requested);
+        require(codedSize() == c.expected, "the coded buffer is not the size the client asked for within the limits");
+    }
+    // A size stated without a plane is not a request, whatever the plane would hold.
+    state(VIRTIO_VIDEO_FORMAT_H264, 4096, 2304, 6 * mebibyte, false);
+    require(codedSize() == 4 * mebibyte, "a request without a plane changed the coded buffer");
+    // A request does not outlive the picture size it was made for.
+    state(VIRTIO_VIDEO_FORMAT_H264, 4096, 2304, 6 * mebibyte);
+    state(VIRTIO_VIDEO_FORMAT_H264, 640, 360, 0);
+    require(codedSize() == mebibyte, "a request outlived the call that made it");
+    video.ok(virtio_video_stream_destroy{{VIRTIO_VIDEO_CMD_STREAM_DESTROY, 14}});
+
+    virtio_video_stream_create create {};
+    create.hdr = {VIRTIO_VIDEO_CMD_STREAM_CREATE, video.stream};
+    create.coded_format = VIRTIO_VIDEO_FORMAT_MJPEG;
+    video.ok(create);
+    for (const std::uint32_t requested : {0u, 2 * mebibyte, 12 * mebibyte}) {
+        state(VIRTIO_VIDEO_FORMAT_MJPEG, 640, 360, requested);
+        require(codedSize() == 8 * mebibyte, "a JPEG stream does not keep the full packet");
+    }
+    video.ok(virtio_video_stream_destroy{{VIRTIO_VIDEO_CMD_STREAM_DESTROY, 14}});
+    video.device.reset();
+}
+
 /* How the client deals with a size change it has been told of. */
 enum class Renegotiation { clearCapture, setNewSize, drain, clearCoded };
 
@@ -2222,6 +2297,26 @@ void streamsOutliveASuspend()
             "a request posted as the guest suspends is dropped by the decoder's transport");
 }
 
+/* The exit's hold (StreamsExitDrain) has the device end every stream it has
+ * open, which closes the host's decoder sessions before the process ends. */
+void holdEndsTheStreams()
+{
+    VideoFixture video(15, 8 * page, [](auto) { return std::make_unique<Decoder>(false); });
+    require(video.device.wantsHoldNotice(),
+            "the decoder does not ask to be told of the hold that ends its streams");
+    video.createStream();
+    video.setOutputFormat(VIRTIO_VIDEO_FORMAT_NV12);
+    virtio_video_get_params get {};
+    get.hdr = {VIRTIO_VIDEO_CMD_GET_PARAMS, 15};
+    get.queue_type = VIRTIO_VIDEO_QUEUE_TYPE_OUTPUT;
+    require(load<virtio_video_cmd_hdr>(video.command(get).response).type == VIRTIO_VIDEO_RESP_OK_GET_PARAMS,
+            "the stream was not open before the hold");
+    require(video.device.holdBegun(std::chrono::steady_clock::now() + std::chrono::seconds(1)),
+            "the decoder did not settle at the hold");
+    require(load<virtio_video_cmd_hdr>(video.command(get).response).type == VIRTIO_VIDEO_RESP_ERR_INVALID_STREAM_ID,
+            "a decoder stream survived the hold");
+}
+
 /* The event queue never holds a buffer of the guest's. With no event waiting a
  * buffer offered stays in the guest's ring, however many are offered, and the
  * device does not wake the transport; an event raised later does, and the next
@@ -2313,6 +2408,7 @@ int main()
 {
     try {
         streamsOutliveASuspend();
+        holdEndsTheStreams();
         eventsWaitForABuffer();
         gapInThePictures();
         h264ProfileControls();
@@ -2343,6 +2439,7 @@ int main()
         unsettledHoldIsBounded();
         for (const unsigned reorder : {0u, 2u, 3u, 4u, 9u, 16u}) captureMinimumFollowsReorder(reorder);
         codedBufferFollowsPicture();
+        codedBufferHonoursRequest();
         planarAfterSourceChange();
         packedDefaultThroughStreamon();
         for (const auto how : {Renegotiation::clearCapture, Renegotiation::setNewSize,

@@ -212,6 +212,23 @@ uml_add_unit_test(NAME kernarium-android-root
     LABELS kernarium
 )
 
+# The guest-frame capture (runtime API 66): what the entry refuses, how a
+# display's result becomes the application's callback, once and never on the
+# calling thread, that the entry waits for nothing the source waits for, and
+# the failure of a capture nothing completes.
+add_executable(uml_kernarium_capture_tests capture_tests.cpp)
+target_include_directories(
+    uml_kernarium_capture_tests
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/Kernarium/Runtime
+        ${PROJECT_SOURCE_DIR}/darwin/device
+        ${PROJECT_SOURCE_DIR}/darwin/device/vhost_user
+)
+uml_add_unit_test(NAME kernarium-capture
+    COMMAND uml_kernarium_capture_tests
+    LABELS kernarium
+)
+
 # The guest's stylus (runtime API 58): whether a boot request asks for the
 # device, and how a caller's sample becomes the encoder's and the guest's report.
 add_executable(uml_kernarium_stylus_tests stylus_tests.cpp)
@@ -239,6 +256,21 @@ target_include_directories(
 uml_add_unit_test(NAME kernarium-display-edges
     COMMAND uml_kernarium_display_edges_tests
         ${PROJECT_SOURCE_DIR}/tests/unit/andarium/fixtures/edges-golden.txt
+    LABELS kernarium
+)
+
+# The language an Android guest's Setup Wizard starts in: the tag's form and
+# length against the golden tags that Andarium's mapping and the guest script's
+# own test read too (the fixture's path is the test's argument, so the file has
+# one copy), the argument and its prefix, and the boot request's field.
+add_executable(uml_kernarium_guest_language_tests guest_language_tests.cpp)
+target_include_directories(
+    uml_kernarium_guest_language_tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/Kernarium/Runtime ${PROJECT_SOURCE_DIR}/darwin/device
+)
+uml_add_unit_test(NAME kernarium-guest-language
+    COMMAND uml_kernarium_guest_language_tests
+        ${PROJECT_SOURCE_DIR}/tests/unit/andarium/fixtures/language-tags.txt
     LABELS kernarium
 )
 

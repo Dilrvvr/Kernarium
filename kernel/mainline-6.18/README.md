@@ -194,6 +194,31 @@ packaged kernel matches its descriptor and requested config symbols, and the
 banner records `kernarium@kernarium`. Note: manifests record no config digest,
 so removing a symbol from a fragment is not caught automatically.
 
+### Your own Android kernel
+
+A source build of Andarium can carry a changed Android kernel, for example one
+with another root solution compiled in. Such builds are unsupported. The kernel
+is part of the signed app, so on iOS it cannot load modules and its code cannot
+change while it runs: everything has to be built in, and Android's `init_boot`
+holds no kernel to replace.
+
+Commit the change on the replay's `codex/linux-6.18-darwin` branch, export it
+with `scripts/rebase-patches.sh`, add options to `config/android.fragment`, then
+build and publish the bundle as above, under a release id of your own. Select it
+for the runtime:
+
+```sh
+cmake --preset kernarium-ios-device-android \
+  -DUML_ANDROID17_KERNEL_ARTIFACT_DIR=/path/to/bundle
+cmake --build --preset kernarium-ios-device-android
+Kernarium/scripts/package-ios-frameworks.sh --runtimes android
+```
+
+The presets `kernarium-ios-simulator-android` and `macos-android17` take the same
+setting. Keep Andarium's Root switch off when the kernel brings its own root.
+Development builds accept the bundle; a Release or AltStore archive refuses a
+kernel that is not the accepted one.
+
 ## Toolchain
 
 `build/toolchain/darwin.env` owns compiler defaults and Darwin host-tool shims.

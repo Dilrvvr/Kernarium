@@ -127,6 +127,7 @@ _start:
 	movl 0x80(%r9), %eax
 	xorl %r9d, %r9d
 	hlt
+uml_corpus_text_end:
 	.p2align 4
 denormal:
 	.quad 0x0000000000000001

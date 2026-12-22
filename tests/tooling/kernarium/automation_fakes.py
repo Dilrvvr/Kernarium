@@ -94,8 +94,9 @@ import tempfile
 import time
 from contextlib import contextmanager
 
-# `ps` where the system keeps it. The reaper runs after its owner has gone, and
-# a PATH that names a directory the owner removed (the tool guard) finds no `ps`.
+import system_processes  # noqa: E402
+
+# `ps` where the system keeps it, whatever PATH a test has set.
 PS = shutil.which("ps", path=os.confstr("CS_PATH")) or "/bin/ps"
 
 # The block xcodebuild prints when the connection to the device is lost, as its
@@ -159,6 +160,8 @@ import sys
 
 root = os.environ["FAKE_ROOT"]
 args = sys.argv[1:]
+with open(os.path.join(root, "xcrun.calls"), "a") as calls:
+    calls.write(" ".join(args[:4]) + "\n")
 if os.path.exists(os.path.join(root, "unreachable")):
     print("ERROR: the device is not connected")
     sys.exit(1)
@@ -352,6 +355,7 @@ with open(os.path.join(root, "invocations.jsonl"), "a") as handle:
     handle.write(json.dumps({
         "pid": os.getpid(), "ppid": os.getppid(), "argv": sys.argv[1:],
         "nonce": nonce, "seconds": seconds, "supervisor": parent,
+        "before_command": os.environ.get("KERNARIUM_AUTOMATION_BEFORE_DEVICE_COMMAND"),
         "scenario": scenario, "child": child, "time": time.time()}) + "\n")
 kind = scenario["kind"]
 if kind == "exit":
@@ -617,7 +621,7 @@ class FakeDevice:
         ended without it."""
         try:
             self.census_cleanup()
-        except (OSError, subprocess.SubprocessError, AssertionError):
+        except (OSError, AssertionError):
             self.end_known_processes()
 
     def _populate(self) -> None:
@@ -638,7 +642,7 @@ class FakeDevice:
         ):
             path = self.bin / name
             if name != "xcrun":
-                # The census can time out before the fake emits its usual log.
+                # A census that fails still has to find a fake that has not logged.
                 header, _, body = template.partition("\n")
                 template = (
                     header + "\nimport os\n"
@@ -686,6 +690,11 @@ class FakeDevice:
         """How long ago the host last beat; infinite before its first beat."""
         state = self.heartbeat()
         return time.time() - state["time"] if state else float("inf")
+
+    def device_calls(self) -> list[str]:
+        """The first words of each `xcrun` call the script made, in order."""
+        path = self.root / "xcrun.calls"
+        return path.read_text().splitlines() if path.exists() else []
 
     def invocations(self) -> list[dict]:
         path = self.root / "invocations.jsonl"
@@ -754,55 +763,35 @@ class FakeDevice:
         runs many tests): the live process must carry the fixture's root and
         have started after the root was made. What cannot be shown is no."""
         try:
-            shown = subprocess.run(
-                [PS, "-ww", "-o", "lstart=", "-o", "command=", "-p", str(pid)],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                errors="replace",
-                env=dict(os.environ, LC_ALL="C"),
-                check=True,
-                timeout=10,
-            ).stdout.rstrip("\n")
-            started = time.mktime(time.strptime(shown[:24], "%a %b %d %H:%M:%S %Y"))
+            process = system_processes.live(pid).get(pid)
             made = self.root.stat().st_birthtime
-        except (AttributeError, OSError, ValueError, subprocess.SubprocessError):
+        except (AttributeError, OSError):
             return False
-        return self.owns(shown[25:].strip()) and started >= made - 2
+        if process is None:
+            return False
+        return self.owns(process.command) and process.started >= made - 2
 
     def live_processes(self, groups: set[int], known: dict[int, str]) -> dict[int, str]:
         # Look at argv as well as the groups it identifies. A host can be
         # starting up (before it records an invocation), or already orphaned.
-        rows = subprocess.run(
-            [PS, "-axww", "-o", "pid=,ppid=,pgid=,stat=,command="],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            errors="replace",
-            check=True,
-            timeout=5,
-        ).stdout.splitlines()
-        processes = {}
+        processes = system_processes.live()
         owned = set()
-        for row in rows:
-            fields = row.split(None, 4)
-            if len(fields) != 5 or not all(value.isdecimal() for value in fields[:3]):
-                continue
-            pid, parent, group, state, command = fields
-            if state.startswith("Z"):
-                continue
-            pid, parent, group = int(pid), int(parent), int(group)
-            processes[pid] = (parent, group, command)
-            if self.owns(command):
+        for pid, process in processes.items():
+            if self.owns(process.command):
                 owned.add(pid)
-                if pid == group:
+                if pid == process.group:
                     # The group can outlive its identified leader.
-                    groups.add(group)
+                    groups.add(process.group)
         # Keep waiting for signalled children even if they were reparented.
         return {
-            pid: command
-            for pid, (parent, group, command) in processes.items()
-            if (pid in owned or group in groups or parent in owned or known.get(pid) == command)
+            pid: process.command
+            for pid, process in processes.items()
+            if (
+                pid in owned
+                or process.group in groups
+                or process.parent in owned
+                or known.get(pid) == process.command
+            )
         }
 
     def end_known_processes(self):
@@ -852,7 +841,7 @@ class FakeDevice:
     def cleanup(self) -> None:
         try:
             self.census_cleanup()
-        except (OSError, subprocess.SubprocessError, AssertionError):
+        except (OSError, AssertionError):
             self.end_known_processes()
             raise
         self._finish_reaper()

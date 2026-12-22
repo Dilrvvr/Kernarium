@@ -131,3 +131,6 @@ patch	um-tell-the-Darwin-host-which-code-pages-cannot-change.patch
 patch	drm-virtio-describe-each-committed-frame-s-colour-to-a-Darwin-host.patch
 patch	arm64-keep-address-authentication-keys-disabled-in-UML.patch
 patch	arm64-expose-UML-pointer-authentication-regsets.patch
+patch	um-serve-the-console-on-a-socket-the-host-passes-in.patch
+patch	drm-virtio-give-a-Virgl-file-s-submissions-a-fence-timeline-of-its-o.patch
+patch	um-Read-the-Darwin-continuous-clock-for-timer-polling.patch

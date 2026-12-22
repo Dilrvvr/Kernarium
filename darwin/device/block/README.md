@@ -13,7 +13,9 @@ this file owns what the host guarantees. Only the macOS launcher
 The library also owns launcher-set display density, the hardware timeout
 multiplier (`android_boot.hpp`), safe-mode boot selection, and the display
 edges argument (`androidboot.kernarium.edges=`, `android_display_edges.hpp`,
-golden vectors in `tests/unit/andarium/fixtures/edges-golden.txt`). A release's
+golden vectors in `tests/unit/andarium/fixtures/edges-golden.txt`) and the
+language argument (`androidboot.kernarium.language=`, `android_language.hpp`,
+golden tags in `tests/unit/andarium/fixtures/language-tags.txt`). A release's
 command line may not carry those prefixes, except legacy
 `androidboot.hw_timeout_multiplier=5` and `androidboot.serialno=umlandroid17`,
 which `readKernelCommandLine` drops.
@@ -69,22 +71,14 @@ disk unchanged. Layout 2 is byte-compatible with the disks
 follows the data disk across updates, resizes, snapshot restores and guest
 factory resets and is removed with the instance.
 
-A companion `identity.json.bluetooth` (sibling `<identity>.bluetooth`, schema
-1) stores the Bluetooth controller address and peer-address salt for the host
-application alone; the guest never receives them. It is bound to `serialno` and
-regenerated if absent, invalid or mismatched without altering `identity.json`.
-Non-regular, oversized, or foreign identity files at that path are never
-overwritten; a start that cannot persist values uses ephemeral values for that
-run only.
-
 `prepareInstallation` serializes disk preparation and identity resolution under
-`identity.lock` (`flock`, never removed) and refuses starts whose identity or
-Bluetooth path clashes with any disk, boot image or lock file
-(`android_identity.hpp`). Explicitly stated launcher values bypass identity
-files. Host messages and session records mask serial numbers, MAC addresses,
-ADB keys, echoed time zones, and Bluetooth identity values; guest-generated
-output (such as Android bug reports) carries the serial number and `eth0` MAC
-as on any Android device.
+`identity.lock` (`flock`, never removed) and refuses starts whose identity path
+clashes with any disk, boot image or lock file (`android_identity.hpp`). A
+start that cannot persist values uses ephemeral values for that run only.
+Explicitly stated launcher values bypass identity files. Host messages and
+session records mask serial numbers, MAC addresses, ADB keys and echoed time
+zones; guest-generated output (such as Android bug reports) carries the serial
+number and `eth0` MAC as on any Android device.
 
 ## Folders locked with Andarium's key store
 

@@ -6,8 +6,10 @@
 
 #import <Metal/Metal.h>
 
+#include <chrono>
 #include <cstdint>
 #include <optional>
+#include <thread>
 
 namespace uml::gpu {
 
@@ -38,11 +40,68 @@ static_assert(sizeof(ShaderScanoutSampling) == 40);
  * one layer. */
 [[nodiscard]] bool scanoutPassSamples(id<MTLTexture> texture) noexcept;
 
+/* Whether the pass reads a texture of this pixel format as float: the 8-bit
+ * and the ten-bit unsigned-normalised formats a scanout is shown in, which
+ * MetalReadback names too. Any other format (an integer one, say) is not
+ * bound to the pass's float texture. */
+[[nodiscard]] constexpr bool scanoutPassFormat(MTLPixelFormat format) noexcept
+{
+    switch (format) {
+    case MTLPixelFormatBGRA8Unorm:
+    case MTLPixelFormatBGRA8Unorm_sRGB:
+    case MTLPixelFormatRGBA8Unorm:
+    case MTLPixelFormatRGBA8Unorm_sRGB:
+    case MTLPixelFormatRGB10A2Unorm:
+    case MTLPixelFormatBGR10A2Unorm:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* Whether the pass can bind this texture as the float texture its fragment
+ * stage reads: one it samples (scanoutPassSamples), that shaders may read
+ * (MTLTextureUsageShaderRead) and of a scanoutPassFormat. A scanout whose
+ * texture is not is read on the CPU: a Virgl scanout is read back from the
+ * renderer, a Venus Metal heap image has no pixels there and shows black. */
+[[nodiscard]] bool scanoutPassBinds(id<MTLTexture> texture) noexcept;
+
 /* How the pass samples a scanout stored in this texture, or nothing when the
  * scanout's rectangle cannot be sampled from it. */
 [[nodiscard]] std::optional<ScanoutSampling> scanoutPassSampling(
     id<MTLTexture> texture,
     const MetalScanout& scanout) noexcept;
+
+/* Waits until the system has scheduled a committed command buffer, has
+ * finished with it, or `limit` has passed. A capture holds the request gate's
+ * entry until then: what iOS takes from a backgrounded app is the GPU work it
+ * has scheduled, not what is merely committed. The wait polls, since
+ * waitUntilScheduled has no bound, and a buffer the system turns away ends
+ * in an error without ever being scheduled. */
+inline void awaitScheduled(
+    id<MTLCommandBuffer> commands, std::chrono::milliseconds limit) noexcept
+{
+    const auto end = std::chrono::steady_clock::now() + limit;
+    while (commands.status < MTLCommandBufferStatusScheduled &&
+           std::chrono::steady_clock::now() < end) {
+        std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+}
+
+/* Waits until the GPU has finished a committed command buffer (or the system
+ * has turned it away) or `limit` has passed; whether it has. waitUntilCompleted
+ * has no bound, and a buffer that never completes keeps a process's exit from
+ * finishing, so a caller that ends polls. */
+inline bool awaitCompleted(
+    id<MTLCommandBuffer> commands, std::chrono::milliseconds limit) noexcept
+{
+    const auto end = std::chrono::steady_clock::now() + limit;
+    while (commands.status < MTLCommandBufferStatusCompleted &&
+           std::chrono::steady_clock::now() < end) {
+        std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+    return commands.status >= MTLCommandBufferStatusCompleted;
+}
 
 /* Draws a scanout in the pass: its pipeline for the texture's kind, the
  * viewport the guest's unit square covers, the texture, how it is sampled and
@@ -64,6 +123,32 @@ static_assert(sizeof(ShaderScanoutSampling) == 40);
     [encoder drawPrimitives:MTLPrimitiveTypeTriangle
                 vertexStart:0
                 vertexCount:3];
+}
+
+/* Whether a texture of this format holds a frame of ten bits a channel (the
+ * private A2 layout: red in the low bits, which is RGB10A2Unorm, or the
+ * renderer's BGR10A2Unorm). Everything the pass samples from such a texture
+ * is a ten-bit frame; the drawable it is shown in is BGR10A2Unorm. */
+[[nodiscard]] inline bool isTenBitPixelFormat(MTLPixelFormat format) noexcept
+{
+    return format == MTLPixelFormatRGB10A2Unorm ||
+        format == MTLPixelFormatBGR10A2Unorm;
+}
+
+/* The format a scanout is drawn in when it cannot be copied as it is: the
+ * source's own encoding, so an sRGB texture stays comparable to a copied one.
+ * A ten-bit source is drawn at ten bits (RGB10A2Unorm, which keeps them for
+ * the one rounding) only where the guest declared a 10-bit scanout
+ * (MetalScanout::tenBitAllowed); any other scanout is drawn at 8 bits. */
+[[nodiscard]] inline MTLPixelFormat scanoutDrawnFormat(
+    MTLPixelFormat source, bool tenBitAllowed) noexcept
+{
+    if (tenBitAllowed && isTenBitPixelFormat(source))
+        return MTLPixelFormatRGB10A2Unorm;
+    return source == MTLPixelFormatBGRA8Unorm_sRGB ||
+            source == MTLPixelFormatRGBA8Unorm_sRGB ?
+        MTLPixelFormatBGRA8Unorm_sRGB :
+        MTLPixelFormatBGRA8Unorm;
 }
 
 /* The pass for one colour attachment format. A one-layer 2D-array texture

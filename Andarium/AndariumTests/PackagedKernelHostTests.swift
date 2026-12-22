@@ -60,7 +60,7 @@ struct PackagedKernelHostTests {
     @Test func thisBuildNamesTheKernelOfItsOwnRuntime() async throws {
         let release = try #require(
             PackagedKernel.release(inFrameworks: Bundle.main.privateFrameworksURL),
-            "the banner of the embedded runtime framework could not be read")
+            "the embedded runtime framework records no release and its banner could not be read")
         let image = try imageKernel()
         try await withEntry { entry in
             let model = entry.makeModel(environment: [:])

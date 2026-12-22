@@ -26,7 +26,7 @@ from pathlib import Path
 
 HEX = re.compile(r"[0-9a-f]{32}\Z")
 SHA = re.compile(r"[0-9a-f]{64}\Z")
-ID = re.compile(r"[0-9]{8}-los24-r39\Z")
+ID = re.compile(r"[0-9]{8}-los24-r41\Z")
 DIR = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
 STEPS = {
     "probe1": 120,
@@ -43,8 +43,8 @@ STEPS = {
     "build": 10500,
     "sign": 8600,
     "keys": 330,
-    "cmp-proof71": 6750,
-    "cmp-r38": 6750,
+    "cmp-proof75": 6750,
+    "cmp-r40": 6750,
 }
 for case in ("file", "link", "inode"):
     STEPS["shape-keys-" + case] = 330
@@ -626,7 +626,7 @@ class Host:
 
 
 def publication(token, ident):
-    return f"run={token} id={ident} n=72 rc=0\n".encode()
+    return f"run={token} id={ident} n=76 rc=0\n".encode()
 
 
 LOADER = (
@@ -699,7 +699,7 @@ def E(host, step, words, facts, bindings, helper, sha):
     if step in ("prep", "shape-prep"):
         env.update(U6_RESUME="1", U6_REDO="0", U6_REDO_STAGES="overlay,routes,final,collect")
     if step in ("build", "shape-build"):
-        env["U6_BUILD_NUMBER"] = "72"
+        env["U6_BUILD_NUMBER"] = "76"
     props = {
         "ExitType": "main",
         "KillMode": "control-group",
@@ -944,7 +944,7 @@ def G6(host, ident, unsigned):
     staged = host.run / "stage" / f"rel-{ident}" / "releases" / f"lineage24-mainline6.18-4k-{ident}"
     manifest = json.loads(read(staged / "release-manifest.json"))
     require(
-        str(manifest.get("android", {}).get("build_number")) == "72"
+        str(manifest.get("android", {}).get("build_number")) == "76"
         and isinstance(manifest.get("root"), dict),
         "G6 release manifest",
     )
@@ -1518,7 +1518,7 @@ def lock_acquire(host, ident):
     require(ID.fullmatch(ident), "invalid release ID")
     temp = host.state / ("pending-" + host.token)
     D1(temp)
-    D2(temp / "owner", f"token={host.token}\nid={ident}\nn=72\n".encode())
+    D2(temp / "owner", f"token={host.token}\nid={ident}\nn=76\n".encode())
     with directory(host.state) as parent:
         noreplace(parent, parent, temp.name, "lock")
         D4(parent)
@@ -1528,12 +1528,12 @@ def lock_acquire(host, ident):
 
 def build_receipt(host, target):
     require(
-        read(host.work / "u6-build.number") == "72\n"
+        read(host.work / "u6-build.number") == "76\n"
         and read(host.work / "u6-build.done") == "rc=0\n",
         "build incomplete",
     )
     info = Path(target).stat()
-    return f"n=72 done={(host.work / 'u6-build.done').stat().st_mtime_ns} tf={info.st_size}:{info.st_mtime_ns}:{info.st_ino}\n".encode()
+    return f"n=76 done={(host.work / 'u6-build.done').stat().st_mtime_ns} tf={info.st_size}:{info.st_mtime_ns}:{info.st_ino}\n".encode()
 
 
 def lock_check(host):
@@ -1837,7 +1837,7 @@ def unit_run(host, step, words):
         print("probe1 ok")
     elif step in ("prep", "build"):
         os.execv("/bin/bash", ["bash", "--noprofile", "--norc", str(host.work / f"u6b-{step}.sh")])
-    elif step in ("cmp-proof71", "cmp-r38"):
+    elif step in ("cmp-proof75", "cmp-r40"):
         os.execv(
             "/bin/bash",
             ["bash", "--noprofile", "--norc", str(host.run / "compare/u6b-cmp.sh"), *words],

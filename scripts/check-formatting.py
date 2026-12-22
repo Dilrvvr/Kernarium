@@ -30,6 +30,8 @@ CONFIG = {
     "cmake": ".gersemirc",
 }
 SWIFT_FORMAT = ["/usr/bin/xcrun", "swift-format"]
+# What Ruff's formatter is told apart from the configuration and the files.
+RUFF_FORMAT = ("format", "--no-cache", "--no-respect-gitignore", "--no-force-exclude")
 SWIFT_VERSION = b"6.4.4"
 GIT_BLOB_BATCH_SIZE = 64
 
@@ -253,6 +255,10 @@ class Selection:
                 (queries[query], data) for query, data in git_blobs(self.root, queries).items()
             )
 
+    def warn(self, message):
+        """Say why a path is left out; a caller may hold it back."""
+        print(message, file=sys.stderr)
+
     def matching_candidates(self, languages):
         for path in self.candidates:
             file = Path(path)
@@ -283,7 +289,7 @@ class Selection:
                     source = POLICY["safe_path"](self.root, path)
                 except ValueError as error:
                     if str(error).startswith("refusing symlink:"):
-                        print(error, file=sys.stderr)
+                        self.warn(str(error))
                         continue
                     raise
                 if not source.exists():
@@ -329,10 +335,7 @@ def format_one(selection, tools, job, ranges, config):
     elif family == "python":
         command = [
             tools / "ruff",
-            "format",
-            "--no-cache",
-            "--no-respect-gitignore",
-            "--no-force-exclude",
+            *RUFF_FORMAT,
             "--config",
             config,
             "--stdin-filename",

@@ -14,7 +14,9 @@ import Foundation
 /// `orphaned`, which belongs to no session whatever its process and time say.
 ///
 /// `hosted` says only whether another application ran the process, and not
-/// which one.
+/// which one. An uncaught exception that ends the process adds its own name and
+/// reason (`UncaughtException`, noted by `UncaughtExceptionNote`), which the
+/// system's crash report does not give: it says only "abort() called".
 public struct StartRecord: Equatable, Sendable {
     /// The first line. The first layout (`uml-start 1`) had no engine line and
     /// could carry the retired word `not-used-with-jit`; the app still reads
@@ -69,6 +71,55 @@ public struct StartRecord: Equatable, Sendable {
         case remembered
     }
 
+    /// The uncaught exception that ended the process after this start: what
+    /// the exception itself carries, its name and its reason, each as one short
+    /// line. Its user info and the stack are not kept. A reason that quotes a
+    /// path of the application's container is cleaned where the bug report
+    /// copies it (`BugReportAttachments`).
+    public struct UncaughtException: Equatable, Sendable {
+        /// The most of a name and of a reason that are kept, in bytes, so that
+        /// a record stays within `StartRecord.maximumBytes`.
+        public static let maximumNameBytes = 96
+        public static let maximumReasonBytes = 480
+
+        public let name: String
+        public let reason: String
+
+        public init(name: String, reason: String?) {
+            let name = Self.oneLine(name, within: Self.maximumNameBytes)
+            self.name = name.isEmpty ? "unnamed" : name
+            self.reason = Self.oneLine(reason ?? "", within: Self.maximumReasonBytes)
+        }
+
+        /// `text` as one line: every run of white space and control characters
+        /// is one space, and what is past `bytes` is cut at a character and
+        /// ends with three dots.
+        static func oneLine(_ text: String, within bytes: Int) -> String {
+            var line = ""
+            var spaced = false
+            for character in text {
+                let blank = character.unicodeScalars.allSatisfy {
+                    $0.properties.isWhitespace || $0.properties.generalCategory == .control
+                }
+                if blank {
+                    spaced = !line.isEmpty
+                    continue
+                }
+                if spaced { line.append(" ") }
+                spaced = false
+                line.append(character)
+            }
+            guard line.utf8.count > bytes else { return line }
+            let ellipsis = "..."
+            var kept = ""
+            for character in line {
+                guard kept.utf8.count + character.utf8.count + ellipsis.utf8.count <= bytes else { break }
+                kept.append(character)
+            }
+            return kept + ellipsis
+        }
+    }
+
     /// Whether the translated system libraries were on for the start.
     public var translatedLibraries: TranslatedLibrariesStart.Word
     /// The engine the start ran on, which is what ran and not what was asked
@@ -91,10 +142,14 @@ public struct StartRecord: Equatable, Sendable {
     /// its own: the runtime never opened the session. Such a start stays
     /// unmatched, though a retained session's process and time may also fit.
     public var orphaned: Bool
+    /// The uncaught exception that ended the process after this start, when
+    /// one did; nil in a record that says none.
+    public var exception: UncaughtException?
 
     public init(
         translatedLibraries: TranslatedLibrariesStart.Word, engine: Engine?, processID: Int, at: Date,
-        orphaned: Bool = false, hosted: Bool? = nil, jit: Jit? = nil, jitChoice: JitChoice? = nil
+        orphaned: Bool = false, hosted: Bool? = nil, jit: Jit? = nil, jitChoice: JitChoice? = nil,
+        exception: UncaughtException? = nil
     ) {
         self.translatedLibraries = translatedLibraries
         self.engine = engine
@@ -104,6 +159,7 @@ public struct StartRecord: Equatable, Sendable {
         self.processID = processID
         self.at = Date(timeIntervalSince1970: at.timeIntervalSince1970.rounded(.down))
         self.orphaned = orphaned
+        self.exception = exception
     }
 
     /// The file's text.
@@ -115,8 +171,12 @@ public struct StartRecord: Equatable, Sendable {
         let hostedLine = hosted.map { "hosted \($0 ? 1 : 0)\n" } ?? ""
         let jitLine = jit.map { "jit \($0.rawValue)\n" } ?? ""
         let choiceLine = jitChoice.map { "jit-choice \($0.rawValue)\n" } ?? ""
+        // The orphan mark stays the last line.
+        let exceptionLines =
+            exception.map { "exception \($0.name)\n" + ($0.reason.isEmpty ? "" : "reason \($0.reason)\n") } ?? ""
         return "\(layout)\ntranslated-libraries \(translatedLibraries.rawValue)\n\(engineLine)\(hostedLine)"
-            + "\(jitLine)\(choiceLine)process \(processID)\nat \(Int(at.timeIntervalSince1970))\n" + (orphaned ? "orphan 1\n" : "")
+            + "\(jitLine)\(choiceLine)process \(processID)\nat \(Int(at.timeIntervalSince1970))\n" + exceptionLines
+            + (orphaned ? "orphan 1\n" : "")
     }
 
     /// Whether `session` is the one the runtime wrote for this start: the same
@@ -142,6 +202,8 @@ public struct StartRecord: Equatable, Sendable {
         var process: Int?
         var seconds: Int?
         var orphan = false
+        var exceptionName: String?
+        var exceptionReason: String?
         for line in lines.dropFirst() {
             guard let space = line.firstIndex(of: " ") else { continue }
             let value = String(line[line.index(after: space)...])
@@ -154,6 +216,8 @@ public struct StartRecord: Equatable, Sendable {
             case "process": process = Int(value)
             case "at": seconds = Int(value)
             case "orphan": orphan = value == "1"
+            case "exception": exceptionName = value
+            case "reason": exceptionReason = value
             default: break
             }
         }
@@ -171,6 +235,7 @@ public struct StartRecord: Equatable, Sendable {
         processID = process
         at = Date(timeIntervalSince1970: TimeInterval(seconds))
         orphaned = orphan
+        exception = exceptionName.map { UncaughtException(name: $0, reason: exceptionReason) }
     }
 
     /// The record at `url`, or nil when there is none, it is longer than
@@ -185,10 +250,13 @@ public struct StartRecord: Equatable, Sendable {
     /// Writes the record, replacing the one there; false when it could not be
     /// written, which costs the bug report this one field and nothing else.
     /// The one there goes first, so that a write that fails leaves no earlier
-    /// start's record to be read as this one's.
+    /// start's record to be read as this one's. A record that adds to this
+    /// start's own (`UncaughtExceptionNote`) is written over it with
+    /// `removingFirst: false`, so that a write that fails leaves the record
+    /// there.
     @discardableResult
-    public func write(to url: URL) -> Bool {
-        try? FileManager.default.removeItem(at: url)
+    public func write(to url: URL, removingFirst: Bool = true) -> Bool {
+        if removingFirst { try? FileManager.default.removeItem(at: url) }
         do {
             try Data(text.utf8).write(to: url, options: .atomic)
             return true

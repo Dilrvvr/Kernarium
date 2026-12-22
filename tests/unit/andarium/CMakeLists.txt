@@ -98,29 +98,48 @@ uml_add_unit_test(NAME andarium-gamepad-protocol
     LABELS andarium
 )
 
-# The guest's Bluetooth HAL (android/lineage-24/overlay/bluetooth): the wire
-# format against the golden frames that AndariumCore checks too (the fixture's
-# path is the test's argument, so the file has one copy) and the reader that
-# turns a byte stream into frames, then the state machine between the stack and
-# a host stream that closes, stalls or answers late.
-add_executable(uml_andarium_bluetooth_wire_tests bluetooth_wire_tests.cpp)
+# The guest's fingerprint sensor (android/lineage-24/overlay/biometric): the
+# wire format against the golden frames that the proof's responder reads too
+# (the fixture's path is the test's argument, so the file has one copy) with
+# the protocol state that judges the host's frames, the record file and a power
+# cut at each of its operations, the sensor's decisions behind fakes, and the
+# worker thread that runs them.
+add_executable(uml_andarium_biometric_wire_tests biometric_wire_tests.cpp)
 target_include_directories(
-    uml_andarium_bluetooth_wire_tests
-    PRIVATE ${PROJECT_SOURCE_DIR}/android/lineage-24/overlay/bluetooth
+    uml_andarium_biometric_wire_tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/android/lineage-24/overlay/biometric
 )
-uml_add_unit_test(NAME andarium-bluetooth-wire
-    COMMAND uml_andarium_bluetooth_wire_tests
-        ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/bluetooth-golden-frames.txt
+uml_add_unit_test(NAME andarium-biometric-wire
+    COMMAND uml_andarium_biometric_wire_tests
+        ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/biometric-golden-frames.txt
     LABELS andarium
 )
 
-add_executable(uml_andarium_bluetooth_core_tests bluetooth_core_tests.cpp)
+add_executable(uml_andarium_biometric_store_tests biometric_store_tests.cpp)
 target_include_directories(
-    uml_andarium_bluetooth_core_tests
-    PRIVATE ${PROJECT_SOURCE_DIR}/android/lineage-24/overlay/bluetooth
+    uml_andarium_biometric_store_tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/android/lineage-24/overlay/biometric
 )
-uml_add_unit_test(NAME andarium-bluetooth-core
-    COMMAND uml_andarium_bluetooth_core_tests LABELS andarium
+uml_add_unit_test(NAME andarium-biometric-store
+    COMMAND uml_andarium_biometric_store_tests LABELS andarium
+)
+
+add_executable(uml_andarium_biometric_core_tests biometric_core_tests.cpp)
+target_include_directories(
+    uml_andarium_biometric_core_tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/android/lineage-24/overlay/biometric
+)
+uml_add_unit_test(NAME andarium-biometric-core
+    COMMAND uml_andarium_biometric_core_tests LABELS andarium
+)
+
+add_executable(uml_andarium_biometric_worker_tests biometric_worker_tests.cpp)
+target_include_directories(
+    uml_andarium_biometric_worker_tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/android/lineage-24/overlay/biometric
+)
+uml_add_unit_test(NAME andarium-biometric-worker
+    COMMAND uml_andarium_biometric_worker_tests LABELS andarium
 )
 
 # The guest's camera HAL (android/lineage-24/overlay/camera/hal): its copy of the
@@ -191,6 +210,17 @@ target_include_directories(
 )
 uml_add_unit_test(NAME andarium-camera-crop
     COMMAND uml_andarium_camera_crop_tests LABELS andarium
+)
+
+# The offset between the host's monotonic frame stamps and the boot time of the
+# camera service, read once for a camera that is opened.
+add_executable(uml_andarium_camera_clock_tests camera_clock_tests.cpp)
+target_include_directories(
+    uml_andarium_camera_clock_tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/android/lineage-24/overlay/camera/hal
+)
+uml_add_unit_test(NAME andarium-camera-clock
+    COMMAND uml_andarium_camera_clock_tests LABELS andarium
 )
 
 # What the camera HAL does when the host ends a camera's video: the session kinds,

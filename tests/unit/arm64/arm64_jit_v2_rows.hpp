@@ -25,6 +25,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <unistd.h>
 #include <vector>
 
@@ -299,7 +300,10 @@ struct Result final {
 [[nodiscard]] inline Result run(JitExecutor &executor, const Machine &machine,
 			 arm64::CpuState &cpu, std::size_t blocks = 64)
 {
-	StaticGuestMemory memory;
+	/* The memory's translation cache is half a mebibyte: a run on a thread
+	 * with the default stack keeps it off that stack. */
+	const auto owned_memory = std::make_unique<StaticGuestMemory>();
+	auto &memory = *owned_memory;
 	Result result;
 	const auto before = counts_of(executor);
 	require(executor.begin_execution(machine.generation(), cpu.pc));
@@ -340,31 +344,56 @@ struct Result final {
 	return cpu;
 }
 
-/* `exact_executed` is false for a program that holds a store-exclusive: a
- * host store-exclusive may fail now and then, as any may, and the guest then
- * retries, so the retired count is not the same on every run. */
+/* The first observable in which `v2` is not `expected`, named, or null when
+ * there is none. `exact_executed` is false for a program that holds a
+ * store-exclusive: a host store-exclusive may fail now and then, as any may,
+ * and the guest then retries, so the retired count is not the same on every
+ * run. */
+[[nodiscard]] inline const char *first_difference(const Result &expected,
+						  const Result &v2,
+						  bool exact_executed = true)
+{
+	if (v2.event != expected.event)
+		return "the event";
+	if (exact_executed && v2.executed != expected.executed)
+		return "the retired count";
+	if (v2.cpu.registers != expected.cpu.registers)
+		return "the registers";
+	if (v2.cpu.sp != expected.cpu.sp)
+		return "sp";
+	if (v2.cpu.pc != expected.cpu.pc)
+		return "pc";
+	if (v2.cpu.nzcv != expected.cpu.nzcv)
+		return "nzcv";
+	if (v2.cpu.fpcr != expected.cpu.fpcr)
+		return "fpcr";
+	if (v2.cpu.fpsr != expected.cpu.fpsr)
+		return "fpsr";
+	if (std::memcmp(v2.cpu.vectors.data(), expected.cpu.vectors.data(),
+			sizeof(v2.cpu.vectors)) != 0)
+		return "the vector registers";
+	if (v2.data != expected.data)
+		return "the data pages";
+	if (v2.code != expected.code)
+		return "the code pages";
+	if (v2.syndrome != expected.syndrome)
+		return "the syndrome";
+	if (v2.event == Event::memory_fault) {
+		if (v2.fault_address != expected.fault_address)
+			return "the fault address";
+		if (v2.fault_access != expected.fault_access)
+			return "the fault access";
+		if (v2.fault_alignment != expected.fault_alignment)
+			return "the fault alignment";
+	}
+	return nullptr;
+}
+
 inline void require_same(const Result &expected, const Result &v2,
 			 bool exact_executed = true)
 {
-	require(v2.event == expected.event);
-	if (exact_executed)
-		require(v2.executed == expected.executed);
-	require(v2.cpu.registers == expected.cpu.registers);
-	require(v2.cpu.sp == expected.cpu.sp);
-	require(v2.cpu.pc == expected.cpu.pc);
-	require(v2.cpu.nzcv == expected.cpu.nzcv);
-	require(v2.cpu.fpcr == expected.cpu.fpcr);
-	require(v2.cpu.fpsr == expected.cpu.fpsr);
-	require(std::memcmp(v2.cpu.vectors.data(), expected.cpu.vectors.data(),
-			    sizeof(v2.cpu.vectors)) == 0);
-	require(v2.data == expected.data);
-	require(v2.code == expected.code);
-	require(v2.syndrome == expected.syndrome);
-	if (v2.event == Event::memory_fault) {
-		require(v2.fault_address == expected.fault_address);
-		require(v2.fault_access == expected.fault_access);
-		require(v2.fault_alignment == expected.fault_alignment);
-	}
+	const auto *difference = first_difference(expected, v2, exact_executed);
+	require(difference == nullptr, difference != nullptr ? difference : "");
 }
 
 struct Both final {

@@ -39,6 +39,7 @@ sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "kernel"))
 
 from guest import Guest, GuestFile  # noqa: E402
+from guest_console import console_argument  # noqa: E402
 from run_guest_suspend_holds import (  # noqa: E402
     ManagementConsole,
     SELF_SUSPEND,
@@ -152,7 +153,12 @@ def run(arguments: argparse.Namespace, private: pathlib.Path) -> list[str]:
         arguments.rootfs,
         "1G",
         "tmpfs",
-        ("--camera=synthetic", "--camera-profile=tablet", f"ncpus={VCPUS}"),
+        (
+            "--camera=synthetic",
+            "--camera-profile=tablet",
+            f"ncpus={VCPUS}",
+            console_argument(private),
+        ),
         overlay_shell=True,
         engine=arguments.engine,
         payloads=payloads,

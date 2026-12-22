@@ -47,22 +47,31 @@ struct SessionView: View {
                 // Controller events go to the Game Controller framework only, so
                 // iOS makes no focus or press event of them in these screens.
                 .background { GameControllerEventInteraction().allowsHitTesting(false) }
-                .overlay(alignment: .top) {
-                    if model.session.showStats {
-                        StatsOverlay(memoryMiB: model.guest?.memoryMiB ?? Limits.defaultMemoryRangeMiB.lowerBound, recovery: mode == .recovery)
-                            .transition(.move(edge: .top).combined(with: .opacity))
-                            .padding(.top, StatsPlacement.capsuleTop(lift: model.hudLift))
-                            .allowsHitTesting(false)
+                .overlay {
+                    SessionHud {
+                        StatsOverlay(
+                            memoryMiB: model.guest?.memoryMiB ?? Limits.defaultMemoryRangeMiB.lowerBound,
+                            recovery: mode == .recovery)
                     }
                 }
-                .overlay(alignment: .top) {
-                    SessionNoticesOverlay()
+                .overlay { UprightPasteCard() }
+                .overlay {
+                    if !model.keyBarShown {
+                        SideKeysOverlay(
+                            mode: mode, lit: true, open: $model.session.sideKeysOpen,
+                            tip: SideKeysTip(offersInstall: model.capabilities.offersApkInstall(in: mode)), actions: actions
+                        )
+                    }
                 }
                 .overlay {
-                    SideKeysOverlay(
-                        mode: mode, lit: true, open: $model.session.sideKeysOpen,
-                        tip: SideKeysTip(offersInstall: model.capabilities.offersApkInstall(in: mode)), actions: actions
-                    )
+                    // While VoiceOver runs, and for the rest of a run it has run in, the key bar
+                    // replaces the side keys. VoiceOver's order is Android's screen, then the bar.
+                    if model.keyBarShown {
+                        SideKeysBar(
+                            recovery: mode == .recovery, actions: actions,
+                            volume: mode == .recovery ? nil : model.keyBarVolumeChannel())
+                            .accessibilitySortPriority(0)
+                    }
                 }
         }
     }
@@ -77,7 +86,8 @@ struct SessionView: View {
             volumeDown: { runtime?.press(.volumeDown) },
             back: { runtime?.press(.back) },
             home: { runtime?.press(.home) },
-            settings: { model.sessionSettingsOpen = true }
+            settings: { model.sessionSettingsOpen = true },
+            overview: { if KeyBar.overviewByKey { runtime?.press(.overview) } else { model.pressOverview() } }
         )
     }
 }

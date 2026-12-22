@@ -115,6 +115,44 @@ std::vector<VideoMode> videoModes(const CameraInfo& info, const CameraTierLimits
     return modes;
 }
 
+/* A camera's photos are limited (limitedStillFormats, the tier's cap) while its sensor lists its full-resolution pixel
+ * array. The guest takes the pixel array for the array its field of view and its largest photo are stated in unless the
+ * camera has a Bayer still, whose own size is that array, so the two must agree: the array is scaled, in its own shape,
+ * to the area of the largest size offered, and not below the width or the height of any size (a 16:9 photo on a 4:3
+ * sensor is wider than the area alone leaves), in whole even numbers. The sizes are the photos' and the video's: no
+ * stream is larger than the array it is taken from, and a camera without photos is fitted to its video. The field of
+ * view is unchanged (the focal length follows the sensor's size). Returns whether the array was made smaller. */
+bool fitPixelArrayToStreams(CameraInfo& info, const std::vector<uml::platform::CameraStillSize>& photos,
+                            const std::vector<VideoMode>& video)
+{
+    std::uint64_t largest = 0;
+    std::uint32_t widest = 0, tallest = 0;
+    const auto consider = [&](std::uint32_t width, std::uint32_t height) {
+        largest = std::max(largest, std::uint64_t(width) * height);
+        widest = std::max(widest, width);
+        tallest = std::max(tallest, height);
+    };
+    for (const auto& size : photos) consider(size.width, size.height);
+    for (const auto& mode : video) consider(mode.width, mode.height);
+    const std::uint64_t array = std::uint64_t(info.pixelArrayWidth) * info.pixelArrayHeight;
+    if (largest == 0 || array <= largest) return false;
+    const double width = info.pixelArrayWidth, height = info.pixelArrayHeight;
+    const double scale = std::max({std::sqrt(double(largest) / double(array)), widest / width, tallest / height});
+    if (scale >= 1.0) return false;
+    // Rounded up to an even number, a hair under the product so that a scale that is exact in theory is not taken up by the
+    // error of the division.
+    const auto evenCeiling = [&](double size) {
+        const auto whole = std::uint32_t(std::max(1.0, std::ceil(size * scale - 1e-6)));
+        return (whole + 1) & ~std::uint32_t(1);
+    };
+    const std::uint32_t fittedWidth = std::min(info.pixelArrayWidth, evenCeiling(width));
+    const std::uint32_t fittedHeight = std::min(info.pixelArrayHeight, evenCeiling(height));
+    const bool smaller = fittedWidth != info.pixelArrayWidth || fittedHeight != info.pixelArrayHeight;
+    info.pixelArrayWidth = fittedWidth;
+    info.pixelArrayHeight = fittedHeight;
+    return smaller;
+}
+
 void fillWire(CameraDescription& camera)
 {
     const auto& info = camera.info;
@@ -195,6 +233,23 @@ void fillWire(CameraDescription& camera)
 }
 
 } // namespace
+
+float maximumZoomOfPixelArray(std::uint32_t width, std::uint32_t height) noexcept
+{
+    return std::max(1.0f, float(std::min(width, height)) / float(minimumZoomedExtent));
+}
+
+SensitivityRange sensitivityRangeOf(const virtio_video_camera_desc& wire) noexcept
+{
+    return {std::clamp<std::uint32_t>(wire.iso_min, 1, 100), std::max<std::uint32_t>(wire.iso_max, 100)};
+}
+
+std::uint32_t sensitivityWithinRange(const virtio_video_camera_desc& wire, std::uint32_t iso) noexcept
+{
+    if (iso == 0) return 0;
+    const SensitivityRange range = sensitivityRangeOf(wire);
+    return std::clamp(iso, range.lowest, range.highest);
+}
 
 std::uint32_t rawWireFormat(BayerOrder order) noexcept
 {
@@ -362,6 +417,16 @@ std::vector<CameraDescription> arrangeCameras(std::span<const CameraInfo> infos,
                 camera.info.zoomMaximum = std::max({anchorFormat.recommendedZoomMaximum, 1.0f, info.zoomMinimum});
             else if (anchorFormat.maximumZoom > 0)
                 camera.info.zoomMaximum = std::min(info.zoomMaximum, std::max({anchorFormat.maximumZoom, 1.0f, info.zoomMinimum}));
+            // The sensitivity and the exposure time the camera takes are those of the format it runs in: a device
+            // refuses a value that another of its formats would take. A format that states none leaves the device's.
+            if (anchorFormat.isoMinimum > 0 && anchorFormat.isoMaximum >= anchorFormat.isoMinimum) {
+                camera.info.isoMinimum = anchorFormat.isoMinimum;
+                camera.info.isoMaximum = anchorFormat.isoMaximum;
+            }
+            if (anchorFormat.exposureMinimumNanoseconds > 0 && anchorFormat.exposureMaximumNanoseconds >= anchorFormat.exposureMinimumNanoseconds) {
+                camera.info.exposureMinimumNanoseconds = anchorFormat.exposureMinimumNanoseconds;
+                camera.info.exposureMaximumNanoseconds = anchorFormat.exposureMaximumNanoseconds;
+            }
         } else {
             camera.video = videoModes(info, limits);
             // Every size works with every format, within the tier's cap and the limit of the camera's position.
@@ -384,6 +449,14 @@ std::vector<CameraDescription> arrangeCameras(std::span<const CameraInfo> infos,
                 camera.calibration->whiteLevel > camera.calibration->blackLevel)
                 camera.rawSize = {camera.calibration->rawWidth, camera.calibration->rawHeight};
         }
+        // A fitted array is far smaller than the sensor's, and the zoom the platform states for the format is the sensor's:
+        // the camera is stated up to what the array it states can honour. An array that was not made smaller is the
+        // sensor's own and the zoom stays the platform's word. A camera arranged again is not fitted again, so what the
+        // fitting stated of its zoom is kept in its info and holds its zoom as it did.
+        if (!camera.raw() && fitPixelArrayToStreams(camera.info, camera.jpegSizes, camera.video))
+            camera.info.pixelArrayZoomMaximum = maximumZoomOfPixelArray(camera.info.pixelArrayWidth, camera.info.pixelArrayHeight);
+        if (!camera.raw() && camera.info.pixelArrayZoomMaximum > 0)
+            camera.info.zoomMaximum = std::min(camera.info.zoomMaximum, std::max(camera.info.pixelArrayZoomMaximum, camera.info.zoomMinimum));
         cameras.push_back(std::move(camera));
     }
 

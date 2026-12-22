@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The one failure handler of the seat's two sessions: started when a switch or the desktop fails, it waits for
+# the switch that holds the lock, finishes a switch that a worker left in the middle, and otherwise starts a
+# session when neither runs or is starting.
+[Unit]
+Description=Make sure one session has the seat
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/kernarium-session recover
+# 60 s for the lock, 200 s to finish an interrupted switch, 200 s for the fallback after it, and the queries
+# (the worst case is about 600 s).
+TimeoutStartSec=660

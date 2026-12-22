@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <condition_variable>
 #include <memory>
@@ -17,6 +18,10 @@
 
 struct iovec;
 struct virgl_renderer_gl_ctx_param;
+
+namespace uml::platform {
+struct GraphicsRingFigures;
+}
 
 namespace uml::gpu {
 
@@ -90,6 +95,11 @@ public:
     static void setDeviceMemoryLimit(std::uint64_t bytes) noexcept;
     static constexpr std::uint64_t deviceMemoryReserveBytes = 16ULL << 20;
 
+    /* Whether the host's Vulkan driver may advertise ray tracing to the
+     * guests of the next renderer constructed, on a GPU that has the
+     * hardware. Without a call it may not. */
+    static void setRayTracingAllowed(bool allowed) noexcept;
+
     /* Called, from the render server's threads, for each allocation of a
      * Venus guest that failed for want of device memory, after the pool had
      * freed what it could. Cleared when the renderer goes. */
@@ -144,6 +154,14 @@ public:
     static void setBackgroundHeld(bool held) noexcept;
     /* Whether it is set. */
     [[nodiscard]] static bool backgroundHeld() noexcept;
+
+    /* Where each Venus ring thread is in its commands, for the graphics wait
+     * record: the renderer library's own table, read without a lock or a
+     * wait, so it is safe on any thread and while a ring runs. It names at
+     * most `max` rings, and no renderer is needed to ask. A renderer has the
+     * platform's wait figures read it for as long as it is up. */
+    static std::size_t readVenusRingFigures(
+        uml::platform::GraphicsRingFigures* out, std::size_t max) noexcept;
 
     VirglRenderer(const VirglRenderer&) = delete;
     VirglRenderer& operator=(const VirglRenderer&) = delete;
@@ -212,6 +230,11 @@ public:
     [[nodiscard]] int resourceMetalTexture(
         std::uint32_t resourceId,
         NativeTexture& texture) noexcept;
+    /* The same, but waits for the work another context has queued on the
+     * texture to be submitted instead of answering EAGAIN. */
+    [[nodiscard]] int resourceMetalTextureWaiting(
+        std::uint32_t resourceId,
+        NativeTexture& texture) noexcept;
     [[nodiscard]] int createFenceAndWait(
         std::uint32_t contextId,
         std::uint32_t ringIndex,
@@ -257,12 +280,67 @@ public:
      * fires. A destroyed context leaves the driver caching what it used, and
      * trimIdleContexts also asks the host drivers to release their caches
      * once the surviving contexts have released what the destruction freed
-     * (ContextIdleTracker::noteDestroyed). */
+     * (ContextIdleTracker::noteDestroyed). A Venus context that has been
+     * quiet for twice the interval has the host's Vulkan devices release the
+     * command storage they keep for reuse and have not used for a second; so
+     * do reclaimCachedMemory and a refused reservation. */
     [[nodiscard]] std::optional<std::chrono::steady_clock::duration>
         nextIdleTrimDelay() const noexcept;
     void trimIdleContexts() noexcept;
+    /* Every fence the guest was owed has been answered without the renderer,
+     * so the idle trim stops waiting for them
+     * (ContextIdleTracker::fencesAnswered). Calls nothing of the host's GPU. */
+    void noteFencesAnswered() noexcept;
+
+    /* Waits up to `timeout` for the work of every guest GL context to have
+     * reached the host GPU and finished, including what a context's driver
+     * thread has queued and not yet submitted. 0 when nothing is left,
+     * ETIMEDOUT when something is. Submits nothing; the thread that drives
+     * the renderer calls it. */
+    [[nodiscard]] int quiesce(std::chrono::milliseconds timeout) noexcept;
+
+    /* The same for every Venus context's fenced work: 0 once every fence the
+     * guest was owed has retired, which the host queue it was submitted to
+     * does only after the work before it is done, ETIMEDOUT when one has not
+     * at `timeout`. Retires fences, as pollRenderer does, and submits nothing;
+     * work with no fence behind it is not waited for. */
+    [[nodiscard]] int quiesceVenus(std::chrono::milliseconds timeout) noexcept;
+
+    /* The process is ending without unwinding (exit_drain.hpp): closes the
+     * Venus queues to every later submission, from whichever ring or socket
+     * it comes, and waits up to `timeout` for the commits they already took,
+     * which no fence of the guest's names when it had none. 0 when nothing is
+     * left, ETIMEDOUT when something is. There is no way back: only a process
+     * that is ending calls it. Needs no renderer and no thread of its own. */
+    [[nodiscard]] static int stopVenusForExit(
+        std::chrono::milliseconds timeout) noexcept;
+
+    /* Arms, with a nonzero `limit`, a deadline that far from now after which a
+     * Venus device's teardown stops waiting for its queues' work and loses the
+     * device instead; disarms it with zero. A clean stop of a guest that keeps
+     * its queues busy then ends by the deadline. */
+    static void setVenusTeardownDeadline(
+        std::chrono::milliseconds limit) noexcept;
+
+    /* How long a teardown of Venus devices may take, from the moment it is
+     * armed: a reset's, and the renderer's own cleanup. */
+    static constexpr std::chrono::milliseconds venusTeardownLimit {15'000};
+
+    /* Destroying a context only asks the render server to end it; the
+     * worker's own teardown (a Venus device waits for its queues in it) runs
+     * after destroyContext has returned. Waits up to `timeout` for every
+     * context destroyed so far to have ended: 0 once they have, ETIMEDOUT when
+     * `timeout` passed first, EIO when the render server cannot be reached.
+     * Nothing waits, and 0 is returned, for a renderer with no render server.
+     * Runs on the thread that destroyed the contexts. */
+    [[nodiscard]] int waitContextTeardown(
+        std::chrono::milliseconds timeout) noexcept;
 
 private:
+    [[nodiscard]] int metalTexture(
+        std::uint32_t resourceId,
+        NativeTexture& texture,
+        bool wait) noexcept;
     static void* createGlContext(
         void* cookie,
         int scanoutIndex,

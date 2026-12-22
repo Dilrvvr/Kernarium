@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The desktop never dims, turns off or suspends on idle.
+[AC][SuspendAndShutdown]
+AutoSuspendAction=0
+AutoSuspendWhenIdle=false
+
+[AC][Display]
+DimDisplayWhenIdle=false
+TurnOffDisplayWhenIdle=false
+LockBeforeTurnOff=false
+
+[Battery][SuspendAndShutdown]
+AutoSuspendAction=0
+AutoSuspendWhenIdle=false
+
+[Battery][Display]
+DimDisplayWhenIdle=false
+TurnOffDisplayWhenIdle=false
+LockBeforeTurnOff=false
+
+[LowBattery][SuspendAndShutdown]
+AutoSuspendAction=0
+AutoSuspendWhenIdle=false
+
+[LowBattery][Display]
+DimDisplayWhenIdle=false
+TurnOffDisplayWhenIdle=false
+LockBeforeTurnOff=false

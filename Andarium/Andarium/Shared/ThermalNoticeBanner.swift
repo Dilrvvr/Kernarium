@@ -24,6 +24,7 @@ struct ThermalNoticeBanner: View {
         .padding(.horizontal, 24)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("thermal-notice")
+        .turnedSlot(.thermal)
     }
 
     private func banner(oneLine: Bool) -> some View {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // The exposure a still reports, from a photo's metadata. The metadata is a
 // literal dictionary: nothing here opens a camera.
+#include "exposure_control.hpp"
 #include "photo_metadata.hpp"
 #include "require.hpp"
 #include "still_exposure.hpp"
@@ -175,6 +176,18 @@ void theFlashIsTheMetadatasWordThenThePlatformsDecision()
     require(!stillExposureOf(device(), zero, true, {}).flashFired, "0 is the metadata's word that it did not fire");
 }
 
+void aTorchThatIsLitLightsThePhotoWhateverTheMetadataSays()
+{
+    CameraExposure lit = device();
+    lit.flashFired = true;
+    PhotoReadings notFired, silent, none;
+    notFired.flash = 0x10;  // the flash did not fire: the torch is not a flash
+    require(stillExposureOf(lit, notFired, false, {}).flashFired, "the torch lit the photo, though the flash did not fire");
+    require(stillExposureOf(lit, silent, std::nullopt, {}).flashFired, "and when the metadata says nothing");
+    require(stillExposureOf(lit, none, false, {}).flashFired, "or the platform resolved no flash");
+    require(!stillExposureOf(device(), notFired, false, {}).flashFired, "a torch that is out leaves the metadata's word");
+}
+
 void aBayerStillCarriesItsOwnNeutralAndNoise()
 {
     DngExposureData dng;
@@ -309,6 +322,96 @@ void anImageWithoutExifAndBytesWithoutAnImageGiveNothing()
     require(!photoReadingsOfImage({}).exposureSeconds, "no bytes");
 }
 
+// S4 of the review of the exposure work: the exposure a photo reports is what its own metadata states (stillExposureOf),
+// then the camera's tracker's word for the target in force at its capture (stillStatedBy), with the rest of the photo as it
+// was. The preview is at 1/30 s and ISO 400 (device()), a manual exposure of 65 ms at ISO 56 is asked, and the photo's Exif
+// states the steps of the series (1/15 s at ISO 50).
+void aManualPhotosExposureIsTheOneAskedOnceTheWriteApplied()
+{
+    constexpr std::uint64_t start = 10'000'000'000ull, millisecond = 1'000'000ull;
+    PhotoReadings readings;
+    readings.exposureSeconds = 1.0 / 15.0;
+    readings.iso = 50;
+    readings.fNumber = 1.78;
+    const CameraExposure photo = stillExposureOf(device(), readings, std::nullopt, {});
+    const std::uint64_t ownTime = photo.exposureNanoseconds;
+    require(ownTime >= 66'666'666 && ownTime <= 66'666'667 && photo.iso == 50, "the photo's own steps");
+    const auto asked = [&](std::uint64_t capturedAt, bool answered) {
+        ExposureTracker tracker;
+        tracker.begin(CameraExposureMode::manual, start, ExposureReading {65'000'000, 56});
+        const auto ticket = tracker.call();
+        if (answered) tracker.reached(ticket, start + 50 * millisecond);
+        return stillStatedBy(tracker, photo, std::int64_t(capturedAt), start + 300 * millisecond, {66'428'000, 56},
+                             CameraExposureMode::manual, false);
+    };
+    const CameraExposure stated = asked(start + 100 * millisecond, true);
+    require(stated.exposureNanoseconds == 65'000'000 && stated.iso == 56, "the photo states what the guest set");
+    require(stated.ae == CameraControlState::converged && stated.frameDurationNanoseconds == 65'000'000, "it is converged, and its frame lasts as long as its exposure");
+    require(std::fabs(stated.aperture - 1.78f) < 1e-6f && stated.zoomRatio == 2.0f && stated.activeCamera == 3 && stated.af == CameraControlState::locked &&
+                stated.colorTemperature == 5200,
+            "what the photo and the device state of the rest is as it was");
+    const CameraExposure before = asked(start + 40 * millisecond, true);
+    require(before.exposureNanoseconds == ownTime && before.iso == 50, "a photo taken before the write applied states its own");
+    const CameraExposure unanswered = asked(start + 100 * millisecond, false);
+    require(unanswered.exposureNanoseconds == ownTime && unanswered.iso == 50, "so does one taken while the write is not answered");
+    // A photo with no usable time (none given, or before the clock's start) is placed against no write.
+    const CameraExposure noClock = asked(0, true), negative = [&] {
+        ExposureTracker tracker;
+        tracker.begin(CameraExposureMode::manual, start, ExposureReading {65'000'000, 56});
+        tracker.reached(tracker.call(), start + 50 * millisecond);
+        return stillStatedBy(tracker, photo, std::int64_t(-1), start + 300 * millisecond, {66'428'000, 56}, CameraExposureMode::manual, false);
+    }();
+    require(noClock.exposureNanoseconds == ownTime && negative.exposureNanoseconds == ownTime && negative.iso == 50, "a photo placed at no time states its own");
+    // No write at all: the photo states its own exposure.
+    const ExposureTracker none;
+    const CameraExposure own = stillStatedBy(none, photo, std::int64_t(start), start, {66'428'000, 56}, CameraExposureMode::manual, false);
+    require(own.exposureNanoseconds == ownTime && own.iso == 50, "a camera that wrote nothing: the photo's own");
+}
+
+// The photo of an automatic exposure keeps its own Exif, whatever the live preview is at, and a photo of a lock is the lock's.
+void anAutomaticPhotoAndALockedOneStateTheirOwnAndTheLocks()
+{
+    constexpr std::uint64_t start = 10'000'000'000ull, millisecond = 1'000'000ull, second = 1'000'000'000ull;
+    PhotoReadings readings;
+    readings.exposureSeconds = 0.040;
+    readings.iso = 500;
+    const CameraExposure photo = stillExposureOf(device(), readings, std::nullopt, {});
+    ExposureTracker tracker;
+    tracker.begin(CameraExposureMode::continuousAuto, start);
+    tracker.reached(tracker.call(), start + 10 * millisecond);
+    const CameraExposure automatic = stillStatedBy(tracker, photo, std::int64_t(start + 200 * millisecond), start + 300 * millisecond,
+                                                  {10'000'000, 550}, CameraExposureMode::continuousAuto, false);
+    require(automatic.exposureNanoseconds == 40'000'000 && automatic.iso == 500, "an automatic photo keeps its own exposure, not the preview's");
+    require(automatic.ae == CameraControlState::converged, "it is converged while the device holds its exposure");
+    const CameraExposure adjusting = stillStatedBy(tracker, photo, std::int64_t(start + 200 * millisecond), start + 300 * millisecond,
+                                                  {10'000'000, 550}, CameraExposureMode::continuousAuto, true);
+    require(adjusting.ae == CameraControlState::searching && adjusting.exposureNanoseconds == 40'000'000 && adjusting.iso == 500,
+            "and searching while the device is adjusting, with the photo's own exposure");
+    tracker.begin(CameraExposureMode::locked, start + second);
+    tracker.reached(tracker.call(), start + second + 10 * millisecond);
+    for (unsigned count = 0; count < ExposureTracker::stableFrames; ++count) {
+        ExposureFrameInput in;
+        in.captureNanoseconds = start + second + (20 + 33 * count) * millisecond;
+        in.nowNanoseconds = *in.captureNanoseconds;
+        in.attachment = in.device = {20'000'000, 400};
+        in.deviceMode = CameraExposureMode::locked;
+        (void)tracker.resolveFrame(in);
+    }
+    const CameraExposure lockedPhoto = stillStatedBy(tracker, photo, std::int64_t(start + second + 500 * millisecond), start + 2 * second,
+                                                    {20'000'000, 400}, CameraExposureMode::locked, false);
+    require(lockedPhoto.exposureNanoseconds == 20'000'000 && lockedPhoto.iso == 400 && lockedPhoto.ae == CameraControlState::locked,
+            "a photo under a lock states the exposure the lock holds");
+    // The lock is ended and the answer never comes: the photos long after it are the photos' own, not the lock's.
+    tracker.begin(CameraExposureMode::continuousAuto, start + 2 * second);
+    (void)tracker.call();
+    const CameraExposure unlocked = stillStatedBy(tracker, photo, std::int64_t(start + 8 * second), start + 8 * second,
+                                                 {8'000'000, 100}, CameraExposureMode::continuousAuto, false);
+    require(unlocked.exposureNanoseconds == 40'000'000 && unlocked.iso == 500 && unlocked.ae == CameraControlState::converged,
+            "a photo after a write that was never answered is not stated from the lock before it");
+    const CameraExposure noTime = stillStatedBy(tracker, photo, std::nullopt, start + 2 * second, {20'000'000, 400}, CameraExposureMode::locked, false);
+    require(noTime.exposureNanoseconds == 40'000'000 && noTime.iso == 500 && noTime.ae == CameraControlState::converged, "a photo with no time states its own");
+}
+
 } // namespace
 
 int main()
@@ -317,11 +420,14 @@ int main()
     aMissingReadingIsTheLensesFixedValueOrNoneNeverThePreviews();
     aReadingThatCannotBeAMeasurementIsAbsent();
     theFlashIsTheMetadatasWordThenThePlatformsDecision();
+    aTorchThatIsLitLightsThePhotoWhateverTheMetadataSays();
     aBayerStillCarriesItsOwnNeutralAndNoise();
     theDictionaryGivesItsReadings();
     aDictionaryThatLacksKeysOrHoldsOtherTypesGivesNothing();
     zeroAndNonFiniteNumbersInTheDictionaryEndAsAbsent();
     anEncodedPhotoGivesItsExif();
     anImageWithoutExifAndBytesWithoutAnImageGiveNothing();
+    aManualPhotosExposureIsTheOneAskedOnceTheWriteApplied();
+    anAutomaticPhotoAndALockedOneStateTheirOwnAndTheLocks();
     return 0;
 }

@@ -1,0 +1,368 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 06:49:53 +0900
+Subject: [PATCH] fingerprint: bound the HAL lookups and the registration
+
+The registration of the fingerprint HAL no longer waits for the service
+without end. FingerprintSensorConfigurations.getIFingerprint looks the
+instance up once with checkService; getSensorPropForInstance retries that
+lookup every 250 ms and reads the sensor properties, for at most
+REGISTRATION_DEADLINE_MS (60 s) in all. FingerprintService runs the
+registration on a worker of its own and waits for it with the same bound,
+so a HAL that stalls inside getSensorProps is given up as well. A
+registration that fails or runs out of time yields a provider without
+sensors, as a missing HAL does, and the result of a late worker is
+dropped. The elapsed time of the registration is logged once.
+
+FingerprintProvider.getHalInstance never waits: it looks the HAL up once,
+and after the HAL has died, or when linkToDeath fails, it returns null for
+good, so the sensor stays down until reboot.
+FingerprintStartUserClient finishes unsuccessfully when there is no HAL,
+no session, or the HAL throws, instead of failing in the system server.
+BiometricScheduler finishes the pending operations as unable to start when
+a start-user client fails, which also ends a retry loop that started the
+same failing user again and again, and Sensor.onBinderDied finishes the
+queued operations instead of dropping them.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ .../FingerprintSensorConfigurations.java      | 37 ++++++++++++--
+ .../sensors/BiometricScheduler.java           | 37 ++++++++++----
+ .../fingerprint/FingerprintService.java       | 50 ++++++++++++++++++-
+ .../fingerprint/aidl/FingerprintProvider.java | 13 +++++
+ .../aidl/FingerprintStartUserClient.java      | 26 +++++++---
+ .../sensors/fingerprint/aidl/Sensor.java      |  3 ++
+ 6 files changed, 143 insertions(+), 23 deletions(-)
+
+diff --git a/core/java/android/hardware/fingerprint/FingerprintSensorConfigurations.java b/core/java/android/hardware/fingerprint/FingerprintSensorConfigurations.java
+index 2c6371c5d2245541f08274003c8380b39fd7f2d0..768f82ca69c2da053025e4f5a949ac304ecec559 100644
+--- a/core/java/android/hardware/fingerprint/FingerprintSensorConfigurations.java
++++ b/core/java/android/hardware/fingerprint/FingerprintSensorConfigurations.java
+@@ -29,6 +29,7 @@ import android.os.Parcel;
+ import android.os.Parcelable;
+ import android.os.RemoteException;
+ import android.os.ServiceManager;
++import android.os.SystemClock;
+ import android.util.Log;
+ import android.util.Slog;
+ 
+@@ -46,6 +47,16 @@ import java.util.Optional;
+ public class FingerprintSensorConfigurations implements Parcelable {
+     private static final String TAG = "FingerprintSensorConfigurations";
+ 
++    /**
++     * Longest time the registration of one fingerprint HAL may take, the lookups of the service
++     * and the call that reads its sensor properties together. The HAL starts with the guest and
++     * may be slow to come up, so the lookups retry until it is registered; past this time the
++     * sensor is left out of the boot.
++     */
++    public static final long REGISTRATION_DEADLINE_MS = 60_000;
++
++    private static final long LOOKUP_RETRY_MS = 250;
++
+     private final Map<String, SensorProps[]> mSensorPropsMap;
+     private final boolean mResetLockoutRequiresHardwareAuthToken;
+ 
+@@ -181,24 +192,30 @@ public class FingerprintSensorConfigurations implements Parcelable {
+     }
+ 
+     /**
++     * Looks the HAL up once and does not wait for it.
++     *
+      * @param fqName aidl interface instance name
+-     * @return aidl interface
++     * @return aidl interface, or null if the instance is not registered (yet)
+      */
++    @Nullable
+     public static IFingerprint getIFingerprint(String fqName) {
+         if (fqName.contains("virtual")) {
+             String fqNameMapped = remapFqName(fqName);
+             Slog.i(TAG, "getIFingerprint fqName is mapped: " + fqName + "->" + fqNameMapped);
+             try {
+                 IVirtualHal vhal = IVirtualHal.Stub.asInterface(
+-                        Binder.allowBlocking(ServiceManager.waitForService(fqNameMapped)));
+-                return vhal.getFingerprintHal();
++                        Binder.allowBlocking(ServiceManager.checkService(fqNameMapped)));
++                if (vhal != null) {
++                    return vhal.getFingerprintHal();
++                }
++                return null;
+             } catch (RemoteException e) {
+                 Slog.e(TAG, "Remote exception in vhal.getFingerprintHal() call" + fqNameMapped);
+             }
+         }
+ 
+         return IFingerprint.Stub.asInterface(
+-                Binder.allowBlocking(ServiceManager.waitForDeclaredService(fqName)));
++                Binder.allowBlocking(ServiceManager.checkService(fqName)));
+     }
+ 
+     /**
+@@ -215,7 +232,17 @@ public class FingerprintSensorConfigurations implements Parcelable {
+ 
+         try {
+             final String fqName = IFingerprint.DESCRIPTOR + "/" + instance;
+-            final IFingerprint fp = getIFingerprint(fqName);
++            final long deadline = SystemClock.elapsedRealtime() + REGISTRATION_DEADLINE_MS;
++            IFingerprint fp = getIFingerprint(fqName);
++            while (fp == null && SystemClock.elapsedRealtime() < deadline) {
++                try {
++                    Thread.sleep(LOOKUP_RETRY_MS);
++                } catch (InterruptedException e) {
++                    Thread.currentThread().interrupt();
++                    break;
++                }
++                fp = getIFingerprint(fqName);
++            }
+             if (fp != null) {
+                 props = fp.getSensorProps();
+             } else {
+diff --git a/services/core/java/com/android/server/biometrics/sensors/BiometricScheduler.java b/services/core/java/com/android/server/biometrics/sensors/BiometricScheduler.java
+index 1d4e8b8c185edbe26c97569c4f7f48fbd960533f..437e0e52c825107bf4040c42d160496b0b59913f 100644
+--- a/services/core/java/com/android/server/biometrics/sensors/BiometricScheduler.java
++++ b/services/core/java/com/android/server/biometrics/sensors/BiometricScheduler.java
+@@ -174,6 +174,11 @@ public class BiometricScheduler<T, U> {
+                     Slog.w(TAG, "operation is already null or different (reset?): "
+                             + mCurrentOperation);
+                 }
++                if (clientMonitor instanceof StartUserClient<?, ?> && !success) {
++                    // Without a user there is nothing for the pending operations to run on, and
++                    // starting the user again at once would only fail again.
++                    abortPendingOperations();
++                }
+                 checkCurrentUserAndStartNextOperation();
+             });
+         }
+@@ -400,16 +405,7 @@ public class BiometricScheduler<T, U> {
+                 // Then for each operation currently in the pending queue at the time of this
+                 // failure, do the same as above. Otherwise, it's possible that something like
+                 // setActiveUser fails, but then authenticate (for the wrong user) is invoked.
+-                for (int i = 0; i < pendingOperationsLength; i++) {
+-                    final BiometricSchedulerOperation operation = mPendingOperations.pollFirst();
+-                    if (operation != null) {
+-                        Slog.w(TAG, "[Aborting Operation] " + operation);
+-                        operation.abort();
+-                    } else {
+-                        Slog.e(TAG, "Null operation, index: " + i
+-                                + ", expected length: " + pendingOperationsLength);
+-                    }
+-                }
++                abortPendingOperations(pendingOperationsLength);
+ 
+                 // It's possible that during cleanup a new set of operations came in. We can try to
+                 // run these. A single request from the manager layer to the service layer may
+@@ -428,6 +424,27 @@ public class BiometricScheduler<T, U> {
+         }
+     }
+ 
++    /**
++     * Finishes every pending operation as unable to start, the ones that were queued when this
++     * is called and not those added by the callbacks of the others.
++     */
++    public void abortPendingOperations() {
++        abortPendingOperations(mPendingOperations.size());
++    }
++
++    private void abortPendingOperations(int count) {
++        for (int i = 0; i < count; i++) {
++            final BiometricSchedulerOperation operation = mPendingOperations.pollFirst();
++            if (operation != null) {
++                Slog.w(TAG, "[Aborting Operation] " + operation);
++                operation.abort();
++            } else {
++                Slog.e(TAG, "Null operation, index: " + i
++                        + ", expected length: " + count);
++            }
++        }
++    }
++
+     /**
+      * Starts the {@link #mCurrentOperation} if
+      * 1) its state is {@link BiometricSchedulerOperation#STATE_WAITING_FOR_COOKIE} and
+diff --git a/services/core/java/com/android/server/biometrics/sensors/fingerprint/FingerprintService.java b/services/core/java/com/android/server/biometrics/sensors/fingerprint/FingerprintService.java
+index 29c12675361add4e690d14762094831ea9614205..8e08c19066276cecb27004d4d9f5a04570bd32e9 100644
+--- a/services/core/java/com/android/server/biometrics/sensors/fingerprint/FingerprintService.java
++++ b/services/core/java/com/android/server/biometrics/sensors/fingerprint/FingerprintService.java
+@@ -70,6 +70,7 @@ import android.os.RemoteException;
+ import android.os.ResultReceiver;
+ import android.os.ServiceManager;
+ import android.os.ShellCallback;
++import android.os.SystemClock;
+ import android.os.UserHandle;
+ import android.os.UserManager;
+ import android.util.EventLog;
+@@ -101,8 +102,11 @@ import java.util.ArrayList;
+ import java.util.Collections;
+ import java.util.List;
+ import java.util.concurrent.CountDownLatch;
++import java.util.concurrent.ExecutionException;
+ import java.util.concurrent.Executor;
++import java.util.concurrent.FutureTask;
+ import java.util.concurrent.TimeUnit;
++import java.util.concurrent.TimeoutException;
+ import java.util.function.Function;
+ import java.util.function.Supplier;
+ 
+@@ -1083,7 +1087,7 @@ public class FingerprintService extends SystemService {
+     private List<ServiceProvider> getProviders(@NonNull FingerprintSensorConfigurations
+             fingerprintSensorConfigurations) {
+         final List<ServiceProvider> providers = new ArrayList<>();
+-        final Pair<String, SensorProps[]> filteredSensorProps = filterAvailableHalInstances(
++        final Pair<String, SensorProps[]> filteredSensorProps = lookUpSensorProps(
+                 fingerprintSensorConfigurations);
+         providers.add(mFingerprintProviderFunction.getFingerprintProvider(filteredSensorProps,
+                 fingerprintSensorConfigurations.getResetLockoutRequiresHardwareAuthToken()));
+@@ -1091,6 +1095,50 @@ public class FingerprintService extends SystemService {
+         return providers;
+     }
+ 
++    /**
++     * Finds the HAL and reads its sensor properties on a worker, and waits for it for at most
++     * {@link FingerprintSensorConfigurations#REGISTRATION_DEADLINE_MS}. The wait belongs to this
++     * thread and not to the worker, so a HAL that stalls in the middle of a call is given up
++     * too. A registration that fails or runs out of time yields a provider without sensors, as
++     * a HAL that is not there does, and a late result is dropped. Only the fingerprint sensor
++     * waits for this; the PIN and the keyguard never do.
++     */
++    @NonNull
++    private Pair<String, SensorProps[]> lookUpSensorProps(
++            @NonNull FingerprintSensorConfigurations fingerprintSensorConfigurations) {
++        final long startMs = SystemClock.elapsedRealtime();
++        final FutureTask<Pair<String, SensorProps[]>> lookup = new FutureTask<>(
++                () -> filterAvailableHalInstances(fingerprintSensorConfigurations));
++        final Thread worker = new Thread(lookup, TAG + "Registration");
++        worker.setDaemon(true);
++        worker.start();
++
++        Pair<String, SensorProps[]> sensorProps = null;
++        String outcome;
++        try {
++            sensorProps = lookup.get(FingerprintSensorConfigurations.REGISTRATION_DEADLINE_MS,
++                    TimeUnit.MILLISECONDS);
++            outcome = "finished";
++        } catch (TimeoutException e) {
++            lookup.cancel(true /* mayInterruptIfRunning */);
++            outcome = "timed out";
++        } catch (ExecutionException e) {
++            outcome = "failed with " + e.getCause();
++        } catch (InterruptedException e) {
++            lookup.cancel(true /* mayInterruptIfRunning */);
++            Thread.currentThread().interrupt();
++            outcome = "interrupted";
++        }
++        Slog.i(TAG, "Fingerprint registration " + outcome + " after "
++                + (SystemClock.elapsedRealtime() - startMs) + " ms");
++
++        if (sensorProps == null || sensorProps.second == null) {
++            sensorProps = new Pair<>(fingerprintSensorConfigurations.getSensorInstance(),
++                    new SensorProps[]{});
++        }
++        return sensorProps;
++    }
++
+     @NonNull
+     private Pair<String, SensorProps[]> filterAvailableHalInstances(
+             FingerprintSensorConfigurations fingerprintSensorConfigurations) {
+diff --git a/services/core/java/com/android/server/biometrics/sensors/fingerprint/aidl/FingerprintProvider.java b/services/core/java/com/android/server/biometrics/sensors/fingerprint/aidl/FingerprintProvider.java
+index bc8d477e49cd72fa8bab9f181ee043026e310684..ea18ee6aec6e9d6a8afdc45d1b4f762c0e1c45b7 100644
+--- a/services/core/java/com/android/server/biometrics/sensors/fingerprint/aidl/FingerprintProvider.java
++++ b/services/core/java/com/android/server/biometrics/sensors/fingerprint/aidl/FingerprintProvider.java
+@@ -130,6 +130,8 @@ public class FingerprintProvider implements IBinder.DeathRecipient, ServiceProvi
+     @NonNull private final BiometricHandlerProvider mBiometricHandlerProvider;
+     @NonNull private final Function<String, IFingerprint> mGetIFingerprint;
+     @Nullable private IFingerprint mDaemon;
++    // Set once the HAL has died: the sensor stays down until the next boot.
++    private volatile boolean mHalDied;
+     @Nullable private IUdfpsOverlayController mUdfpsOverlayController;
+     private final AuthSessionCoordinator mAuthSessionCoordinator;
+     @Nullable private AuthenticationStatsCollector mAuthenticationStatsCollector;
+@@ -332,8 +334,15 @@ public class FingerprintProvider implements IBinder.DeathRecipient, ServiceProvi
+             return mDaemon;
+         }
+ 
++        if (mHalDied) {
++            // Nothing restarts the HAL; every operation that needs it finishes unavailable.
++            return null;
++        }
++
+         Slog.d(getTag(), "Daemon was null, reconnecting");
+ 
++        // The registration has found the HAL, so a lookup that does not find it now means that it
++        // is gone, and waiting for it here would hold up the handler for nothing.
+         mDaemon = mGetIFingerprint.apply(IFingerprint.DESCRIPTOR + "/" + mHalInstanceNameCurrent);
+         if (mDaemon == null) {
+             Slog.e(getTag(), "Unable to get daemon");
+@@ -344,6 +353,9 @@ public class FingerprintProvider implements IBinder.DeathRecipient, ServiceProvi
+             mDaemon.asBinder().linkToDeath(this, 0 /* flags */);
+         } catch (RemoteException e) {
+             Slog.e(getTag(), "Unable to linkToDeath", e);
++            mDaemon = null;
++            mHalDied = true;
++            return null;
+         }
+ 
+         for (int i = 0; i < mFingerprintSensors.size(); i++) {
+@@ -907,6 +919,7 @@ public class FingerprintProvider implements IBinder.DeathRecipient, ServiceProvi
+         Slog.e(getTag(), "HAL died");
+         mHandler.post(() -> {
+             mDaemon = null;
++            mHalDied = true;
+ 
+             for (int i = 0; i < mFingerprintSensors.size(); i++) {
+                 final Sensor sensor = mFingerprintSensors.valueAt(i);
+diff --git a/services/core/java/com/android/server/biometrics/sensors/fingerprint/aidl/FingerprintStartUserClient.java b/services/core/java/com/android/server/biometrics/sensors/fingerprint/aidl/FingerprintStartUserClient.java
+index 52305a31a644f370ec3b7a4fbb294517f9d2c634..d2f2a45afe912634f5063d75767220e6633556ad 100644
+--- a/services/core/java/com/android/server/biometrics/sensors/fingerprint/aidl/FingerprintStartUserClient.java
++++ b/services/core/java/com/android/server/biometrics/sensors/fingerprint/aidl/FingerprintStartUserClient.java
+@@ -57,18 +57,30 @@ public class FingerprintStartUserClient extends StartUserClient<IFingerprint, IS
+ 
+     @Override
+     protected void startHalOperation() {
++        final IFingerprint hal = getFreshDaemon();
++        if (hal == null) {
++            // The HAL is not there or has died. Finish unsuccessfully instead of failing in the
++            // system server, so that the operations queued behind this one finish unavailable.
++            Slog.e(TAG, "No fingerprint HAL to start user " + getTargetUserId());
++            getCallback().onClientFinished(this, false /* success */);
++            return;
++        }
++        boolean started = false;
+         try {
+-            final IFingerprint hal = getFreshDaemon();
+             final int version = hal.getInterfaceVersion();
+             final ISession newSession = hal.createSession(getSensorId(),
+                     getTargetUserId(), mSessionCallback);
+-            Binder.allowBlocking(newSession.asBinder());
+-            mUserStartedCallback.onUserStarted(getTargetUserId(), newSession, version);
+-            getCallback().onClientFinished(this, true /* success */);
+-        } catch (RemoteException e) {
+-            Slog.e(TAG, "Remote exception", e);
+-            getCallback().onClientFinished(this, false /* success */);
++            if (newSession != null) {
++                Binder.allowBlocking(newSession.asBinder());
++                mUserStartedCallback.onUserStarted(getTargetUserId(), newSession, version);
++                started = true;
++            } else {
++                Slog.e(TAG, "The fingerprint HAL returned no session");
++            }
++        } catch (RemoteException | RuntimeException e) {
++            Slog.e(TAG, "Unable to start user " + getTargetUserId(), e);
+         }
++        getCallback().onClientFinished(this, started);
+     }
+ 
+     @Override
+diff --git a/services/core/java/com/android/server/biometrics/sensors/fingerprint/aidl/Sensor.java b/services/core/java/com/android/server/biometrics/sensors/fingerprint/aidl/Sensor.java
+index 99b2e47be0b92d90702343b9815deff91e2357cb..0ce964b8f5e73d24919226d133af0bc3fbf7980f 100644
+--- a/services/core/java/com/android/server/biometrics/sensors/fingerprint/aidl/Sensor.java
++++ b/services/core/java/com/android/server/biometrics/sensors/fingerprint/aidl/Sensor.java
+@@ -342,6 +342,9 @@ public class Sensor {
+         }
+ 
+         mScheduler.recordCrashState();
++        // Work queued behind the operation that was running finishes unavailable instead of
++        // being dropped, and nothing starts again: the HAL does not come back until reboot.
++        mScheduler.abortPendingOperations();
+         mScheduler.reset();
+         mCurrentSession = null;
+     }

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#if !NO_BACKGROUND_MODES
+
 import AndariumCore
 import Foundation
 import UIKit
@@ -80,3 +82,22 @@ extension LiveRuntime {
         updateNowPlaying()
     }
 }
+
+#else
+
+import AndariumCore
+import Foundation
+
+/// A build without background modes (`NO_BACKGROUND_MODES`) has no Picture in
+/// Picture window and keeps no guest behind the edge: the runtime still tells
+/// this what the run does, and it does nothing with it.
+@MainActor
+final class LiveBackground {
+    weak var pause: PauseController?
+    var windowState: BackgroundWindowState { .none }
+    func guestStarted() {}
+    func guestEnded() {}
+    func spacePauseChanged() {}
+}
+
+#endif

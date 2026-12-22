@@ -34,6 +34,8 @@ sys.path.insert(0, str(REPOSITORY / "tests/tooling/android"))
 sys.path.insert(0, str(REPOSITORY / "tests/tooling/arm64"))
 sys.path.insert(0, str(REPOSITORY / "tools/aot"))
 sys.path.insert(0, str(REPOSITORY / "Andarium/scripts"))
+sys.path.append(str(REPOSITORY / "tests/tooling/kernarium"))
+import automation_shards  # noqa: E402
 import magisk_fixture  # noqa: E402
 import release_artifact  # noqa: E402
 import runtime_release_identity  # noqa: E402
@@ -102,6 +104,7 @@ def make_release(root: pathlib.Path, **overrides) -> pathlib.Path:
 
 def make_acceptance(path: pathlib.Path, **overrides) -> pathlib.Path:
     values = {
+        "LINEAGE24_ACCEPTED_SCHEMA": "6",
         "LINEAGE24_ACCEPTED_RELEASE_ID": RELEASE_ID,
         "LINEAGE24_ACCEPTED_DIRECTORY_NAME": DIRECTORY,
         "LINEAGE24_ACCEPTED_PRODUCT_FAMILY": FAMILY,
@@ -1349,6 +1352,203 @@ class StagedDiskIsThePublishedDiskTests(unittest.TestCase):
         )
 
 
+def recorded_release(root: pathlib.Path, edit=None) -> pathlib.Path:
+    """An accepted schema 9 release with a real system disk: the manifest records
+    every partition's digest; `edit(directory, manifest)` changes it."""
+    release = root / DIRECTORY
+    shutil.copytree(proof_template(), release)
+    layout = json.loads((release / "guest/partition-layout.json").read_text())
+    manifest = {
+        "acceptance": "accepted",
+        "android": {"major": 17},
+        "kernel": {"page_size": 4096, "release": "6.18.54-gabc"},
+        "product_family": FAMILY,
+        "release_id": RELEASE_ID,
+        "schema_version": 9,
+        "partitions": {p["name"]: p["sha256"] for p in layout["system_disk"]["partitions"]},
+    }
+    if edit is not None:
+        edit(release, manifest)
+    manifest["inventory"] = [
+        {"path": path, "role": role, "size": (release / path).stat().st_size}
+        for path, role in (
+            ("boot/kernel-command-line.txt", "kernel-command-line"),
+            ("guest/partition-layout.json", "partition-layout"),
+            ("guest/system.img", "system-disk"),
+        )
+    ]
+    (release / "release-manifest.json").write_text(json.dumps(manifest))
+    return release
+
+
+def record_line(manifest: dict) -> str:
+    return " ".join(f"{name}={digest}" for name, digest in sorted(manifest["partitions"].items()))
+
+
+class PartitionRecordTests(unittest.TestCase):
+    """A schema 9 release is staged only where every partition of its staged disk is
+    the one its record and its accepted descriptor name."""
+
+    def setUp(self):
+        self._scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(self._scratch.cleanup)
+        self.root = pathlib.Path(self._scratch.name)
+        self.output = self.root / "out/andarium-system"
+        self.releases = self.root / "releases"
+
+    def accept(self, release: pathlib.Path, **overrides) -> pathlib.Path:
+        manifest = json.loads((release / "release-manifest.json").read_text())
+        values = {
+            "LINEAGE24_ACCEPTED_SCHEMA": "9",
+            "LINEAGE24_ACCEPTED_PARTITION_DIGESTS": record_line(manifest),
+        }
+        values.update(overrides)
+        return make_acceptance(
+            self.root / "accepted-release.env",
+            **{key: value for key, value in values.items() if value is not None},
+        )
+
+    def stage_accepted(self, acceptance: pathlib.Path) -> subprocess.CompletedProcess:
+        return run(
+            "--acceptance",
+            str(acceptance),
+            "--releases",
+            str(self.releases),
+            "--output",
+            str(self.output),
+        )
+
+    def refused(self, result: subprocess.CompletedProcess, words: str) -> None:
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn(words, result.stderr)
+        self.assertFalse(self.output.exists())
+
+    def test_a_recorded_release_is_staged_against_its_descriptor_and_alone(self):
+        release = recorded_release(self.releases)
+        result = self.stage_accepted(self.accept(release))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            (self.output / "guest/system.img").read_bytes(),
+            (release / "guest/system.img").read_bytes(),
+        )
+        shutil.rmtree(self.output)
+        result = run("--release", str(release), "--output", str(self.output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_changed_partition_of_the_disk_is_refused(self):
+        # The disk's bytes and its whole digest moved together; the layout's partition
+        # digests, the record and the descriptor did not.
+        def changed_vendor(release, manifest):
+            flip_a_vendor_byte(release)
+            layout_path = release / "guest/partition-layout.json"
+            layout = json.loads(layout_path.read_text())
+            layout["system_disk"]["sha256"] = hashlib.sha256(
+                (release / "guest/system.img").read_bytes()
+            ).hexdigest()
+            layout_path.write_text(json.dumps(layout))
+
+        release = recorded_release(self.releases, changed_vendor)
+        self.refused(
+            self.stage_accepted(self.accept(release)), "does not match its partition layout"
+        )
+
+    def test_a_record_the_layout_or_the_descriptor_does_not_share_is_refused(self):
+        other = "a" * 64
+        for name in ("system", "vendor", "product", "system_ext", "odm", "init_boot", "recovery"):
+            with self.subTest(name):
+                shutil.rmtree(self.releases, ignore_errors=True)
+                release = recorded_release(
+                    self.releases,
+                    lambda _, manifest, name=name: manifest["partitions"].update({name: other}),
+                )
+                self.refused(self.stage_accepted(self.accept(release)), f"partition {name} differs")
+        shutil.rmtree(self.releases)
+        release = recorded_release(self.releases)
+        manifest = json.loads((release / "release-manifest.json").read_text())
+        manifest["partitions"]["vendor"] = other
+        self.refused(
+            self.stage_accepted(
+                self.accept(release, LINEAGE24_ACCEPTED_PARTITION_DIGESTS=record_line(manifest))
+            ),
+            "differs from accepted descriptor field",
+        )
+
+    def test_a_record_that_lacks_a_partition_is_refused_without_a_descriptor(self):
+        release = recorded_release(
+            self.releases, lambda _, manifest: manifest["partitions"].pop("vendor")
+        )
+        self.refused(
+            run("--release", str(release), "--output", str(self.output)), "missing: vendor"
+        )
+
+    def test_the_descriptor_and_the_release_are_of_one_schema(self):
+        release = recorded_release(self.releases)
+        self.refused(
+            self.stage_accepted(
+                self.accept(
+                    release,
+                    LINEAGE24_ACCEPTED_SCHEMA="8",
+                    LINEAGE24_ACCEPTED_PARTITION_DIGESTS=None,
+                )
+            ),
+            "admits no partition digests",
+        )
+        shutil.rmtree(self.releases)
+
+        def older(_, manifest):
+            manifest["schema_version"] = 8
+            del manifest["partitions"]
+
+        older_release = recorded_release(self.releases, older)
+        self.refused(
+            self.stage_accepted(self.accept(recorded_release(self.root / "other"))),
+            "but the release is 8",
+        )
+        result = self.stage_accepted(
+            make_acceptance(self.root / "accepted-release.env", LINEAGE24_ACCEPTED_SCHEMA="8")
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((older_release / "release-manifest.json").is_file())
+
+    def test_an_accepted_release_without_an_integer_schema_version_is_refused(self):
+        # With such a number and no record it would pass for an older release.
+        for number, version in enumerate((9.0, "9", None)):
+            with self.subTest(version=version):
+
+                def altered(_, manifest, version=version):
+                    manifest["schema_version"] = version
+                    del manifest["partitions"]
+
+                release = recorded_release(self.root / str(number), altered)
+                self.refused(
+                    run("--release", str(release), "--output", str(self.output)),
+                    "no integer schema version",
+                )
+
+    def test_an_older_descriptor_accepts_only_its_own_schema(self):
+        def older(_, manifest):
+            manifest["schema_version"] = 7
+            del manifest["partitions"]
+
+        recorded_release(self.releases, older)
+        acceptance = make_acceptance(
+            self.root / "accepted-release.env", LINEAGE24_ACCEPTED_SCHEMA="8"
+        )
+        self.refused(self.stage_accepted(acceptance), "but the release is 7")
+
+    def test_a_repeated_key_in_a_release_manifest_is_refused(self):
+        release = recorded_release(self.releases)
+        acceptance = self.accept(release)
+        path = release / "release-manifest.json"
+        text = path.read_text()
+        path.write_text(text.replace('"vendor": ', '"vendor": "wrong", "vendor": '))
+        self.assertNotEqual(path.read_text(), text)
+        self.refused(self.stage_accepted(acceptance), "repeats the key vendor")
+        self.refused(
+            run("--release", str(release), "--output", str(self.output)), "repeats the key vendor"
+        )
+
+
 class RootFilesTests(unittest.TestCase):
     """A release's Magisk root files are staged beside its disk, checked first."""
 
@@ -1629,4 +1829,4 @@ class PackageOptionTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    automation_shards.main()

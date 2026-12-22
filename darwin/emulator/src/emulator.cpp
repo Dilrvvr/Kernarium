@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "uml/emulator.h"
 #include "device.hpp"
+#include "device/guest_end/exit_drain.hpp"
 #include "options.hpp"
 #include "carrier_activity.hpp"
 #include "context.hpp"
@@ -682,6 +683,7 @@ public:
 		if (!run_scope.entered())
 			return -UML_EMULATOR_RUNTIME_ERROR;
 		clear_run_end();
+		kernel_status_ = 0;
 		/* A process runs one guest, and that guest may restart itself: this
 		 * handle's guest, after a run that ended with a restart, goes back to
 		 * the process once the run is admitted. Refuse any other later run
@@ -818,6 +820,17 @@ public:
 		 * and removes it when the run returns, however the guest ended. */
 		const ::uml::device::GuestConsoleRun console_run{
 			!prepared.informational && prepared.host_console_directory};
+		if (auto console = console_run.guest_argument()) {
+			/* The last of the kernel's own arguments, which a "--" ends:
+			 * the launch's own keep their places. */
+			arguments.insert(std::find(arguments.begin() + 1,
+						 arguments.end(), "--"),
+				std::move(*console));
+			argument_pointers.clear();
+			for (auto &argument : arguments)
+				argument_pointers.push_back(argument.data());
+			argument_pointers.push_back(nullptr);
+		}
 		/* The geometry of the guest's size is checked, and the window it
 		 * needs reserved, before anything else is: a size the product has no
 		 * layout for reserves nothing. A host that has not the address space
@@ -895,6 +908,8 @@ public:
 					&::uml::runtime::run_figures);
 				(void)::uml::runtime::begin_session_record(
 					prepared.session_record_path, arguments);
+				::uml::device::set_host_fault_observer(
+					&::uml::runtime::record_host_signal);
 				run_end_recorder.emplace(*this);
 				stall_watch = ::uml::runtime::start_stall_watch();
 				graphics_wait_watch =
@@ -904,8 +919,9 @@ public:
 			 * the loader restores it around a real kernel. */
 			const ::uml::runtime::KernelSignalScope kernel_signals{0, 0};
 			kernel_entry.enter();
-			return entry(static_cast<int>(arguments.size()),
+			kernel_status_ = entry(static_cast<int>(arguments.size()),
 				argument_pointers.data(), environment_pointers.data());
+			return kernel_status_;
 		}
 #endif
 #if UML_EMULATOR_HAS_KERNEL_RUNNER
@@ -916,6 +932,8 @@ public:
 				&::uml::runtime::run_figures);
 			(void)::uml::runtime::begin_session_record(
 				prepared.session_record_path, arguments);
+			::uml::device::set_host_fault_observer(
+				&::uml::runtime::record_host_signal);
 			run_end_recorder.emplace(*this);
 			stall_watch = ::uml::runtime::start_stall_watch();
 			graphics_wait_watch =
@@ -927,6 +945,7 @@ public:
 		}
 		/* The choice is the session's once the loader is about to enter the
 		 * kernel: a kernel image it refuses leaves it as it was. */
+		kernel_status_ = 0;
 		const auto result = uml_elf_run(kernel_view_.data(),
 			kernel_view_.size(), native_layout.load_bias,
 			native_layout.reserved ? native_layout.window_start : 0U,
@@ -935,6 +954,7 @@ public:
 			environment_pointers.data(), [](void *state) noexcept {
 				static_cast<KernelEntryState *>(state)->enter();
 			}, &kernel_entry);
+		kernel_status_ = result;
 		return result;
 #else
 		return -UML_EMULATOR_UNSUPPORTED;
@@ -1570,12 +1590,22 @@ private:
 		power_off_pending_ = end.kind == UML_EMULATOR_RUN_END_POWER_OFF &&
 			::uml::runtime::process_guest_spent();
 		using ::uml::runtime::SessionEnd;
+		/* A kernel that returned with no word of its own failed, and its
+		 * record says what it returned and, for a kernel the loader refused,
+		 * why. The other ends are the guest's or the person's and say
+		 * nothing more. */
+		const bool failed = end.kind != UML_EMULATOR_RUN_END_STOPPED &&
+			end.kind != UML_EMULATOR_RUN_END_RESTART &&
+			end.kind != UML_EMULATOR_RUN_END_POWER_OFF;
 		::uml::runtime::end_session_record(
 			end.kind == UML_EMULATOR_RUN_END_STOPPED ? SessionEnd::stopped :
 			end.kind == UML_EMULATOR_RUN_END_RESTART ?
 				SessionEnd::restarted :
 			end.kind == UML_EMULATOR_RUN_END_POWER_OFF ?
-				SessionEnd::powered_off : SessionEnd::failed, 0);
+				SessionEnd::powered_off : SessionEnd::failed,
+			failed ? kernel_status_ : 0,
+			failed ? ::uml::runtime::loader_failure_message() :
+				std::string_view{});
 #if DARWIN_UML_X86_64_GUEST
 		::uml::runtime::report_x86_run_counters();
 #endif
@@ -1892,6 +1922,10 @@ private:
 	 * the process when the handle runs again. Only the handle's one run at a
 	 * time reads or writes it. */
 	bool restartable_{};
+	/* What the kernel of the run returned, which a run that failed records
+	 * as its status. Only the handle's one run at a time writes it, before
+	 * the recorder reads it. */
+	int kernel_status_{};
 	/* Only the handle that owns a cleanly powered-off guest can release it.
 	 * Clearing this on success prevents an old handle from releasing a later
 	 * guest belonging to another handle. */

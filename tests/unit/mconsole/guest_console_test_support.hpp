@@ -3,6 +3,7 @@
 
 #include "require.hpp"
 #include "scratch_directory.hpp"
+#include "wait_until.hpp"
 
 #include <algorithm>
 #include <array>

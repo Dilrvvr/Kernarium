@@ -201,6 +201,11 @@ def require_automation_app(app: pathlib.Path) -> None:
             )
 
 
+def require_launched_identifier(app: pathlib.Path) -> None:
+    """Refuse an application the run would not launch (see ios_device)."""
+    ios_device.require_bundle_identifier(app, BUNDLE_ID, KernariumError)
+
+
 def require_automation_boot(transcript: str) -> None:
     """Refuse a run whose application booted without the payload, or whose
     kernel turned a host fast path off."""

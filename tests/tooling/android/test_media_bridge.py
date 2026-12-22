@@ -26,7 +26,7 @@ can state and the image build cannot:
   those stand-ins, which the test scripts: which sessions exist, what each read returns or throws, and the callbacks
   the platform would make. The stand-ins hold no behaviour of the platform's: that is the guest test's.
 
-Skipped (status 77) where the host has no JDK.
+It fails where the host has no JDK it can run on (jdk_requirement).
 """
 
 from __future__ import annotations
@@ -39,6 +39,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+
+import jdk_requirement  # noqa: E402
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[2]
@@ -75,7 +77,6 @@ PLATFORM_FREE = {
 # The test classes that run, each printing PASS.
 MAINS = ("TextTest", "ChoiceTest", "ArtworkTest", "FrameCodecTest", "BridgeTest", "ServeTest")
 GLUE_MAIN = "GlueTest"
-SKIP = 77
 
 # What no source of the tool may name, and why. The tool's only way out is the binder calls of the media session
 # service and of the sessions themselves, and its two standard streams.
@@ -412,23 +413,6 @@ def golden_bound_problems() -> list[str]:
                 f"{name} is {constants[name]} in Protocol.java and {stated} in the golden header"
             )
     return problems
-
-
-def jdk_tool(name: str) -> str | None:
-    """A working javac or java: the macOS /usr/bin stubs exist without a JDK, so ask it."""
-    path = shutil.which(name)
-    if path is None:
-        return None
-    probe = subprocess.run(
-        [path, "-version"],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        timeout=60,
-        check=False,
-    )
-    return path if probe.returncode == 0 else None
 
 
 def run(command: list[str], timeout: int = 240) -> subprocess.CompletedProcess[str]:
@@ -801,10 +785,8 @@ def main() -> int:
         if problems:
             print(f"FAIL: the media bridge's {label}: " + "; ".join(problems), file=sys.stderr)
             return 1
-    javac, java = jdk_tool("javac"), jdk_tool("java")
-    if javac is None or java is None:
-        print("SKIP: no JDK (javac and java) on PATH")
-        return SKIP
+    tools = jdk_requirement.require_jdk("media bridge")
+    javac, java = tools["javac"], tools["java"]
     with tempfile.TemporaryDirectory(prefix="uml-media-bridge-") as scratch:
         base = pathlib.Path(scratch)
         classes = base / "classes"

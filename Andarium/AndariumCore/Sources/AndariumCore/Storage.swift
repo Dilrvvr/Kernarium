@@ -20,6 +20,11 @@ public protocol GuestStorage: Sendable {
     /// and its choices. Afterwards `load` finds no guest, and the application
     /// is where it was before the first one was set up.
     func erase(progress: @escaping @Sendable (Double) -> Void) async throws
+    /// Erase's first step, which `erase` also takes: the Face ID switch of the guest is turned off in its settings
+    /// on disk, before anything is deleted, so that no old consent outlasts a cut-short erase. Throws, with
+    /// nothing changed, where the settings cannot be read or written; settings that are not there, or do not
+    /// decode, have nothing to withdraw.
+    func withdrawFaceID() throws
     /// What a start would be, from the instance on disk; nil when its record
     /// cannot be read. A snapshot restore that did not finish is planned as
     /// the start that completes it will find the guest: from the snapshot's
@@ -327,13 +332,21 @@ public struct TwoDiskStorage: GuestStorage {
         var created = guest.erased
         created.usedBytes = 0
         try save(created)
+        // Only here: a first start makes the data disk of a guest an earlier
+        // version set up by the same decision. A guest that cannot be marked
+        // keeps Android's own choice.
+        try? files.oweSpeechDefault()
         progress(1)
         return created
     }
 
+    /// The erase of the guest. What the next Android must not inherit goes before the first file does, so that a
+    /// cut-short erase leaves no old consent behind: the switch of Face ID is turned off in the settings, which are
+    /// removed last.
     public func erase(progress: @escaping @Sendable (Double) -> Void) async throws {
         try requireUsablePaths()
-        // The data goes first, with the record and any snapshot: a guest that
+        try withdrawFaceID()
+        // The data goes next, with the record and any snapshot: a guest that
         // cannot be read any more (an earlier layout) is erased the same way.
         // The choices go last, so a failure before them leaves the guest in
         // view for another try.
@@ -344,6 +357,18 @@ public struct TwoDiskStorage: GuestStorage {
             try manager.removeItem(at: locations.settings)
         }
         progress(1)
+    }
+
+    public func withdrawFaceID() throws {
+        guard FileManager.default.fileExists(atPath: locations.settings.path) else { return }
+        // Settings that cannot be read are an error: consent that cannot be seen is not consent that was withdrawn,
+        // and nothing is removed over it.
+        let data = try Data(contentsOf: locations.settings)
+        // A file that does not decode holds no choice that anything loads (a guest of an earlier layout); the
+        // erase removes it.
+        guard var guest = try? JSONDecoder().decode(Guest.self, from: data), guest.faceID else { return }
+        guest.faceID = false
+        try writeSettings(guest)
     }
 
     public func startPlan() -> StartPlan? {

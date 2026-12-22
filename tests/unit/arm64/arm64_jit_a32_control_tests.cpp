@@ -18,6 +18,8 @@
  * For one form of each optional extension, hosts with every extension and
  * hosts lacking one are compared: the form is UNDEFINED, A32 and T32, and
  * nothing else changes. */
+#include "aarch32_conditional_undefined_words.hpp"
+#include "aarch32_msr_endian_trap.hpp"
 #include "arm64_jit_a32_test_support.hpp"
 #include "runtime_test_route.hpp"
 
@@ -837,6 +839,200 @@ void extensions_decode_only_where_the_host_has_them() {
       }
     for (const bool thumb : {false, true})
       require(extension_form_runs(fixture, slot++, always_present, thumb));
+  }
+}
+
+// ---------------------------------------------------------------------------
+// What the JIT does with a conditional undefined word under a failing and a
+// passing condition, for each decode reason: it takes the undefined-instruction
+// exit at the word on all of them, as the gadget engine and the semantic
+// library do (the one table: aarch32_conditional_undefined_words.hpp).
+namespace conditional = ::uml::emulator::tests::a32_conditional;
+namespace msr_trap = ::uml::emulator::tests::a32_msr_trap;
+
+Extension lacking_extension(conditional::Lacks lacks) {
+  switch (lacks) {
+  case conditional::Lacks::bf16:
+    return Extension::bf16;
+  case conditional::Lacks::crc32:
+    return Extension::crc32;
+  default:
+    return Extension::jscvt;
+  }
+}
+
+void an_undefined_word_faults_whatever_its_condition() {
+  unsigned long generation = 0x1a32'0e00;
+  for (const auto &entry : conditional::words) {
+    for (const bool pass : {false, true}) {
+      // A feature word decodes as undefined on a host without its extension.
+      const auto host = extension_host(
+          entry.lacks == conditional::Lacks::none
+              ? std::nullopt
+              : std::optional{lacking_extension(entry.lacks)});
+      const ::uml::cpu::HostCapabilitiesScope scope{host};
+      Fixture fixture{generation++};
+      const bool thumb = conditional::thumb(entry);
+      if (entry.isa == conditional::Isa::t16)
+        fixture.code16(0, {0x2800, 0xbf08, static_cast<std::uint16_t>(entry.word),
+                           0xdf00});
+      else if (thumb)
+        fixture.code16(0, {0x2800, 0xbf08,
+                           static_cast<std::uint16_t>(entry.word >> 16),
+                           static_cast<std::uint16_t>(entry.word), 0xdf00});
+      else
+        fixture.code32(0, {0xe350'0000U, entry.word, 0xef00'0000U});
+      auto cpu = Fixture::task(thumb);
+      cpu.registers[0] = pass ? 0 : 1;
+      const auto result = fixture.run(cpu);
+      // The word skipped would end at the system call with the whole
+      // program retired; the exit leaves the PC at the word and the IT block
+      // not advanced.
+      const auto at = thumb ? key::t32_key(code_base + 4) : key::a32_key(code_base + 4);
+      if (result.reason != ExitReason::illegal_instruction ||
+          result.retired_instructions != (thumb ? 2U : 1U) || cpu.pc != at ||
+          cpu.a32_itstate != (thumb ? 0x08 : 0)) {
+        std::fprintf(stderr, "%s (condition %s): exit %d after %zu\n",
+                     entry.name, pass ? "passes" : "fails",
+                     static_cast<int>(result.reason),
+                     result.retired_instructions);
+        require(false);
+      }
+    }
+  }
+}
+
+// The x field of a register MSR takes the endianness from the register's bit 9
+// at run time: clear it has no effect, set it is undefined. A condition that
+// fails skips the check; the f field has none.
+void the_x_field_of_msr_checks_bit_9() {
+  struct Row {
+    std::uint32_t word;
+    std::uint32_t value;
+    std::uint32_t nzcv;
+    bool undefined;
+  };
+  constexpr Row rows[] = {
+      {0xe122'f001U, 0x000U, 0x6000'0000U, false}, // msr cpsr_x, r1
+      {0xe122'f001U, 0x200U, 0x6000'0000U, true},
+      {0xe122'f001U, 0x3ffU, 0x6000'0000U, true},
+      {0xe12a'f001U, 0x200U, 0x6000'0000U, true},  // msr cpsr_fx, r1
+      {0xe12f'f001U, 0x200U, 0x6000'0000U, true},  // msr cpsr_fsxc, r1
+      {0xe12f'f001U, 0x1ffU, 0x6000'0000U, false},
+      {0xe128'f001U, 0x200U, 0x6000'0000U, false}, // msr cpsr_f, r1
+      {0x0122'f001U, 0x200U, 0x0000'0000U, false}, // msreq cpsr_x, Z clear
+      {0x0122'f001U, 0x200U, 0x4000'0000U, true},
+      {0x1122'f001U, 0x200U, 0x4000'0000U, false}, // msrne cpsr_x, Z set
+  };
+  unsigned long generation = 0x1a32'0f00;
+  for (const auto &row : rows) {
+    Fixture fixture{generation++};
+    fixture.code32(0, {row.word, 0xef00'0000U});
+    auto cpu = Fixture::task(false);
+    cpu.registers[1] = row.value;
+    cpu.nzcv = row.nzcv;
+    const auto result = fixture.run(cpu);
+    if (row.undefined) {
+      require(result.reason == ExitReason::illegal_instruction);
+      require(result.retired_instructions == 0);
+      require(cpu.pc == key::a32_key(code_base));
+    } else {
+      require(result.reason == ExitReason::system_call);
+      require(result.retired_instructions == 2);
+    }
+  }
+  for (const bool set : {false, true}) {
+    Fixture fixture{generation++};
+    fixture.code16(0, {0xf381, 0x8200, 0xdf00}); // msr cpsr_x, r1
+    auto cpu = Fixture::task(true);
+    cpu.registers[1] = set ? 0x200U : 0U;
+    const auto result = fixture.run(cpu);
+    require(result.reason ==
+            (set ? ExitReason::illegal_instruction : ExitReason::system_call));
+    if (set)
+      require(cpu.pc == key::t32_key(code_base));
+  }
+  for (const bool z : {false, true}) {
+    Fixture fixture{generation++};
+    fixture.code16(0, {0xbf08, 0xf381, 0x8200, 0xdf00}); // it eq; msreq
+    auto cpu = Fixture::task(true);
+    cpu.registers[1] = 0x200;
+    cpu.nzcv = z ? 0x4000'0000U : 0U;
+    const auto result = fixture.run(cpu);
+    require(result.reason ==
+            (z ? ExitReason::illegal_instruction : ExitReason::system_call));
+  }
+}
+
+// The whole state of the undefined-instruction exit that bit 9 of an MSR's
+// x field takes, as the gadget engine and the semantic library leave it: the PC
+// at the MSR, the ITSTATE it sees, the instructions before it retired, and the
+// flags and registers untouched. The table is aarch32_msr_endian_trap.hpp's; an
+// MSR that does not trap runs to its SVC with the flags it writes.
+void a_trapping_msr_leaves_the_whole_fault_state() {
+  unsigned long generation = 0x1a32'1000;
+  for (const auto &row : msr_trap::rows) {
+    for (const auto run : {msr_trap::Run::whole, msr_trap::Run::stepped,
+                           msr_trap::Run::at_the_msr}) {
+      if (run == msr_trap::Run::at_the_msr && !row.traps)
+        continue;
+      Fixture fixture{generation++};
+      for (std::uint32_t index = 0; index < row.count; ++index) {
+        if (row.thumb)
+          fixture.code16(2 * index,
+                         {static_cast<std::uint16_t>(row.unit[index])});
+        else
+          fixture.code32(4 * index, {row.unit[index]});
+      }
+      if (row.thumb)
+        fixture.code16(msr_trap::size(row),
+                       {static_cast<std::uint16_t>(msr_trap::svc(row))});
+      else
+        fixture.code32(msr_trap::size(row), {msr_trap::svc(row)});
+      auto cpu = msr_trap::initial_state(row, run, code_base);
+      const auto outcome = msr_trap::execute(fixture, run, cpu);
+      require(msr_trap::run_ended_as_it_must(row, run, outcome, cpu, code_base,
+                                             "JIT"));
+    }
+  }
+}
+
+// A read of TPIDRURO, TPIDRURW, CNTFRQ or PMUSERENR into the PC leaves the
+// flags alone, as the core does; JIDR sets them from the value it reads.
+void reads_into_the_pc_leave_the_flags() {
+  struct Row {
+    std::uint32_t word;
+    std::uint32_t nzcv;
+  };
+  constexpr Row rows[] = {
+      {0xee1d'ff70U, 0x6000'0000U}, {0xee1d'ff50U, 0x6000'0000U},
+      {0xee1e'ff10U, 0x6000'0000U}, {0xee19'ff1eU, 0x6000'0000U},
+      {0xeef0'fe10U, 0x0000'0000U},
+  };
+  unsigned long generation = 0x1a32'0f80;
+  for (const auto &row : rows) {
+    for (const bool thumb : {false, true}) {
+      Fixture fixture{generation++};
+      if (thumb)
+        fixture.code16(0, {static_cast<std::uint16_t>(row.word >> 16),
+                           static_cast<std::uint16_t>(row.word), 0xdf00});
+      else
+        fixture.code32(0, {row.word, 0xef00'0000U});
+      auto cpu = Fixture::task(thumb);
+      cpu.nzcv = 0x6000'0000U;
+      const auto result = fixture.run(cpu);
+      require(result.reason == ExitReason::system_call);
+      require(result.retired_instructions == 2U);
+      require(cpu.nzcv == row.nzcv);
+    }
+  }
+  for (const bool z : {false, true}) {
+    Fixture fixture{generation++};
+    fixture.code32(0, {0x0e1d'ff70U, 0x0e1d'ff70U, 0xef00'0000U});
+    auto cpu = Fixture::task(false);
+    cpu.nzcv = z ? 0x4000'0000U : 0x2000'0000U;
+    require(fixture.run(cpu).reason == ExitReason::system_call);
+    require(cpu.nzcv == (z ? 0x4000'0000U : 0x2000'0000U));
   }
 }
 
@@ -1756,6 +1952,10 @@ int main() {
   neon_float_loop_is_unguarded();
   native_loops();
   extensions_decode_only_where_the_host_has_them();
+  an_undefined_word_faults_whatever_its_condition();
+  the_x_field_of_msr_checks_bit_9();
+  a_trapping_msr_leaves_the_whole_fault_state();
+  reads_into_the_pc_leave_the_flags();
   std::puts("arm64-jit-a32-control: ok");
   return 0;
 }

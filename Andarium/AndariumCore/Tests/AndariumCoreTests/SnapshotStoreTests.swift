@@ -324,6 +324,21 @@ struct SnapshotStoreTests {
         #expect(try TestDisk.read(fixture.snapshots.appendingPathComponent(made.id.rawValue).appendingPathComponent("data.img"), at: 0) == [1])
     }
 
+    @Test func aRestoreAndItsRollForwardTakeTheHintThatAndroidsSpeechEnginePaired() async throws {
+        let fixture = try await SnapshotFixture.make(marker: 1)
+        defer { fixture.cleanUp() }
+        let made = try fixture.storage.createSnapshot(named: "")
+        fixture.files.noteSpeechUsed()
+        let guest = try fixture.storage.restoreSnapshot(made.id, guest: fixture.guest)
+        #expect(!fixture.files.speechUsedBefore)
+        // A restore the process left unfinished is carried through by the next start, which replaces the data
+        // again: a pairing recorded in between belongs to data that is gone.
+        fixture.files.noteSpeechUsed()
+        try writeIntent(for: made.id, in: fixture)
+        try await fixture.storage.prepareStart(guest)
+        #expect(!fixture.files.speechUsedBefore)
+    }
+
     @Test func restoreRaisesTheCapacityToTheSnapshotsDiskAndKeepsALargerGrowth() async throws {
         let fixture = try await SnapshotFixture.make(gib: 8, marker: 1)
         defer { fixture.cleanUp() }
