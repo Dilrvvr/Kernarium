@@ -307,9 +307,9 @@ public:
         });
         require(ended == VK_SUCCESS, "Metal's fetch: the command buffer failed");
         submit();
-        // The point is at (56, 36), and red says which word the shader read.
+        // The point is at (56, 4), and red says which word the shader read.
         std::uint32_t pixel = 0;
-        std::memcpy(&pixel, pixels.words + 36 * side + 56, sizeof(pixel));
+        std::memcpy(&pixel, pixels.words + 4 * side + 56, sizeof(pixel));
         require(pixel == 0xff80bfbfu, "Metal's fetch: the pixel is " + std::to_string(pixel));
         ++drawn_;
     }
@@ -485,8 +485,8 @@ private:
         auto assembly = structure<VkPipelineInputAssemblyStateCreateInfo>(
             VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO);
         assembly.topology = VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
-        const float extent = static_cast<float>(side);
-        const VkViewport viewport{0, 0, extent, extent, 0, 1};
+        // The height puts the shader's point in the middle of row 4.
+        const VkViewport viewport{0, 0, static_cast<float>(side), 8, 0, 1};
         const VkRect2D scissor{{0, 0}, {side, side}};
         auto viewports = structure<VkPipelineViewportStateCreateInfo>(
             VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO);
