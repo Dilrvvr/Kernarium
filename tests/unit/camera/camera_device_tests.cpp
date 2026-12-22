@@ -3709,6 +3709,45 @@ void testARefusedChangeLeavesTheCaptureChargedUntilItStops()
     require(!rig.camera->videoRunning(0), "and the stream's end stops it, whatever the last change did");
 }
 
+// A change of the rate alone of a capture that delivers goes to the platform as one start and nothing else: the settings are
+// not applied again (the guest writes the ones for the new rate next), and the stream is not told to be resuming, so no black
+// stand-in takes the place of a picture and the first frame after the change is an ordinary one. A change of the size is
+// a restart.
+void testARateChangeOfARunningVideoIsOneStartAndNoRestart()
+{
+    using Kind = WatchedCamera::PlatformCall::Kind;
+    const auto countOf = [](const Rig& rig, Kind kind) {
+        return std::count_if(rig.watched->calls.begin(), rig.watched->calls.end(), [kind](const auto& call) { return call.kind == kind; });
+    };
+    Rig rig;
+    videoStream(rig, 1, 0, 640, 480, 4);
+    const auto first = rig.queue(1, 1);
+    rig.camera->pump(0, 1);
+    rig.step();
+    require(rig.done(first) && rig.result(first).base.flags == 0, "the capture delivers");
+    rig.watched->calls.clear();
+    const auto second = rig.queue(1, 2);
+    require(Rig::type(rig.setInterval(1, 1, 15)) == VIRTIO_VIDEO_RESP_OK_NODATA && rig.params(1).frame_rate == 15, "the rate changes");
+    require(countOf(rig, Kind::startVideo) == 1 && countOf(rig, Kind::apply) == 0, "one start, and the settings are not applied again");
+    rig.passStartQuiet();
+    letTheTimersTick(rig);
+    require(!rig.done(second), "no stand-in picture takes the place of a frame that is coming");
+    rig.camera->pump(0, 1);
+    rig.step();
+    require(rig.done(second) && rig.result(second).base.flags == 0, "the next frame is an ordinary one");
+
+    // A stream of a larger size joins: the capture restarts, with its settings applied before and after, and stands in
+    // for the picture it has not yet.
+    rig.watched->calls.clear();
+    const auto third = rig.queue(1, 3);
+    videoStream(rig, 2, 0, 1280, 720, 2);
+    (void)rig.queue(2, 1);
+    require(countOf(rig, Kind::startVideo) == 1 && countOf(rig, Kind::apply) == 2, "a change of the size restarts the capture");
+    rig.passStartQuiet();
+    require(rig.waitFor([&] { return rig.done(third); }) && rig.result(third).base.flags == (blackFlag | resumingFlag),
+            "and the pictures it has not yet are black and resuming");
+}
+
 // The guest's stabilization wish reaches the platform before the video starts, so the platform programs the new video
 // connection before the capture can deliver a frame: a platform whose output queue delivers inside startVideo makes a
 // first frame that has the crop the rest have. (Applied after the start, the first picture came unstabilized and the crop
@@ -4941,6 +4980,7 @@ int main()
     testAnOversizedStillFailsItsCapture();
     testAFileWithinTheGuestsBufferIsTaken();
     testARefusedChangeLeavesTheCaptureChargedUntilItStops();
+    testARateChangeOfARunningVideoIsOneStartAndNoRestart();
     testALateFrameOfAStoppedCameraIsNotKept();
     testAnExpiredCaptureStaysChargedUntilThePlatformEndsIt();
     testAWaitingCapturesTimeRunsFromItsRequest();

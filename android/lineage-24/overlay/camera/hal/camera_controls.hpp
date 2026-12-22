@@ -326,6 +326,8 @@ public:
         precapture_ns_ = 0;
         precapture_results_ = 0;
         last_ae_mode_.reset();
+        last_ae_compensation_.reset();
+        compensation_settling_ = false;
         reported_ae_ = android_value::ae_state_inactive;
         last_af_mode_.reset();
     }
@@ -347,7 +349,13 @@ public:
     //    LOCKED when the request holds the lock; SEARCHING may follow CONVERGED.
     //  - A cancel (CANCEL) ends a sequence under way with INACTIVE, and a change of the AE mode ends it the same way (a change
     //    of the mode resets the state to INACTIVE). Neither does anything to a lock that holds.
-    //  - A lock that was reported (LOCKED) and is still asked for stays LOCKED, whatever the host's state says.
+    //  - A lock that was reported (LOCKED) and is still asked for stays LOCKED, whatever the host's state says, except after a
+    //    request that changes the compensation: the device moves a locked exposure by it (CONTROL_AE_LOCK), and the results say
+    //    the host's state until its exposure has settled again. That is the third LOCKED in a row after a SEARCHING: the
+    //    LOCKED of before the change (results of frames, or of a still, taken before the host had the change) is no
+    //    confirmation of it, and a single one between SEARCHING results is not either. A host that says nothing but LOCKED
+    //    has moved nothing, and the lock is held again after `compensation_limit_ns` (a time: the results are of frames) or
+    //    `compensation_results_limit` results.
     //  - An AE mode that is off has no state: INACTIVE.
     // `frame_duration_ns` is the time of the frame this result is of (0 when unknown).
     [[nodiscard]] std::uint32_t ae_state_of(const Request& request, std::uint32_t host_state, std::uint64_t frame_duration_ns) noexcept
@@ -356,8 +364,18 @@ public:
         const bool had_precapture = precapture_;
         const bool mode_changed = last_ae_mode_ && *last_ae_mode_ != request.ae_mode;
         last_ae_mode_ = request.ae_mode;
+        const bool compensation_changed = last_ae_compensation_ && *last_ae_compensation_ != request.ae_compensation_steps;
+        last_ae_compensation_ = request.ae_compensation_steps;
+        if (compensation_changed) {
+            compensation_settling_ = true;
+            compensation_searched_ = false;
+            compensation_locked_run_ = 0;
+            compensation_ns_ = 0;
+            compensation_results_ = 0;
+        }
         if (request.ae_mode == ae_off) {
             precapture_ = false;
+            compensation_settling_ = false;
             return reported_ae_ = ae_state_inactive;
         }
         const bool lock_holds = request.ae_lock && (reported_ae_ == ae_state_locked || host_state == ae_state_locked);
@@ -388,9 +406,30 @@ public:
             return reported_ae_ = ae_state_precapture;
         }
         if (ended) return reported_ae_ = ae_state_inactive;
-        if (request.ae_lock && reported_ae_ == ae_state_locked) return ae_state_locked;
+        if (!request.ae_lock) compensation_settling_ = false;
+        if (compensation_settling_) {
+            compensation_ns_ += frame_duration_ns != 0 ? frame_duration_ns : precapture_default_frame_ns;
+            ++compensation_results_;
+            if (host_state == ae_state_searching) {
+                compensation_searched_ = true;
+                compensation_locked_run_ = 0;
+            } else if (host_state == ae_state_locked && compensation_searched_) {
+                ++compensation_locked_run_;
+            } else {
+                compensation_locked_run_ = 0;
+            }
+            if (compensation_locked_run_ >= compensation_confirming_results || compensation_ns_ >= compensation_limit_ns ||
+                compensation_results_ >= compensation_results_limit)
+                compensation_settling_ = false;
+        }
+        if (request.ae_lock && reported_ae_ == ae_state_locked && !compensation_settling_) return ae_state_locked;
         return reported_ae_ = host_state;
     }
+    // The results that confirm a changed compensation (LOCKED, in a row, after the host has searched), and the end of the wait for
+    // them when the host does not search: the time of the frames the results are of and their number, as a precapture sequence's.
+    static constexpr unsigned compensation_confirming_results = 3;
+    static constexpr std::uint64_t compensation_limit_ns = 2'000'000'000;
+    static constexpr unsigned compensation_results_limit = 90;
     // A precapture sequence the host never settles ends after this long (the frames the results are of): applications wait a
     // few seconds for it, and the host's exposure converges in well under one.
     static constexpr std::uint64_t precapture_limit_ns = 2'000'000'000;
@@ -490,6 +529,12 @@ private:
     std::uint64_t precapture_ns_ = 0;
     unsigned precapture_results_ = 0;
     std::optional<std::uint8_t> last_ae_mode_;
+    std::optional<std::int32_t> last_ae_compensation_;
+    bool compensation_settling_ = false;       // the compensation changed, and the host's exposure has not settled again
+    bool compensation_searched_ = false;       // the host has said SEARCHING since
+    unsigned compensation_locked_run_ = 0;     // the LOCKED results in a row since (after the host searched)
+    std::uint64_t compensation_ns_ = 0;
+    unsigned compensation_results_ = 0;
     std::uint32_t reported_ae_ = android_value::ae_state_inactive;
 };
 

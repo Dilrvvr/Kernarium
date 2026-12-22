@@ -88,6 +88,9 @@ EARLIER_FONT_RULES: frozenset[str] = frozenset()
 # directory, not the host's /etc/vulkan.
 VULKAN_LOADER_SETTINGS = Path("/etc/vulkan/loader_settings.d/vk_loader_settings.json")
 USER_VULKAN_LOADER_SETTINGS = ".config/vulkan/loader_settings.d"
+# The SHA-256 of each earlier text of the settings file that an image has shipped (none yet). The person's
+# copy is read before /etc's, so a changed file that does not list its old digest here leaves the old copy
+# in force: the image's tests fail until it is listed.
 EARLIER_VULKAN_LOADER_SETTINGS: frozenset[str] = frozenset()
 # Where the language the person chose is kept for the next boot.
 SYSTEM_STATE = system.STATE

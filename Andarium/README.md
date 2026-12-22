@@ -439,7 +439,9 @@ controls are gated on runtime `Capabilities`.
   feature it is about in its `requirement`; Info's history and the ribbon leave
   out an entry about a feature the build lacks (`WhatsNewFeature.decidedByBuild`:
   the JIT, the update notice, and text to speech, which the Android release
-  carries as `SystemInfo.supportsHostSpeech`). The notes about the JIT and
+  carries as `SystemInfo.supportsHostSpeech`). A requirement the build does not
+  know fails the tests of the bundled notes, and in the application leaves out
+  its entry alone. The notes about the JIT and
   about the background modes are addition files, `Shared/WhatsNewJIT.json` and
   `Shared/WhatsNewBackground.json` (`WhatsNewAddition`), each with its own
   table, which the AltStore configuration leaves out; their entries join a
