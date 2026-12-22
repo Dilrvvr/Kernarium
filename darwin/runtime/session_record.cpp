@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <iterator>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <os/lock.h>
@@ -69,6 +70,13 @@ std::atomic<bool> boot_reported{false};
 std::atomic<std::uint32_t> boot_restarts{0};
 /* The ramdisk the boot that begins uses (set_session_boot_ramdisk). */
 std::atomic<BootRamdisk> boot_ramdisk{BootRamdisk::unreported};
+/* Whether a state may carry text the guest or a library wrote
+ * (set_session_console_quoted). */
+std::atomic<bool> console_quoted{true};
+/* Why the boot's request for the JIT runs on gadgets
+ * (set_session_jit_fallback). */
+std::atomic<uml::cpu::JitMemoryStatus> jit_fallback{
+	uml::cpu::JitMemoryStatus::ready};
 std::atomic<int> console_descriptors[console_slots] = {-1, -1, -1, -1};
 
 std::atomic<int> record_descriptor{-1};
@@ -1629,12 +1637,28 @@ std::size_t format_state(char *buffer, char *scratch, SessionEnd end,
 		case BootRamdisk::unreported: break;
 		}
 	}
+	switch (jit_fallback.load(std::memory_order_relaxed)) {
+	case uml::cpu::JitMemoryStatus::ready: break;
+	case uml::cpu::JitMemoryStatus::unsupported:
+		record.text("\njit-fallback unsupported");
+		break;
+	case uml::cpu::JitMemoryStatus::no_debugger:
+		record.text("\njit-fallback no-debugger");
+		break;
+	case uml::cpu::JitMemoryStatus::failed:
+		record.text("\njit-fallback not-prepared");
+		break;
+	case uml::cpu::JitMemoryStatus::other_settings:
+		record.text("\njit-fallback other-settings");
+		break;
+	}
 	if (!message.empty()) {
 		record.text("\nmessage ");
 		keep_masked(record, scratch, message, false);
 	}
 	record.text("\n");
-	tail = from_whole_line(tail);
+	tail = console_quoted.load(std::memory_order_relaxed) ?
+		from_whole_line(tail) : std::string_view{};
 	if (!tail.empty()) {
 		record.text("kernel-output\n");
 		keep_masked(record, scratch, tail, true);
@@ -1782,6 +1806,52 @@ int fault_signal(std::string_view registers) noexcept
 	return signal_number;
 }
 
+/* The part of a host-fault report that a record which quotes no console may
+ * keep: "signal=N" and the registers after it, each a name the handler writes
+ * and a number in printf's %#x form ("0", or 0x and up to sixteen hex
+ * digits), up to the first word that is not one. The output the report is
+ * read from is shared with the guest's console, so nothing else of it is
+ * kept. Empty without a signal. */
+std::string_view checked_registers(std::string_view report) noexcept
+{
+	constexpr std::string_view names[]{"esr=", "far=", "pc=", "sp=", "lr=",
+		"address="};
+	const auto digits = [](std::string_view text, std::size_t most,
+				    bool hex) {
+		return !text.empty() && text.size() <= most &&
+			std::all_of(text.begin(), text.end(), [hex](char c) {
+				return (c >= '0' && c <= '9') ||
+					(hex && c >= 'a' && c <= 'f');
+			});
+	};
+	std::size_t kept = 0;
+	for (std::size_t from = 0; from < report.size();) {
+		const std::size_t space = report.find(' ', from);
+		const std::size_t end = space == report.npos ? report.size() :
+							       space;
+		auto word = report.substr(from, end - from);
+		if (kept == 0) {
+			if (!word.starts_with("signal=") ||
+			    !digits(word.substr(7), 3, false))
+				break;
+		} else {
+			const auto name = std::find_if(std::begin(names),
+				std::end(names), [word](std::string_view name) {
+					return word.starts_with(name);
+				});
+			if (name == std::end(names))
+				break;
+			word.remove_prefix(name->size());
+			if (word != "0" && !(word.starts_with("0x") &&
+					    digits(word.substr(2), 16, true)))
+				break;
+		}
+		kept = end;
+		from = end + 1;
+	}
+	return report.substr(0, kept);
+}
+
 /* The session's one crash record. The thread that takes it writes the record
  * and says so when it is done; a thread whose fault came meanwhile waits a
  * bounded time for that write, since the process ends when this thread's
@@ -1818,7 +1888,9 @@ void record_host_fault() noexcept
 	if (!session_open.exchange(false, std::memory_order_seq_cst))
 		return;
 	const auto tail = output_tail();
-	const auto registers = host_fault_message(tail);
+	auto registers = host_fault_message(tail);
+	if (!console_quoted.load(std::memory_order_relaxed))
+		registers = checked_registers(registers);
 	write_record(SessionEnd::host_fault, fault_signal(registers), registers,
 		tail);
 }
@@ -2157,6 +2229,16 @@ void set_session_boot_ramdisk(BootRamdisk ramdisk) noexcept
 	boot_ramdisk.store(ramdisk, std::memory_order_relaxed);
 }
 
+void set_session_console_quoted(bool quoted) noexcept
+{
+	console_quoted.store(quoted, std::memory_order_relaxed);
+}
+
+void set_session_jit_fallback(uml::cpu::JitMemoryStatus status) noexcept
+{
+	jit_fallback.store(status, std::memory_order_relaxed);
+}
+
 void set_network_notice(NetworkNotice notice) noexcept
 {
 	const auto before =
@@ -2220,12 +2302,16 @@ void record_kernel_crash() noexcept
 		return;
 	const auto tail = output_tail();
 	const auto message = panic_message(tail);
+	const bool quoted = console_quoted.load(std::memory_order_relaxed);
+	/* A crash report shows thread names. */
 	if (!message.empty())
-		name_thread(message);
+		name_thread(quoted ? message : std::string_view{"guest kernel"});
 	if (!session_open.exchange(false, std::memory_order_seq_cst))
 		return;
+	/* The panic's text is the guest's, like the output that holds it. */
 	write_record(message.empty() ? SessionEnd::kernel_abort :
-		SessionEnd::guest_panic, SIGABRT, message, tail);
+		SessionEnd::guest_panic, SIGABRT,
+		quoted ? message : std::string_view{}, tail);
 }
 
 void end_session_restart_loop(int status, std::string_view message) noexcept
@@ -2287,6 +2373,11 @@ void note_loader_failure(std::string_view message) noexcept
 	while (!message.empty() &&
 	       (message.back() == '\n' || message.back() == '\r'))
 		message.remove_suffix(1);
+	/* The loader's words carry system error texts and symbol names: a
+	 * record that keeps no such text says only that the kernel did not
+	 * start. */
+	if (!message.empty() && !console_quoted.load(std::memory_order_relaxed))
+		message = "the kernel did not start";
 	const std::size_t size = std::min(message.size(), loader_failure_size);
 	std::memcpy(loader_failure_text, message.data(), size);
 	loader_failure_length.store(size, std::memory_order_release);
@@ -2390,6 +2481,9 @@ void reset_session_record() noexcept
 	boot_reported.store(false, std::memory_order_relaxed);
 	boot_restarts.store(0, std::memory_order_relaxed);
 	boot_ramdisk.store(BootRamdisk::unreported, std::memory_order_relaxed);
+	console_quoted.store(true, std::memory_order_relaxed);
+	jit_fallback.store(uml::cpu::JitMemoryStatus::ready,
+		std::memory_order_relaxed);
 	crash_recorded.store(false, std::memory_order_release);
 	crash_written.store(false, std::memory_order_release);
 	terminal_end.store(SessionEnd::running, std::memory_order_release);

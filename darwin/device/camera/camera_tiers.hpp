@@ -5,7 +5,9 @@
 #include "../../platform/frame_bytes.hpp"
 #include "jpeg_gap.hpp"
 
+#include <algorithm>
 #include <cstdint>
+#include <limits>
 
 namespace uml::camera {
 
@@ -98,11 +100,20 @@ inline constexpr CameraTier largestOfferedTier = CameraTier::small;
  *  - `stillWorkingBytesPerPixel`: the working storage, beyond the model's, the
  *    platform camera's source holds for each pixel of a JPEG still
  *    (`uml::platform::Camera::stillWorkingBytesPerPixel`); the default is the
- *    system camera's, so the ceiling holds it. */
+ *    system camera's, so the ceiling holds it;
+ *  - `encodedStillWorkingBytesPerPixel`: the working storage besides that while
+ *    the source encodes a JPEG still itself, turned or scaled
+ *    (`uml::platform::Camera::turnedStillWorkingBytesPerPixel`); the default is
+ *    the system camera's;
+ *  - `largestStillPixels`: the pixels of the largest still the device can be
+ *    asked for, where the cameras' own sizes bound it below the tier's
+ *    (`composeCameras`); the default leaves the tier's. */
 struct CameraUse {
     std::uint32_t streams {concurrentCameras};
     bool rawStill {true};
     std::uint32_t stillWorkingBytesPerPixel {uml::platform::systemCameraStillWorkingBytesPerPixel};
+    std::uint32_t encodedStillWorkingBytesPerPixel {uml::platform::systemCameraTurnedStillWorkingBytesPerPixel};
+    std::uint64_t largestStillPixels {std::numeric_limits<std::uint64_t>::max()};
 
     friend bool operator==(const CameraUse&, const CameraUse&) = default;
 };
@@ -129,7 +140,8 @@ struct CameraUse {
 
 /* What one capture holds while it is with the host, in bytes. A JPEG still of
  * `pixels` pixels holds its file twice (the platform's and the device's copy;
- * the Exif gap shares the scan of the device's) and the working storage the
+ * the Exif gap shares the scan of the device's; a still the source encodes
+ * itself holds it once, `encodedJpegCaptureBytes`) and the working storage the
  * platform camera's source holds for each pixel
  * (`uml::platform::Camera::stillWorkingBytesPerPixel`); a RAW still its pixels
  * (2 bytes each) three times, the platform's buffer, the device's copy and the
@@ -142,18 +154,31 @@ struct CameraUse {
     return maximumJpegBytes(pixels) * 2 + pixels * workingBytesPerPixel;
 }
 
+/* The same for a still the source encodes itself, turned half around or
+ * scaled: the platform makes no file of its own, and the encoder's picture and
+ * output are in the working storage, so the device's copy is the one file
+ * beside it. */
+[[nodiscard]] constexpr std::uint64_t encodedJpegCaptureBytes(std::uint64_t pixels, std::uint32_t workingBytesPerPixel) noexcept
+{
+    return maximumJpegBytes(pixels) + pixels * workingBytesPerPixel;
+}
+
 [[nodiscard]] constexpr std::uint64_t rawCaptureBytes(std::uint64_t pixels) noexcept
 {
     return pixels * 2 * 3;
 }
 
 /* The most the captures the device holds at once may cost: the fullest capture
- * the use allows, a JPEG with a RAW where RAW is possible. The first capture is
- * always admitted; a later one waits until it fits. */
+ * the use allows, a JPEG with a RAW where RAW is possible or a JPEG the source
+ * encodes itself, which never comes with a RAW. So the first capture is always
+ * admitted; a later one waits until it fits. */
 [[nodiscard]] constexpr std::uint64_t stillAdmissionBytes(const CameraTierLimits& limits, const CameraUse& use) noexcept
 {
-    return jpegCaptureBytes(limits.maximumStillPixels, use.stillWorkingBytesPerPixel) +
-        (use.rawStill ? rawCaptureBytes(limits.maximumStillPixels) : 0);
+    const std::uint64_t pixels = std::min(limits.maximumStillPixels, use.largestStillPixels);
+    const std::uint64_t taken = jpegCaptureBytes(pixels, use.stillWorkingBytesPerPixel) + (use.rawStill ? rawCaptureBytes(pixels) : 0);
+    const std::uint64_t encoded =
+        encodedJpegCaptureBytes(pixels, use.stillWorkingBytesPerPixel + use.encodedStillWorkingBytesPerPixel);
+    return std::max(taken, encoded);
 }
 
 /* The host-side memory a live session of a tier can hold at its worst, in

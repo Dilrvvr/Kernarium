@@ -126,6 +126,33 @@ void aPhotoOfAnotherSizeIsMadeAgainOnceAndThenFails()
     require(stillAttemptLimit >= 2, "one retry at least");
 }
 
+// A photo taken while a video is stabilized is a crop of the size asked (an iPhone gives 3664x2750 for 4032x3024), which
+// the host scales up; a binned photo, or one of another shape, is not a crop.
+void aStabilizationsCropIsDeliveredOnlyToAHostThatScales()
+{
+    constexpr CameraStillSize full {4032, 3024};
+    constexpr CameraStillSize cropped {3664, 2750};
+    require(stabilizationCropOf(cropped, full), "the crop an iPhone gives");
+    require(stabilizationCropOf({1832, 1374}, {2016, 1512}), "and of a smaller size");
+    require(stabilizationCropOf({3024, 2268}, full), "three quarters of a side is a crop");
+    require(!stabilizationCropOf({3022, 2266}, full), "less is not");
+    require(!stabilizationCropOf({2016, 1512}, full), "a binned photo is not");
+    require(!stabilizationCropOf({4064, 3048}, full), "a larger photo of the same shape is not");
+    require(!stabilizationCropOf({4032, 2268}, full), "a photo of another shape is not");
+    require(stabilizationCropOf({3664, 2730}, full), "a shape within one part in a hundred is the same");
+    require(!stabilizationCropOf({3664, 2720}, full), "and beyond it is not");
+    require(!stabilizationCropOf({0, 0}, full) && !stabilizationCropOf(cropped, {}), "no size is a crop of no size");
+    require(!stabilizationCropOf({0, 2750}, full) && !stabilizationCropOf({3664, 0}, full), "nor is half a size");
+
+    require(stillSizeOutcome(cropped, full, 1, true) == StillSizeOutcome::deliver, "a host that scales takes the crop, at once");
+    require(stillSizeOutcome(cropped, full, stillAttemptLimit, true) == StillSizeOutcome::deliver, "and on the last attempt");
+    require(stillSizeOutcome(cropped, full, 1) == StillSizeOutcome::retry, "a platform file of it is made again");
+    require(stillSizeOutcome(cropped, full, stillAttemptLimit) == StillSizeOutcome::fail, "and then fails");
+    require(stillSizeOutcome(full, full, 1, true) == StillSizeOutcome::deliver, "the size asked for is delivered");
+    require(stillSizeOutcome({2016, 1512}, full, 1, true) == StillSizeOutcome::retry, "a binned photo is made again");
+    require(stillSizeOutcome({2016, 1512}, full, stillAttemptLimit, true) == StillSizeOutcome::fail, "and then fails");
+}
+
 void aFullResolutionMaximumIsGivenTimeToTakeEffectBeforeTheFirstStill()
 {
     require(photoMaximumNeedsFullResolution({8064, 6048}), "48 MP needs the sensor's full-resolution mode");
@@ -525,6 +552,7 @@ int main()
     anEmptyOrZeroSizedTableAsksForNothing();
     aCaptureWithoutAJpegTakesTheSmallestSize();
     theResolvedSizeIsTheRequestOrItIsRefused();
+    aStabilizationsCropIsDeliveredOnlyToAHostThatScales();
     aPhotoOfAnotherSizeIsMadeAgainOnceAndThenFails();
     aFullResolutionMaximumIsGivenTimeToTakeEffectBeforeTheFirstStill();
     aScheduledStillFiresWaitsFailsOrIsDropped();

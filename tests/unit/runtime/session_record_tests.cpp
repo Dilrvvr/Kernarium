@@ -2096,6 +2096,176 @@ void test_a_stopped_restart_loop_replaces_the_restart()
 	unlink(path.c_str());
 }
 
+/* The state says why a boot that asked for the JIT runs on gadgets, and says
+ * nothing of a boot that did not ask or got it. */
+void test_the_jit_fallback()
+{
+	using uml::cpu::JitMemoryStatus;
+	const std::string path = temporary_record();
+	const std::pair<JitMemoryStatus, std::string> statuses[]{
+		{JitMemoryStatus::ready, ""},
+		{JitMemoryStatus::unsupported, "unsupported"},
+		{JitMemoryStatus::no_debugger, "no-debugger"},
+		{JitMemoryStatus::failed, "not-prepared"},
+		{JitMemoryStatus::other_settings, "other-settings"},
+	};
+	for (const auto &[status, word] : statuses) {
+		uml::runtime::reset_session_record();
+		uml::runtime::set_session_jit_fallback(status);
+		require(uml::runtime::begin_session_record(path, {}));
+		const std::string running = read_file(path);
+		uml::runtime::end_session_record(SessionEnd::powered_off, 0);
+		for (const std::string &record : {running, read_file(path)})
+			require(word.empty() ?
+				!has(record, "jit-fallback") :
+				has(record, "\njit-fallback " + word + "\n"),
+				"the fallback was recorded wrong: " + record);
+	}
+	/* The status of the run before does not outlast a reset. */
+	uml::runtime::reset_session_record();
+	require(uml::runtime::begin_session_record(path, {}));
+	require(!has(read_file(path), "jit-fallback"));
+	uml::runtime::reset_session_record();
+	unlink(path.c_str());
+}
+
+/* A host that must not keep what the console printed (an image guest's names
+ * the programs it runs) gets no line of it in any state, nor in the name of
+ * the thread that crashed, whatever ends the session; how it ended and the
+ * host's own words stay. */
+void test_a_console_the_record_does_not_quote()
+{
+	const char output[] = "[ 9.0] SecretTitle.exe[42]: segfault\n"
+		"Darwin UML panic: Attempted to kill SecretTitle.exe\n";
+	const std::string path = temporary_record();
+	const auto begin = [&path](bool reports_boot) {
+		uml::runtime::reset_session_record();
+		uml::runtime::set_session_boot_facts(reports_boot, 0);
+		uml::runtime::set_session_console_quoted(false);
+		require(uml::runtime::begin_session_record(path, {}));
+	};
+	const auto print = [](const char *text) {
+		(void)uml::runtime::kernel_write(STDERR_FILENO, text,
+			std::strlen(text));
+	};
+	const auto require_unquoted = [&path](const std::string &end) {
+		const std::string record = read_file(path);
+		require(has(record, "\nend " + end + "\n"),
+			"the end was lost: " + record);
+		require(!has(record, "SecretTitle") &&
+			!has(record, "somegamer") &&
+			!has(record, "kernel-output"),
+			"the console was quoted: " + record);
+		return record;
+	};
+
+	/* A panic keeps its kind and its signal, and none of its text. */
+	begin(false);
+	print(output);
+	pthread_t thread;
+	require(pthread_create(&thread, nullptr, crash_on_a_thread, nullptr) ==
+		0);
+	void *name = nullptr;
+	require(pthread_join(thread, &name) == 0);
+	require(std::string_view{static_cast<const char *>(name)} ==
+		"panic: guest kernel", "the crash report would name the program");
+	require(!has(require_unquoted("guest-panic"), "message "));
+
+	/* The host's own message of a failed end stays. */
+	begin(false);
+	print(output);
+	uml::runtime::end_session_record(SessionEnd::failed, -5,
+		"the loader's reason");
+	require(has(require_unquoted("failed"),
+		"message the loader's reason\n"));
+
+	/* A host fault keeps the registers, which the host wrote. */
+	begin(false);
+	print(output);
+	uml::runtime::record_host_signal(SIGSEGV, 0x1a2b3c, 0x4);
+	require(has(require_unquoted("host-fault"), "message signal=11 pc="));
+
+	/* A host fault read from the output keeps the signal and the registers
+	 * after it, checked as numbers: the ring they are read from holds the
+	 * console too. An empty `kept` expects no message at all. */
+	const auto require_fault = [&](const char *registers, int status,
+					   const std::string &kept) {
+		begin(false);
+		print(output);
+		print(registers);
+		print("Darwin host fault: taken on a host thread which owns no "
+			"virtual CPU; the guest is not the faulting agent\n");
+		const std::string record = require_unquoted("host-fault");
+		require(has(record, "\nstatus " + std::to_string(status) + "\n"),
+			"the fault's signal was lost: " + record);
+		require(kept.empty() ? !has(record, "message ") :
+			has(record, "\nmessage " + kept + "\n"),
+			"the fault was recorded wrong: " + record);
+	};
+	require_fault("Darwin host fault: signal=11 esr=0x92000046 far=0 "
+		"pc=0x1a2b3c sp=0x16f000 lr=0x1a2b00\n", 11,
+		"signal=11 esr=0x92000046 far=0 pc=0x1a2b3c sp=0x16f000 "
+		"lr=0x1a2b00");
+	require_fault("Darwin host fault: signal=11 address=0x4\n", 11,
+		"signal=11 address=0x4");
+	require_fault("Darwin host fault: signal=11 pc=0x1234 SecretTitle.exe "
+		"account=somegamer\n", 11, "signal=11 pc=0x1234");
+	require_fault("Darwin host fault: signal=11 SecretTitle "
+		"account=somegamer\n", 11, "signal=11");
+	require_fault("Darwin host fault: signal=11 pc=SecretTitle\n", 11,
+		"signal=11");
+	require_fault("Darwin host fault: signal=11 pc=0xSecretTitle\n", 11,
+		"signal=11");
+	require_fault("Darwin host fault: signal=11 title=0x12 pc=0x1\n", 11,
+		"signal=11");
+	require_fault("Darwin host fault: signal=11 "
+		"address=0x12345678901234567\n", 11, "signal=11");
+	require_fault("Darwin host fault: signal=11 address=0x\n", 11,
+		"signal=11");
+	require_fault("Darwin host fault: signal=1234 pc=0x1\n", 0, "");
+	require_fault("Darwin host fault: signal=SecretTitle\n", 0, "");
+	/* A signal number is decimal, though a register value is hex. */
+	require_fault("Darwin host fault: signal=abc pc=0x1\n", 0, "");
+
+	/* The loader's reason carries the system's words and symbol names. */
+	begin(false);
+	uml::runtime::note_loader_failure(
+		"UML ELF: unresolved Darwin symbol: SecretTitle\n");
+	require(uml::runtime::loader_failure_message() ==
+		"the kernel did not start");
+	uml::runtime::note_loader_failure({});
+	require(uml::runtime::loader_failure_message().empty(),
+		"a load that begins kept the reason of the one before");
+
+	/* The stop of a restart loop, over the restart that came before. */
+	begin(false);
+	print(output);
+	uml::runtime::end_session_record(SessionEnd::restarted, 0);
+	uml::runtime::end_session_restart_loop(-100, "it kept restarting");
+	require(has(require_unquoted("restart-loop"),
+		"message it kept restarting\n"));
+
+	/* The checkpoint of a boot under way. */
+	begin(true);
+	print(output);
+	uml::runtime::checkpoint_session_memory();
+	require_unquoted("running");
+
+	/* A new session quotes again until it is told not to. */
+	uml::runtime::reset_session_record();
+	require(uml::runtime::begin_session_record(path, {}));
+	print(output);
+	uml::runtime::end_session_record(SessionEnd::failed, -5);
+	require(has(read_file(path), "SecretTitle.exe[42]: segfault"),
+		"the switch outlasted the session it was set for");
+	uml::runtime::note_loader_failure("UML ELF: PLT relocations\n");
+	require(uml::runtime::loader_failure_message() ==
+		"UML ELF: PLT relocations",
+		"a record that quotes lost the loader's reason");
+	uml::runtime::reset_session_record();
+	unlink(path.c_str());
+}
+
 /* The loader's reason for a kernel it refused is kept for the end of the run
  * that was refused, and for no later one. */
 void test_the_loaders_reason_reaches_the_record()
@@ -3368,6 +3538,8 @@ int main(int argc, char **argv)
 		test_host_fault();
 		test_a_host_signal_ends_the_session();
 		test_a_stopped_restart_loop_replaces_the_restart();
+		test_a_console_the_record_does_not_quote();
+		test_the_jit_fallback();
 		test_the_loaders_reason_reaches_the_record();
 		test_size_bound_and_stall_slot();
 		test_unopenable_record();
