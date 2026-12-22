@@ -77,6 +77,18 @@ static_assert(callret_size / 2 >= maximum_dispatch_budget * 16,
 constexpr std::uint32_t region_code_buffer_bytes = 2U * 1024U * 1024U;
 constexpr std::uint32_t region_lookup_l1_entries = 64U * 1024U;
 
+/* A space key bit above the floating-point mode: a compatibility-mode space
+ * whose ES, SS or DS has a base or a limit (Context::SetEmbedderSegmented),
+ * which runs only the single instructions the host's segment model checked. */
+constexpr std::uint32_t space_segmented = 1U << 31;
+
+/* Two more key bits of a compatibility-mode space: which of FS and GS may
+ * refuse an access (checked_segments). A translation checks only those, so an
+ * access through a flat segment costs nothing, but in the code a space
+ * translated before its key lost a bit (FexEngine::Impl::narrow). */
+constexpr std::uint32_t space_checks_shift = 29;
+constexpr std::uint32_t space_checks = 3U << space_checks_shift;
+
 constexpr std::uint64_t user_rflags_mask = 0x0000'0000'003f'7fd5ULL;
 
 /* UML_X86_FATAL_TRACE, which the gadget runtime also reads, sends FEXCore's
@@ -716,6 +728,15 @@ struct Space final {
 		drop_stuck();
 	}
 
+	/* Takes `key`, the floating-point mode and the check bits. A check
+	 * compares the descriptor's bounds, which admit every offset where a
+	 * segment needs none, so translations made under more checks stay. */
+	void set_checks(std::uint32_t key) noexcept
+	{
+		fp_mode = key;
+		context->SetEmbedderSegmentChecks((key & space_checks) >> space_checks_shift);
+	}
+
 	/* Makes this space another address space's: its generation is gone, so
 	 * nothing it translated, held or cached is anyone's now, and what the
 	 * context itself is -- its dispatcher, its mode, its store order and
@@ -878,6 +899,22 @@ struct FexEngine::Impl final {
 			if (space->generation == generation && space->mode == mode &&
 				(any || (space->orders_stores == orders_stores && space->fp_mode == fp_mode)))
 				return space.get();
+		return nullptr;
+	}
+
+	/* The address space's space that differs from `key` only in checking more
+	 * of FS and GS, now of that key: a process that sets up its TLS keeps the
+	 * space it started in. */
+	[[nodiscard]] Space *narrow(unsigned long generation, ExecutionMode mode, bool orders_stores,
+		std::uint32_t key) noexcept
+	{
+		for (auto &space : spaces)
+			if (space->generation == generation && space->mode == mode && space->orders_stores == orders_stores &&
+				(space->fp_mode & ~space_checks) == (key & ~space_checks) &&
+				(key & ~space->fp_mode & space_checks) == 0) {
+				space->set_checks(key);
+				return space.get();
+			}
 		return nullptr;
 	}
 
@@ -1786,17 +1823,6 @@ constexpr std::uint8_t x87_error_vector = 16;
  * before it yields, as the gadget engine's repeat budget bounds its own. */
 constexpr std::uint64_t string_step_elements = 4096;
 
-/* A space key bit above the floating-point mode: a compatibility-mode space
- * whose ES, SS or DS has a base or a limit (Context::SetEmbedderSegmented),
- * which runs only the single instructions the host's segment model checked. */
-constexpr std::uint32_t space_segmented = 1U << 31;
-
-/* Two more key bits of a compatibility-mode space: which of FS and GS may
- * refuse an access (checked_segments). A translation checks only those, so an
- * access through a flat segment costs nothing. */
-constexpr std::uint32_t space_checks_shift = 29;
-constexpr std::uint32_t space_checks = 3U << space_checks_shift;
-
 /* The floating-point mode a translation for `cpu` assumes. */
 [[nodiscard]] std::uint32_t fp_mode_for(const CpuState &cpu) noexcept
 {
@@ -2022,15 +2048,17 @@ Space *FexEngine::Impl::create(unsigned long generation, ExecutionMode mode, boo
 	initialize_fex_once();
 	/* A space of a generation that is gone can never run again: one made for
 	 * the same mode, order and floating-point mode becomes the new
-	 * generation's without building a context, and when the engine is full
-	 * another gone space is the one to release. */
+	 * generation's without building a context, whatever it checked of FS and
+	 * GS, and when the engine is full another gone space is the one to
+	 * release. */
 	Space *spare = nullptr;
 	std::vector<std::unique_ptr<Space>>::iterator departed = spaces.end();
 	for (auto it = spaces.begin(); it != spaces.end(); ++it) {
 		auto &space = **it;
 		if (!gone(space))
 			continue;
-		if (space.mode == mode && space.orders_stores == orders_stores && space.fp_mode == fp_mode &&
+		if (space.mode == mode && space.orders_stores == orders_stores &&
+			(space.fp_mode & ~space_checks) == (fp_mode & ~space_checks) &&
 			(spare == nullptr || space.last_use < spare->last_use))
 			spare = &space;
 		if (departed == spaces.end() || space.last_use < (*departed)->last_use)
@@ -2038,6 +2066,7 @@ Space *FexEngine::Impl::create(unsigned long generation, ExecutionMode mode, boo
 	}
 	if (spare != nullptr) {
 		spare->retarget(generation);
+		spare->set_checks(fp_mode);
 		spare->last_use = ++clock;
 		++recycled;
 		return spare;
@@ -2354,8 +2383,10 @@ void FexEngine::apply_changes(unsigned long generation, ExecutionMode mode,
 	}
 	if (found)
 		return;
-	/* A new space caches nothing yet. */
-	auto *space = impl_->create(generation, mode, orders_stores, 0);
+	/* A new space caches nothing yet. A 32-bit process starts with FS and GS
+	 * null, which its first dispatch keeps or narrows. */
+	auto *space = impl_->create(generation, mode, orders_stores,
+		mode == ExecutionMode::compat32 ? space_checks : 0U);
 	if (space == nullptr)
 		return;
 	space->mapping_sequence = changes.mapping_sequence;
@@ -2492,6 +2523,8 @@ JitRunResult FexEngine::dispatch(CpuState &cpu, GuestAddressSpace &memory, const
 	const auto key = fp_mode | (compat32 && !cpu.flat_segments ? space_segmented : 0U) |
 		(compat32 ? checked_segments(cpu) << space_checks_shift : 0U);
 	auto *space = impl_->find(request.generation, cpu.execution_mode, ordered, key);
+	if (space == nullptr)
+		space = impl_->narrow(request.generation, cpu.execution_mode, ordered, key);
 	if (space == nullptr) {
 		/* The first dispatch in this ordering or floating-point mode: a new
 		 * space, which caches nothing, is as current as its siblings. */

@@ -56,20 +56,32 @@ struct Task {
     std::uint64_t second{flat};
 };
 
-/* One address space and one engine, so that each run finds the translations
- * the earlier ones left. */
+/* Address spaces the engine was told are gone. */
+unsigned long departed_generation = 0;
+
+bool live(unsigned long id) noexcept { return id != departed_generation; }
+
+/* One engine over one memory, so that each run finds the translations the
+ * earlier ones left. */
 class Machine {
 public:
-    Machine() {
+    explicit Machine(std::size_t maximum_spaces = 0)
+        : engine_{uml::platform::apple::probed_host_capabilities(),
+              {.maximum_spaces = maximum_spaces, .generation_live = &live}} {
         code_ = reinterpret_cast<std::uint8_t*>(memory_.add_region(code_base, 0x1000, true));
         data_ = reinterpret_cast<std::uint8_t*>(memory_.add_region(0, 0x10000, false));
+    }
+
+    /* What the runtime hands the engine before each run of an address space. */
+    void start(unsigned long id) {
         std::uint64_t seen_mapping = 0;
         std::uint64_t seen_code = 0;
-        if (!engine_.consumed_sequences(
-                generation, x86_64::ExecutionMode::compat32, seen_mapping, seen_code))
-            engine_.apply_changes(generation, x86_64::ExecutionMode::compat32,
+        if (!engine_.consumed_sequences(id, x86_64::ExecutionMode::compat32, seen_mapping, seen_code))
+            engine_.apply_changes(id, x86_64::ExecutionMode::compat32,
                 {.mapping_sequence = 1, .code_sequence = 1}, false);
     }
+
+    [[nodiscard]] const x86_64::jit::FexEngine& engine() const { return engine_; }
 
     /* Places `bytes` and `int 0x80` behind them at code_base + `at`. */
     void place(std::size_t at, std::initializer_list<std::uint8_t> bytes) {
@@ -80,7 +92,9 @@ public:
 
     /* Runs the code at `at`. A refused access stops at `fault` bytes into it
      * with #GP(0); a negative `fault` expects the system call. */
-    void run(const char* name, std::size_t at, const Task& task, int fault, std::uint32_t esi = 0) {
+    void run(const char* name, std::size_t at, const Task& task, int fault, std::uint32_t esi = 0,
+        unsigned long id = generation) {
+        start(id);
         x86_64::CpuState cpu{};
         cpu.execution_mode = x86_64::ExecutionMode::compat32;
         cpu.segment_selectors = {0x2b, 0x23, 0x2b, 0x2b, task.fs, task.gs};
@@ -98,7 +112,7 @@ public:
         cpu.gpr(x86_64::Register::rsi) = esi;
         const auto result = engine_.run(cpu, memory_,
             {
-                .generation = generation,
+                .generation = id,
                 .instruction_budget = 100,
                 .execution_context = nullptr,
                 .interrupt = &interrupt_,
@@ -125,15 +139,66 @@ public:
 
 private:
     uml::testing::FlatMemory memory_;
-    x86_64::jit::FexEngine engine_{uml::platform::apple::probed_host_capabilities(), {}};
+    x86_64::jit::FexEngine engine_;
     uml::cpu::InterruptToken interrupt_{};
     std::uint8_t* code_{};
     std::uint8_t* data_{};
 };
 
+/* mov ecx, 0x63; mov gs, ecx; mov eax, gs:[0x10]. */
+constexpr std::initializer_list<std::uint8_t> set_up_tls = {
+    0xb9, 0x63, 0x00, 0x00, 0x00, 0x8e, 0xe9, 0x65, 0xa1, 0x10, 0x00, 0x00, 0x00};
+
+/* A 32-bit process starts with FS and GS null and then sets up its TLS, one
+ * space all along. */
+void test_process_start() {
+    Machine machine;
+    machine.place(0x000, {0x90});
+    machine.place(0x010, set_up_tls);
+    machine.place(0x020, {0x65, 0xa1, 0x10, 0x00, 0x00, 0x00});
+    const Task none{.gs = 0};
+    machine.run("start, before the TLS", 0x000, none, -1);
+    machine.run("start, the TLS set-up", 0x010, none, -1);
+    machine.run("start, a flat GS access", 0x020, {}, -1);
+    expect(machine.engine().space_count() == 1, "process start", "made more than one space");
+
+    /* A check that comes back needs a space of its own, and still refuses. */
+    machine.run("null GS after the TLS", 0x020, none, 0);
+    machine.run("limited GS after the TLS", 0x020, {.first = page_read_only}, -1);
+    expect(machine.engine().space_count() == 2, "process start", "made no space for the checks");
+
+    /* A new process takes the space of one that is gone, whatever it checked. */
+    departed_generation = generation;
+    machine.run("next process, before the TLS", 0x000, none, -1, 0, generation + 1);
+    machine.run("next process, the TLS set-up", 0x010, none, -1, 0, generation + 1);
+    expect(machine.engine().space_count() == 2 && machine.engine().recycled_spaces() == 1,
+        "next process", "built a space beside one that is gone");
+    departed_generation = 0;
+}
+
+/* Two 32-bit processes on the two spaces of an iOS executor. */
+void test_two_processes() {
+    Machine machine{2};
+    machine.place(0x000, {0x90});
+    machine.place(0x010, set_up_tls);
+    machine.place(0x020, {0x65, 0xa1, 0x10, 0x00, 0x00, 0x00});
+    for (const auto id : {generation, generation + 1}) {
+        machine.run("two processes, before the TLS", 0x000, {.gs = 0}, -1, 0, id);
+        machine.run("two processes, the TLS set-up", 0x010, {.gs = 0}, -1, 0, id);
+    }
+    for (int round = 0; round < 4; ++round)
+        for (const auto id : {generation, generation + 1})
+            machine.run("two processes, a switch", 0x020, {}, -1, 0, id);
+    expect(machine.engine().space_count() == 2 && machine.engine().evicted_spaces() == 0,
+        "two processes", "evicted a space");
+}
+
 } // namespace
 
 int main() {
+    test_process_start();
+    test_two_processes();
+
     Machine machine;
     /* mov eax, gs:[moffs] and mov gs:[moffs], eax. */
     machine.place(0x000, {0x65, 0xa1, 0x10, 0x00, 0x00, 0x00});
