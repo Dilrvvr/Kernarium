@@ -10,17 +10,15 @@ the packages hold and not with what the root's database says of them.
 
 from __future__ import annotations
 
-__import__("sys").dont_write_bytecode = True
-
 import fnmatch
 import hashlib
 import importlib.util
-from pathlib import Path
 import re
 import subprocess
 import sys
 import tarfile
-from typing import Iterator
+from collections.abc import Iterator
+from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -58,9 +56,15 @@ def members(archive: Path) -> Iterator[tuple[str, str, str]]:
                 elif member.islnk():
                     yield path, "hard", member.linkname
                 elif member.isfile():
-                    yield path, "file", hashlib.file_digest(stream.extractfile(member), "sha256").hexdigest()
+                    yield (
+                        path,
+                        "file",
+                        hashlib.file_digest(stream.extractfile(member), "sha256").hexdigest(),
+                    )
                 else:
-                    raise RuntimeError(f"{archive.name} installs something that is no file or link: {path}")
+                    raise RuntimeError(
+                        f"{archive.name} installs something that is no file or link: {path}"
+                    )
     if process.returncode != 0:
         raise RuntimeError(f"zstd could not read {archive.name}")
 
@@ -83,6 +87,11 @@ def expected(inputs: Path) -> Files:
         installed: Files = {}
         for path, kind, value in members(archive):
             installed[path] = installed[value] if kind == "hard" else (kind, value)
-        files.update({path: entry for path, entry in installed.items()
-                      if path not in left_out and not skipped.match(path)})
+        files.update(
+            {
+                path: entry
+                for path, entry in installed.items()
+                if path not in left_out and not skipped.match(path)
+            }
+        )
     return files

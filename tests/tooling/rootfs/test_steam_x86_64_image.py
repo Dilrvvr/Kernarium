@@ -877,7 +877,9 @@ class ImageAudit(unittest.TestCase):
                 path = self.root / relative
                 content = path.read_bytes()
                 path.unlink()
-                with self.assertRaisesRegex(RuntimeError, f"pinned packages is missing: /{relative}"):
+                with self.assertRaisesRegex(
+                    RuntimeError, f"pinned packages is missing: /{relative}"
+                ):
                     self.audit(files)
                 path.write_bytes(content)
         self.audit(files)
@@ -892,20 +894,28 @@ class ImageAudit(unittest.TestCase):
         content = library.read_bytes()
         # Another 32-bit library whose needs the image meets: only its bytes tell it apart.
         library.write_bytes(content + b"other")
-        with self.assertRaisesRegex(RuntimeError, "differs from its pinned package: /usr/lib32/libGL.so.1"):
+        with self.assertRaisesRegex(
+            RuntimeError, "differs from its pinned package: /usr/lib32/libGL.so.1"
+        ):
             self.audit(files)
         library.write_bytes(content)
         link = self.root / "usr/lib32/libother.so"
         link.unlink()
         link.symlink_to("libGL.so.1")
-        with self.assertRaisesRegex(RuntimeError, "differs from its pinned package: /usr/lib32/libother.so"):
+        with self.assertRaisesRegex(
+            RuntimeError, "differs from its pinned package: /usr/lib32/libother.so"
+        ):
             self.audit(files)
         link.unlink()
         write_elf32(link)
-        with self.assertRaisesRegex(RuntimeError, "differs from its pinned package: /usr/lib32/libother.so"):
+        with self.assertRaisesRegex(
+            RuntimeError, "differs from its pinned package: /usr/lib32/libother.so"
+        ):
             self.audit(files)
 
-    def test_a_file_the_pinned_packages_do_not_carry_is_refused_where_a_database_names_it(self) -> None:
+    def test_a_file_the_pinned_packages_do_not_carry_is_refused_where_a_database_names_it(
+        self,
+    ) -> None:
         files = pinned_files(self.root)
         for relative in ("usr/lib32/gconv/extra.so", "usr/lib/extra.so", "usr/share/fixture/extra"):
             with self.subTest(relative=relative):
@@ -915,27 +925,37 @@ class ImageAudit(unittest.TestCase):
                 else:
                     write(self.root / relative, "extra\n")
                     add_listed(self.root, relative)
-                with self.assertRaisesRegex(RuntimeError, "database names files the pinned packages do not carry"):
+                with self.assertRaisesRegex(
+                    RuntimeError, "database names files the pinned packages do not carry"
+                ):
                     self.audit(files)
                 (self.root / relative).unlink()
         self.audit(files)
 
-    def test_usr_lib32_holds_only_the_packages_and_the_runtimes_files_and_what_is_generated(self) -> None:
+    def test_usr_lib32_holds_only_the_packages_and_the_runtimes_files_and_what_is_generated(
+        self,
+    ) -> None:
         files = pinned_files(self.root)
         write(self.root / "usr/lib32/gconv/gconv-modules.cache", "cache\n")
         self.audit(files)
         for relative in ("usr/lib32/unlisted.conf", "usr/lib32/gconv/unlisted"):
             with self.subTest(relative=relative):
                 write(self.root / relative, "x\n")
-                with self.assertRaisesRegex(RuntimeError, "neither the pinned packages nor the i386 runtime"):
+                with self.assertRaisesRegex(
+                    RuntimeError, "neither the pinned packages nor the i386 runtime"
+                ):
                     self.audit(files)
                 (self.root / relative).unlink()
         # A link there is a file of its own too.
         (self.root / "usr/lib32/alias.so").symlink_to("libc.so.6")
-        with self.assertRaisesRegex(RuntimeError, "neither the pinned packages nor the i386 runtime"):
+        with self.assertRaisesRegex(
+            RuntimeError, "neither the pinned packages nor the i386 runtime"
+        ):
             self.audit(files)
 
-    def test_what_the_overlay_a_runtime_and_the_installation_put_in_a_packages_place_is_theirs(self) -> None:
+    def test_what_the_overlay_a_runtime_and_the_installation_put_in_a_packages_place_is_theirs(
+        self,
+    ) -> None:
         overlay = "etc/xdg/autostart/gmenudbusmenuproxy.desktop"
         record = json.loads((self.root / licences.RUNTIME_I386).read_text())
         runtime = record["installed_files"][0]["path"].lstrip("/")
@@ -971,7 +991,9 @@ class ImageAudit(unittest.TestCase):
                 cache.unlink(missing_ok=True)
                 if content is not None:
                     cache.write_bytes(content)
-                with self.assertRaisesRegex(RuntimeError, "cache does not list libraries below /usr/lib32"):
+                with self.assertRaisesRegex(
+                    RuntimeError, "cache does not list libraries below /usr/lib32"
+                ):
                     self.audit()
         cache.write_bytes(listed)
         self.audit()
@@ -2245,7 +2267,9 @@ class SealedAudit(unittest.TestCase):
         with (
             mock.patch.object(image, "entry_ids", lambda *_: (0, 0)),
             mock.patch.object(
-                image.package_files, "expected", lambda given: (asked.append(given), pinned_files(root))[1]
+                image.package_files,
+                "expected",
+                lambda given: (asked.append(given), pinned_files(root))[1],
             ),
             mock.patch.object(
                 sys,
@@ -8214,7 +8238,10 @@ class Licences(unittest.TestCase):
         )
         write(self.sources / "mesa/docs/license.rst", "Mesa notice\n")
         write(self.sources / "mesa/licenses/MIT", "MIT text\n")
-        write(self.sources / "mesa/licenses/exceptions/Linux-Syscall-Note", "note without a final newline")
+        write(
+            self.sources / "mesa/licenses/exceptions/Linux-Syscall-Note",
+            "note without a final newline",
+        )
         write(self.sources / "Vulkan-Loader/LICENSE.txt", "Loader notice\n")
         write(self.root / licences.IMAGE_NOTICE, "GNU General Public License\n")
         write(self.root / licences.RELAY_NOTICE, "Apache License\n")
@@ -9113,7 +9140,16 @@ class Licences(unittest.TestCase):
         self.assertEqual(rows[2][:4], ("licenses", "20240101-1", "x86_64", ""))
         self.assertEqual(notices[rows[1][-1]], gap)
         mesa = json.loads(self.receipt.read_text())["mesa"]["licence"]["text"].encode()
-        self.assertIn(("mesa", self.pins["mesa"]["release_ref"], "-", "MIT", hashlib.sha256(mesa).hexdigest()), rows)
+        self.assertIn(
+            (
+                "mesa",
+                self.pins["mesa"]["release_ref"],
+                "-",
+                "MIT",
+                hashlib.sha256(mesa).hexdigest(),
+            ),
+            rows,
+        )
         self.assertIn(
             (
                 "kernarium-gamepad",
@@ -9704,8 +9740,11 @@ class Licences(unittest.TestCase):
         """Make each component's notice files, and `extra` paths of Mesa's, the tree its pin names."""
         for _, pin, name, directory, notice, _ in licences.GRAPHICS:
             repository = self.sources / directory
-            paths = [notice, *([licences.LICENCE_TEXTS[name]] if name in licences.LICENCE_TEXTS else []),
-                     *(extra if name == "mesa" else [])]
+            paths = [
+                notice,
+                *([licences.LICENCE_TEXTS[name]] if name in licences.LICENCE_TEXTS else []),
+                *(extra if name == "mesa" else []),
+            ]
             subprocess.run(["git", "init", "-q", str(repository)], check=True, timeout=10)
             subprocess.run(
                 ["git", "-C", str(repository), "add", "--", *paths], check=True, timeout=10
@@ -9730,8 +9769,16 @@ class Licences(unittest.TestCase):
         texts = self.sources / "mesa/licenses"
         for name, change, reason in (
             ("none", lambda: shutil.rmtree(texts), "missing source licence texts"),
-            ("empty", lambda: (shutil.rmtree(texts), texts.mkdir()), "missing source licence texts"),
-            ("a link", lambda: (texts / "GPL").symlink_to("MIT"), "a licence text is no file: licenses/GPL"),
+            (
+                "empty",
+                lambda: (shutil.rmtree(texts), texts.mkdir()),
+                "missing source licence texts",
+            ),
+            (
+                "a link",
+                lambda: (texts / "GPL").symlink_to("MIT"),
+                "a licence text is no file: licenses/GPL",
+            ),
         ):
             with self.subTest(name):
                 change()
@@ -9752,7 +9799,9 @@ class Licences(unittest.TestCase):
                 with self.subTest(name):
                     write(self.sources / "mesa" / path, "changed\n")
                     licences.add_graphics_notices(self.receipt, self.sources)
-                    with self.assertRaisesRegex(ValueError, "notice differs from the pinned source"):
+                    with self.assertRaisesRegex(
+                        ValueError, "notice differs from the pinned source"
+                    ):
                         licences.verify_graphics_notices(self.receipt, self.sources)
         (self.sources / "mesa/licenses/BSD").unlink()
         (self.sources / "mesa/licenses/GPL").symlink_to("MIT")

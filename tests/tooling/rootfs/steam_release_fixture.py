@@ -104,7 +104,12 @@ TEXT_FILES = {
     f"{RELATIVE}/publish-release.py": "# publisher\n",
     f"{RELATIVE}/verify-image.py": "# audit\n",
 }
-VULKAN_FILES = ("sources.tsv", "patches/mesa/series.tsv", "patches/venus-protocol/series.tsv", "seal-in-vm.py")
+VULKAN_FILES = (
+    "sources.tsv",
+    "patches/mesa/series.tsv",
+    "patches/venus-protocol/series.tsv",
+    "seal-in-vm.py",
+)
 # The library of the fixture's i386 runtime.
 I386_LIBRARY = "usr/lib32/libvulkan_virtio.so"
 # The prepared roots a build is made in: the policy and the package inventories of the builder and base roots.

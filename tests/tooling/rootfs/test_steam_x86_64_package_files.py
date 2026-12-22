@@ -71,8 +71,12 @@ def archive(members) -> bytes:
                 entry.size = len(data)
                 stream.addfile(entry, io.BytesIO(data))
                 continue
-            entry.type = {"dir": tarfile.DIRTYPE, "link": tarfile.SYMTYPE, "hard": tarfile.LNKTYPE,
-                          "fifo": tarfile.FIFOTYPE}[kind]
+            entry.type = {
+                "dir": tarfile.DIRTYPE,
+                "link": tarfile.SYMTYPE,
+                "hard": tarfile.LNKTYPE,
+                "fifo": tarfile.FIFOTYPE,
+            }[kind]
             entry.linkname = value
             stream.addfile(entry)
     return buffer.getvalue()
@@ -91,10 +95,16 @@ class PackageFiles(unittest.TestCase):
         stubs.mkdir()
         (stubs / "zstd").write_text(ZSTD)
         (stubs / "zstd").chmod(0o755)
-        self.enterContext(mock.patch.dict(os.environ, {"PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}"}))
+        self.enterContext(
+            mock.patch.dict(os.environ, {"PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}"})
+        )
         self.write_day(PACKAGES)
-        self.enterContext(mock.patch.object(lockfile, "image_packages", lambda: ["lib32-thing", "lib32-left-out"]))
-        self.enterContext(mock.patch.object(lockfile, "package_list", lambda name: ["builder-only"]))
+        self.enterContext(
+            mock.patch.object(lockfile, "image_packages", lambda: ["lib32-thing", "lib32-left-out"])
+        )
+        self.enterContext(
+            mock.patch.object(lockfile, "package_list", lambda name: ["builder-only"])
+        )
         self.enterContext(mock.patch.object(omitted, "read", lambda: OMITTED))
 
     def write_day(self, packages) -> None:
@@ -108,13 +118,24 @@ class PackageFiles(unittest.TestCase):
         digests = {}
         # A list names at least one package; nothing needs this one.
         unused = [desc("unused", sha256="00" * 32)]
-        for repository, listed in (("core", rows), ("extra", unused), ("multilib", [desc("lib32-unused")])):
+        for repository, listed in (
+            ("core", rows),
+            ("extra", unused),
+            ("multilib", [desc("lib32-unused")]),
+        ):
             path = write_list(self.inputs / "arch" / f"{repository}.db", listed)
             digests[repository] = sha(path.read_bytes())
-        self.enterContext(mock.patch.object(
-            lockfile, "read_lock", lambda: {"arch_snapshot": "2026/10/15", "arch_repositories": digests}))
+        self.enterContext(
+            mock.patch.object(
+                lockfile,
+                "read_lock",
+                lambda: {"arch_snapshot": "2026/10/15", "arch_repositories": digests},
+            )
+        )
 
-    def test_the_manifest_is_what_the_images_packages_install_without_what_the_image_leaves_out(self) -> None:
+    def test_the_manifest_is_what_the_images_packages_install_without_what_the_image_leaves_out(
+        self,
+    ) -> None:
         files = package_files.expected(self.inputs)
         self.assertEqual(
             files,
@@ -129,7 +150,9 @@ class PackageFiles(unittest.TestCase):
     def test_a_package_file_that_differs_from_its_list_is_refused(self) -> None:
         path = self.inputs / "arch/packages/lib32-thing-1-1-x86_64.pkg.tar.zst"
         path.write_bytes(archive((*LIB32, ("file", "usr/lib32/libmore.so", "more\n"))))
-        with self.assertRaisesRegex(RuntimeError, "lib32-thing-1-1-x86_64.pkg.tar.zst is not the file"):
+        with self.assertRaisesRegex(
+            RuntimeError, "lib32-thing-1-1-x86_64.pkg.tar.zst is not the file"
+        ):
             package_files.expected(self.inputs)
 
     def test_a_package_that_installs_something_else_than_files_and_links_is_refused(self) -> None:

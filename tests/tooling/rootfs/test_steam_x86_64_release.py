@@ -1272,7 +1272,10 @@ def swapped_record(provenance: dict) -> None:
 
 # Each way a provenance can give a runtime that is not the one its field names, and what says so.
 WRONG_GRAPHICS_RECORDS = {
-    "the x86-64 record in the i386 fields": (swapped_record, "vulkan_runtime_i386 is not the i386 runtime"),
+    "the x86-64 record in the i386 fields": (
+        swapped_record,
+        "vulkan_runtime_i386 is not the i386 runtime",
+    ),
     "the i386 record in the x86-64 field": (
         lambda p: p.update(vulkan_runtime=json.loads(json.dumps(p["vulkan_runtime_i386"]))),
         "vulkan_runtime is not the amd64 runtime",
@@ -1302,7 +1305,9 @@ WRONG_GRAPHICS_RECORDS = {
         "i386 graphics runtime was not built with the tree's cross file",
     ),
     "a cross file for the x86-64 runtime": (
-        lambda p: p["vulkan_runtime"]["mesa"].update(cross_file=p["vulkan_runtime_i386"]["mesa"]["cross_file"]),
+        lambda p: p["vulkan_runtime"]["mesa"].update(
+            cross_file=p["vulkan_runtime_i386"]["mesa"]["cross_file"]
+        ),
         "amd64 graphics runtime was not built with the tree's cross file",
     ),
 }
@@ -1319,7 +1324,8 @@ class GraphicsRecords(ReleaseCase):
     def test_the_sealer_is_where_the_cross_file_is_read_from(self) -> None:
         sealer = fx.load_tool("deckarium_sealer", "seal-in-vm.py", ROOT / "tools/rootfs/vulkan")
         self.assertEqual(
-            image_release.i386_cross_file(ROOT), sealer.architecture_profile("i386", "arch")["cross_file"]
+            image_release.i386_cross_file(ROOT),
+            sealer.architecture_profile("i386", "arch")["cross_file"],
         )
         self.assertIsNone(sealer.architecture_profile("amd64", "arch")["cross_file"])
         fx.write(self.repo, image_release.SEALER, "I386_CROSS_FILE = 1 + 1\n")
@@ -1366,7 +1372,9 @@ class GraphicsRecords(ReleaseCase):
                 binaries = ("path\tformat\tarchitecture\n" + rows).encode()
                 (release / "inventory/binaries.tsv").write_bytes(binaries)
                 (release / "inventory/image-audit.json").write_text(
-                    self.fixture.audit_receipt((release / "guest/system.erofs").read_bytes(), binaries)
+                    self.fixture.audit_receipt(
+                        (release / "guest/system.erofs").read_bytes(), binaries
+                    )
                 )
                 self.rebind(release)
                 with failure(self, "does not list the i386 runtime's libraries as i386"):
@@ -1390,7 +1398,8 @@ class GraphicsRecords(ReleaseCase):
         descriptor = self.root / "accepted.env"
         descriptor.write_text(
             self.fixture.descriptor_text(
-                self.manifest_of(release), image_release.sha256_file(release / image_release.MANIFEST)
+                self.manifest_of(release),
+                image_release.sha256_file(release / image_release.MANIFEST),
             )
         )
         image_release.verify_release(release, self.repo, descriptor=descriptor)
