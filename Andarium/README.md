@@ -899,6 +899,8 @@ absent). The language set belongs to the application:
 language outside it, or a catalog the script does not list, fails the check), and
 another application's catalogs keep their own; the shared GuestHostCore catalog
 follows Andarium's set.
+A fraction on screen takes the decimal separator of the application's language,
+not the region's, with Latin digits; logs and reports keep "." (`Formats`).
 Terminology rules: "virtual machine" = 虚拟机 / 虛擬機器 / 仮想マシン /
 máquina virtual / الجهاز الافتراضي; "profile" = 环境 / 環境 / プロファイル /
 perfil / بيئة (not 配置文件, 設定檔 or 个人资料, which read as a settings file
