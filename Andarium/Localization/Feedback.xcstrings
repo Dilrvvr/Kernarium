@@ -22,6 +22,12 @@
             "value" : "%2$@中の%1$@"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ de %@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -55,6 +61,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "展開後%@"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ após descompactar"
           }
         },
         "zh-Hans" : {
@@ -92,6 +104,12 @@
             "value" : "%1$@ · %2$@"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · %@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -125,6 +143,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%1$@ · %2$@。20 MiBを超えるメールを受け付けないメールサービスがあります。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · %@. Alguns serviços de e-mail recusam mensagens com mais de 20 MiB."
           }
         },
         "zh-Hans" : {
@@ -198,6 +222,12 @@
             "value" : "%lld件の項目を追加できませんでした"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld itens não foram adicionados"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -267,6 +297,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld件をリストから削除しました。リストを確認して、もう一度送信してください。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld foram removidos da lista. Verifique a lista e envie novamente."
           }
         },
         "zh-Hans" : {
@@ -340,6 +376,30 @@
             "value" : "添付ファイル%lld件"
           }
         },
+        "pt-BR" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld anexo"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld de anexos"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld anexos"
+                }
+              }
+            }
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -409,6 +469,30 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld個のファイル"
+          }
+        },
+        "pt-BR" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld arquivo"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld de arquivos"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld arquivos"
+                }
+              }
+            }
           }
         },
         "zh-Hans" : {
@@ -482,6 +566,30 @@
             "value" : "%lld秒"
           }
         },
+        "pt-BR" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld segundo"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld de segundos"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld segundos"
+                }
+              }
+            }
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -515,6 +623,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ファイルを読み込めませんでした。“ファイル”アプリにまだあり、ダウンロード済みであることを確認して、もう一度お試しください。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não foi possível ler um arquivo. Verifique se ele ainda está no app Arquivos e já foi baixado; depois, tente novamente."
           }
         },
         "zh-Hans" : {
@@ -552,6 +666,12 @@
             "value" : "フォルダまたはパッケージは添付できません。先に“ファイル”アプリで圧縮してください。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não é possível anexar uma pasta ou um pacote. Use Comprimir no app Arquivos primeiro."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -585,6 +705,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "追加"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Adicionar"
           }
         },
         "zh-Hans" : {
@@ -622,6 +748,12 @@
             "value" : "“設定”＞“アプリ”＞“メール”＞“メールアカウント”でアカウントを追加してから、戻ってください。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Adicione uma conta de e-mail em Ajustes › Apps › Mail › Contas do Mail e depois volte."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -655,6 +787,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "写真またはファイルを追加"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Adicionar uma foto ou um arquivo"
           }
         },
         "zh-Hans" : {
@@ -692,6 +830,12 @@
             "value" : "ファイルを追加"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Adicionar arquivos"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -725,6 +869,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "写真またはビデオを追加"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Adicionar fotos ou vídeos"
           }
         },
         "zh-Hans" : {
@@ -762,6 +912,12 @@
             "value" : "空のファイルは添付できません。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não é possível anexar um arquivo vazio."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -795,6 +951,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andariumはメール作成画面を開けませんでした。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Andarium não conseguiu abrir a janela para escrever o e-mail."
           }
         },
         "zh-Hans" : {
@@ -832,6 +994,12 @@
             "value" : "APKファイルはメールで送信できません"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arquivos APK não podem ser enviados por e-mail"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -865,6 +1033,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "アーカイブ"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arquivo comprimido"
           }
         },
         "zh-Hans" : {
@@ -902,6 +1076,12 @@
             "value" : "アーカイブ（表示されません）"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arquivo comprimido, não exibido"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -935,6 +1115,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "添付済み"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anexado"
           }
         },
         "zh-Hans" : {
@@ -972,6 +1158,12 @@
             "value" : "添付ファイルを利用できません"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anexo não disponível"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1005,6 +1197,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "添付ファイルを利用できません"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anexos não disponíveis"
           }
         },
         "zh-Hans" : {
@@ -1042,6 +1240,12 @@
             "value" : "バグレポート"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Relatório de bug"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1075,6 +1279,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "バグレポートを添付できませんでした"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Relatório de bug não anexado"
           }
         },
         "zh-Hans" : {
@@ -1112,6 +1322,12 @@
             "value" : "キャンセル"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cancelar"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1145,6 +1361,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "まだ送信できません"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ainda não é possível enviar"
           }
         },
         "zh-Hans" : {
@@ -1182,6 +1404,12 @@
             "value" : "ファイルをコピー中"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copiando arquivo"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1215,6 +1443,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "バグレポートを作成"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Criar relatório de bug"
           }
         },
         "zh-Hans" : {
@@ -1252,6 +1486,12 @@
             "value" : "破損しているため表示されません"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Danificado, não exibido"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1285,6 +1525,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "何をして、何が起こったかを入力してから、もう一度送信してください。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Descreva o que você fez e o que aconteceu e envie novamente."
           }
         },
         "zh-Hans" : {
@@ -1322,6 +1568,12 @@
             "value" : "詳細"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Detalhes"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1355,6 +1607,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "破棄"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Descartar"
           }
         },
         "zh-Hans" : {
@@ -1392,6 +1650,12 @@
             "value" : "このフィードバックを破棄しますか？"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Descartar este feedback?"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1425,6 +1689,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "閉じる"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fechar"
           }
         },
         "zh-Hans" : {
@@ -1462,6 +1732,12 @@
             "value" : "Googleアプリの案内を閉じる"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fechar aviso sobre os apps do Google"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1495,6 +1771,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "空"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vazio"
           }
         },
         "zh-Hans" : {
@@ -1532,6 +1814,12 @@
             "value" : "暗号化されているため表示されません"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Criptografado, não exibido"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1565,6 +1853,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "フィードバックを送信できませんでした"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Feedback não enviado"
           }
         },
         "zh-Hans" : {
@@ -1602,6 +1896,12 @@
             "value" : "フィードバックを送信しました"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Feedback enviado"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1635,6 +1935,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ファイル"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arquivo"
           }
         },
         "zh-Hans" : {
@@ -1672,6 +1978,12 @@
             "value" : "ファイル"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arquivos"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1705,6 +2017,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "“問題”の行を入力し、何が起こったかを説明してから、もう一度送信してください。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preencha a linha Problema, descreva o que aconteceu e envie novamente."
           }
         },
         "zh-Hans" : {
@@ -1742,6 +2060,12 @@
             "value" : "フォルダ"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pasta"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1775,6 +2099,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "どんなバグでも、バグレポートを添付してください。何が起きていたかがわかります。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para qualquer bug, anexe um relatório de bug. Ele nos mostra o que estava acontecendo."
           }
         },
         "zh-Hans" : {
@@ -1812,6 +2142,12 @@
             "value" : "Googleは認定済みデバイスのメーカーにのみライセンスしています。アプリはファイルからインストールでき、多くはGoogleのアプリなしで動作します。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Google só licencia esses apps para fabricantes de dispositivos certificados. Instale apps a partir de arquivos; muitos funcionam sem os do Google."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1845,6 +2181,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "非表示"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ocultar"
           }
         },
         "zh-Hans" : {
@@ -1882,6 +2224,12 @@
             "value" : "アプリとデバイスの詳細を非表示"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ocultar detalhes do app e do dispositivo"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1915,6 +2263,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "バグレポートの中にあります。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dentro do relatório de bug."
           }
         },
         "zh-Hans" : {
@@ -1952,6 +2306,12 @@
             "value" : "インストール方法"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Instalado com"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1985,6 +2345,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "コピーできませんでした。この%@の空き容量を確認して、もう一度お試しください。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não foi possível copiá-lo. Verifique o espaço livre neste %@ e tente novamente."
           }
         },
         "zh-Hans" : {
@@ -2022,6 +2388,12 @@
             "value" : "リストから削除しました。リストを確認して、もう一度送信してください。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ele foi removido da lista. Verifique a lista e envie novamente."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2055,6 +2427,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "編集を続ける"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Continuar editando"
           }
         },
         "zh-Hans" : {
@@ -2092,6 +2470,12 @@
             "value" : "大きなファイルは時間がかかります。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arquivos grandes demoram um pouco."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2125,6 +2509,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "この%@からはメールを送信できません"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Mail não pode enviar mensagens deste %@"
           }
         },
         "zh-Hans" : {
@@ -2162,6 +2552,12 @@
             "value" : "“メール”がメッセージを送信できませんでした。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Mail não conseguiu enviar a mensagem."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2195,6 +2591,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "メールを開けませんでした"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Mail não abriu"
           }
         },
         "zh-Hans" : {
@@ -2232,6 +2634,12 @@
             "value" : "メールサービスはAPKファイルを拒否します。代わりに、ダウンロードリンクを詳細に貼り付けてください。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Serviços de e-mail recusam arquivos APK. Em vez disso, cole um link para download nos detalhes."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2265,6 +2673,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "問題をもう一度再現します。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Faça o problema acontecer novamente."
           }
         },
         "zh-Hans" : {
@@ -2302,6 +2716,12 @@
             "value" : "Googleのアプリが見つかりませんか？"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sentiu falta dos apps do Google?"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2335,6 +2755,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "未選択"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não escolhido"
           }
         },
         "zh-Hans" : {
@@ -2372,6 +2798,12 @@
             "value" : "非対応の形式のため表示されません"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não compatível, não exibido"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2407,6 +2839,12 @@
             "value" : "テキストではないため表示されません"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não é texto, não exibido"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2437,6 +2875,12 @@
           }
         },
         "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OK"
+          }
+        },
+        "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "OK"
@@ -2475,6 +2919,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "1件の項目を追加できませんでした"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Um item não foi adicionado"
           }
         },
         "zh-Hans" : {
@@ -2548,6 +2998,12 @@
             "value" : "最初の%lld個のファイルのみ表示しています。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Somente os primeiros %lld arquivos são listados."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2581,6 +3037,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "仮想マシンの実行中のみ利用できます"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Somente enquanto a máquina virtual está em execução"
           }
         },
         "zh-Hans" : {
@@ -2618,6 +3080,12 @@
             "value" : "画面の下にあるキーから「設定」を開き、「フィードバックを送信」を選んで、バグレポートを添付します。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abra Configurações pelas teclas na parte inferior da tela, depois Enviar feedback, e anexe um relatório de bug."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2651,6 +3119,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "任意です。Andariumのインストールに使ったツールを選択します。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Opcional. Escolha a ferramenta com que você instalou o Andarium."
           }
         },
         "zh-Hans" : {
@@ -2688,6 +3162,12 @@
             "value" : "その他"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Outro"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2721,6 +3201,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "写真"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Foto"
           }
         },
         "zh-Hans" : {
@@ -2758,6 +3244,12 @@
             "value" : "写真"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fotos"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2791,6 +3283,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "画像"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Imagem"
           }
         },
         "zh-Hans" : {
@@ -2828,6 +3326,12 @@
             "value" : "画像（表示されません）"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Imagem, não exibida"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2861,6 +3365,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "位置"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Posição"
           }
         },
         "zh-Hans" : {
@@ -2898,6 +3408,12 @@
             "value" : "問題"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Problema"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2931,6 +3447,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "バグレポートを削除"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remover relatório de bug"
           }
         },
         "zh-Hans" : {
@@ -2968,6 +3490,12 @@
             "value" : "ファイルを削除"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remover arquivo"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3001,6 +3529,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "写真を削除"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remover foto"
           }
         },
         "zh-Hans" : {
@@ -3038,6 +3572,12 @@
             "value" : "スクリーンショットを削除"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remover captura de tela"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3071,6 +3611,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "起動ログを削除"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remover registro de inicialização"
           }
         },
         "zh-Hans" : {
@@ -3108,6 +3654,12 @@
             "value" : "ビデオを削除"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remover vídeo"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3141,6 +3693,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "起動が遅いことを報告しますか？"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Relatando uma inicialização lenta?"
           }
         },
         "zh-Hans" : {
@@ -3178,6 +3736,12 @@
             "value" : "スクリーンショット"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Captura de tela"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3211,6 +3775,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "スクリーンショットを撮影できませんでした"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Captura de tela não feita"
           }
         },
         "zh-Hans" : {
@@ -3248,6 +3818,12 @@
             "value" : "送信"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enviar"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3281,6 +3857,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "フィードバックを送信"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enviar feedback"
           }
         },
         "zh-Hans" : {
@@ -3318,6 +3900,12 @@
             "value" : "フィードバックを送信…"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enviar feedback…"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3351,6 +3939,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "バグレポートなしで送信しますか？"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enviar sem um relatório de bug?"
           }
         },
         "zh-Hans" : {
@@ -3388,6 +3982,12 @@
             "value" : "バグレポートなしで送信"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enviar sem relatório de bug"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3421,6 +4021,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "表示"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mostrar"
           }
         },
         "zh-Hans" : {
@@ -3458,6 +4064,12 @@
             "value" : "アプリとデバイスの詳細を表示"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mostrar detalhes do app e do dispositivo"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3491,6 +4103,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "回答を表示します"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mostra a resposta"
           }
         },
         "zh-Hans" : {
@@ -3528,6 +4146,12 @@
             "value" : "起動ログを表示します"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mostra o registro de inicialização"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3561,6 +4185,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "バグレポートの内容を表示します"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mostra o que o relatório de bug contém"
           }
         },
         "zh-Hans" : {
@@ -3598,6 +4228,12 @@
             "value" : "起動ログ"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Registro de inicialização"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3631,6 +4267,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "仮想マシンを起動します。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inicie a máquina virtual."
           }
         },
         "zh-Hans" : {
@@ -3668,6 +4310,12 @@
             "value" : "サイドキーをタップし、“設定”＞“フィードバックを送信”をタップして、バグレポートを添付します。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Toque nas teclas laterais, depois em Configurações › Enviar feedback, e anexe um relatório de bug."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3701,6 +4349,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "テキスト"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Texto"
           }
         },
         "zh-Hans" : {
@@ -3738,6 +4392,12 @@
             "value" : "Andariumの改善にご協力いただき、ありがとうございます。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agradecemos por ajudar a melhorar o Andarium."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3771,6 +4431,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "意図的に搭載していません。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Isso é proposital."
           }
         },
         "zh-Hans" : {
@@ -3808,6 +4474,12 @@
             "value" : "意図的に搭載していません。理由"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Isso é proposital. Por quê?"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3841,6 +4513,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ファイルを読み込めませんでした。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não foi possível ler o arquivo."
           }
         },
         "zh-Hans" : {
@@ -3878,6 +4556,12 @@
             "value" : "起動ログを添付しています。バグレポートとスクリーンショットにはAndroidの起動完了が必要です。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O registro de inicialização está anexado. Para um relatório de bug e uma captura de tela, o Android precisa terminar de iniciar."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3911,6 +4595,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "仮想マシンのディスプレイは現在利用できません。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A tela da máquina virtual não está disponível no momento."
           }
         },
         "zh-Hans" : {
@@ -3948,6 +4638,12 @@
             "value" : "この%@の空き容量が足りません。容量を空けてから、もう一度お試しください。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não há espaço livre suficiente neste %@. Libere espaço e tente novamente."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3981,6 +4677,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "コピーできませんでした。この%@の空き容量を確認して、もう一度お試しください。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não foi possível copiá-los. Verifique o espaço livre neste %@ e tente novamente."
           }
         },
         "zh-Hans" : {
@@ -4018,6 +4720,12 @@
             "value" : "このアーカイブにはファイルがありません。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este arquivo comprimido não contém arquivos."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4051,6 +4759,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このバグレポートを読み込めません。破損しているか、途中で切れている可能性があります。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não é possível ler este relatório de bug. Ele pode estar danificado ou incompleto."
           }
         },
         "zh-Hans" : {
@@ -4088,6 +4802,12 @@
             "value" : "このバグレポートはここでは表示できません。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não é possível mostrar este relatório de bug aqui."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4121,6 +4841,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このファイルを読み込めません。破損しているか、途中で切れている可能性があります。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não é possível ler este arquivo. Ele pode estar danificado ou incompleto."
           }
         },
         "zh-Hans" : {
@@ -4158,6 +4884,12 @@
             "value" : "このファイルは表示できません。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não é possível mostrar este arquivo."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4191,6 +4923,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このファイルはそのままメールに添付されます。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este arquivo vai com seu e-mail sem nenhuma alteração."
           }
         },
         "zh-Hans" : {
@@ -4228,6 +4966,12 @@
             "value" : "大きすぎるため表示されません"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Grande demais, não exibido"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4261,6 +5005,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "名前のないファイル"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arquivo sem nome"
           }
         },
         "zh-Hans" : {
@@ -4298,6 +5048,12 @@
             "value" : "ビデオ"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vídeo"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4331,6 +5087,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "何をして、何が起こりましたか？"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O que você fez e o que aconteceu?"
           }
         },
         "zh-Hans" : {
@@ -4368,6 +5130,12 @@
             "value" : "何が問題でしたか？"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O que deu errado?"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4401,6 +5169,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "理由"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Por quê?"
           }
         },
         "zh-Hans" : {
@@ -4438,6 +5212,12 @@
             "value" : "バグレポートがないと、問題はおそらく修正されません。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sem um relatório de bug, é muito provável que um problema não seja corrigido."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4473,6 +5253,12 @@
             "value" : "バグレポートがないと、問題はおそらく修正されません。省略するのは、提案や質問の場合か、共有したくない場合にしてください。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sem ele, é muito provável que um problema não seja corrigido. Dispense-o para uma sugestão ou uma pergunta, ou se preferir não compartilhá-lo."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4506,6 +5292,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "“問題”の行に、何が問題だったかを入力してから、もう一度送信してください。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escreva o que deu errado na linha Problema e envie novamente."
           }
         },
         "zh-Hans" : {

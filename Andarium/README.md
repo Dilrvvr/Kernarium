@@ -855,7 +855,8 @@ embedded) and their digest is verified at archive time.
 ## Languages
 
 Supported in English, Simplified Chinese, Traditional Chinese (Taiwan),
-Japanese, Spanish (Spain) and Arabic via String Catalogs (`Localization/`,
+Japanese, Spanish (Spain), Arabic and Portuguese (Brazil)
+via String Catalogs (`Localization/`,
 `AndariumCore`, and conditional `JIT`, `Background`, `WhatsNewBackground`,
 `WhatsNewJIT`, `Feedback`, `FollowX` tables excluded when their feature is
 absent). The language set belongs to the application:

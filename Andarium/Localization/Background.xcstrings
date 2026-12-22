@@ -22,6 +22,12 @@
             "value" : "Androidは小さなウインドウで実行を続けます。閉じると一時停止します。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Android continua em execução em uma janela pequena. Feche-a para pausar o Android."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -55,6 +61,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "離れている間、Androidは一時停止します。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Android é pausado enquanto você está fora."
           }
         },
         "zh-Hans" : {
@@ -92,6 +104,12 @@
             "value" : "Androidは小さなウインドウに表示されます"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Android fica em uma janela pequena"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -125,6 +143,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "バックグラウンド"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Segundo plano"
           }
         },
         "zh-Hans" : {
@@ -162,6 +186,12 @@
             "value" : "すべて一時停止"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tudo é pausado"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -195,6 +225,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "メディアの再生を続ける"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Manter reprodução de mídia"
           }
         },
         "zh-Hans" : {
@@ -232,6 +268,12 @@
             "value" : "音楽とポッドキャストは再生を続けます"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Músicas e podcasts continuam"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -265,6 +307,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "離れたあとも音楽とポッドキャストは再生が続きます。ほかのアプリは一時停止します。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Músicas e podcasts continuam tocando depois que você sai. Os outros apps são pausados."
           }
         },
         "zh-Hans" : {
@@ -302,6 +350,12 @@
             "value" : "Androidを一時停止"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pausar o Android"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -337,6 +391,12 @@
             "value" : "ピクチャ・イン・ピクチャ"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PIP"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -370,6 +430,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "離れたとき"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ao sair"
           }
         },
         "zh-Hans" : {

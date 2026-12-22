@@ -27,6 +27,12 @@
             "value" : "%1$@ポート%2$@を開けませんでした。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não foi possível abrir a porta %1$@ %2$@."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -65,6 +71,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このデバイスでは%1$@ポート%2$@がすでに使用されています。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A porta %1$@ %2$@ já está em uso neste dispositivo."
           }
         },
         "zh-Hans" : {
@@ -149,6 +161,12 @@
             "value" : "%lld件が動作していません"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld com falha"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -229,6 +247,30 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld件オン"
+          }
+        },
+        "pt-BR" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld ativado"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld ativados"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld ativados"
+                }
+              }
+            }
           }
         },
         "zh-Hans" : {
@@ -337,6 +379,30 @@
             }
           }
         },
+        "pt-BR" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld vCPU"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld vCPUs"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld vCPUs"
+                }
+              }
+            }
+          }
+        },
         "zh-Hans" : {
           "variations" : {
             "plural" : {
@@ -384,6 +450,12 @@
             "value" : "仮想マシンのファイルが削除されませんでした。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Um arquivo da máquina virtual não foi removido."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -416,6 +488,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@を超えると、ゲームでグラフィックスメモリが不足する可能性があります。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Acima de %@, os jogos podem ficar sem memória gráfica."
           }
         },
         "zh-Hans" : {
@@ -453,6 +531,12 @@
             "value" : "Andariumがクラッシュしました"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Andarium falhou"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -486,6 +570,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Androidの実行中にAndariumが終了しました。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Andarium foi encerrado enquanto o Android estava em execução."
           }
         },
         "zh-Hans" : {
@@ -523,6 +613,12 @@
             "value" : "Androidの実行中に、Andarium自身のエラーで停止しました。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Andarium parou por um erro próprio enquanto o Android estava em execução."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -556,6 +652,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andariumが予期せず停止しました"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Andarium parou inesperadamente"
           }
         },
         "zh-Hans" : {
@@ -592,6 +694,12 @@
             "value" : "Androidでは、%@以上の単一の.apkファイルからアプリをインストールできません。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Android não consegue instalar um app a partir de um único arquivo .apk de %@ ou mais."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -624,6 +732,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Androidでは、%@以上のパーツを含むアプリをインストールできません。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Android não consegue instalar um app com uma parte de %@ ou mais."
           }
         },
         "zh-Hans" : {
@@ -661,6 +775,12 @@
             "value" : "Androidを再開できませんでした"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não foi possível retomar o Android"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -694,6 +814,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Androidが使えるメモリが少なくなり、iOSがAndariumを終了することが増えます。無料のAppleアカウントでも、この機能を維持できます。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Android recebe menos memória, e o iOS pode fechar o Andarium com mais frequência. Uma Conta Apple gratuita pode manter este recurso."
           }
         },
         "zh-Hans" : {
@@ -731,6 +857,12 @@
             "value" : "Androidはセーフエリア内にとどまりました"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Android se limitou à área segura"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -764,6 +896,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Androidの一部が隠れることがあります"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Android pode ficar parcialmente coberto"
           }
         },
         "zh-Hans" : {
@@ -800,6 +938,12 @@
             "value" : "Androidには%1$@の空き容量が必要ですが、%2$@しかありません。Android内で容量を空けるか、“サイズを変更”でストレージを増やしてください。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Android precisa de %@ livres e tem %@. Libere espaço no Android ou adicione armazenamento com Aumentar."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -832,6 +976,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Androidのグラフィックスメモリが不足しました"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Android ficou sem memória gráfica"
           }
         },
         "zh-Hans" : {
@@ -869,6 +1019,12 @@
             "value" : "Androidが停止しました"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Android parou"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -902,6 +1058,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Androidはカーネルエラーで停止しました。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Android parou por um erro do kernel."
           }
         },
         "zh-Hans" : {
@@ -939,6 +1101,12 @@
             "value" : "Androidが予期せず停止しました。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Android parou inesperadamente."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -972,6 +1140,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Androidはカーネルパニックで停止しました。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Android parou com um kernel panic."
           }
         },
         "zh-Hans" : {
@@ -1009,6 +1183,12 @@
             "value" : "Androidはカーネルパニックで停止しました。%@"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Android parou com um kernel panic: %@."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1042,6 +1222,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "AndroidがiOSの許容するメモリをほぼ使い切りました。メモリを小さくすると安全です。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Android usou quase toda a memória que o iOS permite. Um tamanho menor é mais seguro."
           }
         },
         "zh-Hans" : {
@@ -1079,6 +1265,12 @@
             "value" : "Androidのカーネルがクラッシュしました"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O kernel do Android falhou"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1112,6 +1304,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "AndroidのカーネルがAndariumを終了しました。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O kernel do Android encerrou o Andarium."
           }
         },
         "zh-Hans" : {
@@ -1149,6 +1347,12 @@
             "value" : "Androidのカーネルパニック"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kernel panic no Android"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1182,6 +1386,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Androidのメモリを復元できなかったため、起動からやり直します。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não foi possível restaurar a memória do Android, por isso ele inicia novamente do começo."
           }
         },
         "zh-Hans" : {
@@ -1219,6 +1429,12 @@
             "value" : "arm64、%lld KiBページ"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "arm64, páginas de %lld KiB"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1253,6 +1469,12 @@
             "value" : "閉じる"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fechar"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1285,6 +1507,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "1から65535までのポートを入力してください。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Digite uma porta de 1 a 65535."
           }
         },
         "zh-Hans" : {
@@ -1322,6 +1550,12 @@
             "value" : "仮想マシンを消去"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apagar máquina virtual"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1357,6 +1591,12 @@
             "value" : "仮想マシンの実行中は“設定”にあります"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fica em Configurações enquanto a máquina virtual está em execução"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1389,6 +1629,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "デバイスが高温のため、フレームレートを下げています"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Taxa de quadros reduzida enquanto este dispositivo está quente"
           }
         },
         "zh-Hans" : {
@@ -1426,6 +1672,12 @@
             "value" : "対処方法"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Como resolver"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1461,6 +1713,12 @@
             "value" : "アプリの表示がおかしい場合は、“最近使用したアプリ”でそのアプリを上にスワイプして終了し、もう一度開いてください。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se um app não aparecer corretamente, deslize para fechá-lo em Recentes e abra-o novamente."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1494,6 +1752,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@なしでインストールされています"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Instalado sem %@"
           }
         },
         "zh-Hans" : {
@@ -1536,6 +1800,12 @@
             "value" : "iOSでは、アプリによる%1$@ポート%2$@の使用は許可されていません。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O iOS não permite que apps usem a porta %1$@ %2$@."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1571,6 +1841,12 @@
             "value" : "iOSがAndariumを終了しました"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O iOS encerrou o Andarium"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1603,6 +1879,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@を超えると、iOSによってAndariumが終了される可能性が高くなります。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "É provável que o iOS feche o Andarium acima de %@."
           }
         },
         "zh-Hans" : {
@@ -1640,6 +1922,12 @@
             "value" : "iOSによってAndariumが終了されることがあります。“仮想マシン”の“編集”でメモリを%@以下に下げてください。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O iOS pode fechar o Andarium. Diminua a memória para %@ ou menos com Editar em Máquina virtual."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1673,6 +1961,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "起動できませんでした（%@）"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "não foi possível iniciar (%@)"
           }
         },
         "zh-Hans" : {
@@ -1710,6 +2004,12 @@
             "value" : "起動できませんでした（%@なしでインストールされています）"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "não foi possível iniciar (instalado sem %@)"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1742,6 +2042,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "起動できませんでした（このデバイスは%@のメモリを割り当てられませんでした）"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "não foi possível iniciar (este dispositivo não conseguiu fornecer a ela %@ de memória)"
           }
         },
         "zh-Hans" : {
@@ -1779,6 +2085,12 @@
             "value" : "今回は画面全体を使用できませんでした。もう一度試すには、Androidを再起動してください。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desta vez, não foi possível usar a tela inteira. Reinicie o Android para tentar novamente."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1811,6 +2123,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "前回は新しいバージョンのAndariumで起動されています。新しいバージョンをインストールするか、仮想マシンを消去して最初からやり直してください。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ela foi executada pela última vez com um Andarium mais recente. Instale uma versão mais recente ou apague a máquina virtual para começar do zero."
           }
         },
         "zh-Hans" : {
@@ -1848,6 +2166,12 @@
             "value" : "起動画面から停止されました"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "foi parada na tela de inicialização"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1882,6 +2206,12 @@
             "value" : "データには新しいバージョンのAndariumが必要です。このバージョンで使うには、仮想マシンを消去して最初からやり直してください。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Os dados dela requerem um Andarium mais recente. Apague a máquina virtual para começar do zero com este."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1914,6 +2244,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ファイルがこのバージョンのアプリと一致しません。仮想マシンを消去して最初からやり直してください。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Os arquivos dela não correspondem a esta versão do app. Apague a máquina virtual para começar do zero."
           }
         },
         "zh-Hans" : {
@@ -1957,6 +2293,12 @@
             "value" : "%1$@、%2$@"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@, %2$@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1991,6 +2333,12 @@
             "value" : "A14チップ以降が必要です"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Requer um chip A14 ou posterior"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2023,6 +2371,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "なし"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nenhum"
           }
         },
         "zh-Hans" : {
@@ -2060,6 +2414,12 @@
             "value" : "今はしない"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agora não"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2092,6 +2452,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "オフ"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desativado"
           }
         },
         "zh-Hans" : {
@@ -2129,6 +2495,12 @@
             "value" : "GitHubでサイドロードの説明を開きます。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abre as notas sobre sideload no GitHub."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2162,6 +2534,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "画面の角や下部のバーに一部が隠れることがあります。もう一度試すには、Androidを再起動してください。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Partes podem ficar sob os cantos ou a barra inferior. Reinicie o Android para tentar novamente."
           }
         },
         "zh-Hans" : {
@@ -2198,6 +2576,12 @@
             "value" : "ポート%@"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Porta %@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2230,6 +2614,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ポート5555は“ネットワーク経由のADB”用に予約されています。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A porta 5555 é reservada para o ADB pela rede."
           }
         },
         "zh-Hans" : {
@@ -2267,6 +2657,12 @@
             "value" : "修復"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reparar"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2302,6 +2698,12 @@
             "value" : "仮想マシンを修復中"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reparando máquina virtual"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2335,6 +2737,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ランタイムの結果%lld"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "resultado do runtime %lld"
           }
         },
         "zh-Hans" : {
@@ -2378,6 +2786,12 @@
             "value" : "%1$@%2$@"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ %2$@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2407,6 +2821,12 @@
           }
         },
         "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP"
+          }
+        },
+        "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "TCP"
@@ -2452,6 +2872,12 @@
             "value" : "TCP %@ → %@"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP %1$@ → %2$@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2484,6 +2910,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "TCPとUDP"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP e UDP"
           }
         },
         "zh-Hans" : {
@@ -2526,6 +2958,12 @@
             "value" : "TCPとUDP、ポート%1$@からポート%2$@へ"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP e UDP, da porta %1$@ para a porta %2$@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2564,6 +3002,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "TCP+UDP %@ → %@"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP+UDP %1$@ → %2$@"
           }
         },
         "zh-Hans" : {
@@ -2606,6 +3050,12 @@
             "value" : "TCP、ポート%1$@からポート%2$@へ"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP, da porta %1$@ para a porta %2$@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2638,6 +3088,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "仮想マシンは%@から起動できません。名前にスペース、カンマ、コロン、引用符が含まれています。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A máquina virtual não pode iniciar a partir de %@: o nome tem um espaço, uma vírgula, dois-pontos ou aspas."
           }
         },
         "zh-Hans" : {
@@ -2675,6 +3131,12 @@
             "value" : "仮想マシンを修復できませんでした"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não foi possível reparar a máquina virtual"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2708,6 +3170,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "仮想マシンに%@のメモリを確保できませんでした。“対処方法”を確認して、この機能を含めてAndariumを再インストールしてください。または、AppスイッチャーでAndariumを終了してから開き直し、“仮想マシン”の“編集”でメモリを下げてください。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A máquina virtual não conseguiu obter %@ de memória. Veja Como resolver para instalar o Andarium novamente com este recurso. Ou feche o Andarium no Seletor de Apps, abra-o de novo e diminua a memória com Editar em Máquina virtual."
           }
         },
         "zh-Hans" : {
@@ -2745,6 +3213,12 @@
             "value" : "仮想マシンを起動するのに十分なメモリを確保できませんでした。“対処方法”を確認して、この機能を含めてAndariumを再インストールしてください。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A máquina virtual não conseguiu obter memória suficiente para iniciar. Veja Como resolver para instalar o Andarium novamente com este recurso."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2778,6 +3252,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "仮想マシンが再起動を繰り返しました"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "a máquina virtual não parava de reiniciar"
           }
         },
         "zh-Hans" : {
@@ -2815,6 +3295,12 @@
             "value" : "仮想マシンにはMetal 4が必要ですが、この%@は対応していません。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A máquina virtual precisa do Metal 4, que este %@ não tem."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2848,6 +3334,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "仮想マシンのデータは残っていますが、設定が見つかりません。“修復”でデータを保持したまま新しい設定を書き込みます。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Os dados da máquina virtual estão aqui, mas faltam as configurações dela. Reparar mantém os dados e grava novas configurações."
           }
         },
         "zh-Hans" : {
@@ -2885,6 +3377,12 @@
             "value" : "仮想マシンのファイルはそのままでは読み取れないため、新しい設定は書き込まれませんでした。何も変更されていません。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Os arquivos da máquina virtual não podem ser lidos como estão, por isso novas configurações não foram gravadas. Nada foi alterado."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2920,6 +3418,12 @@
             "value" : "現在、仮想マシンのフォルダを読み取れません。何も変更されていません。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não é possível ler a pasta da máquina virtual no momento. Nada foi alterado."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2952,6 +3456,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ストレージの空き容量が足りないため、仮想マシンを設定できません。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não há armazenamento livre suficiente para configurar a máquina virtual."
           }
         },
         "zh-Hans" : {
@@ -2995,6 +3505,12 @@
             "value" : "インストールには%2$@の空き容量が必要ですが、この%1$@には%3$@しかありません。“設定”＞“一般”＞“%4$@ストレージ”で容量を空けてください。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A instalação precisa de %2$@ livres, e este %1$@ tem %3$@. Libere espaço em Ajustes › Geral › Armazenamento do %4$@."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3027,6 +3543,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このファイルにはアプリが含まれていません。.apk、.apks、.xapk、.apkmのいずれかのファイルを選択してください。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não há nenhum app neste arquivo. Escolha um arquivo .apk, .apks, .xapk ou .apkm."
           }
         },
         "zh-Hans" : {
@@ -3063,6 +3585,12 @@
             "value" : "このアプリはARMプロセッサ向けではありません。ARM向けのバージョンを選択してください。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este app não foi feito para processadores ARM. Escolha uma versão dele para ARM."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3097,6 +3625,12 @@
             "value" : "これは公開用のバンドルです。.apk、.apks、.xapk、.apkmのいずれかのファイルを選択してください。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este pacote serve apenas para publicação. Escolha um arquivo .apk, .apks, .xapk ou .apkm."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3129,6 +3663,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このAndariumにはシステムが含まれていません。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esta cópia do Andarium não contém um sistema."
           }
         },
         "zh-Hans" : {
@@ -3166,6 +3706,12 @@
             "value" : "これがないと、このデバイスには仮想マシンを動かす余地がありません。有効にするには、有料のApple Developerアカウントが必要です。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sem ele, este dispositivo não tem espaço para a máquina virtual. Ativá-lo requer uma conta paga do Apple Developer."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3198,6 +3744,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このファイルは破損しているか、暗号化されています。もう一度ダウンロードするか、別のファイルを選択してください。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este arquivo está danificado ou criptografado. Baixe-o novamente ou escolha outro."
           }
         },
         "zh-Hans" : {
@@ -3234,6 +3786,12 @@
             "value" : "このファイルは破損しているか、パーツが一致しません。もう一度ダウンロードするか、別のファイルを選択してください。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este arquivo está danificado ou as partes dele não correspondem. Baixe-o novamente ou escolha outro."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3266,6 +3824,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このファイルは暗号化されています。暗号化されていないファイルを選択してください。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este arquivo está criptografado. Escolha um que não esteja."
           }
         },
         "zh-Hans" : {
@@ -3302,6 +3866,12 @@
             "value" : "これはアプリではありません。.apk、.apks、.xapk、.apkmのいずれかで終わるファイルを選択してください。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Isto não é um app. Escolha um arquivo que termine em .apk, .apks, .xapk ou .apkm."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3334,6 +3904,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "この仮想マシンは起動できません"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não é possível iniciar esta máquina virtual"
           }
         },
         "zh-Hans" : {
@@ -3371,6 +3947,12 @@
             "value" : "この仮想マシンは以前のバージョンで作成されたため、このバージョンでは起動できません。消去して新しく設定するか、先に“ファイル”アプリで別の場所にコピーしてください。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esta máquina virtual foi criada por uma versão anterior e não pode ser iniciada por esta. Apague-a para configurar uma nova ou, antes disso, copie-a para outro lugar com o app Arquivos."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3404,6 +3986,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "この仮想マシンの設定はすでにあります。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "As configurações desta máquina virtual já estão aqui."
           }
         },
         "zh-Hans" : {
@@ -3441,6 +4029,12 @@
             "value" : "再試行"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tentar novamente"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3470,6 +4064,12 @@
           }
         },
         "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "UDP"
+          }
+        },
+        "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "UDP"
@@ -3515,6 +4115,12 @@
             "value" : "UDP %@ → %@"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "UDP %1$@ → %2$@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3555,6 +4161,12 @@
             "value" : "UDP、ポート%1$@からポート%2$@へ"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "UDP, da porta %1$@ para a porta %2$@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3588,6 +4200,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "仮想マシンが終了しました：%@"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Máquina virtual encerrada: %@"
           }
         },
         "zh-Hans" : {
@@ -3625,6 +4243,12 @@
             "value" : "仮想マシンが終了しました：%1$@（%2$@経過）"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Máquina virtual encerrada: %@ após %@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3658,6 +4282,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "仮想マシンのフォルダを読み取れません"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não é possível ler a pasta da máquina virtual"
           }
         },
         "zh-Hans" : {
@@ -3695,6 +4325,12 @@
             "value" : "以前のバージョンの仮想マシン"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Máquina virtual de uma versão anterior"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3727,6 +4363,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "仮想マシンのメモリが多めです"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A memória da máquina virtual está alta"
           }
         },
         "zh-Hans" : {
@@ -3764,6 +4406,12 @@
             "value" : "仮想マシンの設定が見つかりません"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Faltam as configurações da máquina virtual"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3794,6 +4442,12 @@
           }
         },
         "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VRAM"
+          }
+        },
+        "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "VRAM"
@@ -3833,6 +4487,12 @@
             "value" : "VRAMはグラフィックスメモリで、仮想マシンのRAMとは別です。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A VRAM é a memória gráfica, separada da RAM da máquina virtual."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3865,6 +4525,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Androidの再開を待っています。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aguardando o Android ser retomado."
           }
         },
         "zh-Hans" : {
@@ -3902,6 +4568,12 @@
             "value" : "仮想マシンのデータ用に新しい設定を書き込んでいます。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gravando novas configurações para os dados da máquina virtual."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3934,6 +4606,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "転送は16件まで追加できます。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Você pode ter até 16 encaminhamentos."
           }
         },
         "zh-Hans" : {
@@ -3976,6 +4654,12 @@
             "value" : "“%1$@”がすでにUDPをAndroidのポート%2$@に転送しています。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%1$@” já encaminha UDP para a porta %2$@ no Android."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4014,6 +4698,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "“%1$@”がこのデバイスの%2$@ポート%3$@をすでに使用しています。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%1$@” já usa a porta %2$@ %3$@ neste dispositivo."
           }
         },
         "zh-Hans" : {

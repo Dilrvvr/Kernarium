@@ -23,6 +23,12 @@
             "value" : "バージョン1.2と比べて、アプリが最大20%速く開くようになりました。JITを使うと、最大51%速く開き、32ビットアプリは最大91%速く動作します。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Os apps abrem até 20% mais rápido do que na versão 1.2. Com JIT, abrem até 51% mais rápido, e os apps de 32 bits funcionam até 91% mais rápido."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -53,6 +59,12 @@
           }
         },
         "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT"
+          }
+        },
+        "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "JIT"
@@ -93,6 +105,12 @@
             "value" : "StikDebugが接続すると、JITが自動的にオンになるようになりました。iPhoneとiPadでは、“ホーム”の“パフォーマンス”で“JITをオンにする”をタップしてください。JITはCPU性能を100%以上向上させ、ホストの負荷を約5%減らします。32ビットアプリはJITを使うと大幅に遅くなるため、使用する場合はJITをオフのままにしてください。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O JIT agora é ativado automaticamente quando o StikDebug se conecta: no iPhone e iPad, toque em Ativar JIT em Início › Desempenho. O JIT melhora o desempenho da CPU em mais de 100% e reduz a carga do dispositivo em cerca de 5%. Os apps de 32 bits ficam muito mais lentos com JIT, então deixe o JIT desativado se você os usa."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -129,6 +147,12 @@
             "value" : "パフォーマンス"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desempenho"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -162,6 +186,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "“統計情報”に、AndroidがJITで動作しているかどうかが表示されます。JITをオンにしても準備ができていないときは、JITなしで起動する前に確認します。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "As estatísticas agora mostram se o Android está usando JIT. Se você ativou o JIT, mas ele não está pronto, o Andarium pergunta antes de iniciar sem JIT."
           }
         },
         "zh-Hans" : {

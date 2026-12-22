@@ -22,6 +22,12 @@
             "value" : "%@ %@が公開されました。現在のバージョンは%@です。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O %@ %@ foi lançado. Você tem a versão %@."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -54,6 +60,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "アップデートを確認"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Buscar atualizações"
           }
         },
         "zh-Hans" : {
@@ -90,6 +102,12 @@
             "value" : "1日に1回確認します。アカウント、識別子、使用状況のデータは送信しません。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Busca uma vez por dia. Não envia conta, identificador nem dados de uso."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -122,6 +140,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "完了"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OK"
           }
         },
         "zh-Hans" : {
@@ -158,6 +182,12 @@
             "value" : "アプリファイルをダウンロード"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Baixar arquivo do app"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -190,6 +220,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "アプリファイルをダウンロードします。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Baixe o arquivo do app."
           }
         },
         "zh-Hans" : {
@@ -226,6 +262,12 @@
             "value" : "アップデートを入手"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Obter atualização"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -258,6 +300,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "アップデート方法"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Como atualizar"
           }
         },
         "zh-Hans" : {
@@ -294,6 +342,12 @@
             "value" : "以前と同じアプリまたはコンピュータと、同じApple IDでインストールします。"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Instale-o com o mesmo app ou computador e a mesma Conta Apple de antes."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -326,6 +380,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "インストール済み"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Versão instalada"
           }
         },
         "zh-Hans" : {
@@ -363,6 +423,12 @@
             "value" : "あとで"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mais tarde"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -395,6 +461,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "リリースページを開く"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abrir página da versão"
           }
         },
         "zh-Hans" : {
@@ -431,6 +503,12 @@
             "value" : "公開日"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lançamento"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -463,6 +541,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "必要条件"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Requer"
           }
         },
         "zh-Hans" : {
@@ -499,6 +583,12 @@
             "value" : "サイズ"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tamanho"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -531,6 +621,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このバージョンをスキップ"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pular esta versão"
           }
         },
         "zh-Hans" : {
@@ -567,6 +663,12 @@
             "value" : "アップデートがあります"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Atualização disponível"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -599,6 +701,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "アップデートがあります"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Atualização disponível"
           }
         },
         "zh-Hans" : {
@@ -636,6 +744,12 @@
             "value" : "%@でアップデート"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Atualizar com %@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -670,6 +784,12 @@
             "value" : "アップデート"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Atualizações"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -702,6 +822,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "仮想マシンを残すには、以前と同じApple IDと同じアプリでインストールしてください。"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use a mesma Conta Apple e o mesmo app de antes para manter sua máquina virtual."
           }
         },
         "zh-Hans" : {
@@ -739,6 +865,12 @@
             "value" : "バージョン%@"
           }
         },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Versão %@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -772,6 +904,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "iOS %@以降"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS %@ ou posterior"
           }
         },
         "zh-Hans" : {
