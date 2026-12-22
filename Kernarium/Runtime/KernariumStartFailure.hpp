@@ -22,6 +22,8 @@ namespace kernarium::startfailure {
             : KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE;
     if (dynamic_cast<const uml::android::RootImageError*>(&error) != nullptr)
         return KERNARIUM_RUNTIME_RESULT_ANDROID_ROOT_IMAGE;
+    if (dynamic_cast<const uml::android::SystemImageError*>(&error) != nullptr)
+        return KERNARIUM_RUNTIME_RESULT_SYSTEM_DAMAGED;
     /* A write the host had no room for, wherever the disks are touched. */
     if (const auto* system = dynamic_cast<const std::system_error*>(&error);
         system != nullptr &&

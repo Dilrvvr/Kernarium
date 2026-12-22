@@ -146,6 +146,9 @@ struct StartFailureScreensTests {
                 headline: Self.couldNotStart, advice: damaged),
             Row(card: "K02 loader", end: runtime(126), headline: Self.couldNotStart, advice: damaged),
             Row(
+                card: "K02 runtime", end: runtime(Int32(KERNARIUM_RUNTIME_RESULT_SYSTEM_DAMAGED)),
+                headline: Self.couldNotStart, advice: damaged),
+            Row(
                 card: "K04", end: host("the disk could not be prepared: x", cause: .unpreparedFiles),
                 headline: Self.couldNotStart, advice: files),
             Row(

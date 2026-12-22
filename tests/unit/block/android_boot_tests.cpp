@@ -31,6 +31,7 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <sys/clonefile.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -420,6 +421,85 @@ void testSystemDisk(const Fixture &fixture, const fs::path &directory)
 	writeText(layoutPath, layoutText);
 	(void)android::Storage{release, data};
 	fs::remove(data);
+}
+
+/* What of a release is damaged says so (SystemImageError), so that a host
+ * tells a copy of its application that is not whole from a failure of the
+ * machine or of the data disk. */
+void testDamagedRelease(const Fixture &fixture, const fs::path &directory)
+{
+	const auto data = newDataDisk(fixture.layout, directory);
+	const auto release = copyRelease(fixture, directory, "damaged");
+	const auto system = release / android::releaseSystemDisk;
+	const auto moved = release / "guest/system.moved";
+	const auto layoutPath = release / android::releaseLayout;
+	const auto commandLine = release / android::releaseCommandLine;
+	const auto layoutText = readText(layoutPath);
+	const auto damaged = [&](const char *what) {
+		requireThrows<android::SystemImageError>(
+			[&] { (void)android::Storage{release, data}; }, what);
+	};
+
+	flipByte(system, 450);
+	damaged("a system disk whose tables differ");
+	flipByte(system, 450);
+	fs::rename(system, moved);
+	damaged("a release without its system disk");
+	fs::rename(moved, system);
+	writeText(layoutPath, "[]");
+	damaged("a layout that does not parse");
+	fs::remove(layoutPath);
+	damaged("a release without its layout");
+	requireThrows<android::SystemImageError>(
+		[&] { (void)android::readReleaseLayout(release); });
+	writeText(layoutPath, layoutText);
+
+	const android::Storage storage{release, data};
+	const auto initBoot = fixture.layout.systemPartition("init_boot");
+	flipByte(system, initBoot.offset);
+	requireThrows<android::SystemImageError>(
+		[&] { (void)storage.selectBoot(android::BootMode::normal); },
+		"a boot partition that is no boot image");
+	flipByte(system, initBoot.offset);
+	writeText(commandLine, "quiet\n");
+	requireThrows<android::SystemImageError>(
+		[&] { (void)android::readKernelCommandLine(commandLine, {}); },
+		"a command line that names no boot device");
+	fs::remove(commandLine);
+	requireThrows<android::SystemImageError>(
+		[&] { (void)android::readKernelCommandLine(commandLine, {}); },
+		"a release without its command line");
+
+	/* The data disk is not the release's, and a process out of descriptors
+	 * says nothing of either. */
+	const auto saidOfTheRelease = [](auto &&step) {
+		try {
+			step();
+		} catch (const android::SystemImageError &) {
+			return true;
+		} catch (const std::exception &) {
+			return false;
+		}
+		require(false, "the step was expected to fail");
+		return false;
+	};
+	struct rlimit limit {};
+	require(getrlimit(RLIMIT_NOFILE, &limit) == 0);
+	const int next = dup(STDERR_FILENO);
+	require(next >= 0 && close(next) == 0);
+	struct rlimit none = limit;
+	none.rlim_cur = static_cast<rlim_t>(next);
+	require(setrlimit(RLIMIT_NOFILE, &none) == 0);
+	const bool outOfDescriptors = saidOfTheRelease(
+		[&] { (void)android::readReleaseLayout(release); });
+	require(setrlimit(RLIMIT_NOFILE, &limit) == 0);
+	require(!outOfDescriptors,
+		"a process out of descriptors reads as a damaged release");
+	fs::remove(data);
+	require(!saidOfTheRelease(
+			[&] { (void)android::Storage{release, data}; }),
+		"a missing data disk reads as a damaged release");
+	fs::remove_all(release);
 }
 
 /* ---------------------------------------------------------- data disk */
@@ -1876,6 +1956,7 @@ int main(int argc, char *argv[])
 	testLayoutParsing(fixture);
 	testLayoutRefusals(fixture);
 	testSystemDisk(fixture, fresh("system"));
+	testDamagedRelease(fixture, fresh("damaged"));
 	testDataDiskCreate(fixture, fresh("create"));
 	testDataDiskValidation(fixture, fresh("validate"));
 	testDataDiskGrow(fixture, fresh("grow"));

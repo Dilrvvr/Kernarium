@@ -70,6 +70,18 @@ public:
 	using std::invalid_argument::invalid_argument;
 };
 
+/* The release's own system disk, partition layout or kernel command line is
+ * missing or is not one the host boots: the copy of the release is damaged. A
+ * system failure that says nothing of those files, such as a process out of
+ * descriptors, stays itself. */
+class SystemImageError final : public std::invalid_argument {
+public:
+	using std::invalid_argument::invalid_argument;
+};
+
+/* The release's partition layout (readLayout). */
+Layout readReleaseLayout(const std::filesystem::path &release);
+
 struct RestartBoot {
 	BootSelection boot;
 	/* The disk held a bootloader request, now cleared. */
@@ -101,7 +113,7 @@ inline constexpr std::string_view releaseRootBootImage{"root/init_boot-magisk.im
  * boot operations check them again, since a guest that restarts boots on
  * whatever the files are by then. Every check throws std::invalid_argument, or
  * std::system_error for an I/O failure; every failure of the root image is a
- * RootImageError. */
+ * RootImageError, and of the release's own files a SystemImageError. */
 class Storage final {
 public:
 	/* `release` is the release root and `dataDisk` an existing data disk

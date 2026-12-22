@@ -2072,6 +2072,7 @@ final class LiveRuntime: RuntimeDriver {
         case Int32(KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE): .unpreparedFiles
         case Int32(KERNARIUM_RUNTIME_RESULT_ANDROID_CAMERA_GPU_MEMORY): .cameraMemory
         case Int32(KERNARIUM_RUNTIME_RESULT_ANDROID_ROOT_IMAGE): .rootImage
+        case Int32(KERNARIUM_RUNTIME_RESULT_SYSTEM_DAMAGED): .damagedApp
         // The loader refused the kernel, which then never ran: the same status later is the guest's own.
         case 126 where boot == .starting: .damagedApp
         // The library's own statuses (UML_EMULATOR_INVALID_ARGUMENT to UML_EMULATOR_RUNTIME_ERROR of

@@ -2703,6 +2703,10 @@ int runtimeRun(
             std::fputs("Kernarium: invalid boot request\n", stderr);
             return -UML_EMULATOR_INVALID_ARGUMENT;
         }
+        if (uml_elf_end - uml_elf_start == 0) {
+            std::fputs("Kernarium: this runtime carries no kernel\n", stderr);
+            return KERNARIUM_RUNTIME_RESULT_SYSTEM_DAMAGED;
+        }
         /* Read only from a request large enough to hold it, and no further
          * than the longest key: the string is the caller's. */
         std::string adbPublicKey;
@@ -2916,7 +2920,7 @@ int runtimeRun(
              * data disk this start made is a new installation. The host's own
              * messages never carry the values. */
             const auto prepared = uml::android::prepareInstallation(
-                uml::android::readLayout(release / uml::android::releaseLayout),
+                uml::android::readReleaseLayout(release),
                 dataDisk,
                 boot->android_data_gib,
                 kernarium::identity::identityRequest(

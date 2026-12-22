@@ -27,6 +27,7 @@ struct RunEndScreenTests {
             (Int32(KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE), .unpreparedFiles),
             (Int32(KERNARIUM_RUNTIME_RESULT_ANDROID_CAMERA_GPU_MEMORY), .cameraMemory),
             (Int32(KERNARIUM_RUNTIME_RESULT_ANDROID_ROOT_IMAGE), .rootImage),
+            (Int32(KERNARIUM_RUNTIME_RESULT_SYSTEM_DAMAGED), .damagedApp),
         ]
         for (status, cause) in named {
             for boot in [BootMilestone.starting, .androidStarting, .ready] {

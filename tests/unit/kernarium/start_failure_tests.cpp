@@ -13,6 +13,7 @@ using kernarium::startfailure::resultFor;
 using uml::android::DataDiskError;
 using uml::android::DataDiskFailure;
 using uml::android::RootImageError;
+using uml::android::SystemImageError;
 using uml::testing::require;
 
 /* A result no cause has, so that a cause that fell through shows. */
@@ -37,6 +38,9 @@ int main()
     require(resultFor(RootImageError("no ramdisk"), other) ==
                 KERNARIUM_RUNTIME_RESULT_ANDROID_ROOT_IMAGE,
             "a bad root image was not the root image result");
+    require(resultFor(SystemImageError("no system disk"), other) ==
+                KERNARIUM_RUNTIME_RESULT_SYSTEM_DAMAGED,
+            "a damaged release was not the damaged system result");
     /* Writing the data disk at a boot, outside its preparation. */
     for (const int error : {ENOSPC, EDQUOT})
         require(resultFor(hostError(error), other) ==
@@ -44,7 +48,7 @@ int main()
                 "a write with no room was not the no-space result");
     require(resultFor(hostError(EIO), other) == other,
             "another host error took a cause's result");
-    require(resultFor(std::invalid_argument("bad system disk"), other) == other,
+    require(resultFor(std::invalid_argument("bad argument"), other) == other,
             "another refusal took a cause's result");
     require(resultFor(std::runtime_error("no renderer"), other) == other,
             "another failure took a cause's result");

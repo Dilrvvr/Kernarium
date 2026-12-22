@@ -146,9 +146,11 @@ person can act on it:
 `KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_NO_SPACE` (the host has no room for
 the data disk), `KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE` (the data
 disk cannot be used), `KERNARIUM_RUNTIME_RESULT_ANDROID_CAMERA_GPU_MEMORY`
-(the live cameras would hold the whole GPU budget) and
+(the live cameras would hold the whole GPU budget),
 `KERNARIUM_RUNTIME_RESULT_ANDROID_ROOT_IMAGE` (root was asked for and the
-release's root boot image cannot be booted).
+release's root boot image cannot be booted) and
+`KERNARIUM_RUNTIME_RESULT_SYSTEM_DAMAGED` (the release or the embedded kernel
+is missing or damaged).
 
 ## Guest boot
 

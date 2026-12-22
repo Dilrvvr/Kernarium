@@ -24,8 +24,8 @@
  * adds android_language at the end of the boot request; 69 adds
  * KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR to the Android host options;
  * 70 adds settle_for_termination at the end of the table; 71 returns the data
- * disk results for an Android guest and adds the camera GPU memory and root
- * image results. */
+ * disk results for an Android guest and adds the camera GPU memory, root
+ * image and damaged system results. */
 #define KERNARIUM_RUNTIME_API_VERSION 71U
 
 #if defined(__OBJC__)
@@ -454,6 +454,11 @@ enum {
     /* The Android run asked for root and the release's root boot image is
      * absent or not one the host boots. */
     KERNARIUM_RUNTIME_RESULT_ANDROID_ROOT_IMAGE = -107,
+    /* What the runtime boots is damaged, so nothing was started: its embedded
+     * kernel is empty, or the Android release's system disk, partition layout
+     * or kernel command line is missing or not one the host boots. Only a
+     * whole copy of the application mends it. */
+    KERNARIUM_RUNTIME_RESULT_SYSTEM_DAMAGED = -108,
     /* The disk's data layout differs from the image's. No guest was started. */
     KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_LAYOUT_MISMATCH = -105,
     /* An x86-64 image run left the process's guest claimed. Reopen the app
