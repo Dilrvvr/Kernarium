@@ -161,8 +161,9 @@ The licence inventory identifies installed Arch packages and directly
 installed components. The Wayland protocols archive and private prefix are
 build-only inputs, not shipped components. A graphics receipt carries the
 notices measured from the Mesa Venus and Vulkan Loader source trees (the i386
-runtime has no loader of its own). Assembly verifies these against the prepared
-pinned Git objects. The sealed image audit records the version,
+runtime has no loader of its own); Mesa's is its licence page followed by the
+licence texts of its tree. Assembly verifies these against the prepared pinned
+Git objects. The sealed image audit records the version,
 identifier and notice digest for each directly installed component with a
 notice in the image. Publication compares those records with the licence
 inventory, the pinned graphics provenance and the tracked project notices.

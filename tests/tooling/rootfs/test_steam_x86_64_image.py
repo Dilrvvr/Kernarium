@@ -8213,6 +8213,8 @@ class Licences(unittest.TestCase):
             ),
         )
         write(self.sources / "mesa/docs/license.rst", "Mesa notice\n")
+        write(self.sources / "mesa/licenses/MIT", "MIT text\n")
+        write(self.sources / "mesa/licenses/exceptions/Linux-Syscall-Note", "note without a final newline")
         write(self.sources / "Vulkan-Loader/LICENSE.txt", "Loader notice\n")
         write(self.root / licences.IMAGE_NOTICE, "GNU General Public License\n")
         write(self.root / licences.RELAY_NOTICE, "Apache License\n")
@@ -9110,16 +9112,8 @@ class Licences(unittest.TestCase):
         self.assertEqual(rows[1], ("gap", "2-1", "any", "", hashlib.sha256(gap).hexdigest()))
         self.assertEqual(rows[2][:4], ("licenses", "20240101-1", "x86_64", ""))
         self.assertEqual(notices[rows[1][-1]], gap)
-        self.assertIn(
-            (
-                "mesa",
-                self.pins["mesa"]["release_ref"],
-                "-",
-                "MIT",
-                hashlib.sha256(b"Mesa notice\n").hexdigest(),
-            ),
-            rows,
-        )
+        mesa = json.loads(self.receipt.read_text())["mesa"]["licence"]["text"].encode()
+        self.assertIn(("mesa", self.pins["mesa"]["release_ref"], "-", "MIT", hashlib.sha256(mesa).hexdigest()), rows)
         self.assertIn(
             (
                 "kernarium-gamepad",
@@ -9706,17 +9700,71 @@ class Licences(unittest.TestCase):
         )
         self.assertFalse((self.root / "candidate-manifest.json").exists())
 
-    def test_notice_and_version_cannot_be_forged_in_the_receipt(self) -> None:
-        for _, pin, _, directory, notice, _ in licences.GRAPHICS:
+    def pin_sources(self, *extra: str) -> None:
+        """Make each component's notice files, and `extra` paths of Mesa's, the tree its pin names."""
+        for _, pin, name, directory, notice, _ in licences.GRAPHICS:
             repository = self.sources / directory
+            paths = [notice, *([licences.LICENCE_TEXTS[name]] if name in licences.LICENCE_TEXTS else []),
+                     *(extra if name == "mesa" else [])]
             subprocess.run(["git", "init", "-q", str(repository)], check=True, timeout=10)
             subprocess.run(
-                ["git", "-C", str(repository), "add", "--", notice], check=True, timeout=10
+                ["git", "-C", str(repository), "add", "--", *paths], check=True, timeout=10
             )
             tree = subprocess.check_output(
                 ["git", "-C", str(repository), "write-tree"], text=True, timeout=10
             )
             self.pins[pin]["base_commit"] = tree.strip()
+
+    def test_the_mesa_notice_is_its_page_and_every_licence_text_of_its_tree(self) -> None:
+        licences.add_graphics_notices(self.receipt, self.sources)
+        recorded = json.loads(self.receipt.read_text())
+        self.assertEqual(
+            recorded["mesa"]["licence"]["text"],
+            "== source file docs/license.rst ==\nMesa notice\n"
+            "== source file licenses/MIT ==\nMIT text\n"
+            "== source file licenses/exceptions/Linux-Syscall-Note ==\nnote without a final newline\n",
+        )
+        self.assertEqual(recorded["vulkan_loader"]["licence"]["text"], "Loader notice\n")
+
+    def test_a_mesa_checkout_without_its_licence_texts_gives_no_notice(self) -> None:
+        texts = self.sources / "mesa/licenses"
+        for name, change, reason in (
+            ("none", lambda: shutil.rmtree(texts), "missing source licence texts"),
+            ("empty", lambda: (shutil.rmtree(texts), texts.mkdir()), "missing source licence texts"),
+            ("a link", lambda: (texts / "GPL").symlink_to("MIT"), "a licence text is no file: licenses/GPL"),
+        ):
+            with self.subTest(name):
+                change()
+                with self.assertRaisesRegex(ValueError, reason):
+                    licences.add_graphics_notices(self.receipt, self.sources)
+                (texts / "GPL").unlink(missing_ok=True)
+                write(texts / "MIT", "MIT text\n")
+
+    def test_the_licence_texts_of_the_notice_are_those_of_the_pinned_tree(self) -> None:
+        self.pin_sources()
+        with mock.patch.object(licences.steam_inputs, "graphics_rows", return_value=self.pins):
+            licences.add_graphics_notices(self.receipt, self.sources)
+            # Read from the pinned objects, so that a changed checkout does not matter here.
+            write(self.sources / "mesa/licenses/MIT", "changed\n")
+            licences.verify_graphics_notices(self.receipt, self.sources)
+            # A checkout with another text, or one more, gives a notice that the pinned tree does not.
+            for name, path in (("changed", "licenses/MIT"), ("added", "licenses/BSD")):
+                with self.subTest(name):
+                    write(self.sources / "mesa" / path, "changed\n")
+                    licences.add_graphics_notices(self.receipt, self.sources)
+                    with self.assertRaisesRegex(ValueError, "notice differs from the pinned source"):
+                        licences.verify_graphics_notices(self.receipt, self.sources)
+        (self.sources / "mesa/licenses/BSD").unlink()
+        (self.sources / "mesa/licenses/GPL").symlink_to("MIT")
+        self.pin_sources()
+        (self.sources / "mesa/licenses/GPL").unlink()
+        with mock.patch.object(licences.steam_inputs, "graphics_rows", return_value=self.pins):
+            licences.add_graphics_notices(self.receipt, self.sources)
+            with self.assertRaisesRegex(ValueError, "a licence text is no file: licenses/GPL"):
+                licences.verify_graphics_notices(self.receipt, self.sources)
+
+    def test_notice_and_version_cannot_be_forged_in_the_receipt(self) -> None:
+        self.pin_sources()
         licences.add_graphics_notices(self.receipt, self.sources)
         with mock.patch.object(licences.steam_inputs, "graphics_rows", return_value=self.pins):
             licences.verify_graphics_notices(self.receipt, self.sources)
