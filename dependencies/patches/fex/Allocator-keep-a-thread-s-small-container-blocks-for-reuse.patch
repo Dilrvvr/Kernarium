@@ -1,0 +1,145 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 00:27:54 +0900
+Subject: [PATCH] Allocator: keep a thread's small container blocks for reuse
+
+A translation of one guest block allocates and frees about forty small
+blocks, most of them in containers, and the host's allocator takes some
+500 instructions for each pair. A container knows the size it frees, so
+its allocator now takes blocks of up to 4 KiB from a short free list of
+the calling thread and gives them back to it. A thread keeps at most
+about 60 KiB, and frees the lists when it ends. Other allocations are as
+before.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ FEXCore/Source/Utils/AllocatorHooks.cpp       | 65 +++++++++++++++++++
+ .../include/FEXCore/Utils/AllocatorHooks.h    |  5 ++
+ FEXCore/include/FEXCore/fextl/allocator.h     | 13 +++-
+ 3 files changed, 80 insertions(+), 3 deletions(-)
+
+diff --git a/FEXCore/Source/Utils/AllocatorHooks.cpp b/FEXCore/Source/Utils/AllocatorHooks.cpp
+index 88e5bf48734db720eb6786377470f197501822d3..9a73606a43440fc69e22979ccdd6d1c9fe658d13 100644
+--- a/FEXCore/Source/Utils/AllocatorHooks.cpp
++++ b/FEXCore/Source/Utils/AllocatorHooks.cpp
+@@ -13,6 +13,7 @@
+ #endif
+ 
+ #include <cstdint>
++#include <new>
+ #ifdef __APPLE__
+ #include <malloc/malloc.h>
+ #else
+@@ -276,4 +277,68 @@ void SetupAllocatorHooks(mmap_hook_type MMapHook, munmap_hook_type MunmapHook) {
+ void InitializeAllocator(size_t PageSize) {}
+ 
+ #endif
++
++namespace {
++  // A translation allocates and frees dozens of small blocks. Each thread keeps
++  // a short list per size class (16 bytes to 4 KiB), at most about 60 KiB.
++  constexpr size_t ContainerClasses = 9;
++  constexpr size_t MaximumContainerBlock = size_t {16} << (ContainerClasses - 1);
++  constexpr size_t ContainerAlignment = 16;
++  struct ContainerBlock {
++    ContainerBlock* Next;
++  };
++  // Trivially destructible, so they stay usable while the thread's other
++  // objects are destroyed.
++  thread_local ContainerBlock* ContainerLists[ContainerClasses];
++  thread_local uint32_t ContainerCounts[ContainerClasses];
++  thread_local bool ContainerListsClosed;
++
++  struct ContainerListsOwner {
++    ~ContainerListsOwner() {
++      ContainerListsClosed = true;
++      for (auto& List : ContainerLists) {
++        while (List) {
++          auto* Block = List;
++          List = Block->Next;
++          aligned_free(Block);
++        }
++      }
++    }
++  };
++
++  size_t ContainerClass(size_t Size) {
++    return Size <= 16 ? 0 : 60 - __builtin_clzll(Size - 1);
++  }
++
++  uint32_t ContainerKept(size_t Class) {
++    return Class <= 5 ? 32 : 4;
++  }
++} // namespace
++
++void* container_alloc(size_t alignment, size_t size) {
++  if (alignment > ContainerAlignment || size > MaximumContainerBlock) {
++    return aligned_alloc(alignment, size);
++  }
++  const size_t Class = ContainerClass(size);
++  if (auto* Block = ContainerLists[Class]) {
++    ContainerLists[Class] = Block->Next;
++    --ContainerCounts[Class];
++    return Block;
++  }
++  return aligned_alloc(ContainerAlignment, size_t {16} << Class);
++}
++
++void container_free(void* ptr, size_t alignment, size_t size) {
++  if (ptr && alignment <= ContainerAlignment && size <= MaximumContainerBlock && !ContainerListsClosed) {
++    const size_t Class = ContainerClass(size);
++    if (ContainerCounts[Class] < ContainerKept(Class)) {
++      // Frees the lists as the thread ends.
++      static thread_local ContainerListsOwner Owner;
++      ContainerLists[Class] = ::new (ptr) ContainerBlock {ContainerLists[Class]};
++      ++ContainerCounts[Class];
++      return;
++    }
++  }
++  aligned_free(ptr);
++}
+ } // namespace FEXCore::Allocator
+diff --git a/FEXCore/include/FEXCore/Utils/AllocatorHooks.h b/FEXCore/include/FEXCore/Utils/AllocatorHooks.h
+index b20209542abc8ff019829ffc04fe24e0ab3038b5..2271fda0e2bcabc0b870f07f93fd2bd81d46ed7d 100644
+--- a/FEXCore/include/FEXCore/Utils/AllocatorHooks.h
++++ b/FEXCore/include/FEXCore/Utils/AllocatorHooks.h
+@@ -290,6 +290,11 @@ void free(void* ptr);
+ size_t malloc_usable_size(void* ptr);
+ void* aligned_alloc(size_t a, size_t s);
+ void aligned_free(void* ptr);
++// A container's memory. Small blocks a container gives back are kept by the
++// thread for the next one that asks, so container_free takes the alignment and
++// size the block was allocated with.
++void* container_alloc(size_t alignment, size_t size);
++void container_free(void* ptr, size_t alignment, size_t size);
+ 
+ FEX_DEFAULT_VISIBILITY extern void InitializeThread();
+ 
+diff --git a/FEXCore/include/FEXCore/fextl/allocator.h b/FEXCore/include/FEXCore/fextl/allocator.h
+index 552211aeae686c8785bd65c41a640ab242f9586b..678e00be37e9e21aa7fb1b9aaa0a0b2055820c0a 100644
+--- a/FEXCore/include/FEXCore/fextl/allocator.h
++++ b/FEXCore/include/FEXCore/fextl/allocator.h
+@@ -19,13 +19,20 @@ public:
+   FEXAlloc(const FEXAlloc<U>&) noexcept {}
+ 
+   inline value_type* allocate(std::size_t n) {
+-    return reinterpret_cast<value_type*>(::FEXCore::Allocator::aligned_alloc(alignof(value_type), n * sizeof(value_type)));
++    return reinterpret_cast<value_type*>(::FEXCore::Allocator::container_alloc(alignof(value_type), n * sizeof(value_type)));
+   }
+ 
+-  inline void deallocate(value_type* p, size_t) noexcept {
+-    ::FEXCore::Allocator::aligned_free(p);
++  inline void deallocate(value_type* p, size_t n) noexcept {
++    ::FEXCore::Allocator::container_free(p, alignof(value_type), n * sizeof(value_type));
+   }
+ 
++#ifdef __cpp_lib_allocate_at_least
++  // std::allocator's would not come through allocate().
++  inline std::allocation_result<value_type*> allocate_at_least(std::size_t n) {
++    return {allocate(n), n};
++  }
++#endif
++
+   inline bool operator==(const FEXAlloc&) const {
+     return true;
+   }
