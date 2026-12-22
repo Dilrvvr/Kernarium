@@ -36,11 +36,14 @@ struct GuestDisplayAccessibility: Equatable {
     /// element does not take it as it appears or as the cover goes, and the
     /// end of this is not such a moment.
     var focusKept = false
-    /// Where the application's cards over the display are, in the window's
-    /// coordinates. VoiceOver takes a touch anywhere in a direct-touch
-    /// element's frame without asking what is over it, so that element keeps
-    /// to the largest part of the display on one side of the cards.
-    var cards: CGRect?
+    /// What of the window over the display takes its touches itself, in the
+    /// window's coordinates. VoiceOver takes a touch anywhere in a
+    /// direct-touch element's frame without asking what is over it, so that
+    /// element keeps to a part of the display that none of these reach.
+    var covers: [CGRect] = []
+    /// The name of an action VoiceOver offers on the element, beside its own
+    /// gestures; nil for none. `GuestDisplayView.accessibilityAction` runs it.
+    var actionName: String?
 }
 
 struct GuestDisplayView: UIViewControllerRepresentable {
@@ -56,6 +59,9 @@ struct GuestDisplayView: UIViewControllerRepresentable {
     /// What VoiceOver makes of the display; nil leaves it out of VoiceOver,
     /// as while another screen covers it.
     var accessibility: GuestDisplayAccessibility?
+    /// What VoiceOver's action on the display does
+    /// (`GuestDisplayAccessibility.actionName`).
+    var accessibilityAction: (@MainActor () -> Void)?
     /// Told each time touches begin on the display, after their contacts have
     /// gone to the guest. An application that draws controls over the display
     /// uses it to put them away when a touch lands on the guest instead.
@@ -141,6 +147,7 @@ struct GuestDisplayView: UIViewControllerRepresentable {
         view.isMultipleTouchEnabled = true
         view.hardwareInput = hardwareInput
         view.stylus = stylus
+        view.accessibilityActionHandler = accessibilityAction
         view.applyAccessibility(accessibility)
         let coordinator = context.coordinator
         coordinator.keyboardVisible = keyboardVisible
@@ -159,6 +166,7 @@ struct GuestDisplayView: UIViewControllerRepresentable {
         view.scale = scale
         view.hardwareInput = hardwareInput
         view.stylus = stylus
+        view.accessibilityActionHandler = accessibilityAction
         view.applyAccessibility(accessibility)
         context.coordinator.keyboardVisible = keyboardVisible
         view.setKeyboardFocus(softwareVisible: context.coordinator.softwareKeyboardWanted, hardwareFocus: hardwareFocus)
@@ -329,6 +337,8 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
         GuestMetalView,
         GuestDisplayGeometry
     ) -> Void)?
+    /// What VoiceOver's action on the display's element does.
+    var accessibilityActionHandler: (@MainActor () -> Void)?
     var touchDidBegin: (@MainActor () -> Void)?
     var contactDidChange: (@MainActor (_ slot: Int, _ pressed: Bool) -> Void)?
     var scale = GuestDisplayScale.points
@@ -563,6 +573,16 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
         // The trait first: the options apply to a direct-touch element.
         element.accessibilityTraits = traits
         if accessibility.directTouch { element.accessibilityDirectTouchOptions = .silentOnTouch }
+        // Set only as the name changes: VoiceOver keeps the action it is on.
+        if element.accessibilityCustomActions?.first?.name != accessibility.actionName {
+            element.accessibilityCustomActions = accessibility.actionName.map { name in
+                [UIAccessibilityCustomAction(name: name) { [weak self] _ in
+                    guard let handler = self?.accessibilityActionHandler else { return false }
+                    handler()
+                    return true
+                }]
+            }
+        }
         displayElement = element
         placeDisplayElement()
         accessibilityElements = [element]
@@ -581,12 +601,14 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
         focusWasAllowed = mayPost
     }
 
-    /// The element covers the display, but for the cards while it is a
-    /// direct-touch element (`GuestDisplayAccessibility.cards`).
+    /// The element covers the display, but for what takes its own touches
+    /// while it is a direct-touch element (`GuestDisplayAccessibility.covers`).
     private func placeDisplayElement() {
         var frame = bounds
-        if let accessibility = appliedAccessibility, accessibility.directTouch, let cards = accessibility.cards {
-            frame = Self.largestPart(of: bounds, beside: convert(cards, from: nil))
+        if let accessibility = appliedAccessibility, accessibility.directTouch {
+            for cover in accessibility.covers {
+                frame = Self.largestPart(of: frame, beside: convert(cover, from: nil))
+            }
         }
         displayElement?.accessibilityFrameInContainerSpace = frame
     }
