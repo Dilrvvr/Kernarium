@@ -101,10 +101,13 @@ program, kernel and arm is one row, and a `control` kernel's rows show the
 machine's drift without being judged. Blocks boot control, new, new, control,
 and the verdict (BETTER, WORSE or UNDECIDED) is
 [`qualify_judge.py`](qualify_judge.py)'s paired interval at 4, 8 or 20 blocks.
-A run stops at a boot that fails, at a refusal of the phone's tools and at any
-guest illegal instruction; the same `--out` goes on from the complete blocks,
-except after an illegal instruction. `--dry` runs it all against a scripted
-phone.
+A boot counts only when the carrier names the runtime it loaded, the engine
+that ran and the phone. The two arms are different runtimes, except with
+`--calibration`, which measures the harness itself. A run stops at a boot that
+fails, at a refusal of the phone's tools and at any guest illegal instruction;
+the same `--out` goes on from the complete blocks with the same arms and
+settings on the same phone, except after an illegal instruction. `--dry` runs
+it all against a scripted phone.
 
 The JIT needs a debugger:
 [`ios_jit_debugger.py`](../integration/support/ios_jit_debugger.py) for a phone
