@@ -37,8 +37,9 @@ FEEDBACK_CONDITION = $(FEEDBACK_ARRANGED_$(FEEDBACK_ADDRESS:identifier):default=
 SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) $(FEEDBACK_CONDITION) $(FOLLOW_X_CONDITION) $(MAIN_THREAD_WATCH_CONDITION) $(DISTRIBUTION_CONDITIONS)
 
 // The record of a main thread that stops answering (Live/MainThreadWatch.h),
-// which a bug report carries. MAIN_THREAD_WATCH, which Release.xcconfig sets,
-// builds it in and starts it; empty leaves it out, in Swift and Objective-C++.
+// which a bug report carries. MAIN_THREAD_WATCH builds it in and starts it,
+// empty leaves it out, in Swift and Objective-C++; Release.xcconfig has the
+// value of the builds that are installed.
 MAIN_THREAD_WATCH_CONDITION =
 GCC_PREPROCESSOR_DEFINITIONS = $(inherited) $(MAIN_THREAD_WATCH_CONDITION)
 
