@@ -85,6 +85,14 @@ struct LocalizationTests {
         }
     }
 
+    /// A percentage is written where and how the language writes it, not as a number with a sign joined in code.
+    @Test func aPercentageIsWrittenAsTheLanguageWritesIt() throws {
+        #expect(MeterWords.percent(45) == "45%")
+        let path = try #require(Bundle.main.path(forResource: "ar", ofType: "lproj"))
+        let arabic = try #require(Bundle(path: path))
+        #expect(MeterWords.percent(45, in: arabic) == "\u{200F}45%")
+    }
+
     /// Arabic has a form for each of six counts. The forms for zero, one and two say the number in words and
     /// have no digit; the others open with the number, so they lead with the right-to-left mark.
     @Test func aCountHasSixFormsInArabic() {
