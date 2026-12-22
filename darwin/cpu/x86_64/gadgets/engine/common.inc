@@ -49,8 +49,6 @@ Lveneer_\symbol:
 	veneer uml_x86_64_gadget_cross_page_vector_store
 	veneer uml_x86_64_gadget_bulk_load
 	veneer uml_x86_64_gadget_bulk_store
-	veneer uml_x86_64_gadget_bulk_load_wrapped
-	veneer uml_x86_64_gadget_bulk_store_wrapped
 	veneer uml_x86_64_gadget_publish_code_write
 	veneer uml_x86_64_gadget_invalidate_code
 	veneer uml_x86_64_gadget_code_link_safe
@@ -90,6 +88,8 @@ Lveneer_\symbol:
 	veneer uml_x86_64_x87_fyl2x
 	veneer uml_x86_64_x87_fyl2xp1
 	veneer uml_x86_64_gadget_run_segment_instruction
+	veneer uml_x86_64_gadget_bulk_load_wrapped
+	veneer uml_x86_64_gadget_bulk_store_wrapped
 .endm
 
 /* Publish the guest's rounding mode as the host's.

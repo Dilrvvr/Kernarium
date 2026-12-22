@@ -20,6 +20,18 @@
  * them or raises their fault. */
 namespace uml::cpu::x86_64 {
 
+/* The size of the field `start` bytes into an x87 environment or state of
+ * `size` bytes: seven environment fields of two or four bytes, then each
+ * register's 8- and 2-byte parts. Under the address-size prefix each field
+ * wraps on its own. */
+[[nodiscard]] constexpr std::uint32_t x87_field_size(std::uint32_t size,
+	std::uint32_t start) noexcept
+{
+	const std::uint32_t environment = size > 80U ? size - 80U : size;
+	return start < environment ? environment / 7U :
+		(start - environment) % 10U == 0U ? 8U : 2U;
+}
+
 enum class SegmentRegister : std::uint8_t {
 	es,
 	cs,
@@ -73,6 +85,11 @@ protected:
 /* Recomputes the inline checks of the descriptor caches and
  * `flat_segments` after a change to any of them. */
 void refresh_segment_checks(CpuState &cpu) noexcept;
+
+/* Which of FS (bit 0) and GS (bit 1) may refuse an access: any that is not a
+ * writable data segment spanning all 4 GiB of offsets. A translation needs
+ * no check for the others. */
+[[nodiscard]] std::uint32_t checked_segments(const CpuState &cpu) noexcept;
 
 /* Whether the engines leave `instruction` to execute_segment_instruction:
  * a selector load (MOV or POP to a segment register, LDS, LES, LSS, LFS,

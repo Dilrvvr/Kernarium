@@ -93,10 +93,10 @@ index e7af8fa1bf8ed74c72e2ccfe8b66f99e31292c7b..17bbcc9f34297694da0c78825ce54987
  
  } // namespace FEXCore
 diff --git a/FEXCore/include/FEXCore/Core/Context.h b/FEXCore/include/FEXCore/Core/Context.h
-index 56f8dc14af2360c375a806ca7aa5571d0c1b682c..4926d177802683fbaa9189e0382dba6c4f07a291 100644
+index b6a611e283282d770a8914f189a97fa261cde665..9f5a9e194634ea7fadd2fc7546304f4d3cae11e8 100644
 --- a/FEXCore/include/FEXCore/Core/Context.h
 +++ b/FEXCore/include/FEXCore/Core/Context.h
-@@ -181,6 +181,9 @@ public:
+@@ -189,6 +189,9 @@ public:
    virtual void SetCodeMapWriter(fextl::unique_ptr<CodeMapWriter>) = 0;
    virtual void FlushAndCloseCodeMap() = 0;
  

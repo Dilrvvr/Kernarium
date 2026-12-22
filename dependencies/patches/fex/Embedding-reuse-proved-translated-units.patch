@@ -45,7 +45,7 @@ index 7e0aafa8760736244499371d938ac443196a1d5c..9a47e615681aa9414340494a183524b4
    // Support relocation when generating a cache or when generating reference code for validation
    return CodeCache.IsGeneratingCache || FEXCore::Config::Get_ENABLECODECACHEVALIDATION() || DiskCache.IsWritingDiskCache();
 diff --git a/FEXCore/Source/Interface/Context/Context.h b/FEXCore/Source/Interface/Context/Context.h
-index 154dd7a6e2c9ad7cad61f168ab420114bd72f152..7c447e309fdb5efdd03c5ddecaf925d7c455bce5 100644
+index 36e59d00dc7a648b00fb7c98a3f14376ba4f612d..61e2168e5806a4fb610f66954b3e0074193d51aa 100644
 --- a/FEXCore/Source/Interface/Context/Context.h
 +++ b/FEXCore/Source/Interface/Context/Context.h
 @@ -8,6 +8,7 @@
@@ -65,7 +65,7 @@ index 154dd7a6e2c9ad7cad61f168ab420114bd72f152..7c447e309fdb5efdd03c5ddecaf925d7
  namespace FEXCore::Context {
  struct FEX_PACKED ExitFunctionLinkData {
    uint64_t HostCode;
-@@ -505,7 +508,11 @@ public:
+@@ -511,7 +514,11 @@ public:
      bool NeedsAddGuestCodeRanges;
    };
    [[nodiscard]]
@@ -120,7 +120,7 @@ index d946b290bdb1e5775c85eec5af9e41771a45a98c..c5fb9dc0fae449da970424b7edf8412b
      virtual CompiledCode LoadCachedCode(std::span<const uint8_t> HostBytes) {
        return {};
 diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
-index 9149acf9c4af322557de34494495abeb07c44d3f..e45e4baa0c8b5b6f54031dab8abf4806bbeb534e 100644
+index 9149acf9c4af322557de34494495abeb07c44d3f..7e54477a0c32e88ccb59c976b2b99593ecab6c17 100644
 --- a/FEXCore/Source/Interface/Core/Core.cpp
 +++ b/FEXCore/Source/Interface/Core/Core.cpp
 @@ -61,6 +61,7 @@ $end_info$
@@ -143,7 +143,7 @@ index 9149acf9c4af322557de34494495abeb07c44d3f..e45e4baa0c8b5b6f54031dab8abf4806
 +    std::bit_cast<uint8_t>(Features.ProcessFeaturesHash),
 +    Config.TSCScale,
 +    static_cast<uint64_t>(Config.MaxInstPerBlock()),
-+    static_cast<uint64_t>(EmbedderFPMode) | (static_cast<uint64_t>(EmbedderSegmented) << 32),
++    static_cast<uint64_t>(EmbedderFPMode) | (static_cast<uint64_t>(EmbedderSegmented) << 32) | (uint64_t {EmbedderSegmentChecks} << 33),
 +    static_cast<uint64_t>(Config.Is64BitMode()) | (uint64_t {IsAtomicTSOEnabled()} << 1) |
 +      (uint64_t {IsVectorAtomicTSOEnabled()} << 2) | (uint64_t {IsStackAtomicTSOEnabled()} << 3) |
 +      (uint64_t {IsMemcpyAtomicTSOEnabled()} << 4) | (uint64_t {Config.x87ReducedPrecision()} << 5) |
@@ -728,7 +728,7 @@ index ebc570f5fc630aabbc6ab298ce05f3a2314cdd8b..56a894c87817431a5ae838ccb6fc4637
  
    // As the TLB-miss path: the state spill keeps only the low halves of the
 diff --git a/FEXCore/include/FEXCore/Core/Context.h b/FEXCore/include/FEXCore/Core/Context.h
-index 9697c8c9ccb936190edce8b3b99dce0cfc67272a..bd50786dcd1f52867f7b394ca8d9f195ef36bf52 100644
+index e6b2b266dfd1fb7876696bf53c89bc792792753b..0d5d93e69cf963b85dc52f8f0853a67bb17fe18f 100644
 --- a/FEXCore/include/FEXCore/Core/Context.h
 +++ b/FEXCore/include/FEXCore/Core/Context.h
 @@ -46,9 +46,14 @@ using CustomIREntrypointHandler = std::function<void(uintptr_t Entrypoint, IR::I
