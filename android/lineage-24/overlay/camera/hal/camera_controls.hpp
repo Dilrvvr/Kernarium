@@ -400,7 +400,15 @@ public:
         last_af_mode_.reset();
         af_phase_ = AfPhase::idle;
         last_result_af_mode_.reset();
+        precapture_end_ = focus_end_ = nullptr;
     }
+
+    // How the precapture sequence, and the focus sequence, that ended with the last result ended (nullptr: none did), and the
+    // results after the trigger's it took: what the HAL logs, since an application sees only the states.
+    [[nodiscard]] const char* precapture_end() const noexcept { return precapture_end_; }
+    [[nodiscard]] unsigned precapture_results() const noexcept { return precapture_results_; }
+    [[nodiscard]] const char* focus_end() const noexcept { return focus_end_; }
+    [[nodiscard]] unsigned focus_results() const noexcept { return af_results_; }
 
     // A scan the request asked for (AF mode auto or macro, a trigger) is under way
     // or done, and no cancel or mode change has ended it.
@@ -436,6 +444,7 @@ public:
         using namespace android_value;
         const std::uint32_t host_state = meta.ae_state;
         const std::uint64_t frame_duration_ns = meta.frame_duration_ns;
+        precapture_end_ = nullptr;
         const bool released = last_ae_lock_.value_or(false) && !request.ae_lock;
         const bool region_moved = last_ae_region_ && !(*last_ae_region_ == request.ae_region);
         last_ae_lock_ = request.ae_lock;
@@ -485,6 +494,7 @@ public:
             const bool steady = !request.ae_lock && steady_.steady();
             if (settled || steady || precapture_ns_ >= precapture_limit_ns || precapture_results_ >= precapture_results_limit) {
                 precapture_ = false;
+                precapture_end_ = settled ? "settled" : steady ? "steady" : "limit";
                 if (request.ae_lock) return reported_ae_ = ae_state_locked;
                 return reported_ae_ = settled ? host_state : ae_state_converged;
             }
@@ -644,6 +654,8 @@ private:
     unsigned af_rest_run_ = 0;                          // the results in a row, to the newest, at rest
     std::uint64_t af_ns_ = 0;
     unsigned af_results_ = 0;
+    const char* precapture_end_ = nullptr;
+    const char* focus_end_ = nullptr;
     bool precapture_ = false;
     std::uint64_t precapture_ns_ = 0;
     unsigned precapture_results_ = 0;
@@ -858,6 +870,7 @@ struct ResultValues {
 inline std::uint32_t ControlPlanner::af_state_of(const Request& request, const abi::Meta& meta) noexcept
 {
     using namespace android_value;
+    focus_end_ = nullptr;
     const bool video = request.af_mode == af_continuous_video;
     const bool continuous = video || request.af_mode == af_continuous_picture;
     const bool scanning_mode = request.af_mode == af_auto || request.af_mode == af_macro;
@@ -877,6 +890,8 @@ inline std::uint32_t ControlPlanner::af_state_of(const Request& request, const a
     } else if (request.af_trigger == af_trigger_start && (scanning_mode || af_phase_ == AfPhase::idle)) {
         if (video || (continuous && (focused || unfocused))) {
             af_phase_ = AfPhase::held;
+            af_results_ = 0;
+            focus_end_ = "at the trigger";
             return af_held_ = verdict;
         }
         af_phase_ = AfPhase::scanning;
@@ -899,6 +914,7 @@ inline std::uint32_t ControlPlanner::af_state_of(const Request& request, const a
                                    : af_rest_run_ > 0 && af_results_ >= af_no_scan_results;
     if (!ended && af_ns_ < af_limit_ns && af_results_ < af_results_limit) return scan;
     af_phase_ = AfPhase::held;
+    focus_end_ = !ended ? "limit" : af_scanned_ ? "after a scan" : "no scan";
     return af_held_ = verdict;
 }
 

@@ -11,6 +11,7 @@
 #include <limits>
 #include <numbers>
 #include <optional>
+#include <string_view>
 #include <vector>
 
 #include "camera_controls.hpp"
@@ -1283,6 +1284,9 @@ void check_the_focus_waits_for_the_hosts_scan()
         require(first.triggered(mode, {active_scan, active_scan, focused, focused}) ==
                     States({active_scan, active_scan, active_scan, focused}) && focus_sequence_is_legal(mode, first.states),
                 "scanning first: two rests in a row end it");
+        require(std::string_view{first.planner.focus_end()} == "after a scan" && first.planner.focus_results() == 3,
+                "what the HAL logs: how it ended");
+        require(first.next(mode, focused) == focused && first.planner.focus_end() == nullptr, "once");
         AfRun at_trigger;
         require(at_trigger.triggered(mode, {active_scan, focused, focused}) == States({active_scan, active_scan, focused}),
                 "a scan under way at the trigger is one the host has said");
@@ -1293,6 +1297,7 @@ void check_the_focus_waits_for_the_hosts_scan()
     require(sharp.results_to_lock(automatic, focused, 33'333'333) == ControlPlanner::af_no_scan_results + 1,
             "no scan: the host's rest is believed after the results in flight");
     require(sharp.states.back() == focused && focus_sequence_is_legal(automatic, sharp.states), "and is a focused lock");
+    require(std::string_view{sharp.planner.focus_end()} == "no scan", "logged as a lens that did not scan");
     AfRun slow_sharp;
     require(slow_sharp.results_to_lock(automatic, focused, 200'000'000) == ControlPlanner::af_no_scan_results + 1,
             "the same at a slow rate (1.2 s of frames: under the bound)");
@@ -1301,6 +1306,7 @@ void check_the_focus_waits_for_the_hosts_scan()
     AfRun endless;
     require(endless.results_to_lock(automatic, active_scan, 100'000'000) == 16, "15 results of 100 ms after the trigger's");
     require(endless.states.back() == unfocused && focus_sequence_is_legal(automatic, endless.states), "unfocused");
+    require(std::string_view{endless.planner.focus_end()} == "limit", "logged as ended by the bound");
     require(endless.next(automatic, focused) == unfocused && endless.next(automatic, active_scan) == unfocused,
             "and held, whatever the host does next");
     AfRun endless_fast;
@@ -1352,7 +1358,8 @@ void check_the_focus_waits_for_the_hosts_scan()
     require(still.next(picture, focused, cancel) == passive_focused && still.next(picture, passive_unfocused) == passive_unfocused,
             "a cancel ends it, and the host's state is passive focus again");
     AfRun still_sharp;
-    require(still_sharp.results_to_lock(picture, passive_focused, 33'333'333) == 1 && still_sharp.states.back() == focused,
+    require(still_sharp.results_to_lock(picture, passive_focused, 33'333'333) == 1 && still_sharp.states.back() == focused &&
+                std::string_view{still_sharp.planner.focus_end()} == "at the trigger" && still_sharp.planner.focus_results() == 0,
             "a sharp scene does not wait");
     AfRun still_blurred;
     require(still_blurred.results_to_lock(picture, passive_unfocused, 33'333'333) == 1 && still_blurred.states.back() == unfocused,
@@ -1657,6 +1664,31 @@ void check_the_precapture_ends_when_the_exposure_stops()
     const unsigned at_limit = 17; // 16 results after the trigger's make half a second of 33333333 ns frames
 
     require(precapture_results({a}) == 3, "a steady exposure: the trigger's result and two more, three that read the same");
+    {
+        AeRun run;
+        const auto next = [&](std::uint32_t host, std::uint64_t sequence, std::uint8_t trigger = av::ae_trigger_idle) {
+            AeStep step{host, trigger};
+            step.exposure_ns = a.exposure_ns;
+            step.iso = a.iso;
+            step.sequence = sequence;
+            run.next(step);
+            return run.planner.precapture_end() == nullptr ? std::string_view{} : std::string_view{run.planner.precapture_end()};
+        };
+        require(next(searching, 1, start).empty() && next(searching, 2).empty(), "a sequence under way has not ended");
+        require(next(searching, 3) == "steady" && run.planner.precapture_results() == 2, "what the HAL logs: how it ended");
+        require(next(searching, 4).empty(), "with the result that ends it and no other");
+        require(next(searching, 5, start).empty() && next(converged, 6) == "settled", "the host's own end");
+        std::uint64_t sequence = 7;
+        next(searching, sequence, start);
+        std::string_view end;
+        while (end.empty() && sequence < 100) {
+            AeStep step{searching};
+            step.sequence = ++sequence;
+            run.next(step);
+            if (run.planner.precapture_end() != nullptr) end = run.planner.precapture_end();
+        }
+        require(end == "limit", "no readings: the limit");
+    }
     require(precapture_results({a, b, c, c, c, c}) == 5, "settles fast: the third record of one exposure ends it");
     require(precapture_results({a, b, c, d, a, b, c, d, d, d, d}) == 10, "settles slowly: it waits out every change");
     require(precapture_results({a, a, b, b, b}) == 5, "a jump during the hold: two alike, then the jump starts again");

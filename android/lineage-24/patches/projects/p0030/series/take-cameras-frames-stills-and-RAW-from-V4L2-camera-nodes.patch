@@ -105,7 +105,7 @@ Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
  .../hwl/SensorCharacteristics.h               |    8 +-
  .../hwl/V4l2Characteristics.cpp               |  445 +++++++
  .../EmulatedCamera/hwl/V4l2Characteristics.h  |   37 +
- .../EmulatedCamera/hwl/V4l2FrameSource.cpp    | 1097 +++++++++++++++++
+ .../EmulatedCamera/hwl/V4l2FrameSource.cpp    | 1107 +++++++++++++++++
  devices/EmulatedCamera/hwl/V4l2FrameSource.h  |  198 +++
  devices/EmulatedCamera/hwl/V4l2Stream.cpp     |  508 ++++++++
  devices/EmulatedCamera/hwl/V4l2Stream.h       |  197 +++
@@ -117,7 +117,7 @@ Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
  .../hwl/configs/emu_camera_v4l2.json          |  592 +++++++++
  .../EmulatedCamera/hwl/utils/ExifUtils.cpp    |   44 +-
  devices/EmulatedCamera/hwl/utils/HWLUtils.cpp |   26 +
- 21 files changed, 4088 insertions(+), 33 deletions(-)
+ 21 files changed, 4098 insertions(+), 33 deletions(-)
  create mode 100644 devices/EmulatedCamera/hwl/V4l2Characteristics.cpp
  create mode 100644 devices/EmulatedCamera/hwl/V4l2Characteristics.h
  create mode 100644 devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
@@ -879,10 +879,10 @@ index 0000000000000000000000000000000000000000..413d37e1691516ce3b8346be27a98014
 +#endif  // HW_EMULATOR_CAMERA_V4L2_CHARACTERISTICS_H
 diff --git a/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp b/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..c24a050c831fb6daa705098f06b093a03c49902b
+index 0000000000000000000000000000000000000000..81083df1bb2a3d04e99ea771994a929648ac8346
 --- /dev/null
 +++ b/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
-@@ -0,0 +1,1097 @@
+@@ -0,0 +1,1107 @@
 +/*
 + * Copyright (C) 2026 The Android Open Source Project
 + *
@@ -1904,6 +1904,16 @@ index 0000000000000000000000000000000000000000..c24a050c831fb6daa705098f06b093a0
 +      camera.planner->focus_locked(),
 +      camera.planner->ae_state_of(camera.last_request, camera.last_meta),
 +      camera.planner->af_state_of(camera.last_request, camera.last_meta));
++  // An application sees only the states: how its precapture and focus sequences ended.
++  if (const char* end = camera.planner->precapture_end()) {
++    ALOGI("%s: camera %u: precapture ended (%s) after %u results, exposure %llu ns ISO %u",
++          __FUNCTION__, camera_id, end, camera.planner->precapture_results(),
++          static_cast<unsigned long long>(camera.last_meta.exposure_ns), camera.last_meta.iso);
++  }
++  if (const char* end = camera.planner->focus_end()) {
++    ALOGI("%s: camera %u: focus state %u (%s) after %u results", __FUNCTION__, camera_id,
++          values.af_state, end, camera.planner->focus_results());
++  }
 +
 +  const uint8_t ae_state = static_cast<uint8_t>(values.ae_state);
 +  const uint8_t af_state = static_cast<uint8_t>(values.af_state);
