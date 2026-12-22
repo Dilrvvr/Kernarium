@@ -1866,6 +1866,16 @@ void aStartWaitsForEveryPartOfTheManualExposure()
     capped.videoStarts();
     require(!capped.resolveFrame(frame(start, {66'666'666, 204}, manual)).held, "the time the device shortened is not compared");
 
+    // A write of two calls, of which one is answered, is not in yet, whatever the frame reads.
+    ExposureTracker halfway;
+    const auto one = write(halfway, manual, start, askedAtStart);
+    const auto other = halfway.call();
+    halfway.reached(one, start);
+    halfway.videoStarts();
+    require(halfway.resolveFrame(frame(start + millisecond, askedAtStart, manual)).held, "a call not answered yet");
+    halfway.reached(other, start);
+    require(!halfway.resolveFrame(frame(start + 2 * millisecond, askedAtStart, manual)).held, "until it is");
+
     // A frame without a time cannot be placed.
     ExposureTracker untimed;
     const auto known = write(untimed, manual, start, askedAtStart);
