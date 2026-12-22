@@ -5940,7 +5940,7 @@
         "vi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "mã kết quả runtime %lld"
+            "value" : "mã kết quả thực thi %lld"
           }
         },
         "zh-Hans" : {

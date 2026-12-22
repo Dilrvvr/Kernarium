@@ -29353,7 +29353,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Von %@"
+            "value" : "Aktuell %@"
           }
         },
         "es" : {
@@ -30193,7 +30193,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Увеличится с %@ до %@"
+            "value" : "Увеличение с %@ до %@"
           }
         },
         "tr" : {
@@ -55145,7 +55145,7 @@
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Пасивна непрозорість бічних кнопок"
+            "value" : "Непрозорість бічних кнопок у спокої"
           }
         },
         "vi" : {
@@ -74037,7 +74037,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mise à jour vers %@ effectuée. Le prochain démarrage prendra un peu plus de temps pour la terminer."
+            "value" : "Mise à jour vers %@ prête. Le prochain démarrage prendra un peu plus de temps pour la terminer."
           }
         },
         "ja" : {
@@ -74061,7 +74061,7 @@
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Atualizado para %@. A próxima inicialização demora um pouco mais para concluir a atualização."
+            "value" : "Atualizada para %@. A próxima inicialização demora um pouco mais para concluir a atualização."
           }
         },
         "ru" : {
@@ -76820,7 +76820,7 @@
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Możesz dalej czekać lub ją zatrzymać. Aby po zatrzymaniu uruchomić ją ponownie, zamknij Andarium i otwórz je jeszcze raz."
+            "value" : "Możesz dalej czekać lub zatrzymać maszynę wirtualną. Aby po zatrzymaniu uruchomić ją ponownie, zamknij Andarium i otwórz je jeszcze raz."
           }
         },
         "pt-BR" : {

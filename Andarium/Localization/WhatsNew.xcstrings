@@ -1583,7 +1583,7 @@
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Програми відкриваються до 20% швидше, ніж у версії 1.2."
+            "value" : "Програми відкриваються швидше, ніж у версії 1.2 (прискорення до 20%)."
           }
         },
         "vi" : {
@@ -6336,7 +6336,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Erreiche einen Server, der in Android läuft, von diesem Gerät aus oder, wenn du es erlaubst, auch von anderen Geräten. Wähle „Portweiterleitung“ unter „Entwicklung“ aus."
+            "value" : "Greife auf einen Server zu, der in Android läuft, von diesem Gerät aus oder, wenn du es erlaubst, auch von anderen Geräten. Wähle „Portweiterleitung“ unter „Entwicklung“ aus."
           }
         },
         "es" : {
@@ -6390,7 +6390,7 @@
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Звертайтеся до сервера, що працює в Android, із цього пристрою або, якщо дозволите, з інших. Виберіть «Переадресація портів» у розділі «Розробник»."
+            "value" : "Підключайтеся до сервера, що працює в Android, із цього пристрою або, якщо дозволите, з інших. Виберіть «Переадресація портів» у розділі «Розробник»."
           }
         },
         "vi" : {
