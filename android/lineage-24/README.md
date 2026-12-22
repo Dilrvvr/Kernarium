@@ -53,14 +53,15 @@ Cuttlefish hardware excluded in `overlay/lineage_andarium.mk`.
 `Build.SOC_MANUFACTURER` and `SOC_MODEL` are `Kernarium` and `Virtual CPU`.
 
 - **ABIs.** 64-bit system with 32-bit app ABI (`arm64-v8a`, `armeabi-v7a`,
-  `armeabi` via `zygote64_32`); daemons, HALs, recovery, ramdisks, and WebView
-  renderers (`p0007`) stay 64-bit. The kernel runs 4 KiB pages for 4 KiB-aligned
-  32-bit libraries, and `p0036` keeps 32-bit `getdents` (ARM 141) in the app
-  seccomp allowlist. A 32-bit application's WebView runs in its own 32-bit
-  process against a 64-bit renderer, which dies when the browser purges
-  discardable memory (open;
+  `armeabi` via `zygote64_32`); daemons, HALs, recovery, and ramdisks stay
+  64-bit. The kernel runs 4 KiB pages for 4 KiB-aligned 32-bit libraries, and
+  `p0036` keeps 32-bit `getdents` (ARM 141) in the app seccomp allowlist. A
+  32-bit application's WebView renderer is a 32-bit process, started from a
+  32-bit WebView zygote that the 32-bit zygote forks with the application's
+  first renderer; the 64-bit WebView zygote starts at boot for 64-bit
+  applications (`p0007`;
   [`android-webview-renderer`](../../docs/testing.md#release-candidate-qualification)
-  fails on the accepted release). The 32-bit zygote and the 32-bit WebView relro
+  holds both). The 32-bit zygote and the 32-bit WebView relro
   file start only when a package needs the 32-bit ABI: `system_server` asks init
   by property, waits without the zygote lock for a bounded time, preloads it
   before its first connection is published, and gives it the settings it missed
@@ -359,6 +360,14 @@ reports a continuous focus mode as passive scanning or focused, never as an
 active scan, and as locked (at once in video mode) only while its trigger holds
 one; the torch is out when an open ends (the camera HAL's contract), and the quick
 setting's torch stays on only while no application has the flash camera open.
+After a focus trigger in auto or macro mode it reports a scan until the host has
+rested after one, or has none to make, or a bound has passed, since the host says
+it rests before it starts a scan; a continuous mode's trigger waits only for a
+scan already under way, and continuous picture locks the lens after that scan, for
+a lock stops it where it is. Either holds its locked state until a cancel or a
+change of mode. A precapture sequence ends when the host's exposure is settled or
+its readings stop changing, after half a second at most, since applications wait
+for it before they take a picture.
 A request that changes a manual exposure holds its buffers, for at most a
 second plus twice the exposure and never past a flush or a close (which ends the
 request before any buffer is queued), until the host's frame records state that

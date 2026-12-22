@@ -365,7 +365,7 @@ def X2():
         run = transport.run
         for folder in (transport.A, transport.work, run.parent, run, run / "logs"):
             H.D1(folder)
-        H.D2(transport.number, b"73\n")
+        H.D2(transport.number, b"75\n")
         record = D.new_record(transport, T, mode, "-" if mode == "release" else publisher)
         H.D2(run / "token", D.encode(record))
         D.state_write(run, {**state(run), "mode": mode})
@@ -387,7 +387,7 @@ def X2():
         for folder in (
             kit_root,
             kit_root / "requests",
-            kit_root / "proof73",
+            kit_root / "proof75",
             kit_root / "host",
             kit_root / "requests/build-stage",
             kit_root / "requests/cmp-stage",
@@ -395,12 +395,12 @@ def X2():
         ):
             H.D1(folder)
         for name in ("SHA256SUMS", "artifact"):
-            for folder in (kit_root / "requests/build-stage", kit_root / "proof73"):
+            for folder in (kit_root / "requests/build-stage", kit_root / "proof75"):
                 (folder / name).write_text(f"{A}  ./artifact\n")
         (kit_root / "host/key-archive.py").write_bytes((kit / "host/key-archive.py").read_bytes())
         (kit_root / "host/signing-metadata.py").write_text("dummy\n")
         (kit_root / "host/preflight.sh").write_text("fixture\n")
-        (kit_root / "requests/cmp-stage/inventory-r39.py").write_text("dummy\n")
+        (kit_root / "requests/cmp-stage/inventory-r40.py").write_text("dummy\n")
         _, _, tools = F.setup(H, K, root, T)
         F.pin(transport, tools)
         return transport, kit_root
@@ -639,7 +639,7 @@ def X4():
         release = stage / "releases" / f"lineage24-mainline6.18-4k-{ID}"
         H.D1(release.parent)
         H.D1(release)
-        payload = b'{"android":{"build_number":"74"},"root":{}}\n'
+        payload = b'{"android":{"build_number":"76"},"root":{}}\n'
         H.D2(release / "release-manifest.json", payload)
         H.D2(stage / "release.sha256", f"{H.digest(payload)}  ./release-manifest.json\n".encode())
         host.units = lambda: {}
@@ -1161,7 +1161,7 @@ esac
             "ST": str(status),
             "RUN_TOKEN": T,
             "RELEASE_ID": ID,
-            "N": "74",
+            "N": "76",
             "R38_FIXTURE_TRANSFER": str(marker),
         }
         receipt = release / "publish-receipt"
@@ -1462,7 +1462,7 @@ def X10():
             job.state = {**state(run), "state": "KEYS"}
             job.close_mac = lambda: None
             job.local_owner = lambda: "absent"
-            job.ledger = lambda: "no-74"
+            job.ledger = lambda: "no-76"
             D.state_write(run, job.state)
             driver_pause = threading.Event()
             go = threading.Event()
@@ -1562,7 +1562,7 @@ def X11():
         job.id = ID
         job.close_mac = lambda: None
         job.local_owner = lambda: "absent"
-        job.ledger = lambda: "no-74"
+        job.ledger = lambda: "no-76"
         planted = {
             "host": "fixture-private-building-host",
             "device": "/fixture/private-swap-device",
@@ -1680,7 +1680,7 @@ def X12():
         H.D1(run)
         transport = SimpleNamespace(install_H=lambda: None)
         job = SimpleNamespace(
-            close_mac=lambda: None, id=ID, local_owner=lambda: "absent", ledger=lambda: "no-74"
+            close_mac=lambda: None, id=ID, local_owner=lambda: "absent", ledger=lambda: "no-76"
         )
 
         def mocked_read(verb, *args, **kwargs):
@@ -2018,9 +2018,9 @@ def X14():
             ("sync", root_inode),
         )
         ledger = root / "ledger"
-        H.D2(ledger, b"73\n")
+        H.D2(ledger, b"75\n")
         reservation = trace(lambda: R.reserve(root, ledger, ID[:8], "1" * 32))
-        expected = f"74 # reserved {ID[:8]} {'1' * 32}\n".encode()
+        expected = f"76 # reserved {ID[:8]} {'1' * 32}\n".encode()
         assert [value for name, value in reservation if name == "write"] == [expected]
         assert ordered(reservation, ("write", expected), ("sync", ledger.stat().st_ino))
         run = root / "run"
@@ -2044,7 +2044,7 @@ def X14():
         unsafe = root / "unsafe-lock"
         bad = trace(lambda: L.mutate("acquire", unsafe, f"release {ID} {'2' * 32}"), mutant=True)
         assert not ordered(bad, ("noreplace", "unsafe-lock"), ("sync", root_inode))
-        for malformed in (b"73\n7", b"73\n\0\n"):
+        for malformed in (b"75\n7", b"75\n\0\n"):
             ledger.write_bytes(malformed)
             denied(lambda: R.reserve(root, ledger, ID[:8], "3" * 32))
             assert ledger.read_bytes() == malformed
@@ -2115,7 +2115,7 @@ def X15():
     order = []
     job.intent = lambda verb: order.append(verb)
     job.mac = lambda *_: order.append("append")
-    job.ledger = lambda: order.append("ledger") or "74-by-token " + T
+    job.ledger = lambda: order.append("ledger") or "76-by-token " + T
     job.remote = lambda verb: order.append(verb) or b"new\n"
     denied(job.RESERVE)
     assert order == ["reserve", "append", "ledger", "boot"]
@@ -2201,7 +2201,7 @@ def X16():
 def stop_fixture(root, phase, operation):
     inv = root / "ledger"
     lock = root / "lock"
-    inv.write_text("73\n")
+    inv.write_text("75\n")
     run = root / T
     H.D1(run)
     journal = run / "journal"
@@ -2315,7 +2315,7 @@ def stop_fixture(root, phase, operation):
         assert result, "resume deadline"
         assert os.WEXITSTATUS(child_status) == (73 if phase == "before" else 0)
         if phase == "before":
-            assert not lock.exists() and inv.read_text() == "73\n"
+            assert not lock.exists() and inv.read_text() == "75\n"
         else:
             if operation == "acquire":
                 L.mutate("release", lock, OWNER)
@@ -2340,7 +2340,7 @@ def X17():
     with fixture() as root:
         target = root / "lock"
         inventory = root / "ledger"
-        inventory.write_text("73\n")
+        inventory.write_text("75\n")
         L.mutate("close", target, OWNER)
         denied(lambda: L.mutate("acquire", target, OWNER))
         denied(lambda: R.reserve(root, inventory, ID[:8], T))
@@ -2366,7 +2366,7 @@ def M1_S6():
         lock = root / "local"
         L.mutate("acquire", lock, OWNER)
         ledger = root / "numbers"
-        H.D2(ledger, f"74 # reserved {ID[:8]} ".encode() + T.encode() + b"\n")
+        H.D2(ledger, f"76 # reserved {ID[:8]} ".encode() + T.encode() + b"\n")
         actions = []
 
         def install():
@@ -2378,7 +2378,7 @@ def M1_S6():
             if Path(words[3]).name == "local-lock.py":
                 actions.append(("mac", "closed"))
                 return L.mutate(words[4], Path(words[5]), words[6])
-            return b"74-by-token " + T.encode() + b"\n"
+            return b"76-by-token " + T.encode() + b"\n"
 
         t = SimpleNamespace(
             A=root,
@@ -2413,7 +2413,7 @@ def M1_S6():
             except H.Unknown:
                 rc = 1
         report = (run / "held.txt").read_text() if (run / "held.txt").exists() else ""
-        assert lock.is_dir() and ledger.read_bytes().startswith(b"74 # reserved")
+        assert lock.is_dir() and ledger.read_bytes().startswith(b"76 # reserved")
         return (
             rc == 4
             and D.state_read(run)["state"] == "HELD"
@@ -3162,7 +3162,7 @@ def N1():
                     "schema_version": 9,
                     "acceptance": "accepted",
                     "release_id": ID,
-                    "android": {"build_number": 74},
+                    "android": {"build_number": 76},
                     "outer": {"revision": revision, "input_trees": {}},
                     "kernel": {"release": "6.18.67-gdf319b36fc3d"},
                 }
@@ -3172,7 +3172,7 @@ def N1():
         (request / "host").mkdir(parents=True)
         (request / "verify-candidate.py").write_bytes((kit / "verify-candidate.py").read_bytes())
         (request / "REQUEST.env").write_text(
-            f"RELEASE_ID={ID}\nBUILD_NUMBER=74\nPRODUCER={revision}\nPRODUCER_TREE={tree}\n"
+            f"RELEASE_ID={ID}\nBUILD_NUMBER=76\nPRODUCER={revision}\nPRODUCER_TREE={tree}\n"
         )
         code = (kit / "host/producer.py").read_text()
         helper = request / "host/producer.py"
@@ -3191,7 +3191,7 @@ def N1():
         (repo / "stray").write_text("written after transfer\n")
         result = verify()
         assert result.returncode == 0, result.stderr
-        assert "PASS fetched signed build 74 identity" in result.stdout
+        assert "PASS fetched signed build 76 identity" in result.stdout
         denied(lambda: producer.check(repo, revision, tree))
         late_check = "check(repo, revision, tree, allow_untracked=True)"
         assert code.count(late_check) == 1

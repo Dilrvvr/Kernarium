@@ -11,6 +11,7 @@
 #include <limits>
 #include <numbers>
 #include <optional>
+#include <string_view>
 #include <vector>
 
 #include "camera_controls.hpp"
@@ -22,6 +23,8 @@ using uml::testing::require;
 namespace av = android_value;
 
 namespace {
+
+using States = std::vector<std::uint32_t>; // the states of a series of results
 
 Limits lens_limits()
 {
@@ -1199,6 +1202,349 @@ void check_focus_lock_follows_the_trigger()
     require(!planner.focus_locked(), "a reset releases");
 }
 
+// A fake host's focus states, one result each, as V4l2FrameSource::FrameResult asks the planner.
+struct AfRun {
+    ControlPlanner planner;
+    States states;
+    explicit AfRun(const Limits& limits = lens_limits()) : planner(limits) {}
+
+    std::uint32_t next(std::uint8_t mode, std::uint32_t host, std::uint8_t trigger = av::af_trigger_idle,
+                       std::uint64_t frame_ns = 33'333'333)
+    {
+        abi::Meta meta{};
+        meta.af_state = host;
+        meta.frame_duration_ns = frame_ns;
+        Request request;
+        request.af_mode = mode;
+        request.af_trigger = trigger;
+        const auto state = result_of(meta, request, true, planner.af_engaged(), planner.focus_locked(), std::nullopt,
+                                     planner.af_state_of(request, meta)).af_state;
+        states.push_back(state);
+        return state;
+    }
+    // A trigger and then an idle result for each of the host's states, the first of which is the trigger's.
+    States triggered(std::uint8_t mode, const std::vector<std::uint32_t>& hosts, std::uint64_t frame_ns = 33'333'333)
+    {
+        states.clear();
+        for (std::size_t index = 0; index < hosts.size(); ++index)
+            next(mode, hosts[index], index == 0 ? av::af_trigger_start : av::af_trigger_idle, frame_ns);
+        return states;
+    }
+    // The results from a trigger until the sequence ends (the trigger's own counted), the host saying `host` at each.
+    unsigned results_to_lock(std::uint8_t mode, std::uint32_t host, std::uint64_t frame_ns, unsigned give_up = 200)
+    {
+        states.clear();
+        for (unsigned index = 0; index < give_up; ++index) {
+            const auto state = next(mode, host, index == 0 ? av::af_trigger_start : av::af_trigger_idle, frame_ns);
+            if (state == av::af_state_focused_locked || state == av::af_state_not_focused_locked) return index + 1;
+        }
+        return 0;
+    }
+};
+
+// The HAL's order for a frame: the request's writes, then the result for the host's state.
+struct LensRun {
+    ControlPlanner planner{lens_limits()};
+    std::int64_t locks = 0; // lock_3a as the camera last took it
+
+    std::uint32_t next(std::uint8_t mode, std::uint32_t host, std::uint8_t trigger = av::af_trigger_idle)
+    {
+        abi::Meta meta{};
+        meta.af_state = host;
+        meta.frame_duration_ns = 33'333'333;
+        Request request;
+        request.af_mode = mode;
+        request.af_trigger = trigger;
+        const auto writes = accepted(planner, planner.plan(request));
+        if (const auto* write = find(writes, abi::cid::lock_3a)) locks = write->value;
+        return planner.af_state_of(request, meta);
+    }
+    [[nodiscard]] bool lens_locked() const { return (locks & abi::v4l2_value::lock_focus) != 0; }
+
+    // A request that fails after its writes: it has no result.
+    void failed(std::uint8_t mode, std::uint8_t trigger)
+    {
+        Request request;
+        request.af_mode = mode;
+        request.af_trigger = trigger;
+        const auto writes = accepted(planner, planner.plan(request));
+        if (const auto* write = find(writes, abi::cid::lock_3a)) locks = write->value;
+    }
+};
+
+// CTS's rule for the results from a trigger's own on (RobustnessTest#verifyAfSequence): the scanning modes say ACTIVE_SCAN
+// until a locked state, CONTINUOUS_PICTURE PASSIVE_SCAN until one, CONTINUOUS_VIDEO a locked one at once, and nothing but a
+// locked state follows one.
+bool focus_sequence_is_legal(std::uint8_t mode, const States& states)
+{
+    const auto locked = [](std::uint32_t state) {
+        return state == av::af_state_focused_locked || state == av::af_state_not_focused_locked;
+    };
+    bool complete = false;
+    for (const auto state : states) {
+        if (complete) {
+            if (!locked(state)) return false;
+            continue;
+        }
+        const auto scan = mode == av::af_continuous_picture ? av::af_state_passive_scan : av::af_state_active_scan;
+        if (!locked(state) && (mode == av::af_continuous_video || state != scan)) return false;
+        complete = locked(state);
+    }
+    return true;
+}
+
+void check_the_focus_waits_for_the_hosts_scan()
+{
+    constexpr auto inactive = av::af_state_inactive, passive_scan = av::af_state_passive_scan,
+                   passive_focused = av::af_state_passive_focused, active_scan = av::af_state_active_scan,
+                   focused = av::af_state_focused_locked, unfocused = av::af_state_not_focused_locked,
+                   passive_unfocused = av::af_state_passive_unfocused;
+    constexpr auto start = av::af_trigger_start, cancel = av::af_trigger_cancel;
+    constexpr auto automatic = av::af_auto, picture = av::af_continuous_picture, video = av::af_continuous_video;
+
+    for (const auto mode : {av::af_auto, av::af_macro}) {
+        // The host rests for the frames it took before the scan began, scans, and locks.
+        AfRun run;
+        require(run.triggered(mode, {focused, focused, active_scan, focused, focused}) ==
+                    States({active_scan, active_scan, active_scan, active_scan, focused}) && focus_sequence_is_legal(mode, run.states),
+                "locked, locked, scanning, locked: a scan is under way until the host has locked after it");
+        require(run.next(mode, active_scan) == focused && run.next(mode, focused) == focused, "and the lock is held");
+
+        AfRun first;
+        require(first.triggered(mode, {active_scan, active_scan, focused, focused}) ==
+                    States({active_scan, active_scan, active_scan, focused}) && focus_sequence_is_legal(mode, first.states),
+                "scanning first: two rests in a row end it");
+        require(std::string_view{first.planner.focus_end()} == "after a scan" && first.planner.focus_results() == 3,
+                "what the HAL logs: how it ended");
+        require(first.next(mode, focused) == focused && first.planner.focus_end() == nullptr, "once");
+        AfRun at_trigger;
+        require(at_trigger.triggered(mode, {active_scan, focused, focused}) == States({active_scan, active_scan, focused}),
+                "a scan under way at the trigger is one the host has said");
+    }
+
+    // A sharp scene: the host never scans. The lock is told after the frames in flight, not after the bound.
+    AfRun sharp;
+    require(sharp.results_to_lock(automatic, focused, 33'333'333) == ControlPlanner::af_no_scan_results + 1,
+            "no scan: the host's rest is believed after the results in flight");
+    require(sharp.states.back() == focused && focus_sequence_is_legal(automatic, sharp.states), "and is a focused lock");
+    require(std::string_view{sharp.planner.focus_end()} == "no scan", "logged as a lens that did not scan");
+    AfRun slow_sharp;
+    require(slow_sharp.results_to_lock(automatic, focused, 200'000'000) == ControlPlanner::af_no_scan_results + 1,
+            "the same at a slow rate (1.2 s of frames: under the bound)");
+
+    // A host that does not rest: the bound ends it, unfocused, at 1.5 s of frames or 90 results.
+    AfRun endless;
+    require(endless.results_to_lock(automatic, active_scan, 100'000'000) == 16, "15 results of 100 ms after the trigger's");
+    require(endless.states.back() == unfocused && focus_sequence_is_legal(automatic, endless.states), "unfocused");
+    require(std::string_view{endless.planner.focus_end()} == "limit", "logged as ended by the bound");
+    require(endless.next(automatic, focused) == unfocused && endless.next(automatic, active_scan) == unfocused,
+            "and held, whatever the host does next");
+    AfRun endless_fast;
+    require(endless_fast.results_to_lock(automatic, active_scan, 4'000'000) == ControlPlanner::af_results_limit + 1,
+            "at a high rate the number of the results ends it");
+    AfRun endless_unknown;
+    require(endless_unknown.results_to_lock(automatic, active_scan, 0) == 46, "an unknown time is a thirtieth of a second");
+
+    // A flag that comes and goes: only two rests in a row end the scan. A failed scan is unfocused.
+    AfRun flicker;
+    require(flicker.triggered(automatic, {active_scan, focused, active_scan, focused, active_scan, focused, focused}) ==
+                States({active_scan, active_scan, active_scan, active_scan, active_scan, active_scan, focused}),
+            "one rest between scans is not the end");
+    AfRun failed;
+    require(failed.triggered(automatic, {active_scan, active_scan, unfocused, unfocused}) ==
+                States({active_scan, active_scan, active_scan, unfocused}), "a scan that found nothing");
+    AfRun restarted;
+    require(restarted.triggered(automatic, {focused, inactive, inactive, inactive, inactive, inactive, inactive, focused}) ==
+                States({active_scan, active_scan, active_scan, active_scan, active_scan, active_scan, active_scan, focused}),
+            "a host with no state is no rest, and ends no wait");
+
+    // The lock is held until a cancel or a change of mode; in the scanning modes a new trigger starts a new scan.
+    AfRun held;
+    held.triggered(automatic, {active_scan, focused, focused});
+    require(held.next(automatic, focused, start) == active_scan, "a new trigger scans again");
+    require(held.next(automatic, active_scan) == active_scan && held.next(automatic, focused) == active_scan &&
+                held.next(automatic, focused) == focused,
+            "with a wait of its own");
+    require(held.next(automatic, focused, cancel) == inactive && held.next(automatic, focused) == inactive,
+            "a cancel ends it, and no lock follows");
+    held.triggered(automatic, {active_scan, focused, focused});
+    require(held.next(av::af_macro, focused) == inactive, "a change of mode ends it");
+    held.triggered(automatic, {active_scan, focused, focused});
+    require(held.next(av::af_off, focused) == inactive && held.next(automatic, focused) == inactive, "and so does AF off and on");
+    held.triggered(automatic, {active_scan, focused, focused});
+    held.planner.reset();
+    require(held.next(automatic, focused) == inactive, "a reset forgets it");
+
+    // CONTINUOUS_PICTURE: a trigger that finds the host at rest locks the lens and has its answer at once, whatever the frames in flight
+    // still say (focused at the trigger, one more scan frame before the lock: the order the failing tests met).
+    AfRun still;
+    require(still.next(picture, passive_focused) == passive_focused && still.next(picture, passive_scan) == passive_scan,
+            "before a trigger, the host's state as passive focus");
+    require(still.triggered(picture, {passive_focused, passive_focused, passive_scan, focused, focused}) ==
+                States({focused, focused, focused, focused, focused}) && focus_sequence_is_legal(picture, still.states),
+            "no lock is followed by a scan");
+    require(still.next(picture, passive_scan, start) == focused && still.next(picture, active_scan) == focused,
+            "a trigger while locked does nothing, and the lock is held");
+    require(still.next(picture, focused, cancel) == passive_focused && still.next(picture, passive_unfocused) == passive_unfocused,
+            "a cancel ends it, and the host's state is passive focus again");
+    AfRun still_sharp;
+    require(still_sharp.results_to_lock(picture, passive_focused, 33'333'333) == 1 && still_sharp.states.back() == focused &&
+                std::string_view{still_sharp.planner.focus_end()} == "at the trigger" && still_sharp.planner.focus_results() == 0,
+            "a sharp scene does not wait");
+    AfRun still_blurred;
+    require(still_blurred.results_to_lock(picture, passive_unfocused, 33'333'333) == 1 && still_blurred.states.back() == unfocused,
+            "nor does a lens the host holds unfocused");
+    AfRun under_way;
+    require(under_way.triggered(picture, {passive_scan, focused, focused, passive_scan}) ==
+                States({passive_scan, passive_scan, focused, focused}) && focus_sequence_is_legal(picture, under_way.states),
+            "a scan under way at the trigger is waited for");
+    AfRun again;
+    again.triggered(picture, {active_scan});
+    require(again.next(picture, active_scan, start) == passive_scan && again.next(picture, focused) == passive_scan &&
+                again.next(picture, focused) == focused,
+            "a trigger while it scans does not start it over");
+    AfRun endless_picture;
+    require(endless_picture.results_to_lock(picture, passive_scan, 100'000'000) == 16 &&
+                endless_picture.states.back() == unfocused && focus_sequence_is_legal(picture, endless_picture.states),
+            "a scan that does not end is ended by the bound");
+    AfRun silent;
+    require(silent.results_to_lock(picture, inactive, 0) == 46 && silent.states.back() == unfocused,
+            "a host with no state is waited for, up to the bound");
+
+    // CONTINUOUS_VIDEO locks at once, on the state of the triggering result, and holds it.
+    for (const auto host : {passive_focused, focused}) {
+        AfRun run;
+        require(run.triggered(video, {host, passive_scan, passive_unfocused}) == States({focused, focused, focused}) &&
+                    focus_sequence_is_legal(video, run.states),
+                "video: found at the trigger, held");
+        require(run.next(video, focused, cancel) == passive_focused, "and released by a cancel");
+    }
+    for (const auto host : {inactive, passive_scan, active_scan, passive_unfocused, unfocused}) {
+        AfRun run;
+        require(run.triggered(video, {host, passive_focused, focused}) == States({unfocused, unfocused, unfocused}) &&
+                    focus_sequence_is_legal(video, run.states),
+                "video: not found at the trigger, held as that");
+    }
+
+    // A lock stops the lens where it is: CONTINUOUS_PICTURE with the host scanning locks it when the scan has ended.
+    LensRun moving;
+    require(moving.next(picture, passive_scan) == passive_scan && !moving.lens_locked(), "no trigger, no lock");
+    require(moving.next(picture, passive_scan, start) == passive_scan && !moving.lens_locked() && !moving.planner.focus_locked(),
+            "a picture trigger in a scan leaves the lens to end it");
+    require(moving.next(picture, passive_scan) == passive_scan && moving.next(picture, passive_focused) == passive_scan &&
+                !moving.lens_locked(),
+            "still on its way");
+    require(moving.next(picture, passive_focused) == focused && moving.planner.focus_locked(), "the scan has ended");
+    require(moving.next(picture, focused) == focused && moving.lens_locked(), "and the next request locks the lens");
+    require(moving.next(picture, focused, cancel) == passive_focused && !moving.lens_locked(), "until a cancel");
+
+    LensRun at_rest;
+    at_rest.next(picture, passive_focused);
+    require(at_rest.next(picture, passive_focused, start) == focused && at_rest.lens_locked(), "a lens at rest is locked with the trigger");
+    at_rest.next(picture, passive_scan);
+    at_rest.next(picture, passive_scan, start);
+    require(at_rest.lens_locked(), "and a lock made is kept");
+
+    LensRun arrived;
+    arrived.next(picture, passive_scan);
+    require(arrived.next(picture, passive_focused, start) == focused && !arrived.lens_locked(), "a scan that ends with the trigger's frame");
+    require(arrived.next(picture, focused) == focused && arrived.lens_locked(), "is locked from the next request");
+
+    LensRun restless;
+    restless.next(picture, passive_scan);
+    restless.next(picture, passive_scan, start);
+    for (unsigned index = 0; index < 45; ++index) require(restless.next(picture, passive_scan) == passive_scan, "within the bound");
+    require(restless.next(picture, passive_scan) == unfocused && restless.planner.focus_locked(), "the bound ends a scan without end");
+    restless.next(picture, passive_scan);
+    require(restless.lens_locked(), "and the lens is locked then");
+
+    LensRun given_up;
+    given_up.next(picture, passive_scan);
+    given_up.next(picture, passive_scan, start);
+    given_up.next(picture, passive_scan, cancel);
+    for (unsigned index = 0; index < 4; ++index) given_up.next(picture, passive_focused);
+    require(!given_up.lens_locked() && !given_up.planner.focus_locked(), "a cancel while it waits: no lock follows");
+
+    LensRun other_mode;
+    other_mode.next(picture, passive_scan);
+    other_mode.next(picture, passive_scan, start);
+    other_mode.next(video, passive_focused);
+    for (unsigned index = 0; index < 4; ++index) other_mode.next(picture, passive_focused);
+    require(!other_mode.lens_locked() && !other_mode.planner.focus_locked(), "a change of mode drops the lock that waited");
+
+    LensRun to_automatic;
+    to_automatic.next(picture, passive_scan);
+    to_automatic.next(picture, passive_scan, start);
+    to_automatic.next(automatic, focused, start);
+    for (unsigned index = 0; index < 8; ++index) to_automatic.next(automatic, focused);
+    require(!to_automatic.lens_locked(), "and the sequence of another mode does not make it");
+
+    LensRun again_at_rest;
+    again_at_rest.next(picture, passive_scan);
+    again_at_rest.next(picture, passive_scan, start);
+    again_at_rest.next(picture, passive_focused);
+    again_at_rest.next(picture, passive_focused, start);
+    require(again_at_rest.lens_locked(), "a second trigger that finds the lens at rest does not wait");
+
+    LensRun film;
+    film.next(video, passive_scan);
+    film.next(video, passive_scan, start);
+    require(film.lens_locked(), "a video trigger locks at once");
+
+    LensRun reopened;
+    reopened.next(picture, passive_scan);
+    reopened.planner.reset();
+    reopened.next(picture, passive_focused, start);
+    require(reopened.lens_locked(), "a reset forgets the host's scan");
+
+    // A cancel drops the lock that waits for a scan, even when its request fails before its result.
+    LensRun dropped;
+    dropped.next(picture, passive_scan);
+    dropped.next(picture, passive_scan, start);
+    dropped.failed(picture, cancel);
+    for (unsigned index = 0; index < 5; ++index) dropped.next(picture, passive_focused);
+    require(!dropped.lens_locked() && !dropped.planner.focus_locked(), "no lock follows a cancel whose request failed");
+
+    // A lock that is held ends with its mode: a continuous mode that follows says the host's state, not the old lock.
+    for (const auto mode : {picture, automatic}) {
+        for (const auto next_mode : {video, picture}) {
+            if (mode == next_mode) continue;
+            AfRun changed;
+            changed.triggered(mode, {mode == automatic ? active_scan : passive_focused, focused, focused, focused, focused, focused, focused});
+            require(changed.states.back() == focused, "locked in the old mode");
+            require(changed.next(next_mode, passive_focused) == passive_focused && changed.next(next_mode, passive_scan) == passive_scan,
+                    "and not in the continuous mode that follows");
+        }
+    }
+
+    // A long exposure is a long frame: its time counts, not the rate's interval, and its number of results is small.
+    for (const std::uint64_t frame_ns : {0ULL, 33'333'333ULL}) {
+        ControlPlanner slow(lens_limits());
+        unsigned results = 0;
+        for (std::uint32_t state = active_scan; state == active_scan && results < 100; ++results) {
+            abi::Meta meta{};
+            meta.af_state = active_scan;
+            meta.frame_duration_ns = frame_ns;
+            meta.exposure_ns = 500'000'000;
+            Request request;
+            request.af_mode = automatic;
+            request.af_trigger = results == 0 ? start : av::af_trigger_idle;
+            state = slow.af_state_of(request, meta);
+        }
+        require(results == 4, "three frames of 500 ms are the bound of the focus, the trigger's not counted");
+    }
+
+    // A camera that does not focus has no state and waits for nothing, and neither has a mode that does not focus.
+    auto fixed_limits = lens_limits();
+    fixed_limits.flags &= ~abi::feature::autofocus;
+    AfRun fixed(fixed_limits);
+    require(fixed.triggered(automatic, {inactive, inactive}) == States({inactive, inactive}) &&
+                fixed.triggered(picture, {inactive, inactive}) == States({inactive, inactive}),
+            "fixed focus: INACTIVE at once");
+    AfRun off;
+    require(off.next(av::af_off, focused, start) == inactive && off.next(5, focused, start) == inactive, "AF off and EDOF have none");
+}
+
 void check_exif()
 {
     std::vector<std::uint8_t> jpeg(80'000, 0xAA);
@@ -1339,6 +1685,13 @@ struct AeStep {
     bool lock = false;
     std::uint8_t mode = av::ae_on;
     std::uint64_t frame_ns = 33'333'333;
+    std::int32_t compensation = 0;
+    // What the record reads: nothing for a host without readings. The sequence is 0 for a record with none.
+    std::uint64_t exposure_ns = 0;
+    std::uint32_t iso = 0;
+    std::uint64_t sequence = 0;
+    std::uint32_t flags = 0;
+    int region = 0; // the metering region asked for (0: none)
 };
 
 // Whether Android's CONTROL_AE_STATE table (CaptureResult) has the step from the state of one result to the next result's
@@ -1346,13 +1699,14 @@ struct AeStep {
 // SEARCHING, CONVERGED, FLASH_REQUIRED, LOCKED) follow each other as the host's exposure goes; the rows of the table that
 // bind the HAL are these. PRECAPTURE follows any state but LOCKED (a trigger ignored when the AE is locked), and holds until
 // the sequence is done, with CONVERGED, FLASH_REQUIRED, or LOCKED when the lock is on; a cancel and a change of the mode
-// reset it to INACTIVE. A lock that is on and reached keeps LOCKED.
-bool ae_step_is_legal(std::uint32_t before, std::uint32_t after, const AeStep& step, bool mode_changed)
+// reset it to INACTIVE. A lock that is on and reached keeps LOCKED, unless the compensation was changed lately, which the
+// device applies to a locked exposure (the model takes the results of the bound of the wait to be lately).
+bool ae_step_is_legal(std::uint32_t before, std::uint32_t after, const AeStep& step, bool mode_changed, bool compensation_changed = false)
 {
     constexpr auto inactive = av::ae_state_inactive, searching = av::ae_state_searching, locked = av::ae_state_locked,
                    precapture = av::ae_state_precapture;
     if (step.mode == av::ae_off) return after == inactive;
-    if (before == locked && step.lock) return after == locked;
+    if (before == locked && step.lock && !compensation_changed) return after == locked;
     if (after == precapture) {
         if (before == precapture) return !mode_changed || step.trigger == av::ae_trigger_start;
         return step.trigger == av::ae_trigger_start && !(before == locked && step.lock);
@@ -1373,19 +1727,40 @@ struct AeRun {
     std::vector<std::uint32_t> reported;
     bool legal = true;
     std::optional<std::uint8_t> last_mode;
+    std::optional<std::int32_t> last_compensation;
+    unsigned since_change = 1000;
+
+    // The camera has been open long enough for the records after an open to be gone (they have no readings here).
+    explicit AeRun(bool just_opened = false)
+    {
+        if (just_opened) return;
+        for (unsigned index = 0; index < SteadyExposure::results_after_a_write; ++index) next({});
+        reported.clear();
+    }
 
     std::uint32_t next(const AeStep& step)
     {
         abi::Meta meta{};
         meta.ae_state = step.host;
         meta.frame_duration_ns = step.frame_ns;
+        meta.exposure_ns = step.exposure_ns;
+        meta.iso = step.iso;
+        meta.sequence = step.sequence;
+        meta.flags = step.flags;
         Request request;
         request.ae_mode = step.mode;
         request.ae_lock = step.lock;
         request.ae_precapture_trigger = step.trigger;
-        const auto state = result_of(meta, request, true, false, false, planner.ae_state_of(request, meta.ae_state, meta.frame_duration_ns)).ae_state;
-        if (!reported.empty() && !ae_step_is_legal(reported.back(), state, step, last_mode && *last_mode != step.mode)) legal = false;
+        request.ae_compensation_steps = step.compensation;
+        if (step.region != 0) request.ae_region = {step.region, step.region, 2000, 2000, 500};
+        const auto state = result_of(meta, request, true, false, false, planner.ae_state_of(request, meta)).ae_state;
+        if (last_compensation && *last_compensation != step.compensation) since_change = 0;
+        else ++since_change;
+        if (!reported.empty() &&
+            !ae_step_is_legal(reported.back(), state, step, last_mode && *last_mode != step.mode, since_change < ControlPlanner::compensation_results_limit))
+            legal = false;
         last_mode = step.mode;
+        last_compensation = step.compensation;
         reported.push_back(state);
         return state;
     }
@@ -1396,7 +1771,147 @@ struct AeRun {
     }
 };
 
-using States = std::vector<std::uint32_t>;
+// The exposure of a fake host that says it searches: each result reads what `readings` says, in turn, then the last of them.
+struct Reading {
+    std::uint64_t exposure_ns;
+    std::uint32_t iso;
+};
+
+// The results after the trigger's own (which reads the first reading) until the sequence ends, the trigger's counted: 1 is
+// the trigger's result alone, 0 when it has not ended in `give_up` results.
+unsigned precapture_results(const std::vector<Reading>& readings, bool lock = false, unsigned give_up = 100)
+{
+    AeRun run;
+    std::uint64_t sequence = 0;
+    for (unsigned index = 0; index < give_up; ++index) {
+        const Reading reading = readings[std::min<std::size_t>(index, readings.size() - 1)];
+        AeStep step{av::ae_state_searching, index == 0 ? av::ae_trigger_start : av::ae_trigger_idle, lock};
+        step.exposure_ns = reading.exposure_ns;
+        step.iso = reading.iso;
+        step.sequence = ++sequence;
+        const auto state = run.next(step);
+        require(run.legal, "by the table");
+        if (state != av::ae_state_precapture) {
+            require(state == (lock ? av::ae_state_locked : av::ae_state_converged), "ended with CONVERGED, or LOCKED");
+            require(run.next({av::ae_state_searching, av::ae_trigger_idle, lock}) != av::ae_state_precapture && run.legal,
+                    "and no PRECAPTURE follows");
+            return index + 1;
+        }
+    }
+    return 0;
+}
+
+void check_the_precapture_ends_when_the_exposure_stops()
+{
+    constexpr auto searching = av::ae_state_searching, converged = av::ae_state_converged, locked = av::ae_state_locked,
+                   precapture = av::ae_state_precapture;
+    constexpr auto idle = av::ae_trigger_idle, start = av::ae_trigger_start;
+    const Reading a{10'000'000, 100}, b{10'000'000, 140}, c{10'000'000, 200}, d{10'000'000, 400};
+    const unsigned at_limit = 16; // 15 results after the trigger's make half a second of 33333333 ns frames
+
+    require(precapture_results({a}) == 4, "a steady exposure: the trigger's result and three more, 100 ms of one reading");
+    {
+        AeRun run;
+        const auto next = [&](std::uint32_t host, std::uint64_t sequence, std::uint8_t trigger = av::ae_trigger_idle) {
+            AeStep step{host, trigger};
+            step.exposure_ns = a.exposure_ns;
+            step.iso = a.iso;
+            step.sequence = sequence;
+            run.next(step);
+            return run.planner.precapture_end() == nullptr ? std::string_view{} : std::string_view{run.planner.precapture_end()};
+        };
+        require(next(searching, 1, start).empty() && next(searching, 2).empty(), "a sequence under way has not ended");
+        require(next(searching, 3).empty() && next(searching, 4) == "steady" && run.planner.precapture_results() == 3,
+                "what the HAL logs: how it ended");
+        require(next(searching, 5).empty(), "with the result that ends it and no other");
+        require(next(searching, 6, start).empty() && next(converged, 7) == "settled", "the host's own end");
+        std::uint64_t sequence = 8;
+        next(searching, sequence, start);
+        std::string_view end;
+        while (end.empty() && sequence < 100) {
+            AeStep step{searching};
+            step.sequence = ++sequence;
+            run.next(step);
+            if (run.planner.precapture_end() != nullptr) end = run.planner.precapture_end();
+        }
+        require(end == "limit", "no readings: the limit");
+    }
+    require(precapture_results({a, b, c, c, c, c}) == 6, "settles fast: 100 ms of one exposure ends it");
+    require(precapture_results({a, b, c, d, a, b, c, d, d, d, d}) == 11, "settles slowly: it waits out every change");
+    require(precapture_results({a, a, b, b, b}) == 6, "a jump during the hold: two alike, then the jump starts again");
+    require(precapture_results({a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b}) == at_limit,
+            "never settles: the limit ends it");
+    // A ramp of two percent a record stays within three of the record before and not of the run's first.
+    std::vector<Reading> creeping;
+    for (unsigned index = 0; index < 40; ++index) creeping.push_back({10'000'000, std::uint32_t(100.0 * std::pow(1.02, index))});
+    require(precapture_results(creeping) == at_limit, "a ramp that creeps along is not steady");
+    std::vector<Reading> times;
+    for (unsigned index = 0; index < 40; ++index) times.push_back({10'000'000 + index * 500'000ULL, 100});
+    require(precapture_results(times) == at_limit, "nor is one of the time alone");
+    require(precapture_results({{10'000'000, 100}, {10'100'000, 101}, {10'100'000, 99}}) == 4, "a reading that wanders a percent is the same");
+    require(precapture_results({{0, 0}}) == at_limit, "a host without readings: the limit ends it");
+    require(precapture_results({{0, 100}}) == at_limit && precapture_results({{10'000'000, 0}}) == at_limit,
+            "and one that reads only a part");
+    require(precapture_results({a, a, {0, 0}, a, a, a}) == 7, "a record without readings ends the run");
+
+    // Under a lock the host's own LOCKED (or the limit) ends it, not the readings.
+    require(precapture_results({a}, true) == at_limit, "a lock the host has not made is not stood for by the readings");
+    AeRun host_locks;
+    const auto reading = [](std::uint32_t host, bool lock, std::uint64_t sequence, std::uint8_t trigger = av::ae_trigger_idle) {
+        AeStep step{host, trigger, lock};
+        step.exposure_ns = 10'000'000;
+        step.iso = 100;
+        step.sequence = sequence;
+        return step;
+    };
+    require(host_locks.run({reading(searching, true, 1, start), reading(searching, true, 2), reading(searching, true, 3),
+                            reading(searching, true, 4), reading(locked, true, 5)}) ==
+                States({precapture, precapture, precapture, precapture, locked}) && host_locks.legal,
+            "an AE lock during the sequence waits for the host's LOCKED");
+
+    // The records before the trigger are not the sequence's.
+    AeRun before;
+    before.run({reading(converged, false, 1), reading(converged, false, 2), reading(converged, false, 3)});
+    require(before.next(reading(searching, false, 4, start)) == precapture && before.next(reading(searching, false, 5)) == precapture &&
+                before.next(reading(searching, false, 6)) == precapture && before.next(reading(searching, false, 7)) == converged,
+            "100 ms from the trigger on, whatever was read before it");
+
+    // A record counts once, however many results it is of, and a still's record is of its own exposure.
+    AeRun same;
+    same.next(reading(searching, false, 1, start));
+    for (int index = 0; index < 5; ++index) require(same.next(reading(searching, false, 1)) == precapture, "one record counts once");
+    require(same.next(reading(searching, false, 2)) == precapture && same.next(reading(searching, false, 3)) == precapture &&
+                same.next(reading(searching, false, 4)) == converged,
+            "three more records end it, whose time is counted once each");
+    AeRun still;
+    still.next(reading(searching, false, 1, start));
+    auto photo = reading(searching, false, 2);
+    photo.exposure_ns = 40'000'000;
+    photo.flags = abi::frame_flag::still;
+    require(still.next(photo) == precapture, "a still's exposure is not the preview's");
+    require(still.next(reading(searching, false, 3)) == precapture && still.next(reading(searching, false, 4)) == precapture &&
+                still.next(reading(searching, false, 5)) == converged,
+            "and does not end the run of the preview's records");
+
+    // A write that moves the exposure: the records after it are of the old one, or of a device that has not begun to move.
+    for (int write = 0; write < 3; ++write) {
+        AeRun run;
+        std::uint64_t sequence = 0;
+        // Before the trigger: a lock on and held by the host for the release, an automatic exposure for the others.
+        run.next(write == 2 ? reading(locked, true, ++sequence) : reading(converged, false, ++sequence));
+        const auto changed = [&](std::uint8_t trigger) {
+            auto one = reading(searching, false, ++sequence, trigger);
+            if (write == 0) one.compensation = 3;
+            if (write == 1) one.region = 100;
+            return one;
+        };
+        unsigned results = 1;
+        while (run.next(changed(results == 1 ? start : idle)) == precapture && results < 50) ++results;
+        require(results == SteadyExposure::results_after_a_write + 4,
+                "a change of the compensation, of the metering region or the release of a lock passes the old records over");
+        require(run.legal, "by the table");
+    }
+}
 
 // Android's AE state table has no way from PRECAPTURE to SEARCHING, INACTIVE or (the lock off) LOCKED, none from LOCKED to
 // PRECAPTURE, and the host knows nothing of the trigger: the results keep saying PRECAPTURE until the host settles, and a
@@ -1431,8 +1946,11 @@ void check_the_ae_states_follow_the_table()
         AeRun run;
         run.run({{searching, start}, {searching}, {searching}, {searching, start}});
         require(run.reported == States({precapture, precapture, precapture, precapture}) && run.legal, "a trigger while PRECAPTURE stays PRECAPTURE");
-        for (int index = 0; index < 50; ++index) run.next({searching});
-        require(run.reported.back() == precapture, "and the wait starts over (50 frames after the second trigger is 1.7 s)");
+        for (int index = 0; index < 8; ++index) run.next({searching});
+        require(run.reported.back() == precapture, "and the wait starts over");
+        run.next({searching, start});
+        for (int index = 0; index < 10; ++index) run.next({searching});
+        require(run.reported.back() == precapture, "with a full wait after each (11 results here, over the limit with the 12 before)");
     }
     {
         // A lock held: a trigger is ignored (LOCKED stays), whether the lock arrives with it or before.
@@ -1445,11 +1963,87 @@ void check_the_ae_states_follow_the_table()
                 "a cancel while locked is ignored, and the unlock follows the host");
     }
     {
+        // A compensation changed under a lock that holds moves the locked exposure: the results say what the host does (SEARCHING
+        // while it moves) until the host has settled again, the third LOCKED in a row after a SEARCHING, and the lock that stays
+        // is LOCKED from then on. A compensation that does not change leaves the lock alone.
+        const auto under_lock = [](std::uint32_t host, std::int32_t compensation, std::uint64_t frame_ns = 33'333'333) {
+            return AeStep{host, idle, true, av::ae_on, frame_ns, compensation};
+        };
+        AeRun run;
+        require(run.run({{converged}, {locked, idle, true}, {searching, idle, true}, {locked, idle, true}}) ==
+                    States({converged, locked, locked, locked}) && run.legal,
+                "a lock that holds, with the same compensation, stays LOCKED");
+        AeRun moved;
+        require(moved.run({{converged}, {locked, idle, true}, under_lock(searching, 3), under_lock(searching, 3), under_lock(locked, 3), under_lock(locked, 3),
+                           under_lock(locked, 3), under_lock(searching, 3), under_lock(locked, 3)}) ==
+                    States({converged, locked, searching, searching, locked, locked, locked, locked, locked}) && moved.legal,
+                "a compensation changed under the lock is SEARCHING until the host's exposure is settled, then LOCKED, which stays");
+        AeRun again;
+        again.run({{converged}, {locked, idle, true}, under_lock(searching, -3), under_lock(locked, -3), under_lock(locked, -3), under_lock(locked, -3)});
+        require(again.next(under_lock(searching, -3)) == locked && again.next(under_lock(searching, -6)) == searching && again.legal,
+                "and so is the next change");
+        // The LOCKED of before the change is no confirmation of it: the results of frames that the host had not changed for, and a
+        // still taken before it, say LOCKED, and the host's SEARCHING that follows is told.
+        AeRun stale;
+        require(stale.run({{converged}, {locked, idle, true}, under_lock(locked, 3), under_lock(locked, 3), under_lock(locked, 3), under_lock(searching, 3),
+                           under_lock(searching, 3), under_lock(locked, 3), under_lock(searching, 3), under_lock(locked, 3), under_lock(locked, 3),
+                           under_lock(locked, 3), under_lock(searching, 3)}) ==
+                    States({converged, locked, locked, locked, locked, searching, searching, locked, searching, locked, locked, locked, locked}) &&
+                    stale.legal,
+                "a LOCKED of before the change, even three, or a lone one between SEARCHING results, does not hold the lock again");
+        AeRun flicker;
+        require(flicker.run({{converged}, {locked, idle, true}, under_lock(searching, 3), under_lock(locked, 3), under_lock(searching, 3), under_lock(locked, 3),
+                             under_lock(searching, 3), under_lock(locked, 3), under_lock(searching, 3)}) ==
+                    States({converged, locked, searching, locked, searching, locked, searching, locked, searching}) && flicker.legal,
+                "LOCKED results that are not in a row confirm nothing");
+        // A request that lets the lock go ends the wait: the lock asked for again is held as a lock is.
+        AeRun released;
+        require(released.run({{converged}, {locked, idle, true}, under_lock(searching, 3), {converged, idle, false, av::ae_on, 33'333'333, 3},
+                              under_lock(locked, 3), under_lock(searching, 3)}) ==
+                    States({converged, locked, searching, converged, locked, locked}) && released.legal,
+                "a lock that was let go of is no wait for the compensation of before");
+        const auto after_quiet_results = [&](unsigned results, std::uint64_t frame_ns) {
+            AeRun quiet;
+            quiet.run({{converged}, {locked, idle, true}});
+            for (unsigned count = 0; count < results; ++count) (void)quiet.next(under_lock(locked, 3, frame_ns));
+            const auto state = quiet.next(under_lock(searching, 3, frame_ns));
+            return quiet.legal ? state : 0u;
+        };
+        // The bound of the results is their number at a high rate (10 ms frames) and the time of their frames at 30 a second (two
+        // seconds: 61 results).
+        require(after_quiet_results(ControlPlanner::compensation_results_limit - 2, 10'000'000) == searching,
+                "a host that says LOCKED, and then SEARCHING, is believed within the bound of the results");
+        require(after_quiet_results(ControlPlanner::compensation_results_limit, 10'000'000) == locked, "and after it the lock stays");
+        require(after_quiet_results(59, 33'333'333) == searching, "and within the bound of the time");
+        require(after_quiet_results(61, 33'333'333) == locked, "and after it the lock stays");
+        // The result that crosses the bound says what the host does, not the LOCKED before it.
+        require(after_quiet_results(60, 33'333'333) == searching, "the SEARCHING that ends the time is the host's own");
+        require(after_quiet_results(ControlPlanner::compensation_results_limit - 1, 10'000'000) == searching,
+                "and the one that ends the number of the results");
+        AeRun crossing;
+        require(crossing.run({{converged}, {locked, idle, true}, under_lock(locked, 3, 1'000'000'000), under_lock(searching, 3, 1'000'000'000),
+                              under_lock(searching, 3, 1'000'000'000), under_lock(locked, 3, 1'000'000'000), under_lock(searching, 3, 1'000'000'000)}) ==
+                    States({converged, locked, locked, searching, searching, locked, locked}) && crossing.legal,
+                "a slow frame: the first SEARCHING reaches two seconds, and the host's states are told until it locks again");
+        AeRun slow;
+        require(slow.run({{converged}, {locked, idle, true}, under_lock(locked, 3, 1'000'000'000), under_lock(locked, 3, 1'000'000'000), under_lock(searching, 3)}) ==
+                    States({converged, locked, locked, locked, locked}),
+                "a few slow frames are the bound in time");
+        AeRun host_stale;
+        require(host_stale.run({{converged}, {locked, idle, true}, {locked, idle, true, av::ae_on, 33'333'333, 3}}) == States({converged, locked, locked}),
+                "a host that says LOCKED for the change is believed");
+        host_stale.planner.reset();
+        require(host_stale.next({searching, idle, true, av::ae_on, 33'333'333, 6}) == searching, "a reset forgets the compensation of before");
+        require(host_stale.next({locked, idle, true, av::ae_on, 33'333'333, 6}) == locked && host_stale.next({searching, idle, true, av::ae_on, 33'333'333, 6}) == locked,
+                "and the wait for the host with it");
+    }
+    {
         // A lock that arrives during a sequence: the sequence is not left for SEARCHING; it ends with LOCKED.
         AeRun run;
-        require(run.run({{searching, start}, {searching, idle, true}, {searching, idle, true}, {converged, idle, true}, {searching, idle, true}, {searching}}) ==
-                    States({precapture, precapture, precapture, locked, locked, searching}) && run.legal,
-                "an AE lock during PRECAPTURE holds PRECAPTURE until the host settles, then LOCKED");
+        require(run.run({{searching, start}, {searching, idle, true}, {converged, idle, true}, {flash_required, idle, true}, {locked, idle, true},
+                         {searching, idle, true}, {searching}}) ==
+                    States({precapture, precapture, precapture, precapture, locked, locked, searching}) && run.legal,
+                "an AE lock during PRECAPTURE waits for the host's LOCKED: a CONVERGED of a frame before the lock is no answer");
         AeRun host_locks;
         require(host_locks.run({{searching, start}, {searching, idle, true}, {locked, idle, true}, {locked, idle, true}}) ==
                     States({precapture, precapture, locked, locked}) && host_locks.legal,
@@ -1460,10 +2054,10 @@ void check_the_ae_states_follow_the_table()
                 "a stale host LOCKED with the lock off does not end a sequence");
     }
     {
-        // A host that never settles: PRECAPTURE ends after the limit, with CONVERGED (LOCKED when the lock is on), and
-        // SEARCHING may follow CONVERGED. The limit is two seconds at any rate, and 90 results at a high one.
+        // A host that never settles and reads nothing: PRECAPTURE ends after the limit, with CONVERGED (LOCKED when the lock is
+        // on), and SEARCHING may follow CONVERGED. The limit is half a second at any rate, and 90 results at a high one.
         for (const bool lock : {false, true}) {
-            for (const std::uint64_t frame_ns : {100'000'000ULL, 33'333'333ULL, 66'666'667ULL, 11'111'111ULL}) {
+            for (const std::uint64_t frame_ns : {100'000'000ULL, 33'333'333ULL, 66'666'667ULL, 11'111'111ULL, 4'000'000ULL}) {
                 AeRun run;
                 run.next({searching, start, lock, av::ae_on, frame_ns});
                 std::uint64_t elapsed = 0;
@@ -1475,8 +2069,10 @@ void check_the_ae_states_follow_the_table()
                 }
                 const bool by_results = results - 1 >= ControlPlanner::precapture_results_limit && elapsed < ControlPlanner::precapture_limit_ns;
                 require(run.reported.back() == (lock ? locked : converged), "a host that never settles ends it with CONVERGED, or LOCKED");
-                require(elapsed >= ControlPlanner::precapture_limit_ns || by_results, "after the time or the results limit");
-                require(elapsed <= ControlPlanner::precapture_limit_ns + frame_ns, "in the limit's time, not in a number of frames");
+                require(elapsed + frame_ns > ControlPlanner::precapture_limit_ns + SteadyExposure::rounding_ns || by_results,
+                        "after the time or the results limit");
+                require(elapsed <= ControlPlanner::precapture_limit_ns + SteadyExposure::rounding_ns,
+                        "never longer than the limit, in time and not in a number of frames");
                 require(results - 1 <= ControlPlanner::precapture_results_limit, "and within the results CTS waits for");
                 run.next({searching, idle, lock, av::ae_on, frame_ns});
                 require(run.reported.back() == (lock ? locked : searching), "then the host's own state, but under a lock");
@@ -1485,18 +2081,18 @@ void check_the_ae_states_follow_the_table()
         }
         AeRun slow;
         slow.next({searching, start, false, av::ae_on, 100'000'000});
-        for (int index = 0; index < 18; ++index) slow.next({searching, idle, false, av::ae_on, 100'000'000});
-        require(slow.reported.back() == precapture, "at 10 a second the limit is 20 results, not 90");
+        for (int index = 0; index < 3; ++index) slow.next({searching, idle, false, av::ae_on, 100'000'000});
+        require(slow.reported.back() == precapture, "at 10 a second the limit is 5 results, not 90");
         slow.next({searching, idle, false, av::ae_on, 100'000'000});
-        require(slow.reported.back() == precapture, "19 later results");
+        require(slow.reported.back() == precapture, "4 later results");
         slow.next({searching, idle, false, av::ae_on, 100'000'000});
-        require(slow.reported.back() == converged, "and the 20th ends it");
+        require(slow.reported.back() == converged, "and the 5th ends it");
         AeRun unknown; // a frame whose time is not known counts as 30 a second
         unknown.next({searching, start, false, av::ae_on, 0});
-        for (int index = 0; index < 59; ++index) unknown.next({searching, idle, false, av::ae_on, 0});
-        require(unknown.reported.back() == precapture, "an unknown time is a thirtieth of a second (33333334 ns): 59 results are not 2 s");
+        for (int index = 0; index < 14; ++index) unknown.next({searching, idle, false, av::ae_on, 0});
+        require(unknown.reported.back() == precapture, "an unknown time is a thirtieth of a second (33333334 ns): 14 results are not 500 ms");
         unknown.next({searching, idle, false, av::ae_on, 0});
-        require(unknown.reported.back() == converged, "60 are");
+        require(unknown.reported.back() == converged, "15 are");
     }
     {
         // A cancel ends a sequence with INACTIVE, and what follows is the host's own.
@@ -1564,6 +2160,250 @@ void check_the_ae_states_follow_the_table()
         require(run.legal, "20000 results of requests that change, a step by a step: every step is in the table");
     }
 }
+// The values of one request are made once, however often the HAL asks: the Exif data of each JPEG and then the result.
+void check_the_values_of_a_request_are_made_once()
+{
+    ControlPlanner planner(lens_limits());
+    RequestValues values;
+    unsigned made = 0;
+    const auto ask = [&](const Request& request, const abi::Meta& meta) {
+        const auto& one = values.of([&] {
+            ++made;
+            return result_of(meta, request, true, planner.af_engaged(), planner.focus_locked(), planner.ae_state_of(request, meta),
+                             planner.af_state_of(request, meta));
+        });
+        return std::pair{one.ae_state, one.af_state};
+    };
+    const auto result = [&](const Request& request, const abi::Meta& meta) {
+        values.begin();
+        const auto first = ask(request, meta);
+        const auto second = ask(request, meta); // the result, after the Exif data
+        require(first == second, "the Exif data and the result say the same states");
+        return first;
+    };
+    abi::Meta meta{};
+    meta.ae_state = av::ae_state_searching;
+    meta.frame_duration_ns = 33'333'333;
+    meta.af_state = av::af_state_active_scan;
+    Request request;
+    request.af_mode = av::af_auto;
+    request.af_trigger = av::af_trigger_start;
+    request.ae_precapture_trigger = av::ae_trigger_start;
+    meta.sequence = 1;
+    require(result(request, meta) == std::pair{av::ae_state_precapture, av::af_state_active_scan}, "a trigger of both");
+    request.af_trigger = av::af_trigger_idle;
+    request.ae_precapture_trigger = av::ae_trigger_idle;
+    meta.sequence = 2;
+    meta.af_state = av::af_state_focused_locked;
+    require(result(request, meta).second == av::af_state_active_scan, "one rest frame of a JPEG's request does not confirm the lock");
+    meta.sequence = 3;
+    require(result(request, meta).second == av::af_state_focused_locked, "two do");
+    require(made == 3, "made once a request");
+    // A precapture that ends on a JPEG's request says so in both, with no SEARCHING after the PRECAPTURE.
+    meta.ae_state = av::ae_state_converged;
+    meta.sequence = 4;
+    request.ae_precapture_trigger = av::ae_trigger_start;
+    require(result(request, meta).first == av::ae_state_precapture, "PRECAPTURE at the trigger");
+    meta.sequence = 5;
+    request.ae_precapture_trigger = av::ae_trigger_idle;
+    require(result(request, meta).first == av::ae_state_converged, "and the end once");
+}
+
+// The ramps of the host's exposure that were recorded on a phone (2 to 3 stops in 1.90 and 2.65 s, at 30 and 60 frames a second),
+// and what stays put: the rule waits out every ramp, ends a quiet scene and a little noise, and not a lot of noise.
+void check_the_ramps_the_hosts_exposure_takes()
+{
+    struct Ramp {
+        double stops, seconds;
+    };
+    for (const Ramp ramp : {Ramp{2.0, 1.90}, Ramp{3.0, 2.65}, Ramp{2.0, 2.65}}) {
+        for (const unsigned fps : {30u, 60u}) {
+            for (const bool split : {false, true}) {
+                const std::uint64_t frame_ns = 1'000'000'000 / fps;
+                const unsigned frames = unsigned(std::llround(ramp.seconds * fps));
+                SteadyExposure steady;
+                unsigned at = 0;
+                for (unsigned index = 0; index <= frames + 2 * fps / 10 && !(index <= frames && steady.steady()); ++index, at = index) {
+                    const double stops = ramp.stops * std::min(1.0, double(index) / double(frames));
+                    abi::Meta meta{};
+                    meta.sequence = index + 1;
+                    meta.frame_duration_ns = frame_ns;
+                    // One axis, or the two parts each at half the rate: each stays within the few percent longer than the two.
+                    meta.exposure_ns = std::uint64_t(std::llround(10'000'000.0 * std::pow(2.0, split ? stops / 2 : 0.0)));
+                    meta.iso = std::uint32_t(std::llround(100.0 * std::pow(2.0, split ? stops / 2 : stops)));
+                    steady.note(meta);
+                    if (steady.steady() && index > frames) break;
+                }
+                require(at > frames, "the ramp is waited out");
+                require(steady.steady(), "and the exposure that follows it is steady");
+            }
+        }
+    }
+    // A creeping split ramp of 1.4 % a frame in each part is 2.8 % in the product: not one reading.
+    SteadyExposure creeping;
+    for (unsigned index = 0; index < 30; ++index) {
+        abi::Meta meta{};
+        meta.sequence = index + 1;
+        meta.frame_duration_ns = 33'333'333;
+        meta.exposure_ns = std::uint64_t(std::llround(10'000'000.0 * std::pow(1.014, index)));
+        meta.iso = std::uint32_t(std::llround(1000.0 * std::pow(1.014, index)));
+        creeping.note(meta);
+        require(!creeping.steady(), "a ramp of both parts is not steady");
+    }
+    // The time, not the records: 100 ms are four records at 30 a second and seven at 60. At five a second one frame is longer
+    // than that, and the run is still three records.
+    for (const unsigned fps : {30u, 60u, 15u, 5u}) {
+        SteadyExposure quiet;
+        unsigned records = 0;
+        while (!quiet.steady() && records < 50) {
+            abi::Meta meta{};
+            meta.sequence = ++records;
+            meta.frame_duration_ns = 1'000'000'000 / fps;
+            meta.exposure_ns = 10'000'000;
+            meta.iso = 100;
+            quiet.note(meta);
+        }
+        require(records == (fps == 60 ? 7 : fps == 30 ? 4 : 3), "a quiet scene is steady after 100 ms, and after three records");
+    }
+    // The time up and the sensitivity down by four percent leave their product where it was: not one reading.
+    SteadyExposure traded;
+    for (unsigned index = 0; index < 30; ++index) {
+        abi::Meta meta{};
+        meta.sequence = index + 1;
+        meta.frame_duration_ns = 33'333'333;
+        meta.exposure_ns = index % 2 ? 10'400'000 : 10'000'000;
+        meta.iso = index % 2 ? 96 : 100;
+        traded.note(meta);
+        require(!traded.steady(), "each part is compared");
+    }
+    // One part five percent off and the other half that the other way: their product is within the few percent.
+    for (const bool time_moves : {false, true}) {
+        SteadyExposure part;
+        for (unsigned index = 0; index < 30; ++index) {
+            abi::Meta meta{};
+            meta.sequence = index + 1;
+            meta.frame_duration_ns = 33'333'333;
+            meta.exposure_ns = index % 2 == 0 ? 10'000'000 : time_moves ? 10'500'000 : 9'750'000;
+            meta.iso = index % 2 == 0 ? 1000 : time_moves ? 975 : 1050;
+            part.note(meta);
+            require(!part.steady(), time_moves ? "the time is compared" : "the sensitivity is compared");
+        }
+    }
+    // Noise of less than a percent about the reading is the same exposure; a flicker of five percent is not.
+    for (const bool flicker : {false, true}) {
+        SteadyExposure jitter;
+        std::uint32_t seed = 12345;
+        const auto wander = [&](double value, unsigned index) {
+            seed = seed * 1103515245 + 12345;
+            const double share = flicker ? (index % 2 ? 0.05 : -0.05) : 0.007 * (double((seed >> 16) % 2001) / 1000.0 - 1.0);
+            return value * (1.0 + share);
+        };
+        unsigned records = 0;
+        while (!jitter.steady() && records < 100) {
+            abi::Meta meta{};
+            meta.sequence = ++records;
+            meta.frame_duration_ns = 33'333'333;
+            meta.exposure_ns = std::uint64_t(std::llround(wander(10'000'000.0, records)));
+            meta.iso = std::uint32_t(std::llround(wander(1000.0, records)));
+            jitter.note(meta);
+        }
+        require(flicker ? records == 100 : records == 4, "a little noise ends, a flicker does not");
+    }
+}
+
+// What the frames do not have yet: the records of an open camera, and of a change from a manual to an automatic exposure.
+void check_the_records_of_before_are_passed_over()
+{
+    constexpr auto precapture = av::ae_state_precapture, converged = av::ae_state_converged, searching = av::ae_state_searching;
+    constexpr auto start = av::ae_trigger_start, idle = av::ae_trigger_idle;
+    const auto step = [](std::uint64_t sequence, std::uint8_t trigger, std::uint64_t frame_ns = 33'333'333) {
+        AeStep one{av::ae_state_searching, trigger};
+        one.frame_ns = frame_ns;
+        one.exposure_ns = 10'000'000;
+        one.iso = 100;
+        one.sequence = sequence;
+        return one;
+    };
+    // The results from the trigger's own on until the sequence ends.
+    const auto results = [&](AeRun& run, std::uint64_t& sequence, std::uint64_t frame_ns = 33'333'333) {
+        unsigned count = 1;
+        while (run.next(step(++sequence, count == 1 ? start : idle, frame_ns)) == precapture && count < 60) ++count;
+        return count;
+    };
+    std::uint64_t sequence = 0;
+    AeRun open(true);
+    require(results(open, sequence) == 10, "after an open: six records passed over, and 100 ms of the next ones");
+    open.planner.reset();
+    open.reported.clear();
+    require(results(open, sequence) == 10, "and after a reset");
+
+    AeRun manual;
+    for (unsigned index = 0; index < 8; ++index) {
+        auto one = step(++sequence, idle);
+        one.mode = av::ae_off;
+        manual.next(one);
+    }
+    manual.reported.clear();
+    require(results(manual, sequence) == 10, "the manual exposure's records are no evidence of the automatic one");
+    AeRun automatic;
+    require(results(automatic, sequence) == 4, "a camera that was automatic waits for none of them");
+
+    AeRun fast(true);
+    require(results(fast, sequence, 16'666'667) == 19, "at 60 frames a second the 200 ms are twelve records");
+
+    // A record that is counted once, and a still's, are none of the six.
+    // At 15 frames a second six records are longer than 200 ms, and both are passed over.
+    SteadyExposure slow;
+    slow.pass_over();
+    unsigned records = 0;
+    while (!slow.steady() && records < 50) {
+        abi::Meta meta{};
+        meta.sequence = ++records;
+        meta.frame_duration_ns = 66'666'666;
+        meta.exposure_ns = 10'000'000;
+        meta.iso = 100;
+        slow.note(meta);
+    }
+    require(records == 9, "six records, and then a run of three");
+
+    AeRun repeated(true);
+    repeated.next(step(1, start));
+    for (int index = 0; index < 3; ++index) repeated.next(step(1, idle)); // (the limit counts each of these results too)
+    AeStep still = step(2, idle);
+    still.flags = abi::frame_flag::still;
+    repeated.next(still);
+    repeated.next(step(3, idle));
+    repeated.next(step(4, idle));
+    repeated.next(step(5, idle));
+    repeated.next(step(6, idle));
+    repeated.next(step(7, idle));
+    require(repeated.next(step(8, idle)) == precapture && repeated.next(step(9, idle)) == precapture,
+            "the records 1 and 3 to 7 are the six, and 8 and 9 begin the run");
+    require(repeated.next(step(10, idle)) == precapture && repeated.next(step(11, idle)) == converged, "which ends 100 ms later");
+
+    // A second trigger counts its 100 ms from its own request.
+    AeRun again;
+    again.next(step(100, start));
+    again.next(step(101, idle));
+    again.next(step(102, idle));
+    require(again.next(step(103, start)) == precapture && again.next(step(104, idle)) == precapture &&
+                again.next(step(105, idle)) == precapture && again.next(step(106, idle)) == converged,
+            "the run starts over with the trigger");
+    require(searching != converged, "searching is the host's");
+
+    // A long exposure is a long frame: it is the limit, in one result.
+    for (const std::uint64_t frame_ns : {0ULL, 33'333'333ULL}) {
+        AeRun slow;
+        AeStep one{av::ae_state_searching, start};
+        one.frame_ns = frame_ns;
+        one.exposure_ns = 500'000'000;
+        require(slow.next(one) == precapture, "at the trigger");
+        one.trigger = idle;
+        require(slow.next(one) == converged && std::string_view{slow.planner.precapture_end()} == "limit",
+                "a frame of 500 ms ends the wait at once");
+    }
+}
+
 } // namespace
 
 int main()
@@ -1591,7 +2431,12 @@ int main()
     check_the_ae_mode_decides_the_flash();
     check_a_trigger_of_a_continuous_mode_locks_as_android_says();
     check_focus_lock_follows_the_trigger();
+    check_the_focus_waits_for_the_hosts_scan();
     check_the_ae_states_follow_the_table();
+    check_the_precapture_ends_when_the_exposure_stops();
+    check_the_values_of_a_request_are_made_once();
+    check_the_ramps_the_hosts_exposure_takes();
+    check_the_records_of_before_are_passed_over();
     check_regions();
     check_results();
     check_exif();

@@ -251,7 +251,8 @@ time zone index is data the system accepts, and every locale of the
 languages is compiled. Each program the desktop's session and launchers run is
 an executable file, the Flathub remote is Flatpak's own definition with
 Flathub's address and key, and each font file has the glyphs of its script
-(its character map is read).
+(its character map is read). Each layer that the Vulkan Loader settings turn
+off is the one its manifest in the image names.
 
 - **Devices.** The system image is `ubd0` and the data disk `ubd1`.
 - **Storage.** The EROFS root stays read-only. The data disk is a raw GPT disk
@@ -533,6 +534,23 @@ Gamescope's WSI layer off for Steam's own UI processes (`steam`,
 `ENABLE_GAMESCOPE_WSI=1` for launched games; the Steam launcher copies it to
 `~/.config/vulkan/loader_settings.d`, which Steam's runtime shares, replacing
 a copy there only when its text is one an image shipped.
+
+## Battery
+
+The app feeds the device's battery to [`battery/`](battery), which the builder
+root compiles into `kernarium-battery`. It owns `org.freedesktop.UPower` in
+place of UPower's own daemon, and UPower's clients (seen: `upower`, KDE's Solid
+and SDL) read the battery there; Steam's interface and a Plasma session have not
+been checked with it. `kernarium-battery.socket` listens on vsock port 5559 and
+serves the host CID only; the socket and the bus each start the service, nothing
+enables it, and it sleeps until the host or a client speaks. It runs as its own
+unprivileged user.
+
+The host sends the level and the charge on connecting and at each change, in
+the frame [`battery_state.hpp`](battery/battery_state.hpp) reads. While no host
+is connected there is no battery. Nothing in the image is set to act on a low
+battery: the service answers `Ignore` as UPower's critical action, and
+`/etc/xdg/powerdevilrc` turns PowerDevil's off.
 
 ## Video decode
 

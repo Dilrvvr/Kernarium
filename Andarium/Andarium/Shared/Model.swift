@@ -391,6 +391,9 @@ final class AppModel {
     @ObservationIgnored var turnPresenter = AndroidTurnPresenter()
     /// The turn the views draw, as the presenter has it; written only where it changes.
     var shownAndroidTurn = AndroidTurn.upright
+    /// Where the cards over Android's picture are, in the window's coordinates, as `SessionNoticesOverlay` lays
+    /// them out; it means something only while one is up (`noticesShowing`).
+    var cardsFrame = CGRect.zero
     /// The guest follows the device's orientation, as iOS reports it: the device
     /// is an iPhone, whose interface stays portrait while the guest turns with
     /// the device, or the launch states it (a Mac test). Where the interface
@@ -1821,6 +1824,9 @@ final class AppModel {
             case .jit: offersJit
             case .updateNotice: offersUpdateNotice
             case .hostSpeech: offersHostSpeech
+            case .faceID: offersFaceID
+            case .wideColor: wideColourOffered
+            case .keyBar: keyBarApplies
             }
         }
     }
