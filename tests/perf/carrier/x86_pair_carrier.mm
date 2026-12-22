@@ -153,14 +153,19 @@ void start(MTKView* view) {
     const int charge = chargePercent();
     say([NSString stringWithFormat:@"X86PAIR:device thermal=%@ charge=%d", thermalName(), charge]);
     UIApplication.sharedApplication.idleTimerDisabled = YES;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    // The run keeps its thread for the guest's life and reaches the main queue
+    // while it starts. A thread made here, not a queue's worker, inherits the
+    // main thread's SIGALRM block, which the loader set before main.
+    NSThread* worker = [[NSThread alloc] initWithBlock:^{
       if (thermal >= NSProcessInfoThermalStateSerious)
           refuse(@"thermal");
       else if (charge >= 0 && charge < 20)
           refuse(@"charge");
       else
           boot(view);
-    });
+    }];
+    worker.name = @"uml-launcher";
+    [worker start];
 }
 
 } // namespace
