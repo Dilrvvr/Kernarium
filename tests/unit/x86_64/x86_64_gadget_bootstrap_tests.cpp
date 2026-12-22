@@ -5587,6 +5587,47 @@ void execute_compat32_enter_frames()
 		"compat32 nested ENTER did not set EBP and ESP");
 }
 
+/* With the address-size prefix a repeated compare takes SI, DI and CX alone
+ * and still tells REPE from REPNE: CX is stored back between elements without
+ * losing the prefix. */
+void execute_compat32_address16_repeated_compares() {
+    using namespace uml::cpu::x86_64;
+    struct Case {
+        const char* what;
+        std::uint8_t repeat;
+        std::uint8_t opcode;
+        std::uint32_t accumulator;
+        std::uint32_t esi;
+        std::uint32_t edi;
+        std::uint32_t ecx;
+    };
+    const Case cases[] = {
+        {"REPE CMPSB", 0xf3, 0xa6, 0, 0x12344006, 0x56785006, 0x9abc000a},
+        {"REPE CMPSD", 0xf3, 0xa7, 0, 0x12344008, 0x56785008, 0x9abc000e},
+        {"REPE SCASB", 0xf3, 0xae, 0x41, 0x12344000, 0x56785006, 0x9abc000a},
+        {"REPNE SCASB", 0xf2, 0xae, 0, 0x12344000, 0x56785006, 0x9abc000a},
+    };
+    for (const Case& one : cases) {
+        TestMemory memory{0, 32768};
+        memory.load(0, {0x67, one.repeat, one.opcode});
+        memory.load(0x4000, {0x41, 0x41, 0x41, 0x41, 0x41, 0xee, 0x41, 0x42});
+        memory.load(0x5000, {0x41, 0x41, 0x41, 0x41, 0x41, 0x00, 0x41, 0x42});
+        CpuState cpu{};
+        cpu.execution_mode = ExecutionMode::compat32;
+        cpu.gpr(Register::rax) = one.accumulator;
+        cpu.gpr(Register::rsi) = 0x12344000;
+        cpu.gpr(Register::rdi) = 0x56785000;
+        cpu.gpr(Register::rcx) = 0x9abc0010;
+        const auto built =
+            require_built(gadgets::build(memory, 0, ExecutionMode::compat32, 1), one.what);
+        const auto result = gadgets::execute(built.program, cpu, memory, 1);
+        require(result.retired_instructions == 1 && cpu.rip == 3 &&
+                cpu.gpr(Register::rsi) == one.esi && cpu.gpr(Register::rdi) == one.edi &&
+                cpu.gpr(Register::rcx) == one.ecx,
+            one.what);
+    }
+}
+
 void execute_compat32_pushfd_popfd()
 {
 	using namespace uml::cpu::x86_64;
@@ -13486,6 +13527,7 @@ int main(int argc, char **argv)
 	execute_compat32_stack_and_int80();
 	execute_compat32_pushfd_popfd();
 	execute_compat32_enter_frames();
+    execute_compat32_address16_repeated_compares();
 	execute_compat32_legacy_segment_stack();
 	a_compat32_pop_through_fs_leaves_esp_for_the_exact_check();
 	execute_long64_interrupt_return_stack_switch();
