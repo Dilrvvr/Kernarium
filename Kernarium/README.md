@@ -151,7 +151,7 @@ sparse ext4 overlay (`kernarium-overlay.ext4`) on `ubd1` and switches root into
 `/sbin/init` (`graphical.target`).
 
 A run on the x86-64 JIT keeps its translations across app starts when the boot
-request states an absolute folder and a 32-byte key (runtime API 71,
+request states an absolute folder and a 32-byte key (runtime API 72,
 `x86_translation_directory` and `x86_translation_key`). The application owns
 both: it keeps the folder out of backups and the key in storage only it reads,
 and deletes them with the data they came from. The files are a cache, and a

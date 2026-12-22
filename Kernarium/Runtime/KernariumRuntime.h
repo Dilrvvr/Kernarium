@@ -23,10 +23,10 @@
  * KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC to the Android host options; 68
  * adds android_language at the end of the boot request; 69 adds
  * KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR to the Android host options;
- * 70 adds settle_for_termination at the end of the table; 71 adds
+ * 70 adds settle_for_termination at the end of the table; 72 adds
  * x86_translation_directory and x86_translation_key at the end of the boot
  * request, and the file a run that opened the folder leaves there. */
-#define KERNARIUM_RUNTIME_API_VERSION 71U
+#define KERNARIUM_RUNTIME_API_VERSION 72U
 
 /* The size of kernarium_runtime_boot.x86_translation_key. */
 #define KERNARIUM_RUNTIME_TRANSLATION_KEY_BYTES 32U
@@ -362,7 +362,7 @@ enum {
  * nothing, and the guest's devices and kernel command line are exactly what they
  * were without the field.
  *
- * x86_translation_directory and x86_translation_key (runtime API 71) keep the
+ * x86_translation_directory and x86_translation_key (runtime API 72) keep the
  * x86-64 JIT's finished translations in files across app starts: an absolute
  * folder that the runtime may create, and the
  * KERNARIUM_RUNTIME_TRANSLATION_KEY_BYTES bytes of a key that only the

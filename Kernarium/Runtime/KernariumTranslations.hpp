@@ -21,7 +21,7 @@
 namespace kernarium::translations {
 
 /* The folder and key a run keeps the x86-64 JIT's translations with across
- * app starts (runtime API 71). The emulator takes the key over a descriptor
+ * app starts (runtime API 72). The emulator takes the key over a descriptor
  * (darwin/cpu/x86_64/jit/README.md, "Translated code store"), so it is in no
  * argument, variable or file, and the runtime holds no copy of it once the
  * request is read. What is not valid is dropped with a line: the folder never

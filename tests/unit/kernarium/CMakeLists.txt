@@ -275,7 +275,7 @@ uml_add_unit_test(NAME kernarium-guest-language
 )
 
 # The folder and key an x86-64 JIT run keeps its translations with across app
-# starts (runtime API 71): what a request states, what is dropped, and the
+# starts (runtime API 72): what a request states, what is dropped, and the
 # descriptor the emulator reads the key from.
 add_executable(uml_kernarium_translations_tests translations_tests.cpp)
 target_include_directories(
