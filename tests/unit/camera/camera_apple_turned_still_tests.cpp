@@ -581,11 +581,41 @@ void aBt709PhotoKeepsItsColours()
             "the colour is the one the photo states");
 }
 
+// A photo whose planes hold less than its sides is refused before an encoder is asked for: none of it needs the hardware.
+void aPhotoWithShortPlanesIsRefused()
+{
+    std::vector<std::uint8_t> luma(kWidth * kHeight, 128), chroma(kWidth * kHeight / 2, 128);
+    const auto handMade = [&](std::size_t lumaRows, std::size_t lumaStride, std::size_t chromaRows, std::size_t chromaStride) {
+        void* planes[] = {luma.data(), chroma.data()};
+        std::size_t widths[] = {kWidth, kWidth / 2}, heights[] = {lumaRows, chromaRows}, strides[] = {lumaStride, chromaStride};
+        Owned<CVPixelBufferRef> buffer;
+        require(CVPixelBufferCreateWithPlanarBytes(nullptr, kWidth, kHeight, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, nullptr, 0, 2,
+                                                   planes, widths, heights, strides, nullptr, nullptr, nullptr, buffer.put()) == kCVReturnSuccess,
+                "a pixel buffer over given planes");
+        return buffer;
+    };
+    const struct {
+        const char* what;
+        std::size_t lumaRows, lumaStride, chromaRows, chromaStride;
+    } shorts[] = {{"a short luma plane", kHeight - 2, kWidth, kHeight / 2, kWidth},
+                  {"a short luma row", kHeight, kWidth - 2, kHeight / 2, kWidth},
+                  {"a short chroma plane", kHeight, kWidth, kHeight / 2 - 1, kWidth},
+                  {"a short chroma row", kHeight, kWidth, kHeight / 2, kWidth - 2}};
+    for (const auto& planes : shorts) {
+        const auto buffer = handMade(planes.lumaRows, planes.lumaStride, planes.chromaRows, planes.chromaStride);
+        require(turnedStillOf(buffer.get(), 90, 0, true).failure == TurnedStillFailure::unsupportedFormat, planes.what);
+    }
+    // Planes of the sides' size are read: the photo is encoded, or refused for want of an encoder.
+    const auto whole = handMade(kHeight, kWidth, kHeight / 2, kWidth);
+    require(turnedStillOf(whole.get(), 90, 0, true).failure != TurnedStillFailure::unsupportedFormat, "whole planes are taken");
+}
+
 } // namespace
 
 int main()
 {
     aPhotoThatCannotBeTurnedIsRefused();
+    aPhotoWithShortPlanesIsRefused();
     const auto hardware = uml::testing::takeVideoHardwareLock();
     const uml::testing::DiscoverySettledAtExit discoverySettled;
     if (!hasHardwareJpeg()) {

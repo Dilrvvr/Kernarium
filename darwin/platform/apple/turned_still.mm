@@ -198,6 +198,11 @@ TurnedStill encodedStillOf(CVPixelBufferRef photo, const StillEncoding& how)
     if (CVPixelBufferGetPixelFormatType(photo) != kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ||
         CVPixelBufferGetPlaneCount(photo) != 2 || width == 0 || height == 0 || ((width | height) & 1) != 0 || width > 0xffff || height > 0xffff)
         return fail(TurnedStillFailure::unsupportedFormat);
+    // A buffer may state planes smaller than its sides: nothing is read past one.
+    const auto planeHolds = [&](std::size_t plane, std::size_t rows) {
+        return CVPixelBufferGetHeightOfPlane(photo, plane) >= rows && CVPixelBufferGetBytesPerRowOfPlane(photo, plane) >= width;
+    };
+    if (!planeHolds(0, height) || !planeHolds(1, height / 2)) return fail(TurnedStillFailure::unsupportedFormat);
     const std::size_t outWidth = how.width != 0 ? how.width : width;
     const std::size_t outHeight = how.height != 0 ? how.height : height;
     if (((outWidth | outHeight) & 1) != 0 || outWidth > 0xffff || outHeight > 0xffff) return fail(TurnedStillFailure::unsupportedFormat);
@@ -236,7 +241,8 @@ TurnedStill encodedStillOf(CVPixelBufferRef photo, const StillEncoding& how)
     if (!frame || frame->planeCount() < 2) return fail(TurnedStillFailure::noEncoder);
     {
         const PixelLock lock(photo);
-        if (!lock.ok()) return fail(TurnedStillFailure::noPixels);
+        if (!lock.ok() || CVPixelBufferGetBaseAddressOfPlane(photo, 0) == nullptr || CVPixelBufferGetBaseAddressOfPlane(photo, 1) == nullptr)
+            return fail(TurnedStillFailure::noPixels);
         auto luma = frame->plane(0);
         auto chroma = frame->plane(1);
         if (frame->stride(0) < outWidth || frame->rows(0) < outHeight || frame->stride(1) < outWidth || frame->rows(1) < outHeight / 2 ||

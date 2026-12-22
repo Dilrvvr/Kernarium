@@ -67,9 +67,9 @@ struct StillEncoding {
     bool convertBt709 {};        // BT.709 samples are converted to BT.601, which the file states
 };
 
-// Encodes `photo` (full-range 4:2:0 in two planes, even sides) as `how` says, under the rules of turnedStillOf but for
-// what `how` adds. A stabilized capture's photo is scaled by vImage straight into the encoder's frame; turned as well, it
-// is scaled into a scratch of the size asked first.
+// Encodes `photo` (full-range 4:2:0 in two planes, even sides, each plane no smaller than those sides) as `how` says,
+// under the rules of turnedStillOf but for what `how` adds. A stabilized capture's photo is scaled by vImage straight
+// into the encoder's frame; turned as well, it is scaled into a scratch of the size asked first.
 [[nodiscard]] TurnedStill encodedStillOf(CVPixelBufferRef photo, const StillEncoding& how);
 
 // Turns `photo` (full-range 4:2:0 in two planes, with BT.601 or no matrix stated) half around and encodes it at `jpegQuality`
