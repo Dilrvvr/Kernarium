@@ -5792,6 +5792,54 @@ void a_compat32_pop_through_fs_leaves_esp_for_the_exact_check()
 	}
 }
 
+/* A bit string's register offset moves the unit the instruction accesses, and
+ * the segment limit applies to that unit, not to the operand the instruction
+ * names (SDM vol. 2, BT, BTS). */
+void a_compat32_bit_string_through_fs_is_checked_at_its_unit() {
+    using namespace uml::cpu::x86_64;
+    struct Case {
+        const char* what;
+        std::array<std::uint8_t, 8> code;
+        std::uint8_t length;
+        std::uint32_t offset; // the bit offset in EAX
+        std::uint32_t linear; // the unit written, or 0 for #GP(0)
+    };
+    const Case cases[] = {
+        {"BTS past the limit", {0x64, 0x0f, 0xab, 0x05, 0, 0, 0, 0}, 8, 0x8000, 0},
+        {"BTS back inside the limit", {0x64, 0x0f, 0xab, 0x05, 0, 0x12, 0, 0}, 8, 0xffff'e000,
+            0x1e00},
+        {"BTS wrapping at 16 bits", {0x64, 0x67, 0x0f, 0xab, 0x06, 0xf0, 0xff}, 7, 0x100, 0x1010},
+    };
+    for (const Case& one : cases) {
+        TestMemory memory{0, 16384};
+        std::array<std::byte, 8> code{};
+        for (std::size_t at = 0; at < code.size(); ++at)
+            code[at] = std::byte{one.code[at]};
+        require(memory.write(0, std::span{code}.first(one.length)), one.what);
+        CpuState cpu{};
+        linux_user_segments(cpu, ExecutionMode::compat32);
+        cpu.segment_selectors[4] = 0x63;
+        cpu.tls_descriptors[0] = 0x0040'f300'1000'0fffULL; // base 0x1000, limit 0xfff
+        require(!enter_segments(cpu), "the compat32 FS segment did not load");
+        cpu.fs_base = 0x1000; // as the kernel loads it for the descriptor
+        cpu.gpr(Register::rax) = one.offset;
+        const auto built =
+            require_built(gadgets::build(memory, 0, ExecutionMode::compat32, 1), one.what);
+        const auto result = gadgets::execute(built.program, cpu, memory, 1);
+        if (one.linear == 0) {
+            require(result.event == uml::cpu::EngineEvent::general_protection &&
+                    result.vector == 13 && result.error == 0 && cpu.rip == 0 &&
+                    memory.dword(0x2000) == 0,
+                one.what);
+        } else {
+            require(result.event == uml::cpu::EngineEvent::continued &&
+                    result.retired_instructions == 1 && cpu.rip == one.length &&
+                    memory.dword(one.linear) == 1,
+                one.what);
+        }
+    }
+}
+
 void execute_long64_interrupt_return_stack_switch()
 {
 	using namespace uml::cpu::x86_64;
@@ -13533,6 +13581,7 @@ int main(int argc, char **argv)
 	execute_compat32_pushfd_popfd();
 	execute_compat32_enter_frames();
     execute_compat32_address16_repeated_strings();
+    a_compat32_bit_string_through_fs_is_checked_at_its_unit();
 	execute_compat32_legacy_segment_stack();
 	a_compat32_pop_through_fs_leaves_esp_for_the_exact_check();
 	execute_long64_interrupt_return_stack_switch();

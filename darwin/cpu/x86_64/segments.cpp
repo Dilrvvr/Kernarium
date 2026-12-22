@@ -1296,6 +1296,33 @@ void record_subtract(CpuState &cpu, std::uint64_t left, std::uint64_t right,
 	return {SegmentOutcome::retired, {}, trap};
 }
 
+/* The offset of the unit a bit string instruction accesses: a register bit
+ * offset moves it from the memory operand's offset, at the address size. */
+[[nodiscard]] std::uint64_t bit_string_unit(const CpuState &cpu,
+	const Instruction &instruction, std::uint64_t offset) noexcept
+{
+	switch (instruction.operation) {
+	case Operation::bit_test:
+	case Operation::bit_set:
+	case Operation::bit_reset:
+	case Operation::bit_complement:
+		break;
+	default:
+		return offset;
+	}
+	if (instruction.source.kind != OperandKind::reg)
+		return offset;
+	const auto value = cpu.registers[instruction.source.reg.index & 15U];
+	const bool word = instruction.destination.width == OperandWidth::word;
+	const std::int32_t bit = word ?
+		static_cast<std::int16_t>(value) :
+		static_cast<std::int32_t>(value);
+	const std::int32_t unit = (bit >> (word ? 4 : 5)) * (word ? 2 : 4);
+	return (offset + static_cast<std::uint64_t>(std::int64_t{unit})) &
+		(instruction.destination.memory.address_16 ?
+			0xffffU : 0xffffffffU);
+}
+
 /* The bytes an explicit memory operand of `instruction` covers, and
  * whether the instruction writes them; zero bytes for one it never
  * accesses. XSAVE and XRSTOR check the legacy area and the header, and the
@@ -1864,6 +1891,8 @@ SegmentResult prepare_segment_step(CpuState &cpu, SegmentMemory &memory,
 		if (size == 0)
 			continue;
 		auto offset = accesses.offset(*operand);
+		if (operand == &instruction.destination)
+			offset = bit_string_unit(cpu, instruction, offset);
 		/* POP to memory addresses through the incremented ESP. */
 		if (instruction.operation == Operation::pop &&
 			operand->memory.base == 4)
