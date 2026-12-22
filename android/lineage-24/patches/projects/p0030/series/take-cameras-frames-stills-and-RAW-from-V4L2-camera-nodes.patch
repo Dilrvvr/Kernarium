@@ -94,6 +94,7 @@ preview collected after the JPEG no longer replaces the record that the results 
 picture that is not made brings none.
 
 Co-Authored-By: Claude <noreply@anthropic.com>
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
 ---
  devices/EmulatedCamera/hwl/Android.bp         |    8 +
  devices/EmulatedCamera/hwl/ConfigUtils.cpp    |    6 +
@@ -104,7 +105,7 @@ Co-Authored-By: Claude <noreply@anthropic.com>
  .../hwl/SensorCharacteristics.h               |    8 +-
  .../hwl/V4l2Characteristics.cpp               |  445 +++++++
  .../EmulatedCamera/hwl/V4l2Characteristics.h  |   37 +
- .../EmulatedCamera/hwl/V4l2FrameSource.cpp    | 1097 +++++++++++++++++
+ .../EmulatedCamera/hwl/V4l2FrameSource.cpp    | 1096 +++++++++++++++++
  devices/EmulatedCamera/hwl/V4l2FrameSource.h  |  198 +++
  devices/EmulatedCamera/hwl/V4l2Stream.cpp     |  508 ++++++++
  devices/EmulatedCamera/hwl/V4l2Stream.h       |  197 +++
@@ -116,7 +117,7 @@ Co-Authored-By: Claude <noreply@anthropic.com>
  .../hwl/configs/emu_camera_v4l2.json          |  592 +++++++++
  .../EmulatedCamera/hwl/utils/ExifUtils.cpp    |   44 +-
  devices/EmulatedCamera/hwl/utils/HWLUtils.cpp |   26 +
- 21 files changed, 4088 insertions(+), 33 deletions(-)
+ 21 files changed, 4087 insertions(+), 33 deletions(-)
  create mode 100644 devices/EmulatedCamera/hwl/V4l2Characteristics.cpp
  create mode 100644 devices/EmulatedCamera/hwl/V4l2Characteristics.h
  create mode 100644 devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
@@ -878,10 +879,10 @@ index 0000000000000000000000000000000000000000..413d37e1691516ce3b8346be27a98014
 +#endif  // HW_EMULATOR_CAMERA_V4L2_CHARACTERISTICS_H
 diff --git a/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp b/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..165620cc46886ea4fffe5f20630b2fb7b5af2d39
+index 0000000000000000000000000000000000000000..d0cbd9ebeb166b84f20bae2d5b0e5e244a94df80
 --- /dev/null
 +++ b/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
-@@ -0,0 +1,1097 @@
+@@ -0,0 +1,1096 @@
 +/*
 + * Copyright (C) 2026 The Android Open Source Project
 + *
@@ -1901,8 +1902,7 @@ index 0000000000000000000000000000000000000000..165620cc46886ea4fffe5f20630b2fb7
 +  const auto values = andarium::camera::result_of(
 +      camera.last_meta, camera.last_request, flash, camera.planner->af_engaged(),
 +      camera.planner->focus_locked(),
-+      camera.planner->ae_state_of(camera.last_request, camera.last_meta.ae_state,
-+                                  camera.last_meta.frame_duration_ns));
++      camera.planner->ae_state_of(camera.last_request, camera.last_meta));
 +
 +  const uint8_t ae_state = static_cast<uint8_t>(values.ae_state);
 +  const uint8_t af_state = static_cast<uint8_t>(values.af_state);

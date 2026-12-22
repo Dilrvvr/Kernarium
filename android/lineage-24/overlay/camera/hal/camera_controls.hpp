@@ -171,6 +171,71 @@ inline std::array<std::uint32_t, abi::region_words> region_words(const Region& r
     return words;
 }
 
+// Two readings of one part of an exposure (its time, its sensitivity, or one asked) that state the same value: the second is
+// within three percent of the first.
+[[nodiscard]] inline bool reading_alike(double first, double now) noexcept
+{
+    return first > 0.0 && std::abs(now - first) <= 0.03 * first;
+}
+
+// Whether the host's exposure has stopped changing, from what its records read: the time and the sensitivity of the last
+// `results` records stated the same exposure, each within a few percent of the first of them (a ramp that creeps along by less
+// than that a record does not stay within it). A record without readings (a host that has none, a camera that is black) says
+// nothing, and ends the run; a still's record is of its own exposure.
+class SteadyExposure {
+public:
+    // A ramping device does not stay within the few percent for three records, and iOS pauses two frames at a step on its way
+    // to a value.
+    static constexpr unsigned results = 3;
+    // The records after a write that moves the exposure that are of the old exposure, or of the device not having begun to move
+    // (the frames in flight, as ExposureHold passes over).
+    static constexpr unsigned results_after_a_write = 6;
+
+    // The run starts over: a precapture trigger counts the records from its own request on.
+    void restart() noexcept { run_ = 0; }
+
+    // A write that the frames do not have yet.
+    void pass_over() noexcept
+    {
+        skip_ = results_after_a_write;
+        run_ = 0;
+    }
+
+    void note(const abi::Meta& meta) noexcept
+    {
+        if (skip_ > 0) {
+            --skip_;
+            return;
+        }
+        if (meta.sequence != 0 && meta.sequence == sequence_) return; // a record that has been counted
+        sequence_ = meta.sequence;
+        if ((meta.flags & abi::frame_flag::still) != 0) return;
+        if (meta.exposure_ns == 0 || meta.iso == 0) {
+            run_ = 0;
+            return;
+        }
+        if (run_ == 0 || !reading_alike(double(exposure_ns_), double(meta.exposure_ns)) ||
+            !reading_alike(double(iso_), double(meta.iso))) {
+            exposure_ns_ = meta.exposure_ns;
+            iso_ = meta.iso;
+            run_ = 1;
+            return;
+        }
+        ++run_;
+    }
+
+    [[nodiscard]] bool steady() const noexcept { return run_ >= results; }
+
+    void reset() noexcept { *this = SteadyExposure{}; }
+
+private:
+    std::uint64_t exposure_ns_ = 0; // the first record of the run
+    std::uint32_t iso_ = 0;
+    std::uint64_t sequence_ = 0;
+    unsigned run_ = 0;
+    unsigned skip_ = 0;
+};
+
 // Plans the writes of each request.
 class ControlPlanner {
 public:
@@ -329,6 +394,9 @@ public:
         last_ae_compensation_.reset();
         compensation_settling_ = false;
         reported_ae_ = android_value::ae_state_inactive;
+        steady_.reset();
+        last_ae_lock_.reset();
+        last_ae_region_.reset();
         last_af_mode_.reset();
     }
 
@@ -341,12 +409,15 @@ public:
     //  - A precapture trigger (START) of an automatic exposure that is not already locked starts a sequence (the AE state is
     //    PRECAPTURE from any state but LOCKED; with the lock on and the state LOCKED the trigger is ignored). The sequence
     //    reports PRECAPTURE for the request that triggers it and for every later result until the host's exposure is settled
-    //    (CONVERGED, or FLASH_REQUIRED, or LOCKED when the request holds the lock): the table has no step from PRECAPTURE to
-    //    SEARCHING, INACTIVE or (with the lock off) LOCKED. The result that ends it is LOCKED when the request holds the lock
-    //    and the host's own state otherwise. A host that never settles ends the sequence after `precapture_limit_ns` of
+    //    (CONVERGED, or FLASH_REQUIRED, or LOCKED when the request holds the lock) or, with the lock off, has stopped changing
+    //    (SteadyExposure: the host goes on saying it adjusts after its readings have stopped, and applications wait out the
+    //    sequence before they take a picture): the table has no step from PRECAPTURE to SEARCHING, INACTIVE or (with the lock
+    //    off) LOCKED. The result that ends it is LOCKED when the request holds the lock and otherwise the host's own state, or
+    //    CONVERGED where the host still says it searches. A sequence that nothing ends stops after `precapture_limit_ns` of
     //    frames (a time: the number of frames is a different time at 10 and at 30 a second) or, at a high frame rate,
     //    `precapture_results_limit` results (CTS gives up waiting for an AE that is stable after 100), with CONVERGED, or
-    //    LOCKED when the request holds the lock; SEARCHING may follow CONVERGED.
+    //    LOCKED when the request holds the lock; SEARCHING may follow CONVERGED. A change of the compensation or of the
+    //    metering region, or a released lock, is one the frames do not have yet.
     //  - A cancel (CANCEL) ends a sequence under way with INACTIVE, and a change of the AE mode ends it the same way (a change
     //    of the mode resets the state to INACTIVE). Neither does anything to a lock that holds.
     //  - A lock that was reported (LOCKED) and is still asked for stays LOCKED, whatever the host's state says, except after a
@@ -357,10 +428,16 @@ public:
     //    has moved nothing, and the lock is held again after `compensation_limit_ns` (a time: the results are of frames) or
     //    `compensation_results_limit` results.
     //  - An AE mode that is off has no state: INACTIVE.
-    // `frame_duration_ns` is the time of the frame this result is of (0 when unknown).
-    [[nodiscard]] std::uint32_t ae_state_of(const Request& request, std::uint32_t host_state, std::uint64_t frame_duration_ns) noexcept
+    // `meta` is the record the result is of: the host's state, its readings and the time of its frame (0 when unknown).
+    [[nodiscard]] std::uint32_t ae_state_of(const Request& request, const abi::Meta& meta) noexcept
     {
         using namespace android_value;
+        const std::uint32_t host_state = meta.ae_state;
+        const std::uint64_t frame_duration_ns = meta.frame_duration_ns;
+        const bool released = last_ae_lock_.value_or(false) && !request.ae_lock;
+        const bool region_moved = last_ae_region_ && !(*last_ae_region_ == request.ae_region);
+        last_ae_lock_ = request.ae_lock;
+        last_ae_region_ = request.ae_region;
         const bool had_precapture = precapture_;
         const bool mode_changed = last_ae_mode_ && *last_ae_mode_ != request.ae_mode;
         last_ae_mode_ = request.ae_mode;
@@ -373,7 +450,9 @@ public:
             compensation_ns_ = 0;
             compensation_results_ = 0;
         }
+        if (compensation_changed || region_moved || released) steady_.pass_over();
         if (request.ae_mode == ae_off) {
+            steady_.restart();
             precapture_ = false;
             compensation_settling_ = false;
             return reported_ae_ = ae_state_inactive;
@@ -390,15 +469,19 @@ public:
             precapture_ = true;
             precapture_ns_ = 0;
             precapture_results_ = 0;
+            steady_.restart();
             triggered = true;
         }
+        steady_.note(meta);
         if (precapture_) {
             if (triggered) return reported_ae_ = ae_state_precapture;
             precapture_ns_ += frame_duration_ns != 0 ? frame_duration_ns : precapture_default_frame_ns;
             ++precapture_results_;
             const bool settled = host_state == ae_state_converged || host_state == ae_state_flash_required ||
                 (host_state == ae_state_locked && request.ae_lock);
-            if (settled || precapture_ns_ >= precapture_limit_ns || precapture_results_ >= precapture_results_limit) {
+            // A lock has an answer of the host's own (LOCKED), which the readings do not stand for.
+            const bool steady = !request.ae_lock && steady_.steady();
+            if (settled || steady || precapture_ns_ >= precapture_limit_ns || precapture_results_ >= precapture_results_limit) {
                 precapture_ = false;
                 if (request.ae_lock) return reported_ae_ = ae_state_locked;
                 return reported_ae_ = settled ? host_state : ae_state_converged;
@@ -421,8 +504,10 @@ public:
             if (compensation_locked_run_ >= compensation_confirming_results || compensation_ns_ >= compensation_limit_ns ||
                 compensation_results_ >= compensation_results_limit)
                 compensation_settling_ = false;
+            // This result too is the host's state: at a slow rate the result that ends the wait is the first SEARCHING.
+            return reported_ae_ = host_state;
         }
-        if (request.ae_lock && reported_ae_ == ae_state_locked && !compensation_settling_) return ae_state_locked;
+        if (request.ae_lock && reported_ae_ == ae_state_locked) return ae_state_locked;
         return reported_ae_ = host_state;
     }
     // The results that confirm a changed compensation (LOCKED, in a row, after the host has searched), and the end of the wait for
@@ -430,13 +515,12 @@ public:
     static constexpr unsigned compensation_confirming_results = 3;
     static constexpr std::uint64_t compensation_limit_ns = 2'000'000'000;
     static constexpr unsigned compensation_results_limit = 90;
-    // A precapture sequence the host never settles ends after this long (the frames the results are of): applications wait a
-    // few seconds for it, and the host's exposure converges in well under one.
-    static constexpr std::uint64_t precapture_limit_ns = 2'000'000'000;
+    // A precapture sequence that nothing ends stops after this long (the frames the results are of): an application waits it
+    // out before it takes a picture, which is then of the exposure the host has at that moment.
+    static constexpr std::uint64_t precapture_limit_ns = 500'000'000;
     static constexpr unsigned precapture_results_limit = 90;
     // The time of a frame whose duration is not known: 30 a second.
     static constexpr std::uint64_t precapture_default_frame_ns = 33'333'334;
-
     // A trigger of a continuous AF mode has locked the focus, and no cancel or mode change has released it: the only
     // time a continuous mode reports a locked state.
     [[nodiscard]] bool focus_locked() const noexcept { return focus_locked_; }
@@ -536,6 +620,9 @@ private:
     std::uint64_t compensation_ns_ = 0;
     unsigned compensation_results_ = 0;
     std::uint32_t reported_ae_ = android_value::ae_state_inactive;
+    SteadyExposure steady_;
+    std::optional<bool> last_ae_lock_;
+    std::optional<Region> last_ae_region_;
 };
 
 // The frame rate (whole frames a second) that a request runs the camera at, from the rate it asks for (frame_rate of an
@@ -671,20 +758,15 @@ private:
     static constexpr unsigned run_after_search = 3;
     static constexpr unsigned run_without_search = 6;
 
-    [[nodiscard]] static bool near(double value, double asked) noexcept
-    {
-        return asked > 0.0 && std::abs(value - asked) <= 0.03 * asked;
-    }
-
     [[nodiscard]] bool agrees(const abi::Meta& meta) const noexcept
     {
-        return near(double(meta.exposure_ns), double(exposure_ns_)) && near(double(meta.iso), double(sensitivity_));
+        return reading_alike(double(exposure_ns_), double(meta.exposure_ns)) && reading_alike(double(sensitivity_), double(meta.iso));
     }
 
     // Two readings of the same exposure: each part within three percent of the one before, or none stated in both.
     [[nodiscard]] static bool alike(std::uint64_t before, std::uint64_t now) noexcept
     {
-        return before == 0 || now == 0 ? before == now : near(double(now), double(before));
+        return before == 0 || now == 0 ? before == now : reading_alike(double(before), double(now));
     }
 
     std::int64_t exposure_ns_ = 0;
