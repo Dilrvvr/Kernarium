@@ -205,17 +205,15 @@ holds no kernel to replace.
 Commit the change on the replay's `codex/linux-6.18-darwin` branch, export it
 with `scripts/rebase-patches.sh`, add options to `config/android.fragment`, then
 build and publish the bundle as above, under a release id of your own. Select it
-for the runtime:
+when packaging the device runtime:
 
 ```sh
-cmake --preset kernarium-ios-device-android \
-  -DUML_ANDROID17_KERNEL_ARTIFACT_DIR=/path/to/bundle
-cmake --build --preset kernarium-ios-device-android
-Kernarium/scripts/package-ios-frameworks.sh --runtimes android
+Kernarium/scripts/package-ios-frameworks.sh --runtimes android \
+  --configure-arg -DUML_ANDROID17_KERNEL_ARTIFACT_DIR=/path/to/bundle
 ```
 
 The presets `kernarium-ios-simulator-android` and `macos-android17` take the same
-setting. Keep Andarium's Root switch off when the kernel brings its own root.
+`-D` setting when configured. Keep Andarium's Root switch off when the kernel brings its own root.
 Development builds accept the bundle; a Release or AltStore archive refuses a
 kernel that is not the accepted one.
 

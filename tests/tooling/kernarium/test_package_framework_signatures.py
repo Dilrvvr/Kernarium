@@ -10,6 +10,11 @@ darwin/cpu/arm64/aot does, and the script then strips every framework with
 published XCFrameworks is then checked with codesign, and the code the AOT
 framework carries must be the code its build made.
 
+The device's runtimes are built from a clone of the fixture's commit, so the
+fixture's build stand-in makes each device tree of the clone from the tree of
+the same name the fixture built (the template of what the commit makes), and the
+Simulator's trees are the fixture's own.
+
 Each SDK has its own Vulkan driver: KosmicKrisp in the device slice alone and
 Lavapipe in the Simulator slice alone, in a run for either SDK or for both.
 
@@ -21,7 +26,9 @@ of the prefix it linked (Kernarium/Runtime/GpuPrefixRecord.cmake) has to agree.
 
 from __future__ import annotations
 
-__import__("sys").dont_write_bytecode = True
+import sys
+
+sys.dont_write_bytecode = True
 
 import hashlib
 import os
@@ -50,6 +57,11 @@ COPIED = (
     "scripts/check-runtime-kernel-release.py",
     "scripts/check-software-renderer.py",
     "scripts/ios_runtime_framework.py",
+    "scripts/check-packaged-runtime.py",
+    "scripts/packaged_runtime.py",
+    "scripts/stamp-packaged-runtime.py",
+    "scripts/package-from-commit.py",
+    "scripts/package-output.py",
     "Andarium/scripts/check-release-archive.py",
 )
 HEADERS = (
@@ -68,6 +80,98 @@ GPU_RECORD_SCRIPT = "Kernarium/Runtime/GpuPrefixRecord.cmake"
 # version of every fixture framework (scripts/check-runtime-api-version.py reads all three).
 API_VERSION = 1
 AOT = "UmlArm64Aot"
+# The device presets and the build tree of each.
+DEVICE_PRESETS = {
+    "kernarium-ios-device": "kernarium-runtime-ios-device",
+    "kernarium-ios-device-automation": "kernarium-runtime-ios-device-automation",
+    "kernarium-ios-device-android": "kernarium-runtime-ios-device-android-4k",
+    "kernarium-ios-device-android-automation": "kernarium-runtime-ios-device-android-4k-automation",
+    "kernarium-ios-device-x86_64": "kernarium-runtime-ios-device-x86_64-4k",
+    "kernarium-ios-device-x86_64-automation": "kernarium-runtime-ios-device-x86_64-4k-automation",
+    "kernarium-ios-device-x86_64-measurement": "kernarium-runtime-ios-device-x86_64-4k-measurement",
+}
+# The stand-in for CMake: it configures a device tree of the run's clone with the
+# values of the preset and the command line, and a build copies the tree of that
+# name that the fixture built into the clone. Every other call is CMake's own.
+FAKE_CMAKE = """#!%(python)s
+import os, pathlib, shutil, subprocess, sys
+
+TEMPLATE = pathlib.Path(%(template)r)
+PRESETS = %(presets)r
+BUILDS = %(builds)r
+CMAKE = %(cmake)r
+arguments = sys.argv[1:]
+
+
+def tree(preset):
+    return pathlib.Path.cwd() / ".build" / PRESETS[preset]
+
+
+def prefix(directory):
+    for line in (directory / "CMakeCache.txt").read_text().splitlines():
+        if line.startswith("UML_APPLE_GPU_DEPENDENCY_PREFIX:"):
+            return os.path.realpath(line.split("=", 1)[1])
+    return None
+
+
+def link_records(source, directory):
+    # A link of the clone records the prefix it is configured with, where the
+    # template's record says what a link of its own tree recorded.
+    if not (source / "CMakeCache.txt").is_file():
+        return
+    for record in directory.glob("Kernarium/Runtime/*.gpu-prefix"):
+        if record.read_text() == f"{prefix(source)}\\n":
+            record.write_text(f"{prefix(directory)}\\n")
+
+
+if arguments[:1] == ["--preset"]:
+    build = pathlib.Path.cwd() / ".build"
+    values = {
+        "CMAKE_BUILD_TYPE:STRING": "Release",
+        "UML_APPLE_GPU_DEPENDENCY_PREFIX:PATH": build
+        / "dependencies/apple-gpu-vulkan-experiment/ios-device-arm64",
+        "UML_MAINLINE_618_KERNEL_ARTIFACT_DIR:PATH": build / "kernel/artifacts/linux",
+        "UML_ANDROID17_KERNEL_ARTIFACT_DIR:PATH": build / "kernel/artifacts/android",
+        "UML_IOS_NETWORK_DEPENDENCY_PREFIX:PATH": build / "dependencies/ios-device-arm64/network",
+        "UML_IOS_X86_DEPENDENCY_PREFIX:PATH": build / "dependencies/ios-device-arm64/x86",
+    }
+    values = {name: str(value) for name, value in values.items()}
+    for argument in arguments[2:]:
+        name, _, value = argument[2:].partition("=")
+        name = name.split(":")[0]
+        key = next((k for k in values if k.split(":")[0] == name), name + ":STRING")
+        values[key] = value
+    directory = tree(arguments[1])
+    directory.mkdir(parents=True)
+    (directory / "CMakeCache.txt").write_text(
+        "".join(f"{name}={value}\\n" for name, value in values.items())
+    )
+    with open(BUILDS, "a") as log:
+        log.write("configure " + " ".join(arguments) + "\\n")
+    sys.exit(0)
+if arguments[:1] == ["--build"]:
+    with open(BUILDS, "a") as log:
+        log.write(" ".join(arguments) + "\\n")
+    hook = os.environ.get("PACKAGE_TEST_BUILD_HOOK")
+    if hook:
+        status = subprocess.call([hook, *arguments])
+        if status:
+            sys.exit(status)
+    if arguments[1] == "--preset":
+        directory = tree(arguments[2])
+        source = TEMPLATE / PRESETS[arguments[2]]
+        if source.is_dir():
+            shutil.copytree(
+                source,
+                directory,
+                symlinks=True,
+                dirs_exist_ok=True,
+                ignore=shutil.ignore_patterns("CMakeCache.txt"),
+            )
+            link_records(source, directory)
+    sys.exit(0)
+os.execv(CMAKE, [CMAKE, *arguments])
+"""
 # The record of its kernel's release that a runtime's Info.plist carries.
 KERNEL_RELEASE_KEY = "KernariumKernelRelease"
 # The setting a Simulator runtime's host code names and a device runtime's must not.
@@ -78,6 +182,11 @@ GL = ("MesaEGL", "MesaGallium")
 # The variable that makes the fixture's xcodebuild put a device slice of
 # Lavapipe into the stage, which no run of the script itself can make.
 PLANTED_SLICE = "PACKAGE_TEST_LAVAPIPE_DEVICE_SLICE"
+# The scripts a test names run inside a step of the packaging run: before the build of each runtime
+# tree, after each XCFramework is created, and instead of the step that signs a framework.
+BUILD_HOOK = "PACKAGE_TEST_BUILD_HOOK"
+CREATE_HOOK = "PACKAGE_TEST_CREATE_HOOK"
+SIGN_HOOK = "PACKAGE_TEST_SIGN_HOOK"
 MACH_O_MAGIC = 0xFEEDFACF
 LC_SEGMENT_64 = 0x19
 
@@ -117,7 +226,7 @@ DEVICE = Sdk(
     "-mios-version-min=17.0",
     "kernarium-runtime-ios-device-android-4k",
     "KERNARIUM_DEVICE_GPU_PREFIX",
-    "gpu-device",
+    "checkout/.build/dependencies/apple-gpu-vulkan-experiment/ios-device-arm64",
     "KosmicKrisp",
     "6.18.99-gfeedface0000",
 )
@@ -201,16 +310,59 @@ class Fixture:
         verifier = self.checkout / "dependencies/build-apple-gpu.sh"
         verifier.write_text(f'#!/bin/sh\nprintf \'%s\\n\' "$*" >> "{self.verified}"\nexit 0\n')
         verifier.chmod(0o755)
+        # The release the AOT component of a device package comes from, and its artifact.
+        release = self.checkout / "android/lineage-24/metadata/accepted-release.env"
+        release.parent.mkdir(parents=True)
+        release.write_text("LINEAGE24_ACCEPTED_DIRECTORY_NAME='fixture-release'\n")
+        (release.parent / "accepted-aot.env").write_text("LINEAGE24_ACCEPTED_AOT_ARCHIVES='yes'\n")
+        artifact = self.checkout / ".build/android/aot/fixture-release/artifact.json"
+        artifact.parent.mkdir(parents=True)
+        artifact.write_text("{}\n")
+        # The record of a package is of the commit it is made from: the checkout is a Git work tree
+        # whose build trees are not tracked.
+        (self.checkout / ".gitignore").write_text(".build/\n")
+        for arguments in (
+            ["init", "-q", "--template=", "."],
+            ["add", "-A"],
+            ["-c", "commit.gpgsign=false", "commit", "-q", "-m", "the fixture"],
+        ):
+            run_checked(["git", "-C", self.checkout, *arguments])
         self.bin = root / "bin"
         self.bin.mkdir()
+        # The inputs the clone links: the kernels and the prefixes a device build would read.
+        for name in ("linux", "android"):
+            kernel = self.checkout / ".build/kernel/artifacts" / name
+            kernel.mkdir(parents=True)
+            (kernel / "kernel-artifact.json").write_text(f'{{"name": "{name}"}}\n')
+        for name in ("network", "x86"):
+            prefix = self.checkout / ".build/dependencies/ios-device-arm64" / name
+            prefix.mkdir(parents=True)
+            (prefix / "provenance.tsv").write_text(f"{name}\n")
+        # A build of a tree is logged and, when the test asks, does a thing of its own first.
+        self.builds = root / "builds.log"
         cmake = self.bin / "cmake"
         cmake.write_text(
-            f'#!/bin/sh\n[ "$1" = --build ] && exit 0\nexec "{shutil.which("cmake")}" "$@"\n'
+            FAKE_CMAKE
+            % {
+                "python": sys.executable,
+                "template": str(self.checkout / ".build"),
+                "presets": DEVICE_PRESETS,
+                "builds": str(self.builds),
+                "cmake": shutil.which("cmake"),
+            }
         )
         cmake.chmod(0o755)
+        # The one signature the script makes is the step that follows the record of the package.
+        codesign = self.bin / "codesign"
+        codesign.write_text(
+            f'#!/bin/sh\n[ -z "${{{SIGN_HOOK}:-}}" ] || "${SIGN_HOOK}" "$@" || exit $?\n'
+            f'exec "{shutil.which("codesign")}" "$@"\n'
+        )
+        codesign.chmod(0o755)
         xcodebuild = self.bin / "xcodebuild"
         xcodebuild.write_text(
             f'#!/bin/sh\n"{shutil.which("xcodebuild")}" "$@" || exit $?\n'
+            f'[ -z "${{{CREATE_HOOK}:-}}" ] || "${CREATE_HOOK}" "$@" || exit $?\n'
             f'[ -n "${{{PLANTED_SLICE}:-}}" ] || exit 0\n'
             "for argument; do output=$argument; done\n"
             'case "$output" in\n'
@@ -358,12 +510,13 @@ class Fixture:
         carries_kernel: bool = True,
         name: str = RUNTIME,
         tree_name: str | None = None,
+        source: str = "",
     ):
         """The runtime `name` of `sdk` in its tree (`tree_name`, the Android tree unless named),
         loading the named Vulkan driver frameworks, each of either SDK. It records its SDK's kernel
         release and, unless told not to, embeds that kernel's banner. A link of the build leaves
         the record of the GPU prefix the tree is configured with. Only the Android runtime links the
-        AOT framework."""
+        AOT framework. `source` is more C for the runtime to define."""
         links_aot = name == RUNTIME
         tree = self.checkout / ".build" / (tree_name or sdk.tree)
         runtime_directory = tree / "Kernarium/Runtime"
@@ -405,7 +558,7 @@ class Fixture:
             f"{declarations}"
             "__attribute__((used)) static int __uml_kernel_symbols = 1;\n"
             f'__attribute__((used)) const char runtime_api_stamp[] = "kernarium-runtime-api-version={API_VERSION}U";\n'
-            f"{setting}int runtime(void) {{ return {calls}; }}\n",
+            f"{setting}{source}int runtime(void) {{ return {calls}; }}\n",
             "-Wl,-rpath,@loader_path/..",
             "-x",
             "none",
@@ -417,16 +570,19 @@ class Fixture:
         run_checked(["xcrun", "strip", "-x", runtime / name])
         self.record_link(tree_name or sdk.tree, runtime)
 
-    def package(
+    def invocation(
         self,
         output: Path,
         sdks=(DEVICE, SIMULATOR),
         planted_slice: Path | None = None,
         gpu_prefixes: dict[str, Path | str] | None = None,
         runtimes: str = "android",
-    ):
-        """A run of the script. The GPU prefixes are those of the runtime trees, unless a variable
-        of `gpu_prefixes` names one."""
+        hooks: dict[str, Path] | None = None,
+        extra: tuple[str, ...] = (),
+    ) -> tuple[list, dict[str, str]]:
+        """The command of a run of the script and its environment. The GPU prefixes are those of
+        the runtime trees, unless a variable of `gpu_prefixes` names one. `hooks` names scripts for
+        the steps of BUILD_HOOK, CREATE_HOOK and SIGN_HOOK."""
         environment = {
             **os.environ,
             "PATH": f"{self.bin}:{os.environ['PATH']}",
@@ -437,12 +593,20 @@ class Fixture:
         environment.update({name: str(prefix) for name, prefix in (gpu_prefixes or {}).items()})
         if planted_slice is not None:
             environment[PLANTED_SLICE] = str(planted_slice)
+        environment.update({name: str(script) for name, script in (hooks or {}).items()})
         selected = [part for sdk in sdks for part in ("--sdk", sdk.name)]
-        return run(
-            ["/bin/sh", self.checkout / SCRIPT, *selected, "--runtimes", runtimes],
-            env=environment,
-            timeout=240,
-        )
+        command = ["/bin/sh", self.checkout / SCRIPT, *selected, "--runtimes", runtimes, *extra]
+        return command, environment
+
+    def package(self, output: Path, **options):
+        """A run of the script (`invocation`), from the fixture's checkout."""
+        command, environment = self.invocation(output, **options)
+        return run(command, env=environment, cwd=self.checkout, timeout=240)
+
+
+def script_errors(result) -> list[str]:
+    """The lines of a run that the packaging script's own failure wrote."""
+    return [line for line in result.stderr.splitlines() if line.startswith(f"{SCRIPT}: ")]
 
 
 def codesign_verifies(path: Path) -> bool:
@@ -654,43 +818,63 @@ class PackageFrameworkSignatureTests(PackagingFixtureCase):
         self.assertIn("its load commands name @rpath/Lavapipe.framework/Lavapipe", result.stderr)
         self.assertFalse(output.exists())
 
-    def test_packaging_uses_the_prefix_the_runtime_trees_were_configured_with(self):
+    def test_a_simulator_package_uses_the_prefix_its_trees_were_configured_with(self):
         # A rebuild of a tag configures its trees with the prefix of that release and names no other.
-        others = {}
-        for sdk in (DEVICE, SIMULATOR):
-            others[sdk] = self.other_gpu_prefix(sdk)
-            self.addCleanup(self.fixture.build_runtime, sdk, sdk.vulkan_driver)
-            self.configure_until_the_test_ends(sdk.tree, others[sdk])
-            self.fixture.build_runtime(sdk, sdk.vulkan_driver)
-            original = self.gpu_prefix(sdk)
-            hidden = original.with_name(f"{original.name}-hidden")
-            original.rename(hidden)
-            self.addCleanup(hidden.rename, original)
+        other = self.other_gpu_prefix(SIMULATOR)
+        self.addCleanup(self.fixture.build_runtime, SIMULATOR, SIMULATOR.vulkan_driver)
+        self.configure_until_the_test_ends(SIMULATOR.tree, other)
+        self.fixture.build_runtime(SIMULATOR, SIMULATOR.vulkan_driver)
+        original = self.gpu_prefix(SIMULATOR)
+        hidden = original.with_name(f"{original.name}-hidden")
+        original.rename(hidden)
+        self.addCleanup(hidden.rename, original)
         self.fixture.verified.unlink(missing_ok=True)
-        output, result = self.package_again("configured")
+        output, result = self.package_again("configured", sdks=(SIMULATOR,))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(
-            self.driver_slices(output),
-            [f"KosmicKrisp.xcframework/{SLICE_DEVICE}", f"Lavapipe.xcframework/{SLICE_SIMULATOR}"],
-        )
+        self.assertEqual(self.driver_slices(output), [f"Lavapipe.xcframework/{SLICE_SIMULATOR}"])
         verified = [line.split()[-3:] for line in self.fixture.verified.read_text().splitlines()]
-        self.assertEqual(
-            sorted(verified),
-            sorted(["--prefix", str(others[sdk]), "--verify-only"] for sdk in (DEVICE, SIMULATOR)),
+        self.assertEqual(verified, [["--prefix", str(other), "--verify-only"]])
+
+    def test_a_device_package_uses_the_prefix_the_variable_names(self):
+        other = self.other_gpu_prefix(DEVICE)
+        self.fixture.verified.unlink(missing_ok=True)
+        output, result = self.package_again(
+            "named", sdks=(DEVICE,), gpu_prefixes={DEVICE.gpu_variable: other}
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        verified = [line.split()[-3:] for line in self.fixture.verified.read_text().splitlines()]
+        self.assertEqual(verified, [["--prefix", str(other), "--verify-only"]])
+        self.assertIn(f"-DUML_APPLE_GPU_DEPENDENCY_PREFIX={other}", self.fixture.builds.read_text())
+
+    def test_a_device_package_does_not_take_the_prefix_a_tree_of_the_checkout_names(self):
+        self.configure_until_the_test_ends(DEVICE.tree, self.other_gpu_prefix(DEVICE))
+        self.fixture.verified.unlink(missing_ok=True)
+        output, result = self.package_again("preset-prefix", sdks=(DEVICE,))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (line,) = self.fixture.verified.read_text().splitlines()
+        self.assertTrue(
+            line.split()[-2].endswith(
+                "source/.build/dependencies/apple-gpu-vulkan-experiment/ios-device-arm64"
+            ),
+            line,
         )
 
     def test_a_variable_that_names_another_prefix_than_the_configured_one_fails_packaging(self):
-        for sdk in (DEVICE, SIMULATOR):
-            with self.subTest(sdk.name):
-                other = self.other_gpu_prefix(sdk)
-                output, result = self.package_again(
-                    "other-prefix", sdks=(sdk,), gpu_prefixes={sdk.gpu_variable: other}
-                )
-                self.assertNotEqual(result.returncode, 0)
-                (line,) = result.stderr.strip().splitlines()
-                for part in (sdk.gpu_variable, str(other), str(self.gpu_prefix(sdk)), sdk.tree):
-                    self.assertIn(part, line)
-                self.assertFalse(output.exists())
+        other = self.other_gpu_prefix(SIMULATOR)
+        output, result = self.package_again(
+            "other-prefix", sdks=(SIMULATOR,), gpu_prefixes={SIMULATOR.gpu_variable: other}
+        )
+        self.assertNotEqual(result.returncode, 0)
+        (line,) = result.stderr.strip().splitlines()
+        parts = (
+            SIMULATOR.gpu_variable,
+            str(other),
+            str(self.gpu_prefix(SIMULATOR)),
+            SIMULATOR.tree,
+        )
+        for part in parts:
+            self.assertIn(part, line)
+        self.assertFalse(output.exists())
 
     def test_a_variable_that_repeats_the_configured_prefix_is_accepted(self):
         # Spelled through a symbolic link and with a trailing slash.
@@ -703,14 +887,14 @@ class PackageFrameworkSignatureTests(PackagingFixtureCase):
         output, result = self.package_again("same-prefix", gpu_prefixes=spelled)
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_runtime_trees_configured_with_two_prefixes_fail_packaging(self):
-        other = self.other_gpu_prefix(DEVICE)
-        linux_tree = "kernarium-runtime-ios-device"
+    def test_simulator_trees_configured_with_two_prefixes_fail_packaging(self):
+        other = self.other_gpu_prefix(SIMULATOR)
+        linux_tree = "kernarium-runtime-ios-simulator"
         self.configure_until_the_test_ends(linux_tree, other)
-        output, result = self.package_again("two-prefixes", sdks=(DEVICE,), runtimes="all")
+        output, result = self.package_again("two-prefixes", sdks=(SIMULATOR,), runtimes="all")
         self.assertNotEqual(result.returncode, 0)
         (line,) = result.stderr.strip().splitlines()
-        for part in (linux_tree, DEVICE.tree, str(other), str(self.gpu_prefix(DEVICE))):
+        for part in (linux_tree, SIMULATOR.tree, str(other), str(self.gpu_prefix(SIMULATOR))):
             self.assertIn(part, line)
         self.assertFalse(output.exists())
 
@@ -725,17 +909,19 @@ class PackageFrameworkSignatureTests(PackagingFixtureCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_trees_that_name_no_prefix_leave_it_to_the_variable_and_the_default(self):
-        self.configure_until_the_test_ends(DEVICE.tree, None)
+    def test_simulator_trees_that_name_no_prefix_leave_it_to_the_variable_and_the_default(self):
+        self.configure_until_the_test_ends(SIMULATOR.tree, None)
         output, result = self.package_again(
-            "named", sdks=(DEVICE,), gpu_prefixes={DEVICE.gpu_variable: self.gpu_prefix(DEVICE)}
+            "named",
+            sdks=(SIMULATOR,),
+            gpu_prefixes={SIMULATOR.gpu_variable: self.gpu_prefix(SIMULATOR)},
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        output, result = self.package_again("default", sdks=(DEVICE,))
+        output, result = self.package_again("default", sdks=(SIMULATOR,))
         self.assertNotEqual(result.returncode, 0)
         # The default prefix is the one selected: the runtime was not linked with it.
         self.assertIn(
-            ".build/dependencies/apple-gpu-vulkan-experiment/ios-device-arm64;", result.stderr
+            ".build/dependencies/apple-gpu-vulkan-experiment/ios-simulator-arm64", result.stderr
         )
         self.assertFalse(output.exists())
 
@@ -813,7 +999,7 @@ class RuntimeGpuPrefixRecordPackagingTests(PackagingFixtureCase):
     def assert_refused_as_unlinked_with(self, result, output: Path, *parts: str):
         """The run failed on one line that names what a reader needs to rebuild the runtime."""
         self.assertNotEqual(result.returncode, 0)
-        (line,) = result.stderr.strip().splitlines()
+        (line,) = script_errors(result)
         for part in ("linked with the GPU prefix", "rebuild it: cmake --build .build/", *parts):
             self.assertIn(part, line)
         self.assertFalse(output.exists())
@@ -821,8 +1007,8 @@ class RuntimeGpuPrefixRecordPackagingTests(PackagingFixtureCase):
     def test_a_runtime_linked_with_another_prefix_than_its_tree_names_now_fails_packaging(self):
         # A configure for another valid prefix relinks nothing, and a build that is interrupted before
         # its link leaves the runtime as it was: the caches agree with the selected prefix, the
-        # runtime does not.
-        for sdk in (DEVICE, SIMULATOR):
+        # runtime does not. A device runtime is linked by the run that packages it.
+        for sdk in (SIMULATOR,):
             with self.subTest(sdk.name):
                 other = self.other_gpu_prefix(sdk)
                 self.addCleanup(self.fixture.build_runtime, sdk, sdk.vulkan_driver)
@@ -847,7 +1033,7 @@ class RuntimeGpuPrefixRecordPackagingTests(PackagingFixtureCase):
         # run-ios-mac.sh builds the Linux runtime alone by default. After an interrupted switch of the
         # Android tree from an alternate prefix to the default, both caches name the default and the
         # Android runtime is still the one linked with the alternate.
-        for sdk in (DEVICE, SIMULATOR):
+        for sdk in (SIMULATOR,):
             with self.subTest(sdk.name):
                 other = self.other_gpu_prefix(sdk)
                 self.build_runtime_until_the_test_ends(sdk, LINUX_RUNTIME, self.linux_tree(sdk))
@@ -867,7 +1053,7 @@ class RuntimeGpuPrefixRecordPackagingTests(PackagingFixtureCase):
                 self.assertTrue((output / f"{LINUX_RUNTIME}.xcframework").is_dir())
 
     def test_a_run_for_all_runtimes_refuses_a_linux_runtime_linked_with_the_other_prefix(self):
-        for sdk in (DEVICE, SIMULATOR):
+        for sdk in (SIMULATOR,):
             with self.subTest(sdk.name):
                 tree = self.linux_tree(sdk)
                 self.build_runtime_until_the_test_ends(sdk, LINUX_RUNTIME, tree)
@@ -883,7 +1069,7 @@ class RuntimeGpuPrefixRecordPackagingTests(PackagingFixtureCase):
                 )
 
     def test_a_run_for_the_x86_64_runtime_refuses_one_linked_with_the_other_prefix(self):
-        for sdk in (DEVICE, SIMULATOR):
+        for sdk in (SIMULATOR,):
             with self.subTest(sdk.name):
                 tree = self.x86_64_tree(sdk)
                 self.build_runtime_until_the_test_ends(sdk, X86_64_RUNTIME, tree)
@@ -907,7 +1093,7 @@ class RuntimeGpuPrefixRecordPackagingTests(PackagingFixtureCase):
                     record.write_bytes(content)
                 output, result = self.package_again("unrecorded", sdks=(DEVICE,))
                 self.assertNotEqual(result.returncode, 0)
-                (line,) = result.stderr.strip().splitlines()
+                (line,) = script_errors(result)
                 for part in (
                     RUNTIME,
                     DEVICE.tree,

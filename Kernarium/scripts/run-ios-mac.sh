@@ -21,7 +21,8 @@ ROOTFS=
 # artifact it names.
 # shellcheck disable=SC1091
 . "$ROOT_DIR/kernel/mainline-6.18/artifacts/accepted-4k.env"
-ARTIFACT=${UML_MAINLINE_618_KERNEL_ARTIFACT_DIR:-"$ROOT_DIR/.build/kernel/artifacts/$UML_KERNEL_ARTIFACT_DIRECTORY_NAME"}
+DEFAULT_ARTIFACT="$ROOT_DIR/.build/kernel/artifacts/$UML_KERNEL_ARTIFACT_DIRECTORY_NAME"
+ARTIFACT=${UML_MAINLINE_618_KERNEL_ARTIFACT_DIR:-"$DEFAULT_ARTIFACT"}
 BUNDLE_ID=com.imxieyi.Kernarium
 DERIVED_DATA="$ROOT_DIR/.build/kernarium-xcode-derived"
 INITRAMFS_TOOL="$ROOT_DIR/.build/presets/macos-integration/bin/uml-initramfs"
@@ -30,6 +31,7 @@ AQUARIUM=0
 GUEST_BUNDLE=
 JOBS=4
 SKIP_BUILD=0
+IGNORE_UNCOMMITTED=0
 ANDROID_AUTOMATION=0
 ONLY_TESTING=KernariumTests
 TEST_ENVIRONMENT=
@@ -54,6 +56,9 @@ usage() {
 		"  --artifact PATH  Accepted kernel artifact directory" \
 		"  --jobs NUMBER  Parallel build jobs (default: 4)" \
 		"  --no-build     Stage and launch the installed app as it stands" \
+		"  --ignore-uncommitted  Build the runtimes from the commit although" \
+		"                 runtime inputs have uncommitted changes (they are" \
+		"                 packaged from the commit, never from the work tree)" \
 		"  --android-automation  Build and package the automation Android" \
 		"                 runtime, whose launch may turn ADB authorization off" \
 		"  --only-testing TEST  Run TEST instead of all of KernariumTests; the" \
@@ -91,6 +96,10 @@ while [ "$#" -gt 0 ]; do
 		;;
 	--no-build)
 		SKIP_BUILD=1
+		shift
+		;;
+	--ignore-uncommitted)
+		IGNORE_UNCOMMITTED=1
 		shift
 		;;
 	--aquarium)
@@ -157,28 +166,29 @@ esac
 if [ "$AQUARIUM" -eq 1 ]; then
 	[ -x "$INITRAMFS_TOOL" ] ||
 		fail "uml-initramfs is unavailable: $INITRAMFS_TOOL; build it or pass --initramfs-tool"
-	PRESET=kernarium-ios-device-automation
 	PACKAGE_OPTION=--automation
 else
-	PRESET=kernarium-ios-device
 	PACKAGE_OPTION=
 fi
-ANDROID_PRESET=
 if [ "$ANDROID_AUTOMATION" -eq 1 ]; then
-	ANDROID_PRESET=kernarium-ios-device-android-automation
 	PACKAGE_OPTION="$PACKAGE_OPTION --android-automation"
 fi
 
 CDPATH= cd -- "$ROOT_DIR"
 if [ "$SKIP_BUILD" -eq 0 ]; then
-	cmake --preset "$PRESET" \
-		-DUML_MAINLINE_618_KERNEL_ARTIFACT_DIR="$ARTIFACT"
-	cmake --build --preset "$PRESET" --parallel "$JOBS"
-	if [ -n "$ANDROID_PRESET" ]; then
-		cmake --preset "$ANDROID_PRESET"
-		cmake --build --preset "$ANDROID_PRESET" --parallel "$JOBS"
-	fi
-	"$ROOT_DIR/Kernarium/scripts/package-ios-frameworks.sh" $PACKAGE_OPTION
+	# The package is built from the commit (package-ios-frameworks.sh), with the
+	# kernel the commit accepts unless another artifact was named.
+	# shellcheck disable=SC2086 # one option per word
+	set -- $PACKAGE_OPTION
+	case "$ARTIFACT" in
+	/*) ;;
+	*) ARTIFACT="$ROOT_DIR/$ARTIFACT" ;;
+	esac
+	[ "$ARTIFACT" = "$DEFAULT_ARTIFACT" ] ||
+		set -- "$@" --configure-arg "-DUML_MAINLINE_618_KERNEL_ARTIFACT_DIR=$ARTIFACT"
+	[ "$IGNORE_UNCOMMITTED" -eq 0 ] || set -- "$@" --ignore-uncommitted
+	CMAKE_BUILD_PARALLEL_LEVEL=$JOBS \
+		"$ROOT_DIR/Kernarium/scripts/package-ios-frameworks.sh" "$@"
 	xcodebuild \
 		-project "$ROOT_DIR/Kernarium/Kernarium.xcodeproj" \
 		-scheme Kernarium \

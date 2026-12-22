@@ -173,7 +173,7 @@ class WiringTests(unittest.TestCase):
     def test_the_packaging_script_reads_that_file_of_a_runtime_tree(self):
         script = PACKAGING.read_text()
         self.assertIn(
-            'gpu_record="$ROOT_DIR/.build/$2/Kernarium/Runtime/$3.framework.gpu-prefix"', script
+            'gpu_record="$(tree_directory "$2")/Kernarium/Runtime/$3.framework.gpu-prefix"', script
         )
 
 
