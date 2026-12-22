@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -57,9 +58,19 @@ class CodeChangeRing final {
 public:
 #if DARWIN_UML_X86_64_JIT || (DARWIN_UML_X86_64_GUEST && UML_MEMORY_ALLOCATION_TESTING)
 	static constexpr std::size_t capacity = DARWIN_UML_STATIC_X86_CODE_CHANGE_CAPACITY;
+	/* The x86-64 JIT keeps its translations when it falls behind the ring,
+	 * so this history also marks which guest pages changed. */
+	static constexpr std::size_t page_marks = 8192;
 #else
 	static constexpr std::size_t capacity = 1024;
+	static constexpr std::size_t page_marks = 0;
 #endif
+	/* The marks cover the changes past this sequence. An address space
+	 * that changes less never writes, and so never pays for, them. */
+	static constexpr std::uint64_t marks_floor = capacity / 2;
+	/* A wider change marks every page instead of each of its own. */
+	static constexpr std::uint64_t widest_marked_change =
+		std::uint64_t{2048} * DARWIN_UML_GUEST_PAGE_SIZE;
 
 	CodeChangeRing()
 		: storage_{static_cast<std::byte *>(
@@ -83,16 +94,51 @@ public:
 	 * page that no writer has reached. */
 	[[nodiscard]] CodeChangeRecord *record(std::size_t index, bool write) noexcept
 	{
-		const auto page = index / records_per_page;
-		auto *bytes = storage_ + page * host_page_bytes;
-		if (!ready_[page].load(std::memory_order_acquire)) {
-			if (!write)
-				return nullptr;
-			new (bytes) Page{};
-			ready_[page].store(true, std::memory_order_release);
+		return element<Page>(index / records_per_page,
+			index % records_per_page, write);
+	}
+
+	/* Marks the pages of a change, for its writer. */
+	void mark(std::uint64_t address, std::uint64_t length,
+		std::uint64_t sequence) noexcept
+	{
+		if constexpr (page_marks != 0) {
+			if (length == 0 || length > widest_marked_change) {
+				all_marked_.store(sequence, std::memory_order_relaxed);
+				return;
+			}
+			if (sequence <= marks_floor)
+				return;
+			const auto first = address / DARWIN_UML_GUEST_PAGE_SIZE;
+			const auto count = (address % DARWIN_UML_GUEST_PAGE_SIZE + length +
+				DARWIN_UML_GUEST_PAGE_SIZE - 1) / DARWIN_UML_GUEST_PAGE_SIZE;
+			for (std::uint64_t index = 0; index < count; ++index)
+				mark_of(first + index, true)->store(
+					sequence, std::memory_order_relaxed);
 		}
-		return &(*std::launder(reinterpret_cast<Page *>(bytes)))[
-			index % records_per_page];
+	}
+
+	/* Whether the marks say which pages changed after `sequence`. The
+	 * caller has read the count with acquire order, which covers the marks
+	 * of every change it counts; a later one only marks more. */
+	[[nodiscard]] bool marks_answer(std::uint64_t sequence) const noexcept
+	{
+		return page_marks != 0 && sequence >= marks_floor &&
+			all_marked_.load(std::memory_order_relaxed) <= sequence;
+	}
+
+	/* Whether the page at `address` may have changed after `sequence`:
+	 * pages share marks, so an unchanged one can say yes. */
+	[[nodiscard]] bool page_marked_after(
+		std::uint64_t address, std::uint64_t sequence) noexcept
+	{
+		if constexpr (page_marks != 0) {
+			const auto *mark = mark_of(address / DARWIN_UML_GUEST_PAGE_SIZE,
+				false);
+			return mark != nullptr &&
+				mark->load(std::memory_order_relaxed) > sequence;
+		}
+		return true;
 	}
 
 #if UML_MEMORY_ALLOCATION_TESTING
@@ -106,15 +152,52 @@ private:
 	static constexpr std::size_t host_page_bytes = 16U * 1024U;
 	static constexpr std::size_t records_per_page =
 		host_page_bytes / sizeof(CodeChangeRecord);
-	static constexpr std::size_t pages =
+	static constexpr std::size_t record_pages =
 		(capacity + records_per_page - 1) / records_per_page;
+	static constexpr std::size_t marks_per_page =
+		host_page_bytes / sizeof(std::atomic_uint64_t);
+	static constexpr std::size_t mark_pages = page_marks / marks_per_page;
+	static constexpr std::size_t pages = record_pages + mark_pages;
 	static constexpr std::size_t storage_bytes = pages * host_page_bytes;
 	using Page = std::array<CodeChangeRecord, records_per_page>;
-	static_assert(std::is_trivially_destructible_v<Page>);
+	using MarkPage = std::array<std::atomic_uint64_t, marks_per_page>;
+	static_assert(std::is_trivially_destructible_v<Page> &&
+		std::is_trivially_destructible_v<MarkPage>);
+	static_assert(page_marks % marks_per_page == 0);
+
+	/* Element `index` of the storage's host page `page`, which holds a
+	 * `Contents`. Null while no writer has reached that page. */
+	template<typename Contents>
+	[[nodiscard]] typename Contents::value_type *element(
+		std::size_t page, std::size_t index, bool write) noexcept
+	{
+		auto *bytes = storage_ + page * host_page_bytes;
+		if (!ready_[page].load(std::memory_order_acquire)) {
+			if (!write)
+				return nullptr;
+			new (bytes) Contents{};
+			ready_[page].store(true, std::memory_order_release);
+		}
+		return &(*std::launder(reinterpret_cast<Contents *>(bytes)))[index];
+	}
+
+	[[nodiscard]] std::atomic_uint64_t *mark_of(
+		std::uint64_t page, bool write) noexcept
+	{
+		/* Fibonacci hashing: neighbouring pages and regions that lie a
+		 * power of two apart both spread. */
+		constexpr auto shift = 64 - std::countr_zero(page_marks);
+		const auto slot = static_cast<std::size_t>(
+			(page * 0x9e3779b97f4a7c15ULL) >> shift);
+		return element<MarkPage>(record_pages + slot / marks_per_page,
+			slot % marks_per_page, write);
+	}
 
 	std::byte *const storage_;
 	std::array<std::atomic_bool, pages> ready_{};
 	os_unfair_lock writers_ = OS_UNFAIR_LOCK_INIT;
+	/* The sequence of the last change that could have touched any page. */
+	std::atomic_uint64_t all_marked_{};
 };
 
 struct GenerationState final {
@@ -222,7 +305,7 @@ static_assert((CodeChangeRing::capacity & (CodeChangeRing::capacity - 1U)) == 0,
  * checks the stamp on both sides of its copy. A stale record cannot
  * impersonate a live one: sequences never repeat, and the ring index is the
  * sequence itself. A sequence published without a record keeps another
- * stamp, which sends its readers to retiring everything.
+ * stamp, which sends its readers to the page marks or to retiring everything.
  *
  * No writer can be re-entered. The kernel does not preempt its own code, and
  * the host is not entered from an interrupt, so a turn is never asked for by
@@ -289,13 +372,14 @@ public:
 		claim_code_change(ring_, last_);
 		fill_code_change(ring_, last_, range);
 		seal_code_change(ring_, last_);
+		ring_.mark(range.address, range.length, last_);
 	}
 
-	/* Changes that name nothing, which tells every reader of their span to
-	 * retire everything exactly once. */
-	void add_unnamed(std::size_t count) noexcept
+	/* One change with no record, only its pages marked: a batch too wide
+	 * to replay. */
+	void add_unrecorded(const CodeChangeRange &range) noexcept
 	{
-		last_ += count;
+		ring_.mark(range.address, range.length, ++last_);
 	}
 
 private:
@@ -327,14 +411,26 @@ inline void publish_code_change(GenerationState &state,
 	publish_code_changes(state, {&range, 1});
 }
 
-/* A batch too wide to describe advances the counter and stamps nothing, which
- * tells every reader of that span to retire everything exactly once. */
-inline void publish_untracked_code_changes(
-	GenerationState &state, std::size_t count) noexcept
+/* For a reader the ranges cannot serve: marks in `changed` each of the
+ * `count` guest pages that may have changed after `sequence`, and returns how
+ * many it marked, or -1 when the history cannot tell them apart and the
+ * caller has to retire everything. A marked page may be unchanged; one that
+ * changed is never left unmarked. */
+[[nodiscard]] inline int code_pages_changed_since(
+	const std::atomic_uint64_t &changes, CodeChangeRing &ring,
+	std::uint64_t sequence, const std::uint64_t *pages, std::size_t count,
+	std::uint8_t *changed) noexcept
 {
-	if (count != 0)
-		CodeChangePublication{state.code_changes, state.code_history}
-			.add_unnamed(count);
+	/* The marks of every change counted here are visible from here on. */
+	(void)changes.load(std::memory_order_acquire);
+	if (!ring.marks_answer(sequence))
+		return -1;
+	int marked = 0;
+	for (std::size_t index = 0; index < count; ++index) {
+		changed[index] = ring.page_marked_after(pages[index], sequence);
+		marked += changed[index];
+	}
+	return marked;
 }
 
 /* The ranges changed after `sequence`, or -1 when the ring no longer describes

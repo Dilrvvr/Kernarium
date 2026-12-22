@@ -72,6 +72,19 @@ int execution_context_code_changes(void *opaque, std::uint64_t sequence,
 		current_sequence);
 }
 
+int execution_context_code_pages_changed(void *opaque, std::uint64_t sequence,
+	const std::uint64_t *pages, std::size_t count,
+	std::uint8_t *changed) noexcept
+{
+	auto *context = static_cast<ExecutionContext *>(opaque);
+	if (context == nullptr || !context->state ||
+	    (count != 0 && (pages == nullptr || changed == nullptr)) ||
+	    context->state->retired.load(std::memory_order_acquire))
+		return -1;
+	return code_pages_changed_since(context->state->code_changes,
+		context->state->code_history, sequence, pages, count, changed);
+}
+
 ExecutionQuiesce::ExecutionQuiesce(std::shared_ptr<GenerationState> state,
 	std::uint64_t generation)
 	: state_{std::move(state)}

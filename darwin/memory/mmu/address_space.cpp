@@ -319,9 +319,10 @@ struct MappingChangePlan final {
 
 class PendingMappingChanges final {
 public:
+	/* `changes` outlives the object: commit() reads it again. */
 	PendingMappingChanges(GenerationState &state,
 		std::span<const MappingChangePlan> changes)
-		: state_{state}
+		: state_{state}, changes_{changes}
 	{
 		const auto first = state.mapping_changes.load(
 			std::memory_order_acquire) + 1;
@@ -335,12 +336,8 @@ public:
 				const auto &code = changes[index].code;
 				if (code.empty())
 					continue;
-				/* A whole-space change names the range {0, 0}. */
 				if (code_changes_ < code_ranges_.size())
-					code_ranges_[code_changes_] = code.whole ?
-						CodeChangeRange{0, 0} :
-						CodeChangeRange{code.first,
-							code.end - code.first};
+					code_ranges_[code_changes_] = code_range(code);
 				++code_changes_;
 			}
 		} catch (...) {
@@ -364,7 +361,7 @@ public:
 			state_.mapping_changes.fetch_add(
 				added_, std::memory_order_release);
 		if (code_changes_ > code_ranges_.size())
-			publish_untracked_code_changes(state_, code_changes_);
+			publish_unrecorded();
 		else
 			publish_code_changes(state_,
 				{code_ranges_.data(), code_changes_});
@@ -374,6 +371,22 @@ public:
 	}
 
 private:
+	static CodeChangeRange code_range(const CodeSpan &code) noexcept
+	{
+		/* A whole-space change names the range {0, 0}. */
+		return code.whole ? CodeChangeRange{0, 0} :
+			CodeChangeRange{code.first, code.end - code.first};
+	}
+
+	void publish_unrecorded() noexcept
+	{
+		CodeChangePublication publication{
+			state_.code_changes, state_.code_history};
+		for (const auto &change : changes_)
+			if (!change.code.empty())
+				publication.add_unrecorded(code_range(change.code));
+	}
+
 	void rollback_history() noexcept
 	{
 		while (added_ != 0) {
@@ -383,8 +396,9 @@ private:
 	}
 
 	GenerationState &state_;
+	std::span<const MappingChangePlan> changes_;
 	/* One batch rarely changes code in more than a few of its ranges; a wider
-	 * one is published without a history rather than allocating here, where a
+	 * one is published without records rather than allocating here, where a
 	 * throw would have to unwind a partly recorded mapping change. */
 	std::array<CodeChangeRange, 16> code_ranges_{};
 	std::size_t added_{};
@@ -3730,6 +3744,14 @@ extern "C" int darwin_uml_static_vm_execution_context_code_change_ranges(
 {
 	return uml::memory::execution_context_code_changes(context, sequence,
 		changes, capacity, current_sequence);
+}
+
+extern "C" int darwin_uml_static_vm_execution_context_code_pages_changed(
+	void *context, uint64_t sequence, const uint64_t *pages, size_t count,
+	uint8_t *changed)
+{
+	return uml::memory::execution_context_code_pages_changed(context,
+		sequence, pages, count, changed);
 }
 
 extern "C" void *darwin_uml_static_vm_execution_context_create(

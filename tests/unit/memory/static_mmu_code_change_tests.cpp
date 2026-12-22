@@ -1171,6 +1171,13 @@ void test_ring_residency()
 	publish(0x10000);
 	const auto first_write = resident_bytes(range.data(), range.size());
 	require(first_write == host_page, "one publication dirtied more than one page");
+	/* Up to the floor of the page marks, only records are written. */
+	while (changes.load() < uml::memory::CodeChangeRing::marks_floor)
+		publish(0x10000 + changes.load() * page);
+	const auto records = (changes.load() * sizeof(uml::memory::CodeChangeRecord) /
+		host_page + 1) * host_page;
+	require(resident_bytes(range.data(), range.size()) <= records,
+		"an address space that changes little paid for the page marks");
 	for (std::size_t index = 0; index < ring_length; ++index)
 		publish(0x10000 + index * page);
 	const auto full = resident_bytes(range.data(), range.size());
@@ -1321,6 +1328,164 @@ void test_a_reader_that_keeps_up_is_never_told_to_retire_everything()
 	first.join();
 	second.join();
 }
+
+/* The pages a reader holds, asked against the marks: 1 for a page that may
+ * have changed, 0 for one that has not, -1 when the marks cannot say. */
+class Marks final {
+public:
+	Marks() : ring_{std::make_unique<uml::memory::CodeChangeRing>()} {}
+
+	void publish(std::uint64_t address, std::uint64_t length = page)
+	{
+		const uml::memory::CodeChangeRange change{address, length};
+		uml::memory::publish_code_changes(changes_, *ring_, {&change, 1});
+	}
+
+	/* Past the floor below which nothing is marked. */
+	void pass_the_floor()
+	{
+		while (current() < uml::memory::CodeChangeRing::marks_floor)
+			publish(0x9000'0000);
+	}
+
+	[[nodiscard]] std::uint64_t current() const { return changes_.load(); }
+
+	[[nodiscard]] uml::memory::CodeChangeRing &ring() { return *ring_; }
+	[[nodiscard]] std::atomic_uint64_t &changes() { return changes_; }
+
+	[[nodiscard]] int changed_since(std::uint64_t after,
+		std::span<const std::uint64_t> pages, std::vector<std::uint8_t> &out)
+	{
+		out.assign(pages.size(), 0xff);
+		return uml::memory::code_pages_changed_since(changes_, *ring_, after,
+			pages.data(), pages.size(), out.data());
+	}
+
+private:
+	std::atomic_uint64_t changes_{1};
+	std::unique_ptr<uml::memory::CodeChangeRing> ring_;
+};
+
+#if DARWIN_UML_X86_64_GUEST
+/* A reader further behind than the ring reaches asks which of its pages
+ * changed: exactly the changed ones here, where none of them share a mark. */
+void test_page_marks_name_what_changed_since_a_sequence()
+{
+	Marks marks;
+	std::vector<std::uint8_t> out;
+	const std::array<std::uint64_t, 4> pages{
+		0x1000'0000, 0x2000'0000, 0x3000'0000, 0x4000'0000};
+	require(marks.changed_since(1, pages, out) == -1,
+		"marks answered for changes they never saw");
+	marks.pass_the_floor();
+	marks.publish(pages[3]);
+	const auto early = marks.current();
+	marks.publish(pages[0]);
+	/* Several pages in one change, unaligned at both ends. */
+	marks.publish(pages[1] + 8, 2 * page);
+	for (std::uint64_t index = 0; index < 2 * ring_length; ++index)
+		marks.publish(0x9000'0000);
+	const std::array<std::uint64_t, 6> asked{pages[0], pages[1],
+		pages[1] + page, pages[1] + 2 * page, pages[2], pages[3]};
+	require(marks.changed_since(early, asked, out) == 4);
+	require(out == std::vector<std::uint8_t>({1, 1, 1, 1, 0, 0}));
+	require(marks.changed_since(marks.current(), asked, out) == 0);
+	require(marks.changed_since(early - 1, asked, out) == 5 && out[5] == 1);
+}
+
+/* A change that names every page, or more pages than marks are kept for,
+ * ends what the marks can say until the reader is past it. */
+void test_page_marks_give_up_on_a_change_of_everything()
+{
+	const std::array<std::uint64_t, 1> pages{0x1000'0000};
+	std::vector<std::uint8_t> out;
+	for (const bool whole : {true, false}) {
+		Marks marks;
+		marks.pass_the_floor();
+		const auto before = marks.current();
+		if (whole)
+			marks.publish(0, 0);
+		else
+			marks.publish(0x7000'0000,
+				uml::memory::CodeChangeRing::widest_marked_change + page);
+		require(marks.changed_since(before, pages, out) == -1);
+		require(marks.changed_since(marks.current(), pages, out) == 0);
+	}
+	/* The widest change that is marked page by page. */
+	Marks marks;
+	marks.pass_the_floor();
+	const auto before = marks.current();
+	marks.publish(0x1000'0000,
+		uml::memory::CodeChangeRing::widest_marked_change);
+	require(marks.changed_since(before, pages, out) == 1);
+}
+
+/* A change published without a record is still marked. */
+void test_an_unrecorded_change_is_marked()
+{
+	Marks marks;
+	marks.pass_the_floor();
+	const auto before = marks.current();
+	uml::memory::CodeChangePublication{marks.changes(), marks.ring()}
+		.add_unrecorded({0x1000'0000, page});
+	std::array<uml::memory::CodeChangeRange, 2> told{};
+	require(uml::memory::code_changes_since(marks.changes(), marks.ring(),
+		before, told.data(), told.size(), nullptr) == -1);
+	const std::array<std::uint64_t, 2> pages{0x1000'0000, 0x2000'0000};
+	std::vector<std::uint8_t> out;
+	require(marks.changed_since(before, pages, out) == 1 && out[0] == 1);
+}
+
+/* No page that changed is ever left unmarked, whatever shares its mark: the
+ * pages lie anywhere in the address space, so some do share one. */
+void test_page_marks_never_lose_a_change()
+{
+	Marks marks;
+	marks.pass_the_floor();
+	std::map<std::uint64_t, std::uint64_t> last;
+	std::uint64_t random = 0x2545'f491'4f6c'dd1dULL;
+	const auto draw = [&](std::uint64_t below) {
+		random ^= random << 13;
+		random ^= random >> 7;
+		random ^= random << 17;
+		return random % below;
+	};
+	std::vector<std::uint64_t> pages;
+	for (std::uint64_t index = 0; index < 4000; ++index)
+		pages.push_back((1 + draw(1ULL << 34)) * page);
+	std::vector<std::uint64_t> sequences{marks.current()};
+	std::vector<std::uint8_t> out;
+	std::uint64_t unchanged = 0;
+	std::uint64_t unchanged_marked = 0;
+	for (int round = 0; round < 40; ++round) {
+		for (int change = 0; change < 500; ++change) {
+			/* A guest that writes code writes some pages often. */
+			const auto address = pages[draw(1200)];
+			const auto length = (1 + draw(3)) * page;
+			marks.publish(address, length);
+			for (std::uint64_t at = 0; at < length; at += page)
+				last[address + at] = marks.current();
+		}
+		sequences.push_back(marks.current());
+		const auto after = sequences[sequences.size() - 2 - draw(
+			std::min<std::uint64_t>(sequences.size() - 1, 8))];
+		require(marks.changed_since(after, pages, out) >= 0);
+		for (std::size_t index = 0; index < pages.size(); ++index) {
+			const auto found = last.find(pages[index]);
+			if (found != last.end() && found->second > after) {
+				require(out[index] == 1, "a changed page was not marked");
+			} else {
+				++unchanged;
+				unchanged_marked += out[index];
+			}
+		}
+	}
+	std::printf("Page marks: %llu of %llu unchanged pages marked\n",
+		static_cast<unsigned long long>(unchanged_marked),
+		static_cast<unsigned long long>(unchanged));
+	require(unchanged_marked != 0 && unchanged_marked * 2 < unchanged);
+}
+#endif
 
 /* Publications are read back in order across the end of the ring, and a
  * record never written is claimed from its zero. */
@@ -1474,6 +1639,12 @@ int main()
 	test_a_second_writer_waits_for_the_first();
 	test_a_record_being_overwritten_retires_only_the_reader_a_lap_behind();
 	test_a_reader_that_keeps_up_is_never_told_to_retire_everything();
+#if DARWIN_UML_X86_64_GUEST
+	test_page_marks_name_what_changed_since_a_sequence();
+	test_page_marks_give_up_on_a_change_of_everything();
+	test_an_unrecorded_change_is_marked();
+	test_page_marks_never_lose_a_change();
+#endif
 	test_publications_are_read_back_across_the_ring();
 	test_a_batch_wider_than_the_ring_keeps_its_last_lap();
 	test_publishers_and_a_reader_lapping_the_ring_accept_only_sealed_pairs();
