@@ -13,9 +13,6 @@ public enum GamepadFamily: Equatable, Hashable, Sendable {
     /// Any other controller with a gamepad profile (MFi, Switch, arcade
     /// sticks): a plain HID gamepad that lists only what the controller has.
     case generic
-    /// The built-in controller of a SteamOS handheld, which Steam drives
-    /// itself (`SteamHandheldProfile`). No controller iOS connects is one.
-    case steamHandheld
 }
 
 /// What a kernel driver asked of the controller in an output report.
@@ -87,15 +84,6 @@ public protocol GamepadProfile: Sendable {
     /// What an output report the driver sent asks of the controller. A report
     /// that is not the family's, or short of its fields, asks nothing.
     func decodeOutput(_ report: [UInt8]) -> GamepadOutputEffects
-    /// What a report set on the device asks of the controller, or nil for one
-    /// the device refuses. The drivers of most families only need an answer.
-    func setReport(type: UInt8, number: UInt8, data: [UInt8]) -> GamepadOutputEffects?
-}
-
-extension GamepadProfile {
-    public func setReport(type: UInt8, number: UInt8, data: [UInt8]) -> GamepadOutputEffects? {
-        GamepadOutputEffects()
-    }
 }
 
 /// The profile of a family. `name` is the controller's own, which only a
@@ -108,7 +96,6 @@ public enum GamepadProfiles {
         case .dualShock4: DualShock4Profile()
         case .xbox: XboxProfile()
         case .generic: GenericProfile(name: name, elements: elements)
-        case .steamHandheld: SteamHandheldProfile()
         }
     }
 }

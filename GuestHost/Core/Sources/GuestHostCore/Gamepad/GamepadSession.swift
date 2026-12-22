@@ -643,17 +643,10 @@ public final class GamepadSession: @unchecked Sendable {
                 ? slots[index]?.profile.featureReport(number: number, slot: index) : nil
             stream?.send(
                 .getReportReply(slot: index, id: id, error: report == nil ? GamepadErrno.invalid : 0, data: report ?? []))
-        case .setReport(let index, let reportType, let number, let id, let data):
+        case .setReport(let index, _, _, let id, _):
             guard greeted else { return protocolBroken() }
             guard unanswered[index] == 0 else { return }  // See GET_REPORT.
-            // A slot nobody holds has no device to refuse anything.
-            guard let slot = slots[index] else {
-                stream?.send(.setReportReply(slot: index, id: id, error: 0))
-                return
-            }
-            let effects = slot.profile.setReport(type: reportType, number: number, data: data)
-            stream?.send(.setReportReply(slot: index, id: id, error: effects == nil ? GamepadErrno.invalid : 0))
-            if let effects, slot.phase != .absent { apply(effects, to: index) }
+            stream?.send(.setReportReply(slot: index, id: id, error: 0))
         }
     }
 

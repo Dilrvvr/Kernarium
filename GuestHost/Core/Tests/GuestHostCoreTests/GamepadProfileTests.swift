@@ -73,7 +73,7 @@ struct GamepadProfileTests {
     }
 
     @Test func profilesAreChosenByFamily() {
-        for family in [GamepadFamily.dualSense, .dualSenseEdge, .dualShock4, .xbox, .generic, .steamHandheld] {
+        for family in [GamepadFamily.dualSense, .dualSenseEdge, .dualShock4, .xbox, .generic] {
             #expect(GamepadProfiles.profile(family: family, name: "x", elements: .extended).family == family)
         }
     }
