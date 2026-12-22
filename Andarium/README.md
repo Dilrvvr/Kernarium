@@ -624,7 +624,14 @@ wait).
   showing it was drawn for), never on the request the model holds when it
   runs, and a request is shown, acted on and answered only where Android's
   picture is uncovered (no sheet, alert, Settings, busy or low-space screen,
-  or reader card) in the key window of an active scene. The pairing secret is an item of this device's Keychain
+  or reader card) in the key window of an active scene. A scan Android asks
+  again by itself within `BiometricHost.quietMilliseconds` of a close is kept
+  unshown until the person presses Power, and what it asks after a touch on
+  its picture is shown. While Android is turned sideways the control stands
+  in the third of the screen its prompt leaves free, at the person's left turned
+  counter-clockwise and right turned clockwise
+  (`TurnedHudPlacement.besidePrompt`). The pairing secret is an item of
+  this device's Keychain
   (`KeychainPairingSecrets`, not synchronised, never replaced while
   unreadable) with a per-machine generation file (`PairingGenerations`)
   that Erase and deleting the machine retire (an Erase turns the switch off,
@@ -666,10 +673,16 @@ wait).
   use [GuestHost](../GuestHost/README.md); idle side keys fade to Settings'
   opacity unless accessibility settings keep them solid (`SideKeysFade`).
   VoiceOver switches the display to a direct-touch element while Android's
-  screen reader is active. A finger on a card is the card's in both states: the
-  direct-touch element keeps to the display on one side of the cards, so what is
-  beside a card gets no touches while it is up. While VoiceOver runs, Settings over a session has the
-  full height only, so that the display behind takes none of its touches.
+  screen reader is active. VoiceOver takes every touch in that element's frame,
+  so the frame keeps out of what takes its own: the cards, the text message bar
+  with its keyboard and a folding display's side keys each take their share of
+  the screen, and a sheet, an alert or a screen over the run takes all of it
+  (`AppModel.touchCovers`). What is beside a card gets no touches while it is up.
+  VoiceOver's focus stays in the open side keys, which have a Close element of
+  VoiceOver's own, close as a notice or card comes up, and close after their
+  Settings key switches the screen reader. While VoiceOver runs, Settings
+  over a session has the full height only, and the screen reader's switch
+  follows the apps and file sections.
   Hardware keyboards (HID usages, `CapsLockReconciler`, `HardwareInputPolicy`)
   and iPad pointer/mouse (optional "Use the pointer as touch", pointer capture
   via Game Controller) plug dynamically once booted. Resolution offers 1.0, 0.5
@@ -781,11 +794,15 @@ authorized via `android_adb_public_key`.
   Android's own settings; a reader whose package is gone is never written, and
   one that does not bind is replaced by TalkBack for the rest of the session
   without being forgotten. Under VoiceOver with no reader on, a card offers to
-  turn one on; declining holds for this run or for this guest. The run's start
-  sentence, and the key bar's where the bar comes up in a run, are spoken at high
-  priority, and the card, the news that a reader is on, Android's alerts and the
-  display's focus wait until VoiceOver has spoken them. During Android's
-  setup the display's hint says setup needs the built-in reader
+  turn one on; declining holds for this run or for this guest. VoiceOver's
+  Power menu action raises that card in place of Android's menu while no reader
+  is on. While VoiceOver runs and the switch can change, an action on Android's
+  screen turns the reader on, and one on the Settings key switches it either way
+  (`AppModel.screenReaderAction`). The run's start sentence, and the key bar's
+  where the bar comes up in a run, are spoken at high priority, and the card,
+  the news that a reader is on, Android's alerts and the display's focus wait
+  until VoiceOver has spoken them. During Android's setup the display's hint
+  says setup needs the built-in reader
   ([Android README](../android/lineage-24/README.md#accessibility)).
 - **Create bug report and Install APK.** Bug reports append container-scrubbed
   session and MetricKit records under `andarium/` (`BugReportAttachments`).
