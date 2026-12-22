@@ -362,11 +362,12 @@ one; the torch is out when an open ends (the camera HAL's contract), and the qui
 setting's torch stays on only while no application has the flash camera open.
 After a focus trigger in auto or macro mode it reports a scan until the host has
 rested after one, or has none to make, or a bound has passed, since the host says
-it rests before it starts a scan; a continuous mode's trigger locks the lens, so
-only a scan already under way is waited for. Either holds its locked state until a
-cancel or a change of mode. A precapture sequence ends when the host's exposure
-is settled or its readings stop changing, after half a second at most, since
-applications wait for it before they take a picture.
+it rests before it starts a scan; a continuous mode's trigger waits only for a
+scan already under way, and continuous picture locks the lens after that scan, for
+a lock stops it where it is. Either holds its locked state until a cancel or a
+change of mode. A precapture sequence ends when the host's exposure is settled or
+its readings stop changing, after half a second at most, since applications wait
+for it before they take a picture.
 A request that changes a manual exposure holds its buffers, for at most a
 second plus twice the exposure and never past a flush or a close (which ends the
 request before any buffer is queued), until the host's frame records state that

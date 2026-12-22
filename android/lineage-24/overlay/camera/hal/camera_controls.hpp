@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdint>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "camera_abi.hpp"
@@ -270,7 +271,7 @@ public:
         if (has_af && (!last_af_mode_ || *last_af_mode_ != request.af_mode)) {
             // A new mode starts over: the lock and the scan of the old one end, and a
             // manual lens goes where the request says, though a scan may have moved it.
-            focus_locked_ = false;
+            focus_locked_ = focus_lock_waits_ = false;
             af_engaged_ = false;
             if (!continuous && !scanning_mode) forget(abi::cid::focus_absolute);
             last_af_mode_ = request.af_mode;
@@ -293,8 +294,13 @@ public:
                 value(writes, abi::cid::focus_absolute, focus_of(request.focus_distance));
             if (request.af_trigger == android_value::af_trigger_start) {
                 if (continuous) {
-                    focus_locked_ = true;
-                    locks |= abi::v4l2_value::lock_focus;
+                    // A lock stops the host's lens where it is: a picture trigger that finds it scanning is locked when
+                    // the scan has ended (af_state_of), as Android's table has it. A video trigger locks at once.
+                    focus_lock_waits_ = request.af_mode == android_value::af_continuous_picture && host_scanning_;
+                    if (!focus_lock_waits_) {
+                        focus_locked_ = true;
+                        locks |= abi::v4l2_value::lock_focus;
+                    }
                 } else if (scanning_mode) {
                     scan = ControlWrite{abi::cid::auto_focus_start, 1, {}, false};
                     af_engaged_ = true;
@@ -385,7 +391,7 @@ public:
     {
         last_.clear();
         last_ae_words_ = last_af_words_ = {};
-        focus_locked_ = false;
+        focus_locked_ = focus_lock_waits_ = host_scanning_ = false;
         af_engaged_ = false;
         precapture_ = false;
         precapture_ns_ = 0;
@@ -548,9 +554,9 @@ public:
     //    read at the trigger can be followed by a scan: until the host has said it scans and then has rested
     //    (`af_confirming_results` in a row), the results say ACTIVE_SCAN. A host that says nothing but rest has no scan to make
     //    (a sharp scene): after `af_no_scan_results` results its rest is the answer.
-    //  - In the continuous modes the trigger writes the lock of the lens, so no scan is still to come: a host at rest at the
-    //    trigger (and CONTINUOUS_VIDEO in any state, for which Android's table has no scan) has its answer at once, and a scan
-    //    under way is waited for, as PASSIVE_SCAN.
+    //  - In the continuous modes a host at rest at the trigger (and CONTINUOUS_VIDEO in any state, for which Android's table has
+    //    no scan) has its answer at once, and a scan under way is waited for, as PASSIVE_SCAN; the lens is locked with the
+    //    trigger, but in CONTINUOUS_PICTURE with a scan under way when that sequence has ended.
     //  - A host that does not come to rest ends a sequence after `af_limit_ns` of frames, or at a high rate `af_results_limit`
     //    results, unfocused.
     //  - With no sequence, the scanning modes are INACTIVE and the continuous modes say the host's state as passive focus
@@ -558,8 +564,7 @@ public:
     //  - A camera without autofocus, and a mode that does not focus, have no state: INACTIVE.
     [[nodiscard]] std::uint32_t af_state_of(const Request& request, const abi::Meta& meta) noexcept;
 
-    // A trigger of a continuous AF mode has locked the focus, and no cancel or mode change has released it: the only
-    // time a continuous mode reports a locked state.
+    // A trigger of a continuous AF mode has locked the focus, and no cancel or mode change has released it.
     [[nodiscard]] bool focus_locked() const noexcept { return focus_locked_; }
 
     // The request's exposure is manual (the camera has the sensor controls and the AE mode is off).
@@ -645,6 +650,8 @@ private:
     std::array<std::uint32_t, abi::region_words> last_ae_words_{}, last_af_words_{};
     std::optional<std::uint8_t> last_af_mode_;
     bool focus_locked_ = false;
+    bool focus_lock_waits_ = false; // for the end of the scan a picture trigger found
+    bool host_scanning_ = false;    // at the last result
     bool af_engaged_ = false;
     enum class AfPhase : std::uint8_t { idle, scanning, held };
     AfPhase af_phase_ = AfPhase::idle;                  // the sequence a trigger started, as the results state it
@@ -871,6 +878,7 @@ inline std::uint32_t ControlPlanner::af_state_of(const Request& request, const a
 {
     using namespace android_value;
     focus_end_ = nullptr;
+    host_scanning_ = meta.af_state == af_state_passive_scan || meta.af_state == af_state_active_scan;
     const bool video = request.af_mode == af_continuous_video;
     const bool continuous = video || request.af_mode == af_continuous_picture;
     const bool scanning_mode = request.af_mode == af_auto || request.af_mode == af_macro;
@@ -879,7 +887,7 @@ inline std::uint32_t ControlPlanner::af_state_of(const Request& request, const a
     if ((limits_.flags & abi::feature::autofocus) == 0 || (!continuous && !scanning_mode)) return af_state_inactive;
 
     const std::uint32_t host = meta.af_state;
-    const bool scanning = host == af_state_passive_scan || host == af_state_active_scan;
+    const bool scanning = host_scanning_;
     const bool focused = host == af_state_passive_focused || host == af_state_focused_locked;
     const bool unfocused = host == af_state_passive_unfocused || host == af_state_not_focused_locked;
     const std::uint32_t verdict = focused ? af_state_focused_locked : af_state_not_focused_locked;
@@ -892,6 +900,7 @@ inline std::uint32_t ControlPlanner::af_state_of(const Request& request, const a
             af_phase_ = AfPhase::held;
             af_results_ = 0;
             focus_end_ = "at the trigger";
+            focus_locked_ = std::exchange(focus_lock_waits_, false) || focus_locked_;
             return af_held_ = verdict;
         }
         af_phase_ = AfPhase::scanning;
@@ -914,6 +923,7 @@ inline std::uint32_t ControlPlanner::af_state_of(const Request& request, const a
                                    : af_rest_run_ > 0 && af_results_ >= af_no_scan_results;
     if (!ended && af_ns_ < af_limit_ns && af_results_ < af_results_limit) return scan;
     af_phase_ = AfPhase::held;
+    focus_locked_ = std::exchange(focus_lock_waits_, false) || focus_locked_;
     focus_end_ = !ended ? "limit" : af_scanned_ ? "after a scan" : "no scan";
     return af_held_ = verdict;
 }

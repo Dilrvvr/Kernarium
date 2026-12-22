@@ -1242,6 +1242,26 @@ struct AfRun {
     }
 };
 
+// The HAL's order for a frame: the request's writes, then the result for the host's state.
+struct LensRun {
+    ControlPlanner planner{lens_limits()};
+    std::int64_t locks = 0; // lock_3a as the camera last took it
+
+    std::uint32_t next(std::uint8_t mode, std::uint32_t host, std::uint8_t trigger = av::af_trigger_idle)
+    {
+        abi::Meta meta{};
+        meta.af_state = host;
+        meta.frame_duration_ns = 33'333'333;
+        Request request;
+        request.af_mode = mode;
+        request.af_trigger = trigger;
+        const auto writes = accepted(planner, planner.plan(request));
+        if (const auto* write = find(writes, abi::cid::lock_3a)) locks = write->value;
+        return planner.af_state_of(request, meta);
+    }
+    [[nodiscard]] bool lens_locked() const { return (locks & abi::v4l2_value::lock_focus) != 0; }
+};
+
 // CTS's rule for the results from a trigger's own on (RobustnessTest#verifyAfSequence): the scanning modes say ACTIVE_SCAN
 // until a locked state, CONTINUOUS_PICTURE PASSIVE_SCAN until one, CONTINUOUS_VIDEO a locked one at once, and nothing but a
 // locked state follows one.
@@ -1345,7 +1365,7 @@ void check_the_focus_waits_for_the_hosts_scan()
     held.planner.reset();
     require(held.next(automatic, focused) == inactive, "a reset forgets it");
 
-    // CONTINUOUS_PICTURE: the trigger locks the lens, and a host at rest has its answer at once, whatever the frames in flight
+    // CONTINUOUS_PICTURE: a trigger that finds the host at rest locks the lens and has its answer at once, whatever the frames in flight
     // still say (focused at the trigger, one more scan frame before the lock: the order the failing tests met).
     AfRun still;
     require(still.next(picture, passive_focused) == passive_focused && still.next(picture, passive_scan) == passive_scan,
@@ -1395,6 +1415,77 @@ void check_the_focus_waits_for_the_hosts_scan()
                     focus_sequence_is_legal(video, run.states),
                 "video: not found at the trigger, held as that");
     }
+
+    // A lock stops the lens where it is: CONTINUOUS_PICTURE with the host scanning locks it when the scan has ended.
+    LensRun moving;
+    require(moving.next(picture, passive_scan) == passive_scan && !moving.lens_locked(), "no trigger, no lock");
+    require(moving.next(picture, passive_scan, start) == passive_scan && !moving.lens_locked() && !moving.planner.focus_locked(),
+            "a picture trigger in a scan leaves the lens to end it");
+    require(moving.next(picture, passive_scan) == passive_scan && moving.next(picture, passive_focused) == passive_scan &&
+                !moving.lens_locked(),
+            "still on its way");
+    require(moving.next(picture, passive_focused) == focused && moving.planner.focus_locked(), "the scan has ended");
+    require(moving.next(picture, focused) == focused && moving.lens_locked(), "and the next request locks the lens");
+    require(moving.next(picture, focused, cancel) == passive_focused && !moving.lens_locked(), "until a cancel");
+
+    LensRun at_rest;
+    at_rest.next(picture, passive_focused);
+    require(at_rest.next(picture, passive_focused, start) == focused && at_rest.lens_locked(), "a lens at rest is locked with the trigger");
+    at_rest.next(picture, passive_scan);
+    at_rest.next(picture, passive_scan, start);
+    require(at_rest.lens_locked(), "and a lock made is kept");
+
+    LensRun arrived;
+    arrived.next(picture, passive_scan);
+    require(arrived.next(picture, passive_focused, start) == focused && !arrived.lens_locked(), "a scan that ends with the trigger's frame");
+    require(arrived.next(picture, focused) == focused && arrived.lens_locked(), "is locked from the next request");
+
+    LensRun restless;
+    restless.next(picture, passive_scan);
+    restless.next(picture, passive_scan, start);
+    for (unsigned index = 0; index < 45; ++index) require(restless.next(picture, passive_scan) == passive_scan, "within the bound");
+    require(restless.next(picture, passive_scan) == unfocused && restless.planner.focus_locked(), "the bound ends a scan without end");
+    restless.next(picture, passive_scan);
+    require(restless.lens_locked(), "and the lens is locked then");
+
+    LensRun given_up;
+    given_up.next(picture, passive_scan);
+    given_up.next(picture, passive_scan, start);
+    given_up.next(picture, passive_scan, cancel);
+    for (unsigned index = 0; index < 4; ++index) given_up.next(picture, passive_focused);
+    require(!given_up.lens_locked() && !given_up.planner.focus_locked(), "a cancel while it waits: no lock follows");
+
+    LensRun other_mode;
+    other_mode.next(picture, passive_scan);
+    other_mode.next(picture, passive_scan, start);
+    other_mode.next(video, passive_focused);
+    for (unsigned index = 0; index < 4; ++index) other_mode.next(picture, passive_focused);
+    require(!other_mode.lens_locked() && !other_mode.planner.focus_locked(), "a change of mode drops the lock that waited");
+
+    LensRun to_automatic;
+    to_automatic.next(picture, passive_scan);
+    to_automatic.next(picture, passive_scan, start);
+    to_automatic.next(automatic, focused, start);
+    for (unsigned index = 0; index < 8; ++index) to_automatic.next(automatic, focused);
+    require(!to_automatic.lens_locked(), "and the sequence of another mode does not make it");
+
+    LensRun again_at_rest;
+    again_at_rest.next(picture, passive_scan);
+    again_at_rest.next(picture, passive_scan, start);
+    again_at_rest.next(picture, passive_focused);
+    again_at_rest.next(picture, passive_focused, start);
+    require(again_at_rest.lens_locked(), "a second trigger that finds the lens at rest does not wait");
+
+    LensRun film;
+    film.next(video, passive_scan);
+    film.next(video, passive_scan, start);
+    require(film.lens_locked(), "a video trigger locks at once");
+
+    LensRun reopened;
+    reopened.next(picture, passive_scan);
+    reopened.planner.reset();
+    reopened.next(picture, passive_focused, start);
+    require(reopened.lens_locked(), "a reset forgets the host's scan");
 
     // A camera that does not focus has no state and waits for nothing, and neither has a mode that does not focus.
     auto fixed_limits = lens_limits();
