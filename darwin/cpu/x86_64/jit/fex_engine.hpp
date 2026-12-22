@@ -45,6 +45,16 @@ struct AddressSpaceChanges final {
 	std::span<const GuestRange> code_ranges{};
 	bool all_mappings{};
 	bool all_code{};
+	/* The history no longer names the changed ranges. `changed_pages`,
+	 * where set, sets `changed` for each of `count` held guest pages whose
+	 * code may have changed after `sequence` and returns how many it set, or
+	 * a negative value when it cannot tell; without it, or then, every
+	 * translation goes. */
+	bool code_history_lost{};
+	int (*changed_pages)(void *context, std::uint64_t sequence,
+		const std::uint64_t *pages, std::size_t count,
+		std::uint8_t *changed){};
+	void *changed_pages_context{};
 };
 
 struct JitRunRequest final {
@@ -196,6 +206,19 @@ public:
 		std::uint64_t failed_spaces{};
 		/* Code history ranges handed to FEXCore for invalidation. */
 		std::uint64_t replayed_code_ranges{};
+		/* A space's whole translation dropped at a hand-over, by why: a
+		 * published range that names everything, a history too short to
+		 * tell which pages changed, or more than half of the held pages
+		 * changed. A space that held no page is not counted. */
+		std::uint64_t whole_drops_named{};
+		std::uint64_t whole_drops_unknown{};
+		std::uint64_t whole_drops_broad{};
+		/* Hand-overs at which the history was too short for ranges and only
+		 * the pages it marks were dropped from a space that held some, and
+		 * the pages so dropped and kept. */
+		std::uint64_t selective_drops{};
+		std::uint64_t selective_pages_dropped{};
+		std::uint64_t selective_pages_kept{};
 		/* A new native mapping published from a translated template. */
 		std::uint64_t translated_code_placements{};
 	};

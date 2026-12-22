@@ -25,15 +25,18 @@
 #include "cpu/x86_64/jit/fex_engine.hpp"
 #include "cpu/x86_64/jit/translated_code_store.hpp"
 #include "cpu/x86_64/segments.hpp"
+#include "execution_gate.hpp"
 #include "frame_accounting.hpp"
 #include "memory/static_guest_memory.hpp"
 #include "platform/apple/host_features.hpp"
 #include "require.hpp"
+#include "runtime/x86_jit_sync.hpp"
 #include "scratch_backing.hpp"
 #include "uml_darwin_guest.h"
 #include "uml_darwin_static_mmu.h"
 #include "x86_64_save_alias_cases.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -212,57 +215,25 @@ public:
 	/* What the runtime hands the engine before each run. */
 	void sync(const darwin_uml_static_sequences &sequences)
 	{
-		const auto mode = x86_64::ExecutionMode::long64;
-		engine_.settle_stuck_participants(generation_, mode);
-		jit::AddressSpaceChanges changes{};
-		changes.mapping_sequence = sequences.mapping_changes;
-		changes.code_sequence = sequences.code_changes;
-		std::uint64_t mapping_seen = 0;
-		std::uint64_t code_seen = 0;
-		if (!engine_.consumed_sequences(generation_, mode, mapping_seen,
-			code_seen)) {
-			engine_.apply_changes(generation_, mode, changes, false);
-			return;
-		}
-		if (mapping_seen == sequences.mapping_changes &&
-			code_seen == sequences.code_changes)
-			return;
-		std::array<darwin_uml_static_mapping_change, 256> mapped;
-		std::array<jit::GuestRange, 256> mapping_ranges;
-		if (mapping_seen != sequences.mapping_changes) {
-			std::uint64_t current = sequences.mapping_changes;
-			const int count = darwin_uml_static_vm_mapping_changes(generation_,
-				mapping_seen, mapped.data(), mapped.size(), &current);
-			if (count < 0) {
-				changes.all_mappings = true;
-			} else {
-				for (int index = 0; index < count; ++index)
-					mapping_ranges[index] = {mapped[index].address,
-						mapped[index].length};
-				changes.mapping_ranges = {mapping_ranges.data(),
-					static_cast<std::size_t>(count)};
-				changes.mapping_sequence = current;
-			}
-		}
-		std::array<darwin_uml_static_code_change, 256> coded;
-		std::array<jit::GuestRange, 256> code_ranges;
-		if (code_seen != sequences.code_changes) {
-			std::uint64_t current = sequences.code_changes;
-			const int count =
-				darwin_uml_static_vm_execution_context_code_change_ranges(
-					context_, code_seen, coded.data(), coded.size(), &current);
-			if (count < 0) {
-				changes.all_code = true;
-			} else {
-				for (int index = 0; index < count; ++index)
-					code_ranges[index] = {coded[index].address,
-						coded[index].length};
-				changes.code_ranges = {code_ranges.data(),
-					static_cast<std::size_t>(count)};
-				changes.code_sequence = current;
-			}
-		}
-		engine_.apply_changes(generation_, mode, changes, false);
+		struct Scope final {
+			void *execution;
+			[[nodiscard]] void *context() const noexcept { return execution; }
+		};
+		uml::runtime::sync_x86_jit_engine(engine_, Scope{context_},
+			generation_, x86_64::ExecutionMode::long64, sequences, false);
+	}
+
+	/* Publishes more changes at `address` than the history names ranges for,
+	 * so a reader that has not seen them is told none. */
+	void overrun_history(std::uint64_t address)
+	{
+		require(darwin_uml_static_vm_execution_context_begin(context_,
+			address) == 0);
+		for (std::size_t change = 0;
+		     change <= DARWIN_UML_STATIC_X86_CODE_CHANGE_CAPACITY; ++change)
+			require(uml::memory::execution_context_publish_code_change(
+				context_, address));
+		require(darwin_uml_static_vm_execution_context_end(context_) == 0);
 	}
 
 	[[nodiscard]] jit::JitRunResult run(x86_64::CpuState &cpu, bool single = false,
@@ -944,6 +915,170 @@ void test_replaying_with_an_incomplete_page_index()
 		"whole-page replay skipped a translation missing from the local index");
 }
 
+/* A vCPU further behind than the history names ranges, from the address space
+ * through the runtime's hand-over into the engine: the page written runs its
+ * new bytes, and the page that was not keeps its translation, which is why the
+ * bytes changed under it without a publication still do not run. */
+void test_a_lost_history_drops_only_the_changed_pages()
+{
+	const Clean clean;
+	darwin_uml_static_vm_require_coherent_kernel_code_writes();
+	constexpr unsigned long generation = 9230;
+	constexpr std::uint64_t written = 0x1500'0000;
+	constexpr std::uint64_t kept = written + page;
+	constexpr std::uint64_t elsewhere = 0x7000'0000;
+	ScratchBacking frame{"uml-x86-jit-lost-XXXXXX", page};
+	ScratchBacking other{"uml-x86-jit-lost-other-XXXXXX", page};
+	load_return(frame, 1);
+	load_return(other, 3);
+	Space space{generation};
+	space.map(written, frame, 0, rx, 1);
+	space.map(kept, other, 0, rx, 1);
+	require(darwin_uml_static_vm_activate(generation) == 0);
+	/* Past the changes below which the history marks no page. */
+	space.overrun_history(elsewhere);
+	require(space.to_system_call(written) == 1);
+	require(space.to_system_call(kept) == 3);
+	const auto before = space.engine().diagnostics();
+
+	const std::uint8_t two = 2;
+	require(darwin_uml_static_vm_copy_from_buffer(written + 1, &two,
+		sizeof two) == 0);
+	load_return(other, 4);
+	space.overrun_history(elsewhere);
+	require(space.to_system_call(written) == 2,
+		"the page written ran its old code");
+	require(space.to_system_call(kept) == 3,
+		"a page that did not change was translated again");
+	const auto after = space.engine().diagnostics();
+	require(after.selective_drops == before.selective_drops + 1 &&
+		after.selective_pages_dropped == before.selective_pages_dropped + 1 &&
+		after.selective_pages_kept == before.selective_pages_kept + 1 &&
+		after.whole_drops_unknown == before.whole_drops_unknown &&
+		after.whole_drops_broad == before.whole_drops_broad,
+		"the hand-over was not a selective drop");
+}
+
+/* A page the engine holds code for and could not note leaves it unable to ask
+ * about its pages, so everything goes. */
+void test_a_lost_history_with_an_incomplete_page_index()
+{
+	const Clean clean;
+	darwin_uml_static_vm_require_coherent_kernel_code_writes();
+	constexpr unsigned long generation = 9231;
+	constexpr std::uint64_t first = 0x1500'0000;
+	constexpr std::uint64_t second = first + page;
+	constexpr std::uint64_t unnoted = first + 2 * page;
+	constexpr std::uint64_t elsewhere = 0x7000'0000;
+	ScratchBacking frame{"uml-x86-jit-unnoted-XXXXXX", 3 * page};
+	for (std::uint8_t at = 0; at < 3; ++at)
+		put(frame, at * page, {0xb8, static_cast<std::uint8_t>(at + 1), 0x00,
+			0x00, 0x00, 0x0f, 0x05});
+	Space space{generation};
+	for (std::uint64_t at = 0; at < 3; ++at)
+		space.map(first + at * page, frame, at, rx, 1);
+	require(darwin_uml_static_vm_activate(generation) == 0);
+	space.overrun_history(elsewhere);
+	require(space.to_system_call(first) == 1);
+	require(space.to_system_call(second) == 2);
+	const auto tracked = space.engine().code_page_storage().space_pages;
+	failing_scalar_size = sizeof(void *) + sizeof(std::size_t) +
+		sizeof(std::uint64_t);
+	require(space.to_system_call(unnoted) == 3);
+	require(failing_scalar_size == 0 &&
+		space.engine().code_page_storage().space_pages == tracked,
+		"the JIT's local page insertion did not fail");
+	const auto before = space.engine().diagnostics();
+
+	const std::uint8_t changed = 9;
+	require(darwin_uml_static_vm_copy_from_buffer(unnoted + 1, &changed,
+		sizeof changed) == 0);
+	space.overrun_history(elsewhere);
+	require(space.to_system_call(unnoted) == 9,
+		"a page missing from the index ran its old code");
+	const auto after = space.engine().diagnostics();
+	require(after.whole_drops_unknown == before.whole_drops_unknown + 1 &&
+		after.selective_drops == before.selective_drops);
+}
+
+/* The history is asked nothing about a space that holds nothing for want of a
+ * registry, and everything goes when the question cannot be put for want of
+ * memory. */
+struct Question final {
+	unsigned asked{};
+
+	static int ask(void *context, std::uint64_t, const std::uint64_t *,
+		std::size_t count, std::uint8_t *changed)
+	{
+		++static_cast<Question *>(context)->asked;
+		std::fill_n(changed, count, std::uint8_t{0});
+		return 0;
+	}
+};
+
+void hand_over_a_lost_history(jit::FexEngine &engine, unsigned long generation,
+	Question &question)
+{
+	std::uint64_t mapping = 0;
+	std::uint64_t code = 0;
+	const auto mode = x86_64::ExecutionMode::long64;
+	require(engine.consumed_sequences(generation, mode, mapping, code));
+	engine.apply_changes(generation, mode,
+		{.mapping_sequence = mapping, .code_sequence = code + 1,
+			.code_history_lost = true, .changed_pages = &Question::ask,
+			.changed_pages_context = &question},
+		false);
+}
+
+void test_a_lost_history_without_a_registry()
+{
+	const Clean clean;
+	constexpr unsigned long generation = 9232;
+	constexpr std::uint64_t executable = 0x1500'0000;
+	constexpr std::size_t page_counts = std::size_t{1} << 18;
+	ScratchBacking frame{"uml-x86-jit-unheld-XXXXXX", page};
+	load_return(frame, 1);
+	Space space{generation};
+	space.map(executable, frame, 0, rx, 1);
+	failing_array_size.store(page_counts);
+	auto cpu = Space::cpu_at(executable);
+	require(space.run(cpu).execution.reason ==
+		uml::cpu::ExitReason::memory_fault);
+	require(failing_array_size.load() == 0);
+	Question question;
+	hand_over_a_lost_history(space.engine(), generation, question);
+	require(question.asked == 0, "a space with no registry asked about pages");
+	require(space.to_system_call(executable) == 1);
+}
+
+void test_a_lost_history_with_no_memory_for_the_question()
+{
+	const Clean clean;
+	constexpr unsigned long generation = 9233;
+	constexpr std::uint64_t first = 0x1500'0000;
+	constexpr std::uint64_t second = first + page;
+	ScratchBacking frame{"uml-x86-jit-refused-XXXXXX", 2 * page};
+	load_return(frame, 1);
+	put(frame, page, {0xb8, 0x02, 0x00, 0x00, 0x00, 0x0f, 0x05});
+	Space space{generation};
+	space.map(first, frame, 0, rx, 1);
+	space.map(second, frame, 1, rx, 1);
+	require(space.to_system_call(first) == 1);
+	require(space.to_system_call(second) == 2);
+	const auto before = space.engine().diagnostics();
+	load_return(frame, 7);
+	Question question;
+	/* The two page addresses the question is put about. */
+	failing_scalar_size = 2 * sizeof(std::uint64_t);
+	hand_over_a_lost_history(space.engine(), generation, question);
+	require(failing_scalar_size == 0 && question.asked == 0,
+		"the question's memory was not refused");
+	require(space.engine().diagnostics().whole_drops_unknown ==
+		before.whole_drops_unknown + 1);
+	require(space.to_system_call(first) == 7,
+		"code survived a history that could not be asked about");
+}
+
 /* Fails every registration that reaches the holder list, as memory that
  * stays exhausted would. */
 void fail_every_holder_list(uml::memory::testing::AllocationSite site) noexcept
@@ -1376,6 +1511,14 @@ int main(int argc, char **argv)
 		std::puts("incomplete index ok");
 		return EXIT_SUCCESS;
 	}
+	if (argc > 1 && std::strcmp(argv[1], "lost") == 0) {
+		test_a_lost_history_drops_only_the_changed_pages();
+		test_a_lost_history_with_an_incomplete_page_index();
+		test_a_lost_history_without_a_registry();
+		test_a_lost_history_with_no_memory_for_the_question();
+		std::puts("lost history ok");
+		return EXIT_SUCCESS;
+	}
 	if (argc > 1 && std::strcmp(argv[1], "whole") == 0) {
 		test_replaying_a_whole_page();
 		std::puts("whole-page replay ok");
@@ -1417,6 +1560,11 @@ int main(int argc, char **argv)
 	test_replaying_a_whole_page();
 	test_replaying_with_an_incomplete_page_index();
 	std::puts("whole-page replay ok");
+	test_a_lost_history_drops_only_the_changed_pages();
+	test_a_lost_history_with_an_incomplete_page_index();
+	test_a_lost_history_without_a_registry();
+	test_a_lost_history_with_no_memory_for_the_question();
+	std::puts("lost history ok");
 	test_helper_stores_reach_the_next_instruction();
 	std::puts("helper stores ok");
 	test_a_remote_kernel_write_reaches_the_compiled_code();

@@ -806,6 +806,10 @@ struct FexEngine::Impl final {
 	std::size_t stuck_spaces{};
 	FexEngine::Diagnostics diagnostics;
 	std::vector<std::unique_ptr<Space>> spaces;
+	/* The held pages of the space being handed over, and which of them
+	 * changed: kept for their storage. */
+	std::vector<std::uint64_t> asked_pages;
+	std::vector<std::uint8_t> changed_pages;
 	std::uint64_t clock{};
 	/* Valid during run(). */
 	GuestAddressSpace *memory{};
@@ -921,6 +925,9 @@ struct FexEngine::Impl final {
 	[[nodiscard]] Space *create(unsigned long generation, ExecutionMode mode, bool orders_stores,
 		std::uint32_t fp_mode) noexcept;
 	void publish_code_write(Space &space, std::uint64_t address, std::size_t size) noexcept;
+	void apply_code_changes(Space &space, const AddressSpaceChanges &changes) noexcept;
+	[[nodiscard]] bool drop_changed_pages(
+		Space &space, const AddressSpaceChanges &changes) noexcept;
 };
 
 namespace {
@@ -2382,6 +2389,74 @@ void FexEngine::settle_stuck_participants(unsigned long generation, ExecutionMod
 			held->settle_stuck();
 }
 
+void FexEngine::Impl::apply_code_changes(
+	Space &space, const AddressSpaceChanges &changes) noexcept
+{
+	bool named = changes.all_code;
+	for (const auto &range : changes.code_ranges)
+		named = named || range.length == 0;
+	const bool holds = !space.code_pages.empty() || space.code_pages_incomplete;
+	if (named) {
+		diagnostics.whole_drops_named += holds;
+		space.clear_code();
+		return;
+	}
+	if (changes.code_history_lost) {
+		if (!drop_changed_pages(space, changes))
+			space.clear_code();
+		return;
+	}
+	for (const auto &range : changes.code_ranges) {
+		if (space.registry && !space.code_pages_incomplete &&
+		    range.length == guest_page_size &&
+		    (range.address & guest_page_mask) == range.address &&
+		    !space.code_pages.contains(range.address))
+			continue;
+		++diagnostics.replayed_code_ranges;
+		space.invalidate_code(range.address, range.length);
+	}
+}
+
+/* The history cannot name what changed, but it may still say which of the
+ * pages this space holds code for did: those go, and every other translation
+ * stays. False when the whole translation has to go: the pages cannot be told
+ * apart, or so many changed that starting the code buffer over, which the
+ * dropped pages' blocks otherwise fill, is the cheaper way. */
+bool FexEngine::Impl::drop_changed_pages(
+	Space &space, const AddressSpaceChanges &changes) noexcept
+{
+	const bool holds = !space.code_pages.empty() || space.code_pages_incomplete;
+	int count = -1;
+	/* The held set is complete only with a registry and no lost insert. */
+	if (changes.changed_pages != nullptr && space.registry &&
+	    !space.code_pages_incomplete) {
+		try {
+			asked_pages.assign(space.code_pages.begin(), space.code_pages.end());
+			changed_pages.assign(asked_pages.size(), 0);
+			count = changes.changed_pages(changes.changed_pages_context,
+				space.code_sequence, asked_pages.data(), asked_pages.size(),
+				changed_pages.data());
+		} catch (const std::bad_alloc &) {
+		}
+	}
+	if (count < 0) {
+		diagnostics.whole_drops_unknown += holds;
+		return false;
+	}
+	const auto marked = static_cast<std::size_t>(count);
+	if (2 * marked > asked_pages.size()) {
+		++diagnostics.whole_drops_broad;
+		return false;
+	}
+	for (std::size_t index = 0; index < asked_pages.size(); ++index)
+		if (changed_pages[index] != 0)
+			space.invalidate_code(asked_pages[index], guest_page_size);
+	diagnostics.selective_drops += !asked_pages.empty();
+	diagnostics.selective_pages_dropped += marked;
+	diagnostics.selective_pages_kept += asked_pages.size() - marked;
+	return true;
+}
+
 void FexEngine::apply_changes(unsigned long generation, ExecutionMode mode,
 	const AddressSpaceChanges &changes, bool orders_stores) noexcept
 {
@@ -2405,22 +2480,7 @@ void FexEngine::apply_changes(unsigned long generation, ExecutionMode mode,
 			for (const auto &range : changes.mapping_ranges)
 				space->retire_tlb_range(range.address, range.length);
 		}
-		bool whole = changes.all_code;
-		for (const auto &range : changes.code_ranges)
-			whole = whole || range.length == 0;
-		if (whole) {
-			space->clear_code();
-		} else {
-			for (const auto &range : changes.code_ranges) {
-				if (space->registry && !space->code_pages_incomplete &&
-				    range.length == guest_page_size &&
-				    (range.address & guest_page_mask) == range.address &&
-				    !space->code_pages.contains(range.address))
-					continue;
-				++impl_->diagnostics.replayed_code_ranges;
-				space->invalidate_code(range.address, range.length);
-			}
-		}
+		impl_->apply_code_changes(*space, changes);
 		space->mapping_sequence = changes.mapping_sequence;
 		space->code_sequence = changes.code_sequence;
 	}
