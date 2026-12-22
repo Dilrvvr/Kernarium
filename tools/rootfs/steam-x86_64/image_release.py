@@ -624,6 +624,13 @@ def verify_licence_inventory(release_root: Path, manifest: dict, receipt: dict, 
             for name, record in expected.items():
                 if components[name] != record:
                     raise ValueError(f"{name}: audited licence differs from the producer record")
+            second = provenance.get("vulkan_runtime_i386")
+            if not isinstance(second, dict):
+                raise ValueError("the provenance records no i386 guest graphics runtime")
+            if errors := inputs.graphics_identity_errors(second, rows=pins, vulkan=vulkan):
+                raise ValueError(errors[0])
+            licences.require_shared_notices(licences.graphics_rows(runtime, pins),
+                                            licences.graphics_rows(second, pins))
         licences.verify_inventory(release_root / "inventory/packages.tsv",
                                   release_root / "inventory/licences.tsv",
                                   release_root / licences.COPYRIGHTS,

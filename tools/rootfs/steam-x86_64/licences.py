@@ -28,6 +28,8 @@ GRAPHICS = (
     ("vulkan_loader", "vulkan-loader", "vulkan-loader", "Vulkan-Loader", "LICENSE.txt", "Apache-2.0"),
 )
 RUNTIME = "usr/share/uml-vulkan/guest-runtime.json"
+# The record of the i386 runtime the image carries beside it; its notices are those of the x86-64 one.
+RUNTIME_I386 = "usr/share/uml-vulkan/guest-runtime-i386.json"
 IMAGE_NOTICE = "usr/share/doc/deckarium-image/copyright"
 RELAY_NOTICE = "usr/share/doc/kernarium-gamepad/copyright"
 LOCAL_NOTICE_SOURCES = {IMAGE_NOTICE: "LICENSE", RELAY_NOTICE: "LICENSES/Apache-2.0.txt"}
@@ -660,8 +662,22 @@ def local_rows(root: Path, *, tracked: bool = False) -> list[tuple[str, str, str
     return rows
 
 
+def require_shared_notices(rows: list[tuple[str, str, str, str, bytes]],
+                           i386: list[tuple[str, str, str, str, bytes]]) -> None:
+    """The i386 runtime is built from the same sources as the x86-64 one, whose rows stand for both: each of its
+    components has the same version, licence and notice."""
+    first = {row[0]: row for row in rows}
+    for row in i386:
+        if first.get(row[0]) != row:
+            raise ValueError(f"{row[0]}: the i386 runtime's notice differs from the x86-64 one's")
+
+
 def direct_rows(root: Path) -> list[tuple[str, str, str, str, bytes]]:
-    return graphics_rows(json.loads((root / RUNTIME).read_text())) + local_rows(root)
+    rows = graphics_rows(json.loads((root / RUNTIME).read_text()))
+    # The audit of the tree requires the record; an image of an earlier release has none.
+    if (root / RUNTIME_I386).is_file():
+        require_shared_notices(rows, graphics_rows(json.loads((root / RUNTIME_I386).read_text())))
+    return rows + local_rows(root)
 
 
 def direct_records(rows: list[tuple[str, str, str, str, bytes]]) -> dict[str, dict[str, str]]:

@@ -119,13 +119,15 @@ def check_provenance(provenance: dict, repository: Path) -> None:
         if provenance.get(key) != value:
             fail(f"the image was built from another lock: {key} differs from {release.LOCK}")
     check_build_inputs(provenance, repository)
-    graphics = provenance.get("vulkan_runtime")
-    if not isinstance(graphics, dict) or not isinstance(graphics.get("mesa"), dict):
-        fail("the provenance records no guest graphics runtime")
-    if not isinstance(provenance.get("vulkan_runtime_receipt_sha256"), str):
-        fail("the provenance records no guest graphics receipt")
-    if graphics.get("source_receipt_sha256") != provenance["vulkan_runtime_receipt_sha256"]:
-        fail("the installed graphics runtime was not staged from the receipt the build supplied")
+    for key in ("vulkan_runtime", "vulkan_runtime_i386"):
+        graphics = provenance.get(key)
+        which = "i386 " if key.endswith("i386") else ""
+        if not isinstance(graphics, dict) or not isinstance(graphics.get("mesa"), dict):
+            fail(f"the provenance records no {which}guest graphics runtime")
+        if not isinstance(provenance.get(f"{key}_receipt_sha256"), str):
+            fail(f"the provenance records no {which}guest graphics receipt")
+        if graphics.get("source_receipt_sha256") != provenance[f"{key}_receipt_sha256"]:
+            fail(f"the installed {which}graphics runtime was not staged from the receipt the build supplied")
     try:
         graphics_inputs.check_provenance(provenance)
     except graphics_inputs.BindingError as failure:
@@ -133,9 +135,10 @@ def check_provenance(provenance: dict, repository: Path) -> None:
     built = provenance.get("graphics_sources")
     if not isinstance(built, list):
         fail("the provenance records no graphics sources")
-    pins = steam_inputs.graphics_identity_errors(graphics, built, vulkan=repository / "tools/rootfs/vulkan")
-    if pins:
-        fail("the guest graphics runtime was not built from the pinned sources: " + "; ".join(pins[:3]))
+    for key in ("vulkan_runtime", "vulkan_runtime_i386"):
+        pins = steam_inputs.graphics_identity_errors(provenance[key], built, vulkan=repository / "tools/rootfs/vulkan")
+        if pins:
+            fail("the guest graphics runtime was not built from the pinned sources: " + "; ".join(pins[:3]))
     if any(key.startswith("steam_installer") for key in provenance):
         fail("current provenance records a bundled installer")
 

@@ -191,10 +191,12 @@ def erofs(
     return bytes(image)
 
 
-def graphics_runtime(rows: dict[str, dict[str, str]], vulkan: Path) -> dict:
+def graphics_runtime(
+    rows: dict[str, dict[str, str]], vulkan: Path, architecture: str = "amd64"
+) -> dict:
     """The installed runtime's record for the tracked pins: what a build from them leaves in the image."""
-    sections = {}
-    for section, component in steam_inputs.RUNTIME_SECTIONS:
+    sections: dict = {"architecture": {"debian": architecture}}
+    for section, component in steam_inputs.runtime_sections(sections):
         row = rows[component]
         record = {
             key: row[key]
@@ -207,7 +209,7 @@ def graphics_runtime(rows: dict[str, dict[str, str]], vulkan: Path) -> dict:
         )
         record["release"] = row["release_ref"]
         sections[section] = record
-    return {**sections, "source_receipt_sha256": "22" * 32}
+    return {**sections, "source_receipt_sha256": ("22" if architecture == "amd64" else "33") * 32}
 
 
 class Fixture:
@@ -265,11 +267,16 @@ class Fixture:
         lock = json.loads((self.repo / image_release.LOCK).read_text())
         vulkan = self.repo / "tools/rootfs/vulkan"
         rows = steam_inputs.graphics_rows(vulkan / "sources.tsv")
-        runtime = graphics_runtime(rows, vulkan)
-        for section, _, name, _, _, identifier in image_release.licences.GRAPHICS:
-            runtime[section]["licence"] = image_release.licences.notice_record(
-                f"Fixture notice for {name}\n".encode(), identifier
-            )
+        runtime, second = (
+            graphics_runtime(rows, vulkan, architecture) for architecture in ("amd64", "i386")
+        )
+        for record in (runtime, second):
+            for section, _, name, _, _, identifier in image_release.licences.graphics_components(
+                record
+            ):
+                record[section]["licence"] = image_release.licences.notice_record(
+                    f"Fixture notice for {name}\n".encode(), identifier
+                )
         return {
             **lock,
             "policy_sha256": POLICY_DIGEST,
@@ -292,6 +299,8 @@ class Fixture:
             ],
             "vulkan_runtime": runtime,
             "vulkan_runtime_receipt_sha256": "22" * 32,
+            "vulkan_runtime_i386": second,
+            "vulkan_runtime_i386_receipt_sha256": "33" * 32,
             "vulkan_runtime_prepared_roots": {
                 "policy_sha256": POLICY_DIGEST,
                 "builder_packages_sha256": INVENTORY_DIGESTS["builder.packages.tsv"],

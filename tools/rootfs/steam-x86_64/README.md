@@ -5,10 +5,12 @@ with Gamescope, Xwayland and Valve's own native x86-64 Linux Steam client
 started in its Deck mode, and a KDE Plasma desktop, as one read-only EROFS image
 and the release that accepts it. It installs no compatibility tool: the
 guest runs the client Valve ships for this architecture, and Steam manages
-Proton itself. The image has no 32-bit libraries and no 32-bit system loader;
-the audit rejects every i386 ELF and every non-x86 ELF.
+Proton itself. For 32-bit games it carries a small 32-bit half in `/usr/lib32`
+alone: the C library and loader, the OpenGL and Vulkan loaders, our own Mesa for
+i386 and what they need. It carries no 32-bit sound, font or video-decoding
+libraries. The audit rejects a non-x86 ELF.
 
-`system.erofs` is the Arch root with the guest graphics runtime. The guest session downloads Valve's
+`system.erofs` is the Arch root with the guest graphics runtimes. The guest session downloads Valve's
 installer and client onto the data disk at first start. The image carries
 neither. The client updates itself thereafter.
 
@@ -138,8 +140,8 @@ candidate carries that audit's receipt, which names the image's digest. The
 publisher hashes the image once as it stages it and refuses the candidate unless
 that digest is the candidate's sum and the receipt's, the receipt names this
 commit's audit script and lock, the image's superblock accounts for the whole
-file, and the build consumed exactly this commit's input files and built the
-guest graphics runtime from the pinned sources, in the prepared roots the
+file, and the build consumed exactly this commit's input files and built both
+guest graphics runtimes from the pinned sources, in the prepared roots the
 provenance records; verification checks that record again. New verification
 and acceptance require schema 6, the Arch image. An older release can be
 installed against its committed acceptance descriptor. A candidate may carry pending licences;
@@ -156,9 +158,10 @@ the image, `guest/disk-policy.json` and the licence inventory), which an
 application bundles as `deckarium-system`.
 The licence inventory identifies installed Arch packages and directly
 installed components. The Wayland protocols archive and private prefix are
-build-only inputs, not shipped components. The graphics receipt carries the
-notices measured from the Mesa Venus and Vulkan Loader source trees. Assembly
-verifies these against the prepared pinned Git objects. The sealed image audit records the version,
+build-only inputs, not shipped components. A graphics receipt carries the
+notices measured from the Mesa Venus and Vulkan Loader source trees (the i386
+runtime has no loader of its own). Assembly verifies these against the prepared
+pinned Git objects. The sealed image audit records the version,
 identifier and notice digest for each directly installed component with a
 notice in the image. Publication compares those records with the licence
 inventory, the pinned graphics provenance and the tracked project notices.
@@ -228,9 +231,14 @@ and copies of the previously bundled installer, including copies under other
 names, and any other desktop environment, display manager or software centre.
 
 The audit runs on the tree that is sealed and, in `build.sh`, on the extraction
-of the sealed file. It requires the tracked overlay byte for byte, as regular
-files of the tracked mode owned by root, and refuses a 32-bit ELF (an x86-64
-machine in a 32-bit class included), a setuid or setgid file outside the set
+of the sealed file. 32-bit code is held to five rules: an i386 ELF is in
+`/usr/lib32` alone and named by a `lib32-` package or the i386 runtime's
+record; no 64-bit ELF is there; every library a 32-bit file needs is there; so
+are the libraries of [`metadata/required-lib32.txt`](metadata/required-lib32.txt);
+and `/usr/lib/ld-linux.so.2` links to the loader. The audit also requires the
+tracked overlay byte for byte, as regular files of the tracked mode owned by
+root, and refuses a 32-bit ELF of any other machine (an x86-64 one in a 32-bit
+class included), a setuid or setgid file outside the set
 Arch's packages ship, a file writable beyond its owner (the rule is by
 group: only a file whose group is `utmp` may be group-writable, whoever owns it,
 and none is writable by others), an entry that belongs to anyone but
@@ -240,7 +248,7 @@ and a special file outside `/dev`. Every program and library (an ELF or
 executable file, wherever it is) and every file in a program directory
 (`usr/bin`, `usr/sbin`, `usr/games`, `usr/libexec`, `usr/local`, `opt`, `srv`,
 and the image's own `usr/share/uml-steam` and `usr/share/uml-vulkan`) must be
-named by an installed package's file list, the overlay, the guest graphics
+named by an installed package's file list, the overlay, a guest graphics
 runtime's record or the build's own outputs. Data the system generates (caches,
 catalogs, byte code) outside those directories is not accounted for, and
 package contents are trusted as the pinned day's packages installed them.

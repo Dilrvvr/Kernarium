@@ -100,6 +100,35 @@ def write_elf(path: Path, machine: int) -> None:
     path.write_bytes(data)
 
 
+def write_elf32(path: Path, *needed: str, runpath: str | None = None) -> None:
+    """An i386 ELF whose dynamic section names `needed` and, if given, `runpath`."""
+    strings, offsets = b"\0", []
+    for name in (*needed, *((runpath,) if runpath else ())):
+        offsets.append(len(strings))
+        strings += name.encode() + b"\0"
+    entries = [(1, offset) for offset in offsets[: len(needed)]]
+    if runpath:
+        entries.append((29, offsets[-1]))
+    base, program_at = 0x10000, 52
+    dynamic_at = program_at + 2 * 32
+    dynamic_size = 8 * (len(entries) + 2)
+    strtab_at = dynamic_at + dynamic_size
+    total = strtab_at + len(strings)
+    header = bytearray(52)
+    header[:6] = b"\x7fELF\x01\x01"
+    header[16:20] = struct.pack("<HH", 3, I386)
+    struct.pack_into("<I", header, 28, program_at)
+    struct.pack_into("<HH", header, 42, 32, 2)
+    load = struct.pack("<8I", 1, 0, base, base, total, total, 5, 0x1000)
+    dynamic = struct.pack(
+        "<8I", 2, dynamic_at, base + dynamic_at, base + dynamic_at, dynamic_size, dynamic_size, 6, 4
+    )
+    entries += [(5, base + strtab_at), (0, 0)]
+    body = b"".join(struct.pack("<iI", tag, value) for tag, value in entries)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(bytes(header) + load + dynamic + body + strings)
+
+
 def write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
@@ -404,6 +433,34 @@ def runtime_record(architecture: str) -> dict:
     return record
 
 
+# What the image's own i386 Mesa installs of the names the image must carry below /usr/lib32; the lib32-
+# packages bring the rest.
+I386_MESA = ("libgallium-26.so", "libGLX_mesa.so.0", "libEGL_mesa.so.0", "libvulkan_virtio.so")
+
+
+def build_lib32(root: Path) -> None:
+    """The 32-bit libraries and their loader: the lib32- packages, and the i386 Mesa with its record."""
+    packaged, installed = ["usr/lib/ld-linux.so.2"], []
+    for pattern in image.required_lib32():
+        name = pattern.replace("*", "26")
+        relative = f"usr/lib32/{name}"
+        needed = () if name in ("ld-linux.so.2", "libc.so.6") else ("libc.so.6",)
+        if name == "libGLX_mesa.so.0":
+            needed += ("libgallium-26.so",)
+        write_elf32(root / relative, *needed)
+        if name in I386_MESA:
+            digest = hashlib.sha256((root / relative).read_bytes()).hexdigest()
+            installed.append({"path": f"/{relative}", "sha256": digest})
+        else:
+            packaged.append(relative)
+    (root / "usr/lib/ld-linux.so.2").symlink_to("../lib32/ld-linux.so.2")
+    write_package(root, "lib32-fixture", "1-1", packaged)
+    write(
+        root / "usr/share/uml-vulkan/guest-runtime-i386.json",
+        json.dumps({**runtime_record("i386"), "installed_files": installed, "symlinks": {}}),
+    )
+
+
 def build_image(root: Path) -> None:
     """A system tree that satisfies every check, from the real overlay files."""
     for relative in (*image.REQUIRED_ELF, *image.REQUIRED_LIBRARIES):
@@ -542,6 +599,7 @@ def build_image(root: Path) -> None:
             }
         ),
     )
+    build_lib32(root)
 
 
 def fake_owners(case: unittest.TestCase) -> dict[str, tuple[int, int]]:
@@ -602,7 +660,11 @@ class ImageAudit(unittest.TestCase):
     def test_complete_image_is_accepted(self) -> None:
         entries = self.audit()
         self.assertTrue(entries)
-        self.assertTrue(all(row[2] == "AMD64" for row in entries))
+        for relative, _, machine in entries:
+            self.assertEqual(
+                machine, "I386" if relative.startswith("usr/lib32/") else "AMD64", relative
+            )
+        self.assertIn("I386", [machine for _, _, machine in entries])
         self.assertEqual(image.valve_files(self.root), [])
 
     def test_the_image_holds_no_file_of_valves(self) -> None:
@@ -637,13 +699,177 @@ class ImageAudit(unittest.TestCase):
             ):
                 self.audit()
 
-    def test_a_32_bit_binary_is_refused_anywhere(self) -> None:
-        for relative in ("usr/lib32/libc.so.6", "usr/share/stray/libsteam.so"):
+    def add_lib32(self, name: str, *needed: str, runpath: str | None = None) -> str:
+        """An i386 library of the fixture's lib32- package below /usr/lib32."""
+        relative = f"usr/lib32/{name}"
+        write_elf32(self.root / relative, *needed, runpath=runpath)
+        listing = self.root / "var/lib/pacman/local/lib32-fixture-1-1/files"
+        listing.write_text(listing.read_text() + relative + "\n")
+        return relative
+
+    def test_a_32_bit_binary_outside_usr_lib32_is_refused(self) -> None:
+        for relative in ("usr/lib/libfoo.so.1", "usr/share/stray/libsteam.so", "usr/bin/tool-32"):
             with self.subTest(relative=relative):
-                write_elf(self.root / relative, I386)
-                with self.assertRaisesRegex(RuntimeError, "i386 ELF payload"):
+                write_elf32(self.root / relative)
+                add_listed(self.root, relative)
+                with self.assertRaisesRegex(RuntimeError, "a 32-bit ELF outside /usr/lib32"):
                     self.audit()
                 (self.root / relative).unlink()
+
+    def test_only_i386_code_is_32_bit_and_only_in_the_32_bit_class(self) -> None:
+        for machine, elf_class in ((AMD64, b"\x01"), (I386, b"\x02")):
+            with self.subTest(machine=machine, elf_class=elf_class):
+                path = self.root / "usr/lib32/libodd.so"
+                write_elf(path, machine)
+                data = bytearray(path.read_bytes())
+                data[4:5] = elf_class
+                path.write_bytes(data)
+                with self.assertRaisesRegex(RuntimeError, "invalid ELF payload"):
+                    self.audit()
+                path.unlink()
+
+    def test_a_64_bit_binary_below_usr_lib32_is_refused(self) -> None:
+        relative = "usr/lib32/libwide.so.1"
+        write_elf(self.root / relative, AMD64)
+        add_listed(self.root, relative)
+        with self.assertRaisesRegex(RuntimeError, "a 64-bit ELF below /usr/lib32"):
+            self.audit()
+
+    def test_a_32_bit_file_that_no_lib32_package_or_record_names_is_refused(self) -> None:
+        relative = "usr/lib32/libstray.so.1"
+        write_elf32(self.root / relative)
+        with self.assertRaisesRegex(RuntimeError, "neither a lib32- package nor"):
+            self.audit()
+        # A package whose name is not lib32- may not bring 32-bit code either.
+        add_listed(self.root, relative)
+        with self.assertRaisesRegex(RuntimeError, "neither a lib32- package nor"):
+            self.audit()
+
+    def test_a_32_bit_file_needs_every_library_below_usr_lib32(self) -> None:
+        relative = self.add_lib32("libneedy.so.1", "libc.so.6", "libmissing.so.1")
+        message = f"{relative} needs libmissing.so.1, which /usr/lib32 lacks"
+        with self.assertRaisesRegex(RuntimeError, message):
+            self.audit()
+        # A 64-bit library of that name is none for a 32-bit file, not even on its search path.
+        write_elf(self.root / "usr/lib/libmissing.so.1", AMD64)
+        add_listed(self.root, "usr/lib/libmissing.so.1")
+        write_elf32(self.root / relative, "libmissing.so.1", runpath="/usr/lib")
+        with self.assertRaisesRegex(RuntimeError, message):
+            self.audit()
+        # Nor is a link that leaves /usr/lib32 for it.
+        (self.root / "usr/lib32/libmissing.so.1").symlink_to("../lib/libmissing.so.1")
+        with self.assertRaisesRegex(RuntimeError, message):
+            self.audit()
+        (self.root / "usr/lib32/libmissing.so.1").unlink()
+        self.add_lib32("libmissing.so.1")
+        self.audit()
+
+    def test_a_32_bit_file_finds_its_libraries_through_its_own_search_path(self) -> None:
+        self.add_lib32("gconv/libsibling.so")
+        module = self.add_lib32("gconv/module.so", "libsibling.so", runpath="$ORIGIN")
+        self.audit()
+        write_elf32(self.root / module, "libsibling.so", runpath="${ORIGIN}/../gconv:/nowhere")
+        self.audit()
+        write_elf32(self.root / module, "libsibling.so")
+        with self.assertRaisesRegex(RuntimeError, "module.so needs libsibling.so"):
+            self.audit()
+
+    def test_every_required_32_bit_library_must_be_there(self) -> None:
+        metadata = self.root / licences.RUNTIME_I386
+        recorded = json.loads(metadata.read_text())
+        for pattern in image.required_lib32():
+            with self.subTest(pattern=pattern):
+                name = f"/usr/lib32/{pattern.replace('*', '26')}"
+                path = self.root / name.lstrip("/")
+                original = path.read_bytes()
+                path.unlink()
+                kept = [entry for entry in recorded["installed_files"] if entry["path"] != name]
+                metadata.write_text(json.dumps({**recorded, "installed_files": kept}))
+                # Where another file needs it, the audit says so first.
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    re.escape(f"absent or foreign: /usr/lib32/{pattern}") + "|needs ",
+                ):
+                    self.audit()
+                path.write_bytes(original)
+                metadata.write_text(json.dumps(recorded))
+        self.audit()
+
+    def test_the_required_32_bit_libraries_are_the_c_library_the_loaders_and_the_images_mesa(
+        self,
+    ) -> None:
+        self.assertLessEqual(
+            {
+                "ld-linux.so.2",
+                "libc.so.6",
+                "libstdc++.so.6",
+                "libGL.so.1",
+                "libEGL.so.1",
+                "libvulkan.so.1",
+                "libgallium-*.so",
+                "libGLX_mesa.so.0",
+                "libEGL_mesa.so.0",
+                "libvulkan_virtio.so",
+            },
+            set(image.required_lib32()),
+        )
+
+    def test_the_path_a_32_bit_program_names_for_its_loader_leads_below_usr_lib32(self) -> None:
+        link = self.root / "usr/lib/ld-linux.so.2"
+        for name, target in (
+            ("absent", None),
+            ("dangling", "../lib32/ld-nowhere.so.2"),
+            ("to a 64-bit file", "libc.so.6"),
+        ):
+            with self.subTest(name):
+                link.unlink(missing_ok=True)
+                if target:
+                    link.symlink_to(target)
+                with self.assertRaisesRegex(RuntimeError, "the 32-bit loader below"):
+                    self.audit()
+        link.unlink()
+        link.symlink_to("/usr/lib32/ld-linux.so.2")
+        self.audit()
+
+    def test_the_i386_runtime_is_required_and_is_held_to_its_record(self) -> None:
+        metadata = self.root / licences.RUNTIME_I386
+        good = json.loads(metadata.read_text())
+        cases = {
+            "another file": (
+                lambda r: r["installed_files"][0].update(sha256="00" * 32),
+                "Vulkan runtime differs",
+            ),
+            "another architecture": (
+                lambda r: r["architecture"].update(debian="amd64"),
+                "not built from the pinned sources|another architecture",
+            ),
+            "another Mesa": (
+                lambda r: r["mesa"].update(base_commit="0" * 40),
+                "not built from the pinned sources",
+            ),
+            "no protocol": (lambda r: r.pop("protocol"), "not built from the pinned sources"),
+            "another notice": (
+                lambda r: r["mesa"].update(licence=licences.notice_record(b"other", "MIT")),
+                "the i386 runtime's notice differs",
+            ),
+            "a record that names no file": (
+                lambda r: r.update(installed_files=[]),
+                "neither a lib32- package nor",
+            ),
+        }
+        for name, (change, message) in cases.items():
+            with self.subTest(name):
+                recorded = json.loads(json.dumps(good))
+                change(recorded)
+                metadata.write_text(json.dumps(recorded))
+                with self.assertRaisesRegex(RuntimeError, message):
+                    self.audit()
+        metadata.unlink()
+        with self.assertRaisesRegex(
+            RuntimeError,
+            "graphics runtime is not installed: /usr/share/uml-vulkan/guest-runtime-i386",
+        ):
+            self.audit()
 
     def test_foreign_architecture_is_rejected(self) -> None:
         write_elf(self.root / "usr/bin/foreign", AARCH64)
@@ -1510,6 +1736,8 @@ class ImageAudit(unittest.TestCase):
         local = self.root / "var/lib/pacman/local"
         entry = local / "fixture-1-1"
         original = {name: (entry / name).read_text() for name in ("desc", "files")}
+        saved = self.directory / "database"
+        shutil.copytree(local, saved, symlinks=True)
         cases = {
             "a files list that is a link": (
                 lambda: ((entry / "files").unlink(), (entry / "files").symlink_to("desc")),
@@ -1554,9 +1782,7 @@ class ImageAudit(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, message):
                     self.audit()
                 shutil.rmtree(local)
-                write_package(self.root, "fixture", "1-1", [])
-                write(entry / "desc", original["desc"])
-                write(entry / "files", original["files"])
+                shutil.copytree(saved, local, symlinks=True)
         self.audit()
 
     def test_the_vulkan_runtimes_recorded_files_are_accounted_for_by_that_record(self) -> None:

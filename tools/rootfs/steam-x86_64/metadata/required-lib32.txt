@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The 32-bit libraries the image must carry, by their names below /usr/lib32; a `*` stands for a version.
+# The image audit refuses a tree without one of them.
+ld-linux.so.2
+libc.so.6
+libstdc++.so.6
+libGL.so.1
+libEGL.so.1
+libvulkan.so.1
+libgallium-*.so
+libGLX_mesa.so.0
+libEGL_mesa.so.0
+libvulkan_virtio.so
