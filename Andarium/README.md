@@ -100,9 +100,11 @@ pieces in the person's order from the top in all four turns: the capsule, the
 opening pill, then the cards from the top of the column (`TurnedSlot`), and each
 card's title, its line, its main button, then the rest, the close last
 (`TurnedReadingRank`). Turned, the pieces are read before Android's screen, and
-their container is no larger than they are: iOS 26 answers a finger anywhere in
-it with the container. A column taller than its room scrolls at the width of the
-notices and leaves the rest of Android's picture touchable.
+the open message bar, which lies over them, before the pieces. Each piece is a
+container of its own: iOS 26 answers a finger anywhere in a container with it,
+so one around them all would hide Android's screen and the message bar. A column
+taller than its room scrolls at the width of the notices and leaves the rest of
+Android's picture touchable.
 
 The side keys keep their place and their order; their hit area is the same, but
 for a closed pair while Android is sideways and a notice is up, whose touch

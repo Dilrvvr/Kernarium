@@ -141,6 +141,44 @@ struct CardTouchTests {
             }
         }
 
+        /// With `cards` up and at rest: the controls and words that nothing is over, and points of Android's screen
+        /// that nothing is over, on a grid.
+        func targets(cards: [Card]) async -> (controls: [NSObject], points: [CGPoint])? {
+            guard let display, let root = lease.window.rootViewController?.view else { return nil }
+            let names = cards.map(\.identifier)
+            var last: [CGRect] = []
+            var since = ContinuousClock.now
+            let rested = await ScreenTree.eventuallyTrue {
+                let shown = names.compactMap { name in ScreenTree.first(in: root) { Self.identifier(of: $0) == name } }
+                let now = elements.map(\.accessibilityFrame) + (GuestLayer.accessibility(of: model)?.covers ?? [])
+                if now != last || shown.count < names.count { (last, since) = (now, .now) }
+                return since.duration(to: .now) >= .milliseconds(400)
+            }
+            guard rested else { return nil }
+            let whole = display.accessibilityFrame
+            let bar = model.session.openTextBarCovers
+            // The message bar is over the cards. The statistics let touches through and have no control. While Android is
+            // upside down the pieces share the key bar's place and are read first: its keys there are left out.
+            let statistics = elements.first { $0.accessibilityLabel?.contains(Readout.unknownSpoken) == true }
+            let capsule = statistics?.accessibilityFrame ?? .null
+            let controls = elements.filter { element in
+                let centre = CardTouchTests.centre(element.accessibilityFrame)
+                let identifier = Self.identifier(of: element) ?? ""
+                let covered = model.touchCovers.contains { $0.contains(centre) }
+                if identifier.hasPrefix("text-message") { return true }
+                if identifier.hasPrefix("key-bar") { return !covered && !capsule.contains(centre) }
+                return covered && !bar.contains { $0.contains(centre) }
+            }
+            // A piece's shadow and the room at its sides are left out.
+            let taken =
+                elements.filter { $0 !== display }.map { $0.accessibilityFrame.insetBy(dx: -30, dy: -30) }
+                + model.touchCovers.map { $0.insetBy(dx: -30, dy: -30) }
+            let grid = stride(from: whole.minX + 4, to: whole.maxX, by: 32).flatMap { x in
+                stride(from: whole.minY + 4, to: whole.maxY, by: 24).map { CGPoint(x: x, y: $0) }
+            }
+            return (controls, grid.filter { point in !taken.contains { $0.contains(point) } })
+        }
+
         /// What VoiceOver finds at a point of the screen.
         func touched(_ screenPoint: CGPoint) -> NSObject? {
             let window = lease.window
@@ -259,6 +297,49 @@ struct CardTouchTests {
         #expect(
             await ScreenTree.eventually { run.touched(there) === display ? true : nil } == true,
             "\(turn): the card's place is not Android's after it went")
+    }
+
+    /// Two pieces that hang from the person's top at once.
+    enum Pair: CaseIterable, Sendable {
+        case statisticsAndCard, faceIDAndNotice, twoNotices
+
+        var cards: [Card] {
+            switch self {
+            case .statisticsAndCard: [.faceID]
+            case .faceIDAndNotice: [.faceID, .network]
+            case .twoNotices: [.graphics, .camera]
+            }
+        }
+    }
+
+    /// With two pieces up, and the message bar closed and open, a finger on a control finds it, and one where nothing of
+    /// Andarium's is finds Android's screen. iOS 26 answers with the first box that has the point, so no box may be larger
+    /// than what it holds.
+    @Test(arguments: [AndroidTurn.upright, .left, .right, .upsideDown], Pair.allCases)
+    func aFingerFindsEveryControlAndAndroidBesideThem(_ turn: AndroidTurn, _ pair: Pair) async throws {
+        let run = try await Run(turn: turn)
+        defer { run.lease.give() }
+        run.model.session.showStats = pair == .statisticsAndCard
+        for card in pair.cards { card.show(on: run.model) }
+        try await expectControlsAndAndroidAreFound(run, pair.cards, "\(turn), \(pair)")
+        run.model.session.textMessage.open(sender: "Andarium")
+        _ = try #require(await run.element(starting: "text-message-send"), "no message bar")
+        try await expectControlsAndAndroidAreFound(run, pair.cards, "\(turn), \(pair), message bar")
+    }
+
+    private func expectControlsAndAndroidAreFound(_ run: Run, _ cards: [Card], _ said: String) async throws {
+        let display = try #require(run.display)
+        let (controls, points) = try #require(await run.targets(cards: cards), "\(said): not at rest")
+        #expect(controls.count > 3, "\(said): only \(controls.count) controls")
+        #expect(points.count > 10, "\(said): only \(points.count) points beside the pieces")
+        for control in controls {
+            let found = run.touched(Self.centre(control.accessibilityFrame))
+            #expect(
+                run.finds(control),
+                "\(said): “\(control.accessibilityLabel ?? "")” is found as “\(found?.accessibilityLabel ?? "a box")”")
+        }
+        let missed = points.filter { run.touched($0) !== display }
+        #expect(missed.isEmpty, "\(said): \(missed.count) of \(points.count) are not Android's: \(missed)")
     }
 
     /// The card's padding is the card's: a finger there touches no Android, and the reader's display ends where the

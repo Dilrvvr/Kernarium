@@ -227,6 +227,7 @@ private struct TextMessageBarHeader: View {
 /// (`TextMessageState`), so the bar holds nothing of its own but the focus.
 struct TextMessageBar: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.androidTurn) private var turn
     /// Whether a field of the bar has the keyboard, for what is placed around the keyboard.
     @Binding var fieldFocused: Bool
     @FocusState private var focus: TextMessageField?
@@ -297,6 +298,8 @@ struct TextMessageBar: View {
         .padding(.horizontal, 10)
         .padding(.bottom, 6)
         .accessibilityElement(children: .contain)
+        // Upright the bar is read before the pieces without a rank.
+        .accessibilitySortPriority(turn == .upright ? 0 : TurnedSlot.barOverPieces)
         // The fields kept the keyboard through the send; once Android has
         // answered, the message box is where the typing goes on.
         .onChange(of: sending) { was, now in

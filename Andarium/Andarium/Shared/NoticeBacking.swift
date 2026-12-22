@@ -235,6 +235,8 @@ struct NoticeColumn<Content: View>: View {
             .frame(maxWidth: Self.scrollWidth)
             .padding(.horizontal, Self.inset - room)
             .padding(.vertical, -room)
+            // The scroll view is a box of its own around its notices, in the place of the first of them.
+            .turnedSlot(.appOpenPill)
         }
     }
 }
