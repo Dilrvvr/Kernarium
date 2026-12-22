@@ -113,13 +113,14 @@ prefix; changes crossing Venus or KosmicKrisp also run `check-integration`.
 
 ### Opt-in lanes
 
-Each lane registers only when its input is named; the runner's `--help` or the
-test's header holds the mechanics.
+A CTest lane registers only when its input is named; the runner's `--help` or
+the test's header holds the mechanics.
 
 | Lane | Entry point | Checks |
 | --- | --- | --- |
 | `dependency-kosmickrisp-spirv-regeneration` | `cmake --preset macos-tooling -DUML_KOSMICKRISP_SPIRV_BUILD_HOST=<host>` | prebuilt KosmicKrisp SPIR-V against a rebuild on the pinned Debian host |
 | `apple-ios-mac-vk-gl-cts` | `macos-integration` with `UML_IOS_MAC_CTS_ROOTFS`, `_ROOTFS_RECEIPT` and `_CAMPAIGN` | CTS campaign in the unmodified iOS device build on an Apple silicon Mac |
+| x86-64 phone pairs, a runner alone | [`x86_phone_pairs.py`](../tests/perf/README.md#x86-64-phone-pairs) on a connected iPhone (`--dry` without one) | a changed x86-64 engine against its control |
 | `apple-ios-device-vk-cts` | `macos-integration` with `UML_IOS_DEVICE_VK_CTS_DEVICE` and `_CAMPAIGN` | Vulkan CTS campaign on a connected iOS device |
 | `andarium-simulator-vulkan` | `macos-integration` with `UML_ANDARIUM_SIMULATOR_VULKAN_DEVICE` | Android's Vulkan presentation on lavapipe in Andarium's iOS Simulator build |
 | `guest-v4l2-decode`, `-gpu` | `UML_V4L2_PROBE_BINARY` | the [Virtio video decoder](../darwin/device/video/README.md) |
