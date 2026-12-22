@@ -206,15 +206,14 @@ void Service::apply(const std::optional<battery::Reading>& reading) {
     if (reading == reading_)
         return;
     if (!reading_) {
-        // Half an export ends the service with its error, before anything is
-        // announced; the unit starts it again.
-        const int error = battery::addBoth(
-            linePower_, battery_, [this](Object& object) { return add(object); },
+        // A failed export ends the service before anything is announced; the
+        // unit starts it again.
+        const int error = battery::addBothOrExit(
+            event_, linePower_, battery_, [this](Object& object) { return add(object); },
             [this](Object& object) { remove(object); });
         if (error < 0) {
             std::fprintf(stderr, "kernarium-battery: cannot export the battery: %s\n",
                 std::strerror(-error));
-            sd_event_exit(event_, error);
             return;
         }
     }

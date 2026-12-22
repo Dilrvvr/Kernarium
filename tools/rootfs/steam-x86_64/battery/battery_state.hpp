@@ -247,16 +247,21 @@ using Value = std::variant<bool, std::int32_t, std::uint32_t, std::int64_t, std:
     return changed;
 }
 
-// Both of the battery's objects, or neither: the error of the one that could
-// not be added, with the other removed again.
-template <typename Object, typename Add, typename Remove>
-[[nodiscard]] int addBoth(Object& first, Object& second, Add add, Remove remove) {
+// Both of the battery's objects, or neither. A failed export ends the service:
+// what was added is removed again and the event loop is asked to exit with the
+// error. sd_event_exit is found by the type of `event`, so that this header
+// needs no systemd and the host test can stand in for the loop.
+template <typename Event, typename Object, typename Add, typename Remove>
+[[nodiscard]] int addBothOrExit(
+    Event* event, Object& first, Object& second, Add add, Remove remove) {
     int error = add(first);
-    if (error < 0)
-        return error;
-    error = add(second);
+    if (error >= 0) {
+        error = add(second);
+        if (error < 0)
+            remove(first);
+    }
     if (error < 0) {
-        remove(first);
+        sd_event_exit(event, error);
         return error;
     }
     return 0;

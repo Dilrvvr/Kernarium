@@ -11,6 +11,7 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -183,13 +184,24 @@ void require_the_numbers_upower_clients_read() {
     }
 }
 
-void require_an_export_is_whole_or_none() {
+// The daemon's event loop, as far as a failed export needs it.
+struct Loop {
+    std::vector<int> exits;
+};
+
+int sd_event_exit(Loop* loop, int code) {
+    loop->exits.push_back(code);
+    return 0;
+}
+
+void require_an_export_is_whole_or_ends_the_service() {
     const auto exported = [](int failing) {
+        Loop loop;
         std::vector<int> objects;
         int first = 1;
         int second = 2;
-        const int error = addBoth(
-            first, second,
+        const int error = addBothOrExit(
+            &loop, first, second,
             [&](int& object) {
                 if (object == failing)
                     return -ENOMEM;
@@ -197,11 +209,13 @@ void require_an_export_is_whole_or_none() {
                 return 0;
             },
             [&](int& object) { std::erase(objects, object); });
-        return std::pair{error, objects};
+        return std::tuple{error, objects, loop.exits};
     };
-    require(exported(0) == std::pair{0, std::vector{1, 2}}, "both");
-    require(exported(1) == std::pair{-ENOMEM, std::vector<int>{}}, "none, the first failing");
-    require(exported(2) == std::pair{-ENOMEM, std::vector<int>{}}, "none, the second failing");
+    const std::vector<int> none;
+    const std::vector asked{-ENOMEM};
+    require(exported(0) == std::tuple{0, std::vector{1, 2}, none}, "both, and the service goes on");
+    require(exported(1) == std::tuple{-ENOMEM, none, asked}, "the first fails: none, and an exit");
+    require(exported(2) == std::tuple{-ENOMEM, none, asked}, "the second fails: none, and an exit");
 }
 
 bool names(const std::vector<const char*>& changed, std::string_view name) {
@@ -249,6 +263,6 @@ int main() {
     require_the_properties_of_the_devices();
     require_only_what_changed_is_announced();
     require_the_numbers_upower_clients_read();
-    require_an_export_is_whole_or_none();
+    require_an_export_is_whole_or_ends_the_service();
     return 0;
 }
