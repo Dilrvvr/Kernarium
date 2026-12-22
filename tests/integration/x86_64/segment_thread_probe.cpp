@@ -67,10 +67,6 @@ u32 rounds_run[2];
 
 } // namespace
 
-/* int $0x80. The slice leaves the registers that carry its arguments cut to
- * 32 bits, so the call keeps RBX and RBP, which a caller expects back. */
-extern "C" long probe_int80(long number, long argument);
-
 namespace {
 
 long syscall5(long number, long a0, long a1 = 0, long a2 = 0, long a3 = 0) {
@@ -108,7 +104,12 @@ void set_fs(const u32* block) {
 long set_entry(u32 thread) {
     UserDesc& descriptor = descriptors[thread];
     descriptor = {12, static_cast<u32>(reinterpret_cast<u64>(teb[thread])), 0xfffff, 0x51};
-    return probe_int80(ia32_nr_set_thread_area, reinterpret_cast<long>(&descriptor));
+    long result;
+    __asm__ volatile("int $0x80"
+        : "=a"(result)
+        : "a"(ia32_nr_set_thread_area), "b"(&descriptor)
+        : "r8", "r9", "r10", "r11", "memory", "cc");
+    return static_cast<int>(result);
 }
 
 /* Far transfers to the 32-bit code segment, which loads FS with `selector`
@@ -149,16 +150,6 @@ u32 teb_marker(u32 thread) {
 extern "C" long probe_clone(u64 flags, void* stack, u32* parent_tid, u32* child_tid, u64 tls);
 
 __asm__(".text\n"
-        "probe_int80:\n"
-        "	push %rbx\n"
-        "	push %rbp\n"
-        "	mov %rdi, %rax\n"
-        "	mov %rsi, %rbx\n"
-        "	int $0x80\n"
-        "	cltq\n"
-        "	pop %rbp\n"
-        "	pop %rbx\n"
-        "	ret\n"
         "probe_clone:\n"
         "	mov %rcx, %r10\n"
         "	mov $56, %eax\n"

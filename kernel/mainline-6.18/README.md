@@ -114,7 +114,8 @@ off `UML_ARM64_SME`, and enables `UML_DARWIN_MM_SHARED` for the x86-64 JIT.
 Signals, `RFLAGS`, exceptions, segment selectors and their bases, ptrace,
 and syscall dispatch (plus syscall-user-dispatch for Wine) follow x86 Linux
 (`run_guest_x86_64_rflags.py`, `run_guest_x86_64_exceptions.py`,
-`run_guest_x86_64_segments.py`), with these deliberate differences:
+`run_guest_x86_64_segments.py`, `run_guest_x86_64_int80.py`), with these
+deliberate differences:
 
 - `RFLAGS.IF` is always set (signal return restores only `FIX_EFLAGS`).
 - Hardware breakpoints are absent: DR7 writes enabling them fail with `EINVAL`.

@@ -98,14 +98,15 @@ struct UserDesc {
 
 } // namespace
 
-/* int $0x80. The slice leaves the registers that carry its arguments cut to
- * 32 bits, so the call keeps RBX and RBP, which a caller expects back. */
-extern "C" long probe_int80(long number, long a0, long a1, long a2, long a3);
-
 namespace {
 
 long ia32_call(long number, long a0, long a1 = 0, long a2 = 0, long a3 = 0) {
-    return probe_int80(number, a0, a1, a2, a3);
+    long result;
+    __asm__ volatile("int $0x80"
+        : "=a"(result)
+        : "a"(number), "b"(a0), "c"(a1), "d"(a2), "S"(a3)
+        : "r8", "r9", "r10", "r11", "memory", "cc");
+    return static_cast<int>(result);
 }
 
 long syscall6(
@@ -191,20 +192,6 @@ void probe_restore();
 }
 
 __asm__(".text\n"
-        "probe_int80:\n"
-        "	push %rbx\n"
-        "	push %rbp\n"
-        "	mov %rdi, %rax\n"
-        "	mov %rsi, %rbx\n"
-        "	mov %rcx, %r9\n"
-        "	mov %rdx, %rcx\n"
-        "	mov %r9, %rdx\n"
-        "	mov %r8, %rsi\n"
-        "	int $0x80\n"
-        "	cltq\n"
-        "	pop %rbp\n"
-        "	pop %rbx\n"
-        "	ret\n"
         "probe_restore:\n"
         "	mov $15, %eax\n"
         "	syscall\n"
@@ -217,7 +204,6 @@ __asm__(".text\n"
         "	ret\n"
         "probe_clone_ia32:\n"
         "	push %rbx\n"
-        "	push %rbp\n"
         "	mov %rdi, %rbx\n" // flags
         "	mov %rdx, %rdi\n" // child tid
         "	mov %rsi, %rdx\n" // stack, moved to rcx below
@@ -228,7 +214,6 @@ __asm__(".text\n"
         "	int $0x80\n"
         "	test %eax, %eax\n"
         "	jz probe_thread\n"
-        "	pop %rbp\n"
         "	pop %rbx\n"
         "	movslq %eax, %rax\n"
         "	ret\n"
@@ -567,8 +552,7 @@ u64 frame_ss;
 
 void on_signal(int, void*, u64* context) {
     context[0] &= ~uc_strict_restore_ss;
-    context[ucontext_csgsfs] =
-        (context[ucontext_csgsfs] & 0xffffffffffffUL) | (frame_ss << 48);
+    context[ucontext_csgsfs] = (context[ucontext_csgsfs] & 0xffffffffffffUL) | (frame_ss << 48);
 }
 
 u32 ss_after_sigreturn(u64 selector) {
@@ -588,8 +572,7 @@ void stack_selector_cases() {
         u64 mask;
     } action = {on_signal, sa_siginfo | sa_restorer, probe_restore, 0};
     check("rt_sigaction",
-        static_cast<u64>(
-            syscall6(nr_rt_sigaction, sigusr1, reinterpret_cast<long>(&action), 0, 8)),
+        static_cast<u64>(syscall6(nr_rt_sigaction, sigusr1, reinterpret_cast<long>(&action), 0, 8)),
         0);
     set_entry(12, block(1));
     check("sigreturn of SS in a TLS data entry", ss_after_sigreturn(0x63), 0x63);

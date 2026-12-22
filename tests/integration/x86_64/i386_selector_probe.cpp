@@ -6,9 +6,10 @@
  * descriptor's base, from the GDT or the LDT, set_thread_area() clearing the
  * entry a selector names clears the selector, sigreturn reads a selector it
  * cannot load as null, a tracer may not write a selector without RPL 3, the
- * NT_386_TLS regset reads and writes the TLS entries, arch_prctl() has no FS
- * or GS operations, and a thread gets its TLS from clone(). Prints one line
- * per case and exits with the number of failures. */
+ * NT_386_TLS regset reads and writes the TLS entries and is in a core dump
+ * only while one is set, arch_prctl() has no FS or GS operations, and a
+ * thread gets its TLS from clone(). Prints one line per case and exits with
+ * the number of failures. */
 
 namespace {
 
@@ -17,10 +18,17 @@ using u32 = unsigned int;
 
 constexpr u32 nr_exit = 1;
 constexpr u32 nr_fork = 2;
+constexpr u32 nr_read = 3;
 constexpr u32 nr_write = 4;
+constexpr u32 nr_open = 5;
+constexpr u32 nr_close = 6;
+constexpr u32 nr_unlink = 10;
+constexpr u32 nr_chdir = 12;
+constexpr u32 nr_lseek = 19;
 constexpr u32 nr_getpid = 20;
 constexpr u32 nr_ptrace = 26;
 constexpr u32 nr_kill = 37;
+constexpr u32 nr_setrlimit = 75;
 constexpr u32 nr_wait4 = 114;
 constexpr u32 nr_modify_ldt = 123;
 constexpr u32 nr_rt_sigaction = 174;
@@ -33,6 +41,7 @@ constexpr u32 sigusr1 = 10;
 constexpr u32 sigusr2 = 12;
 constexpr u32 sigalrm = 14;
 constexpr u32 sigstop = 19;
+constexpr u32 sigabrt = 6;
 constexpr u32 sa_siginfo = 4;
 constexpr u32 sa_restorer = 0x04000000;
 
@@ -353,8 +362,8 @@ void frame_cases() {
     call(nr_kill, self, sigusr2);
     const u32 loaded = gs_selector();
     check("an LDT selector in the frame's GS: selector", loaded, selector_ldt);
-    check("an LDT selector in the frame's GS: GS:0",
-        loaded == selector_ldt ? gs_word() : 0U, marker_ldt);
+    check("an LDT selector in the frame's GS: GS:0", loaded == selector_ldt ? gs_word() : 0U,
+        marker_ldt);
 
     set_ldt_entry(1, block_a);
     load_gs(selector_ldt_moved);
@@ -452,14 +461,12 @@ void tracer_cases() {
         static_cast<u32>(ptrace(ptrace_pokeuser, child, user_gs * 4, selector_b)), 0);
     ptrace(ptrace_cont, child);
     wait_stop(child);
-    check("PTRACE_GETREGS",
-        static_cast<u32>(ptrace(ptrace_getregs, child, 0, word(registers))), 0);
+    check("PTRACE_GETREGS", static_cast<u32>(ptrace(ptrace_getregs, child, 0, word(registers))), 0);
     check("PTRACE_GETREGS fs", registers[user_fs] & 0xffff, selector_b);
     check("PTRACE_GETREGS gs", registers[user_gs] & 0xffff, selector_b);
     registers[user_fs] = selector_a;
     registers[user_gs] = selector_a;
-    check("PTRACE_SETREGS",
-        static_cast<u32>(ptrace(ptrace_setregs, child, 0, word(registers))), 0);
+    check("PTRACE_SETREGS", static_cast<u32>(ptrace(ptrace_setregs, child, 0, word(registers))), 0);
     ptrace(ptrace_cont, child);
     wait_stop(child);
     /* The stops at the entry and the exit of set_thread_area(). */
@@ -609,6 +616,77 @@ void tls_regset_cases() {
     check("tracee's GS:0 after NT_386_TLS", finish(child, ptrace_cont), 0);
 }
 
+/* Reads `size` bytes at `offset` of `file`. */
+bool read_at(u32 file, u32 offset, void* buffer, u32 size) {
+    return static_cast<u32>(call(nr_lseek, file, offset, 0)) == offset &&
+        static_cast<u32>(call(nr_read, file, word(buffer), size)) == size;
+}
+
+/* The bytes of the NT_386_TLS note of the core file at `path`, 0 without
+ * one, or ~0 if it cannot be read. */
+u32 tls_note_size(const char* path) {
+    const long file = call(nr_open, word(path));
+    if (file < 0)
+        return ~0U;
+    static u32 header[13];
+    static u32 segments[64][8];
+    static u32 notes[8192];
+    u32 result = ~0U;
+    if (read_at(static_cast<u32>(file), 0, header, sizeof(header)) && header[0] == 0x464c457fU) {
+        const u32 count = header[11] & 0xffff;
+        if (count <= 64 &&
+            read_at(static_cast<u32>(file), header[7], segments, count * sizeof(segments[0]))) {
+            for (u32 i = 0; i < count; ++i) {
+                const u32 size = segments[i][4];
+                if (segments[i][0] != 4 || size > sizeof(notes) ||
+                    !read_at(static_cast<u32>(file), segments[i][1], notes, size))
+                    continue;
+                result = 0;
+                for (u32 at = 0; at + 3 <= size / 4;) {
+                    const u32 name = (notes[at] + 3) / 4;
+                    const u32 value = (notes[at + 1] + 3) / 4;
+                    if (notes[at + 2] == nt_386_tls)
+                        result = notes[at + 1];
+                    at += 3 + name + value;
+                }
+            }
+        }
+    }
+    call(nr_close, static_cast<u32>(file));
+    return result;
+}
+
+/* A child dumps core with its TLS entries all empty, or with entry 13 alone. */
+u32 dumped_tls_note_size(bool with_entry) {
+    const long pid = call(nr_fork);
+    if (pid == 0) {
+        static const u32 unlimited[2] = {~0U, ~0U};
+        call(nr_chdir, word("/tmp"));
+        call(nr_unlink, word("core"));
+        call(nr_setrlimit, 4, word(unlimited)); // RLIMIT_CORE
+        for (u32 entry = 12; entry < 15; ++entry) {
+            UserDesc empty{entry, 0, 0, 0x28};
+            call(nr_set_thread_area, word(&empty));
+        }
+        if (with_entry)
+            set_entry(entry_b, block_b);
+        call(nr_kill, static_cast<u32>(call(nr_getpid)), sigabrt);
+        call(nr_exit, 1);
+    }
+    u32 status = 0;
+    call(nr_wait4, static_cast<u32>(pid), word(&status));
+    check("the child dumped core", status & 0xff, 0x80 | sigabrt);
+    const u32 size = tls_note_size("/tmp/core");
+    call(nr_unlink, word("/tmp/core"));
+    return size;
+}
+
+void core_cases() {
+    check("NT_386_TLS in a core dump without TLS entries", dumped_tls_note_size(false), 0);
+    check("NT_386_TLS in a core dump with entry 13", dumped_tls_note_size(true),
+        3 * sizeof(UserDesc));
+}
+
 volatile u32 thread_tid;
 volatile u32 thread_word;
 alignas(16) u8 thread_stack[16384];
@@ -658,6 +736,7 @@ extern "C" __attribute__((used)) int probe_main32() {
     register_cases();
     refusal_cases();
     tls_regset_cases();
+    core_cases();
     thread_cases();
 
     put(failures == 0 ? "i386 selectors as Linux\n" : "i386 selectors differ from Linux\n");

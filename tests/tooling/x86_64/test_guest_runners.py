@@ -106,6 +106,11 @@ RUNNERS = {
         "timeout must be positive",
         ("pinned_code_write_probe.cpp", (("pinned-code-write-probe", X86_64),)),
     ),
+    "int80": (
+        options(compiler(BOTH), TIMEOUT),
+        "timeout must be positive",
+        ("int80_probe.cpp", (("int80-probe", X86_64), ("int80-probe32", I386))),
+    ),
     "rflags": (
         options(compiler(BOTH), TIMEOUT),
         "timeout must be positive",
