@@ -2099,7 +2099,7 @@
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Envie um e-mail ao desenvolvedor pelo menu Informações em Início ou por Ajustes enquanto a máquina virtual está em execução, com capturas de tela e um relatório de bug, se quiser."
+            "value" : "Envie um e-mail ao desenvolvedor pelo menu Informações em Início ou pelos Ajustes enquanto a máquina virtual está em execução, com capturas de tela e um relatório de bug, se quiser."
           }
         },
         "ru" : {
@@ -6336,7 +6336,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Greife auf einen Server zu, der in Android läuft, von diesem Gerät aus oder, wenn du es erlaubst, auch von anderen Geräten. Wähle „Portweiterleitung“ unter „Entwicklung“ aus."
+            "value" : "Greife von diesem Gerät aus oder, wenn du es erlaubst, auch von anderen Geräten auf einen Server zu, der in Android läuft. Wähle „Portweiterleitung“ unter „Entwicklung“ aus."
           }
         },
         "es" : {
