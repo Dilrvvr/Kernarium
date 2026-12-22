@@ -33,6 +33,12 @@
             "value" : "Não foi possível abrir a porta %1$@ %2$@."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось открыть порт %1$@ %2$@."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -77,6 +83,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "A porta %1$@ %2$@ já está em uso neste dispositivo."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Порт %1$@ %2$@ уже используется на этом устройстве."
           }
         },
         "zh-Hans" : {
@@ -165,6 +177,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld com falha"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не работает: %lld"
           }
         },
         "zh-Hans" : {
@@ -271,6 +289,12 @@
                 }
               }
             }
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Включено: %lld"
           }
         },
         "zh-Hans" : {
@@ -403,6 +427,36 @@
             }
           }
         },
+        "ru" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld vCPU"
+                }
+              },
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld vCPU"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld vCPU"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld vCPU"
+                }
+              }
+            }
+          }
+        },
         "zh-Hans" : {
           "variations" : {
             "plural" : {
@@ -456,6 +510,12 @@
             "value" : "Um arquivo da máquina virtual não foi removido."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Файл виртуальной машины не был удален."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -494,6 +554,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Acima de %@, os jogos podem ficar sem memória gráfica."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Если памяти больше %@, играм может не хватить графической памяти."
           }
         },
         "zh-Hans" : {
@@ -537,6 +603,12 @@
             "value" : "O Andarium falhou"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сбой в работе Andarium"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -576,6 +648,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "O Andarium foi encerrado enquanto o Android estava em execução."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Работа Andarium завершилась, когда Android был запущен."
           }
         },
         "zh-Hans" : {
@@ -619,6 +697,12 @@
             "value" : "O Andarium parou por um erro próprio enquanto o Android estava em execução."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Работа Andarium прервалась из‑за его собственной ошибки, когда Android был запущен."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -658,6 +742,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "O Andarium parou inesperadamente"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Работа Andarium неожиданно завершилась"
           }
         },
         "zh-Hans" : {
@@ -700,6 +790,12 @@
             "value" : "O Android não consegue instalar um app a partir de um único arquivo .apk de %@ ou mais."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android не может установить приложение из одного файла .apk размером %@ или больше."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -738,6 +834,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "O Android não consegue instalar um app com uma parte de %@ ou mais."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android не может установить приложение, одна из частей которого занимает %@ или больше."
           }
         },
         "zh-Hans" : {
@@ -781,6 +883,12 @@
             "value" : "Não foi possível retomar o Android"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось возобновить Android"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -820,6 +928,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "O Android recebe menos memória, e o iOS pode fechar o Andarium com mais frequência. Uma Conta Apple gratuita pode manter este recurso."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android получает меньше памяти, а iOS может чаще закрывать Andarium. Эту функцию можно сохранить и с бесплатным Аккаунтом Apple."
           }
         },
         "zh-Hans" : {
@@ -863,6 +977,12 @@
             "value" : "O Android se limitou à área segura"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android остался в безопасной области"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -902,6 +1022,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "O Android pode ficar parcialmente coberto"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android может быть частично перекрыт"
           }
         },
         "zh-Hans" : {
@@ -944,6 +1070,12 @@
             "value" : "O Android precisa de %@ livres e tem %@. Libere espaço no Android ou adicione armazenamento com Aumentar."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android нужно %@ свободного места, а есть %@. Освободите место в Android или добавьте его с помощью кнопки «Увеличить»."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -982,6 +1114,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "O Android ficou sem memória gráfica"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "В Android закончилась графическая память"
           }
         },
         "zh-Hans" : {
@@ -1025,6 +1163,12 @@
             "value" : "O Android parou"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android остановился"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1064,6 +1208,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "O Android parou por um erro do kernel."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android остановился из‑за ошибки ядра."
           }
         },
         "zh-Hans" : {
@@ -1107,6 +1257,12 @@
             "value" : "O Android parou inesperadamente."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android неожиданно остановился."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1146,6 +1302,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "O Android parou com um kernel panic."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android остановился из‑за критической ошибки ядра (kernel panic)."
           }
         },
         "zh-Hans" : {
@@ -1189,6 +1351,12 @@
             "value" : "O Android parou com um kernel panic: %@."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android остановился из‑за критической ошибки ядра (kernel panic): %@."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1228,6 +1396,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "O Android usou quase toda a memória que o iOS permite. Um tamanho menor é mais seguro."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android использовал почти всю память, которую разрешает iOS. Меньший объем безопаснее."
           }
         },
         "zh-Hans" : {
@@ -1271,6 +1445,12 @@
             "value" : "O kernel do Android falhou"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сбой ядра Android"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1310,6 +1490,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "O kernel do Android encerrou o Andarium."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ядро Android завершило работу Andarium."
           }
         },
         "zh-Hans" : {
@@ -1353,6 +1539,12 @@
             "value" : "Kernel panic no Android"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Критическая ошибка ядра Android"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1392,6 +1584,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Não foi possível restaurar a memória do Android, por isso ele inicia novamente do começo."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось восстановить память Android, поэтому он загружается заново."
           }
         },
         "zh-Hans" : {
@@ -1435,6 +1633,12 @@
             "value" : "arm64, páginas de %lld KiB"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "arm64, страницы по %lld KiB"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1475,6 +1679,12 @@
             "value" : "Fechar"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Закрыть"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1513,6 +1723,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Digite uma porta de 1 a 65535."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Введите порт от 1 до 65535."
           }
         },
         "zh-Hans" : {
@@ -1556,6 +1772,12 @@
             "value" : "Apagar máquina virtual"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Стереть виртуальную машину"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1597,6 +1819,12 @@
             "value" : "Fica em Configurações enquanto a máquina virtual está em execução"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Есть в настройках Andarium, пока виртуальная машина работает"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1635,6 +1863,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Taxa de quadros reduzida enquanto este dispositivo está quente"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Частота кадров снижена, пока это устройство нагрето"
           }
         },
         "zh-Hans" : {
@@ -1678,6 +1912,12 @@
             "value" : "Como resolver"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Как исправить"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1719,6 +1959,12 @@
             "value" : "Se um app não aparecer corretamente, deslize para fechá-lo em Recentes e abra-o novamente."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Если приложение отображается неправильно, смахните его в списке недавних приложений и откройте снова."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1758,6 +2004,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Instalado sem %@"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Установлено без %@"
           }
         },
         "zh-Hans" : {
@@ -1806,6 +2058,12 @@
             "value" : "O iOS não permite que apps usem a porta %1$@ %2$@."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS не разрешает приложениям использовать порт %1$@ %2$@."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1847,6 +2105,12 @@
             "value" : "O iOS encerrou o Andarium"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS завершила работу Andarium"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1885,6 +2149,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "É provável que o iOS feche o Andarium acima de %@."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Если памяти больше %@, iOS, скорее всего, закроет Andarium."
           }
         },
         "zh-Hans" : {
@@ -1928,6 +2198,12 @@
             "value" : "O iOS pode fechar o Andarium. Diminua a memória para %@ ou menos com Editar em Máquina virtual."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS может закрыть Andarium. Уменьшите память до %@ или меньше кнопкой «Изменить» в разделе «Виртуальная машина»."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1967,6 +2243,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "não foi possível iniciar (%@)"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "не удалось запустить (%@)"
           }
         },
         "zh-Hans" : {
@@ -2010,6 +2292,12 @@
             "value" : "não foi possível iniciar (instalado sem %@)"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "не удалось запустить (установлено без %@)"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2048,6 +2336,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "não foi possível iniciar (este dispositivo não conseguiu fornecer a ela %@ de memória)"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "не удалось запустить (это устройство не смогло выделить ей %@ памяти)"
           }
         },
         "zh-Hans" : {
@@ -2091,6 +2385,12 @@
             "value" : "Desta vez, não foi possível usar a tela inteira. Reinicie o Android para tentar novamente."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "В этот раз не удалось занять весь экран. Чтобы повторить попытку, перезагрузите Android."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2129,6 +2429,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ela foi executada pela última vez com um Andarium mais recente. Instale uma versão mais recente ou apague a máquina virtual para começar do zero."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "В последний раз она запускалась в более новой версии Andarium. Установите более новую версию или сотрите виртуальную машину, чтобы начать заново."
           }
         },
         "zh-Hans" : {
@@ -2172,6 +2478,12 @@
             "value" : "foi parada na tela de inicialização"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "остановлена с экрана запуска"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2212,6 +2524,12 @@
             "value" : "Os dados dela requerem um Andarium mais recente. Apague a máquina virtual para começar do zero com este."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Для ее данных нужна более новая версия Andarium. Сотрите виртуальную машину, чтобы начать заново с этой версией."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2250,6 +2568,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Os arquivos dela não correspondem a esta versão do app. Apague a máquina virtual para começar do zero."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ее файлы не соответствуют этой версии приложения. Сотрите виртуальную машину, чтобы начать заново."
           }
         },
         "zh-Hans" : {
@@ -2299,6 +2623,12 @@
             "value" : "%1$@, %2$@"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@, %2$@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2339,6 +2669,12 @@
             "value" : "Requer um chip A14 ou posterior"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Нужен чип A14 или новее"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2377,6 +2713,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Nenhum"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Нет"
           }
         },
         "zh-Hans" : {
@@ -2420,6 +2762,12 @@
             "value" : "Agora não"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не сейчас"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2458,6 +2806,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Desativado"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Выкл."
           }
         },
         "zh-Hans" : {
@@ -2501,6 +2855,12 @@
             "value" : "Abre as notas sobre sideload no GitHub."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Открывает заметки об установке не из App Store на GitHub."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2540,6 +2900,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Partes podem ficar sob os cantos ou a barra inferior. Reinicie o Android para tentar novamente."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Некоторые элементы могут оказаться под углами или нижней полосой. Чтобы повторить попытку, перезагрузите Android."
           }
         },
         "zh-Hans" : {
@@ -2582,6 +2948,12 @@
             "value" : "Porta %@"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Порт %@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2620,6 +2992,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "A porta 5555 é reservada para o ADB pela rede."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Порт 5555 зарезервирован для ADB по сети."
           }
         },
         "zh-Hans" : {
@@ -2663,6 +3041,12 @@
             "value" : "Reparar"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Исправить"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2704,6 +3088,12 @@
             "value" : "Reparando máquina virtual"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Исправление виртуальной машины"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2743,6 +3133,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "resultado do runtime %lld"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "результат среды выполнения %lld"
           }
         },
         "zh-Hans" : {
@@ -2792,6 +3188,12 @@
             "value" : "%1$@ %2$@"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ %2$@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2827,6 +3229,12 @@
           }
         },
         "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP"
+          }
+        },
+        "ru" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "TCP"
@@ -2878,6 +3286,12 @@
             "value" : "TCP %1$@ → %2$@"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP %1$@ → %2$@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2916,6 +3330,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "TCP e UDP"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP и UDP"
           }
         },
         "zh-Hans" : {
@@ -2964,6 +3384,12 @@
             "value" : "TCP e UDP, da porta %1$@ para a porta %2$@"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP и UDP, с порта %1$@ на порт %2$@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3005,6 +3431,12 @@
           }
         },
         "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP+UDP %1$@ → %2$@"
+          }
+        },
+        "ru" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "TCP+UDP %1$@ → %2$@"
@@ -3056,6 +3488,12 @@
             "value" : "TCP, da porta %1$@ para a porta %2$@"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP, с порта %1$@ на порт %2$@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3094,6 +3532,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "A máquina virtual não pode iniciar a partir de %@: o nome tem um espaço, uma vírgula, dois-pontos ou aspas."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Виртуальная машина не может запуститься из «%@»: в имени есть пробел, запятая, двоеточие или кавычка."
           }
         },
         "zh-Hans" : {
@@ -3137,6 +3581,12 @@
             "value" : "Não foi possível reparar a máquina virtual"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось исправить виртуальную машину"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3176,6 +3626,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "A máquina virtual não conseguiu obter %@ de memória. Veja Como resolver para instalar o Andarium novamente com este recurso. Ou feche o Andarium no Seletor de Apps, abra-o de novo e diminua a memória com Editar em Máquina virtual."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Виртуальная машина не смогла получить %@ памяти. Нажмите «Как исправить», чтобы узнать, как заново установить Andarium с этой функцией. Или закройте Andarium в переключателе приложений, откройте снова и уменьшите память кнопкой «Изменить» в разделе «Виртуальная машина»."
           }
         },
         "zh-Hans" : {
@@ -3219,6 +3675,12 @@
             "value" : "A máquina virtual não conseguiu obter memória suficiente para iniciar. Veja Como resolver para instalar o Andarium novamente com este recurso."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Виртуальная машина не смогла получить достаточно памяти для запуска. Нажмите «Как исправить», чтобы узнать, как заново установить Andarium с этой функцией."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3258,6 +3720,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "a máquina virtual não parava de reiniciar"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "она постоянно перезагружалась"
           }
         },
         "zh-Hans" : {
@@ -3301,6 +3769,12 @@
             "value" : "A máquina virtual precisa do Metal 4, que este %@ não tem."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Виртуальной машине нужен Metal 4, которого нет на этом %@."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3340,6 +3814,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Os dados da máquina virtual estão aqui, mas faltam as configurações dela. Reparar mantém os dados e grava novas configurações."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Данные виртуальной машины на месте, но ее настройки отсутствуют. Кнопка «Исправить» сохранит данные и запишет новые настройки."
           }
         },
         "zh-Hans" : {
@@ -3383,6 +3863,12 @@
             "value" : "Os arquivos da máquina virtual não podem ser lidos como estão, por isso novas configurações não foram gravadas. Nada foi alterado."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Файлы виртуальной машины нельзя прочитать в их нынешнем виде, поэтому новые настройки не записаны. Ничего не изменено."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3424,6 +3910,12 @@
             "value" : "Não é possível ler a pasta da máquina virtual no momento. Nada foi alterado."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сейчас не удается прочитать папку виртуальной машины. Ничего не изменено."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3462,6 +3954,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Não há armazenamento livre suficiente para configurar a máquina virtual."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Недостаточно свободного места, чтобы настроить виртуальную машину."
           }
         },
         "zh-Hans" : {
@@ -3511,6 +4009,12 @@
             "value" : "A instalação precisa de %2$@ livres, e este %1$@ tem %3$@. Libere espaço em Ajustes › Geral › Armazenamento do %4$@."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Для установки нужно %2$@ свободного места, а на этом %1$@ свободно %3$@. Освободите место: «Настройки» › «Основные» › «Хранилище %4$@»."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3549,6 +4053,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Não há nenhum app neste arquivo. Escolha um arquivo .apk, .apks, .xapk ou .apkm."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "В этом файле нет приложения. Выберите файл .apk, .apks, .xapk или .apkm."
           }
         },
         "zh-Hans" : {
@@ -3591,6 +4101,12 @@
             "value" : "Este app não foi feito para processadores ARM. Escolha uma versão dele para ARM."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Это приложение не рассчитано на процессоры ARM. Выберите его версию для ARM."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3631,6 +4147,12 @@
             "value" : "Este pacote serve apenas para publicação. Escolha um arquivo .apk, .apks, .xapk ou .apkm."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Этот пакет предназначен только для публикации. Выберите файл .apk, .apks, .xapk или .apkm."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3669,6 +4191,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Esta cópia do Andarium não contém um sistema."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "В этой копии Andarium нет системы."
           }
         },
         "zh-Hans" : {
@@ -3712,6 +4240,12 @@
             "value" : "Sem ele, este dispositivo não tem espaço para a máquina virtual. Ativá-lo requer uma conta paga do Apple Developer."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Без этой функции на этом устройстве нет места для виртуальной машины. Чтобы включить ее, нужен платный аккаунт Apple Developer."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3750,6 +4284,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Este arquivo está danificado ou criptografado. Baixe-o novamente ou escolha outro."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Этот файл поврежден или зашифрован. Загрузите его снова или выберите другой."
           }
         },
         "zh-Hans" : {
@@ -3792,6 +4332,12 @@
             "value" : "Este arquivo está danificado ou as partes dele não correspondem. Baixe-o novamente ou escolha outro."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Этот файл поврежден, или его части не подходят друг к другу. Загрузите его снова или выберите другой."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3830,6 +4376,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Este arquivo está criptografado. Escolha um que não esteja."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Этот файл зашифрован. Выберите незашифрованный."
           }
         },
         "zh-Hans" : {
@@ -3872,6 +4424,12 @@
             "value" : "Isto não é um app. Escolha um arquivo que termine em .apk, .apks, .xapk ou .apkm."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Это не приложение. Выберите файл с расширением .apk, .apks, .xapk или .apkm."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3910,6 +4468,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Não é possível iniciar esta máquina virtual"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Эта виртуальная машина не может запуститься"
           }
         },
         "zh-Hans" : {
@@ -3953,6 +4517,12 @@
             "value" : "Esta máquina virtual foi criada por uma versão anterior e não pode ser iniciada por esta. Apague-a para configurar uma nova ou, antes disso, copie-a para outro lugar com o app Arquivos."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Эта виртуальная машина создана в более ранней версии, и текущая версия не может ее запустить. Сотрите ее, чтобы настроить новую, или сначала скопируйте ее с помощью приложения «Файлы»."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3992,6 +4562,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "As configurações desta máquina virtual já estão aqui."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Настройки этой виртуальной машины уже на месте."
           }
         },
         "zh-Hans" : {
@@ -4035,6 +4611,12 @@
             "value" : "Tentar novamente"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Повторить"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4070,6 +4652,12 @@
           }
         },
         "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "UDP"
+          }
+        },
+        "ru" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "UDP"
@@ -4121,6 +4709,12 @@
             "value" : "UDP %1$@ → %2$@"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "UDP %1$@ → %2$@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4167,6 +4761,12 @@
             "value" : "UDP, da porta %1$@ para a porta %2$@"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "UDP, с порта %1$@ на порт %2$@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4206,6 +4806,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Máquina virtual encerrada: %@"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Виртуальная машина завершила работу: %@"
           }
         },
         "zh-Hans" : {
@@ -4249,6 +4855,12 @@
             "value" : "Máquina virtual encerrada: %@ após %@"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Виртуальная машина завершила работу через %2$@: %1$@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4288,6 +4900,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Não é possível ler a pasta da máquina virtual"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Папка виртуальной машины не читается"
           }
         },
         "zh-Hans" : {
@@ -4331,6 +4949,12 @@
             "value" : "Máquina virtual de uma versão anterior"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Виртуальная машина из более ранней версии"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4369,6 +4993,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "A memória da máquina virtual está alta"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Виртуальной машине выделено много памяти"
           }
         },
         "zh-Hans" : {
@@ -4412,6 +5042,12 @@
             "value" : "Faltam as configurações da máquina virtual"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Нет настроек виртуальной машины"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4448,6 +5084,12 @@
           }
         },
         "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VRAM"
+          }
+        },
+        "ru" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "VRAM"
@@ -4493,6 +5135,12 @@
             "value" : "A VRAM é a memória gráfica, separada da RAM da máquina virtual."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VRAM — это графическая память, отдельная от оперативной памяти виртуальной машины."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4531,6 +5179,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Aguardando o Android ser retomado."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ожидание возобновления Android."
           }
         },
         "zh-Hans" : {
@@ -4574,6 +5228,12 @@
             "value" : "Gravando novas configurações para os dados da máquina virtual."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Запись новых настроек для данных виртуальной машины."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4612,6 +5272,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Você pode ter até 16 encaminhamentos."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Можно создать не более 16 правил."
           }
         },
         "zh-Hans" : {
@@ -4660,6 +5326,12 @@
             "value" : "“%1$@” já encaminha UDP para a porta %2$@ no Android."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Правило «%1$@» уже переадресует UDP на порт %2$@ в Android."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4704,6 +5376,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "“%1$@” já usa a porta %2$@ %3$@ neste dispositivo."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Правило «%1$@» уже использует порт %2$@ %3$@ на этом устройстве."
           }
         },
         "zh-Hans" : {

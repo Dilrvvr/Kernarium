@@ -33,6 +33,12 @@
             "value" : "Andarium"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -74,6 +80,12 @@
           }
         },
         "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium"
+          }
+        },
+        "ru" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium"
@@ -125,6 +137,12 @@
             "value" : "O Andarium só usa a câmera quando você ativa Câmera, para que os apps na máquina virtual possam usá-la."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium использует камеру, только если включен параметр «Камера», чтобы приложения в виртуальной машине могли с ней работать."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -169,6 +187,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "O Andarium só usa o Face ID quando você ativa o Face ID no Android, para que os apps na máquina virtual possam confirmar que é você."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium использует Face ID, только если включен параметр «Face ID в Android», чтобы приложения в виртуальной машине могли убедиться, что это Вы."
           }
         },
         "zh-Hans" : {
@@ -217,6 +241,12 @@
             "value" : "Os apps em execução no Andarium usam isto para se conectar a dispositivos na sua rede local. O acesso à internet não precisa disso."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Приложения, работающие в Andarium, используют этот доступ для подключения к устройствам в Вашей локальной сети. Для доступа в интернет он не нужен."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -263,6 +293,12 @@
             "value" : "O Andarium só compartilha a localização deste dispositivo quando você ativa Localização, para que os apps na máquina virtual possam usá-la."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium передает геопозицию этого устройства, только если включен параметр «Геопозиция», чтобы приложения в виртуальной машине могли ее использовать."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -307,6 +343,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "O Andarium só grava com o microfone quando você ativa Microfone, para que os apps na máquina virtual possam usá-lo."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium записывает звук с микрофона, только если включен параметр «Микрофон», чтобы приложения в виртуальной машине могли его использовать."
           }
         },
         "zh-Hans" : {

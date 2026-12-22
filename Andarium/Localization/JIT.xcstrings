@@ -28,6 +28,12 @@
             "value" : "Feche o Andarium e abra-o pelo StikDebug com o “universal script”."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Закройте Andarium, затем откройте его из StikDebug со сценарием «universal script»."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -67,6 +73,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Feche e reabra o app %@, abra o Andarium dentro dele e toque em Ativar JIT."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Закройте и снова откройте %@, откройте там Andarium, затем нажмите «Включить JIT»."
           }
         },
         "zh-Hans" : {
@@ -110,6 +122,12 @@
             "value" : "Feche e reabra o app que executa o Andarium, abra o Andarium dentro dele e toque em Ativar JIT."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Закройте и снова откройте приложение, в котором работает Andarium, откройте там Andarium, затем нажмите «Включить JIT»."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -149,6 +167,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "O JIT é experimental: mais rápido em tarefas pesadas, mas os apps podem demorar mais para iniciar."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT — экспериментальная функция: тяжелые задачи выполняются быстрее, но приложения могут запускаться медленнее."
           }
         },
         "zh-Hans" : {
@@ -192,6 +216,12 @@
             "value" : "O JIT está desativado"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT выключен"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -231,6 +261,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "O JIT está ativado"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT включен"
           }
         },
         "zh-Hans" : {
@@ -274,6 +310,12 @@
             "value" : "JIT desativado"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT выключен"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -313,6 +355,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "JIT ativado"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT включен"
           }
         },
         "zh-Hans" : {
@@ -356,6 +404,12 @@
             "value" : "Abre assim que o JIT estiver pronto."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Откроется, когда JIT будет готов."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -395,6 +449,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Abre as notas sobre JIT no GitHub."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Открывает заметки о JIT на GitHub."
           }
         },
         "zh-Hans" : {
@@ -438,6 +498,12 @@
             "value" : "Preparando JIT"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подготовка JIT"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -477,6 +543,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Funciona mais devagar sem JIT."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Без JIT работает медленнее."
           }
         },
         "zh-Hans" : {
@@ -520,6 +592,12 @@
             "value" : "Iniciar sem JIT"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Запустить без JIT"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -559,6 +637,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Iniciar sem JIT?"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Запустить без JIT?"
           }
         },
         "zh-Hans" : {
@@ -602,6 +686,12 @@
             "value" : "O StikDebug não conseguiu preparar o JIT."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug не удалось подготовить JIT."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -641,6 +731,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "O StikDebug não respondeu. Tente novamente."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug не ответил. Повторите попытку."
           }
         },
         "zh-Hans" : {
@@ -684,6 +780,12 @@
             "value" : "O StikDebug se desconectou antes de o JIT ficar pronto."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug отключился раньше, чем JIT был готов."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -723,6 +825,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Toque em Ativar JIT e confirme no StikDebug."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Нажмите «Включить JIT», затем подтвердите в StikDebug."
           }
         },
         "zh-Hans" : {
@@ -766,6 +874,12 @@
             "value" : "A CPU ou a memória mudou depois que o JIT foi preparado."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Настройки CPU или памяти изменились после подготовки JIT."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -805,6 +919,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "A CPU ou a memória mudou. Feche o Andarium e abra-o pelo StikDebug."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Настройки CPU или памяти изменились. Закройте Andarium, затем откройте его из StikDebug."
           }
         },
         "zh-Hans" : {
@@ -848,6 +968,12 @@
             "value" : "A CPU ou a memória mudou. Feche e reabra o app %@, abra o Andarium dentro dele e toque em Ativar JIT."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Настройки CPU или памяти изменились. Закройте и снова откройте %@, откройте там Andarium, затем нажмите «Включить JIT»."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -887,6 +1013,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "A CPU ou a memória mudou. Feche e reabra o app que executa o Andarium, abra o Andarium dentro dele e toque em Ativar JIT."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Настройки CPU или памяти изменились. Закройте и снова откройте приложение, в котором работает Andarium, откройте там Andarium, затем нажмите «Включить JIT»."
           }
         },
         "zh-Hans" : {
@@ -930,6 +1062,12 @@
             "value" : "Esta cópia do Andarium não pode usar o JIT."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Эта копия Andarium не может использовать JIT."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -969,6 +1107,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Para usar o JIT, abra o Andarium pelo StikDebug."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Чтобы использовать JIT, откройте Andarium из StikDebug."
           }
         },
         "zh-Hans" : {
@@ -1012,6 +1156,12 @@
             "value" : "Ativar JIT"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Включить JIT"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1051,6 +1201,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Aguardando o StikDebug"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ожидание StikDebug"
           }
         },
         "zh-Hans" : {

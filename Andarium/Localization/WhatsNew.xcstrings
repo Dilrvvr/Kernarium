@@ -28,6 +28,12 @@
             "value" : "120 Hz"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "120 Hz"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -67,6 +73,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "As gravações da câmera agora são encerradas e salvas quando você sai do Andarium"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Запись с камеры теперь завершается и сохраняется при выходе из Andarium"
           }
         },
         "zh-Hans" : {
@@ -110,6 +122,12 @@
             "value" : "Quando a inicialização falha por falta do recurso Increased Memory Limit, o Andarium agora informa isso e diz o que fazer"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Если запуск не удается из‑за отсутствия функции Increased Memory Limit, Andarium теперь сообщает об этом и подсказывает, что делать"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -151,6 +169,12 @@
             "value" : "Um app de terminal neste dispositivo agora pode se conectar ao ADB pela rede"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Приложение‑терминал на этом устройстве теперь может подключаться к ADB по сети"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -187,6 +211,12 @@
           }
         },
         "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AOT"
+          }
+        },
+        "ru" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "AOT"
@@ -233,6 +263,12 @@
             "value" : "Adicionar à Tela de Início"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "На экран «Домой»"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -272,6 +308,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "O Andarium agora também está em espanhol"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium теперь доступен и на испанском языке"
           }
         },
         "zh-Hans" : {
@@ -315,6 +357,12 @@
             "value" : "O Andarium agora acompanha o último leitor de tela usado pelo Android, não apenas o TalkBack"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium теперь работает с той программой чтения с экрана, которая использовалась в Android последней, а не только с TalkBack"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -356,6 +404,12 @@
             "value" : "O Andarium agora funciona com o VoiceOver. Para ouvir a tela do Android, ative o TalkBack, o leitor de tela do Android, em Acessibilidade."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium теперь работает с VoiceOver. Чтобы слышать экран Android, включите TalkBack — программу чтения с экрана для Android — в разделе «Универсальный доступ»."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -395,6 +449,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "O Android agora pode receber uma mensagem de texto escrita por você. Escolha Enviar mensagem de texto… em Configurações enquanto o Android está em execução, e ela chega como uma mensagem recebida."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android теперь может получать написанные Вами SMS. Пока Android запущен, выберите «Отправить SMS…» в настройках Andarium, и сообщение придет как входящее."
           }
         },
         "zh-Hans" : {
@@ -439,6 +499,12 @@
             "value" : "O Android agora pode falar com as vozes deste dispositivo. Escolha “iOS voices” nas configurações da conversão de texto em voz do Android."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android теперь может говорить голосами этого устройства. Выберите «iOS voices» в настройках синтеза речи Android."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -478,6 +544,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "O Android agora ocupa a tela inteira por padrão. Escolha quanto em Início › Tela."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android теперь по умолчанию занимает весь экран. Область экрана можно выбрать в разделе «Экран» на главном экране Andarium."
           }
         },
         "zh-Hans" : {
@@ -521,6 +593,12 @@
             "value" : "O Android agora só reduz a taxa de quadros quando este dispositivo está muito quente. Para mantê-la mesmo nesse caso, defina Quando esquentar como Taxa de quadros máxima em Desempenho."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android теперь снижает частоту кадров, только когда это устройство сильно нагрето. Чтобы сохранить ее и в этом случае, в разделе «Производительность» выберите для параметра «При нагреве» значение «Полная частота кадров»."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -560,6 +638,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "O Android inicia mais rápido"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android запускается быстрее"
           }
         },
         "zh-Hans" : {
@@ -604,6 +688,12 @@
             "value" : "O nível do patch de segurança do Android agora é de 1º de novembro de 2026."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Обновление безопасности Android теперь от 1 ноября 2026 г."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -645,6 +735,12 @@
             "value" : "As bibliotecas do sistema do Android agora usam código traduzido com antecedência, por isso o Android funciona mais rápido."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Системные библиотеки Android теперь выполняются из заранее транслированного кода, поэтому Android работает быстрее."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -681,6 +777,12 @@
           }
         },
         "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Pencil"
+          }
+        },
+        "ru" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Apple Pencil"
@@ -728,6 +830,12 @@
             "value" : "Os apps abrem até 20% mais rápido do que na versão 1.2."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Приложения открываются быстрее, чем в версии 1.2 (ускорение до 20 %)."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -767,6 +875,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Os apps que você permitir no Magisk agora podem ser executados como root. Ative Acesso root em Início, e a próxima inicialização instalará o app oficial do Magisk."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Приложения, которым Вы дадите разрешение в Magisk, теперь могут работать с правами root. Включите «Root‑доступ» на главном экране Andarium, и при следующем запуске будет установлено официальное приложение Magisk."
           }
         },
         "zh-Hans" : {
@@ -810,6 +924,12 @@
             "value" : "Explore o armazenamento interno da máquina virtual e importe ou exporte arquivos e pastas."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Просматривайте внутренний накопитель виртуальной машины, импортируйте и экспортируйте файлы и папки."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -849,6 +969,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Câmera"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Камера"
           }
         },
         "zh-Hans" : {
@@ -892,6 +1018,12 @@
             "value" : "Área de transferência"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Буфер обмена"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -931,6 +1063,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Tela"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Экран"
           }
         },
         "zh-Hans" : {
@@ -974,6 +1112,12 @@
             "value" : "Envie um e-mail ao desenvolvedor pelo menu Informações em Início ou por Configurações enquanto a máquina virtual está em execução, com capturas de tela e um relatório de bug, se quiser."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Напишите разработчику из меню «Информация» на главном экране Andarium или из настроек, пока работает виртуальная машина. При желании прикрепите снимки экрана и отчет об ошибке."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1013,6 +1157,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Explorador de arquivos"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Файловый менеджер"
           }
         },
         "zh-Hans" : {
@@ -1056,6 +1206,12 @@
             "value" : "Corrigida a falha ao iniciar gráficos 3D em apps que executam programas de PC"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Исправлено: 3D‑графика не запускалась в приложениях, которые выполняют программы для ПК"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1095,6 +1251,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Corrigido o encerramento do Andarium ao instalar um APK muito grande"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Исправлено: Andarium закрывался при установке очень большого APK"
           }
         },
         "zh-Hans" : {
@@ -1138,6 +1300,12 @@
             "value" : "Corrigida a falha ao iniciar o Android em alguns dispositivos com iOS 26"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Исправлено: Android не запускался на некоторых устройствах с iOS 26"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1177,6 +1345,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Corrigida a perda da localização no Android quando este dispositivo fica parado"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Исправлено: Android терял геопозицию, когда это устройство не двигалось"
           }
         },
         "zh-Hans" : {
@@ -1220,6 +1394,12 @@
             "value" : "Corrigido um fechamento inesperado quando uma conexão de rede é encerrada de repente"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Исправлен сбой при внезапном закрытии сетевого соединения"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1259,6 +1439,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Corrigido um fechamento inesperado ao voltar ao Andarium a partir do segundo plano"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Исправлен сбой при возвращении в Andarium из фонового режима"
           }
         },
         "zh-Hans" : {
@@ -1302,6 +1488,12 @@
             "value" : "Corrigido um fechamento inesperado ao usar o giroscópio"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Исправлен сбой при использовании гироскопа"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1341,6 +1533,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Corrigida a perda ocasional de apps e arquivos adicionados pouco antes de o Andarium fechar"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Исправлено: приложения и файлы, добавленные перед самым закрытием Andarium, иногда терялись"
           }
         },
         "zh-Hans" : {
@@ -1384,6 +1582,12 @@
             "value" : "Corrigida a falha de apps ao acessar servidores por algum tempo depois que a rede volta"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Исправлено: после восстановления сети приложения некоторое время не могли подключиться к серверам"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1423,6 +1627,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Corrigido um problema em que apps instalados com Instalar APK não apareciam na tela inicial do Android"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Исправлено: приложения, установленные через «Установить APK», не появлялись на главном экране Android"
           }
         },
         "zh-Hans" : {
@@ -1466,6 +1676,12 @@
             "value" : "Corrigido um problema em que conexões travavam quando este dispositivo passava do Wi-Fi para os dados celulares"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Исправлено: соединения зависали при переходе этого устройства с Wi‑Fi на сотовые данные"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1505,6 +1721,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Corrigidos fechamentos inesperados em alguns jogos e apps 3D"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Исправлены сбои в некоторых 3D‑играх и приложениях"
           }
         },
         "zh-Hans" : {
@@ -1548,6 +1770,12 @@
             "value" : "Corrigida a falha na leitura do rosto em alguns apps que usam a câmera frontal"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Исправлено: сканирование лица не срабатывало в некоторых приложениях, использующих фронтальную камеру"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1587,6 +1815,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Corrigidos o uso alto da CPU e o aquecimento após a queda de uma conexão de rede"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Исправлено: после обрыва сетевого соединения CPU сильно нагружался, а устройство нагревалось"
           }
         },
         "zh-Hans" : {
@@ -1630,6 +1864,12 @@
             "value" : "Corrigidos mais fechamentos inesperados em jogos e apps 3D"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Исправлены другие сбои в 3D‑играх и приложениях"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1669,6 +1909,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Corrigido um problema em que alguns apps de 32 bits fechavam assim que abriam"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Исправлено: некоторые 32‑разрядные приложения закрывались сразу после открытия"
           }
         },
         "zh-Hans" : {
@@ -1712,6 +1958,12 @@
             "value" : "Corrigido um problema em que o som recomeçava após uma breve interrupção"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Исправлено: после короткой задержки звук начинался заново"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1751,6 +2003,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Corrigido o congelamento da pré-visualização da câmera depois de tirar uma foto"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Исправлено: изображение с камеры зависало после съемки фото"
           }
         },
         "zh-Hans" : {
@@ -1794,6 +2052,12 @@
             "value" : "Corrigido o atraso da pré-visualização da câmera no modo de vídeo"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Исправлено: изображение с камеры запаздывало в режиме видео"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1833,6 +2097,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Corrigida a falta de som no início das gravações de vídeo"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Исправлено: в начале видеозаписи не было звука"
           }
         },
         "zh-Hans" : {
@@ -1876,6 +2146,12 @@
             "value" : "Corrigida a falha da máquina virtual em muitos iPhones"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Исправлены сбои виртуальной машины на многих iPhone"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1915,6 +2191,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Corrigido um problema em que a máquina virtual não iniciava com mais de 4 GiB de RAM"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Исправлено: виртуальная машина не запускалась, если памяти больше 4 GiB"
           }
         },
         "zh-Hans" : {
@@ -1958,6 +2240,12 @@
             "value" : "Corrigida a breve queda do Wi-Fi da máquina virtual ao voltar ao Andarium"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Исправлено: Wi‑Fi виртуальной машины ненадолго отключался при возвращении в Andarium"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1997,6 +2285,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Corrigido um problema em que o Wi-Fi da máquina virtual não se reconectava depois de cair"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Исправлено: Wi‑Fi виртуальной машины не подключался снова после обрыва"
           }
         },
         "zh-Hans" : {
@@ -2040,6 +2334,12 @@
             "value" : "Correções e melhorias"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Исправления и улучшения"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2079,6 +2379,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Taxa de quadros ao esquentar"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Частота кадров при нагреве"
           }
         },
         "zh-Hans" : {
@@ -2122,6 +2428,12 @@
             "value" : "Resposta tátil"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вибрация"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2161,6 +2473,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "O Andarium agora avisa em Início quando foi instalado sem o recurso Increased Memory Limit"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Главный экран теперь предупреждает, если Andarium установлен без функции Increased Memory Limit"
           }
         },
         "zh-Hans" : {
@@ -2204,6 +2522,12 @@
             "value" : "Se um app criado para uma versão do Android anterior à 4.0 fechar inesperadamente, ative Compatibilidade com apps antigos para ele. O Android então executa esse app de forma mais parecida com as versões antigas."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Если приложение, созданное для версии Android до 4.0, завершается со сбоем, включите для него «Совместимость старых приложений». Тогда Android работает с ним примерно так, как это делали более ранние версии."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2243,6 +2567,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Instalar apps Android mais antigos"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Установка старых приложений Android"
           }
         },
         "zh-Hans" : {
@@ -2286,6 +2616,12 @@
             "value" : "Mantenha vários Androids em um só dispositivo, cada perfil com os próprios apps, contas e arquivos. Crie e escolha perfis em Início › Perfis, onde também ficam seus snapshots."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "На одном устройстве может быть несколько систем Android: у каждого профиля свои приложения, учетные записи и файлы. Создавайте и выбирайте профили в разделе «Профили» на главном экране Andarium. Там же находятся и снимки."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2325,6 +2661,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Teclado, mouse e controles"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Клавиатура, мышь и контроллеры"
           }
         },
         "zh-Hans" : {
@@ -2368,6 +2710,12 @@
             "value" : "Localização"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Геопозиция"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2407,6 +2755,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Mais correções"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Другие исправления"
           }
         },
         "zh-Hans" : {
@@ -2450,6 +2804,12 @@
             "value" : "Mais memória"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Больше памяти"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2489,6 +2849,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Compatibilidade com apps antigos"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Совместимость старых приложений"
           }
         },
         "zh-Hans" : {
@@ -2532,6 +2898,12 @@
             "value" : "Em Início, escolha a resolução da tela da máquina virtual, até a resolução nativa da sua tela."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "На главном экране Andarium можно выбрать разрешение экрана виртуальной машины — вплоть до нативного разрешения Вашего экрана."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2571,6 +2943,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Em um iPhone ou iPad com ProMotion, o Android agora pode funcionar a 120 Hz, com movimento mais fluido e maior uso da bateria. O recurso fica desativado até você ativá-lo em Início › Tela."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "На iPhone или iPad с ProMotion Android теперь может работать с частотой 120 Hz: движение плавнее, но расход аккумулятора выше. Функция выключена, пока Вы не включите ее в разделе «Экран» на главном экране Andarium."
           }
         },
         "zh-Hans" : {
@@ -2614,6 +2992,12 @@
             "value" : "Em dispositivos que permitem, a RAM da máquina virtual agora pode passar de 4 GiB."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "На устройствах, которые это позволяют, виртуальной машине теперь можно выделить больше 4 GiB памяти."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2653,6 +3037,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No iPad, o Apple Pencil agora funciona no Android como uma caneta, com pressão e inclinação."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "На iPad Apple Pencil теперь работает в Android как стилус и передает силу нажатия и наклон."
           }
         },
         "zh-Hans" : {
@@ -2696,6 +3086,12 @@
             "value" : "No iPad, o app inteiro agora gira com o dispositivo, mesmo enquanto a máquina virtual está em execução."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "На iPad все приложение теперь поворачивается вместе с устройством, даже когда виртуальная машина работает."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2737,6 +3133,12 @@
             "value" : "No iPhone e iPad com iOS 27, coloque o ícone de um app Android na Tela de Início e abra o app por lá, pelo app Atalhos ou com a Siri."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "На iPhone и iPad с iOS 27 можно добавить значок приложения Android на экран «Домой» и открывать приложение оттуда, из приложения «Быстрые команды» или с помощью Siri."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2776,6 +3178,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No iPhone, a vibração da máquina virtual agora usa o Taptic Engine. Você pode desativá-la em Início › Recursos."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "На iPhone вибрация виртуальной машины теперь воспроизводится с помощью Taptic Engine. Ее можно выключить в разделе «Возможности» на главном экране Andarium."
           }
         },
         "zh-Hans" : {
@@ -2820,6 +3228,12 @@
             "value" : "Desempenho"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Производительность"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2859,6 +3273,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Encaminhamento de portas"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Переадресация портов"
           }
         },
         "zh-Hans" : {
@@ -2902,6 +3322,12 @@
             "value" : "Perfis"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Профили"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2941,6 +3367,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Acesse um servidor em execução no Android a partir deste dispositivo ou, se você permitir, de outros dispositivos. Escolha Encaminhamento de portas em Desenvolvedor."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подключайтесь к серверу, работающему в Android, с этого устройства или, если Вы разрешите, с других устройств. Выберите «Переадресация портов» в разделе «Разработка»."
           }
         },
         "zh-Hans" : {
@@ -2984,6 +3416,12 @@
             "value" : "Menos engasgos e cortes no som sob carga"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Меньше рывков и пропаданий звука под нагрузкой"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3023,6 +3461,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Resolução"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Разрешение"
           }
         },
         "zh-Hans" : {
@@ -3066,6 +3510,12 @@
             "value" : "A resolução e a área da tela agora ficam juntas em Início › Tela, assim como 120 Hz em um iPhone ou iPad com ProMotion."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Разрешение и область экрана теперь находятся вместе в разделе «Экран» на главном экране Andarium, а на iPhone или iPad с ProMotion там же есть и 120 Hz."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3105,6 +3555,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Acesso root"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Root‑доступ"
           }
         },
         "zh-Hans" : {
@@ -3148,6 +3604,12 @@
             "value" : "Rotação no iPad"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Поворот на iPad"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3189,6 +3651,12 @@
             "value" : "Salve os dados da máquina virtual e restaure-os depois, em Início."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сохраняйте данные виртуальной машины и восстанавливайте их позже с главного экрана Andarium."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3228,6 +3696,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Área da tela"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Область экрана"
           }
         },
         "zh-Hans" : {
@@ -3272,6 +3746,12 @@
             "value" : "Patch de segurança"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Обновление безопасности"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3313,6 +3793,12 @@
             "value" : "Enviar feedback"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Отправить отзыв"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3352,6 +3838,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Envie para a área de transferência do Android, com um toque, o texto que você copiar neste dispositivo."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Отправляйте текст, скопированный на этом устройстве, в буфер обмена Android одним касанием."
           }
         },
         "zh-Hans" : {
@@ -3396,6 +3888,12 @@
             "value" : "Compartilhe a localização deste dispositivo com a máquina virtual. O recurso fica desativado até você ativá-lo em Início › Recursos."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Передавайте геопозицию этого устройства виртуальной машине. Функция выключена, пока Вы не включите ее в разделе «Возможности» на главном экране Andarium."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3435,6 +3933,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Snapshots"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Снимки"
           }
         },
         "zh-Hans" : {
@@ -3478,6 +3982,12 @@
             "value" : "Correções de estabilidade"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Повышение стабильности"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3519,6 +4029,12 @@
             "value" : "Mensagens de texto"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SMS"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3558,6 +4074,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "As mensagens de texto que você escreve agora podem vir de mais nomes de remetente"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Для SMS, которые Вы пишете, теперь доступно больше имен отправителя"
           }
         },
         "zh-Hans" : {
@@ -3602,6 +4124,12 @@
             "value" : "Conversão de texto em voz"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Синтез речи"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3641,6 +4169,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "As teclas laterais agora ficam mais transparentes em repouso, e Configurações define quanto"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Боковые кнопки теперь становятся прозрачнее при бездействии, а насколько — задается в настройках"
           }
         },
         "zh-Hans" : {
@@ -3684,6 +4218,12 @@
             "value" : "Aviso de atualização"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сообщение об обновлении"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3723,6 +4263,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Use Instalar APK para instalar um app criado para uma versão muito mais antiga do Android. Antes, o Andarium avisa que o app pode não funcionar corretamente."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "С помощью «Установить APK» можно установить приложение, созданное для гораздо более старой версии Android. Andarium сначала предупредит, что оно может работать неправильно."
           }
         },
         "zh-Hans" : {
@@ -3766,6 +4312,12 @@
             "value" : "Use um teclado físico e controles de videogame com a máquina virtual e, no iPad, também um mouse ou trackpad."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Используйте с виртуальной машиной аппаратную клавиатуру и игровые контроллеры, а на iPad — еще и мышь или трекпад."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3805,6 +4357,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Use as câmeras deste dispositivo na máquina virtual. O recurso fica desativado até você ativá-lo em Início › Recursos."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Используйте камеры этого устройства в виртуальной машине. Функция выключена, пока Вы не включите ее в разделе «Возможности» на главном экране Andarium."
           }
         },
         "zh-Hans" : {
@@ -3848,6 +4406,12 @@
             "value" : "Vídeos VP9 agora são reproduzidos com o decodificador de hardware deste dispositivo"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Видео VP9 теперь воспроизводятся с помощью аппаратного декодера этого устройства"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3887,6 +4451,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "VoiceOver e TalkBack"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VoiceOver и TalkBack"
           }
         },
         "zh-Hans" : {
@@ -3930,6 +4500,12 @@
             "value" : "Quando o Android pede a localização e ela está desativada, um aviso oferece a opção de ativá-la"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Если Android запрашивает геопозицию, а она выключена, появляется сообщение с предложением включить ее"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3969,6 +4545,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Quando há uma versão mais recente do Andarium, ele avisa em Início e mostra como atualizar. A busca é feita uma vez por dia, e você pode desativá-la em Informações."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Когда выходит новая версия Andarium, главный экран сообщает об этом и показывает, как обновиться. Проверка выполняется раз в день, ее можно выключить в разделе «Информация»."
           }
         },
         "zh-Hans" : {
@@ -4012,6 +4594,12 @@
             "value" : "Com o VoiceOver ativado, Configurações agora ocupa a tela inteira"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "При включенном VoiceOver «Настройки» теперь занимают весь экран"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4051,6 +4639,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Com o root ativado, você pode iniciar o Android no modo de segurança e reinstalar o app Magisk em Início"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "При включенном Root‑доступе с главного экрана можно запустить Android в безопасном режиме и переустановить приложение Magisk"
           }
         },
         "zh-Hans" : {

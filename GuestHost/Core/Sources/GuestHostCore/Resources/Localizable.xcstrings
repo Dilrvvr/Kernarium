@@ -28,6 +28,12 @@
             "value" : "O %@ %@ foi lançado. Você tem a versão %@."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вышла новая версия: %@ %@. У Вас %@."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -66,6 +72,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Buscar atualizações"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Проверять обновления"
           }
         },
         "zh-Hans" : {
@@ -108,6 +120,12 @@
             "value" : "Busca uma vez por dia. Não envia conta, identificador nem dados de uso."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Проверка раз в день. Данные об аккаунте, идентификаторы и сведения об использовании не отправляются."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -146,6 +164,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "OK"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Готово"
           }
         },
         "zh-Hans" : {
@@ -188,6 +212,12 @@
             "value" : "Baixar arquivo do app"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Загрузить файл приложения"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -226,6 +256,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Baixe o arquivo do app."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Загрузите файл приложения."
           }
         },
         "zh-Hans" : {
@@ -268,6 +304,12 @@
             "value" : "Obter atualização"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Получить обновление"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -306,6 +348,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Como atualizar"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Как обновить"
           }
         },
         "zh-Hans" : {
@@ -348,6 +396,12 @@
             "value" : "Instale-o com o mesmo app ou computador e a mesma Conta Apple de antes."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Установите его с помощью того же приложения или компьютера и того же Apple ID, что и раньше."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -386,6 +440,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Versão instalada"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Установлено"
           }
         },
         "zh-Hans" : {
@@ -429,6 +489,12 @@
             "value" : "Mais tarde"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Позже"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -467,6 +533,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Abrir página da versão"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Открыть страницу выпуска"
           }
         },
         "zh-Hans" : {
@@ -509,6 +581,12 @@
             "value" : "Lançamento"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Дата выпуска"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -547,6 +625,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Requer"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Требуется"
           }
         },
         "zh-Hans" : {
@@ -589,6 +673,12 @@
             "value" : "Tamanho"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Размер"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -627,6 +717,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Pular esta versão"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пропустить эту версию"
           }
         },
         "zh-Hans" : {
@@ -669,6 +765,12 @@
             "value" : "Atualização disponível"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Доступно обновление"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -707,6 +809,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Atualização disponível"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Доступно обновление"
           }
         },
         "zh-Hans" : {
@@ -750,6 +858,12 @@
             "value" : "Atualizar com %@"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Обновить через %@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -790,6 +904,12 @@
             "value" : "Atualizações"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Обновления"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -828,6 +948,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Use a mesma Conta Apple e o mesmo app de antes para manter sua máquina virtual."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Чтобы сохранить виртуальную машину, используйте тот же Apple ID и то же приложение, что и раньше."
           }
         },
         "zh-Hans" : {
@@ -871,6 +997,12 @@
             "value" : "Versão %@"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Версия %@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -910,6 +1042,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "iOS %@ ou posterior"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS %@ или новее"
           }
         },
         "zh-Hans" : {

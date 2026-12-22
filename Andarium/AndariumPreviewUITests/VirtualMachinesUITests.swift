@@ -251,6 +251,7 @@ final class VirtualMachinesUITests: XCTestCase {
     private static let languages: [[String]] = [
         ["en", "en_US"], ["zh-Hans", "zh_CN"], ["zh-Hant", "zh_TW"], ["ja", "ja_JP"], ["es", "es_ES"], ["ar", "ar_AE"],
         ["pt-BR", "pt_BR"],
+        ["ru", "ru_RU"],
     ]
 
     @MainActor

@@ -48,6 +48,15 @@
             ]
           }
         },
+        "ru" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Открой ${target} в ${applicationName}",
+              "Открой приложение Android в ${applicationName}"
+            ]
+          }
+        },
         "zh-Hans" : {
           "stringSet" : {
             "state" : "translated",

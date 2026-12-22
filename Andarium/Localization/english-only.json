@@ -29,7 +29,7 @@
     { "catalog": "Localizable", "key": "Apps", "reason": "Written as the English in Portuguese (Brazil)." },
     { "catalog": "Localizable", "key": "Backup", "reason": "Written as the English in Portuguese (Brazil)." },
     { "catalog": "Localizable", "key": "Kernel", "reason": "Written as the English in Portuguese (Brazil)." },
-    { "catalog": "Localizable", "key": "Recovery", "reason": "Written as the English in Portuguese (Brazil)." },
+    { "catalog": "Localizable", "key": "Recovery", "reason": "Written as the English in Portuguese (Brazil) and Russian." },
     { "catalog": "Localizable", "key": "Snapshots", "reason": "Written as the English in Portuguese (Brazil)." },
     { "catalog": "Localizable", "key": "Volume", "reason": "Written as the English in Portuguese (Brazil)." },
     { "catalog": "WhatsNew", "key": "Snapshots", "reason": "Written as the English in Portuguese (Brazil)." }

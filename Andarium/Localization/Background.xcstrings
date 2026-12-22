@@ -28,6 +28,12 @@
             "value" : "O Android continua em execução em uma janela pequena. Feche-a para pausar o Android."
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android продолжает работать в небольшом окне. Закройте его, чтобы приостановить Android."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -67,6 +73,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "O Android é pausado enquanto você está fora."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android приостанавливается, пока Вы не в Andarium."
           }
         },
         "zh-Hans" : {
@@ -110,6 +122,12 @@
             "value" : "O Android fica em uma janela pequena"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android остается в небольшом окне"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -149,6 +167,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Segundo plano"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Фоновый режим"
           }
         },
         "zh-Hans" : {
@@ -192,6 +216,12 @@
             "value" : "Tudo é pausado"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Все приостанавливается"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -231,6 +261,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Manter reprodução de mídia"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не прерывать воспроизведение"
           }
         },
         "zh-Hans" : {
@@ -274,6 +310,12 @@
             "value" : "Músicas e podcasts continuam"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Музыка и подкасты продолжают играть"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -313,6 +355,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Músicas e podcasts continuam tocando depois que você sai. Os outros apps são pausados."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Музыка и подкасты продолжают играть после выхода. Другие приложения приостанавливаются."
           }
         },
         "zh-Hans" : {
@@ -356,6 +404,12 @@
             "value" : "Pausar o Android"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Приостановить Android"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -397,6 +451,12 @@
             "value" : "PIP"
           }
         },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Картинка в картинке"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -436,6 +496,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ao sair"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "При выходе из Andarium"
           }
         },
         "zh-Hans" : {
