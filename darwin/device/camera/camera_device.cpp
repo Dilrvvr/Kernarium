@@ -1488,8 +1488,11 @@ public:
         // A capture with a RAW is neither: the platform refuses to turn it and leaves it unscaled.
         const bool encodes = !raw && (runtime.description.info.presentationTurn == 180 || stillIsScaled(runtime));
         const std::uint32_t encoder = encodes ? host->turnedStillWorkingBytesPerPixel() : 0;
-        return (jpeg ? jpegCaptureBytes(jpegPixels, options.use.stillWorkingBytesPerPixel + encoder) : 0) +
-            (raw ? rawCaptureBytes(rawPixels) : 0);
+        const std::uint32_t working = options.use.stillWorkingBytesPerPixel + encoder;
+        const std::uint64_t file = !jpeg ? 0
+            : encoder != 0 ? encodedJpegCaptureBytes(jpegPixels, working)
+                           : jpegCaptureBytes(jpegPixels, working);
+        return file + (raw ? rawCaptureBytes(rawPixels) : 0);
     }
 
     /* What the captures with the platform cost together. */

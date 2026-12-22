@@ -836,7 +836,7 @@ void testHostMemoryReserve()
     const auto turned = uml::platform::systemCameraTurnedStillWorkingBytesPerPixel;
     require(turned == 4, "four bytes a pixel for the encoder's frame and its image");
     for (const auto tier : {CameraTier::small, CameraTier::large}) {
-        const auto frontStill = jpegCaptureBytes(uml::platform::frontStillMaximumPixels, system + turned);
+        const auto frontStill = encodedJpegCaptureBytes(uml::platform::frontStillMaximumPixels, system + turned);
         require(frontStill > jpegCaptureBytes(uml::platform::frontStillMaximumPixels, system), "a turned still costs more");
         require(frontStill <= stillAdmissionBytes(limitsOf(tier), CameraUse {2, false, system}),
                 "and the ceiling of a tier admits it whatever else it holds");
@@ -848,12 +848,26 @@ void testHostMemoryReserve()
     require(cameraHostMemory(CameraTier::small, {2, true, system}).total() == small.total(), "which is the ceiling");
     require(cameraHostMemory(CameraTier::small, {1, true, system}).total() == small.total() - 4'423'680ull * 6, "one stream fewer");
     // Without a RAW still the fullest capture is the photo the source encodes itself.
-    require(cameraHostMemory(CameraTier::small, {2, false, system}).total() == small.total() - 76'200'000ull + pixels * turned,
+    require(encodedJpegCaptureBytes(pixels, system) == maximumJpegBytes(pixels) + pixels * system,
+            "a still the source encodes holds the file once");
+    require(cameraHostMemory(CameraTier::small, {2, false, system}).total() ==
+                small.total() - small.stills + encodedJpegCaptureBytes(pixels, system + turned),
             "no RAW still");
     require(cameraHostMemory(CameraTier::small, {2, false, system, 0}).total() == small.total() - 76'200'000ull,
             "and a source that encodes none holds nothing for it");
-    require(stillAdmissionBytes(limitsOf(CameraTier::small), {2, false, system}) == jpegCaptureBytes(pixels, system + turned),
+    require(stillAdmissionBytes(limitsOf(CameraTier::small), {2, false, system}) == encodedJpegCaptureBytes(pixels, system + turned),
             "which the budget admits");
+    // The largest still the cameras offer bounds what is held, below the tier's cap and never above it.
+    constexpr std::uint64_t front = 2048ull * 1536;
+    require(stillAdmissionBytes(limitsOf(CameraTier::small), {2, false, system, turned, front}) ==
+                    encodedJpegCaptureBytes(front, system + turned) &&
+                stillAdmissionBytes(limitsOf(CameraTier::small), {2, true, system, turned, front}) ==
+                    jpegCaptureBytes(front, system) + rawCaptureBytes(front) &&
+                stillAdmissionBytes(limitsOf(CameraTier::small), {2, false, system, turned, pixels + 1}) ==
+                    encodedJpegCaptureBytes(pixels, system + turned),
+            "the largest still the cameras offer");
+    require(cameraHostMemoryReserveMiB(CameraTier::small, {1, false, system, turned, uml::platform::frontStillMaximumPixels}) == 61,
+            "a front camera alone");
     require(cameraHostMemoryReserveMiB(CameraTier::small, {1, false, 0, 0}) == 75 && cameraHostMemoryReserveMiB(CameraTier::small, {1, true, 0, 0}) == 147 &&
                 cameraHostMemoryReserveMiB(CameraTier::small, {2, false, 0, 0}) == 100 &&
                 cameraHostMemoryReserveMiB(CameraTier::small, {2, true, 0, 0}) == 173,
@@ -863,9 +877,9 @@ void testHostMemoryReserve()
                 cameraHostMemoryReserveMiB(CameraTier::small, {2, false, system, 0}) == 124 &&
                 cameraHostMemoryReserveMiB(CameraTier::small, {2, true, system, 0}) == 197,
             "and for the system camera's where the host encodes no still");
-    require(cameraHostMemoryReserveMiB(CameraTier::small, {1, false, system}) == 147 &&
+    require(cameraHostMemoryReserveMiB(CameraTier::small, {1, false, system}) == 129 &&
                 cameraHostMemoryReserveMiB(CameraTier::small, {1, true, system}) == 171 &&
-                cameraHostMemoryReserveMiB(CameraTier::small, {2, false, system}) == 173 &&
+                cameraHostMemoryReserveMiB(CameraTier::small, {2, false, system}) == 154 &&
                 cameraHostMemoryReserveMiB(CameraTier::small, {2, true, system}) == 197,
             "and where it encodes them, which only a layout without a RAW still pays for");
     require(cameraHostMemoryReserveMiB(CameraTier::small, {1, false, 11, 0}) == 208,

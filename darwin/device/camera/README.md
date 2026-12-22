@@ -45,10 +45,12 @@ launch with a `CameraMode`, `CameraTier`, and `CameraDeviceOptions`.
   Hosts are currently capped at `largestOfferedTier` (small); front stills are
   always capped at `frontStillMaximumPixels`. Live sessions reserve host memory
   outside guest RAM (`CameraUse`, `liveCameraReserveMiB`) deducted from the GPU
-  pool via `composeCameras` / `plan_camera_reserve`; later boots stay within the
-  first boot's reservation (`composeCamerasWithin`), and blocked sessions
-  reserve nothing. The device enforces concurrent camera and still admission
-  bounds (`stillAdmissionBytes`); oversized stills fail before copy.
+  pool via `composeCameras` / `plan_camera_reserve`; where the host encodes
+  stills and no lens takes a RAW, stills count at the largest size the cameras
+  offer. Later boots stay within the first boot's reservation
+  (`composeCamerasWithin`), and blocked sessions reserve nothing. The device
+  enforces concurrent camera and still admission bounds
+  (`stillAdmissionBytes`); oversized stills fail before copy.
 - **Frames and stabilization.** Video buffers are NV12 BT.709 full range at
   `raw_pitch.hpp` pitch, centred-cropped, rotated and scaled through
   `Camera::makeFrameTransformer()` ([`darwin/platform`](../../platform/README.md)),

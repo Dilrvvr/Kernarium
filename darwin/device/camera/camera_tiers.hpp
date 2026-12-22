@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 
 namespace uml::camera {
 
@@ -103,12 +104,16 @@ inline constexpr CameraTier largestOfferedTier = CameraTier::small;
  *  - `encodedStillWorkingBytesPerPixel`: the working storage besides that while
  *    the source encodes a JPEG still itself, turned or scaled
  *    (`uml::platform::Camera::turnedStillWorkingBytesPerPixel`); the default is
- *    the system camera's. */
+ *    the system camera's;
+ *  - `largestStillPixels`: the pixels of the largest still the device can be
+ *    asked for, where the cameras' own sizes bound it below the tier's
+ *    (`composeCameras`); the default leaves the tier's. */
 struct CameraUse {
     std::uint32_t streams {concurrentCameras};
     bool rawStill {true};
     std::uint32_t stillWorkingBytesPerPixel {uml::platform::systemCameraStillWorkingBytesPerPixel};
     std::uint32_t encodedStillWorkingBytesPerPixel {uml::platform::systemCameraTurnedStillWorkingBytesPerPixel};
+    std::uint64_t largestStillPixels {std::numeric_limits<std::uint64_t>::max()};
 
     friend bool operator==(const CameraUse&, const CameraUse&) = default;
 };
@@ -135,7 +140,8 @@ struct CameraUse {
 
 /* What one capture holds while it is with the host, in bytes. A JPEG still of
  * `pixels` pixels holds its file twice (the platform's and the device's copy;
- * the Exif gap shares the scan of the device's) and the working storage the
+ * the Exif gap shares the scan of the device's; a still the source encodes
+ * itself holds it once, `encodedJpegCaptureBytes`) and the working storage the
  * platform camera's source holds for each pixel
  * (`uml::platform::Camera::stillWorkingBytesPerPixel`); a RAW still its pixels
  * (2 bytes each) three times, the platform's buffer, the device's copy and the
@@ -146,6 +152,15 @@ struct CameraUse {
 [[nodiscard]] constexpr std::uint64_t jpegCaptureBytes(std::uint64_t pixels, std::uint32_t workingBytesPerPixel = 0) noexcept
 {
     return maximumJpegBytes(pixels) * 2 + pixels * workingBytesPerPixel;
+}
+
+/* The same for a still the source encodes itself, turned half around or
+ * scaled: the platform makes no file of its own, and the encoder's picture and
+ * output are in the working storage, so the device's copy is the one file
+ * beside it. */
+[[nodiscard]] constexpr std::uint64_t encodedJpegCaptureBytes(std::uint64_t pixels, std::uint32_t workingBytesPerPixel) noexcept
+{
+    return maximumJpegBytes(pixels) + pixels * workingBytesPerPixel;
 }
 
 [[nodiscard]] constexpr std::uint64_t rawCaptureBytes(std::uint64_t pixels) noexcept
@@ -159,10 +174,10 @@ struct CameraUse {
  * admitted; a later one waits until it fits. */
 [[nodiscard]] constexpr std::uint64_t stillAdmissionBytes(const CameraTierLimits& limits, const CameraUse& use) noexcept
 {
-    const std::uint64_t taken = jpegCaptureBytes(limits.maximumStillPixels, use.stillWorkingBytesPerPixel) +
-        (use.rawStill ? rawCaptureBytes(limits.maximumStillPixels) : 0);
+    const std::uint64_t pixels = std::min(limits.maximumStillPixels, use.largestStillPixels);
+    const std::uint64_t taken = jpegCaptureBytes(pixels, use.stillWorkingBytesPerPixel) + (use.rawStill ? rawCaptureBytes(pixels) : 0);
     const std::uint64_t encoded =
-        jpegCaptureBytes(limits.maximumStillPixels, use.stillWorkingBytesPerPixel + use.encodedStillWorkingBytesPerPixel);
+        encodedJpegCaptureBytes(pixels, use.stillWorkingBytesPerPixel + use.encodedStillWorkingBytesPerPixel);
     return std::max(taken, encoded);
 }
 

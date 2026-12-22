@@ -383,7 +383,7 @@ void testTheReserveFollowsTheUse()
             reachesTheCeiling = reachesTheCeiling || reserve == ceiling;
         }
     }
-    require(figures == std::set<std::uint64_t> {147, 171, 173, 197}, "the four figures are all there are");
+    require(figures == std::set<std::uint64_t> {129, 154, 171, 197}, "the four figures are all there are");
     require(reachesTheCeiling, "the ceiling is a use's own figure");
     require(!layoutDimensionsNamed("").has_value() && !layoutDimensionsNamed("bf-small-nothing").has_value());
 }
@@ -490,6 +490,9 @@ void testALaterBootIsHeldToTheReservation()
     require(layoutHasCameras(narrowed.layout) && narrowed.use.streams == 1 && fits(narrowed.use, oneStream) &&
                 narrowed.layout.find("concurrent") == std::string::npos,
             narrowed.layout);
+    oneStream.use.largestStillPixels = 1'000'000;
+    require(composeCamerasWithin(*phoneHost, store, options, oneStream).use.largestStillPixels == 1'000'000,
+            "the narrower layout is held to the reserved still too");
 
     // A RAW capture or source working storage the first discovery did not count is never reached, so none.
     CameraReservation noRaw = reserved;
@@ -506,6 +509,66 @@ void testALaterBootIsHeldToTheReservation()
     const auto grown = composeCamerasWithin(*phoneHost, store, options, laptopFirst);
     require(!layoutHasCameras(grown.layout) || fits(grown.use, laptopFirst), "a host that grew is held to the first's use");
     require(!layoutHasCameras(grown.layout), "and its RAW-capable back cameras are not told");
+}
+
+// A synthetic host whose source encodes a still itself, as the iOS camera's does.
+class EncodingHost final : public uml::platform::Camera {
+public:
+    explicit EncodingHost(SyntheticCameraProfile profile)
+    {
+        SyntheticCameraOptions synthetic;
+        synthetic.profile = profile;
+        host_ = uml::platform::makeSyntheticCamera(synthetic);
+    }
+    std::vector<CameraInfo> cameras() const override { return host_->cameras(); }
+    std::vector<std::vector<std::size_t>> concurrentSets() const override { return host_->concurrentSets(); }
+    std::string hostModel() const override { return host_->hostModel(); }
+    std::uint64_t now() const noexcept override { return host_->now(); }
+    std::unique_ptr<uml::platform::Nv12Transformer> makeFrameTransformer() const override { return host_->makeFrameTransformer(); }
+    std::uint32_t turnedStillWorkingBytesPerPixel() const noexcept override
+    {
+        return uml::platform::systemCameraTurnedStillWorkingBytesPerPixel;
+    }
+    std::unique_ptr<uml::platform::CameraSession> openSession(uml::platform::CameraSessionDelegate&) override { return nullptr; }
+
+private:
+    std::unique_ptr<uml::platform::SyntheticCamera> host_;
+};
+
+// Where the source encodes stills and none is a RAW, the largest still the cameras offer bounds what is reserved.
+void testTheLargestStillBoundsTheReserve()
+{
+    uml::camera::ArrangementOptions options;
+    options.tier = CameraTier::small;
+    CalibrationStore store;
+    const EncodingHost laptop(SyntheticCameraProfile::laptop);
+    const auto composed = composeCameras(laptop, store, options);
+    std::uint64_t largest = 0;
+    for (const auto& camera : arrangeCameras(laptop.cameras(), laptop.concurrentSets(), laptop.hostModel(), store, options))
+        for (const auto& size : camera.jpegSizes) largest = std::max(largest, std::uint64_t {size.width} * size.height);
+    require(composed.use.largestStillPixels == largest && largest != 0 && largest <= uml::platform::frontStillMaximumPixels,
+            "the largest still a front camera offers");
+    CameraUse unbounded = composed.use;
+    unbounded.largestStillPixels = CameraUse {}.largestStillPixels;
+    require(liveCameraReserveMiB(CameraMode::live, composed.layout, composed.use, options.tier) <
+                liveCameraReserveMiB(CameraMode::live, composed.layout, unbounded, options.tier),
+            "and it lowers the reserve");
+
+    // A source that encodes no still, and cameras that take a RAW, leave the tier's size.
+    SyntheticCameraOptions plain;
+    plain.profile = SyntheticCameraProfile::laptop;
+    require(composeCameras(*uml::platform::makeSyntheticCamera(plain), store, options).use.largestStillPixels ==
+                    CameraUse {}.largestStillPixels &&
+                composeCameras(EncodingHost(SyntheticCameraProfile::tablet), store, options).use.largestStillPixels ==
+                    CameraUse {}.largestStillPixels,
+            "the tier's size");
+
+    // A later boot is held to the size that was reserved, with its cameras.
+    auto reserved = reservationOf(composed);
+    require(composeCamerasWithin(laptop, store, options, reserved).use == composed.use, "an unchanged host");
+    reserved.use.largestStillPixels = 1'000'000;
+    const auto held = composeCamerasWithin(laptop, store, options, reserved);
+    require(held.layout == composed.layout && held.use.largestStillPixels == 1'000'000, held.layout);
 }
 
 // The cameras the image's HAL numbers (camera_ids.hpp) from a phone of three lenses, which the host publishes with no zoom
@@ -569,6 +632,7 @@ int main(int argc, char** argv)
     testTheReserveFollowsTheUse();
     testComposedCamerasAreGivenTheirUse();
     testALaterBootIsHeldToTheReservation();
+    testTheLargestStillBoundsTheReserve();
     std::puts("camera-layout: passed");
     return 0;
 }

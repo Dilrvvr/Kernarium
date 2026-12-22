@@ -4167,7 +4167,7 @@ void testStillsAreAdmittedInTheOrderTheyAsked()
 void testATurnedStillHoldsTheEncodersBuffersBesideItsFile()
 {
     // The budget is the 12.7 MP ceiling with no working storage and no RAW: 38.1 MB, where one 2016x1512 JPEG capture is 9.1 MB
-    // and the encoder's four bytes a pixel add 12.2 MB to a turned one.
+    // and a turned one holds its file once and the encoder's four bytes a pixel: 16.8 MB.
     const auto run = [](bool presented, std::uint32_t turnedBytes) {
         RigOptions options;
         options.use = {1, false, 0, 0};
@@ -4180,7 +4180,7 @@ void testATurnedStillHoldsTheEncodersBuffersBesideItsFile()
         return rig.camera->stillsTaken();
     };
     require(run(true, 0) == 4, "four 9.1 MB captures fit the budget while the encoder's buffers are not counted");
-    require(run(true, 4) == 1, "a turned still's buffers are counted: one capture of 21.3 MB fits, and the rest wait");
+    require(run(true, 4) == 2, "a turned still's buffers are counted: two captures of 16.8 MB fit, and the rest wait");
     require(run(false, 4) == 4, "a camera that is not turned is charged no more");
 }
 
@@ -4188,7 +4188,7 @@ void testATurnedStillHoldsTheEncodersBuffersBesideItsFile()
 // the encoder's buffers, and it asks for no colour data, whose Bayer still would not be scaled.
 void testAStillOfAStabilizedVideoIsEncodedByTheHost()
 {
-    // As for a turned still: one 2016x1512 JPEG capture is 9.1 MB, and the encoder's four bytes a pixel add 12.2 MB.
+    // As for a turned still: one 2016x1512 JPEG capture is 9.1 MB, and one the host encodes 16.8 MB.
     const auto held = [](bool running, bool stabilized) {
         RigOptions options;
         options.use = {1, false, 0, 0};
@@ -4205,7 +4205,7 @@ void testAStillOfAStabilizedVideoIsEncodedByTheHost()
         for (unsigned index = 1; index <= 4; ++index) (void)rig.queue(2, index, 100 + index);
         return rig.camera->stillsTaken();
     };
-    require(held(true, true) == 1, "a stabilized video's still is charged for the encoder's buffers");
+    require(held(true, true) == 2, "a stabilized video's still is charged for the encoder's buffers, and holds its file once");
     require(held(true, false) == 4, "a video that is not stabilized is not");
     require(held(false, true) == 4, "nor is a camera whose video does not run");
 
