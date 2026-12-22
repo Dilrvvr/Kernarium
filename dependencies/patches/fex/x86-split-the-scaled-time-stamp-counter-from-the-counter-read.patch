@@ -18,7 +18,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  1 file changed, 12 insertions(+), 2 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index 39457d263bb54068bd36ff44652a1a351ef4d3de..19dc148ab7068abf0a7a346d899e284914f4b552 100644
+index 71f10043353e115c9bd3a1e9cff58aa85f1a3989..f9090b049d247771b5c5229eb37f473c603ef17e 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 @@ -3476,8 +3476,18 @@ OpDispatchBuilder::CycleCounterPair OpDispatchBuilder::CycleCounter(bool SelfSyn
