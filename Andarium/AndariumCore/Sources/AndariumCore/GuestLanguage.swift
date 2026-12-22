@@ -2,9 +2,11 @@
 
 import Foundation
 
-/// The language a new Android starts in: the first of the system's languages
-/// in iOS Settings in which Android's framework is translated, as the tag
-/// Android itself stores when the person chooses it in the wizard.
+/// The language a new Android starts in: the first of the person's preferred
+/// languages, as Andarium itself sees them, in which Android's framework is
+/// translated, as the tag Android itself stores when the person chooses it in
+/// the wizard. A language the person gave Andarium alone in iOS Settings comes
+/// first there; without one the list is the device's.
 ///
 /// The runtime passes it on the kernel command line
 /// (`androidboot.kernarium.language`, `kernarium_runtime_boot.android_language`)
@@ -12,9 +14,7 @@ import Foundation
 /// the framework starts (`android/lineage-24/README.md`, "Language"). Only a
 /// guest that has not finished its first start is given one, and the guest
 /// takes it only while it is not set up and has no language of its own, so a
-/// set-up Android is never changed. The language is the system's, not the
-/// per-app language Settings may give Andarium: that one is for Andarium's own
-/// screens.
+/// set-up Android is never changed.
 public enum GuestLanguage {
     /// The longest tag the boot request may carry: a three-letter language, a
     /// script and a region (`yue-Hant-HK`) is 11 characters.
@@ -113,29 +113,6 @@ public enum GuestLanguage {
         return nil
     }
 
-    /// The defaults domain the system's languages are read through. It is no
-    /// application's own, so it holds no language an app was given in Settings,
-    /// and a domain that is not the app's reads through to the global one.
-    public static let systemLanguagesSuite = "AndariumGuestLanguage.SystemLanguages"
-
-    /// The languages in iOS Settings, in order of preference: the system's
-    /// list, `AppleLanguages` of the domain every application shares. An
-    /// installed app cannot read that domain as a dictionary
-    /// (`persistentDomain(forName:)` is empty there), and `Locale.preferredLanguages`
-    /// starts with the language the person gave Andarium alone in Settings,
-    /// which says nothing about the guest. Reading the key through a defaults
-    /// domain of its own gives the system's list in both cases. A phone that
-    /// gives no list gets `Locale.preferredLanguages`, the list the app itself
-    /// sees, so the result is never empty on a phone that has a language.
-    public static func systemLanguages(
-        system: @autoclosure () -> Any? = UserDefaults(suiteName: systemLanguagesSuite)?
-            .object(forKey: "AppleLanguages"),
-        preferred: @autoclosure () -> [String] = Locale.preferredLanguages
-    ) -> [String] {
-        if let list = system() as? [String], !list.isEmpty { return list }
-        return preferred()
-    }
-
     /// The tag to put in the boot request of a start, or nil when the start
     /// carries none. Only a normal start of a guest whose first Android boot
     /// has not been seen to complete does: its first start, or the retry of
@@ -143,13 +120,13 @@ public enum GuestLanguage {
     /// the start's kind then being `.normal`). An update, a restart, a
     /// recovery start and a safe start leave the guest's language to the
     /// guest, and so does every start after the first boot completed. The
-    /// system's languages are read only for a start that carries one.
+    /// preferred languages are read only for a start that carries one.
     public static func forStart(
         kind: BootKind, mode: StartMode, firstBootPending: Bool, safeBoot: Bool,
-        systemLanguages: @autoclosure () -> [String] = GuestLanguage.systemLanguages()
+        preferredLanguages: @autoclosure () -> [String] = Locale.preferredLanguages
     ) -> String? {
         guard firstBootPending, mode == .normal, !safeBoot, kind == .firstStart || kind == .normal else { return nil }
-        return firstAndroidTag(in: systemLanguages()).flatMap(bootTag)
+        return firstAndroidTag(in: preferredLanguages()).flatMap(bootTag)
     }
 
     /// A language tag taken apart: the language, its script and its region in

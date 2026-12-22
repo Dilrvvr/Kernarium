@@ -141,6 +141,45 @@ struct CardTouchTests {
             }
         }
 
+        /// With `cards` up and at rest: the controls and words that nothing is over, and points of Android's screen
+        /// that nothing is over, on a grid.
+        func targets(cards: [Card]) async -> (controls: [NSObject], points: [CGPoint])? {
+            guard let display, let root = lease.window.rootViewController?.view else { return nil }
+            let names = cards.map(\.identifier)
+            var last: [CGRect] = []
+            var since = ContinuousClock.now
+            let rested = await ScreenTree.eventuallyTrue {
+                let shown = names.compactMap { name in ScreenTree.first(in: root) { Self.identifier(of: $0) == name } }
+                let now = elements.map(\.accessibilityFrame) + model.touchCovers
+                if now != last || shown.count < names.count { (last, since) = (now, .now) }
+                return since.duration(to: .now) >= .milliseconds(400)
+            }
+            guard rested else { return nil }
+            let whole = display.accessibilityFrame
+            let bar = model.session.openTextBarCovers
+            // The message bar is over the cards. The statistics let touches through and have no control. While Android is
+            // upside down the pieces share the key bar's place and are read first: its keys there are left out.
+            let statistics = elements.first { $0.accessibilityLabel?.contains(Readout.unknownSpoken) == true }
+            let capsule = statistics?.accessibilityFrame ?? .null
+            let controls = elements.filter { element in
+                guard element !== display else { return false }
+                let centre = CardTouchTests.centre(element.accessibilityFrame)
+                let identifier = Self.identifier(of: element) ?? ""
+                let covered = model.touchCovers.contains { $0.contains(centre) }
+                if identifier.hasPrefix("text-message") { return true }
+                if identifier.hasPrefix("key-bar") { return !covered && !capsule.contains(centre) }
+                return covered && !bar.contains { $0.contains(centre) }
+            }
+            // A piece's shadow and the room at its sides are left out.
+            let taken =
+                elements.filter { $0 !== display }.map { $0.accessibilityFrame.insetBy(dx: -30, dy: -30) }
+                + model.touchCovers.map { $0.insetBy(dx: -30, dy: -30) }
+            let grid = stride(from: whole.minX + 4, to: whole.maxX, by: 32).flatMap { x in
+                stride(from: whole.minY + 4, to: whole.maxY, by: 24).map { CGPoint(x: x, y: $0) }
+            }
+            return (controls, grid.filter { point in !taken.contains { $0.contains(point) } })
+        }
+
         /// What VoiceOver finds at a point of the screen.
         func touched(_ screenPoint: CGPoint) -> NSObject? {
             let window = lease.window
@@ -162,7 +201,7 @@ struct CardTouchTests {
     private func expectTheCardIsTouched(_ card: Card, _ run: Run, _ said: String) async throws {
         let (_, parts) = try #require(
             await run.parts(of: card), "\(said): no card: is ApplicationAccessibilityEnabled set?")
-        // The display hears of the card a moment after it is there.
+        // The card comes to rest a moment after it is there.
         _ = await ScreenTree.eventuallyTrue { parts.allSatisfy(run.finds) }
         for part in parts {
             let found = run.touched(Self.centre(part.accessibilityFrame))
@@ -178,10 +217,10 @@ struct CardTouchTests {
         defer { run.lease.give() }
         card.show(on: run.model)
         try await expectTheCardIsTouched(card, run, "\(card)")
-        // The display is told of the card with the reader off too: iOS 26 has no other way to know it (on iOS 27 the
+        // The display knows of the card with the reader off too: iOS 26 has no other way to know it (on iOS 27 the
         // window's hit test knows it as well).
         let (place, _) = try #require(await run.parts(of: card))
-        let covers = GuestLayer.accessibility(of: run.model)?.covers ?? []
+        let covers = run.model.touchCovers
         #expect(covers.contains { $0.contains(place) }, "\(card) at \(place) is not among \(covers)")
         // Android's screen is there beside the card, and still before the keys and the card in the reading order.
         let display = try #require(run.display)
@@ -259,6 +298,49 @@ struct CardTouchTests {
         #expect(
             await ScreenTree.eventually { run.touched(there) === display ? true : nil } == true,
             "\(turn): the card's place is not Android's after it went")
+    }
+
+    /// Two pieces that hang from the person's top at once.
+    enum Pair: CaseIterable, Sendable {
+        case statisticsAndCard, faceIDAndNotice, twoNotices
+
+        var cards: [Card] {
+            switch self {
+            case .statisticsAndCard: [.faceID]
+            case .faceIDAndNotice: [.faceID, .network]
+            case .twoNotices: [.graphics, .camera]
+            }
+        }
+    }
+
+    /// With two pieces up, and the message bar closed and open, a finger on a control finds it, and one where nothing of
+    /// Andarium's is finds Android's screen. iOS 26 answers with the first box that has the point, so no box may be larger
+    /// than what it holds.
+    @Test(arguments: [AndroidTurn.upright, .left, .right, .upsideDown], Pair.allCases)
+    func aFingerFindsEveryControlAndAndroidBesideThem(_ turn: AndroidTurn, _ pair: Pair) async throws {
+        let run = try await Run(turn: turn)
+        defer { run.lease.give() }
+        run.model.session.showStats = pair == .statisticsAndCard
+        for card in pair.cards { card.show(on: run.model) }
+        try await expectControlsAndAndroidAreFound(run, pair.cards, "\(turn), \(pair)")
+        run.model.session.textMessage.open(sender: "Andarium")
+        _ = try #require(await run.element(starting: "text-message-send"), "no message bar")
+        try await expectControlsAndAndroidAreFound(run, pair.cards, "\(turn), \(pair), message bar")
+    }
+
+    private func expectControlsAndAndroidAreFound(_ run: Run, _ cards: [Card], _ said: String) async throws {
+        let display = try #require(run.display)
+        let (controls, points) = try #require(await run.targets(cards: cards), "\(said): not at rest")
+        #expect(controls.count > 3, "\(said): only \(controls.count) controls")
+        #expect(points.count > 10, "\(said): only \(points.count) points beside the pieces")
+        for control in controls {
+            let found = run.touched(Self.centre(control.accessibilityFrame))
+            #expect(
+                run.finds(control),
+                "\(said): “\(control.accessibilityLabel ?? "")” is found as “\(found?.accessibilityLabel ?? "a box")”")
+        }
+        let missed = points.filter { run.touched($0) !== display }
+        #expect(missed.isEmpty, "\(said): \(missed.count) of \(points.count) are not Android's: \(missed)")
     }
 
     /// The card's padding is the card's: a finger there touches no Android, and the reader's display ends where the
@@ -373,8 +455,7 @@ struct CardTouchTests {
     /// The side keys give the frame they take, closed or open, and the open ones keep VoiceOver's focus.
     @Test(arguments: [false, true])
     func theSideKeysGiveTheirFrame(open: Bool) async throws {
-        @MainActor final class Collected { var frames: [CGRect] = [] }
-        let collected = Collected()
+        let covers = TouchCovers()
         let run = try await Run()
         defer { run.lease.give() }
         run.model.voiceOverIsOn = true
@@ -384,13 +465,11 @@ struct CardTouchTests {
                 power: {}, powerHold: {}, volumeUp: {}, volumeDown: {}, back: {}, home: {}, settings: {})
         )
         .frame(width: 390, height: 700)
-        .onPreferenceChange(TouchCoverKey.self) { [collected] found in
-            MainActor.assumeIsolated { collected.frames = found }
-        }
+        .collectsTouchCovers(in: covers)
         let controller = ScreenTree.host(keys, model: run.model, in: run.lease)
         let frame = try #require(
-            await ScreenTree.eventually { collected.frames.count == 1 ? collected.frames.first : nil },
-            "the keys gave \(collected.frames)")
+            await ScreenTree.eventually { covers.places.count == 1 ? covers.places.first : nil },
+            "the keys gave \(covers.places)")
         #expect(frame.maxX > 300 && frame.width < 390 / 2, "\(frame) is not on the right edge")
         guard open else {
             #expect(abs(frame.height - ClosedKeysPlacement.size.height) < 1, "\(frame)")
@@ -411,8 +490,7 @@ struct CardTouchTests {
     /// of its cards.
     @Test(arguments: [(300.0, 1), (900.0, 8)])
     func aScrollingColumnGivesItsOwnFrame(height: Double, frames: Int) async throws {
-        @MainActor final class Collected { var frames: [CGRect] = [] }
-        let collected = Collected()
+        let covers = TouchCovers()
         let lease = try await HostWindow.take()
         defer { lease.give() }
         let column = NoticeColumn {
@@ -423,16 +501,110 @@ struct CardTouchTests {
             }
         }
         .frame(width: 390, height: height)
-        .onPreferenceChange(TouchCoverKey.self) { [collected] found in
-            MainActor.assumeIsolated { collected.frames = found }
-        }
+        .collectsTouchCovers(in: covers)
         lease.window.rootViewController = UIHostingController(rootView: column)
         #expect(
-            await ScreenTree.eventually { collected.frames.count == frames ? true : nil } == true,
-            "the column of \(height) gave \(collected.frames)")
-        if frames == 1, let scroll = collected.frames.first {
+            await ScreenTree.eventually { covers.places.count == frames ? true : nil } == true,
+            "the column of \(height) gave \(covers.places)")
+        if frames == 1, let scroll = covers.places.first {
             // The room the cards' shadow needs is above and below the scroll view's own frame.
             #expect(abs(scroll.height - (height + 2 * NoticeBacking.shadowRoom)) < 1, "\(scroll)")
         }
+    }
+
+    /// A card that gave way to another request while the notices' column scrolled is there when the column is plain
+    /// again, as Android's turns make it, and none is left over.
+    @Test(arguments: [0, 20, 400]) func aColumnThatChangesItsFormKeepsItsCards(pause: Int) async throws {
+        let covers = TouchCovers()
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        func column(height: CGFloat, request: Int) -> some View {
+            NoticeColumn {
+                VStack(spacing: 8) {
+                    ForEach(0..<4, id: \.self) { number in
+                        Color.blue.frame(height: 90).frame(maxWidth: NoticeBacking.cardWidth).noticeBacking()
+                            .id(number == 0 ? request : -number)
+                    }
+                }
+            }
+            .frame(width: 390, height: height)
+            .collectsTouchCovers(in: covers)
+        }
+        let host = UIHostingController(rootView: column(height: 700, request: 1))
+        lease.window.rootViewController = host
+        #expect(await ScreenTree.eventuallyTrue { covers.places.count == 4 }, "at first \(covers.places)")
+        for (height, request) in [(200, 1), (200, 2), (700, 2), (200, 3), (700, 4)] as [(CGFloat, Int)] {
+            host.rootView = column(height: height, request: request)
+            if pause > 0 { try await Task.sleep(for: .milliseconds(pause)) }
+        }
+        #expect(await ScreenTree.eventuallyTrue { covers.places.count == 4 }, "\(covers.places)")
+        host.rootView = column(height: 200, request: 4)
+        #expect(await ScreenTree.eventuallyTrue { covers.places.count == 1 }, "\(covers.places)")
+    }
+
+    /// Steps down one after the other, all in the update of the first one.
+    private struct Steps: View {
+        static let last = 6
+        static let height: CGFloat = 40
+        let start: AsyncStream<Void>
+        @State private var step = 0
+
+        var body: some View {
+            Color.blue.frame(width: 120, height: Self.height)
+                .takesTouchesFromAndroid()
+                .offset(y: CGFloat(step) * Self.height)
+                .background {
+                    ForEach(1..<Self.last, id: \.self) { number in
+                        Color.clear.onChange(of: step >= number) { step = number + 1 }
+                    }
+                }
+                .task { for await _ in start { step = 1 } }
+                .frame(width: 390, height: 600, alignment: .top)
+        }
+    }
+
+    /// Several changes in one moment leave a view's place right: it is asked for, and no report of it can be lost
+    /// (SwiftUI drops the third one within a frame).
+    @Test func aViewThatMovesSeveralTimesInOneFrameIsWhereItCameToRest() async throws {
+        let covers = TouchCovers()
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let (start, go) = AsyncStream.makeStream(of: Void.self)
+        lease.window.rootViewController = UIHostingController(
+            rootView: Steps(start: start).collectsTouchCovers(in: covers))
+        let first = try #require(await ScreenTree.eventually { covers.places.first }, "the view is not there")
+        go.yield()
+        let rest = first.offsetBy(dx: 0, dy: CGFloat(Steps.last) * Steps.height)
+        #expect(
+            await ScreenTree.eventuallyTrue { covers.places == [rest] }, "\(covers.places) from \(first), not \(rest)")
+        lease.window.rootViewController = nil
+        #expect(await ScreenTree.eventuallyTrue { covers.places.isEmpty }, "\(covers.places) stayed")
+    }
+
+    /// The display is not updated because a card comes, changes its height or goes, or the message bar opens: an update
+    /// is work for every frame of a drag, and used to count as a new layout of Android's screen.
+    @Test func whatIsOverTheDisplayChangesNothingOfIt() async throws {
+        @MainActor final class Seen { var changes = 0 }
+        let seen = Seen()
+        let run = try await Run()
+        defer { run.lease.give() }
+        let display = try #require(await ScreenTree.eventually { run.display })
+        let described = GuestLayer.accessibility(of: run.model)
+        withObservationTracking {
+            _ = GuestLayer.accessibility(of: run.model)
+        } onChange: { [seen] in
+            MainActor.assumeIsolated { seen.changes += 1 }
+        }
+        Card.faceID.show(on: run.model)
+        let (card, _) = try #require(await run.parts(of: .faceID), "no card")
+        #expect(run.touched(Self.centre(card)) !== display)
+        run.model.faceID.request?.stage = .waiting
+        run.model.session.textMessage.open(sender: "Andarium")
+        _ = try #require(await run.element(starting: "text-message-send"), "no message bar")
+        run.model.faceID.request = nil
+        _ = run.model.session.textMessage.close()
+        #expect(await ScreenTree.eventuallyTrue { run.model.touchCovers.isEmpty }, "\(run.model.touchCovers) stayed")
+        #expect(run.touched(Self.centre(display.accessibilityFrame)) === display)
+        #expect(seen.changes == 0 && GuestLayer.accessibility(of: run.model) == described)
     }
 }
