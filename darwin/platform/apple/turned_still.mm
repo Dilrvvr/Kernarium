@@ -212,7 +212,8 @@ TurnedStill encodedStillOf(CVPixelBufferRef photo, const StillEncoding& how)
         return fail(TurnedStillFailure::unsupportedFormat);
     // A buffer may state planes smaller than its sides: nothing is read past one.
     const auto planeHolds = [&](std::size_t plane, std::size_t rows) {
-        return CVPixelBufferGetHeightOfPlane(photo, plane) >= rows && CVPixelBufferGetBytesPerRowOfPlane(photo, plane) >= width;
+        return CVPixelBufferGetWidthOfPlane(photo, plane) >= (plane == 0 ? width : width / 2) &&
+            CVPixelBufferGetHeightOfPlane(photo, plane) >= rows && CVPixelBufferGetBytesPerRowOfPlane(photo, plane) >= width;
     };
     if (!planeHolds(0, height) || !planeHolds(1, height / 2)) return fail(TurnedStillFailure::unsupportedFormat);
     const std::size_t outWidth = how.width != 0 ? how.width : width;

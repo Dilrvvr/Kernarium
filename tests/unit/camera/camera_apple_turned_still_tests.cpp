@@ -21,6 +21,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <vector>
 
 using namespace uml::platform;
@@ -587,9 +588,10 @@ void aPictureThatCannotBeReadOrMadeIsRefused()
     require(encodedStillOf(photo.get(), scaledTo(kWidth, kHeight - 1)).failure == TurnedStillFailure::unsupportedFormat, "nor an odd height");
 
     std::vector<std::uint8_t> luma(kWidth * kHeight, 128), chroma(kWidth * kHeight / 2, 128);
-    const auto handMade = [&](std::size_t lumaRows, std::size_t lumaStride, std::size_t chromaRows, std::size_t chromaStride) {
+    const auto handMade = [&](std::size_t lumaRows, std::size_t lumaStride, std::size_t chromaRows, std::size_t chromaStride,
+                              std::size_t lumaAcross = kWidth, std::size_t chromaAcross = kWidth / 2) {
         void* planes[] = {luma.data(), chroma.data()};
-        std::size_t widths[] = {kWidth, kWidth / 2}, heights[] = {lumaRows, chromaRows}, strides[] = {lumaStride, chromaStride};
+        std::size_t widths[] = {lumaAcross, chromaAcross}, heights[] = {lumaRows, chromaRows}, strides[] = {lumaStride, chromaStride};
         Owned<CVPixelBufferRef> buffer;
         require(CVPixelBufferCreateWithPlanarBytes(nullptr, kWidth, kHeight, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, nullptr, 0, 2,
                                                    planes, widths, heights, strides, nullptr, nullptr, nullptr, buffer.put()) == kCVReturnSuccess,
@@ -606,6 +608,12 @@ void aPictureThatCannotBeReadOrMadeIsRefused()
     for (const auto& planes : shorts) {
         const auto buffer = handMade(planes.lumaRows, planes.lumaStride, planes.chromaRows, planes.chromaStride);
         require(turnedStillOf(buffer.get(), 90, 0, true).failure == TurnedStillFailure::unsupportedFormat, planes.what);
+    }
+    for (const auto& [lumaAcross, chromaAcross, what] :
+         {std::tuple<std::size_t, std::size_t, const char*> {kWidth - 2, kWidth / 2, "a narrow luma plane"},
+          std::tuple<std::size_t, std::size_t, const char*> {kWidth, kWidth / 2 - 1, "a narrow chroma plane"}}) {
+        const auto buffer = handMade(kHeight, kWidth, kHeight / 2, kWidth, lumaAcross, chromaAcross);
+        require(turnedStillOf(buffer.get(), 90, 0, true).failure == TurnedStillFailure::unsupportedFormat, what);
     }
     // Planes of the sides' size are read: the photo is encoded, or refused for want of an encoder.
     const auto whole = handMade(kHeight, kWidth, kHeight / 2, kWidth);
