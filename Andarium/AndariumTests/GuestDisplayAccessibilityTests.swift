@@ -63,6 +63,27 @@ struct GuestDisplayAccessibilityTests {
         #expect(!element.accessibilityDirectTouchOptions.contains(.requiresActivation))
     }
 
+    @Test func theElementOffersTheActionItIsGivenAndRunsItOnce() throws {
+        let view = display()
+        var runs = 0
+        view.accessibilityActionHandler = { runs += 1 }
+        var accessibility = words
+        accessibility.actionName = "Turn on Android\u{2019}s screen reader"
+        view.applyAccessibility(accessibility)
+        let element = try #require(view.accessibilityElements?.first as? UIAccessibilityElement)
+        let actions = try #require(element.accessibilityCustomActions)
+        #expect(actions.map(\.name) == ["Turn on Android\u{2019}s screen reader"])
+        // The same name again keeps the action VoiceOver is on.
+        view.applyAccessibility(accessibility)
+        #expect(element.accessibilityCustomActions?.first === actions.first)
+        #expect(actions[0].actionHandler?(actions[0]) == true)
+        #expect(runs == 1)
+        // Without a name there is none.
+        accessibility.actionName = nil
+        view.applyAccessibility(accessibility)
+        #expect((element.accessibilityCustomActions ?? []).isEmpty)
+    }
+
     @Test func theTextsAreTheElementsAndTheContainerHasNone() throws {
         let view = display()
         view.applyAccessibility(direct())
@@ -123,19 +144,37 @@ struct GuestDisplayAccessibilityTests {
     @Test func onlyTheDirectTouchElementKeepsClearOfTheCards() throws {
         let view = display(width: 400, height: 300)
         var covered = direct()
-        covered.cards = CGRect(x: 50, y: 20, width: 300, height: 60)
+        covered.covers = [CGRect(x: 50, y: 20, width: 300, height: 60)]
         view.applyAccessibility(covered)
         let element = try #require(view.accessibilityElements?.first as? UIAccessibilityElement)
         #expect(element.accessibilityFrameInContainerSpace == CGRect(x: 0, y: 80, width: 400, height: 220))
-        covered.cards = nil
+        covered.covers = []
         view.applyAccessibility(covered)
         #expect(element.accessibilityFrameInContainerSpace == view.bounds)
         // Asked what is under a finger, the application answers for the plain element itself.
-        covered.cards = CGRect(x: 50, y: 20, width: 300, height: 60)
+        covered.covers = [CGRect(x: 50, y: 20, width: 300, height: 60)]
         covered.directTouch = false
         view.applyAccessibility(covered)
         let plain = try #require(view.accessibilityElements?.first as? UIAccessibilityElement)
         #expect(plain.accessibilityFrameInContainerSpace == view.bounds)
+    }
+
+    /// Each thing over the display takes its share: a card at the top, the message bar at the bottom and the side keys
+    /// on one edge leave the rest, and a screen or sheet over all of it leaves nothing.
+    @Test func everyCoverKeepsTheElementOut() throws {
+        let view = display(width: 400, height: 300)
+        var covered = direct()
+        covered.covers = [
+            CGRect(x: 50, y: 20, width: 300, height: 60), CGRect(x: 0, y: 240, width: 400, height: 60),
+            CGRect(x: 364, y: 90, width: 36, height: 124),
+        ]
+        view.applyAccessibility(covered)
+        let element = try #require(view.accessibilityElements?.first as? UIAccessibilityElement)
+        #expect(element.accessibilityFrameInContainerSpace == CGRect(x: 0, y: 80, width: 364, height: 160))
+        covered.covers = [CGRect(x: -1000, y: -1000, width: 3000, height: 3000)]
+        view.applyAccessibility(covered)
+        let nothing = element.accessibilityFrameInContainerSpace
+        #expect(nothing.width * nothing.height == 0, "a sheet leaves \(nothing)")
     }
 
     @Test func thePartBesideTheCardsIsTheLargestOnOneSideOfThem() {

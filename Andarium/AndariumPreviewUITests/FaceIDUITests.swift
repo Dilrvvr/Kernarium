@@ -136,10 +136,10 @@ final class FaceIDUITests: XCTestCase {
     }
 
     /// The card's words and its button are drawn inside the screen and clear of the side keys. `isHittable` is not
-    /// asked: where the card's container starts at the display's own top (an iPad, whose top safe area is nothing),
-    /// XCTest's own reading of the elements' order says no, though the card is drawn, takes the tap
-    /// (`testAMissWaitsForATapOfItsOwn` taps Try Again) and answers the accessibility hit test. What VoiceOver finds
-    /// under a finger is `CardTouchTests`' to say.
+    /// asked: it says no where the card's container starts at the display's own top (an iPad, whose top safe area is
+    /// nothing), presumably from XCTest's own reading of the elements' order, though the card is drawn, takes the
+    /// tap (`testAMissWaitsForATapOfItsOwn` taps Try Again) and answers the accessibility hit test. What VoiceOver
+    /// finds under a finger is `CardTouchTests`' to say.
     @MainActor
     private func assertTheMissCardShows(_ app: XCUIApplication) {
         let banner = element(app, "faceid-banner")
@@ -163,25 +163,28 @@ final class FaceIDUITests: XCTestCase {
     /// it keeps clear of the keys' touch frame, and both take their own taps.
     @MainActor
     func testSidewaysTheControlKeepsClearOfTheSideKeys() {
-        let app = launch("session-faceid-app", ["-androidTurn", "left"])
-        let banner = element(app, "faceid-banner")
-        XCTAssertTrue(banner.waitForExistence(timeout: 20), "no control when Android asks")
-        let keys = element(app, "side-keys")
-        XCTAssertTrue(keys.exists, "no side keys")
-        // The card's own pieces: its accessibility container is as large as the layer it is turned in.
-        let pieces = banner.buttons.allElementsBoundByIndex + banner.staticTexts.allElementsBoundByIndex
-        XCTAssertGreaterThanOrEqual(pieces.count, 3, "the control has no words or buttons to measure")
-        for piece in pieces {
-            XCTAssertFalse(piece.frame.isEmpty, "\(piece.identifier) \(piece.label) has no frame")
-            XCTAssertFalse(
-                piece.frame.intersects(keys.frame),
-                "\(piece.identifier) \(piece.label) at \(piece.frame) lies under the side keys at \(keys.frame)")
+        for turn in ["left", "right"] {
+            let app = launch("session-faceid-app", ["-androidTurn", turn])
+            let banner = element(app, "faceid-banner")
+            XCTAssertTrue(banner.waitForExistence(timeout: 20), "\(turn): no control when Android asks")
+            let keys = element(app, "side-keys")
+            XCTAssertTrue(keys.exists, "\(turn): no side keys")
+            // The card's own pieces: its accessibility container is as large as the layer it is turned in.
+            let pieces = banner.buttons.allElementsBoundByIndex + banner.staticTexts.allElementsBoundByIndex
+            XCTAssertGreaterThanOrEqual(pieces.count, 3, "\(turn): the control has no words or buttons to measure")
+            for piece in pieces {
+                XCTAssertFalse(piece.frame.isEmpty, "\(turn): \(piece.identifier) \(piece.label) has no frame")
+                XCTAssertFalse(
+                    piece.frame.intersects(keys.frame),
+                    "\(turn): \(piece.identifier) \(piece.label) at \(piece.frame) lies under the side keys at \(keys.frame)")
+            }
+            XCTAssertTrue(keys.isHittable, "\(turn): the side keys cannot be tapped")
+            // A turned button reports no hit point to the test, so a tap says it takes one: the answer takes the
+            // control away.
+            element(app, "faceid-use").tap()
+            XCTAssertTrue(banner.waitForNonExistence(timeout: 10), "\(turn): the control's button took no tap")
+            app.terminate()
         }
-        XCTAssertTrue(keys.isHittable, "the side keys cannot be tapped")
-        // A turned button reports no hit point to the test, so a tap says it takes one: the answer takes the
-        // control away.
-        element(app, "faceid-use").tap()
-        XCTAssertTrue(banner.waitForNonExistence(timeout: 10), "the control's button took no tap")
     }
 
     @MainActor
