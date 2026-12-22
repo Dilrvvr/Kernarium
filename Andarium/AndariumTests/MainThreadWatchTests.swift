@@ -173,9 +173,12 @@ nonisolated private enum Refusing {
             andarium_main_thread_ours(executable + "/var/A.app/A", image + path)
         }
         #expect(ours("/var/A.app/A") && ours("/var/A.app/Frameworks/B.framework/B"))
-        #expect(!ours("/var/A.app2/B") && !ours("/usr/lib/B.dylib"))
+        #expect(ours("/var/Dead/temp/A.app/Frameworks/B.framework/B"), "an earlier installation's folder")
+        #expect(!ours("/var/A.app2/B") && !ours("/var/BA.app/B") && !ours("/usr/lib/B.dylib"))
         #expect(!ours("/usr/lib/var/A.app/B.dylib"), "the folder's name in a system library's path")
-        #expect(!andarium_main_thread_ours("", image + "/var/A.app/A"), "no executable is known")
+        for unknown in ["", "/A", "A.app/A"] {
+            #expect(!andarium_main_thread_ours(unknown, image + "/var/A.app/A"), "no folder is known")
+        }
     }
 
     private func file() -> URL {

@@ -47,7 +47,7 @@ enum {
 };
 
 /// Whether the image at one path is the application's: its executable, at the
-/// other, or in that one's folder.
+/// other, or in that one's folder, also when an earlier installation's.
 FOUNDATION_EXPORT bool andarium_main_thread_ours(const char* executable, const char* image);
 
 /// A waiting thread's call stack from its program counter, link register and

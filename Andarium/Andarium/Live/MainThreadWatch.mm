@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#include <string_view>
 
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -692,10 +693,17 @@ bool andarium_main_thread_ours(const char* executable, const char* image) {
     const auto plain = [](const char* path) {
         return strncmp(path, "/private/", 9) == 0 ? path + 8 : path;
     };
-    executable = plain(executable);
-    const char* const slash = strrchr(executable, '/');
-    return slash != nullptr &&
-        strncmp(executable, plain(image), static_cast<size_t>(slash + 1 - executable)) == 0;
+    // After an installation over an earlier one, dyld can have the frameworks in the earlier
+    // one's folder, which has been moved away: only the folder's own name stays the same.
+    const std::string_view path = plain(executable);
+    const std::string_view other = plain(image);
+    const size_t end = path.rfind('/');
+    if (end == path.npos || end == 0) {
+        return false;
+    }
+    const size_t start = path.rfind('/', end - 1);
+    return start != path.npos && other.starts_with(path.substr(0, path.find('/', 1) + 1)) &&
+        other.find(path.substr(start, end + 1 - start)) != other.npos;
 }
 
 size_t andarium_main_thread_walk(uint64_t counter, uint64_t link, uint64_t frame, uint64_t start,
