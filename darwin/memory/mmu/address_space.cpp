@@ -380,6 +380,13 @@ private:
 
 	void publish_unrecorded() noexcept
 	{
+		if (!state_.code_history.writers_take_turns) {
+			/* Counted and not recorded: every reader retires
+			 * everything. */
+			state_.code_changes.fetch_add(
+				code_changes_, std::memory_order_release);
+			return;
+		}
 		CodeChangePublication publication{
 			state_.code_changes, state_.code_history};
 		for (const auto &change : changes_)
