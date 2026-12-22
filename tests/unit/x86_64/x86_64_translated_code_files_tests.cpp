@@ -17,6 +17,7 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <future>
+#include <initializer_list>
 #include <libproc.h>
 #include <mach/mach.h>
 #include <memory>
@@ -1497,19 +1498,24 @@ void a_pipe_where_a_file_is_read()
 	const auto mark = fs::path{directory} / "translated.opened";
 	require(::mkfifo(filter.c_str(), 0600) == 0 && ::mkfifo(mark.c_str(), 0600) == 0,
 		"could not make the pipes");
-	/* A writer held in an open is let go from the other end, so that a
-	 * failure ends the test. */
-	const auto opens = [&](jit::TranslatedCodeFiles &store, const fs::path &pipe) {
+	/* A writer held in an open is let go from the other end (opening both
+	 * ends at once frees one held for either), so that a failure ends the
+	 * test. */
+	const auto opens = [&](jit::TranslatedCodeFiles &store, std::initializer_list<fs::path> pipes) {
 		auto opening = std::async(std::launch::async, [&store] { store.wait_open(); });
 		const bool opened = opening.wait_for(2s) == std::future_status::ready;
 		if (!opened)
-			(void)::close(::open(pipe.c_str(), O_WRONLY | O_NONBLOCK));
+			for (const auto &pipe : pipes) {
+				const int ends = ::open(pipe.c_str(), O_RDWR | O_NONBLOCK);
+				(void)opening.wait_for(1s);
+				(void)::close(ends);
+			}
 		return opened;
 	};
 	{
 		auto store = jit::TranslatedCodeFiles::open(config(directory, key));
 		require(store != nullptr, "the folder could not be opened");
-		require(opens(*store, filter), "a pipe where the filter is read held the writer");
+		require(opens(*store, {mark, filter}), "a pipe where the mark or the filter goes held the writer");
 	}
 
 	/* A segment replaced by a pipe after the folder was listed. */
@@ -1525,7 +1531,7 @@ void a_pipe_where_a_file_is_read()
 	hooks.watching = true;
 	auto store = jit::TranslatedCodeFiles::open(config(filled_directory, key));
 	require(store != nullptr, "the folder could not be opened");
-	const bool opened = opens(*store, hooks.watched);
+	const bool opened = opens(*store, {hooks.watched});
 	hooks.watching = false;
 	hooks.swap_at = 0;
 	hooks.replacement.clear();
