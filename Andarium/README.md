@@ -622,8 +622,10 @@ wait).
   or reader card) in the key window of an active scene. A scan Android asks
   again by itself within `BiometricHost.quietMilliseconds` of a close is kept
   unshown until the person presses Power, and what it asks after a touch on
-  its picture is shown. The pairing secret is an item of this device's
-  Keychain
+  its picture is shown. On a display wider than it is tall the control stands
+  in the leading third, clear of Android's prompt
+  (`TurnedHudPlacement.besidePromptWidth`). The pairing secret is an item of
+  this device's Keychain
   (`KeychainPairingSecrets`, not synchronised, never replaced while
   unreadable) with a per-machine generation file (`PairingGenerations`)
   that Erase and deleting the machine retire (an Erase turns the switch off,

@@ -14,6 +14,18 @@ public enum TurnedHudPlacement {
     /// The room the column keeps at the person's bottom where the closed keys lie along it.
     public static let keysAtFoot = ClosedKeysPlacement.neighbourInset
 
+    /// The least width of a card that stands beside Android's prompt; a narrower one stays where it is.
+    public static let leastBesidePrompt: CGFloat = 200
+
+    /// The width of a card that keeps clear of Android's own prompt, a full-height panel over the right two
+    /// thirds of a display that is wider than it is tall: nil where the display is not, or leaves no room.
+    /// `area` is the person's safe area, and the card starts `ClosedKeysPlacement.neighbourInset` from its side.
+    public static func besidePromptWidth(area: CGSize) -> CGFloat? {
+        guard area.width > area.height else { return nil }
+        let width = area.width / 3 - ClosedKeysPlacement.neighbourInset
+        return width >= leastBesidePrompt ? width : nil
+    }
+
     /// The capsule's distance below the person's top edge (the safe area's), for a frame that hangs `lift` above it.
     public static func capsuleTop(turn: AndroidTurn, lift: CGFloat = 0) -> CGFloat {
         turn.sideways

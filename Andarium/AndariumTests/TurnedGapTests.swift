@@ -208,9 +208,9 @@ struct TurnedGapTests {
         }
 
         /// How far each depth from the person's top is lit, along the glass's middle (the pieces hang from the middle
-        /// of the person's width): the pixels that differ from the black glass. Index = whole points from the glass
-        /// edge.
-        func lit() -> [Bool] {
+        /// of the person's width) or `across` of it: the pixels that differ from the black glass. Index = whole points
+        /// from the glass edge.
+        func lit(across asked: CGFloat? = nil) -> [Bool] {
             let format = UIGraphicsImageRendererFormat()
             format.scale = 1
             format.preferredRange = .standard
@@ -228,7 +228,7 @@ struct TurnedGapTests {
                     .draw(drawn, in: CGRect(x: 0, y: 0, width: drawn.width, height: drawn.height))
             }
             let sideways = turn == .left || turn == .right
-            let across = Int((sideways ? size.height : size.width) / 2)
+            let across = Int(asked ?? (sideways ? size.height : size.width) / 2)
             let reach = Int(sideways ? size.width : size.height)
             return (0..<reach).map { depth in
                 (across - 12...across + 12).contains { other in
@@ -274,8 +274,8 @@ struct TurnedGapTests {
         }
 
         /// The depth of the first lit point at or beyond `from`.
-        func firstLit(from: Int = 0) -> Int? {
-            lit().enumerated().first { $0.offset >= from && $0.element }?.offset
+        func firstLit(from: Int = 0, across: CGFloat? = nil) -> Int? {
+            lit(across: across).enumerated().first { $0.offset >= from && $0.element }?.offset
         }
 
         /// The system's Paste control, in the glass's coordinates.
@@ -329,7 +329,10 @@ struct TurnedGapTests {
                 model.session.keysEdge = keysOnTheLeft ? .left : .right
                 let shown = try await Hosted(model, turn: turn, rightToLeft: rightToLeft, in: lease)
                 defer { shown.end() }
-                let first = try #require(shown.firstLit(), "\(turn), \(piece): nothing is drawn")
+                // The Face ID card stands beside Android's prompt, not in the middle
+                // (`TurnedHudPlacement.besidePromptWidth`): look along the middle of its button.
+                let across = piece == .faceID ? try #require(shown.frame(of: piece.controls(model)[0])).midY : nil
+                let first = try #require(shown.firstLit(across: across), "\(turn), \(piece): nothing is drawn")
                 let expected = TurnedHudPlacement.sidewaysFirstPiece + shown.topInset
                 #expect(
                     abs(CGFloat(first) - expected) <= 1.5,

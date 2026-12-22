@@ -29,9 +29,13 @@ private struct SessionHudContent<Stats: View, Notices: View>: View {
     @Environment(\.androidTurn) private var turn
     @ViewBuilder let stats: () -> Stats
     @ViewBuilder let notices: () -> Notices
+    @State private var besidePrompt: CGFloat?
 
     var body: some View {
         Color.clear
+            .onGeometryChange(for: CGFloat?.self) { TurnedHudPlacement.besidePromptWidth(area: $0.size) } action: {
+                besidePrompt = $0
+            }
             .overlay(alignment: .top) {
                 if model.session.showStats {
                     stats()
@@ -43,6 +47,7 @@ private struct SessionHudContent<Stats: View, Notices: View>: View {
             }
             .overlay(alignment: .top) {
                 notices()
+                    .environment(\.faceIDBesidePrompt, besidePrompt)
             }
     }
 }
