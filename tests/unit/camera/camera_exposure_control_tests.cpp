@@ -1294,9 +1294,9 @@ struct Metering {
         apply(wanted);
     }
 
-    bool converged(bool adjusting = false)
+    bool converged(bool adjusting = false, ExposureReading reading = {10'000'000, 100})
     {
-        const auto shown = tracker.resolveFrame(frame(now, {10'000'000, 100}, automatic, adjusting));
+        const auto shown = tracker.resolveFrame(frame(now, reading, automatic, adjusting));
         now += 33 * millisecond;
         return shown.ae == CameraControlState::converged;
     }
@@ -1362,7 +1362,8 @@ Streamed stream(std::uint64_t interval, Moves moves)
 }
 
 // An application that follows a face or a subject writes its region many times a second. The exposure state is not held for
-// as long as it goes on: the first two moves wait, and from then on one wait of the usual length begins a second or so.
+// as long as it goes on: the first two moves wait, and from then on one wait of the usual length begins every second and
+// a half or so.
 void regionsThatGoOnMovingDoNotKeepTheExposureSearching()
 {
     for (const std::uint64_t interval : {400 * millisecond, 200 * millisecond, 66 * millisecond, 33 * millisecond})
@@ -1371,8 +1372,29 @@ void regionsThatGoOnMovingDoNotKeepTheExposureSearching()
             const unsigned gap = unsigned(interval / millisecond);
             require(seen.first >= oneWait && seen.first <= gap + oneWait + 33, "CONVERGED once the second move's wait is over");
             require(seen.later <= oneWait, "no later wait is longer than one");
-            require(seen.waits >= 5 && seen.waits <= 8, "at most one wait a second");
+            require(seen.waits >= 4 && seen.waits <= 8, "at most one wait a second and a half");
         }
+}
+
+// A device that goes on saying it adjusts, its readings at rest, and a scene that flickers, while the region goes on
+// moving: the wait of the latest runs out, and the state says CONVERGED, as it does for a single write.
+void aRunOfMovesDoesNotOutliveTheWait()
+{
+    for (const bool flicker : {false, true}) {
+        Metering metering;
+        std::uint64_t next = metering.now;
+        const std::uint64_t end = metering.now + 8 * second;
+        unsigned writes = 0, frames = 0, converged = 0;
+        while (metering.now < end) {
+            if (metering.now >= next) {
+                metering.meter(++writes % 2 ? 0.12f : 0.08f);
+                next += 200 * millisecond;
+            }
+            const ExposureReading reading {10'000'000, ++frames % 2 && flicker ? 400u : 100u};
+            converged += metering.converged(!flicker, reading) ? 1 : 0;
+        }
+        require(converged >= 4, flicker ? "a flickering scene is seen CONVERGED" : "an adjusting device is seen CONVERGED");
+    }
 }
 
 // Tap to focus is a region written on its own, after a pause: it waits, however near the last, and a second tap that comes at
@@ -1422,7 +1444,8 @@ void aTapWaitsAsBefore()
     require(metering.searchedFor() <= 132, "and CONVERGED once at rest, as after any adjustment of its own");
 }
 
-// Which region written alone begins no wait, at its limits: the third and later of a run, within a second of the last wait.
+// Which region written alone begins no wait, at its limits: the third and later of a run, within a second and a half of
+// the last wait.
 void onlyALaterMoveOfARunBeginsNoWait()
 {
     const auto at = [](float x) {
@@ -1438,12 +1461,13 @@ void onlyALaterMoveOfARunBeginsNoWait()
     require(region(tracker, when), "a move");
     require(region(tracker, when + 599 * millisecond), "a second that follows at once");
     require(!region(tracker, when + 1198 * millisecond), "the third, 599 ms after the second's wait");
-    require(!region(tracker, when + 1598 * millisecond), "within the second");
-    require(region(tracker, when + 1599 * millisecond), "a second after the last wait");
-    require(region(tracker, when + 2199 * millisecond), "600 ms of rest: a move of its own");
-    require(region(tracker, when + 2798 * millisecond), "and the second of its run");
-    require(!region(tracker, when + 2800 * millisecond), "and the third");
-    require(!tracker.beginsSettling(there, near, true, false, when + 2801 * millisecond), "of any size");
+    require(!region(tracker, when + 1598 * millisecond), "within the second and a half");
+    require(!region(tracker, when + 2098 * millisecond), "a millisecond short of it");
+    require(region(tracker, when + 2099 * millisecond), "a second and a half after the last wait");
+    require(region(tracker, when + 2699 * millisecond), "600 ms of rest: a move of its own");
+    require(region(tracker, when + 3298 * millisecond), "and the second of its run");
+    require(!region(tracker, when + 3300 * millisecond), "and the third");
+    require(!tracker.beginsSettling(there, near, true, false, when + 3301 * millisecond), "of any size");
 
     // Any other write of the exposure is waited for, and ends the run.
     const auto ends = [&](auto&& change, bool applied, bool force) {
@@ -2292,6 +2316,21 @@ void anInterruptedStartStartsItsTimeAgain()
                     !tracker.resolveFrame(frame(back + 100 * millisecond + bound, automatic_, automatic)).held,
                 "from its first frame held, to the wait's bound");
     }
+    // A frame that comes while the capture is interrupted, long after the start, ends no start: the one that comes with
+    // the recovery is held for its manual exposure as if nothing had come before.
+    ExposureTracker interrupted;
+    interrupted.reached(write(interrupted, manual, start, askedAtStart), start + 50 * millisecond);
+    interrupted.videoStarts(start);
+    interrupted.videoInterrupted();
+    require(interrupted.resolveFrame(frame(back, automatic_, automatic)).held, "a frame before the recovery ends no start");
+    interrupted.videoResumes(back);
+    require(interrupted.resolveFrame(frame(back + 100 * millisecond, automatic_, automatic)).held,
+            "and the capture put back waits for the manual exposure");
+    interrupted.videoStarts(back);
+    interrupted.videoInterrupted();
+    interrupted.videoStarts(back);
+    require(!interrupted.resolveFrame(frame(back + 4 * second, automatic_, automatic)).held,
+            "a video added since waits from its own start");
     // A video that has shown a frame, and a camera with none, are left as they are.
     ExposureTracker running;
     (void)write(running, manual, start, askedAtStart);
@@ -2302,6 +2341,8 @@ void anInterruptedStartStartsItsTimeAgain()
     shown.reached(written, start);
     shown.videoStarts(start);
     require(!shown.resolveFrame(frame(start + second, askedAtStart, manual)).held, "a frame with it is shown");
+    shown.videoInterrupted();
+    require(!shown.resolveFrame(frame(back, automatic_, automatic)).held, "an interruption holds no video that has shown one");
     shown.videoResumes(back);
     require(!shown.resolveFrame(frame(back, automatic_, automatic)).held, "and no later one is held");
 }
@@ -2481,6 +2522,7 @@ int main()
     anAutomaticExposureWrittenAfterAnotherIsNotAtRestAtOnce();
     theTimeAfterAConfigurationCountsFromTheFirstFrame();
     regionsThatGoOnMovingDoNotKeepTheExposureSearching();
+    aRunOfMovesDoesNotOutliveTheWait();
     aTapWaitsAsBefore();
     onlyALaterMoveOfARunBeginsNoWait();
     aPhotoSearchesWhileThePreviewDoes();
