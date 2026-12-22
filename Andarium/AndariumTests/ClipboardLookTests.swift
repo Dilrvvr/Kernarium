@@ -58,10 +58,8 @@ struct ClipboardLookTests {
 
     /// Lets the main queue run until `done`, five seconds at most.
     private func until(_ done: () -> Bool) async throws -> Bool {
-        for _ in 0..<500 {
-            if done() { return true }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        let end = ContinuousClock.now + .seconds(5)
+        while !done(), ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(10)) }
         return done()
     }
 
