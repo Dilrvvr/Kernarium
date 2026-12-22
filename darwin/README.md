@@ -125,9 +125,9 @@ leaves the guest's `eth0` without carrier or a default route.
   router queries; negative lookups return `SERVFAIL` while the host has no
   network path; a missing name is `NXDOMAIN` when it has neither an A nor an
   AAAA record and `NOERROR` with no answer otherwise, because the system
-  resolver reports both as "no such record"; the root name is never
-  `NXDOMAIN`). Guest TCP connections bound to lost host interface addresses are
-  reset after a stability hold (`slirp/address_reset.hpp`).
+  resolver reports both as "no such record"; for the root name that report is
+  always `NOERROR`). Guest TCP connections bound to lost host interface
+  addresses are reset after a stability hold (`slirp/address_reset.hpp`).
 - **Counters and multicast:** DNS, DHCP and TCP outcomes are counted as numbers
   only—never addresses, ports or names—for the session record
   (`slirp/network_counters.hpp`). Guest IPv4 multicast is dropped; Local
