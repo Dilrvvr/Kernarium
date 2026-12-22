@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <cstring>
 #include <span>
 
 /* x86 segmentation as Linux user code sees it on an x86-64 kernel, which both
@@ -30,6 +31,53 @@ namespace uml::cpu::x86_64 {
 	const std::uint32_t environment = size > 80U ? size - 80U : size;
 	return start < environment ? environment / 7U :
 		(start - environment) % 10U == 0U ? 8U : 2U;
+}
+
+/* The element and index sizes of a gather, and how many it loads. */
+struct GatherShape final {
+	std::size_t data{};
+	std::size_t index{};
+	std::size_t count{};
+};
+
+[[nodiscard]] constexpr GatherShape gather_shape(const Instruction &instruction) noexcept
+{
+	const std::size_t data = (instruction.vector_group & 1U) != 0 ? 8 : 4;
+	const std::size_t index = (instruction.vector_group & 2U) != 0 ? 8 : 4;
+	const std::size_t width = (instruction.vector_group & 4U) != 0 ? 32 : 16;
+	return {data, index, width / (data > index ? data : index)};
+}
+
+/* Whether the mask of a gather enables element `element`. */
+[[nodiscard]] inline bool gather_enabled(const CpuState &cpu,
+	const Instruction &instruction, std::size_t element) noexcept
+{
+	const auto data = gather_shape(instruction).data;
+	return (std::to_integer<unsigned>(cpu.vectors[instruction.source.reg.index]
+		[element * data + data - 1]) & 0x80U) != 0;
+}
+
+/* The offset element `element` of a gather reads at, at its address size:
+ * the base and displacement plus the sign-extended index times the scale. */
+[[nodiscard]] inline std::uint64_t gather_offset(const CpuState &cpu,
+	const Instruction &instruction, std::size_t element) noexcept
+{
+	const auto &operand = instruction.auxiliary.memory;
+	const auto size = gather_shape(instruction).index;
+	const auto &indices = cpu.vectors[operand.index];
+	std::int64_t index{};
+	if (size == 4) {
+		std::int32_t value{};
+		std::memcpy(&value, indices.data() + element * 4, 4);
+		index = value;
+	} else {
+		std::memcpy(&index, indices.data() + element * 8, 8);
+	}
+	std::uint64_t offset = static_cast<std::uint64_t>(static_cast<std::int64_t>(operand.displacement));
+	if (operand.base != MemoryOperand::no_register)
+		offset += cpu.registers[operand.base];
+	offset += static_cast<std::uint64_t>(index) * operand.scale;
+	return operand.address_32 ? static_cast<std::uint32_t>(offset) : offset;
 }
 
 enum class SegmentRegister : std::uint8_t {

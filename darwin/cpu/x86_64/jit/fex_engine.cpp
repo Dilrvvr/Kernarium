@@ -1983,49 +1983,30 @@ void complete_gather(CpuState &cpu, GuestAddressSpace &memory, ::uml::cpu::Fault
 		return;
 	const auto &instruction = decoded.instruction;
 	const auto &operand = instruction.auxiliary.memory;
-	const std::size_t data = (instruction.vector_group & 1U) != 0 ? 8 : 4;
-	const std::size_t index = (instruction.vector_group & 2U) != 0 ? 8 : 4;
-	const std::size_t width = (instruction.vector_group & 4U) != 0 ? 32 : 16;
-	const std::size_t count = width / std::max(data, index);
+	const auto shape = gather_shape(instruction);
+	const auto data = shape.data;
+	const auto count = shape.count;
 	auto &destination = cpu.vectors[instruction.destination.reg.index];
 	auto &mask = cpu.vectors[instruction.source.reg.index];
-	const auto &indices = cpu.vectors[operand.index];
 	const auto saved_destination = destination;
 	const auto saved_mask = mask;
-	std::uint64_t base = static_cast<std::uint64_t>(static_cast<std::int64_t>(operand.displacement));
-	if (operand.base != MemoryOperand::no_register)
-		base += cpu.registers[operand.base];
-	const std::uint64_t segment_base = operand.segment == Segment::fs ? cpu.fs_base :
-		operand.segment == Segment::gs ? cpu.gs_base : 0;
-	unsigned shift = 0;
-	while ((1U << shift) < operand.scale)
-		++shift;
-	const auto enabled = [&](std::size_t element) {
-		return (std::to_integer<unsigned>(mask[element * data + data - 1]) & 0x80U) != 0;
-	};
+	const auto segment = operand_segment(operand);
+	const bool compat32 = cpu.execution_mode == ExecutionMode::compat32;
+	const std::uint64_t segment_base = segment == SegmentRegister::fs ? cpu.fs_base :
+		segment == SegmentRegister::gs ? cpu.gs_base :
+		compat32 ? cpu.segments[static_cast<std::size_t>(segment)].base : 0;
 	for (std::size_t element = 0; element < count; ++element) {
-		if (!enabled(element)) {
+		if (!gather_enabled(cpu, instruction, element)) {
 			std::memset(mask.data() + element * data, 0, data);
 			continue;
 		}
-		std::int64_t offset{};
-		if (index == 4) {
-			std::int32_t value{};
-			std::memcpy(&value, indices.data() + element * 4, 4);
-			offset = value;
-		} else {
-			std::memcpy(&offset, indices.data() + element * 8, 8);
-		}
-		std::uint64_t address = base + (static_cast<std::uint64_t>(offset) << shift);
-		if (operand.address_32)
-			address = static_cast<std::uint32_t>(address);
-		address += segment_base;
-		if (cpu.execution_mode == ExecutionMode::compat32)
+		std::uint64_t address = segment_base + gather_offset(cpu, instruction, element);
+		if (compat32)
 			address = static_cast<std::uint32_t>(address);
 		std::array<std::byte, 8> value{};
 		if (!memory.read(address, std::span<std::byte>{value.data(), data})) {
 			for (std::size_t rest = element; rest < count; ++rest)
-				std::memset(mask.data() + rest * data, enabled(rest) ? 0xff : 0, data);
+				std::memset(mask.data() + rest * data, gather_enabled(cpu, instruction, rest) ? 0xff : 0, data);
 			const auto gathered = static_cast<std::ptrdiff_t>(count * data);
 			std::fill(destination.begin() + gathered, destination.end(), std::byte{});
 			std::fill(mask.begin() + gathered, mask.end(), std::byte{});

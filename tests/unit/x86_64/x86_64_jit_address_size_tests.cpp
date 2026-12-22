@@ -758,6 +758,82 @@ void gathers_through_ss()
 	check("vpgatherdd [esp]", {0xc4, 0xe2, 0x69, 0x90, 0x04, 0x0c});
 }
 
+/* vpgatherdd xmm0, [ebp + xmm1], xmm2 and vpgatherdd xmm0, fs:[eax + xmm1],
+ * xmm2, of the offsets `index`, with the third element's mask bit `third`. */
+x86_64::CpuState gather_state(std::uint16_t fs, std::uint64_t stack_descriptor,
+	const std::array<std::uint32_t, 4> &index, bool third, const std::string &label)
+{
+	auto cpu = state_of({0, 0, 0, 0});
+	cpu.execution_mode = x86_64::ExecutionMode::compat32;
+	cpu.segment_selectors = {0x2b, 0x23,
+		static_cast<std::uint16_t>(stack_descriptor != 0 ? 0x6b : 0x2b), 0x2b, fs, 0};
+	cpu.tls_descriptors[0] = 0x0040'f300'1000'0fffULL; // base 0x1000, limit 0xfff
+	cpu.tls_descriptors[1] = stack_descriptor;
+	expect(!x86_64::enter_segments(cpu), label, "segment load");
+	cpu.fs_base = 0x1000; // as the kernel loads it for the descriptor
+	cpu.gpr(Register::rbp) = 0x200;
+	std::memcpy(cpu.vectors[1].data(), index.data(), sizeof index);
+	std::memset(cpu.vectors[2].data(), 0xff, 16);
+	if (!third)
+		std::memset(cpu.vectors[2].data() + 8, 0, 4);
+	return cpu;
+}
+
+/* Every element a gather's mask enables is checked against its segment before
+ * any is loaded: #SS(0) through SS, #GP(0) otherwise. */
+void gathers_check_their_elements()
+{
+	constexpr std::uint64_t page_stack = 0x0040'f300'1000'0fffULL;
+	const std::initializer_list<std::uint8_t> through_ebp = {0xc4, 0xe2, 0x69, 0x90, 0x44, 0x0d, 0x00};
+	const std::initializer_list<std::uint8_t> through_fs_eax = {0x64, 0xc4, 0xe2, 0x69, 0x90, 0x04, 0x08};
+	const std::array<std::uint32_t, 4> inside{0, 4, 8, 12};
+	const std::array<std::uint32_t, 4> outside{0, 4, 0x1000, 8};
+	const auto check = [](const std::string &label,
+		std::initializer_list<std::uint8_t> code, std::uint16_t fs,
+		std::uint64_t stack, const std::array<std::uint32_t, 4> &index,
+		bool third, unsigned vector) {
+		Machine machine{code, whole};
+		machine.put(0x1200, {1, 0, 0, 0});
+		auto cpu = gather_state(fs, stack, index, third, label);
+		const auto result = machine.run(cpu);
+		if (vector == 0) {
+			expect(result.reason == ExitReason::system_call, label, "reason");
+			return;
+		}
+		expect(result.reason == ExitReason::breakpoint && result.syndrome == vector,
+			label, "vector", result.syndrome, vector);
+		expect(cpu.rip == code_base, label, "RIP", cpu.rip, code_base);
+		std::uint64_t loaded[2]{};
+		std::memcpy(loaded, cpu.vectors[0].data(), sizeof loaded);
+		expect(loaded[0] == 0 && loaded[1] == 0, label, "nothing loaded", loaded[0], 0);
+		expect(static_cast<unsigned>(cpu.vectors[2][0]) == 0xff, label, "mask kept");
+	};
+	check("gather past SS's limit", through_ebp, 0x63, page_stack, outside, true, 12);
+	check("gather inside SS's limit", through_ebp, 0x63, page_stack, inside, true, 0);
+	check("gather past SS's limit, masked off", through_ebp, 0x63, page_stack, outside, false, 0);
+	check("gather past FS's limit", through_fs_eax, 0x63, 0, outside, true, 13);
+	check("gather past FS's limit, masked off", through_fs_eax, 0x63, 0, outside, false, 0);
+	check("gather through a null FS", through_fs_eax, 0, 0, inside, true, 13);
+}
+
+/* A gather through a based SS that faults on an unmapped page replays its
+ * earlier elements at SS's addresses. */
+void gather_fault_through_a_based_ss()
+{
+	/* vpgatherdd xmm0, [ebp + xmm1], xmm2 */
+	Machine machine{{0xc4, 0xe2, 0x69, 0x90, 0x44, 0x0d, 0x00}, 0x2000};
+	machine.put(0x200, {0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55});
+	machine.put(0x1200, {0x78, 0x56, 0x34, 0x12, 0x21, 0x43, 0x65, 0x87});
+	const std::string label = "gather fault through SS";
+	auto cpu = gather_state(0, 0x0040'f300'1000'ffffULL, {0, 4, 0x8000, 8}, true, label);
+	const auto result = machine.run(cpu);
+	expect(result.reason == ExitReason::memory_fault, label, "reason");
+	expect(result.fault.address == 0x9200, label, "fault address", result.fault.address, 0x9200);
+	std::uint32_t loaded[2]{};
+	std::memcpy(loaded, cpu.vectors[0].data(), sizeof loaded);
+	expect(loaded[0] == 0x12345678U && loaded[1] == 0x87654321U, label, "elements", loaded[0], 0x12345678);
+}
+
 /* A 64-bit gather under the address-size prefix adds the segment's base after
  * cutting the address to 32 bits, also where it replays from a fault. */
 void gather_fault_through_a_high_fs()
@@ -1028,6 +1104,8 @@ int main()
 	stack_operands_through_ss();
 	pushed_immediates_keep_their_width();
 	gathers_through_ss();
+	gathers_check_their_elements();
+	gather_fault_through_a_based_ss();
 	gather_fault_through_a_high_fs();
 	stack_forms();
 	near_branches_take_ip();

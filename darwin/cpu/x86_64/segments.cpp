@@ -1939,9 +1939,21 @@ SegmentResult prepare_segment_step(CpuState &cpu, SegmentMemory &memory,
 	Accesses accesses{cpu, memory, instruction};
 	for (const auto *operand : {&instruction.destination,
 		&instruction.source, &instruction.auxiliary}) {
-		if (operand->kind != OperandKind::memory ||
-			operand->memory.vector_index)
+		if (operand->kind != OperandKind::memory)
 			continue;
+		if (operand->memory.vector_index) {
+			/* A refused element faults before the gather loads any. */
+			const auto shape = gather_shape(instruction);
+			const auto segment = operand_segment(operand->memory);
+			for (std::size_t element = 0; element < shape.count; ++element) {
+				std::uint64_t address{};
+				if (gather_enabled(cpu, instruction, element) &&
+					!accesses.linear(segment, gather_offset(cpu, instruction, element),
+						shape.data, false, address))
+					return accesses.result();
+			}
+			continue;
+		}
 		bool write{};
 		const auto size = operand_access(cpu, instruction, *operand, write);
 		if (size == 0)
