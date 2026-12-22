@@ -746,6 +746,10 @@ wait).
   `PreviousSession`, `ExitReports` (MetricKit), `StallRecord`,
   `GraphicsWaitRecord` and `GuestProcFiles` attach bounded, identifier-masked
   records to bug reports.
+  `MainThreadWatch` records the call stacks, code addresses and names alone, of
+  a main thread that stops answering for three seconds (`main-thread.txt`);
+  only a test build with `MAIN_THREAD_WATCH` starts it, and no bug report
+  carries it.
 
 ## Android operations
 
