@@ -52,6 +52,19 @@ struct RunEndScreenTests {
         #expect(ended(loopResult, boot: .starting).cause == nil)
     }
 
+    /// The report of a status with a cause of its own says what it met, beside the number.
+    @Test(arguments: [
+        (Int32(KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_NO_SPACE), "no room for the data disk"),
+        (Int32(KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE), "the data disk could not be prepared"),
+        (Int32(KERNARIUM_RUNTIME_RESULT_ANDROID_CAMERA_GPU_MEMORY), "the cameras leave no graphics memory"),
+        (Int32(KERNARIUM_RUNTIME_RESULT_ANDROID_ROOT_IMAGE), "the root boot image could not be used"),
+        (Int32(KERNARIUM_RUNTIME_RESULT_SYSTEM_DAMAGED), "the system is missing or damaged"),
+    ])
+    func theReportSaysWhatAStatusWithACauseMet(status: Int32, met: String) {
+        #expect(ended(status, boot: .starting).startFailure == "\(met): runtime result \(status)")
+        #expect(ended(-1, boot: .starting).startFailure == nil, "another status is named by its number alone")
+    }
+
     @Test func onlyTheRuntimesResultForARefusedMemoryNamesTheSize() {
         let refused = ended(refusal)
         #expect(refused.memoryRefusedMiB == 2560)

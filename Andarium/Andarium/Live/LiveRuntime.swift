@@ -402,6 +402,9 @@ final class LiveRuntime: RuntimeDriver {
     /// the run's end is reported.
     private var runStop: RunStop?
     #if DEBUG
+    /// A test's stand-in for the load of the runtime, which answers whether it
+    /// loaded.
+    var loadRuntimeOverride: (@MainActor () -> Bool)?
     /// A test's stand-in for the preparation of the files, where it holds a
     /// start.
     var prepareFilesOverride: (@MainActor (Guest) async throws -> Void)?
@@ -1028,10 +1031,18 @@ final class LiveRuntime: RuntimeDriver {
         start.statesRelease ? 0 : 1
     }
 
+    /// Loads the runtime this application's guest runs on, and says whether it did.
+    private func loadRuntime() -> Bool {
+        #if DEBUG
+        if let loadRuntimeOverride { return loadRuntimeOverride() }
+        #endif
+        return kernarium_runtime_loader_select(Self.androidFlavor) == 0
+    }
+
     private func launch(
         _ run: PendingRun, view: GuestMetalView, geometry: GuestDisplayGeometry, extras: StartExtras
     ) {
-        guard kernarium_runtime_loader_select(Self.androidFlavor) == 0 else {
+        guard loadRuntime() else {
             end(startFailure: "the runtime could not be loaded", cause: .damagedApp)
             return
         }
@@ -2059,9 +2070,26 @@ final class LiveRuntime: RuntimeDriver {
         RunEnd(
             result: result,
             restartedInALoop: result == Int32(KERNARIUM_RUNTIME_RESULT_RESTART_LOOP),
+            startFailure: startFailure(result: result),
             stoppedByUser: stoppedByUser,
             memoryRefusedMiB: result == Int32(KERNARIUM_RUNTIME_RESULT_MEMORY_REFUSED) ? memoryMiB : nil,
             cause: startCause(result: result, stoppedByUser: stoppedByUser, boot: boot))
+    }
+
+    /// What the report says of a status that names its own cause, beside the number; nil for any other, which the
+    /// report names by its number alone. The words are for whoever reads a report: the screen's own words come from
+    /// the cause.
+    private static func startFailure(result: Int32) -> String? {
+        let met: String? =
+            switch result {
+            case Int32(KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_NO_SPACE): "no room for the data disk"
+            case Int32(KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE): "the data disk could not be prepared"
+            case Int32(KERNARIUM_RUNTIME_RESULT_ANDROID_CAMERA_GPU_MEMORY): "the cameras leave no graphics memory"
+            case Int32(KERNARIUM_RUNTIME_RESULT_ANDROID_ROOT_IMAGE): "the root boot image could not be used"
+            case Int32(KERNARIUM_RUNTIME_RESULT_SYSTEM_DAMAGED): "the system is missing or damaged"
+            default: nil
+            }
+        return met.map { "\($0): runtime result \(result)" }
     }
 
     /// What the start that returned `result` met, where the failure screen says

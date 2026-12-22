@@ -2,6 +2,7 @@
 import AndariumCore
 import AndariumCoreTestSupport
 import Foundation
+import GuestHostCore
 import SwiftUI
 import Testing
 import UIKit
@@ -61,6 +62,18 @@ struct StartFailureScreensTests {
     private static let stopped = "The virtual machine stopped unexpectedly"
     private static let couldNotStart = "The virtual machine could not start"
     private static let again = "To start it again, close Andarium in the App Switcher and open it again."
+
+    // MARK: How the app was installed
+
+    /// An installation another application hosts, and one of its own, which the notes of a missing capability tell
+    /// apart; the launch states which this process is.
+    @Test func theAppSaysHowItWasInstalled() {
+        #if !ALTSTORE
+        #expect(AppEntry.installation(hosted: false) == .standalone)
+        #expect(AppEntry.installation(hosted: true) == .hosted)
+        #endif
+        #expect(AppEntry.hostDevice().installation == AppEntry.installation(hosted: HostedRun.current))
+    }
 
     // MARK: A status the runtime returned
 

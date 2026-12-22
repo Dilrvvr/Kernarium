@@ -742,12 +742,6 @@ struct AppEntry {
         // What this installation was signed with is read once, here at launch,
         // before any run has reserved address space of its own.
         let entitlements = memoryEntitlements()
-        // The notes of a missing capability say what this installation can do about it.
-        #if ALTSTORE
-        let installation = Installation.altStorePAL
-        #else
-        let installation: Installation = HostedRun.current ? .hosted : .standalone
-        #endif
         return HostDevice(
             name: name, processorCount: limit,
             memory: memoryPolicy(processorCount: limit),
@@ -756,11 +750,21 @@ struct AppEntry {
             supportsPointer: UIDevice.current.userInterfaceIdiom != .phone,
             idiom: idiom, hasHaptics: DeviceHaptics.isAvailable,
             hasCompass: MotionSensors().compassAvailable, hasCamera: (camera ?? .system).hasCamera,
-            memoryEntitlements: entitlements, installation: installation,
+            memoryEntitlements: entitlements, installation: installation(hosted: HostedRun.current),
             supportsPictureInPicture: systemSupportsPictureInPicture,
             // The iPad app on a Vision Pro has the iPad's idiom and no Pencil.
             isiOSAppOnVision: IPadAppHost.system.isiOSAppOnVision
         )
+    }
+
+    /// How this installation came to the device, which the notes of a missing capability depend on; `hosted` is
+    /// whether another application runs it.
+    static func installation(hosted: Bool) -> Installation {
+        #if ALTSTORE
+        .altStorePAL
+        #else
+        hosted ? .hosted : .standalone
+        #endif
     }
 
     static func memoryEntitlements() -> MemoryEntitlements { GuestHostDeviceProbe.memoryEntitlements() }

@@ -1185,6 +1185,9 @@ final class AppModel {
     /// `rootActionCapture` before it writes, and the start it makes takes it;
     /// a start that does not begin drops it.
     @ObservationIgnored private(set) var rootBeforeStart: RootState?
+    /// `rootBeforeStart` as it was when the runtime took the run, kept for a runtime that cannot prepare what the
+    /// guest runs from (`runEnded`).
+    @ObservationIgnored private var rootBeforeRun: RootState?
     @ObservationIgnored var rootActionCapture: RootState?
     /// While a start waits at the JIT decision (the question can stay up for
     /// as long as the person leaves it), the guest is saved with these root
@@ -1726,7 +1729,8 @@ final class AppModel {
     /// whatever the start asked).
     func runStarted(withHighRefresh granted: Bool) {
         runHasHighRefresh = granted
-        // The runtime runs the guest now: the root choices the start made stand.
+        // The runtime runs the guest now: the root choices the start made stand, unless it cannot prepare the guest.
+        rootBeforeRun = rootBeforeStart
         rootBeforeStart = nil
     }
 
@@ -3400,23 +3404,34 @@ final class AppModel {
         cameraNotice.runEnded()
         endLocationRun()
         endClipboardNotice()
+        // Whether the runtime could not prepare what the guest runs from, at the first boot of this run: the guest
+        // never ran. A restart in place that cannot be prepared follows a boot that did.
+        let cannotPrepare =
+            switch end.cause {
+            case .noSpace?, .unpreparedFiles?, .cameraMemory?, .damagedApp?: (bootRecord?.restarts ?? 0) == 0
+            case .rootImage?, .unexplained?, nil: false
+            }
         // The boot that was told Android's shape is over: nothing it told stands. It counts as not completed for the
-        // next start (`edgesBootMarker`), unless the host would not give the guest its memory: the guest never ran
-        // it. A start that failed before the guest ran armed nothing, and leaves what an earlier boot owes alone.
+        // next start (`edgesBootMarker`), unless the guest never ran it: the host would not give its memory, or the
+        // start could not be prepared. A start that failed before the runtime armed nothing, and leaves what an
+        // earlier boot owes alone.
         if edgesBootToldAtStart {
             edgesBootToldAtStart = false
             edgesLink = EdgesLink()
-            if end.memoryRefusedMiB != nil { edgesBootMarker?.disarm() }
+            if end.memoryRefusedMiB != nil || cannotPrepare { edgesBootMarker?.disarm() }
         }
         runEnd = end
         runUptimeSeconds = uptimeSeconds
         rootAppInstalling = false
         bootRun &+= 1
-        // A start that ended before the runtime ran leaves the root choices
-        // as its own action found them: the card that offered the answer
-        // stands again. A run that began keeps what it decided.
-        if end.beforeRuntime, let captured = rootBeforeStart { guest?.root = captured }
+        // A start whose guest never ran (it ended before the runtime, or could
+        // not be prepared) leaves the root choices as its own action found
+        // them: the card that offered the answer stands again. A run that
+        // began keeps what it decided.
+        if cannotPrepare, let captured = rootBeforeRun { guest?.root = captured }
+        if end.beforeRuntime || cannotPrepare, let captured = rootBeforeStart { guest?.root = captured }
         rootBeforeStart = nil
+        rootBeforeRun = nil
         rootHeldForJitDecision = nil
         if end.poweredOff {
             sheet = nil
