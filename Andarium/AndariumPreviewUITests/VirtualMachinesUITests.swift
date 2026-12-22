@@ -235,11 +235,16 @@ final class VirtualMachinesUITests: XCTestCase {
         let start = app.buttons["home-start"]
         XCTAssertTrue(start.waitForExistence(timeout: 10))
         let window = app.windows.firstMatch.frame
-        for element in [start, row(app), app.buttons["home-profiles-manage"]] {
+        for element in [row(app), app.buttons["home-profiles-manage"]] {
             XCTAssertTrue(element.isHittable, "\(element.label) is not in view")
             XCTAssertTrue(window.contains(element.frame), "\(element.label) \(element.frame) is outside \(window)")
         }
+        XCTAssertTrue(window.contains(start.frame), "Start \(start.frame) is outside \(window)")
         XCTAssertLessThan(row(app).frame.maxY, start.frame.minY, "the row runs under Start")
+        // `isHittable` does not say whether Start is in view: on a small phone with iOS 27.2 a row lies behind Start,
+        // and XCUITest answers with that row, which VoiceOver reads after Start. A finger there starts Android.
+        start.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(start.waitForNonExistence(timeout: 20), "a finger on Start does not reach it")
     }
 
     // MARK: The first-launch screen
