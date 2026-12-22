@@ -2213,10 +2213,11 @@ void testACaptureThatOnlyStartsGivesNoStandInPicture()
     require(manual.waitFor([&] { return manual.done(d); }) && manual.result(d).base.flags == (blackFlag | resumingFlag),
             "black and resuming once that wait has passed too");
 
-    // The wait never reaches past the start's limit: three seconds, and for an exposure of a second or more its frame's time on
-    // top, less the interval of the stand-ins' timer.
+    // The wait never reaches past the start's limit: three seconds, and for an exposure of half a second or more its frame's
+    // time on top, less the interval of the stand-ins' timer.
     constexpr std::uint64_t frameTime = 1'000'000'000 / 30;
-    for (const auto& [exposure, limit] : {std::pair<std::int64_t, std::uint64_t> {500'000'000, 3'000'000'000},
+    for (const auto& [exposure, limit] : {std::pair<std::int64_t, std::uint64_t> {400'000'000, 3'000'000'000},
+                                          std::pair<std::int64_t, std::uint64_t> {500'000'000, 3'500'000'000},
                                           std::pair<std::int64_t, std::uint64_t> {1'000'000'000, 4'000'000'000}}) {
         Rig slow;
         videoStream(slow, 1, 0, 640, 480, 4);
@@ -2242,8 +2243,22 @@ void testACaptureThatOnlyStartsGivesNoStandInPicture()
     changed.camera->advanceClock(400'000'000);
     letTheTimersTick(changed);
     require(!changed.done(e), "no stand-in while the exposure may be waited for");
-    changed.camera->advanceClock(1'200'000'000);
+    changed.camera->advanceClock(1'500'000'000);
     require(changed.waitFor([&] { return changed.done(e); }), "and black once that wait has passed");
+    // A manual exposure written late in the quiet time is waited for from that write on, to the start's limit: not from the
+    // start, whose quiet time would be over before the platform has a frame with the exposure.
+    Rig later;
+    videoStream(later, 1, 0, 640, 480, 4);
+    const auto h = later.queue(1, 1);
+    later.camera->advanceClock(startQuiet - 100'000'000);
+    later.setOk(1, {{UML_V4L2_CID_EXPOSURE_AUTO, UML_V4L2_EXPOSURE_MANUAL, {}},
+                    {VIRTIO_VIDEO_CAMERA_CID_EXPOSURE_NS, 28'000'000, {}}});
+    later.camera->advanceClock(1'300'000'000);
+    letTheTimersTick(later);
+    require(!later.done(h), "no stand-in 2.7 s after the start");
+    later.camera->advanceClock(300'000'000);
+    require(later.waitFor([&] { return later.done(h); }) && later.result(h).base.flags == (blackFlag | resumingFlag),
+            "black at the start's limit");
     // Once the stand-ins have begun, a write does not quiet them again.
     Rig begun;
     videoStream(begun, 1, 0, 640, 480, 4);

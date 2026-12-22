@@ -2966,6 +2966,11 @@ private:
             if (drawBoundary) state_->boundary.repaired(captureClock);
             if (state_->session) deliver({allCameras, outcome == Recovery::resumed ? CameraEventKind::resumed : CameraEventKind::failed});
         };
+#if TARGET_OS_IOS
+        // A video that had shown no frame yet when it was interrupted holds its first ones back anew.
+        for (std::size_t camera : inputs)
+            if (cameras_[camera].video) entries_[camera].exposureTracker->videoResumes(settleNow());
+#endif
         // A failed recovery is final for the session: a second notification (the end
         // of the interruption and the restart both arrive) repairs and announces
         // nothing more, whatever state the first left the cameras in.

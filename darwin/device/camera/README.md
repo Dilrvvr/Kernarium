@@ -76,7 +76,7 @@ launch with a `CameraMode`, `CameraTier`, and `CameraDeviceOptions`.
   (no interruption, no earlier failure) delivers no black stand-in until its
   first real frame or 1.5 s, so the guest's first picture is a real one; a
   manual exposure's wait adds to that, and the stand-ins begin 3 s after the
-  start at the latest (an exposure of a second or more on top). A
+  start at the latest (an exposure of half a second or more on top). A
   change of the rate alone of a capture that delivers is one platform start: the
   settings are not applied again and no stand-in is given. The age the guest
   gets with a picture never makes its stamp earlier than the camera's previous

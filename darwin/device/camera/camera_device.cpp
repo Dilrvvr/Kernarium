@@ -809,7 +809,8 @@ public:
         }
     }
 
-    /* Until when a start that the platform has at `from` owes the guest no stand-in picture: the quiet time and, for a
+    /* Until when a start that the platform has at `from` (the start itself, or a manual exposure written during it) owes the
+     * guest no stand-in picture: the quiet time and, for a
      * manual exposure, as long as the platform may hold its frames back for it (the platform's exposure_control.hpp), and
      * never past the start's limit (`ExposureTracker::startLimit`) from the time the capture was asked for, less the
      * interval of the timer that gives the stand-ins. */
@@ -2190,7 +2191,7 @@ public:
             applySettings(runtime, false);
             // A manual exposure set before the first frame is waited for too: no stand-in comes ahead of it.
             if (runtime.resuming && now() < runtime.quietUntil)
-                runtime.quietUntil = std::max(runtime.quietUntil, quietEndOf(runtime, runtime.runRate, runtime.videoStartedAt));
+                runtime.quietUntil = std::max(runtime.quietUntil, quietEndOf(runtime, runtime.runRate, now()));
             if (!settings.torch) releaseSessionIfIdle();
         }
         if (wasBlack != blackMode(runtime)) updateBlackTimers(runtime);

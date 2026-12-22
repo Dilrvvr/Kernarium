@@ -347,7 +347,8 @@ struct ExposureDecision {
 // every region, and says where it adjusts for one.
 // The first frames of a video that starts are held back while the manual exposure the newest write asks for is not in
 // them, to the wait's bound from the first one held, and never so long that the guest, which gives black pictures from the
-// start's limit (startLimit), waits past it for a frame that has come (videoStarts); the first frame shown ends it.
+// start's limit (startLimit), waits past it for a frame that has come (videoStarts); the first frame shown ends it. An
+// interruption before that starts the video's time again (videoResumes).
 // A write is answered by the ticket the call gave: an answer that no call waits for (a second one, one for a target
 // given up, one from before a reset) counts for nothing. Frames and the handlers are on different threads. A handler that
 // never comes (a device that went away) lets go of the wait after a bound, and a target written after that starts afresh.
@@ -360,6 +361,8 @@ public:
     // this much ahead of it: what a frame takes from its capture to the guest.
     static constexpr std::uint64_t startFramelessNanoseconds = 3'000'000'000;
     static constexpr std::uint64_t startDeliveryNanoseconds = 100'000'000;
+    // From this long on a manual exposure's own frame is added to that limit.
+    static constexpr std::uint64_t startLongExposureNanoseconds = 500'000'000;
     // A region written alone this long after the one before is a move of its own (a tap); one sooner is of the same run of
     // moves. From the third of a run on they begin a wait at most this often: longer than the wait itself (about 400 ms),
     // so that they see it end.
@@ -378,10 +381,11 @@ public:
     using Ticket = std::uint64_t;
 
     // The longest a video that starts with a manual exposure of `exposureNanoseconds` (zero: none) leaves the guest without
-    // a picture: the limit, and for an exposure of a second or more its own frame's time, to two seconds, on top.
+    // a picture: the limit, and for an exposure of half a second or more its own frame's time, to two seconds, on top.
     [[nodiscard]] static constexpr std::uint64_t startLimit(std::uint64_t exposureNanoseconds) noexcept
     {
-        return startFramelessNanoseconds + (exposureNanoseconds >= boundNanoseconds ? std::min(exposureNanoseconds, slowestNanoseconds) : 0);
+        return startFramelessNanoseconds +
+               (exposureNanoseconds >= startLongExposureNanoseconds ? std::min(exposureNanoseconds, slowestNanoseconds) : 0);
     }
 
     // A video output has been added: the frames it delivers are held back while a manual exposure is not in them.
@@ -392,6 +396,16 @@ public:
         startedAt_ = nowNanoseconds;
         heldSince_.reset();
         searchedAt_.reset();
+    }
+
+    // The capture has been put back after an interruption: a video that had shown no frame when it was interrupted waits
+    // for its manual exposure as one that starts now does.
+    void videoResumes(std::uint64_t nowNanoseconds)
+    {
+        std::lock_guard lock(mutex_);
+        if (!starting_) return;
+        startedAt_ = nowNanoseconds;
+        heldSince_.reset();
     }
 
     // Whether a write of the exposure that the backend is about to make (exposureModeChanged or exposureBiasChanged)
@@ -860,7 +874,7 @@ private:
     AdjustmentRun adjusting_;          // the device's flag that it adjusts its exposure, for a frame no target waits on
     bool starting_ {};                 // a video output has delivered no frame that was shown
     std::optional<std::uint64_t> heldSince_;
-    std::uint64_t startedAt_ {};  // the clock at the first frame held
+    std::uint64_t startedAt_ {};  // the clock when the video started, or was put back after an interruption
     bool opened_ {};                   // configured since the reset: no frame of `passOverNanoseconds` from the first
     std::optional<std::uint64_t> openedAt_;  // delivered after it, the one of this time, is at rest
     unsigned regionMoves_ {};           // the regions written alone in the run that goes on, to three
