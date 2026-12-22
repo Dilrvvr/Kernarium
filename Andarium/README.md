@@ -505,11 +505,11 @@ wait).
   time zone (`GuestTimeZone`,
   [Android README](../android/lineage-24/README.md#time-zone)).
 - **Language at first start.** A guest whose first Android start is not
-  finished, a retried one included, is passed the first of the system's
-  languages (the list iOS Settings shows, read so that Andarium's own per-app
-  language does not replace it) in which Android's framework is translated,
-  in the tag the wizard stores (`GuestLanguage`, from the table generated for
-  the release, [Android README](../android/lineage-24/README.md#language)), so
+  finished, a retried one included, is passed the first of the preferred
+  languages Andarium sees (a language given to Andarium alone in iOS Settings,
+  otherwise the device's) in which Android's framework is translated, in the
+  tag the wizard stores (`GuestLanguage`, from the table generated for the
+  release, [Android README](../android/lineage-24/README.md#language)), so
   Android starts in it; a language Android lacks is skipped for the next, and
   no other start passes one. Nothing shows on screen. The
   host's masked diagnostics hide the tag (`GuestLogMasking`); Android's raw
