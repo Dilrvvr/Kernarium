@@ -97,6 +97,11 @@ RUNNERS = {
         "timeout must be positive",
         ("guest_fork_flush.cpp", (("fork-flush-probe", X86_64),)),
     ),
+    "i386_abi": (
+        options(compiler(BOTH), f"{TIMEOUT}     boot timeout"),
+        "timeout must be positive",
+        ("i386_abi_probe.cpp", (("i386-abi-probe", I386),)),
+    ),
     "page_cache_flush": (
         options(compiler(BOTH), f"{TIMEOUT}     boot timeout"),
         "timeout must be positive",
