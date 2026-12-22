@@ -1432,6 +1432,12 @@ void onlyARegionWrittenAloneMayBeginNoWait()
     require(!tracker.beginsSettling(far, there, true, false, when + 999 * millisecond), "within the second");
     require(tracker.beginsSettling(there, far, true, false, when + second), "the second has run");
 
+    // 600 ms after the last move, though only 900 ms after the last wait: a move of its own.
+    ExposureTracker paused;
+    require(paused.beginsSettling(CameraSettings {}, there, false, false, start), "the first");
+    require(!paused.beginsSettling(there, at(0.31f, 0.3f, 0.2f, 0.2f), true, false, start + 300 * millisecond), "a little");
+    require(paused.beginsSettling(at(0.31f, 0.3f, 0.2f, 0.2f), far, true, false, start + 900 * millisecond), "paused");
+
     // A move of 2 % within a stream, or alone, is no wait; with anything else of the exposure it is one.
     const CameraSettings near = at(0.32f, 0.3f, 0.2f, 0.2f);
     require(!begins(near), "alone");
