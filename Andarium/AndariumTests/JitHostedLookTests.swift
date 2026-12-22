@@ -65,12 +65,13 @@ struct JitHostedLookTests {
 
     /// The host's name is a name, not a format: whatever it holds is drawn as
     /// it is. (A name of the other direction is isolated by the system's own
-    /// formatting, which the comparison leaves out.)
+    /// formatting, which the comparison leaves out: iOS 27 as first-strong,
+    /// iOS 26 as right to left.)
     @Test func aNameIsDrawnAsItIsWhateverItHolds() {
         for name in ["100%", "%@", "%d %s", "Live \"Container\"", "コンテナ", "حاوية"] {
             let hosting = JitHosting.hosted(name: name)
             let step = JitStatus.State.failed.look(hosting: hosting).step?
-                .filter { $0 != "\u{2068}" && $0 != "\u{2069}" }
+                .filter { !"\u{2067}\u{2068}\u{2069}".contains($0) }
             #expect(step == "Close and reopen \(name), open Andarium inside it, then tap Turn on JIT.", "\(name)")
         }
     }
