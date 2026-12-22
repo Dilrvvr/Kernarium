@@ -8,8 +8,8 @@ repositories go under DIR. A test case added to either class joins a shard on
 its own.
 """
 
-from pathlib import Path
 import sys
+from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
