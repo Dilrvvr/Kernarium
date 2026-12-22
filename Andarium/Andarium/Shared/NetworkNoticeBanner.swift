@@ -97,5 +97,6 @@ struct NetworkNoticeBanner: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("network-notice")
         .turnedSlot(.network)
+        .announcedNotice("\(NetworkWords.title(for: denial)). \(NetworkWords.text(for: denial))")
     }
 }

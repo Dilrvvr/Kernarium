@@ -99,7 +99,9 @@ the same); a finger on Android's picture holds nothing. VoiceOver reads the
 pieces in the person's order from the top in all four turns: the capsule, the
 opening pill, then the cards from the top of the column (`TurnedSlot`), and each
 card's title, its line, its main button, then the rest, the close last
-(`TurnedReadingRank`). A column taller than its room scrolls at the width of the
+(`TurnedReadingRank`). Turned, the pieces are read before Android's screen, and
+their container is no larger than they are: iOS 26 answers a finger anywhere in
+it with the container. A column taller than its room scrolls at the width of the
 notices and leaves the rest of Android's picture touchable.
 
 The side keys keep their place and their order; their hit area is the same, but
@@ -675,12 +677,15 @@ wait).
 - **Input, VoiceOver, keyboard/mouse and resolution.** Touch and cancellation
   use [GuestHost](../GuestHost/README.md); idle side keys fade to Settings'
   opacity unless accessibility settings keep them solid (`SideKeysFade`).
+  A finger of VoiceOver's finds Android's screen only where nothing over it
+  takes its own touches: the cards, the text message bar with its keyboard and a
+  folding display's side keys each take their share of the screen, and a sheet,
+  an alert or a screen over the run takes all of it (`AppModel.touchCovers`; the
+  display is told, as iOS 26's hit test finds it under SwiftUI's views too).
   VoiceOver switches the display to a direct-touch element while Android's
-  screen reader is active. VoiceOver takes every touch in that element's frame,
-  so the frame keeps out of what takes its own: the cards, the text message bar
-  with its keyboard and a folding display's side keys each take their share of
-  the screen, and a sheet, an alert or a screen over the run takes all of it
-  (`AppModel.touchCovers`). What is beside a card gets no touches while it is up.
+  screen reader is active and takes every touch in that element's frame, so the
+  frame keeps out of all these. What is beside a card gets no touches while it is
+  up.
   VoiceOver's focus stays in the open side keys, which have a Close element of
   VoiceOver's own, close as a notice or card comes up, and close after their
   Settings key switches the screen reader. While VoiceOver runs, Settings

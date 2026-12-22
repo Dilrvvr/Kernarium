@@ -147,8 +147,11 @@ final class SessionState {
     /// made there: a level read as it landed is said only meanwhile.
     @ObservationIgnored var keyBarFocusOnVolume = false
     /// What of the window the open text message bar and its keyboard cover (`KeyBar.textBarCovers`); the
-    /// key bar's keys under it are out of the accessibility tree.
+    /// key bar's keys under it are out of the accessibility tree. A bar that closes in the moment it came up can leave
+    /// what it covered here, for iOS drops a view's second change within one frame: `openTextBarCovers` is asked.
     var textBarCovers: [CGRect] = []
+    /// What the text message bar covers now: nothing while it is closed.
+    var openTextBarCovers: [CGRect] { textMessage.isOpen ? textBarCovers : [] }
 
     /// The address the preview shows, from the range reserved for examples.
     static let previewAddress = "198.51.100.23"
@@ -1392,7 +1395,7 @@ final class AppModel {
         guestHasKeys && busy == nil && spacePause == nil && session.reader.card == nil
     }
     /// A screen, sheet, alert or question of the application's own is over the whole of Android's picture. The text
-    /// message bar is over a part of it (`SessionState.textBarCovers`).
+    /// message bar is over a part of it (`SessionState.openTextBarCovers`).
     private var guestPictureUnderModal: Bool {
         #if FEEDBACK_MAIL
         if feedbackSheetOpen || feedbackFromBoot { return true }
@@ -1401,15 +1404,15 @@ final class AppModel {
             || legacyInstallQuestion != nil || shareSheetUp || askingToTurnOffHeatLimit || busy != nil
             || spacePause != nil || session.reader.card != nil
     }
-    /// What of the window takes its own touches over Android's picture, for the display's direct-touch element
-    /// to keep out of (`GuestDisplayAccessibility.covers`): everything under a screen, sheet or alert, else the
+    /// What of the window takes its own touches over Android's picture, for VoiceOver's display to leave to it
+    /// (`GuestDisplayAccessibility.covers`): everything under a screen, sheet or alert, else the
     /// cards, the keys over the picture and the text message bar with its keyboard.
     var touchCovers: [CGRect] {
         guard !guestPictureUnderModal else {
             let reach: CGFloat = 100_000
             return [CGRect(x: -reach, y: -reach, width: 2 * reach, height: 2 * reach)]
         }
-        return touchCoverFrames + session.textBarCovers
+        return touchCoverFrames + session.openTextBarCovers
     }
     /// An Android application captured the pointer and the guest should have
     /// the pointer lock; the scene's root asks iOS for it.
