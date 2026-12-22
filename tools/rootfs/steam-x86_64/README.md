@@ -237,18 +237,19 @@ of the sealed file. 32-bit code is held to five rules: an i386 ELF is in
 record; no 64-bit ELF is there; every library a 32-bit file needs is there; so
 are the libraries of
 [`metadata/required-lib32.txt`](metadata/required-lib32.txt); and
-`/usr/lib/ld-linux.so.2` links to the loader. The audit also requires the
-tracked overlay byte for byte, as regular files of the tracked mode owned by
-root, and refuses a 32-bit ELF of any other machine (an x86-64 one in a 32-bit
-class included), a setuid or setgid file outside the set Arch's packages ship,
-a file writable beyond its owner (the rule is by group: only a file whose group
-is `utmp` may be group-writable, whoever owns it, and none is writable by
-others), an entry that belongs to anyone but root, the system account of its
-package or the login user's own home (which is exempt from that rule alone,
-never from the type, privilege and write checks), and a special file outside
-`/dev`. Every program and library (an ELF or executable file, wherever it is)
-and every file in a program directory (`usr/bin`, `usr/sbin`, `usr/games`,
-`usr/libexec`, `usr/local`, `opt`, `srv`, and the image's own
+`/usr/lib/ld-linux.so.2` links to the loader. The linker's configuration names
+`/usr/lib32` and its cache lists the required libraries. The audit also
+requires the tracked overlay byte for byte, as regular files of the tracked
+mode owned by root, and refuses a 32-bit ELF of any other machine (an x86-64
+one in a 32-bit class included), a setuid or setgid file outside the set Arch's
+packages ship, a file writable beyond its owner (the rule is by group: only a
+file whose group is `utmp` may be group-writable, whoever owns it, and none is
+writable by others), an entry that belongs to anyone but root, the system
+account of its package or the login user's own home (which is exempt from that
+rule alone, never from the type, privilege and write checks), and a special
+file outside `/dev`. Every program and library (an ELF or executable file,
+wherever it is) and every file in a program directory (`usr/bin`, `usr/sbin`,
+`usr/games`, `usr/libexec`, `usr/local`, `opt`, `srv`, and the image's own
 `usr/share/uml-steam` and `usr/share/uml-vulkan`) must be named by an installed
 package's file list, the overlay, a guest graphics runtime's record or the
 build's own outputs. Data the system generates (caches, catalogs, byte code)

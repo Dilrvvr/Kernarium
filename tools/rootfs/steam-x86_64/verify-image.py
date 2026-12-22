@@ -840,6 +840,21 @@ def check_runtime(root: Path, relative: str, architecture: str) -> dict:
     return recorded
 
 
+def check_linker(root: Path) -> None:
+    """The system's linker knows the 32-bit libraries: its configuration names /usr/lib32 and its cache lists them.
+    A program that asks ldconfig where the host's libraries are, as Steam's runtime does, finds none without both."""
+    configuration = (root / "etc/ld.so.conf", *sorted((root / "etc/ld.so.conf.d").glob("*.conf")))
+    if not any(f"/{LIB32}" in path.read_text(encoding="utf-8").split()
+               for path in configuration if path.is_file() and not path.is_symlink()):
+        raise RuntimeError(f"the linker's configuration does not name /{LIB32}")
+    cache = root / "etc/ld.so.cache"
+    listed = cache.read_bytes() if cache.is_file() and not cache.is_symlink() else b""
+    # The cache holds each path as a NUL-terminated string; the loader itself and versioned names are not asked for.
+    if missing := [name for name in required_lib32()
+                   if "*" not in name and not name.startswith("ld-") and f"/{LIB32}/{name}\0".encode() not in listed]:
+        raise RuntimeError(f"the linker's cache does not list libraries below /{LIB32}: {missing}")
+
+
 def check_package_files(root: Path, files: package_files.Files, records: list[dict]) -> None:
     """The tree holds the files of the pinned packages as they are (`files`): each of them, and no other that a
     package's database entry names or that lies below /usr/lib32. What the overlay, the Vulkan runtimes (`records`)
@@ -989,6 +1004,7 @@ def inventory(root: Path, files: package_files.Files) -> list[tuple[str, str, st
     except ValueError as error:
         raise RuntimeError(str(error)) from error
     check_lib32(root, observed, second)
+    check_linker(root)
     check_package_files(root, files, [recorded, second])
     strays = unaccounted_programs(root, [recorded, second])
     if strays:

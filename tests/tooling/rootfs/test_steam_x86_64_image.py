@@ -476,6 +476,10 @@ def build_lib32(root: Path) -> None:
         else:
             packaged.append(relative)
     (root / "usr/lib/ld-linux.so.2").symlink_to("../lib32/ld-linux.so.2")
+    write(root / "etc/ld.so.conf.d/lib32-glibc.conf", "/usr/lib32\n")
+    packaged.append("etc/ld.so.conf.d/lib32-glibc.conf")
+    listed = "".join(f"/usr/lib32/{name}\0" for name in image.required_lib32() if "*" not in name)
+    write(root / "etc/ld.so.cache", "glibc-ld.so.cache1.1\0" + listed)
     write_package(root, "lib32-fixture", "1-1", packaged)
     write(
         root / "usr/share/uml-vulkan/guest-runtime-i386.json",
@@ -942,6 +946,35 @@ class ImageAudit(unittest.TestCase):
                 self.audit({**files, relative: ("file", "00" * 32)})
         with self.assertRaisesRegex(RuntimeError, "differs from its pinned package"):
             self.audit({**files, "usr/lib32/libc.so.6": ("file", "00" * 32)})
+
+    def test_the_linker_knows_the_32_bit_libraries(self) -> None:
+        self.audit()
+        configuration = self.root / "etc/ld.so.conf.d/lib32-glibc.conf"
+        cache = self.root / "etc/ld.so.cache"
+        listed = cache.read_bytes()
+        cases = {
+            "no entry for the directory": lambda: configuration.unlink(),
+            "another directory": lambda: write(configuration, "/usr/lib32/other\n"),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                change()
+                with self.assertRaisesRegex(RuntimeError, "configuration does not name /usr/lib32"):
+                    self.audit()
+                write(configuration, "/usr/lib32\n")
+        for name, content in (
+            ("no cache", None),
+            ("a cache without the C library", listed.replace(b"/usr/lib32/libc.so.6\0", b"")),
+            ("a cache of the 64-bit ones alone", listed.replace(b"/usr/lib32/", b"/usr/lib/")),
+        ):
+            with self.subTest(name):
+                cache.unlink(missing_ok=True)
+                if content is not None:
+                    cache.write_bytes(content)
+                with self.assertRaisesRegex(RuntimeError, "cache does not list libraries below /usr/lib32"):
+                    self.audit()
+        cache.write_bytes(listed)
+        self.audit()
 
     def test_the_i386_runtime_is_required_and_is_held_to_its_record(self) -> None:
         metadata = self.root / licences.RUNTIME_I386
