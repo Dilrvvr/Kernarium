@@ -237,10 +237,6 @@ extension ClipboardHost {
 
     // MARK: Requests
 
-    /// Whether a text from this device is marked sensitive in Android, where the release takes the mark: every one
-    /// is, as iOS does not say which copies are passwords.
-    static func isSensitive(_ body: ClipboardFrame.Body) -> Bool { true }
-
     /// P-sendSet.
     func sendSet(_ body: ClipboardFrame.Body, readCount: Int?, gesture: Gesture?, origin: Origin) {
         lastIssued += 1
@@ -256,8 +252,7 @@ extension ClipboardHost {
             }
         env.send(
             .set(
-                epoch: epoch, session: session ?? 0, id: lastIssued, body: body, basedOn: base,
-                sensitive: marksSensitive && Self.isSensitive(body)))
+                epoch: epoch, session: session ?? 0, id: lastIssued, body: body, basedOn: base))
         trace("P-sendSet", id: lastIssued)
     }
 

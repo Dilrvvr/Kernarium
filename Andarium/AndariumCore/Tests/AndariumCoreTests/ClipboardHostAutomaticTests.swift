@@ -20,8 +20,8 @@ final class AutomaticPhone {
     private var answered = 0
     private var allowed: Set<Int> = []
 
-    init(_ setting: PasteSetting = .allow, marksSensitive: Bool = false, up: Bool = true) {
-        rig = ClipboardRig(automatic: true, marksSensitive: marksSensitive)
+    init(_ setting: PasteSetting = .allow, up: Bool = true) {
+        rig = ClipboardRig(automatic: true)
         self.setting = setting
         if up {
             rig.bringUp()
@@ -607,19 +607,6 @@ struct ClipboardHostAutomaticTests {
         p.settle()
         #expect(p.env.automaticReads.count == 2)
         #expect(p.sent == ["p2"])
-    }
-
-    @Test func textIsMarkedSensitiveOnlyWhereTheReleaseTakesTheMark() {
-        for marks in [false, true] {
-            let p = AutomaticPhone(marksSensitive: marks)
-            var flags: [ClipboardFrame.Flags] = []
-            p.env.onSend = { if $0.kind == .set { flags.append($0.flags) } }
-            p.copyHere("p1")
-            p.settle()
-            #expect(flags.count == 1)
-            #expect(flags.first?.contains(.sensitive) == marks)
-            #expect(flags.first?.contains(.based) == true)
-        }
     }
 
     // MARK: Random runs

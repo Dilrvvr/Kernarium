@@ -546,14 +546,14 @@ public final class ClipboardRig {
 
     public init(
         capability: Bool = true, receivesAndroidCopies: Bool = true, automatic: Bool = false,
-        marksSensitive: Bool = false, guest: FakeClipboardGuest = FakeClipboardGuest()
+        guest: FakeClipboardGuest = FakeClipboardGuest()
     ) {
         let env = FakeClipboardEnvironment()
         self.env = env
         self.guest = guest
         host = ClipboardHost(
             capability: capability, receivesAndroidCopies: receivesAndroidCopies, automatic: automatic,
-            marksSensitive: marksSensitive, environment: env)
+            environment: env)
     }
 
     /// The application's once-a-second look, and what the host sends because of it.

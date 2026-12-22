@@ -177,9 +177,6 @@ public final class ClipboardHost {
     /// Whether a copy made on this device is read and sent by itself, fixed when the run starts.
     public let automatic: Bool
 
-    /// Whether the release marks as sensitive a SET that says so, fixed when the run starts.
-    public let marksSensitive: Bool
-
     // Copies that go by themselves (A0 to A5).
     /// Why this run reads no more, or nil while it does.
     public internal(set) var readStop: ReadStop?
@@ -285,13 +282,12 @@ public final class ClipboardHost {
     var staleDeliveries = 0
 
     public init(
-        capability: Bool, receivesAndroidCopies: Bool, automatic: Bool = false, marksSensitive: Bool = false,
+        capability: Bool, receivesAndroidCopies: Bool, automatic: Bool = false,
         environment: any ClipboardHostEnvironment
     ) {
         self.capability = capability
         self.receivesAndroidCopies = receivesAndroidCopies
         self.automatic = automatic && capability
-        self.marksSensitive = marksSensitive
         env = environment
     }
 

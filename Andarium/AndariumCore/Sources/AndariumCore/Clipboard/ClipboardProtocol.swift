@@ -28,7 +28,7 @@ public struct ClipboardFrame: Equatable, Sendable {
         /// The flag bits a frame of this kind may set.
         public var validFlags: Flags {
             switch self {
-            case .set: [.sensitive, .hasHTML, .based]
+            case .set: [.hasHTML, .based]
             case .clip: [.sensitive, .hasHTML, .reconcile, .release]
             case .notice: [.reconcile, .deferred]
             case .ack: [.applied]
@@ -41,7 +41,7 @@ public struct ClipboardFrame: Equatable, Sendable {
         public let rawValue: UInt16
         public init(rawValue: UInt16) { self.rawValue = rawValue }
 
-        /// SET and CLIP: the clip is marked sensitive (`EXTRA_IS_SENSITIVE`).
+        /// CLIP: the clip is marked sensitive (`EXTRA_IS_SENSITIVE`).
         public static let sensitive = Flags(rawValue: 1 << 0)
         /// SET and CLIP: the body carries HTML after the plain text.
         public static let hasHTML = Flags(rawValue: 1 << 1)
@@ -138,11 +138,9 @@ public struct ClipboardFrame: Equatable, Sendable {
 
     /// Text for Android's clipboard. A `based` SET carries `androidSeq` as its `ref`.
     public static func set(
-        epoch: UInt64, session: UInt64, id: UInt64, body: Body, basedOn androidSeq: UInt64? = nil,
-        sensitive: Bool = false
+        epoch: UInt64, session: UInt64, id: UInt64, body: Body, basedOn androidSeq: UInt64? = nil
     ) -> ClipboardFrame {
         var flags: Flags = []
-        if sensitive { flags.insert(.sensitive) }
         if body.html != nil { flags.insert(.hasHTML) }
         if androidSeq != nil { flags.insert(.based) }
         return ClipboardFrame(
@@ -325,8 +323,7 @@ public enum ClipboardProtocol {
     }
 
     /// The frame in one whole message, length field included.
-    public static func decode(_ message: some Collection<UInt8>, direction: Direction) throws(Failure) -> ClipboardFrame
-    {
+    public static func decode(_ message: some Collection<UInt8>, direction: Direction) throws(Failure) -> ClipboardFrame {
         let bytes = Array(message)
         guard bytes.count >= 4 else { throw .length }
         let length = try parseLength(bytes)
