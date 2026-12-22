@@ -31,7 +31,7 @@ private struct SessionHudContent<Stats: View, Notices: View>: View {
     @ViewBuilder let notices: () -> Notices
     @Environment(\.turnedRoom) private var room
 
-    /// As large as the pieces, so that the layer's box for VoiceOver is too (`TurnedLayer`).
+    /// No larger than the pieces, so that the turned layer's box for VoiceOver is not either (`TurnedLayer`).
     var body: some View {
         ZStack(alignment: .top) {
             if model.session.showStats {

@@ -151,9 +151,9 @@ struct CardTouchTests {
     private func expectTheCardIsTouched(_ card: Card, _ run: Run, _ said: String) async throws {
         let (_, parts) = try #require(
             await run.parts(of: card), "\(said): no card: is ApplicationAccessibilityEnabled set?")
+        // The display hears of the card a moment after it is there.
+        _ = await ScreenTree.eventuallyTrue { parts.allSatisfy(run.finds) }
         for part in parts {
-            // The display hears of the card a moment after it is there.
-            _ = await ScreenTree.eventuallyTrue { run.finds(part) }
             let found = run.touched(Self.centre(part.accessibilityFrame))
             #expect(
                 run.finds(part),
@@ -178,6 +178,8 @@ struct CardTouchTests {
         #expect(run.touched(foot) === display)
         let order = run.elements.map(\.accessibilityLabel)
         #expect(order.first == display.accessibilityLabel, "\(card): read in the order \(order)")
+        let cards = try #require(await run.parts(of: card)).parts.map(\.accessibilityLabel)
+        #expect(Array(order.suffix(cards.count)) == cards, "\(card): \(cards) are not read last in \(order)")
     }
 
     @Test(arguments: [AndroidTurn.left, .right, .upsideDown])
