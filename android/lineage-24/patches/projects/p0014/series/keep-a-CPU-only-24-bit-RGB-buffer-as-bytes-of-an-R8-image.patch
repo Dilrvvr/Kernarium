@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 08:23:24 +0900
+Subject: [PATCH] keep a CPU-only 24-bit RGB buffer as bytes of an R8 image
+
+The host cannot create a resource of a 24-bit pixel format, so a CPU-only
+HAL_PIXEL_FORMAT_RGB_888 buffer was refused. Nothing but the CPU reads or
+writes such a buffer, so the bytes of an R8 image hold it, as they hold a
+YUV buffer: one plane, three bytes a pixel, rows padded to 16 pixels, and a
+transfer of a part of it covers three bytes for each pixel.
+
+A buffer that only the GPU uses keeps its four-byte format, and one that the
+CPU and the GPU, a camera or a video codec share stays refused: it would
+need a conversion between three and four bytes a pixel at each transfer.
+The R8 image is three times the aligned width wide, which limits the
+width to a third of the host's largest texture.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ virtgpu_virgl.c | 33 +++++++++++++++++++++++++++++++++
+ 1 file changed, 33 insertions(+)
+
+diff --git a/virtgpu_virgl.c b/virtgpu_virgl.c
+index fe2eca8ae85a49e4752364c0b7f4f6a6db57db64..d4e3e885a50881f4fd438c9a739ee0ca0fd5ff0f 100644
+--- a/virtgpu_virgl.c
++++ b/virtgpu_virgl.c
+@@ -273,6 +273,20 @@ static void virgl_get_emulated_metadata(const struct bo *bo, struct bo_metadata
+ 
+ 		metadata->total_size = metadata->width * metadata->height;
+ 		break;
++	case DRM_FORMAT_BGR888:
++		// One plane of three bytes a pixel. A row is 16 pixels or a multiple, so that it
++		// is a whole number of pixels and, at 48 bytes or a multiple, a pitch the host
++		// imports.
++		metadata->num_planes = 1;
++		metadata->width = ALIGN(original_width, VIRGL_ROW_ALIGNMENT) * 3;
++		metadata->height = original_height;
++
++		metadata->strides[0] = metadata->width;
++		metadata->offsets[0] = 0;
++		metadata->sizes[0] = metadata->width * metadata->height;
++
++		metadata->total_size = metadata->sizes[0];
++		break;
+ 	default:
+ 		break;
+ 	}
+@@ -397,6 +411,15 @@ static void virgl_get_emulated_transfers_params(const struct bo *bo,
+ 						  2 * y_plane_height + c_plane_height,
+ 						  &chroma_box);
+ 
++		break;
++	case DRM_FORMAT_BGR888:
++		xfer_params->xfers_needed = 1;
++
++		xfer_params->xfer_boxes[0].x = transfer_box->x * 3;
++		xfer_params->xfer_boxes[0].y = transfer_box->y;
++		xfer_params->xfer_boxes[0].width = transfer_box->width * 3;
++		xfer_params->xfer_boxes[0].height = transfer_box->height;
++
+ 		break;
+ 	}
+ }
+@@ -461,6 +484,12 @@ static bool virgl_supports_combination_through_emulation(struct driver *drv, uin
+ 	if (!virgl_supports_combination_natively(drv, DRM_FORMAT_R8, use_flags))
+ 		return false;
+ 
++	// A 24-bit buffer is bytes to the CPU alone: whatever else reads it wants a pixel format.
++	// The use flags of a mapped buffer may gain ones of the driver's own, so ask which of the
++	// hardware's are there, not whether only the software ones are.
++	if (drm_format == DRM_FORMAT_BGR888)
++		return !(use_flags & BO_USE_HW_MASK);
++
+ 	return drm_format == DRM_FORMAT_NV12 || drm_format == DRM_FORMAT_NV21 ||
+ 	       drm_format == DRM_FORMAT_P010 || drm_format == DRM_FORMAT_YVU420 ||
+ 	       drm_format == DRM_FORMAT_YVU420_ANDROID;
+@@ -922,6 +951,10 @@ static int virgl_init(struct driver *drv)
+ 	    virgl_supports_combination_natively(drv, DRM_FORMAT_BGR888, BO_USE_TEXTURE)) {
+ 		virgl_add_combination(drv, DRM_FORMAT_RGB888, &LINEAR_METADATA, BO_USE_SW_MASK);
+ 		virgl_add_combination(drv, DRM_FORMAT_BGR888, &LINEAR_METADATA, BO_USE_SW_MASK);
++	} else if (virgl_is_emulated(drv, DRM_FORMAT_BGR888, BO_USE_SW_MASK)) {
++		/* The host has no such format, but the CPU alone needs none: Android's RGB_888 is
++		 * the bytes of an R8 image then. */
++		virgl_add_combination(drv, DRM_FORMAT_BGR888, &LINEAR_METADATA, BO_USE_SW_MASK);
+ 	}
+ 	/* Android Camera CTS tests requires this. Additionally, the scanout usage is needed for
+ 	 * Camera preview and is expected to be conditionally stripped by virgl_add_combination

@@ -19,9 +19,10 @@
  * Checks the 24-bit RGB hardware buffer (AHARDWAREBUFFER_FORMAT_R8G8B8_UNORM, HAL_PIXEL_FORMAT_RGB_888).
  *
  * The host has no 24-bit pixel format, so the buffer allocator backs a buffer that only the GPU touches with the
- * four-byte format that has no alpha channel, and refuses every buffer that the CPU could index at three bytes a
- * pixel. An application that draws into such buffers (a 3DS emulator keeps its two screens in them) needs the first
- * half to work, and an application that locks one needs the second half to say no instead of corrupting memory.
+ * four-byte format that has no alpha channel, keeps one that only the CPU touches as three bytes a pixel, and refuses
+ * every buffer that both share. An application that draws into such buffers (a 3DS emulator keeps its two screens in
+ * them) needs the first to work, one that reads or writes such a buffer itself needs the second, and one that asks for
+ * both needs a no instead of corrupted memory.
  *
  * For each of the sizes 240x400, 241x400 and 240x320 (an odd width has a row padded to the pixel stride) a buffer
  * with the usage GPU_SAMPLED_IMAGE | GPU_FRAMEBUFFER is checked for:
@@ -41,7 +42,8 @@
  *  - a CPU lock refused.
  *
  * Beside them: a buffer that is also for the CPU is refused (neither supported nor allocated), a buffer for the CPU
- * alone is reported unsupported (and not allocated), and a buffer for the GPU and the display's overlay allocates.
+ * alone is allocated at a stride of 16 pixels or a multiple and holds what is written to it at three bytes a pixel,
+ * locked whole and in part, and a buffer for the GPU and the display's overlay allocates.
  *
  * The Vulkan driver must not call such a buffer importable. The renderer has no 24-bit image, so for a GPU buffer of
  * this format the driver refuses what a Vulkan application asks about it:
@@ -675,6 +677,103 @@ bool allRefused(const uint64_t* usages, size_t count, char* why, size_t whySize)
         if (answer.buffer) AHardwareBuffer_release(answer.buffer);
     }
     return ok;
+}
+
+// The stride of a CPU-only buffer: its rows are padded to 16 pixels or a multiple, which is a whole number of pixels
+// and, at 48 bytes or a multiple, a pitch the host imports.
+uint32_t expectedCpuStride(uint32_t width) {
+    return (width + 15) & ~15u;
+}
+
+// Fills a rectangle of a locked CPU buffer at three bytes a pixel. The address is the buffer's, not the rectangle's.
+void fill(uint8_t* mapped, uint32_t stride, const ARect& rect, uint32_t seed) {
+    for (int y = rect.top; y < rect.bottom; y++) {
+        for (int x = rect.left; x < rect.right; x++) {
+            for (int c = 0; c < 3; c++) {
+                mapped[(static_cast<size_t>(y) * stride + x) * 3 + c] = pixel(seed, x, y, c);
+            }
+        }
+    }
+}
+
+// A CPU-only buffer of one size: written whole, then in part, and read back. The part starts at an odd pixel.
+bool cpuBufferHolds(uint32_t width, uint32_t height, char* why, size_t whySize) {
+    const uint64_t usage = AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN | AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN;
+    const Answer answer = ask(width, height, usage);
+    AHardwareBuffer_Desc described = {};
+    if (answer.buffer) AHardwareBuffer_describe(answer.buffer, &described);
+    note("usage 0x%llx %ux%u: isSupported=%d allocate=%d stride %u", static_cast<unsigned long long>(usage), width,
+         height, answer.supported, answer.rc, described.stride);
+    if (answer.supported != 1 || !answer.buffer || described.stride != expectedCpuStride(width)) {
+        snprintf(why, whySize, "%ux%u: supported %d, allocate %d, stride %u, wanted %u", width, height,
+                 answer.supported, answer.rc, described.stride, expectedCpuStride(width));
+        if (answer.buffer) AHardwareBuffer_release(answer.buffer);
+        return false;
+    }
+
+    const ARect whole = {0, 0, static_cast<int32_t>(width), static_cast<int32_t>(height)};
+    const ARect part = {3, 5, static_cast<int32_t>(width) - 2, static_cast<int32_t>(height) - 7};
+    const struct {
+        const ARect* rect;
+        const ARect& area;
+        uint32_t seed;
+    } writes[] = {{nullptr, whole, 1}, {&part, part, 2}};
+    bool ok = true;
+    for (const auto& write : writes) {
+        void* mapped = nullptr;
+        const int rc = AHardwareBuffer_lock(answer.buffer, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, write.rect,
+                                            &mapped);
+        if (rc != 0 || !mapped) {
+            snprintf(why, whySize, "%ux%u: lock to write -> %d", width, height, rc);
+            ok = false;
+            break;
+        }
+        fill(static_cast<uint8_t*>(mapped), described.stride, write.area, write.seed);
+        AHardwareBuffer_unlock(answer.buffer, nullptr);
+    }
+    void* mapped = nullptr;
+    const int rc = ok ? AHardwareBuffer_lock(answer.buffer, AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, -1, nullptr, &mapped)
+                      : 0;
+    if (ok && (rc != 0 || !mapped)) {
+        snprintf(why, whySize, "%ux%u: lock to read -> %d", width, height, rc);
+        ok = false;
+    }
+    if (ok) {
+        const uint8_t* bytes = static_cast<const uint8_t*>(mapped);
+        for (uint32_t y = 0; y < height && ok; y++) {
+            for (uint32_t x = 0; x < width && ok; x++) {
+                const bool inPart = static_cast<int>(x) >= part.left && static_cast<int>(x) < part.right &&
+                        static_cast<int>(y) >= part.top && static_cast<int>(y) < part.bottom;
+                for (uint32_t c = 0; c < 3; c++) {
+                    const uint8_t got = bytes[(static_cast<size_t>(y) * described.stride + x) * 3 + c];
+                    const uint8_t want = pixel(inPart ? 2 : 1, x, y, c);
+                    if (got == want) continue;
+                    snprintf(why, whySize, "%ux%u: pixel %u,%u channel %u reads %u, wanted %u", width, height, x, y, c,
+                             got, want);
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        AHardwareBuffer_unlock(answer.buffer, nullptr);
+    }
+    AHardwareBuffer_release(answer.buffer);
+    return ok;
+}
+
+// A buffer for the CPU in one direction alone: allocated, and locked in that direction.
+bool cpuBufferLocks(uint64_t usage, char* why, size_t whySize) {
+    const Answer answer = ask(240, 400, usage);
+    void* mapped = nullptr;
+    const int rc = answer.buffer ? AHardwareBuffer_lock(answer.buffer, usage, -1, nullptr, &mapped) : -1;
+    note("usage 0x%llx: isSupported=%d allocate=%d lock=%d", static_cast<unsigned long long>(usage), answer.supported,
+         answer.rc, rc);
+    if (rc == 0) AHardwareBuffer_unlock(answer.buffer, nullptr);
+    if (answer.buffer) AHardwareBuffer_release(answer.buffer);
+    if (answer.supported == 1 && rc == 0 && mapped) return true;
+    snprintf(why, whySize, "usage 0x%llx: supported %d, allocate %d, lock %d",
+             static_cast<unsigned long long>(usage), answer.supported, answer.rc, rc);
+    return false;
 }
 
 // The checks of one size. The ones that need a buffer or a context fail with the reason when there is none.
@@ -1348,13 +1447,13 @@ int main() {
     };
     verdict(allRefused(withCpu, sizeof withCpu / sizeof withCpu[0], why, sizeof why), "gpu-cpu-refused", why);
 
-    // A buffer for the CPU alone is reported unsupported, which the CTS and applications take as a missing format.
-    const uint64_t cpuOnly[] = {
-            AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN | AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN,
-            AHARDWAREBUFFER_USAGE_CPU_READ_RARELY,
-            AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY,
-    };
-    verdict(allRefused(cpuOnly, sizeof cpuOnly / sizeof cpuOnly[0], why, sizeof why), "cpu-only-unsupported", why);
+    // A buffer for the CPU alone is bytes to it, three a pixel: of the sizes, the odd width has a padded row.
+    bool cpuOnly = true;
+    why[0] = 0;
+    for (const Size& size : kSizes) cpuOnly = cpuOnly && cpuBufferHolds(size.width, size.height, why, sizeof why);
+    cpuOnly = cpuOnly && cpuBufferLocks(AHARDWAREBUFFER_USAGE_CPU_READ_RARELY, why, sizeof why);
+    cpuOnly = cpuOnly && cpuBufferLocks(AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY, why, sizeof why);
+    verdict(cpuOnly, "cpu-only-lockable", why);
 
     // The display's overlay is a GPU usage: the buffer allocates, as a scanout that the host cannot show is dropped.
     {
