@@ -198,10 +198,8 @@ arm64-v8a	CtsNetTestCases	android.net.cts.ApfIntegrationTest#testFilterAge16384t
 arm64-v8a	CtsNetTestCases	android.net.cts.ApfIntegrationTest#testFilterAgeIncreasesBetweenPackets	the test's ping finds no route on the default network
 arm64-v8a	CtsNetTestCases	android.net.cts.ApfIntegrationTest#testPrefilledMemorySlotsV4	the test's ping finds no route on the default network
 arm64-v8a	CtsNetTestCases	android.net.cts.ApfIntegrationTest#testReplyPing	the test's ping finds no route on the default network
-arm64-v8a	CtsNetTestCases	android.net.cts.DnsResolverTest#testRawQueryNXDomain	the resolver answers a query for a non-existent name with another response code than the test expects
-arm64-v8a	CtsNetTestCases	android.net.cts.DnsResolverTest#testRawQueryNXDomainInline	the resolver answers a query for a non-existent name with another response code than the test expects
 arm64-v8a	CtsNetTestCases	android.net.cts.DnsTest#testDnsWorks	no IPv6 connectivity on the default network
-arm64-v8a	CtsNetTestCases	android.net.cts.MultinetworkApiTest#testResNApi	the resolver answers a query for a non-existent name with another response code than the test expects
+arm64-v8a	CtsNetTestCases	android.net.cts.MultinetworkApiTest#testResNApi	the resolver answers a query for the root name with NXDOMAIN where the test expects NOERROR
 arm64-v8a	CtsPackageInstallerCUJDeveloperVerificationTestCases	android.packageinstaller.criticaluserjourney.cts.DeveloperVerificationViaSessionTest#newInstall_launchGrantPermission_multiPackage_userBypass_success	background activity start grace period, which depends on host load
 arm64-v8a	CtsPackageInstallerCUJDeveloperVerificationTestCases	android.packageinstaller.criticaluserjourney.cts.DeveloperVerificationViaSessionTest#update_launchGrantPermission_multiPackage_userBypass_success	background activity start grace period, which depends on host load
 arm64-v8a	CtsPermissionPolicyTestCases	android.permissionpolicy.cts.NoReceiveSmsPermissionTest#testAppSpecificSmsToken	SMS is not supported
