@@ -16,6 +16,7 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <filesystem>
+#include <future>
 #include <libproc.h>
 #include <mach/mach.h>
 #include <memory>
@@ -36,6 +37,7 @@ namespace {
 struct Hooks {
 	std::string cut;            /* truncated at the next mapping of a file */
 	std::string watched;        /* counted opens of this path */
+	bool suffix{};              /* or of any path that ends so */
 	std::string replacement;    /* renamed over it at its open `swap_at` */
 	std::atomic_uint swap_at{};
 	std::atomic_bool cutting{}, watching{}, holding{}, released{};
@@ -68,7 +70,8 @@ extern "C" int open(const char *path, int flags, ...)
 		mode = va_arg(arguments, int);
 		va_end(arguments);
 	}
-	if (hooks.watching.load() && hooks.watched == path) {
+	if (hooks.watching.load() && (hooks.suffix ?
+	    std::string_view{path}.ends_with(hooks.watched) : hooks.watched == path)) {
 		const auto number = ++hooks.opens;
 		if (hooks.hold && number == 1) {
 			hooks.holding = true;
@@ -1483,6 +1486,129 @@ void opening_beside_vcpus()
 	std::puts("translated files opening beside lookups passed");
 }
 
+/* A pipe where a file is read must not hold the writer: an open for reading
+ * waits for the other end unless it is told not to. */
+void a_pipe_where_a_file_is_read()
+{
+	const auto key = random_key();
+	const auto directory = folder("pipe");
+	fs::create_directories(directory);
+	const auto filter = fs::path{directory} / "translated.seen";
+	const auto mark = fs::path{directory} / "translated.opened";
+	require(::mkfifo(filter.c_str(), 0600) == 0 && ::mkfifo(mark.c_str(), 0600) == 0,
+		"could not make the pipes");
+	/* A writer held in an open is let go from the other end, so that a
+	 * failure ends the test. */
+	const auto opens = [&](jit::TranslatedCodeFiles &store, const fs::path &pipe) {
+		auto opening = std::async(std::launch::async, [&store] { store.wait_open(); });
+		const bool opened = opening.wait_for(2s) == std::future_status::ready;
+		if (!opened)
+			(void)::close(::open(pipe.c_str(), O_WRONLY | O_NONBLOCK));
+		return opened;
+	};
+	{
+		auto store = jit::TranslatedCodeFiles::open(config(directory, key));
+		require(store != nullptr, "the folder could not be opened");
+		require(opens(*store, filter), "a pipe where the filter is read held the writer");
+	}
+
+	/* A segment replaced by a pipe after the folder was listed. */
+	const std::array pieces{make_piece(82)};
+	const auto filled_directory = filled("pipe-segment", key, pieces);
+	const auto replacement = fs::path{filled_directory} / "replacement";
+	require(::mkfifo(replacement.c_str(), 0600) == 0, "could not make the pipe");
+	hooks.watched = segments(filled_directory).front().string();
+	hooks.suffix = false;
+	hooks.replacement = replacement.string();
+	hooks.opens = 0;
+	hooks.swap_at = 1;
+	hooks.watching = true;
+	auto store = jit::TranslatedCodeFiles::open(config(filled_directory, key));
+	require(store != nullptr, "the folder could not be opened");
+	const bool opened = opens(*store, hooks.watched);
+	hooks.watching = false;
+	hooks.swap_at = 0;
+	hooks.replacement.clear();
+	require(opened, "a pipe where a segment is read held the writer");
+	require(!hit(*store, pieces[0]), "a pipe served a translation");
+	std::puts("translated files pipes passed");
+}
+
+/* The folder is marked before anything of it is read, so that the mark is there
+ * whatever the folder does to the run. */
+void the_folder_is_marked_before_it_is_read()
+{
+	const auto key = random_key();
+	const std::array pieces{make_piece(83)};
+	const auto directory = filled("marked", key, pieces);
+	const auto mark = fs::path{directory} / "translated.opened";
+	require(fs::exists(mark) && fs::file_size(mark) == 0, "a run that opened the folder left no mark");
+	require(fs::remove(mark), "the mark could not be taken back");
+	hooks.watched = segments(directory).front().string();
+	hooks.suffix = false;
+	hooks.replacement.clear();
+	hooks.opens = 0;
+	hooks.hold = true;
+	hooks.released = false;
+	hooks.holding = false;
+	hooks.watching = true;
+	auto store = jit::TranslatedCodeFiles::open(config(directory, key));
+	require(store != nullptr, "the folder could not be opened");
+	for (unsigned i = 0; i < 5000 && !hooks.holding; ++i)
+		::usleep(1000);
+	require(hooks.holding, "the open did not reach the file");
+	const bool marked = fs::exists(mark);
+	hooks.released = true;
+	store->wait_open();
+	hooks.watching = false;
+	hooks.hold = false;
+	require(marked, "the folder was read before it was marked");
+	std::puts("translated files mark passed");
+}
+
+/* Ending the files waits for the writer only so long: one held in a call on a
+ * file does not keep the guest from ending, and finishes with what it holds. */
+void a_writer_that_does_not_return_is_left_behind()
+{
+	const auto key = random_key();
+	const std::array pieces{make_piece(84)};
+	const auto directory = folder("stuck");
+	auto settings = config(directory, key);
+	settings.stop_bound = 200ms;
+	auto store = open_files(settings);
+	append(*store, pieces[0]);
+	hooks.watched = ".tmp";
+	hooks.suffix = true;
+	hooks.replacement.clear();
+	hooks.opens = 0;
+	hooks.hold = true;
+	hooks.released = false;
+	hooks.holding = false;
+	hooks.watching = true;
+	const auto before = std::chrono::steady_clock::now();
+	auto ending = std::async(std::launch::async, [&store] { store.reset(); });
+	const bool returned = ending.wait_for(5s) == std::future_status::ready;
+	const auto took = std::chrono::steady_clock::now() - before;
+	const bool held = hooks.holding;
+	const auto written = segments(directory).size();
+	hooks.released = true;
+	hooks.watching = false;
+	hooks.hold = false;
+	hooks.suffix = false;
+	require(held, "the writer was not held");
+	require(returned, "the end waited for a writer that could not finish");
+	require(took >= 200ms, "the end did not wait for the writer");
+	require(written == 0, "the writer finished while it was held");
+	for (unsigned i = 0; i < 5000 && segments(directory).empty(); ++i)
+		::usleep(1000);
+	require(segments(directory).size() == 1, "the writer left behind did not finish");
+	/* It ends after its last file; this process must not leave before. */
+	::usleep(200'000);
+	auto next = open_files(config(directory, key));
+	require(hit(*next, pieces[0]), "what the writer left behind held was not kept");
+	std::puts("translated files writer left behind passed");
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -1529,6 +1655,9 @@ int main(int argc, char **argv)
 		Case{"opening", &nothing_written_while_opening},
 		Case{"clock", &a_clock_that_went_back},
 		Case{"temporary", &temporaries_have_their_own_names},
+		Case{"pipe", &a_pipe_where_a_file_is_read},
+		Case{"mark", &the_folder_is_marked_before_it_is_read},
+		Case{"stuck", &a_writer_that_does_not_return_is_left_behind},
 	};
 	bool ran{};
 	for (const auto &test : cases) {

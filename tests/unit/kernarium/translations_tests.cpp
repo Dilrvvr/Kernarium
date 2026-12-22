@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "KernariumTranslations.hpp"
+#include "cpu/x86_64/jit/translated_code_files_config.hpp"
 #include "named_tests.hpp"
 #include "require.hpp"
 
@@ -10,12 +11,18 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/mman.h>
 #include <unistd.h>
+
+/* The file the JIT's writer makes is the one the request's documentation
+ * names. */
+static_assert(std::string_view {KERNARIUM_RUNTIME_TRANSLATION_OPENED_FILE} ==
+    uml::cpu::x86_64::jit::translated_files_opened_name);
 
 namespace {
 

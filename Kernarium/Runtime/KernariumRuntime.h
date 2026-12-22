@@ -25,11 +25,15 @@
  * KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR to the Android host options;
  * 70 adds settle_for_termination at the end of the table; 71 adds
  * x86_translation_directory and x86_translation_key at the end of the boot
- * request. */
+ * request, and the file a run that opened the folder leaves there. */
 #define KERNARIUM_RUNTIME_API_VERSION 71U
 
 /* The size of kernarium_runtime_boot.x86_translation_key. */
 #define KERNARIUM_RUNTIME_TRANSLATION_KEY_BYTES 32U
+
+/* The empty file a run makes in the translation folder when it opens it, before
+ * it reads anything there. */
+#define KERNARIUM_RUNTIME_TRANSLATION_OPENED_FILE "translated.opened"
 
 #if defined(__OBJC__)
 @class MTKView;
@@ -369,7 +373,10 @@ enum {
  * x86-64 JIT; both null states none. It holds no copy of the key after the
  * request is read. What is not valid (only one of the two, a folder that is not
  * an absolute path) is dropped with a line on stderr: the folder never fails a
- * boot. Restarts of the run keep what the first boot was given. */
+ * boot. Restarts of the run keep what the first boot was given. An application
+ * that counts the starts a folder may have ended removes
+ * KERNARIUM_RUNTIME_TRANSLATION_OPENED_FILE once its guest is ready, and finds
+ * it at the next start after a run that did not get there. */
 typedef struct kernarium_runtime_boot {
     uint32_t struct_size;
     uint32_t width;

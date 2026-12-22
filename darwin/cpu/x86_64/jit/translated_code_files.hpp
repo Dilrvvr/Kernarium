@@ -19,13 +19,16 @@
 
 namespace uml::cpu::x86_64::jit {
 
-/* The index of what the folder holds. */
-inline constexpr std::size_t translated_files_index_bytes = 8U * 1024U * 1024U;
+/* The index of what the folder holds: a slot of 8 bytes for each 256 bytes of
+ * the folder's limit. */
+inline constexpr std::size_t translated_files_index_bytes = translated_files_limit_bytes / 32U;
 /* All the memory the files hold for themselves: the index, the writer's
  * buffers (one being filled, two waiting, one being written), the filter and a
- * record of each file. The memory store gives up as much, so
- * translated_store_bytes stays what the budget is charged. */
-inline constexpr std::size_t translated_files_memory_bytes = 14U * 1024U * 1024U;
+ * record of each file, the last three of which do not grow with the limit. The
+ * memory store gives up as much, so translated_store_bytes stays what the
+ * budget is charged. */
+inline constexpr std::size_t translated_files_memory_bytes =
+	translated_files_index_bytes + 6U * 1024U * 1024U;
 
 struct TranslatedFilesCounts {
 	std::uint64_t segments{}; /* files in the index */
@@ -51,7 +54,9 @@ public:
 	 * read on the writer's thread: a lookup finds what it has indexed so
 	 * far. */
 	[[nodiscard]] static std::unique_ptr<TranslatedCodeFiles> open(const TranslatedFilesConfig &config) noexcept;
-	~TranslatedCodeFiles(); /* writes what is pending */
+	/* Writes what is pending, waiting at most the config's stop_bound for the
+	 * writer's thread; one that is not done by then ends by itself. */
+	~TranslatedCodeFiles();
 	TranslatedCodeFiles(const TranslatedCodeFiles &) = delete;
 	TranslatedCodeFiles &operator=(const TranslatedCodeFiles &) = delete;
 
@@ -70,8 +75,9 @@ public:
 
 private:
 	struct Impl;
-	explicit TranslatedCodeFiles(std::unique_ptr<Impl> impl) noexcept;
-	std::unique_ptr<Impl> impl_;
+	explicit TranslatedCodeFiles(std::shared_ptr<Impl> impl) noexcept;
+	/* The writer's thread holds a share too, so that it can outlive this. */
+	std::shared_ptr<Impl> impl_;
 };
 
 } // namespace uml::cpu::x86_64::jit

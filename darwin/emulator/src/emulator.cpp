@@ -64,7 +64,7 @@ namespace {
  * argument, variable or file. The first run of a handle that names one reads
  * and closes it, whatever becomes of that run, and the handle keeps the key
  * for the runs that follow a restart: by then the number may be anything's,
- * and is never used again. */
+ * and is never used again. The release of a powered-off guest ends that. */
 class CodeCacheKey final {
 public:
 	CodeCacheKey() = default;
@@ -110,6 +110,8 @@ public:
 		bzero(key_.data(), key_.size());
 		__asm__ volatile("" ::"r"(key_.data()) : "memory");
 		held_ = false;
+		/* The next session of the handle brings its own. */
+		taken_ = false;
 	}
 
 private:

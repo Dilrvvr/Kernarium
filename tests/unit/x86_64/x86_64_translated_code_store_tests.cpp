@@ -102,6 +102,13 @@ void proof_and_mode()
 	require(!store.lookup(request, page, copy, unit, placement), "a unit that cannot be placed was kept");
 	store.compiled(request, page, reads, {4, true, {}, code}, recorded);
 	require(store.lookup(request, page, copy, unit, placement), "a unit that can be placed was not kept");
+	/* One that observed no byte would be served to any page. */
+	StoreReadRecord nothing;
+	nothing.Observe(4, 7);
+	nothing.Read.reset();
+	request = {0x6020, 0, {}};
+	store.compiled(request, page, nothing, {4, true, {}, code}, recorded);
+	require(!store.lookup(request, page, copy, unit, placement), "a unit with nothing to prove was kept");
 	std::puts("translated store proof, mode and configuration passed");
 }
 

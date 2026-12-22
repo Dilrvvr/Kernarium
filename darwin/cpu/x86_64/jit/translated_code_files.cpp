@@ -316,7 +316,7 @@ TranslatedFilesConfig::~TranslatedFilesConfig()
 struct TranslatedCodeFiles::Impl {
 	const std::string directory;
 	const std::size_t limit;
-	const std::chrono::milliseconds interval;
+	const std::chrono::milliseconds interval, stop_bound;
 	const ImageIdentity image;
 	const files::Keys keys;
 
@@ -333,7 +333,7 @@ struct TranslatedCodeFiles::Impl {
 	std::array<std::unique_ptr<Pending>, maximum_queued> queue;
 	std::size_t queued{};
 	std::uint64_t flush_requested{}, flush_done{};
-	bool stop{};
+	bool stop{}, finished{};
 
 	/* Once the folder is read; nothing is written before. */
 	std::atomic_bool opened{}, closed{};
@@ -347,7 +347,7 @@ struct TranslatedCodeFiles::Impl {
 
 	Impl(const TranslatedFilesConfig &config, const ImageIdentity &identity)
 		: directory{config.directory}, limit{config.limit_bytes}, interval{config.flush_interval},
-		  image{identity}, keys{config.key, identity}
+		  stop_bound{config.stop_bound}, image{identity}, keys{config.key, identity}
 	{
 		auto *memory = ::mmap(nullptr, translated_files_index_bytes, PROT_READ | PROT_WRITE,
 			MAP_PRIVATE | MAP_ANON, -1, 0);
@@ -437,7 +437,9 @@ struct TranslatedCodeFiles::Impl {
 	 * the files kept. */
 	[[nodiscard]] bool load(const std::string &path, std::uint64_t &total, std::size_t &kept)
 	{
-		const Descriptor file{::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW)};
+		/* A pipe put here since the folder was listed would hold an open
+		 * that waits for its writer. */
+		const Descriptor file{::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)};
 		struct stat status{};
 		if (file.fd < 0 || ::fstat(file.fd, &status) != 0 || !S_ISREG(status.st_mode))
 			return true;
@@ -887,7 +889,8 @@ struct TranslatedCodeFiles::Impl {
 	void load_filter()
 	{
 		const auto path = directory + std::string{filter_name};
-		const Descriptor file{::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW)};
+		/* A pipe here would hold an open that waits for its writer. */
+		const Descriptor file{::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)};
 		struct stat status{};
 		std::array<char, 8> found;
 		if (file.fd < 0 || ::fstat(file.fd, &status) != 0 || !S_ISREG(status.st_mode) ||
@@ -933,12 +936,22 @@ struct TranslatedCodeFiles::Impl {
 			(void)::unlink(temporary.c_str());
 	}
 
+	/* Before anything of the folder is read, so that it is there whatever the
+	 * folder does to this run. */
+	void mark_opened()
+	{
+		const auto path = directory + "/" + std::string{translated_files_opened_name};
+		const Descriptor file{::open(path.c_str(),
+			O_WRONLY | O_CREAT | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW, 0600)};
+	}
+
 	/* The writer's thread: opens the folder, then writes. */
 	void run() noexcept
 	{
 		(void)::pthread_setname_np("x86-code-files");
 		(void)::pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
 		try {
+			mark_opened();
 			open_all();
 		} catch (...) {
 			/* Short of memory: what is indexed stays, and nothing is
@@ -1006,7 +1019,7 @@ struct TranslatedCodeFiles::Impl {
 	}
 };
 
-TranslatedCodeFiles::TranslatedCodeFiles(std::unique_ptr<Impl> impl) noexcept
+TranslatedCodeFiles::TranslatedCodeFiles(std::shared_ptr<Impl> impl) noexcept
 	: impl_{std::move(impl)}
 {
 }
@@ -1026,11 +1039,18 @@ std::unique_ptr<TranslatedCodeFiles> TranslatedCodeFiles::open(const TranslatedF
 	static_assert(translated_files_index_bytes + (maximum_queued + 2) * Pending::bytes + sizeof(Impl) +
 		maximum_segments * (sizeof(Segment) + path_allowance) <= translated_files_memory_bytes);
 	try {
-		auto impl = std::make_unique<Impl>(config, *image);
+		auto impl = std::make_shared<Impl>(config, *image);
 		if (impl->index == nullptr)
 			return nullptr;
 		std::unique_ptr<TranslatedCodeFiles> result{new TranslatedCodeFiles{std::move(impl)}};
-		result->impl_->writer = std::thread{[target = result->impl_.get()] { target->run(); }};
+		result->impl_->writer = std::thread{[shared = result->impl_] {
+			shared->run();
+			{
+				std::lock_guard lock{shared->mutex};
+				shared->finished = true;
+			}
+			shared->done.notify_all();
+		}};
 		return result;
 	} catch (...) {
 		return nullptr;
@@ -1041,12 +1061,21 @@ TranslatedCodeFiles::~TranslatedCodeFiles()
 {
 	if (!impl_->writer.joinable())
 		return;
+	bool ended;
 	{
-		std::lock_guard lock{impl_->mutex};
+		std::unique_lock lock{impl_->mutex};
 		impl_->stop = true;
+		impl_->wake.notify_all();
+		/* No call on a file is promised to return, and the guest's end or
+		 * restart waits here: the writer's thread is waited for at most this
+		 * long, then left to end, and to free its share, by itself. */
+		ended = impl_->done.wait_for(lock, impl_->stop_bound,
+			[this] { return impl_->finished; });
 	}
-	impl_->wake.notify_all();
-	impl_->writer.join();
+	if (ended)
+		impl_->writer.join();
+	else
+		impl_->writer.detach();
 }
 
 bool TranslatedCodeFiles::lookup(std::uint64_t hash, const StoreRequest &request, Page page,

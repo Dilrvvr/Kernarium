@@ -247,6 +247,7 @@ foreach(
         release-same-handle
         release-fresh-handle
         release-halt
+        release-code-cache-key
         release-borrowed-view
         release-running-thread
 )

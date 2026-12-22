@@ -167,6 +167,7 @@ TranslatedCodeStore::TranslatedCodeStore(const TranslatedFilesConfig *files) noe
 	constexpr auto owner_bytes = (sizeof(Impl) + segment_bytes - 1) / segment_bytes * segment_bytes;
 	static_assert(owner_bytes + (shards_count * segments_per_shard - 1) * segment_bytes <= translated_store_bytes);
 	/* The files take their memory out of the store's. */
+	static_assert(owner_bytes + translated_files_memory_bytes < translated_store_bytes);
 	constexpr auto beside_files = (translated_store_bytes - translated_files_memory_bytes - owner_bytes) /
 		segment_bytes;
 	static_assert(beside_files >= shards_count);
@@ -267,6 +268,9 @@ void TranslatedCodeStore::compiled(const StoreRequest &request, Page page,
 			return;
 		recorded[count++] = {offset, value};
 	}
+	/* With no byte to compare, any page would be served it. */
+	if (count == 0)
+		return;
 	const auto bytes = std::span{recorded.data(), count};
 	const auto size = aligned_size(sizeof(Entry) + bytes.size_bytes() +
 		emission.Sites.size_bytes() + emission.Code.size_bytes());

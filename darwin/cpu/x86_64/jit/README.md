@@ -114,7 +114,9 @@ stops at 256 MiB; once half full only a unit translated a second time is
 written, and an open removes the files that served least recently. What the
 file tier keeps in memory (index, write buffers, filter and records, 14 MiB at
 the most) comes out of the store's memory, so the funding above does not
-change. Without both options there is no file tier.
+change. The writer makes `translated.opened` in the folder before it reads
+anything there, and ending the store waits for the writer at most 10 s.
+Without both options there is no file tier.
 
 ## State at every exit
 
