@@ -20,6 +20,7 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <span>
@@ -291,8 +292,8 @@ public:
             drawn.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
             drawn.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
             function<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier")(cmd,
-                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
-                1, &drawn, 0, nullptr, 0, nullptr);
+                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1,
+                &drawn, 0, nullptr, 0, nullptr);
             VkBufferImageCopy region{};
             region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
             region.imageExtent = {side, side, 1};
@@ -437,7 +438,8 @@ private:
         check(function<PFN_vkAllocateMemory>("vkAllocateMemory")(
                   device_, &allocation, nullptr, &memory),
             "allocate image memory");
-        check(function<PFN_vkBindImageMemory>("vkBindImageMemory")(device_, result.image, memory, 0),
+        check(
+            function<PFN_vkBindImageMemory>("vkBindImageMemory")(device_, result.image, memory, 0),
             "bind image memory");
         auto view = structure<VkImageViewCreateInfo>(VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO);
         view.image = result.image;
@@ -678,9 +680,15 @@ void pastTheEnd(Device& device) {
         device.expects(Pipeline::robust, pastEnd(past), 0, {0, 0, 0, 0},
             "vertices " + std::to_string(past) + " bytes past the end");
     }
-    const Binding indices = pastEnd(16);
-    device.expects(Pipeline::robust, {0, kObject}, 0, {word(0), word(0), word(0), word(0)},
-        "indices past the end", &indices);
+    // The draws here are put together by compute shaders, which read the first
+    // index of a range that holds none at address 0. Nothing is there, and
+    // Metal's shader validation reports the load, so this draw is left to the
+    // run without it.
+    if (std::getenv("MTL_SHADER_VALIDATION") == nullptr) {
+        const Binding indices = pastEnd(16);
+        device.expects(Pipeline::robust, {0, kObject}, 0, {word(0), word(0), word(0), word(0)},
+            "indices past the end", &indices);
+    }
 }
 
 // A stride that is no multiple of the component is rounded down by the shader,
@@ -690,8 +698,16 @@ void unalignedStrides(Device& device) {
     device.expects(Pipeline::robust, {-65536, kObject + 65536, 2}, 32768, {0, 0, 0, 0},
         "a stride that rounds to nothing");
     const Binding split{-16, kObject + 16, 6};
-    device.expects(Pipeline::robust, split, 3, {0, word(0), word(1), word(2)},
-        "a stride that rounds down");
+    device.expects(
+        Pipeline::robust, split, 3, {0, word(0), word(1), word(2)}, "a stride that rounds down");
+    // Counted with the stride as given, the first element would be one far in
+    // front of the memory, where nothing is.
+    constexpr std::int64_t four = std::int64_t{1} << 32;
+    require(device.address() > static_cast<VkDeviceAddress>(four),
+        "no room in front of the memory object");
+    device.expects(Pipeline::robust, {64 - four, VkDeviceSize{four}, 6},
+        static_cast<std::uint32_t>((four - 64) / 6) + 1, {0, 0, 0, 0},
+        "a stride that rounds down, far in front");
     // Legacy attributes count the bytes of the stride.
     Device bytes(true);
     bytes.expects(Pipeline::robust, split, 2, {0, 0x10010000u, word(2), 0x10040000u},
@@ -702,8 +718,7 @@ void unalignedStrides(Device& device) {
 void beyond32Bits(Device& device) {
     Binding attribute{0, kObject};
     attribute.attribute = 0xfffffffcu;
-    device.expects(
-        Pipeline::robust, attribute, 0, {0, 0, 0, 0}, "an attribute offset near 4 GiB");
+    device.expects(Pipeline::robust, attribute, 0, {0, 0, 0, 0}, "an attribute offset near 4 GiB");
     Binding empty = pastEnd(16);
     empty.attribute = 0xfffffffcu;
     device.expects(
@@ -723,8 +738,8 @@ void beyond32Bits(Device& device) {
     require(bytes.address() > static_cast<VkDeviceAddress>(four) + 60,
         "no room in front of the memory object");
     const auto past = static_cast<std::uint32_t>((four + 60 + 5) / 6);
-    bytes.expects(Pipeline::robust, {-four - 60, VkDeviceSize{four} + 124, 6}, past,
-        {0, 0, 0, 0}, "bytes counted past 32 bits");
+    bytes.expects(Pipeline::robust, {-four - 60, VkDeviceSize{four} + 124, 6}, past, {0, 0, 0, 0},
+        "bytes counted past 32 bits");
 }
 
 void metalFetch(Device& device) {
