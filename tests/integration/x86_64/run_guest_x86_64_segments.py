@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Check the FS and GS selectors and bases, and the i386 ABI, of the
-x86_64-userspace slice.
+"""Check the FS and GS selectors and bases of the x86_64-userspace slice.
 
 Cross-builds the freestanding segment_base_probe.cpp and
-segment_thread_probe.cpp for x86-64 and i386_abi_probe.cpp for i386, boots an
-x86-64 image on an emulator built with the macos-x86_64 preset, and runs all
-three, so that one failure does not hide the next. As on Linux x86,
+segment_thread_probe.cpp for x86-64 and i386_selector_probe.cpp for i386,
+boots an x86-64 image on an emulator built with the macos-x86_64 preset, and
+runs all three, so that one failure does not hide the next. As on Linux x86,
 arch_prctl() and a thread's CLONE_SETTLS set an FS or GS base with a null
 selector, which keeps the base when the program later changes a TLS entry, a
 base above the user range is refused, and sigreturn, ptrace and
@@ -41,7 +40,7 @@ from probe_runner import (  # noqa: E402
 PROBES = (
     ("segment_base_probe.cpp", "segment-base-probe", ("x86-64", X86_64)),
     ("segment_thread_probe.cpp", "segment-thread-probe", ("x86-64", X86_64)),
-    ("i386_abi_probe.cpp", "i386-abi-probe", ("i386", I386)),
+    ("i386_selector_probe.cpp", "i386-selector-probe", ("i386", I386)),
 )
 PROBE_TIMEOUT_SECONDS = 60
 

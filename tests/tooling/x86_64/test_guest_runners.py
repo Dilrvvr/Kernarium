@@ -117,7 +117,7 @@ RUNNERS = {
         (
             ("segment_base_probe.cpp", (("segment-base-probe", X86_64),)),
             ("segment_thread_probe.cpp", (("segment-thread-probe", X86_64),)),
-            ("i386_abi_probe.cpp", (("i386-abi-probe", I386),)),
+            ("i386_selector_probe.cpp", (("i386-selector-probe", I386),)),
         ),
     ),
     "mm_shared": (

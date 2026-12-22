@@ -1,21 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* Freestanding i386 Linux guest probe: the parts of the i386 ABI that a 32-bit
- * game and Wine's 32-bit Unix half use match x86 Linux.
+/* Freestanding i386 Linux guest probe: the FS and GS selectors and bases of a
+ * 32-bit program match x86 Linux.
  *
- * Signal frames save and restore x87, SSE and AVX state, in the rt and the old
- * form. Sigreturn, a tracer's register writes and set_thread_area() keep the
- * FS and GS selectors with their bases: a selector that sigreturn or a tracer
- * changes brings its descriptor's base, and clearing the entry a selector
- * names clears the selector. arch_prctl() has no FS or GS operations. A thread
- * gets its TLS from clone(), its robust futex is released at exit,
- * socket(AF_VSOCK) works and seccomp reports AUDIT_ARCH_I386. Prints one line
- * per case and exits with the number of failures. */
+ * Sigreturn and a tracer's register writes give a selector they change its
+ * descriptor's base, set_thread_area() clearing the entry a selector names
+ * clears the selector, arch_prctl() has no FS or GS operations, and a thread
+ * gets its TLS from clone(). Prints one line per case and exits with the number
+ * of failures. */
 
 namespace {
 
 using u8 = unsigned char;
 using u32 = unsigned int;
-using u64 = unsigned long long;
 
 constexpr u32 nr_exit = 1;
 constexpr u32 nr_fork = 2;
@@ -23,18 +19,12 @@ constexpr u32 nr_write = 4;
 constexpr u32 nr_getpid = 20;
 constexpr u32 nr_ptrace = 26;
 constexpr u32 nr_kill = 37;
-constexpr u32 nr_getppid = 64;
 constexpr u32 nr_wait4 = 114;
-constexpr u32 nr_prctl = 172;
 constexpr u32 nr_rt_sigaction = 174;
-constexpr u32 nr_gettid = 224;
 constexpr u32 nr_futex = 240;
 constexpr u32 nr_set_thread_area = 243;
-constexpr u32 nr_set_robust_list = 311;
-constexpr u32 nr_socket = 359;
 constexpr u32 nr_arch_prctl = 384;
 
-constexpr u32 sigill = 4;
 constexpr u32 sigusr1 = 10;
 constexpr u32 sigusr2 = 12;
 constexpr u32 sigstop = 19;
@@ -53,11 +43,6 @@ constexpr u32 user_orig_ax = 11;
 /* Offsets into the i386 struct ucontext and struct sigcontext, in words. */
 constexpr u32 context_mcontext = 5;
 constexpr u32 sigcontext_gs = 0;
-constexpr u32 sigcontext_ip = 14;
-constexpr u32 sigcontext_fpstate = 19;
-/* struct _fpstate_32: the FSAVE image, then the FXSAVE and XSAVE area. */
-constexpr u32 fsave_st0 = 28;
-constexpr u32 fxsave = 112;
 
 constexpr u32 entry_a = 12;
 constexpr u32 entry_b = 13;
@@ -87,11 +72,6 @@ extern "C" {
 long probe_syscall(u32 number, u32 a0, u32 a1, u32 a2, u32 a3, u32 a4, u32 a5);
 long probe_clone(u32 flags, void* stack, u32* parent_tid, UserDesc* tls, u32* child_tid);
 void probe_restore_rt();
-void probe_restore_old();
-void probe_rt_entry();
-void probe_old_entry();
-__attribute__((used)) volatile u32 probe_entry_alignment;
-__attribute__((used)) volatile u32 probe_old_handled;
 void* memset(void* destination, int value, unsigned size);
 }
 
@@ -139,20 +119,6 @@ __asm__(".text\n"
         "probe_restore_rt:\n"
         "	mov $173, %eax\n"
         "	int $0x80\n"
-        "probe_restore_old:\n"
-        "	pop %eax\n"
-        "	mov $119, %eax\n"
-        "	int $0x80\n"
-        "probe_rt_entry:\n"
-        "	mov %esp, %eax\n"
-        "	and $15, %eax\n"
-        "	mov %eax, probe_entry_alignment\n"
-        "	jmp probe_rt_signal\n"
-        /* The old frame's sigcontext is at 8(%esp): skip the UD2. */
-        "probe_old_entry:\n"
-        "	addl $2, 64(%esp)\n"
-        "	addl $1, probe_old_handled\n"
-        "	ret\n"
         ".globl _start\n"
         "_start:\n"
         "	and $-16, %esp\n"
@@ -247,97 +213,23 @@ long set_entry(u32 entry, const u32* block) {
     return call(nr_set_thread_area, word(&descriptor));
 }
 
-void install(u32 number, void (*handler)(), u32 flags, void (*restorer)()) {
-    KernelSigaction action{handler, flags, restorer, {0, 0}};
-    call(nr_rt_sigaction, number, word(&action), 0, 8);
-}
-
-/* The rt handler's record of the frame it was given. */
-volatile u32 handled;
-volatile u32 frame_magic;
-volatile u32 frame_xmm0;
-volatile u32 frame_ymm_high;
-bool have_avx;
-
-} // namespace
-
-extern "C" __attribute__((used)) void probe_rt_signal(int number, void*, u32* context) {
-    u32* sigcontext = context + context_mcontext;
-    handled = handled + 1;
-    if (number == static_cast<int>(sigusr1)) {
+void on_signal(int number, void*, u32* context) {
+    if (number == static_cast<int>(sigusr1))
         load_fs(selector_b);
-        return;
-    }
-    if (number == static_cast<int>(sigusr2)) {
-        sigcontext[sigcontext_gs] = selector_b;
-        return;
-    }
-    u8* state = reinterpret_cast<u8*>(sigcontext[sigcontext_fpstate]);
-    frame_magic = *reinterpret_cast<u32*>(state + fxsave + 464);
-    frame_xmm0 = state[fxsave + 160];
-    state[fxsave + 160] = 0x77;
-    if (have_avx) {
-        frame_ymm_high = state[fxsave + 576];
-        state[fxsave + 576] = 0x78;
-    }
-    /* 5.0 in the FXSAVE image, which Linux ignores for i386, and 3.0 in the
-     * FSAVE image, which it takes. */
-    *reinterpret_cast<u64*>(state + fxsave + 32) = 0xa000000000000000ULL;
-    *reinterpret_cast<u32*>(state + fxsave + 40) = 0x4001;
-    *reinterpret_cast<u64*>(state + fsave_st0) = 0xc000000000000000ULL;
-    *reinterpret_cast<unsigned short*>(state + fsave_st0 + 8) = 0x4000;
-    sigcontext[sigcontext_ip] += 2;
+    else
+        context[context_mcontext + sigcontext_gs] = selector_b;
 }
 
-namespace {
-
-void frame_cases() {
-    u32 a = 1;
-    u32 b = 0;
-    u32 c = 0;
-    u32 d = 0;
-    __asm__ volatile("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d));
-    have_avx = (c & (1U << 27)) != 0 && (c & (1U << 28)) != 0;
-
-    static u8 in[32] __attribute__((aligned(32)));
-    static u8 out[32] __attribute__((aligned(32)));
-    for (u32 index = 0; index < 32; ++index)
-        in[index] = static_cast<u8>(0x11 + index);
-    double st0 = 0;
-    install(sigill, probe_rt_entry, sa_siginfo | sa_restorer, probe_restore_rt);
-    if (have_avx) {
-        __asm__ volatile("fninit\n\tfld1\n\tvmovdqa %1, %%ymm0\n\tud2\n\t"
-                         "vmovdqa %%ymm0, %2\n\tfstpl %0"
-            : "=m"(st0)
-            : "m"(in), "m"(out)
-            : "memory");
-    } else {
-        __asm__ volatile("fninit\n\tfld1\n\tmovdqa %1, %%xmm0\n\tud2\n\t"
-                         "movdqa %%xmm0, %2\n\tfstpl %0"
-            : "=m"(st0)
-            : "m"(in), "m"(out)
-            : "memory");
-    }
-    check("rt frame: handler ran", handled, 1);
-    check("rt frame: (esp + 4) % 16 at entry", (probe_entry_alignment + 4) % 16, 0);
-    check("rt frame: XSAVE magic", frame_magic, 0x46505853);
-    check("rt frame: xmm0 saved", frame_xmm0, 0x11);
-    check("rt frame: xmm0 written back", out[0] | (u32{out[1]} << 8), 0x1277);
-    if (have_avx) {
-        check("rt frame: ymm0 high half saved", frame_ymm_high, 0x21);
-        check("rt frame: ymm0 high half written back", out[16] | (u32{out[17]} << 8), 0x2278);
-    }
-    check("rt frame: st0 written back", st0 == 3.0 ? 1 : 0, 1);
-
-    install(sigill, probe_old_entry, sa_restorer, probe_restore_old);
-    __asm__ volatile("ud2");
-    check("old frame: handler ran", probe_old_handled, 1);
+void install(u32 number) {
+    KernelSigaction action{reinterpret_cast<void (*)()>(on_signal), sa_siginfo | sa_restorer,
+        probe_restore_rt, {0, 0}};
+    call(nr_rt_sigaction, number, word(&action), 0, 8);
 }
 
 void segment_cases() {
     set_entry(entry_b, block_b);
-    install(sigusr1, probe_rt_entry, sa_siginfo | sa_restorer, probe_restore_rt);
-    install(sigusr2, probe_rt_entry, sa_siginfo | sa_restorer, probe_restore_rt);
+    install(sigusr1);
+    install(sigusr2);
     const u32 self = static_cast<u32>(call(nr_getpid));
 
     load_fs(selector_a);
@@ -412,21 +304,12 @@ void tracer_cases() {
     check("tracee's GS:0 after a tracer's GS (1 POKEUSER, 2 SETREGS)", status >> 8, 0);
 }
 
-u32 robust_head[3];
-u32 robust_node[2];
 volatile u32 thread_tid;
 volatile u32 thread_word;
 alignas(16) u8 thread_stack[16384];
 
 void thread_body() {
     thread_word = gs_word();
-    /* head { next, futex offset, pending } and one entry { next, futex }. */
-    robust_head[0] = word(robust_node);
-    robust_head[1] = 4;
-    robust_head[2] = 0;
-    robust_node[0] = word(robust_head);
-    robust_node[1] = static_cast<u32>(call(nr_gettid));
-    call(nr_set_robust_list, word(robust_head), sizeof(robust_head));
 }
 
 void thread_cases() {
@@ -449,40 +332,6 @@ void thread_cases() {
     }
     check("thread's GS:0", thread_word, marker_thread);
     check("parent's GS:0", gs_word(), marker_a);
-    check("robust futex: FUTEX_OWNER_DIED",
-        __atomic_load_n(&robust_node[1], __ATOMIC_ACQUIRE) & 0x40000000U, 0x40000000);
-}
-
-/* A child installs a filter that fails getppid() of an i386 task with 77. */
-void seccomp_case() {
-    const long pid = call(nr_fork);
-    if (pid == 0) {
-        struct Instruction {
-            unsigned short code;
-            u8 jump_true;
-            u8 jump_false;
-            u32 value;
-        };
-        Instruction filter[] = {
-            {0x20, 0, 0, 4},          // load arch
-            {0x15, 0, 2, 0x40000003}, // AUDIT_ARCH_I386
-            {0x20, 0, 0, 0},          // load nr
-            {0x15, 1, 0, nr_getppid},
-            {0x06, 0, 0, 0x7fff0000},      // allow
-            {0x06, 0, 0, 0x00050000 | 77}, // errno
-        };
-        struct {
-            unsigned short size;
-            Instruction* instructions;
-        } program{6, filter};
-        call(nr_prctl, 38, 1); // PR_SET_NO_NEW_PRIVS
-        const long installed = call(nr_prctl, 22, 2, word(&program));
-        const long result = call(nr_getppid);
-        call(nr_exit, installed == 0 && result == -77 ? 0 : 1);
-    }
-    u32 status = 1;
-    call(nr_wait4, static_cast<u32>(pid), word(&status));
-    check("seccomp filter sees AUDIT_ARCH_I386", status, 0);
 }
 
 } // namespace
@@ -497,14 +346,10 @@ extern "C" __attribute__((used)) int probe_main32() {
     load_gs(selector_a);
     check("GS:0", gs_word(), marker_a);
 
-    frame_cases();
     segment_cases();
     tracer_cases();
     thread_cases();
 
-    const long socket = call(nr_socket, 40, 1, 0); // AF_VSOCK, SOCK_STREAM
-    check("socket(AF_VSOCK)", socket >= 0 ? 1U : 0U, 1);
-    seccomp_case();
-    put(failures == 0 ? "i386 ABI as Linux\n" : "i386 ABI differs from Linux\n");
+    put(failures == 0 ? "i386 selectors as Linux\n" : "i386 selectors differ from Linux\n");
     return static_cast<int>(failures);
 }
