@@ -121,6 +121,7 @@ struct GuestLayer: View {
                 ? ScreenReaderWords.displayHint(reader, edge: model.session.keysEdge, offersAction: action != nil) : nil,
             directTouch: reader.isOn,
             takesFocus: reader.isOn && model.displayUncovered, focusKept: reader.focusKeptOnKeyBar,
+            focusRequests: model.session.displayFocusRequests,
             actionName: action?.name)
     }
 

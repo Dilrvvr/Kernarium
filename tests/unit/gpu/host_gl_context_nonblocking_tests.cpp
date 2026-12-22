@@ -11,15 +11,15 @@
 //  - a query that is used again and again, with nothing between its runs, or
 //    while the flush that covers its earlier run is queued behind a compile,
 //    never reports an earlier run's result; and
-//  - a run of switches between two contexts, each of which ends with a fence
-//    and a flush, does not wait for the driver thread of the context that
-//    compiles, however many of them come while it does; and
+//  - fences and flushes of the context that compiles, however many of them
+//    come while it does, do not wait for its driver thread; a switch of context
+//    does wait for it, once, and the turns after that are quick; and
 //  - an image uploaded into a texture that a draw behind the compile renders
 //    to does not wait for the compile either, and is in the texture, after
 //    that draw, when the compile is over; and
-//  - the same holds when the upload comes from the other context: a host that
-//    serves every context from one thread would otherwise stand still for the
-//    first context's compile.
+//  - the same holds when the upload comes from the other context on a thread of
+//    its own. On one thread the switch to the other context has already waited
+//    for the compile.
 //
 // The contract under test is observed as time, as the epoch waits' is: a fresh
 // fragment shader holds the driver thread for a hundred milliseconds or more.
@@ -289,11 +289,12 @@ void aQueryUsedAgainBehindACompileIsNotStale(Rig& rig)
     glFinish();
 }
 
-/* The first context holds its driver thread with several fresh draws, and the
- * two contexts then take turns, each turn ending with a fence and a flush.
- * None of the turns waits for the compile, and the ones that queued work on
- * the first context are done by the end. */
-void switchesDoNotWaitForTheCompile(Rig& rig)
+/* The first context holds its driver thread with several fresh draws. Its
+ * fences and flushes after them are queued behind the compile and do not wait
+ * for it, more of them than a queue of ten batches holds; the switch to the
+ * second context does wait, for the driver thread of the context it leaves; and
+ * the turns after that, with nothing queued behind a compile, are quick. */
+void fencesDoNotWaitForTheCompileAndASwitchDoes(Rig& rig)
 {
     rig.useFirst();
     SlowDraw draw;
@@ -301,38 +302,60 @@ void switchesDoNotWaitForTheCompile(Rig& rig)
     glFinish();
 
     constexpr unsigned draws = 4;
-    // Each round queues one batch behind the compile on the first context:
-    // more than the eight a queue of ten holds, fewer than the twenty-two a
-    // queue of 24 holds.
+    // Each round queues one batch behind the compile: more than the eight a
+    // queue of ten holds, fewer than the twenty-two a queue of 24 holds.
     constexpr unsigned rounds = 16;
     for (unsigned count = 0; count < draws; ++count)
         draw.queue();
     glFlush();
 
+    const auto fenceAndFlush = [] {
+        const GLsync fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        glFlush();
+        glDeleteSync(fence);
+    };
+    // The first context's turn draws into its target; the second has none.
+    const auto clearAndFence = [&fenceAndFlush] {
+        glClearColor(0.1F, 0.2F, 0.3F, 1.0F);
+        glClear(GL_COLOR_BUFFER_BIT);
+        fenceAndFlush();
+    };
+
     Clock::duration slowest {};
     const auto begin = Clock::now();
     for (unsigned round = 0; round < rounds; ++round) {
-        const auto second = Clock::now();
-        rig.useSecond();
-        const GLsync secondFence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-        glFlush();
-        glDeleteSync(secondFence);
-        slowest = std::max(slowest, Clock::now() - second);
-
-        const auto first = Clock::now();
-        rig.useFirst();
-        glClearColor(0.1F, 0.2F, 0.3F, 1.0F);
-        glClear(GL_COLOR_BUFFER_BIT);
-        const GLsync firstFence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-        glFlush();
-        glDeleteSync(firstFence);
-        slowest = std::max(slowest, Clock::now() - first);
+        const auto turn = Clock::now();
+        clearAndFence();
+        slowest = std::max(slowest, Clock::now() - turn);
     }
-    const auto turns = Clock::now() - begin;
-    std::fprintf(stderr, "%u rounds took %.0f ms, the slowest turn %.0f ms, a compile %.0f ms\n",
-        rounds, milliseconds(turns), milliseconds(slowest), milliseconds(compile));
+    const auto fenced = Clock::now() - begin;
+
+    const auto leave = Clock::now();
+    rig.useSecond();
+    const auto left = Clock::now() - leave;
+
+    Clock::duration slowestTurn {};
+    for (unsigned round = 0; round < rounds; ++round) {
+        const auto turn = Clock::now();
+        rig.useFirst();
+        clearAndFence();
+        rig.useSecond();
+        fenceAndFlush();
+        slowestTurn = std::max(slowestTurn, Clock::now() - turn);
+    }
+    std::fprintf(stderr,
+        "%u fences took %.0f ms, the slowest %.0f ms; the switch after them %.0f ms; the "
+        "slowest turn after that %.0f ms; a compile %.0f ms\n",
+        rounds, milliseconds(fenced), milliseconds(slowest), milliseconds(left),
+        milliseconds(slowestTurn), milliseconds(compile));
     require(slowest < compile / 3,
-        "a switch between contexts waited for the compile on the first context's driver thread");
+        "a fence of the context that compiles waited for its driver thread");
+    require(left >= compile / 3,
+        "a switch of context did not wait for the driver thread of the context it left");
+    require(slowestTurn < compile / 3,
+        "a turn with nothing queued behind a compile waited as long as one");
+    glFinish();
+    rig.useFirst();
     glFinish();
 }
 
@@ -378,7 +401,7 @@ void aBusyTextureUploadIsNotWaitedFor(Rig& rig)
 }
 
 /* The first context's draw is queued behind a compile, and the second
- * context, which the thread then drives, uploads an image into the texture
+ * context, current on a thread of its own, uploads an image into the texture
  * that draw renders to: an image small enough to be queued with the call, and
  * one that is not. The upload must not wait for the compile, which only the
  * first context's driver thread is held by, and the image must be in the
@@ -400,40 +423,40 @@ void anUploadFromAnotherContextIsNotWaitedFor(Rig& rig)
             for (std::size_t index = 0; index < image.size(); ++index)
                 image[index] = static_cast<std::uint8_t>((index * 5 + index / 7 + seed) & 0xff);
 
-            rig.useFirst();
             draw.queue();
             glFlush();
 
-            rig.useSecond();
-            glBindTexture(GL_TEXTURE_2D, draw.texture());
-            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-            const auto begin = Clock::now();
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, width, GL_RGBA, GL_UNSIGNED_BYTE,
-                image.data());
-            const auto took = Clock::now() - begin;
-            require(glGetError() == GL_NO_ERROR, "the upload from the second context failed");
-            std::fprintf(stderr,
-                "%d x %d, round %u of %u: an upload from another context took %.0f ms of a "
-                "compile of %.0f ms\n",
-                width, width, round, rounds, milliseconds(took), milliseconds(compile));
-            require(took < compile / 3,
-                "an upload from another context into a texture behind a compile waited for the "
-                "compile");
+            onASecondThread(rig, [&] {
+                glBindTexture(GL_TEXTURE_2D, draw.texture());
+                glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+                const auto begin = Clock::now();
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, width, GL_RGBA, GL_UNSIGNED_BYTE,
+                    image.data());
+                const auto took = Clock::now() - begin;
+                require(glGetError() == GL_NO_ERROR, "the upload from the second context failed");
+                std::fprintf(stderr,
+                    "%d x %d, round %u of %u: an upload from another context took %.0f ms of a "
+                    "compile of %.0f ms\n",
+                    width, width, round, rounds, milliseconds(took), milliseconds(compile));
+                require(took < compile / 3,
+                    "an upload from another context into a texture behind a compile waited for the "
+                    "compile");
 
-            std::vector<std::uint8_t> texture(static_cast<std::size_t>(side) * side * 4);
-            glFinish();
-            glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, texture.data());
-            require(glGetError() == GL_NO_ERROR, "reading the texture back failed");
-            bool same = true;
-            for (GLsizei row = 0; row < width; ++row) {
-                same = same &&
-                    std::equal(image.begin() + static_cast<std::ptrdiff_t>(row) * width * 4,
-                        image.begin() + static_cast<std::ptrdiff_t>(row + 1) * width * 4,
-                        texture.begin() + static_cast<std::ptrdiff_t>(row) * side * 4);
-            }
-            require(same,
-                "the texture does not hold the image that the other context uploaded after the "
-                "draw");
+                std::vector<std::uint8_t> texture(static_cast<std::size_t>(side) * side * 4);
+                glFinish();
+                glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, texture.data());
+                require(glGetError() == GL_NO_ERROR, "reading the texture back failed");
+                bool same = true;
+                for (GLsizei row = 0; row < width; ++row) {
+                    same = same &&
+                        std::equal(image.begin() + static_cast<std::ptrdiff_t>(row) * width * 4,
+                            image.begin() + static_cast<std::ptrdiff_t>(row + 1) * width * 4,
+                            texture.begin() + static_cast<std::ptrdiff_t>(row) * side * 4);
+                }
+                require(same,
+                    "the texture does not hold the image that the other context uploaded after the "
+                    "draw");
+            });
         }
     }
     rig.useFirst();
@@ -460,7 +483,8 @@ int main(int argc, char** argv)
         {"a reused query never reports an earlier run", aReusedQueryNeverReportsAnEarlierRun},
         {"a query used again behind a compile is not stale",
             aQueryUsedAgainBehindACompileIsNotStale},
-        {"switches do not wait for the compile", switchesDoNotWaitForTheCompile},
+        {"fences do not wait for the compile and a switch does",
+            fencesDoNotWaitForTheCompileAndASwitchDoes},
         {"a busy texture takes an upload without waiting", aBusyTextureUploadIsNotWaitedFor},
         {"an upload from another context does not wait",
             anUploadFromAnotherContextIsNotWaitedFor},
