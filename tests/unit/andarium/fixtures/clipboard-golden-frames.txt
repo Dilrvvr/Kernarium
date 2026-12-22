@@ -22,7 +22,7 @@
 #    0  4  length   u32  the bytes after this field: 40 for a frame with no body, 44 or more with one; at most max-length
 #    4  1  version  u8   1
 #    5  1  kind     u8   see the kind lines
-#    6  2  flags    u16  bit 0 sensitive (CLIP), bit 1 has-html (SET, CLIP), bit 2 applied (ACK), bit 3 reconcile (CLIP,
+#    6  2  flags    u16  bit 0 sensitive (SET, CLIP), bit 1 has-html (SET, CLIP), bit 2 applied (ACK), bit 3 reconcile (CLIP,
 #                        NOTICE), bit 4 based (SET), bit 5 deferred (NOTICE), bit 6 release (CLIP); every other bit is 0
 #    8  8  epoch    u64  the connection's identity, chosen by the monitor at connect; never 0
 #   16  8  session  u64  the monitor's session; never 0
@@ -84,7 +84,7 @@ const max-body-bytes 393216
 const max-utf16 131072
 
 kind HELLO_H 1 host-to-guest flags=- body=no
-kind SET 2 host-to-guest flags=has-html,based body=yes
+kind SET 2 host-to-guest flags=sensitive,has-html,based body=yes
 kind MARK 3 host-to-guest flags=- body=no
 kind HELLO_G 17 guest-to-host flags=- body=no
 kind STATE 18 guest-to-host flags=- body=no
@@ -227,8 +227,8 @@ reject guest-kind-to-guest by=guest reason=kind: 2d 00 00 00 01 13 00 00 88 77 6
 # The applied bit (4) on a CLIP.
 reject flag-applied-on-clip by=host reason=flags: 2d 00 00 00 01 13 04 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00 00 01 00 00 00 78
 
-# The sensitive bit (1) on a SET.
-reject flag-sensitive-on-set by=guest reason=flags: 2d 00 00 00 01 02 01 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00 78
+# The applied bit (4) on a SET.
+reject flag-applied-on-set by=guest reason=flags: 2d 00 00 00 01 02 04 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00 78
 
 # The deferred bit (32) on a CLIP.
 reject flag-deferred-on-clip by=host reason=flags: 2d 00 00 00 01 13 20 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00 00 01 00 00 00 78

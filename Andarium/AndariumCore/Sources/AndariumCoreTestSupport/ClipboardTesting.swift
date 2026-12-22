@@ -58,6 +58,8 @@ public final class FakeClipboardEnvironment: ClipboardHostEnvironment {
     public var onWrite: ((ClipboardFrame.Body, ClipboardWriteOptions) -> Void)?
     /// Runs inside every content read.
     public var onContentRead: (() -> Void)?
+    /// Runs as every automatic read starts.
+    public var onAutomaticRead: (() -> Void)?
     /// Runs inside every frame the host sends.
     public var onSend: ((ClipboardFrame) -> Void)?
 
@@ -67,6 +69,11 @@ public final class FakeClipboardEnvironment: ClipboardHostEnvironment {
     public private(set) var confirmations = 0
     public private(set) var cancelledLoads = 0
     public private(set) var traces: [String] = []
+    /// The automatic reads started, each with the count it was to read, the reasons the reads stopped for and how
+    /// often iOS let a copy made elsewhere through without asking.
+    public private(set) var automaticReads: [(number: Int, count: Int)] = []
+    public private(set) var stops: [ClipboardHost.ReadStop] = []
+    public private(set) var allowedReports = 0
 
     public init() {}
 
@@ -184,6 +191,31 @@ public final class FakeClipboardEnvironment: ClipboardHostEnvironment {
         changeCount += 1
     }
 
+    public func startAutomaticRead(_ number: Int, count: Int) {
+        onAutomaticRead?()
+        automaticReads.append((number, count))
+    }
+    public func automaticReadsStopped(_ why: ClipboardHost.ReadStop) { stops.append(why) }
+    public func automaticReadAllowed() { allowedReports += 1 }
+
+    /// What the application's look finds now: the count and whether there is text.
+    public func look() -> (count: Int, hasStrings: Bool) {
+        expireIfDue()
+        if case .text = item { return (changeCount, true) }
+        return (changeCount, false)
+    }
+
+    /// What a read of `count` finds now, as the application's reader reports it: the pasteboard is not read where
+    /// its count is another one, and `gives` says whether iOS gives the text.
+    public func read(count: Int, gives: Bool = true) -> ClipboardRead {
+        let now = look()
+        guard now.count == count else { return ClipboardRead(count: now.count, hasStrings: now.hasStrings, body: nil) }
+        var body: ClipboardFrame.Body?
+        if gives, case .text(let text) = item { body = text }
+        contentReads += 1
+        return ClipboardRead(count: now.count, hasStrings: now.hasStrings, body: body)
+    }
+
     public func deliverKey(usage: UInt32, pressed: Bool) { keys.append(Key(usage: usage, pressed: pressed)) }
     public func pasteFailed() { failures += 1 }
     public func pasteConfirmed() { confirmations += 1 }
@@ -217,6 +249,8 @@ public final class FakeClipboardGuest {
     public private(set) var clip = Clip.empty
     /// What Android pasted from the bridge: every applied SET's text.
     public private(set) var appliedSets: [ClipboardFrame.Body] = []
+    /// A reason to refuse every SET with, for a test of what the host does with it.
+    public var refuseSets: ClipboardFrame.Reason?
     public private(set) var refusals: [ClipboardFrame.Reason] = []
     public private(set) var receivedKinds: [ClipboardFrame.Kind] = []
     public private(set) var connected = false
@@ -281,7 +315,8 @@ public final class FakeClipboardGuest {
                 var flags = old.flags.intersection([.reconcile])
                 flags.insert(.deferred)
                 out[index].frame = .notice(
-                    epoch: epoch, session: session, seq: old.id, reason: Self.reason(of: elig), clip: .text, flags: flags)
+                    epoch: epoch, session: session, seq: old.id, reason: Self.reason(of: elig), clip: .text,
+                    flags: flags)
                 if old.id == seq { deferred = seq }
             }
         }
@@ -467,6 +502,7 @@ public final class FakeClipboardGuest {
                 .ack(epoch: epoch, session: session, seq: seq, answering: frame.id, reason: reason, clip: clip.state),
                 pinned: false, change: false)
         }
+        if let refuseSets { return refuse(refuseSets) }
         if elig != .eligible { return refuse(Self.reason(of: elig)) }
         if !body.withinCap { return refuse(.tooLarge) }
         if frame.flags.contains(.based), frame.ref != seq, clip.state != .empty { return refuse(.newer) }
@@ -509,12 +545,29 @@ public final class ClipboardRig {
     public private(set) var codecFailures: [ClipboardProtocol.Failure] = []
 
     public init(
-        capability: Bool = true, receivesAndroidCopies: Bool = true, guest: FakeClipboardGuest = FakeClipboardGuest()
+        capability: Bool = true, receivesAndroidCopies: Bool = true, automatic: Bool = false,
+        marksSensitive: Bool = false, guest: FakeClipboardGuest = FakeClipboardGuest()
     ) {
         let env = FakeClipboardEnvironment()
         self.env = env
         self.guest = guest
-        host = ClipboardHost(capability: capability, receivesAndroidCopies: receivesAndroidCopies, environment: env)
+        host = ClipboardHost(
+            capability: capability, receivesAndroidCopies: receivesAndroidCopies, automatic: automatic,
+            marksSensitive: marksSensitive, environment: env)
+    }
+
+    /// The application's once-a-second look, and what the host sends because of it.
+    public func look() {
+        let found = env.look()
+        host.pasteboardLooked(count: found.count, hasStrings: found.hasStrings)
+        pump()
+    }
+
+    /// The application came back to the front and looked.
+    public func comeBack() {
+        host.didBecomeActive()
+        pump()
+        look()
     }
 
     /// H0a with the run's first look at the pasteboard, and H1.

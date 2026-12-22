@@ -21,8 +21,8 @@ extension ClipboardHost {
     /// press. Lifts the keys Android holds (K9) and forgets the physical ones.
     public func hardwareKeysReleased() {
         turn {
-            invalidate() // P-invalidate, so no queued key is delivered after the lift
-            liftKeys() // K9
+            invalidate()  // P-invalidate, so no queued key is delivered after the lift
+            liftKeys()  // K9
             // UIKit cancelled the presses, so no V release will come to pass up.
             vTaken = false
         }
@@ -169,11 +169,21 @@ extension ClipboardHost {
         }
     }
 
-    /// The counts whose copy is not offered: the run's baseline, the one last offered and the one the host itself
-    /// wrote. Nil until the run's first look is over, which is for the count alone.
+    /// The counts whose text a look does not ask for: the run's baseline, the one last offered and the one the host
+    /// itself wrote; while copies go by themselves, also the one read already. Nil until the run's first look is over,
+    /// which is for the count alone.
     public var settledCounts: Set<Int>? {
         guard firstLookOver || Self.offersACopyFromBeforeTheRun else { return nil }
-        return Set([offerBaseline, lastOffered, ownWriteCount].compactMap(\.self))
+        var counts = Set([offerBaseline, lastOffered, ownWriteCount].compactMap(\.self))
+        if automatic, readStop == nil {
+            // A copy is read whether or not it was offered, and one that could not go is offered.
+            if let lastOffered, lastOffered != cardFor { counts.remove(lastOffered) }
+            if let lastRead { counts.insert(lastRead) }
+            if let cardFor, cardFor != lastOffered { counts.remove(cardFor) }
+        } else if automatic, let lastDelivered {
+            counts.insert(lastDelivered)
+        }
+        return counts
     }
 
     /// The application looked at the pasteboard. The `count` that the run's first look found is the offer's baseline.
@@ -194,6 +204,8 @@ extension ClipboardHost {
     public func pasteOfferDue(count c: Int, hasStrings: Bool) -> Bool {
         turn {
             guard controlAvailable, hasStrings, settledCounts?.contains(c) == false else { return false }
+            // While copies go by themselves the control is for one that could not.
+            if automatic, readStop == nil || c == lastDelivered, c != cardFor { return false }
             lastOffered = c
             trace("O1", Int64(c))
             return true

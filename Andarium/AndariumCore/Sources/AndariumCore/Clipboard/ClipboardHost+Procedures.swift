@@ -13,6 +13,14 @@ extension ClipboardHost {
         androidSeq = report.seq
         androidState = Self.androidState(of: report.clip)
         deferred = (report.kind == .notice && report.deferredFlag) ? report.seq : nil
+        if report.kind == .notice, report.reason == .bridge {
+            // After a lost answer, Android's bridge text is the SET's: it was delivered.
+            if let sent = unanswered, sent.session == session, lastRead == nil {
+                lastRead = sent.count
+                lastDelivered = sent.count
+            }
+            unanswered = nil
+        }
         guard receivesAndroidCopies else { return }
         switch report.kind {
         case .clip:
@@ -60,6 +68,7 @@ extension ClipboardHost {
     /// P-clear: the pasteboard's items become none.
     func clear() {
         env.clearPasteboard()
+        latestLook = nil
         let c = count()
         if let own = ownWriteCount, c == own + 1 { ownWriteCount = c } else { ownWriteCount = nil }
         iosMark = ownWriteCount
@@ -99,8 +108,11 @@ extension ClipboardHost {
         // H11w: one item; a sensitive clip stays on this device and expires.
         let sensitive = staged.report.sensitive
         env.writePasteboard(body, options: sensitive ? .sensitive : .none)
+        latestLook = nil
         let c = count()
         ownWriteCount = c == cPre + 1 ? c : nil
+        // Another change fell into the write: what is there may be Android's own text, so it is not read back.
+        if ownWriteCount == nil { lastRead = c }
         iosMark = ownWriteCount
         lastWriteSensitive = sensitive
         lastWriteTime = env.now
@@ -225,17 +237,27 @@ extension ClipboardHost {
 
     // MARK: Requests
 
+    /// Whether a text from this device is marked sensitive in Android, where the release takes the mark: every one
+    /// is, as iOS does not say which copies are passwords.
+    static func isSensitive(_ body: ClipboardFrame.Body) -> Bool { true }
+
     /// P-sendSet.
     func sendSet(_ body: ClipboardFrame.Body, readCount: Int?, gesture: Gesture?, origin: Origin) {
         lastIssued += 1
         set = SetState(
             id: lastIssued, readCount: readCount, recDeadline: env.now + Limits.reconcile, gesture: gesture,
             origin: origin)
-        // A key SET is based on androidSeq; a control SET is not.
+        // A key SET is based on androidSeq, an automatic one on androidSeq when its read began; a control SET is not.
+        let base: UInt64? =
+            switch origin {
+            case .key: androidSeq
+            case .control: nil
+            case .automatic(let base): base
+            }
         env.send(
             .set(
-                epoch: epoch, session: session ?? 0, id: lastIssued, body: body,
-                basedOn: origin == .key ? androidSeq : nil))
+                epoch: epoch, session: session ?? 0, id: lastIssued, body: body, basedOn: base,
+                sensitive: marksSensitive && Self.isSensitive(body)))
         trace("P-sendSet", id: lastIssued)
     }
 
@@ -266,7 +288,7 @@ extension ClipboardHost {
         }
         // 2.
         if !newerOnPhone(snapshot) {
-            injectPaste() // K7
+            injectPaste()  // K7
             return
         }
         // 3.
@@ -313,7 +335,7 @@ extension ClipboardHost {
         if env.now < gesture.deadline, gesture.tag.epoch == epoch, gesture.tag.session == (session ?? 0),
             gesture.tag.focusGen == focusGen, guestElig == .eligible, phase == .live, capability, link == .open
         {
-            injectPaste() // K7
+            injectPaste()  // K7
         } else {
             failed()
         }

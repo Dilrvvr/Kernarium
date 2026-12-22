@@ -1,0 +1,848 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import AndariumCoreTestSupport
+import Foundation
+import Testing
+@testable import AndariumCore
+
+/// What iOS's "Paste from Other Apps" setting does with a read.
+enum PasteSetting: Sendable { case allow, ask, deny }
+
+/// The application's and iOS's side of the automatic reads: it looks while in front, and answers a read when the test
+/// says, from what the pasteboard holds then. Under Ask the question takes the front soon after the read begins.
+@MainActor
+final class AutomaticPhone {
+    let rig: ClipboardRig
+    var setting: PasteSetting
+    private(set) var inFront = true
+    private(set) var questionUp = false
+    private(set) var open: (number: Int, count: Int)?
+    private var answered = 0
+    private var allowed: Set<Int> = []
+
+    init(_ setting: PasteSetting = .allow, marksSensitive: Bool = false, up: Bool = true) {
+        rig = ClipboardRig(automatic: true, marksSensitive: marksSensitive)
+        self.setting = setting
+        if up {
+            rig.bringUp()
+            rig.wait(100)
+            rig.look()
+        }
+    }
+
+    var env: FakeClipboardEnvironment { rig.env }
+    var host: ClipboardHost { rig.host }
+    var guest: FakeClipboardGuest { rig.guest }
+    var sent: [String] { rig.guest.appliedSets.map(\.plain) }
+
+    func leave() {
+        inFront = false
+        host.willResignActive()
+        rig.pump()
+    }
+
+    func returnToFront() {
+        inFront = true
+        host.didBecomeActive()
+        rig.pump()
+        look()
+    }
+
+    /// The once-a-second look, while in front. A question iOS asks about a read it starts comes up at once.
+    func look() {
+        guard inFront else { return }
+        rig.look()
+        if setting == .ask { poll() }
+    }
+
+    /// Takes up a read that has started.
+    func poll() {
+        guard open == nil, let last = env.automaticReads.last, last.number > answered else { return }
+        open = last
+        if setting == .ask, !allowed.contains(last.count), inFront {
+            questionUp = true
+            rig.wait(50)
+            leave()
+        }
+    }
+
+    /// Answers the read that is open. With a question up, `allow` is the person's answer.
+    func finish(allow: Bool = true, activeFirst: Bool = false, after: Int64 = 2_000) {
+        guard let read = open else { return }
+        let asked = questionUp
+        if asked {
+            rig.wait(after)
+            if allow { allowed.insert(read.count) }
+        }
+        questionUp = false
+        open = nil
+        answered = read.number
+        let result = env.read(count: read.count, gives: asked ? allow : setting != .deny)
+        if asked, activeFirst { returnToFront() }
+        host.automaticReadFinished(number: read.number, read: result)
+        rig.pump()
+        if asked, !activeFirst { returnToFront() }
+        look()
+    }
+
+    /// Looks and answers reads at once until nothing more happens.
+    func settle(_ milliseconds: Int64 = 6_000) {
+        for _ in 0..<12 {
+            rig.wait(milliseconds / 12)
+            look()
+            poll()
+            finish()
+        }
+    }
+
+    /// Copies on this device and looks once.
+    func copyHere(_ text: String) {
+        env.copyElsewhere(text)
+        rig.wait(10)
+        look()
+    }
+}
+
+@MainActor
+struct ClipboardHostAutomaticTests {
+    @Test func aCopyIsReadOnceAndReachesAndroid() {
+        let p = AutomaticPhone()
+        p.env.copyElsewhere("p1")
+        p.settle()
+        #expect(p.sent == ["p1"])
+        p.settle(60_000)
+        #expect(p.env.automaticReads.count == 1)
+        #expect(p.env.contentReads == 1)
+        #expect(p.env.writes.isEmpty)
+        #expect(p.env.stops.isEmpty)
+        #expect(p.env.allowedReports == 0)
+    }
+
+    @Test func aSilentReadOfACopyFoundOnReturnShowsThatIosAllowsIt() {
+        for setting in [PasteSetting.allow, .ask] {
+            let p = AutomaticPhone(setting)
+            p.leave()
+            p.env.copyElsewhere("p1")
+            p.returnToFront()
+            p.settle()
+            #expect(p.sent == ["p1"])
+            #expect(p.env.allowedReports == (setting == .allow ? 1 : 0))
+        }
+    }
+
+    @Test func aRunThatStartsOffReadsNothing() {
+        let rig = ClipboardRig(automatic: false)
+        rig.bringUp()
+        rig.env.copyElsewhere("p1")
+        rig.look()
+        rig.wait(5_000)
+        #expect(rig.env.automaticReads.isEmpty)
+        #expect(rig.guest.appliedSets.isEmpty)
+        let without = ClipboardRig(capability: false, automatic: true)
+        #expect(!without.host.automatic)
+    }
+
+    @Test func theCopyFromBeforeTheRunStaysAndOneMadeWhileAndroidBootsGoes() {
+        let p = AutomaticPhone(up: false)
+        p.env.copyElsewhere("before")
+        p.rig.boot()
+        p.rig.activate()
+        p.rig.connect()
+        p.settle()
+        #expect(p.sent.isEmpty)
+        #expect(p.env.automaticReads.isEmpty)
+
+        let q = AutomaticPhone(up: false)
+        q.rig.boot()
+        q.guest.setEligibility(.locked)
+        q.env.copyElsewhere("while booting")
+        q.rig.activate()
+        q.rig.connect()
+        q.settle()
+        #expect(q.env.automaticReads.isEmpty)
+        q.guest.setEligibility(.eligible)
+        q.rig.pump()
+        q.settle()
+        #expect(q.sent == ["while booting"])
+    }
+
+    @Test func theCopyFromBeforeTheRunStaysWhenTheFirstLookIsLost() {
+        let p = AutomaticPhone(up: false)
+        p.env.copyElsewhere("before")
+        // The application's first look, which is off the main thread, never comes.
+        p.host.guestWillStart()
+        p.host.guestDidBoot()
+        p.rig.activate()
+        p.rig.connect()
+        p.settle()
+        #expect(p.sent.isEmpty)
+        #expect(p.env.automaticReads.isEmpty)
+    }
+
+    @Test func nothingIsReadWhileAwayUnlinkedPausedOrWithoutText() {
+        let p = AutomaticPhone()
+        p.leave()
+        p.env.copyElsewhere("away")
+        p.host.pasteboardLooked(count: p.env.changeCount, hasStrings: true)
+        p.rig.wait(3_000)
+        #expect(p.env.automaticReads.isEmpty)
+        p.returnToFront()
+        p.settle()
+        #expect(p.sent == ["away"])
+
+        p.host.linkLost()
+        p.guest.disconnect()
+        p.copyHere("unlinked")
+        #expect(p.env.automaticReads.count == 1)
+        p.rig.connect()
+        p.settle()
+        #expect(p.sent == ["away", "unlinked"])
+
+        p.host.setGuestPaused(true)
+        p.copyHere("paused")
+        #expect(p.env.automaticReads.count == 2)
+        p.host.setGuestPaused(false)
+        p.settle()
+        #expect(p.sent.last == "paused")
+
+        p.env.copyNonText()
+        p.settle()
+        #expect(p.env.automaticReads.count == 3)
+    }
+
+    @Test func androidsCopyIsNeverReadBack() {
+        let p = AutomaticPhone()
+        p.guest.copy("a1")
+        p.rig.pump()
+        p.settle()
+        #expect(p.env.text == "a1")
+        #expect(p.env.automaticReads.isEmpty)
+    }
+
+    @Test func aWriteThatAnotherChangeFellIntoIsNotReadBack() {
+        let p = AutomaticPhone()
+        p.env.onWrite = { [env = p.env] _, _ in
+            env.onWrite = nil
+            env.copyElsewhere("intruder")
+        }
+        p.guest.copy("a1")
+        p.rig.pump()
+        p.settle()
+        #expect(p.env.automaticReads.isEmpty)
+        #expect(p.sent.isEmpty)
+    }
+
+    @Test func androidsNewerCopyWinsOverAReadThatBeganBeforeIt() {
+        let p = AutomaticPhone()
+        p.copyHere("p1")
+        p.poll()
+        // Android copies while the read is out; the report is applied before the text is sent.
+        p.guest.copy("a1")
+        p.rig.pump()
+        p.finish()
+        p.settle()
+        #expect(p.guest.clip.body?.plain == "a1")
+        #expect(p.env.text == "a1")
+        #expect(p.sent.isEmpty)
+    }
+
+    @Test func aSecondCopyDuringTheReadDropsTheFirst() {
+        let p = AutomaticPhone()
+        p.copyHere("p1")
+        p.poll()
+        p.env.copyElsewhere("p2")
+        p.finish()
+        p.settle()
+        #expect(p.sent == ["p2"])
+    }
+
+    @Test func textWaitingForTheLinkIsNotSentOnceItsCopyIsGone() {
+        let p = AutomaticPhone()
+        p.copyHere("p1")
+        p.poll()
+        p.host.linkLost()
+        p.guest.disconnect()
+        p.finish()
+        p.env.copyElsewhere("p2")
+        p.rig.connect()
+        p.settle()
+        #expect(p.sent == ["p2"])
+    }
+
+    @Test func androidCopiesWhileTheQuestionIsUpAndWins() {
+        for first in [false, true] {
+            let p = AutomaticPhone(.ask)
+            p.copyHere("p1")
+            p.poll()
+            #expect(p.questionUp)
+            p.guest.copy("a1")
+            p.rig.pump()
+            p.finish(allow: true, activeFirst: first)
+            p.settle()
+            #expect(p.guest.clip.body?.plain == "a1")
+            #expect(p.env.text == "a1")
+            #expect(p.sent.isEmpty)
+            #expect(p.env.stops == [.asked])
+        }
+    }
+
+    @Test func theQuestionAnsweredYesSendsThatCopyAndEndsTheReads() {
+        for first in [false, true] {
+            let p = AutomaticPhone(.ask)
+            p.copyHere("p1")
+            p.poll()
+            p.finish(allow: true, activeFirst: first)
+            p.settle()
+            #expect(p.sent == ["p1"])
+            #expect(p.env.stops == [.asked])
+            #expect(p.env.allowedReports == 0)
+            // The next copy is the Paste control's; Android's copies still arrive.
+            p.env.copyElsewhere("p2")
+            p.settle()
+            #expect(p.env.automaticReads.count == 1)
+            #expect(p.host.pasteOfferDue())
+            p.guest.copy("a1")
+            p.rig.pump()
+            p.settle()
+            #expect(p.env.text == "a1")
+        }
+    }
+
+    @Test func aRefusalEndsTheReadsAndOffersNothingForThatCopy() {
+        let p = AutomaticPhone(.ask)
+        p.copyHere("p1")
+        p.poll()
+        p.finish(allow: false)
+        p.settle()
+        #expect(p.env.stops == [.refused])
+        #expect(p.sent.isEmpty)
+        #expect(!p.host.pasteOfferDue())
+        p.guest.copy("a1")
+        p.rig.pump()
+        p.settle()
+        #expect(p.env.text == "a1")
+        #expect(p.env.automaticReads.count == 1)
+    }
+
+    @Test func aQuestionIsToldFromAReadThatOnlyLostTheFront() {
+        let limits = [
+            (took: Int64(300), after: Int64?(500), background: false, asked: true),
+            (took: 299, after: 500, background: false, asked: false),
+            (took: 2_000, after: 501, background: false, asked: false),
+            (took: 2_000, after: nil, background: false, asked: false),
+            (took: 2_000, after: 100, background: true, asked: false),
+        ]
+        for row in limits {
+            #expect(
+                ClipboardHost.iOSAsked(took: row.took, resignedAfter: row.after, background: row.background)
+                    == row.asked)
+        }
+    }
+
+    @Test func aReadThatLostTheFrontLateOrInTheBackgroundStopsNothing() {
+        for background in [false, true] {
+            let p = AutomaticPhone()
+            p.copyHere("p1")
+            p.poll()
+            p.rig.wait(background ? 100 : 900)
+            p.leave()
+            if background { p.host.didEnterBackground() }
+            p.rig.wait(2_000)
+            p.finish()
+            p.returnToFront()
+            p.settle()
+            #expect(p.env.stops.isEmpty)
+            #expect(p.sent == ["p1"])
+        }
+    }
+
+    @Test func aReadThatEndsEmptyAfterALossOfFrontIsReadAgain() {
+        let p = AutomaticPhone(.deny)
+        p.copyHere("p1")
+        p.poll()
+        p.rig.wait(900)
+        p.leave()
+        p.finish()
+        p.setting = .allow
+        p.returnToFront()
+        p.settle()
+        #expect(p.sent == ["p1"])
+        #expect(p.env.stops.isEmpty)
+    }
+
+    @Test func denyNeedsTwoLooksAtAFreshCopy() {
+        let p = AutomaticPhone(.deny)
+        p.copyHere("p1")
+        p.poll()
+        p.finish()
+        #expect(p.env.stops.isEmpty)
+        #expect(p.env.automaticReads.count == 1)
+        p.settle()
+        #expect(p.env.stops == [.denied])
+        #expect(p.env.automaticReads.count == 2)
+        #expect(p.host.pasteOfferDue())
+        #expect(p.sent.isEmpty)
+    }
+
+    @Test func comingBackFromSettingsReadsTheCopyAgain() {
+        let p = AutomaticPhone(.deny)
+        p.copyHere("p1")
+        p.settle()
+        #expect(p.env.stops == [.denied])
+        p.leave()
+        p.setting = .allow
+        p.returnToFront()
+        #expect(p.env.automaticReads.count == 2)
+        p.host.resumeAutomaticReads()
+        p.settle()
+        #expect(p.sent == ["p1"])
+        #expect(p.host.readStop == nil)
+    }
+
+    @Test func aCopyThatWentIsNotReadAgainAfterSettings() {
+        let p = AutomaticPhone()
+        p.copyHere("p1")
+        p.settle()
+        p.setting = .deny
+        p.copyHere("p2")
+        p.settle()
+        #expect(p.env.stops == [.denied])
+        p.env.copyElsewhere("p3")
+        p.rig.wait(10)
+        p.look()
+        let reads = p.env.automaticReads.count
+        p.host.resumeAutomaticReads()
+        p.setting = .allow
+        p.settle()
+        #expect(p.env.automaticReads.count == reads + 1)
+        #expect(p.sent == ["p1", "p3"])
+    }
+
+    @Test func theCopyAllowedOnceIsNotSentAgainAfterSettings() {
+        let p = AutomaticPhone(.ask)
+        p.copyHere("p1")
+        p.poll()
+        p.finish()
+        #expect(p.env.stops == [.asked])
+        p.leave()
+        p.returnToFront()
+        p.host.resumeAutomaticReads()
+        p.setting = .allow
+        p.settle()
+        #expect(p.sent == ["p1"])
+        #expect(p.env.automaticReads.count == 1)
+    }
+
+    @Test func anOldCopyThatReadsNilSaysNothingOfTheSetting() {
+        let p = AutomaticPhone(.deny)
+        p.leave()
+        p.env.tick(700_000)
+        p.env.copyElsewhere("p1")
+        p.returnToFront()
+        p.settle()
+        #expect(p.env.stops.isEmpty)
+        #expect(p.env.automaticReads.count == 1)
+        #expect(p.host.pasteOfferDue())
+    }
+
+    @Test func anEmptyAnswerThatTookLongSaysNothingOfTheSetting() {
+        let p = AutomaticPhone(.deny)
+        p.copyHere("p1")
+        p.poll()
+        p.rig.wait(1_000)
+        p.finish()
+        p.settle()
+        #expect(p.env.stops.isEmpty)
+        #expect(p.env.automaticReads.count == 1)
+        #expect(p.host.pasteOfferDue())
+    }
+
+    @Test func aCopyOverTheLimitSaysItFailedAndIsNotSent() {
+        let p = AutomaticPhone()
+        p.copyHere(String(repeating: "x", count: ClipboardProtocol.maximumUTF16 + 1))
+        p.settle()
+        #expect(p.sent.isEmpty)
+        #expect(p.env.failures == 1)
+        #expect(p.env.automaticReads.count == 1)
+        #expect(!p.host.pasteOfferDue())
+    }
+
+    @Test func theCardOffersOnlyACopyThatCouldNotGo() {
+        let p = AutomaticPhone()
+        p.copyHere("p1")
+        #expect(!p.host.pasteOfferDue())
+        p.settle()
+        #expect(!p.host.pasteOfferDue())
+        // Nor is one that waits to go.
+        p.host.setGuestPaused(true)
+        p.copyHere("waits")
+        #expect(!p.host.pasteOfferDue())
+        p.host.setGuestPaused(false)
+        p.settle()
+
+        // Android refuses it for good, so the card has it once.
+        p.guest.refuseSets = .ineligible
+        p.copyHere("p2")
+        p.settle()
+        #expect(p.env.automaticReads.count == 3)
+        #expect(p.host.pasteOfferDue())
+        #expect(!p.host.pasteOfferDue())
+        #expect(p.sent == ["p1", "waits"])
+    }
+
+    @Test func aRefusalForALockedAndroidReadsTheCopyAgainOnce() {
+        let p = AutomaticPhone()
+        p.copyHere("p1")
+        p.poll()
+        p.guest.refuseSets = .locked
+        p.finish()
+        #expect(p.sent.isEmpty)
+        #expect(p.env.automaticReads.count == 2)
+        p.guest.refuseSets = nil
+        p.settle()
+        #expect(p.sent == ["p1"])
+    }
+
+    @Test func aLostAnswerDoesNotRepeatTheCopy() {
+        let p = AutomaticPhone()
+        p.copyHere("p1")
+        p.poll()
+        guard let open = p.open else {
+            Issue.record("no read")
+            return
+        }
+        p.host.automaticReadFinished(number: open.number, read: p.env.read(count: open.count))
+        // Android applies it; the answer is lost with the link.
+        for frame in p.env.drainSent() { p.guest.receive(frame) }
+        p.host.linkLost()
+        p.guest.disconnect()
+        p.rig.connect()
+        p.settle()
+        #expect(p.sent == ["p1"])
+        #expect(p.env.automaticReads.count == 1)
+    }
+
+    @Test func aTextLostWithTheLinkBeforeAndroidHadItIsSentAgain() {
+        let p = AutomaticPhone()
+        p.copyHere("p1")
+        p.poll()
+        guard let open = p.open else {
+            Issue.record("no read")
+            return
+        }
+        p.host.automaticReadFinished(number: open.number, read: p.env.read(count: open.count))
+        _ = p.env.drainSent()
+        p.host.linkLost()
+        p.guest.disconnect()
+        p.rig.connect()
+        p.settle()
+        #expect(p.sent == ["p1"])
+        #expect(p.env.automaticReads.count == 2)
+    }
+
+    @Test func aReadOutlivesALostConnectionInTheSameSession() {
+        let p = AutomaticPhone()
+        p.copyHere("p1")
+        p.poll()
+        p.host.linkLost()
+        p.guest.disconnect()
+        p.finish()
+        #expect(p.sent.isEmpty)
+        p.rig.connect()
+        p.settle()
+        #expect(p.sent == ["p1"])
+        #expect(p.env.automaticReads.count == 1)
+    }
+
+    @Test func aReadFromAnOlderSessionIsNotSentIntoTheNewOne() {
+        let p = AutomaticPhone()
+        p.copyHere("p1")
+        p.poll()
+        p.host.linkLost()
+        p.guest.disconnect()
+        p.guest.restartMonitor()
+        p.finish()
+        p.rig.connect()
+        p.settle()
+        // The copy is read again, against what the new session has.
+        #expect(p.sent == ["p1"])
+        #expect(p.env.automaticReads.count == 2)
+    }
+
+    @Test func aRestartOfAndroidDropsWhatWasRead() {
+        let p = AutomaticPhone()
+        p.copyHere("p1")
+        p.poll()
+        p.host.guestDidStop()
+        p.guest.restartMonitor()
+        p.finish()
+        // The answer to a read of the old Android is not kept.
+        #expect(p.host.automaticText == nil)
+        #expect(p.sent.isEmpty)
+        #expect(p.env.automaticReads.count == 1)
+
+        let held = AutomaticPhone()
+        held.copyHere("p1")
+        held.poll()
+        held.host.linkLost()
+        held.guest.disconnect()
+        held.finish()
+        #expect(held.host.automaticText != nil)
+        held.host.guestDidStop()
+        #expect(held.host.automaticText == nil)
+    }
+
+    @Test func anOutstandingReadIsNeverDoubled() {
+        let p = AutomaticPhone()
+        p.copyHere("p1")
+        p.poll()
+        p.host.guestDidStop()
+        p.guest.restartMonitor()
+        p.rig.boot()
+        p.rig.connect()
+        p.copyHere("p2")
+        // The first read's answer is still to come.
+        #expect(p.env.automaticReads.count == 1)
+        p.finish()
+        p.settle()
+        #expect(p.env.automaticReads.count == 2)
+        #expect(p.sent == ["p2"])
+    }
+
+    @Test func textIsMarkedSensitiveOnlyWhereTheReleaseTakesTheMark() {
+        for marks in [false, true] {
+            let p = AutomaticPhone(marksSensitive: marks)
+            var flags: [ClipboardFrame.Flags] = []
+            p.env.onSend = { if $0.kind == .set { flags.append($0.flags) } }
+            p.copyHere("p1")
+            p.settle()
+            #expect(flags.count == 1)
+            #expect(flags.first?.contains(.sensitive) == marks)
+            #expect(flags.first?.contains(.based) == true)
+        }
+    }
+
+    // MARK: Random runs
+
+    private struct Random {
+        var state: UInt64
+        mutating func below(_ n: Int) -> Int {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var v = state
+            v = (v ^ (v >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            v = (v ^ (v >> 27)) &* 0x94D0_49BB_1331_11EB
+            return Int((v ^ (v >> 31)) % UInt64(n))
+        }
+    }
+
+    /// Copies one after another with everything up: whatever is in flight, the last copy is on both sides at rest,
+    /// nothing is sent twice and Android never gets its own text back.
+    private func calm(seed: UInt64) -> String? {
+        var g = Random(state: seed)
+        let p = AutomaticPhone()
+        var n = 0
+        var last = ""
+        for _ in 0..<30 {
+            switch g.below(12) {
+            case 0, 1, 2:
+                n += 1
+                last = "p\(n)"
+                p.env.copyElsewhere(last)
+            case 3, 4, 5:
+                n += 1
+                last = "a\(n)"
+                p.guest.copy(last)
+                p.rig.pump()
+            case 6, 7:
+                p.finish()
+            case 8:
+                p.rig.wait(Int64(g.below(900)))
+            case 9:
+                // The person looks away and back, or iOS does while a read is out.
+                p.leave()
+                if g.below(2) == 0 {
+                    n += 1
+                    last = "a\(n)"
+                    p.guest.copy(last)
+                    p.rig.pump()
+                }
+                if g.below(3) == 0 { p.finish() }
+                p.rig.wait(Int64(g.below(900)))
+                p.returnToFront()
+            case 10:
+                if g.below(2) == 0 {
+                    p.host.linkLost()
+                    p.guest.disconnect()
+                    if g.below(3) == 0 { p.finish() }
+                    p.rig.connect()
+                }
+            default:
+                p.rig.pump()
+            }
+            p.env.tick(40)
+            p.host.advance()
+            p.rig.pump()
+            p.look()
+            p.poll()
+        }
+        p.settle()
+        p.settle()
+        if p.host.readStop != nil { return nil }
+        let applied = p.sent
+        if applied.contains(where: { $0.hasPrefix("a") }) { return "Android got its own text back: \(applied)" }
+        if Set(applied).count != applied.count { return "sent twice: \(applied)" }
+        if !last.isEmpty, p.env.text != last || p.guest.clip.body?.plain != last {
+            return "last \(last), here \(p.env.text ?? "-"), Android \(p.guest.clip.body?.plain ?? "-")"
+        }
+        return nil
+    }
+
+    /// Boot, lock, restart, lost links, overlapping copies and held answers, under each setting.
+    private func random(seed: UInt64, setting: PasteSetting) -> String? {
+        var g = Random(state: seed)
+        let p = AutomaticPhone(setting)
+        let env = p.env
+        let host = p.host
+        let guest = p.guest
+        var broken: String?
+        env.onWrite = { [weak host] _, _ in
+            if let host, host.phase != .live { broken = "a write while \(host.phase)" }
+        }
+        env.onAutomaticRead = { [weak host, weak p] in
+            guard let host, let p else { return }
+            if host.phase != .live || host.guestElig != .eligible || host.link != .open {
+                broken = "a read while \(host.phase) \(host.guestElig)"
+            }
+            if p.open != nil { broken = "two reads outstanding" }
+            if host.readStop != nil { broken = "a read after the stop" }
+        }
+        var n = 0
+        var last = ""
+        var lastAtRest = false
+        func atRest() -> Bool {
+            host.phase == .live && host.link == .open && host.guestElig == .eligible && guest.elig == .eligible
+                && !host.automaticBusy && host.set == nil && host.pendingWrite == nil && host.held == nil
+                && !host.guestPaused && host.readStop == nil
+        }
+        for _ in 0..<120 {
+            switch g.below(24) {
+            case 0, 1, 2:
+                n += 1
+                lastAtRest = atRest()
+                last = "p\(n)"
+                env.copyElsewhere(last)
+            case 3, 4, 5:
+                n += 1
+                if guest.elig == .eligible { lastAtRest = atRest() }
+                guest.copy("a\(n)", sensitive: g.below(4) == 0)
+                if guest.elig == .eligible { last = "a\(n)" }
+                if g.below(2) == 0 { p.rig.pump() }
+            case 6:
+                if g.below(2) == 0 {
+                    env.copyNonText()
+                } else {
+                    env.clearElsewhere()
+                }
+            case 7:
+                if g.below(2) == 0 {
+                    guest.copyOther()
+                } else {
+                    guest.clearClip()
+                }
+                p.rig.pump()
+            case 8, 9:
+                guest.setEligibility([.locked, .setup, .eligible, .eligible][g.below(4)])
+                p.rig.pump()
+            case 10:
+                guest.startUserSwitch()
+                p.rig.pump()
+                host.linkLost()
+                guest.disconnect()
+            case 11:
+                guest.restartMonitor()
+                host.linkLost()
+            case 12:
+                host.linkLost()
+                guest.disconnect()
+            case 13, 14:
+                if host.link == .backoff {
+                    if guest.elig == .switching { guest.finishUserSwitch() }
+                    p.rig.connect()
+                }
+            case 15:
+                if !p.questionUp {
+                    p.leave()
+                    if g.below(2) == 0 { host.didEnterBackground() }
+                }
+            case 16, 17:
+                if !p.questionUp { p.returnToFront() }
+            case 18:
+                guest.holdEchoes.toggle()
+                if !guest.holdEchoes { p.rig.releaseEchoes() }
+            case 19, 20:
+                p.finish(allow: g.below(2) == 0, activeFirst: g.below(2) == 0)
+            case 21:
+                p.rig.wait(Int64(g.below(2_500)))
+            case 22:
+                if !p.questionUp { host.setGuestPaused(g.below(2) == 0) }
+            default:
+                p.rig.pump()
+            }
+            env.tick(40)
+            host.advance()
+            p.look()
+            p.poll()
+        }
+        // Rest.
+        host.setGuestPaused(false)
+        guest.holdEchoes = false
+        p.rig.releaseEchoes()
+        p.finish()
+        if guest.elig == .switching { guest.finishUserSwitch() }
+        guest.setEligibility(.eligible)
+        p.rig.pump()
+        if host.link != .open { p.rig.wait(40_000) }
+        if host.link == .backoff { p.rig.connect() }
+        p.returnToFront()
+        p.settle(20_000)
+        p.settle(20_000)
+        if let broken { return broken }
+        if host.set != nil || host.automaticRead != nil || host.automaticText != nil || host.held != nil {
+            return "something is open at rest"
+        }
+        if host.link != .open || host.phase != .live { return "not up at rest" }
+        let applied = p.sent
+        if applied.contains(where: { $0.hasPrefix("a") }) { return "Android got its own text back: \(applied)" }
+        if Set(applied).count != applied.count { return "sent twice: \(applied)" }
+        if setting != .allow, env.stops.count > 1 { return "\(env.stops.count) notices" }
+        // A long simulated read with an unrelated loss of the front counts as iOS asking: the reads then stop.
+        if setting == .allow, !env.stops.isEmpty { return nil }
+        // The two sides agree when both hold text that may cross.
+        if setting == .allow, case .text(let body) = env.item, guest.clip.state == .text, guest.clipMadeEligible,
+            !guest.clip.sensitive
+        {
+            if body.plain != guest.clip.body?.plain, host.seenCount != host.offerBaseline {
+                return "at rest: here \(body.plain), Android \(guest.clip.body?.plain ?? "-"), last \(last)"
+            }
+            if body.plain != last, lastAtRest { return "the last copy, made at rest, lost: \(body.plain), \(last)" }
+        }
+        return nil
+    }
+
+    @Test func calmRunsEndWithTheLastCopyOnBothSides() {
+        var failures: [String] = []
+        for seed in UInt64(1)...600 {
+            if let bad = calm(seed: seed) { failures.append("\(seed): \(bad)") }
+        }
+        #expect(failures.isEmpty, "\(failures.count) runs, first \(failures.prefix(3))")
+    }
+
+    @Test(arguments: [PasteSetting.allow, .ask, .deny])
+    func randomRunsKeepTheRules(setting: PasteSetting) {
+        var failures: [String] = []
+        for seed in UInt64(1)...400 {
+            if let bad = random(seed: seed, setting: setting) { failures.append("\(seed): \(bad)") }
+        }
+        #expect(failures.isEmpty, "\(failures.count) runs, first \(failures.prefix(3))")
+    }
+}

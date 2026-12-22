@@ -36,15 +36,32 @@ public struct ClipboardWriteOptions: Equatable, Sendable {
     public static let none = ClipboardWriteOptions(localOnly: false, expiresAfterMilliseconds: nil)
 }
 
+/// What an automatic read found (`startAutomaticRead`).
+public struct ClipboardRead: Equatable, Sendable {
+    /// The pasteboard's change count after the read, or the other count found where it was to be read.
+    public var count: Int
+    /// Whether the pasteboard holds text.
+    public var hasStrings: Bool
+    /// The text, or nil when iOS gave none or the pasteboard had another count.
+    public var body: ClipboardFrame.Body?
+
+    public init(count: Int, hasStrings: Bool, body: ClipboardFrame.Body?) {
+        self.count = count
+        self.hasStrings = hasStrings
+        self.body = body
+    }
+}
+
 /// What the host table (`ClipboardHost`) does to the world. Every call is on
 /// the main thread. The pasteboard's metadata (`pasteboardCount`,
 /// `pasteboardHasItems`, `pasteboardHasStrings`) is read by a run that writes
 /// Android's copies only: a read ends when the system's pasteboard service
-/// answers and has no other bound, and what the offer needs comes from the
-/// application's own look (`ClipboardHost.pasteOfferDue`).
-/// `readPasteboardText` is a content read and is called only inside the Cmd-V
-/// chord (K5). Nothing here writes to the pasteboard while the app is
-/// away: the table calls `writePasteboard` only in phase Live.
+/// answers and has no other bound, and what the offer and the automatic reads
+/// need comes from the application's own look (`ClipboardHost.pasteOfferDue`,
+/// `pasteboardLooked`). The content is read by `readPasteboardText`, inside the
+/// Cmd-V chord (K5) alone, and by `startAutomaticRead`, off the main thread.
+/// Nothing here writes to the pasteboard while the app is away: the table calls
+/// `writePasteboard` only in phase Live.
 @MainActor
 public protocol ClipboardHostEnvironment: AnyObject {
     /// Milliseconds on a monotonic clock.
@@ -72,6 +89,15 @@ public protocol ClipboardHostEnvironment: AnyObject {
     func writePasteboard(_ body: ClipboardFrame.Body, options: ClipboardWriteOptions)
     /// Sets the pasteboard's items to none.
     func clearPasteboard()
+
+    // Copies that go by themselves.
+    /// Reads the pasteboard's text off the main thread, if it still has `count`, for `automaticReadFinished`. iOS may
+    /// ask the person first: the read waits for their answer, however long that takes.
+    func startAutomaticRead(_ number: Int, count: Int)
+    /// This run reads no more copies by itself (`ClipboardHost.ReadStop`).
+    func automaticReadsStopped(_ why: ClipboardHost.ReadStop)
+    /// A read gave a copy made elsewhere without iOS asking the person: iOS allows the reads.
+    func automaticReadAllowed()
 
     // The guest's keys, delivered in order (`GuestHardwareSink.hardwareKey`).
     func deliverKey(usage: UInt32, pressed: Bool)

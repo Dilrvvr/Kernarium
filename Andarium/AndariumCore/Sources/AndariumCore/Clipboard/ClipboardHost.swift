@@ -10,11 +10,11 @@ import Foundation
 /// milliseconds, and `nextWake` says when to call `advance` again. A row's id
 /// is in a comment beside its code.
 ///
-/// The pasteboard's content is read only in `paste()` (K5) and arrives from
-/// the Paste control only through `pasteControlLoaded` (C1b): no frame,
-/// reconnect, activation or timer reads it. The pasteboard is written only in
-/// phase Live (H11a). The debug trace carries row ids, kinds, ids and counts,
-/// never content.
+/// The pasteboard's content is read in `paste()` (K5), arrives from the Paste
+/// control through `pasteControlLoaded` (C1b) and, in a run that started with
+/// the switch on, is read once for each new copy (A1): nothing else reads it.
+/// The pasteboard is written only in phase Live (H11a). The debug trace carries
+/// row ids, kinds, ids and counts, never content.
 ///
 /// Every public event first runs the deadlines that are due, then its row,
 /// then the deadlines and the pasteboard coalescer again, so a timer that
@@ -94,7 +94,10 @@ public final class ClipboardHost {
     enum Origin: Equatable {
         case key
         case control(tapNo: Int)
+        /// A copy that goes by itself; `base` is `androidSeq` when its read began.
+        case automatic(base: UInt64)
         var isControl: Bool { if case .control = self { return true } else { return false } }
+        var isAutomatic: Bool { if case .automatic = self { return true } else { return false } }
     }
 
     struct SetState: Equatable {
@@ -170,6 +173,35 @@ public final class ClipboardHost {
     /// place in the order: its text is dropped on arrival and nothing is staged, written or cleared. The device's own
     /// text still goes to Android.
     public let receivesAndroidCopies: Bool
+
+    /// Whether a copy made on this device is read and sent by itself, fixed when the run starts.
+    public let automatic: Bool
+
+    /// Whether the release marks as sensitive a SET that says so, fixed when the run starts.
+    public let marksSensitive: Bool
+
+    // Copies that go by themselves (A0 to A5).
+    /// Why this run reads no more, or nil while it does.
+    public internal(set) var readStop: ReadStop?
+    var latestLook: Look?
+    var automaticRead: AutomaticRead?
+    var automaticText: AutomaticText?
+    /// The one read outstanding, whatever became of what asked for it.
+    var readerBusy = false
+    var readNumber = 0
+    /// The count last read by itself, and the one whose text Android last took.
+    var lastRead: Int?
+    var lastDelivered: Int?
+    /// A SET that a lost connection left without an answer.
+    var unanswered: (count: Int, session: UInt64?)?
+    var secondLook: (count: Int, due: Int64)?
+    /// The copy that the control offers although copies go by themselves.
+    var cardFor: Int?
+    var seenCount = Int.min
+    var seenTime: Int64 = 0
+    var changedAfter: Int64 = 0
+    var cameBack = false
+    var madeElsewhere: Int?
 
     // Link.
     var link = Link.off
@@ -252,9 +284,14 @@ public final class ClipboardHost {
     /// focusGen than their tags (I6(a)); stays 0.
     var staleDeliveries = 0
 
-    public init(capability: Bool, receivesAndroidCopies: Bool, environment: any ClipboardHostEnvironment) {
+    public init(
+        capability: Bool, receivesAndroidCopies: Bool, automatic: Bool = false, marksSensitive: Bool = false,
+        environment: any ClipboardHostEnvironment
+    ) {
         self.capability = capability
         self.receivesAndroidCopies = receivesAndroidCopies
+        self.automatic = automatic && capability
+        self.marksSensitive = marksSensitive
         env = environment
     }
 
@@ -317,6 +354,11 @@ public final class ClipboardHost {
             times.append(env.now + max(0, pending.time + Limits.sensitive - env.continuousNow))
         }
         if pendingWrite != nil { times.append((lastWriteTime ?? Int64.min / 2) + Limits.writeSpacing) }
+        if let secondLook, latestLook != nil, phase == .live, link == .open, guestElig == .eligible, !guestPaused,
+            !automaticBusy, set == nil, readStop == nil
+        {
+            times.append(secondLook.due)
+        }
         return times.min()
     }
 
@@ -408,7 +450,8 @@ public final class ClipboardHost {
             self.pending = nil
             return true
         }
-        return coalescerTick()
+        if coalescerTick() { return true }
+        return automaticTick()
     }
 
     /// The guest is paused or resumed. A paused guest keeps its connection: the
@@ -461,6 +504,12 @@ public final class ClipboardHost {
     /// a restart inside the run.
     public func guestWillStart() {
         turn {
+            // The run's first count, which no read of its own takes: the copy from before the run is not sent.
+            if automatic, !firstLookOver, !Self.offersACopyFromBeforeTheRun {
+                firstLookOver = true
+                offerBaseline = count()
+                note(offerBaseline ?? 0)
+            }
             // S = On and baseCount is not a count.
             guard capability, baseCount.count == nil else { return }
             takeBaseCount()
@@ -484,7 +533,14 @@ public final class ClipboardHost {
         settling {
             trace("H5")
             if link != .off || connecting { env.closeLink() }
-            invalidate() // P-invalidate; K9 has nothing more here
+            invalidate()  // P-invalidate; K9 has nothing more here
+            dropAutomatic()
+            unanswered = nil
+            if let text = automaticText { undelivered(text.count) }
+            automaticText = nil
+            automaticRead = nil
+            latestLook = nil
+            secondLook = nil
             if set?.origin.isControl == true { failed() }
             if waitingTap != nil { failed() }
             if loading != nil {
@@ -570,8 +626,9 @@ public final class ClipboardHost {
     /// gone held; the ordering state and `baseCount` stay.
     func reset() {
         env.closeLink()
-        invalidate() // P-invalidate; K9 has nothing more here
+        invalidate()  // P-invalidate; K9 has nothing more here
         if set?.origin.isControl == true { failed() }
+        dropAutomatic()
         set = nil
         injecting = nil
         if waitingTap != nil {
@@ -707,7 +764,7 @@ public final class ClipboardHost {
         lastEligGen = frame.ref
         guestElig = Self.eligibility(of: frame.elig)
         if guestElig != .eligible {
-            invalidate() // P-invalidate
+            invalidate()  // P-invalidate
             // K9: nothing more; a key Android holds stays down until its physical release, and cmd is kept.
             if waitingTap != nil {
                 failed()
@@ -780,12 +837,13 @@ public final class ClipboardHost {
                 pendingWrite = nil
                 changedAway = false
             }
+            if origin.isAutomatic { lastDelivered = current.readCount }
             applyHeld()
             set = nil
-            if origin.isControl { confirmed() } // C3 (applied)
+            if origin.isControl { confirmed() }  // C3 (applied)
             if let gesture {
                 injecting = gesture
-                inject() // H12b
+                inject()  // H12b
             } else {
                 flush()
                 startTap()
@@ -796,16 +854,26 @@ public final class ClipboardHost {
             applyHeld()
             set = nil
             injecting = gesture
-            inject() // H12b
+            inject()  // H12b
         } else {
             // H13.
             trace("H13", id: frame.ref)
             if gesture != nil { failed() }
-            if origin.isControl { failed() } // C3 (refused)
+            if origin.isControl { failed() }  // C3 (refused)
+            if origin.isAutomatic, let count = current.readCount { refused(count, frame.reason) }
             applyHeld()
             set = nil
             flush()
             startTap()
+        }
+    }
+
+    /// Android refused the SET of an automatic copy.
+    private func refused(_ count: Int, _ reason: ClipboardFrame.Reason?) {
+        switch reason {
+        case .newer: break  // Android's own copy wins.
+        case .locked, .setup, .switching: undelivered(count)  // Read again once Android can take it.
+        default: cardFor = count  // Reading it again would get the same answer.
         }
     }
 
@@ -852,7 +920,7 @@ public final class ClipboardHost {
                 iosMark = c
             }
         }
-        if androidState == .empty, lastWriteSensitive, let own = ownWriteCount, c == own { clear() } // P-clear
+        if androidState == .empty, lastWriteSensitive, let own = ownWriteCount, c == own { clear() }  // P-clear
     }
 
     // MARK: App lifecycle and focus
@@ -862,10 +930,15 @@ public final class ClipboardHost {
         settling {
             guard phase != .away else { return }
             trace("H16")
+            if automaticRead?.resigned == nil { automaticRead?.resigned = env.now }
+            if automatic {
+                note(count())
+                latestLook = nil
+            }
             if baseCount == .none { takeBaseCount() }
             focusGen += 1
-            invalidate() // P-invalidate
-            liftKeys() // K9
+            invalidate()  // P-invalidate
+            liftKeys()  // K9
             settleStagedWrite()
             if waitingTap != nil {
                 failed()
@@ -885,6 +958,8 @@ public final class ClipboardHost {
     public func didBecomeActive() {
         turn {
             guard phase == .away else { return }
+            cameBack = true
+            latestLook = nil
             if link == .open {
                 // H17.
                 trace("H17")
@@ -905,8 +980,8 @@ public final class ClipboardHost {
             responder = now
             focusGen += 1
             if !now {
-                invalidate() // P-invalidate
-                liftKeys() // K9
+                invalidate()  // P-invalidate
+                liftKeys()  // K9
                 flush()
                 startTap()
             }
