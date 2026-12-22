@@ -71,6 +71,8 @@ void proof_and_mode()
 	page[31] ^= 1;
 	request.mode = 1ULL << 32;
 	require(!store.lookup(request, page, copy, unit, placement), "mode mismatch reused code");
+	request.mode = 1;
+	require(!store.lookup(request, page, copy, unit, placement), "32-bit code got 64-bit code");
 	request.mode = 0;
 	request.config.Words[2] = 1;
 	require(!store.lookup(request, page, copy, unit, placement), "configuration mismatch reused code");
@@ -93,6 +95,8 @@ void proof_and_mode()
 	store.compiled(request, page, reads, {4, true, {}, code}, recorded);
 	require(store.lookup(request, page, copy, unit, placement) && unit.Bytes.size() == 1 &&
 		unit.Bytes.front().Offset == 31, "capture reuse retained the previous decode");
+	request.mode = 0;
+	require(!store.lookup(request, page, copy, unit, placement), "64-bit code got 32-bit code");
 	/* A unit FEX could not place again is not kept: one without the shared
 	 * stubs, or entered outside its code. */
 	request = {0x5010, 0, {}};
