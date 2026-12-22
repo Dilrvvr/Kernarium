@@ -779,14 +779,22 @@ int main(void)
       if (begins != 1 || ends != 1)
          fail("the meta state is not begun and ended once", n);
       unsigned expect_runs = 0, expect_errors = 0;
+      /* A resolve leaves out a region of no width or height, which draws nothing. */
+      bool empty[8] = {false};
+      for (uint32_t i = 0; !is_blit && i < regions; i++)
+         empty[i] = !resolves[i].extent.width || !resolves[i].extent.height;
       for (uint32_t i = 0; i < regions;) {
          if (!valid[i]) {
             expect_errors++;
             i++;
             continue;
          }
+         if (empty[i]) {
+            i++;
+            continue;
+         }
          uint32_t len = 1;
-         while (i + len < regions && valid[i + len])
+         while (i + len < regions && valid[i + len] && !empty[i + len])
             len++;
          if (run_count <= expect_runs || runs[expect_runs].first != (const char *)first + i * stride ||
              runs[expect_runs].count != len)
@@ -847,6 +855,7 @@ def meta_functions(patch: str) -> str:
             "kk_image_dims_of",
             "kk_blit_region_valid",
             "kk_resolve_region_valid",
+            "kk_resolve_region_empty",
             "kk_CmdBlitImage2",
         )
     ]
@@ -1357,12 +1366,37 @@ def meta_mutants() -> dict[str, tuple[str, str, str]]:
             ".mip_levels = image->vk.mip_levels,",
             ".mip_levels = image->vk.array_layers,",
         ),
+        "a region of no height is not empty": (
+            "kk_resolve_region_empty(",
+            "region->extent.width == 0 || region->extent.height == 0",
+            "region->extent.width == 0",
+        ),
+        "a region of no width is not empty": (
+            "kk_resolve_region_empty(",
+            "region->extent.width == 0 || region->extent.height == 0",
+            "region->extent.height == 0",
+        ),
+        "a resolve runs an empty region": (
+            "kk_CmdResolveImage2(",
+            "if (kk_resolve_region_empty(&pResolveImageInfo->pRegions[i])) {",
+            "if (false) {",
+        ),
+        "a resolve's run goes over an empty region": (
+            "kk_CmdResolveImage2(",
+            "!kk_resolve_region_empty(&pResolveImageInfo->pRegions[i + n]) &&",
+            "",
+        ),
     }
     for entry, info, valid in (
         ("kk_CmdBlitImage2(", "pBlitImageInfo", "kk_blit_region_valid"),
         ("kk_CmdResolveImage2(", "pResolveImageInfo", "kk_resolve_region_valid"),
     ):
         name = "a blit" if "Blit" in entry else "a resolve"
+        skip = (
+            ""
+            if "Blit" in entry
+            else f"!kk_resolve_region_empty(&{info}->pRegions[i + n]) &&\n" + " " * 13
+        )
         set_error = (
             "vk_command_buffer_set_error(&cmd->vk,\n"
             "                                     VK_ERROR_VALIDATION_FAILED_EXT);\n"
@@ -1414,10 +1448,11 @@ def meta_mutants() -> dict[str, tuple[str, str, str]]:
                     scope,
                     f"while (i + n < {info}->regionCount &&\n"
                     + " " * 13
+                    + skip
                     + f"{valid}(&src_dims, &dst_dims,\n"
                     + " " * (34 if "Blit" in entry else 37)
                     + f"&{info}->pRegions[i + n]))",
-                    f"while (i + n < {info}->regionCount)",
+                    f"while (i + n < {info}->regionCount && {skip}true)",
                 ),
                 f"{name} runs a region short": (
                     scope,

@@ -1052,6 +1052,223 @@ RECORDS_MUTANTS = {
 }
 
 
+# kk_cmd_fetch_range() and kk_calculate_vbo_clamp() as the patch leaves them,
+# over two memory objects 4 GiB apart and a grid of bindings. What the clamp
+# leaves to the shader is held to the arithmetic of kk_nir_lower_vbo.c: the
+# offset of an element is counted in 32 bits, in bytes or in whole components.
+FETCH_HARNESS = r"""
+#include <limits.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+
+#define MIN2(a, b) ((a) < (b) ? (a) : (b))
+#define DIV_ROUND_UP(a, b) (((a) + (b) - 1) / (b))
+#define likely(x) (x)
+#define VK_ERROR_VALIDATION_FAILED_EXT (-1)
+
+enum pipe_format { R8, RG8, R16, RGB16, R32, RGB32, RGBA32, FORMATS };
+static const unsigned blocks[FORMATS] = {1, 2, 2, 6, 4, 12, 16};
+static const unsigned components[FORMATS] = {1, 1, 2, 2, 4, 4, 4};
+static unsigned util_format_get_blocksize(enum pipe_format f) { return blocks[f]; }
+static unsigned kk_vbo_interchange_alignment(enum pipe_format f) { return components[f]; }
+
+struct kk_addr_range { uint64_t addr; uint64_t range; };
+struct kk_memory_extent { uint64_t address; uint64_t size; };
+struct vk_command_buffer { int error; };
+struct kk_cmd_buffer { struct vk_command_buffer vk; };
+
+static void
+vk_command_buffer_set_error(struct vk_command_buffer *vk, int error)
+{
+   vk->error = error;
+}
+
+#define FIRST 0x200000000ull
+#define SECOND (FIRST + (1ull << 32))
+#define OBJECT 4096ull
+
+static bool
+kk_cmd_find_memory(struct kk_cmd_buffer *cmd, uint64_t address, uint64_t size,
+                   struct kk_memory_extent *found)
+{
+   const uint64_t objects[2] = {FIRST, SECOND};
+   for (unsigned i = 0; i < 2; i++) {
+      if (address >= objects[i] && address - objects[i] < OBJECT &&
+          size <= OBJECT - (address - objects[i])) {
+         *found = (struct kk_memory_extent){objects[i], OBJECT};
+         return true;
+      }
+   }
+   (void)cmd;
+   return false;
+}
+
+@FUNCTIONS@
+
+static unsigned failures;
+
+static void
+range(const char *what, uint64_t address, uint64_t size, bool index, bool accepted,
+      uint64_t to, uint64_t bytes, uint64_t front)
+{
+   struct kk_cmd_buffer cmd = {{0}};
+   struct kk_addr_range got;
+   uint64_t lead = 99;
+   const bool ok = kk_cmd_fetch_range(&cmd, address, size, &got, index ? NULL : &lead);
+   if (ok != accepted || (cmd.vk.error != 0) == accepted ||
+       (accepted && (got.addr != to || got.range != bytes || (!index && lead != front)))) {
+      printf("range: %s\n", what);
+      failures++;
+   }
+}
+
+/* The offset the shader reads element `el` at. */
+static uint64_t
+reads(bool byte_strides, uint32_t el, uint32_t stride, unsigned align)
+{
+   if (byte_strides)
+      return (uint32_t)(el * stride);
+   return (uint64_t)(uint32_t)(el * (stride / align)) * align;
+}
+
+static void
+clamp(enum pipe_format format, bool byte_strides, uint64_t size, uint32_t stride,
+      uint32_t offset, uint64_t lead, uint64_t zeros)
+{
+   const uint64_t vbuf = 0x1000000000ull;
+   uint64_t base = 1;
+   uint32_t first = 7;
+   const uint32_t last = kk_calculate_vbo_clamp(vbuf, zeros, format, byte_strides, size,
+                                                stride, offset, lead, &base, &first);
+   const unsigned element = blocks[format], align = components[format];
+   const uint64_t step = byte_strides ? stride : stride - stride % align;
+   /* The bytes of an offset that the shader's 32 bits reach. */
+   const uint64_t reach = byte_strides ? (uint64_t)UINT32_MAX - (element - 1)
+                                       : (uint64_t)UINT32_MAX * align;
+   const uint64_t sum = (uint64_t)offset + element;
+   /* The elements inside the range by its stride that the shader reads in memory. */
+   bool any = false;
+   uint64_t low = 0, high = 0;
+   if (size >= sum) {
+      high = stride ? MIN2((size - sum) / stride, UINT32_MAX) : UINT32_MAX;
+      if (offset >= lead) {
+         any = true;
+      } else if (step) {
+         low = DIV_ROUND_UP(lead - offset, step);
+         any = low <= high;
+      }
+   }
+   const bool whole = size >= sum && size - sum <= reach;
+   /* Nothing to fetch: every element is outside and the load reads zeros. */
+   const bool nothing =
+      last == 0 && (zeros ? first == 1 && base + reads(byte_strides, 1, stride, align) == zeros
+                          : first == 0 && base == 0);
+   bool ok = true;
+   if (!any) {
+      ok = nothing;
+   } else if (nothing) {
+      ok = !whole;
+   } else {
+      ok = first <= last && base == vbuf + offset && first == low && last <= high &&
+           (!whole || last == high);
+      const uint32_t ends[2] = {first, last};
+      for (unsigned i = 0; ok && i < 2; i++) {
+         const uint64_t at = reads(byte_strides, ends[i], stride, align);
+         ok = at == (uint64_t)ends[i] * step &&
+              (!byte_strides || at <= UINT32_MAX - (element - 1)) &&
+              offset + at >= lead && offset + at + element <= size;
+      }
+   }
+   if (!ok && failures++ < 8) {
+      printf("clamp: format %d bytes %d size %llu stride %u offset %u lead %llu zeros %d: "
+             "first %u last %u\n", format, byte_strides, (unsigned long long)size, stride,
+             offset, (unsigned long long)lead, zeros != 0, first, last);
+   }
+}
+
+int
+main(void)
+{
+   range("inside", FIRST + 16, 100, false, true, FIRST + 16, 100, 0);
+   range("empty", 0, 0, false, true, 0, 0, 0);
+   range("signed offset", FIRST - 16, 116, false, true, FIRST - 16, 116, 16);
+   range("signed offset of an index buffer", FIRST - 16, 116, true, false, 0, 0, 0);
+   range("far in front", FIRST - 65536, 65544, false, true, FIRST - 65536, 65544, 65536);
+   range("past the end", SECOND + OBJECT + 16, 0xfffffff0u, false, true, 0, 0, 0);
+   range("past the end of an index buffer", SECOND + OBJECT + 16, 0xfffffff0u, true, true,
+         0, 0, 0);
+   range("past the end, ending in another object", FIRST + OBJECT + 16, 0xfffffff0u, false,
+         true, 0, 0, 0);
+   range("across the end", FIRST + OBJECT - 4, 64, false, false, 0, 0, 0);
+   range("nowhere", FIRST + 2 * OBJECT, 64, false, false, 0, 0, 0);
+   range("no address", 0, 64, false, false, 0, 0, 0);
+   range("from in front to past the end", FIRST - 16, OBJECT + 32, false, false, 0, 0, 0);
+   range("4 GiB of nothing", 0x10000, 0xffffffe0u, false, false, 0, 0, 0);
+
+   const uint64_t sizes[] = {0, 1, 3, 4, 12, 16, 64, 4096, 65552, 0xfffffff0ull, 0xffffffffull,
+                             1ull << 32, (1ull << 32) + 124, (1ull << 34) + 4096};
+   const uint64_t leads[] = {0, 1, 4, 12, 16, 65536, (1ull << 32) - 64, (1ull << 32) + 60};
+   const uint32_t strides[] = {0, 1, 2, 3, 4, 6, 8, 12, 16, 2048, 65536, 0x80000000u,
+                               0xfffffffcu, 0xffffffffu};
+   const uint32_t offsets[] = {0, 1, 2, 4, 8, 16, 2047, 0x7ffffffcu, 0xfffffffcu, 0xffffffffu};
+   for (unsigned f = 0; f < FORMATS; f++)
+      for (unsigned b = 0; b < 2; b++)
+         for (unsigned n = 0; n < sizeof(sizes) / sizeof(sizes[0]); n++)
+            for (unsigned l = 0; l < sizeof(leads) / sizeof(leads[0]); l++) {
+               if (leads[l] != 0 && leads[l] >= sizes[n])
+                  continue;
+               for (unsigned s = 0; s < sizeof(strides) / sizeof(strides[0]); s++)
+                  for (unsigned o = 0; o < sizeof(offsets) / sizeof(offsets[0]); o++)
+                     for (unsigned z = 0; z < 2; z++)
+                        clamp((enum pipe_format)f, b != 0, sizes[n], strides[s], offsets[o],
+                              leads[l], z ? 0x3000000000ull : 0);
+            }
+   printf("%u failures\n", failures);
+   return failures != 0;
+}
+"""
+
+# Each break must make the harness of the fetched ranges fail.
+FETCH_MUTANTS = {
+    "a wrapped range is taken for one in front": (
+        "if (size > INT32_MAX && size <= UINT32_MAX &&",
+        "if (!lead && size > INT32_MAX && size <= UINT32_MAX &&",
+    ),
+    "a wrapped range is bound": ("*range = (struct kk_addr_range){0};", ""),
+    "the first element is counted by the stride": (
+        "DIV_ROUND_UP(lead_B - offset_B, step_B)",
+        "DIV_ROUND_UP(lead_B - offset_B, stride_B)",
+    ),
+    "the stride is not rounded": (
+        "byte_strides ? stride_B : stride_B - stride_B % align_B;",
+        "stride_B;",
+    ),
+    "the bytes of a stride are not counted": (
+        "byte_strides ? stride_B : stride_B - stride_B % align_B;",
+        "stride_B - stride_B % align_B;",
+    ),
+    "the sum of the offset and the element wraps": (
+        "const uint64_t subtracted_B = (uint64_t)offset_B + elsize_B;",
+        "const uint32_t subtracted_B = offset_B + elsize_B;",
+    ),
+    "the size is taken in 32 bits": (
+        "bool byte_strides, uint64_t size_B,",
+        "bool byte_strides, uint32_t size_B,",
+    ),
+    "the room is not cut to the shader's reach": (
+        "MIN2(size_B - subtracted_B, reach_B)",
+        "size_B - subtracted_B",
+    ),
+    "components reach no farther than bytes": (
+        ": (uint64_t)UINT32_MAX * align_B;",
+        ": (uint64_t)UINT32_MAX;",
+    ),
+    "with nothing to fetch element 0 is inside": ("*first_out = zeros ? 1 : 0;", "*first_out = 0;"),
+}
+
+
 def compiler() -> str:
     found = shutil.which("c++") or shutil.which("clang++")
     if found is None:
@@ -2449,6 +2666,40 @@ class AddressLookupTests(unittest.TestCase):
             with self.subTest(mutant=name):
                 self.assertEqual(self.source.count(old), 1, "the mutant does not apply once")
                 result = run_c_harness(self.source.replace(old, new, 1), *BOUND_FLAGS)
+                self.assertNotEqual(result.returncode, 0, f"{name} was not detected")
+
+
+class FetchRangeTests(unittest.TestCase):
+    """No vertex or index range bound by address makes a fetch leave memory."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        draw = post_image(PATCH.read_text(), "src/kosmickrisp/vulkan/kk_cmd_draw.c")
+        cls.functions = c_function(draw, "kk_cmd_fetch_range") + c_function(
+            draw, "kk_calculate_vbo_clamp"
+        )
+
+    def run_fetch(self, functions: str) -> subprocess.CompletedProcess[str]:
+        cc = shutil.which("cc") or shutil.which("clang") or shutil.which("gcc")
+        self.assertIsNotNone(cc, "no C compiler on the path")
+        with tempfile.TemporaryDirectory(prefix="fetch-range-") as directory:
+            source = Path(directory) / "fetch.c"
+            binary = Path(directory) / "fetch"
+            source.write_text(FETCH_HARNESS.replace("@FUNCTIONS@", functions))
+            # A break may leave a variable unused, which is not what it breaks.
+            flags = ["-std=gnu11", "-O1", "-Wall", "-Wno-unused-variable", "-Werror"]
+            subprocess.run([cc, *flags, str(source), "-o", str(binary)], check=True)
+            return subprocess.run([str(binary)], capture_output=True, text=True, check=False)
+
+    def test_every_fetch_stays_in_memory(self) -> None:
+        result = self.run_fetch(self.functions)
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_every_break_fails(self) -> None:
+        for name, (old, new) in FETCH_MUTANTS.items():
+            with self.subTest(mutant=name):
+                self.assertEqual(self.functions.count(old), 1, "the mutant does not apply once")
+                result = self.run_fetch(self.functions.replace(old, new, 1))
                 self.assertNotEqual(result.returncode, 0, f"{name} was not detected")
 
 

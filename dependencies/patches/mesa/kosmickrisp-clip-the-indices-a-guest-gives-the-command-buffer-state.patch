@@ -245,12 +245,12 @@ Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
  src/kosmickrisp/vulkan/kk_as_ranges.h         |  157 +++
  src/kosmickrisp/vulkan/kk_buffer.c            |   46 +-
  src/kosmickrisp/vulkan/kk_cmd_buffer.c        |  319 ++++-
- src/kosmickrisp/vulkan/kk_cmd_buffer.h        |   62 +
+ src/kosmickrisp/vulkan/kk_cmd_buffer.h        |   64 +
  src/kosmickrisp/vulkan/kk_cmd_clear.c         |   45 +-
  src/kosmickrisp/vulkan/kk_cmd_copy.c          | 1111 ++++++++++++-----
  src/kosmickrisp/vulkan/kk_cmd_dispatch.c      |    5 +
- src/kosmickrisp/vulkan/kk_cmd_draw.c          |  315 ++++-
- src/kosmickrisp/vulkan/kk_cmd_meta.c          |  159 ++-
+ src/kosmickrisp/vulkan/kk_cmd_draw.c          |  361 +++++-
+ src/kosmickrisp/vulkan/kk_cmd_meta.c          |  172 ++-
  src/kosmickrisp/vulkan/kk_descriptor_set.c    |  197 ++-
  src/kosmickrisp/vulkan/kk_device.h            |    4 +
  src/kosmickrisp/vulkan/kk_device_address.h    |   84 +-
@@ -268,6 +268,8 @@ Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
  src/kosmickrisp/vulkan/kk_rendering_defer.h   |    6 +-
  src/kosmickrisp/vulkan/kk_rt_state.c          |  106 +-
  src/kosmickrisp/vulkan/kk_rt_state.h          |   13 +
+ src/kosmickrisp/vulkan/kk_shader.c            |   13 +-
+ src/kosmickrisp/vulkan/kk_shader.h            |    5 +
  src/kosmickrisp/vulkan/kk_wsi.c               |    4 +-
  src/kosmickrisp/vulkan/meson.build            |   20 +
  src/kosmickrisp/vulkan/tests/test_as_ranges.c |  192 +++
@@ -277,10 +279,11 @@ Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
  src/vulkan/runtime/vk_command_buffer.c        |  213 +++-
  src/vulkan/runtime/vk_graphics_state.c        |   93 +-
  src/vulkan/runtime/vk_limits.h                |  142 +++
+ src/vulkan/runtime/vk_meta_blit_resolve.c     |    1 -
  src/vulkan/runtime/vk_meta_clear.c            |  122 +-
  src/vulkan/runtime/vk_render_pass.c           |   16 +-
  src/vulkan/util/vk_cmd_queue_gen.py           |   10 +
- 39 files changed, 4832 insertions(+), 837 deletions(-)
+ 42 files changed, 4901 insertions(+), 848 deletions(-)
  create mode 100644 src/kosmickrisp/vulkan/kk_as_ranges.h
  create mode 100644 src/kosmickrisp/vulkan/kk_image_range.h
  create mode 100644 src/kosmickrisp/vulkan/tests/test_as_ranges.c
@@ -2051,7 +2054,7 @@ index 723da62a701d5773d8853f5eb64c6797a9ab2545..0c176a37fb3b8ca5d04f1c106fe715f6
      * we need the barrier. If we are mid render, we will queue it for when it is
      * closed. */
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-index 9bd5dbe4391280db9707550c94be5f4f9057212c..182a41d6bd1ad38ffdf8a75e09b2f79af0d9da68 100644
+index 9bd5dbe4391280db9707550c94be5f4f9057212c..78b5222aefe4714c09a31a1acccf0e76fd7707b7 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 @@ -48,6 +48,9 @@ struct kk_root_descriptor_table {
@@ -2064,17 +2067,19 @@ index 9bd5dbe4391280db9707550c94be5f4f9057212c..182a41d6bd1ad38ffdf8a75e09b2f79a
  
           float blend_constant[4];
           float clip_z_coeff;
-@@ -283,6 +286,9 @@ struct kk_graphics_state {
+@@ -283,6 +286,11 @@ struct kk_graphics_state {
     /* Vertex buffers */
     struct {
        struct kk_addr_range addr_range[KK_MAX_VBUFS];
 +      /* The bytes of each range that lie in front of the memory object the
 +       * range ends in (kk_cmd_fetch_range). */
 +      uint64_t lead[KK_MAX_VBUFS];
++      /* kk_vertex_zeros(), 0 until a draw asks for them. */
++      uint64_t zeros;
     } vb;
  
     /* Tessellation state */
-@@ -412,9 +418,35 @@ struct kk_pre_render_dispatch {
+@@ -412,9 +420,35 @@ struct kk_pre_render_dispatch {
  #define KK_PRE_RENDER_SPLIT_AFTER 24u
  #define KK_PRE_RENDER_MAX_SPLITS 8u
  
@@ -2110,7 +2115,7 @@ index 9bd5dbe4391280db9707550c94be5f4f9057212c..182a41d6bd1ad38ffdf8a75e09b2f79a
     /* The recording's Metal objects. Nothing is taken until the first encoder
      * opens (kk_cmd_buffer_open), and a commit takes all of it over: after one,
      * allocator, cmd_buf and extras are empty and begun is false, and the next
-@@ -695,6 +727,36 @@ bool kk_cmd_resolve_address(struct kk_cmd_buffer *cmd,
+@@ -695,6 +729,36 @@ bool kk_cmd_resolve_address(struct kk_cmd_buffer *cmd,
                              VkDeviceAddressRangeKHR range,
                              struct kk_device_address *resolved);
  
@@ -3570,10 +3575,18 @@ index 61cf547f2ddbbf2831c1b68d89870a04038d931a..f7e922538c6c49eff3823593f7d31e14
     desc->root_dirty |= desc->root.cs.base_group[0] != 0;
     desc->root_dirty |= desc->root.cs.base_group[1] != 0;
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index fb1fa94744c617dcc264eb0bc5e1abd63405150d..057330791a8474fcce38b8b5f90cfc6e21e3c67e 100644
+index fb1fa94744c617dcc264eb0bc5e1abd63405150d..6ba9119b64dbcf1ab2c957e64c380fe110ce1ce6 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-@@ -92,6 +92,18 @@ kk_attachment_init(struct kk_attachment *att,
+@@ -20,6 +20,7 @@
+ #include "kk_raster_edge.h"
+ #include "kk_tess_bound.h"
+ #include "kk_logic_op.h"
++#include "kk_nir_lower_vbo.h"
+ #include "kk_physical_device.h"
+ #include "kk_query_pool.h"
+ #include "kk_draw_emulation.h"
+@@ -92,6 +93,18 @@ kk_attachment_init(struct kk_attachment *att,
     att->clear_value = info->clearValue;
  }
  
@@ -3592,7 +3605,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..057330791a8474fcce38b8b5f90cfc6e
  VKAPI_ATTR void VKAPI_CALL
  kk_GetRenderingAreaGranularityKHR(
     VkDevice device, const VkRenderingAreaInfoKHR *pRenderingAreaInfo,
-@@ -426,7 +438,11 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
+@@ -426,7 +439,11 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
     render->view_mask = pRenderingInfo->viewMask;
     render->layer_count = pRenderingInfo->layerCount;
     render->samples = 0;
@@ -3605,7 +3618,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..057330791a8474fcce38b8b5f90cfc6e
  
     const uint32_t layer_count = render->view_mask
                                     ? util_last_bit(render->view_mask)
-@@ -453,6 +469,14 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
+@@ -453,6 +470,14 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
  
     kk_attachment_init(&render->depth_att, pRenderingInfo->pDepthAttachment);
     kk_attachment_init(&render->stencil_att, pRenderingInfo->pStencilAttachment);
@@ -3620,7 +3633,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..057330791a8474fcce38b8b5f90cfc6e
     kk_merge_render_iview(&framebuffer_extent,
                           render->depth_att.iview ?: render->stencil_att.iview);
  
-@@ -466,11 +490,12 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
+@@ -466,11 +491,12 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
           .iview = iview,
           .store_op = VK_ATTACHMENT_STORE_OP_NONE,
        };
@@ -3634,7 +3647,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..057330791a8474fcce38b8b5f90cfc6e
     };
     vk_cmd_set_rendering_attachment_locations(&cmd->vk, &ral_info);
  
-@@ -590,7 +615,7 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
+@@ -590,7 +616,7 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
  
     uint32_t clear_count = 0;
     VkClearAttachment clear_att[KK_MAX_RTS + 1];
@@ -3643,7 +3656,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..057330791a8474fcce38b8b5f90cfc6e
        const VkRenderingAttachmentInfo *att_info =
           &pRenderingInfo->pColorAttachments[i];
        if (att_info->imageView == VK_NULL_HANDLE ||
-@@ -825,14 +850,63 @@ kk_CmdBeginCustomResolveEXT(
+@@ -825,14 +851,64 @@ kk_CmdBeginCustomResolveEXT(
     kk_CmdBeginRendering(commandBuffer, &rendering_info);
  }
  
@@ -3658,7 +3671,8 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..057330791a8474fcce38b8b5f90cfc6e
 + *    fetched;
 + *  - an offset past the end of a buffer: it takes the size of what is left as
 + *    a 32-bit number, which gives a range of 2 to 4 GiB that ends 4 GiB past
-+ *    that buffer. The GPU gets an empty range. */
++ *    that buffer. The GPU gets an empty range. Such a range is told apart
++ *    first, because its last byte may lie in another memory object. */
 +static bool
 +kk_cmd_fetch_range(struct kk_cmd_buffer *cmd, uint64_t address, uint64_t size,
 +                   struct kk_addr_range *range, uint64_t *lead)
@@ -3675,14 +3689,14 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..057330791a8474fcce38b8b5f90cfc6e
 +         return true;
 +
 +      const uint64_t last = address + (size - 1);
-+      if (lead && last >= address &&
-+          kk_cmd_find_memory(cmd, last, 1, &found) && found.address > address) {
-+         *lead = found.address - address;
-+         return true;
-+      }
 +      if (size > INT32_MAX && size <= UINT32_MAX &&
 +          kk_cmd_find_memory(cmd, last - (1ull << 32), 1, &found)) {
 +         *range = (struct kk_addr_range){0};
++         return true;
++      }
++      if (lead && last >= address && kk_cmd_find_memory(cmd, last, 1, &found) &&
++          found.address > address) {
++         *lead = found.address - address;
 +         return true;
 +      }
 +   }
@@ -3709,7 +3723,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..057330791a8474fcce38b8b5f90cfc6e
     cmd->state.gfx.index.bytes_per_index =
        vk_index_type_to_bytes(pInfo->indexType);
     vk_cmd_set_index_buffer_type(&cmd->vk, pInfo->indexType);
-@@ -848,13 +922,23 @@ kk_CmdBindVertexBuffers3KHR(VkCommandBuffer commandBuffer,
+@@ -848,13 +924,23 @@ kk_CmdBindVertexBuffers3KHR(VkCommandBuffer commandBuffer,
     vk_cmd_set_vertex_binding_strides2(&cmd->vk, firstBinding, bindingCount,
                                        pBindingInfos);
  
@@ -3737,27 +3751,44 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..057330791a8474fcce38b8b5f90cfc6e
        cmd->state.gfx.dirty |= KK_DIRTY_VB;
     }
  }
-@@ -943,10 +1027,13 @@ kk_flush_vp_state(struct kk_cmd_buffer *cmd)
+@@ -943,29 +1029,65 @@ kk_flush_vp_state(struct kk_cmd_buffer *cmd)
     mtl_set_viewports(encoder, viewports, count);
  }
  
 +/* The last element of the range, and in `first_out` the first one that is in
-+ * memory: `lead_B` bytes of the range lie in front of it. */
++ * memory: `lead_B` bytes of the range lie in front of it. The shader loads
++ * element i from `*vbuf_out` at i times its step (kk_nir_lower_vbo.c). With
++ * no element in memory `first_out` is past the returned one, so that every
++ * element is outside, and the load the shader still makes reads `zeros`. A
++ * shader that bounds nothing gives 0 for them. */
  static inline uint32_t
- kk_calculate_vbo_clamp(uint64_t vbuf, uint64_t sink, enum pipe_format format,
-                        uint32_t size_B, uint32_t stride_B, uint32_t offset_B,
+-kk_calculate_vbo_clamp(uint64_t vbuf, uint64_t sink, enum pipe_format format,
+-                       uint32_t size_B, uint32_t stride_B, uint32_t offset_B,
 -                       uint64_t *vbuf_out)
-+                       uint64_t lead_B, uint64_t *vbuf_out,
++kk_calculate_vbo_clamp(uint64_t vbuf, uint64_t zeros, enum pipe_format format,
++                       bool byte_strides, uint64_t size_B, uint32_t stride_B,
++                       uint32_t offset_B, uint64_t lead_B, uint64_t *vbuf_out,
 +                       uint32_t *first_out)
  {
-    unsigned elsize_B = util_format_get_blocksize(format);
-    unsigned subtracted_B = offset_B + elsize_B;
-@@ -955,17 +1042,24 @@ kk_calculate_vbo_clamp(uint64_t vbuf, uint64_t sink, enum pipe_format format,
-     * to zero.
-     */
+-   unsigned elsize_B = util_format_get_blocksize(format);
+-   unsigned subtracted_B = offset_B + elsize_B;
++   const unsigned elsize_B = util_format_get_blocksize(format);
++   const uint64_t subtracted_B = (uint64_t)offset_B + elsize_B;
++   /* The shader counts the offset of an element in 32 bits: in bytes, or in
++    * whole components, to which it rounds the stride down. */
++   const unsigned align_B = kk_vbo_interchange_alignment(format);
++   const uint32_t step_B =
++      byte_strides ? stride_B : stride_B - stride_B % align_B;
++   const uint64_t reach_B = byte_strides ? (uint64_t)UINT32_MAX - (elsize_B - 1)
++                                         : (uint64_t)UINT32_MAX * align_B;
+ 
+-   /* If at least one index is valid, determine the max. Otherwise, direct reads
+-    * to zero.
+-    */
     if (size_B >= subtracted_B) {
 -      *vbuf_out = vbuf + offset_B;
 -
++      const uint64_t room_B = MIN2(size_B - subtracted_B, reach_B);
        /* If stride is zero, do not clamp, everything is valid. */
 -      if (stride_B)
 -         return ((size_B - subtracted_B) / stride_B);
@@ -3767,11 +3798,10 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..057330791a8474fcce38b8b5f90cfc6e
 -      *vbuf_out = sink;
 -      return 0;
 +      const uint32_t last =
-+         stride_B ? (size_B - subtracted_B) / stride_B : UINT32_MAX;
-+      const uint64_t first =
-+         offset_B >= lead_B ? 0
-+         : stride_B ? DIV_ROUND_UP(lead_B - offset_B, stride_B)
-+                    : UINT64_MAX;
++         stride_B ? MIN2(room_B / stride_B, UINT32_MAX) : UINT32_MAX;
++      const uint64_t first = offset_B >= lead_B ? 0
++                             : step_B ? DIV_ROUND_UP(lead_B - offset_B, step_B)
++                                      : UINT64_MAX;
 +
 +      if (first <= last) {
 +         *vbuf_out = vbuf + offset_B;
@@ -3780,13 +3810,31 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..057330791a8474fcce38b8b5f90cfc6e
 +      }
     }
 +
-+   *vbuf_out = sink;
-+   *first_out = 0;
++   /* Element 1 is what the load then reads: it is at `zeros`. */
++   *vbuf_out = zeros ? zeros - step_B : 0;
++   *first_out = zeros ? 1 : 0;
 +   return 0;
++}
++
++/* Zeros in memory, for the fetch of an attribute that has no element there;
++ * 0 when the command buffer has no memory left for them. */
++static uint64_t
++kk_vertex_zeros(struct kk_cmd_buffer *cmd)
++{
++   struct kk_graphics_state *gfx = &cmd->state.gfx;
++   if (gfx->vb.zeros == 0) {
++      /* The widest attribute. */
++      const struct kk_ptr zeros = kk_pool_alloc(cmd, 16, 16);
++      if (zeros.cpu != NULL) {
++         memset(zeros.cpu, 0, 16);
++         gfx->vb.zeros = zeros.gpu;
++      }
++   }
++   return gfx->vb.zeros;
  }
  
  static bool
-@@ -1013,9 +1107,22 @@ kk_flush_sample_locations(struct kk_cmd_buffer *cmd)
+@@ -1013,9 +1135,22 @@ kk_flush_sample_locations(struct kk_cmd_buffer *cmd)
           struct vk_sample_locations_state *sample_locations =
              dyn->ms.sample_locations;
  
@@ -3812,7 +3860,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..057330791a8474fcce38b8b5f90cfc6e
           needs_update |= render->sample_locations_count != count;
           needs_update |= memcmp(render->sample_locations,
                                  dyn->ms.sample_locations->locations,
-@@ -1064,8 +1171,11 @@ kk_flush_sample_locations(struct kk_cmd_buffer *cmd)
+@@ -1064,8 +1199,11 @@ kk_flush_sample_locations(struct kk_cmd_buffer *cmd)
           static const struct mtl_sample_position center = {0.5f, 0.5f};
           static const struct mtl_sample_position center_all[KK_MAX_SAMPLES] = {
              center, center, center, center, center, center, center, center};
@@ -3825,9 +3873,14 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..057330791a8474fcce38b8b5f90cfc6e
        } else {
           /* If custom sample locations are not needed, reset them */
           mtl_render_pass_descriptor_set_sample_positions(
-@@ -2469,7 +2579,8 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
+@@ -2467,9 +2605,12 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
+             struct kk_addr_range vb = gfx->vb.addr_range[attr.binding];
+ 
              desc->root.draw.attrib_clamps[slot] = kk_calculate_vbo_clamp(
-                vb.addr, 0, vk_format_to_pipe_format(attr.format), vb.range,
+-               vb.addr, 0, vk_format_to_pipe_format(attr.format), vb.range,
++               vb.addr, vs->info.vs.vertex_bounds ? kk_vertex_zeros(cmd) : 0,
++               vk_format_to_pipe_format(attr.format),
++               vs->info.vs.vertex_byte_strides, vb.range,
                 dyn->vi_binding_strides[attr.binding], attr.offset,
 -               &desc->root.draw.attrib_base[slot]);
 +               gfx->vb.lead[attr.binding], &desc->root.draw.attrib_base[slot],
@@ -3835,7 +3888,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..057330791a8474fcce38b8b5f90cfc6e
              desc->root.draw.buffer_strides[attr.binding] =
                 dyn->vi_binding_strides[attr.binding];
           }
-@@ -2550,6 +2661,25 @@ kk_flush_gfx_state(struct kk_cmd_buffer *cmd)
+@@ -2550,6 +2691,25 @@ kk_flush_gfx_state(struct kk_cmd_buffer *cmd)
  #undef IS_SHADER_DIRTY
  #undef IS_DIRTY
  
@@ -3861,7 +3914,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..057330791a8474fcce38b8b5f90cfc6e
  /* Returns true if the draw was successfully converted. */
  static bool
  kk_convert_to_indirect_draw(struct kk_cmd_buffer *cmd,
-@@ -2560,8 +2690,12 @@ kk_convert_to_indirect_draw(struct kk_cmd_buffer *cmd,
+@@ -2560,8 +2720,12 @@ kk_convert_to_indirect_draw(struct kk_cmd_buffer *cmd,
  
     uint32_t draw_stride = data->indexed ? sizeof(VkDrawIndexedIndirectCommand)
                                          : sizeof(VkDrawIndirectCommand);
@@ -3875,7 +3928,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..057330791a8474fcce38b8b5f90cfc6e
  
     if (unlikely(!indirect_draw.gpu))
        return false;
-@@ -2587,8 +2721,11 @@ kk_predicate_draws(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+@@ -2587,8 +2751,11 @@ kk_predicate_draws(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
  
     uint32_t out_stride = data->indexed ? sizeof(VkDrawIndexedIndirectCommand)
                                         : sizeof(VkDrawIndirectCommand);
@@ -3889,7 +3942,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..057330791a8474fcce38b8b5f90cfc6e
     if (unlikely(!patched.gpu))
        return false;
  
-@@ -2693,9 +2830,12 @@ kk_update_ia_statistics(struct kk_cmd_buffer *cmd,
+@@ -2693,9 +2860,12 @@ kk_update_ia_statistics(struct kk_cmd_buffer *cmd,
     } else {
        draw_stride = data->indexed ? sizeof(VkDrawIndexedIndirectCommand)
                                    : sizeof(VkDrawIndirectCommand);
@@ -3904,7 +3957,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..057330791a8474fcce38b8b5f90cfc6e
        if (unlikely(!draw_commands.gpu))
           return false;
  
-@@ -2712,7 +2852,7 @@ kk_update_ia_statistics(struct kk_cmd_buffer *cmd,
+@@ -2712,7 +2882,7 @@ kk_update_ia_statistics(struct kk_cmd_buffer *cmd,
           : 0;
  
     for (uint32_t i = 0; i < data->draw_count; ++i) {
@@ -3913,7 +3966,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..057330791a8474fcce38b8b5f90cfc6e
  
        if (data->indexed && data->restart) {
           libkk_increment_ia_restart(
-@@ -2751,8 +2891,14 @@ kk_unroll_geometry(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
+@@ -2751,8 +2921,14 @@ kk_unroll_geometry(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
     const uint32_t out_draw_stride =
        data->line_raster_runs ? sizeof(struct kk_unrolled_draw)
                               : sizeof(VkDrawIndexedIndirectCommand);
@@ -3930,7 +3983,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..057330791a8474fcce38b8b5f90cfc6e
     if (unlikely(!out_draws.gpu))
        return false;
  
-@@ -2778,8 +2924,7 @@ kk_unroll_geometry(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
+@@ -2778,8 +2954,7 @@ kk_unroll_geometry(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
        .mode = data->prim,
     };
  
@@ -3940,7 +3993,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..057330791a8474fcce38b8b5f90cfc6e
  
     data->prim = discard_adjacency ? u_reduced_prim(data->prim)
                                    : u_decomposed_prim(data->prim);
-@@ -3163,7 +3308,8 @@ requires_unroll_robustness(struct kk_cmd_buffer *cmd,
+@@ -3163,7 +3338,8 @@ requires_unroll_robustness(struct kk_cmd_buffer *cmd,
     /* For direct draws, we can check now if any over-read the index buffer */
     for (uint32_t i = 0; i < data->draw_count; i++) {
        const VkDrawIndexedIndirectCommand *draw = &data->indexed_draws[i];
@@ -3950,7 +4003,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..057330791a8474fcce38b8b5f90cfc6e
            data->index_buffer.range)
           return true;
     }
-@@ -4186,8 +4332,8 @@ build_draw_data(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
+@@ -4186,8 +4362,8 @@ build_draw_data(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
     };
  
     if (data->indirect) {
@@ -3961,7 +4014,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..057330791a8474fcce38b8b5f90cfc6e
        draw.grid = kk_grid_indirect(addr);
        if (data->line_raster_runs) {
           draw.line_raster_run_starts_addr =
-@@ -4817,6 +4963,18 @@ kk_CmdDrawIndirect2KHR(VkCommandBuffer commandBuffer,
+@@ -4817,6 +4993,18 @@ kk_CmdDrawIndirect2KHR(VkCommandBuffer commandBuffer,
  
     VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
  
@@ -3980,7 +4033,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..057330791a8474fcce38b8b5f90cfc6e
     const struct vk_dynamic_graphics_state *dyn =
        &cmd->vk.dynamic_graphics_state;
  
-@@ -4827,7 +4985,7 @@ kk_CmdDrawIndirect2KHR(VkCommandBuffer commandBuffer,
+@@ -4827,7 +5015,7 @@ kk_CmdDrawIndirect2KHR(VkCommandBuffer commandBuffer,
        .predicate_op[0] = cmd->state.cond_render.inverted
                              ? KK_PREDICATE_EQ_ZERO
                              : KK_PREDICATE_NEQ_ZERO,
@@ -3989,7 +4042,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..057330791a8474fcce38b8b5f90cfc6e
        .predicate_addr[0] = cmd->state.cond_render.address,
        .indirect_command.addr = pInfo->addressRange.address,
        .indirect_command.stride = pInfo->addressRange.stride,
-@@ -4845,6 +5003,16 @@ kk_CmdDrawIndexedIndirect2KHR(VkCommandBuffer commandBuffer,
+@@ -4845,6 +5033,16 @@ kk_CmdDrawIndexedIndirect2KHR(VkCommandBuffer commandBuffer,
  
     VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
  
@@ -4006,7 +4059,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..057330791a8474fcce38b8b5f90cfc6e
     const struct vk_dynamic_graphics_state *dyn =
        &cmd->vk.dynamic_graphics_state;
  
-@@ -4858,7 +5026,7 @@ kk_CmdDrawIndexedIndirect2KHR(VkCommandBuffer commandBuffer,
+@@ -4858,7 +5056,7 @@ kk_CmdDrawIndexedIndirect2KHR(VkCommandBuffer commandBuffer,
        .predicate_op[0] = cmd->state.cond_render.inverted
                              ? KK_PREDICATE_EQ_ZERO
                              : KK_PREDICATE_NEQ_ZERO,
@@ -4015,7 +4068,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..057330791a8474fcce38b8b5f90cfc6e
        .predicate_addr[0] = cmd->state.cond_render.address,
        .indirect_command.addr = pInfo->addressRange.address,
        .indirect_command.stride = pInfo->addressRange.stride,
-@@ -4876,6 +5044,19 @@ kk_CmdDrawIndirectCount2KHR(VkCommandBuffer commandBuffer,
+@@ -4876,6 +5074,19 @@ kk_CmdDrawIndirectCount2KHR(VkCommandBuffer commandBuffer,
  
     VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
  
@@ -4035,7 +4088,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..057330791a8474fcce38b8b5f90cfc6e
     const struct vk_dynamic_graphics_state *dyn =
        &cmd->vk.dynamic_graphics_state;
  
-@@ -4887,7 +5068,7 @@ kk_CmdDrawIndirectCount2KHR(VkCommandBuffer commandBuffer,
+@@ -4887,7 +5098,7 @@ kk_CmdDrawIndirectCount2KHR(VkCommandBuffer commandBuffer,
        .predicate_op[1] = cmd->state.cond_render.inverted
                              ? KK_PREDICATE_EQ_ZERO
                              : KK_PREDICATE_NEQ_ZERO,
@@ -4044,7 +4097,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..057330791a8474fcce38b8b5f90cfc6e
        .predicate_addr[0] = pInfo->countAddressRange.address,
        .predicate_addr[1] = cmd->state.cond_render.address,
        .indirect_command.addr = pInfo->addressRange.address,
-@@ -4906,6 +5087,19 @@ kk_CmdDrawIndexedIndirectCount2KHR(VkCommandBuffer commandBuffer,
+@@ -4906,6 +5117,19 @@ kk_CmdDrawIndexedIndirectCount2KHR(VkCommandBuffer commandBuffer,
  
     VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
  
@@ -4064,7 +4117,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..057330791a8474fcce38b8b5f90cfc6e
     const struct vk_dynamic_graphics_state *dyn =
        &cmd->vk.dynamic_graphics_state;
  
-@@ -4920,7 +5114,7 @@ kk_CmdDrawIndexedIndirectCount2KHR(VkCommandBuffer commandBuffer,
+@@ -4920,7 +5144,7 @@ kk_CmdDrawIndexedIndirectCount2KHR(VkCommandBuffer commandBuffer,
        .predicate_op[1] = cmd->state.cond_render.inverted
                              ? KK_PREDICATE_EQ_ZERO
                              : KK_PREDICATE_NEQ_ZERO,
@@ -4073,7 +4126,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..057330791a8474fcce38b8b5f90cfc6e
        .predicate_addr[0] = pInfo->countAddressRange.address,
        .predicate_addr[1] = cmd->state.cond_render.address,
        .indirect_command.addr = pInfo->addressRange.address,
-@@ -4939,10 +5133,22 @@ kk_CmdBindTransformFeedbackBuffers2EXT(
+@@ -4939,10 +5163,22 @@ kk_CmdBindTransformFeedbackBuffers2EXT(
     VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
     struct kk_graphics_state *gfx = &cmd->state.gfx;
  
@@ -4097,7 +4150,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..057330791a8474fcce38b8b5f90cfc6e
           .range = range.size,
        };
     }
-@@ -4959,6 +5165,19 @@ kk_begin_end_transform_feedback(
+@@ -4959,6 +5195,19 @@ kk_begin_end_transform_feedback(
     if (!offsets)
        return;
  
@@ -4117,7 +4170,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..057330791a8474fcce38b8b5f90cfc6e
     struct libkk_xfb_counter_copy copy = {0};
     uint32_t copies = 0;
  
-@@ -5025,6 +5244,18 @@ kk_CmdDrawIndirectByteCount2EXT(
+@@ -5025,6 +5274,18 @@ kk_CmdDrawIndirectByteCount2EXT(
        return;
  
     VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
@@ -4137,7 +4190,7 @@ index fb1fa94744c617dcc264eb0bc5e1abd63405150d..057330791a8474fcce38b8b5f90cfc6e
        kk_pool_alloc(cmd, sizeof(VkDrawIndirectCommand), 4);
     if (!indirect.gpu)
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_meta.c b/src/kosmickrisp/vulkan/kk_cmd_meta.c
-index fe32f8b6f8d5f67e9a9c587f0b7066c6f06288b3..7a1ce9e34572fc61ee8d85e4b7540a6a4ca993e9 100644
+index fe32f8b6f8d5f67e9a9c587f0b7066c6f06288b3..c2ad3b73374daa1c4d84af646ac625a1b6003f7c 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_meta.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_meta.c
 @@ -11,6 +11,8 @@
@@ -4192,14 +4245,14 @@ index fe32f8b6f8d5f67e9a9c587f0b7066c6f06288b3..7a1ce9e34572fc61ee8d85e4b7540a6a
        cmd->state.gfx.dirty |= KK_DIRTY_VB;
  
        cmd->state.gfx.occlusion.mode = save->pipeline.gfx.occlusion;
-@@ -222,19 +239,126 @@ kk_meta_end(struct kk_cmd_buffer *cmd, struct kk_meta_save *save,
+@@ -222,33 +239,184 @@ kk_meta_end(struct kk_cmd_buffer *cmd, struct kk_meta_save *save,
     cmd->state.cond_render = save->cond_render;
  
     memcpy(desc->root.push, save->push, sizeof(save->push));
 +
 +   cmd->meta_range = save->meta_range;
-+}
-+
+ }
+ 
 +/* What a blit or a resolve takes of an image, in the numbers of the
 + * header the checks share (kk_image_range.h). */
 +static struct kk_image_dims
@@ -4265,8 +4318,8 @@ index fe32f8b6f8d5f67e9a9c587f0b7066c6f06288b3..7a1ce9e34572fc61ee8d85e4b7540a6a
 +      .depth = r->extent.depth,
 +   };
 +   return kk_image_resolve_valid(src, dst, &region);
- }
- 
++}
++
 +/* A region the runtime would take as it is given asserts in a debug build
 + * and reads past the levels, the layers and the extent of an image in a
 + * release one: a shift by a level of 32 or more, an offset below zero, a box
@@ -4320,7 +4373,16 @@ index fe32f8b6f8d5f67e9a9c587f0b7066c6f06288b3..7a1ce9e34572fc61ee8d85e4b7540a6a
     kk_meta_end(cmd, &save, VK_PIPELINE_BIND_POINT_GRAPHICS);
  }
  
-@@ -243,12 +367,43 @@ kk_CmdResolveImage2(VkCommandBuffer commandBuffer,
++/* A region of no width or height writes nothing, and the runtime draws no
++ * empty box. */
++static bool
++kk_resolve_region_empty(const VkImageResolve2 *region)
++{
++   return region->extent.width == 0 || region->extent.height == 0;
++}
++
+ VKAPI_ATTR void VKAPI_CALL
+ kk_CmdResolveImage2(VkCommandBuffer commandBuffer,
                      const VkResolveImageInfo2 *pResolveImageInfo)
  {
     VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
@@ -4352,8 +4414,13 @@ index fe32f8b6f8d5f67e9a9c587f0b7066c6f06288b3..7a1ce9e34572fc61ee8d85e4b7540a6a
 +         i++;
 +         continue;
 +      }
++      if (kk_resolve_region_empty(&pResolveImageInfo->pRegions[i])) {
++         i++;
++         continue;
++      }
 +      uint32_t n = 1;
 +      while (i + n < pResolveImageInfo->regionCount &&
++             !kk_resolve_region_empty(&pResolveImageInfo->pRegions[i + n]) &&
 +             kk_resolve_region_valid(&src_dims, &dst_dims,
 +                                     &pResolveImageInfo->pRegions[i + n]))
 +         n++;
@@ -6195,6 +6262,60 @@ index ba4c185556f9b75bb7c9612a3e6ddce0903a209f..bbbe5647014f1d758f6bd188f024ba27
  /* Publishes a table that has been waiting for the work submitted before it
   * to retire, and frees the ones that work was reading. Cheap when nothing
   * waits, so commands that read the table call it as they record. */
+diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
+index 0315b124357ff733c98a5bc6a7ce6232287e4eb4..3f57fc51622bc82d619de8d9c4a82fea85ae6577 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.c
++++ b/src/kosmickrisp/vulkan/kk_shader.c
+@@ -328,7 +328,8 @@ type_size_vec4(const struct glsl_type *type, bool bindless)
+    return glsl_count_attribute_slots(type, false);
+ }
+ 
+-static void
++/* Whether the lowered fetch bounds the elements it loads. */
++static bool
+ kk_lower_vs_vbo(nir_shader *nir, const struct vk_graphics_pipeline_state *state,
+                 const struct vk_pipeline_robustness_state *rs,
+                 bool byte_strides)
+@@ -363,6 +364,7 @@ kk_lower_vs_vbo(nir_shader *nir, const struct vk_graphics_pipeline_state *state,
+       rs->vertex_inputs ==
+       VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_ROBUST_BUFFER_ACCESS_2;
+    NIR_PASS(_, nir, kk_nir_lower_vbo, attributes, robustness2, byte_strides);
++   return robustness2;
+ }
+ 
+ /* Whether the vertex shader lets Metal fetch its attributes.  The two debug
+@@ -1657,7 +1659,14 @@ kk_compile_shader_as(struct kk_device *dev, nir_shader *nir,
+       if (!emulated_vs && kk_use_metal_vertex_fetch(state, robustness)) {
+          kk_gather_metal_vertex_fetch(shader, nir, state);
+       } else {
+-         kk_lower_vs_vbo(nir, state, robustness, byte_strides);
++         const bool bounds =
++            kk_lower_vs_vbo(nir, state, robustness, byte_strides);
++         /* A rasterization stage the driver generates is compiled from a
++          * vertex shader too, and keeps the fields of its own stage. */
++         if (logical_stage == MESA_SHADER_VERTEX) {
++            shader->info.vs.vertex_byte_strides = byte_strides;
++            shader->info.vs.vertex_bounds = bounds;
++         }
+       }
+       if (emulated_vs) {
+          /* TODO_KOSMICKRISP: Poly lowering breaks with vectorized I/O less than
+diff --git a/src/kosmickrisp/vulkan/kk_shader.h b/src/kosmickrisp/vulkan/kk_shader.h
+index 91201a7d34ee66b80987628453132509353248c0..d7f8d4216f22fa178650645ee78ec066dcd22412 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.h
++++ b/src/kosmickrisp/vulkan/kk_shader.h
+@@ -139,6 +139,11 @@ struct kk_shader_info {
+           * indexed by the compacted shader slot, the layouts by the Vulkan
+           * binding, exactly as the descriptor Metal is handed. */
+          bool metal_vertex_fetch;
++         /* What the lowered vertex fetch does: it moves by the stride in
++          * bytes rather than in whole components, and it bounds the elements
++          * it loads. */
++         bool vertex_byte_strides;
++         bool vertex_bounds;
+          uint32_t vertex_buffers_used;
+          struct {
+             uint16_t format;
 diff --git a/src/kosmickrisp/vulkan/kk_wsi.c b/src/kosmickrisp/vulkan/kk_wsi.c
 index 3e20961979b0f9c849e0145a35624d1a90ae7ec1..93e19d2ce2eef0f5953478e8a20da758990ef1f3 100644
 --- a/src/kosmickrisp/vulkan/kk_wsi.c
@@ -7887,6 +8008,18 @@ index 6950766214a6e3fa8b082ba6d6051e3faf7d8fe0..ead74e9736e9a9a6b625a42f62108a63
 +}
 +
  #endif /* VK_LIMITS_H */
+diff --git a/src/vulkan/runtime/vk_meta_blit_resolve.c b/src/vulkan/runtime/vk_meta_blit_resolve.c
+index 17fbb4856afa3fb37165e52c2421ecba71795921..f82c58fdb48d0ea0b68e4d6c1b1c01db56ab787f 100644
+--- a/src/vulkan/runtime/vk_meta_blit_resolve.c
++++ b/src/vulkan/runtime/vk_meta_blit_resolve.c
+@@ -105,7 +105,6 @@ compute_off_scale(uint32_t src_level_size,
+    }
+ 
+    double src_region_size = (double)src1 - (double)src0;
+-   assert(src_region_size != 0);
+ 
+    double dst_region_size = (double)*dst1_out - (double)*dst0_out;
+    assert(dst_region_size > 0);
 diff --git a/src/vulkan/runtime/vk_meta_clear.c b/src/vulkan/runtime/vk_meta_clear.c
 index 8a7910f4db50227596f5cd451aa2ccfe48463b4c..a76fb8dae0dc25e612e92d07b1633925fa0ae679 100644
 --- a/src/vulkan/runtime/vk_meta_clear.c

@@ -6,9 +6,11 @@
 // of a buffer and claims nearly 4 GiB (an offset past the end). Neither fails the
 // command buffer, no vertex outside the memory object is fetched, and every
 // range that would leave memory in another way is still refused by
-// vkEndCommandBuffer. A load outside the memory object reads zero on this GPU
-// like a vertex that is not fetched, so the test also runs under Metal's shader
-// validation, which reports the load.
+// vkEndCommandBuffer. Neither a stride that the shader rounds down nor a sum
+// that 32 bits do not hold moves a fetch out of the memory object. A load
+// outside the memory object reads zero on this GPU like a vertex that is not
+// fetched, so the test also runs under Metal's shader validation, which reports
+// the load.
 
 #include "shaders/legacy_vertex_input_spirv.hpp"
 #include "vulkan_draw_test.hpp"
@@ -22,6 +24,7 @@
 #include <functional>
 #include <span>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -61,7 +64,9 @@ enum class Pipeline { robust, plain, fixed };
 
 class Device {
 public:
-    Device() {
+    // With `legacy`, the device takes legacy vertex attributes, and a stride
+    // that is no multiple of the component is counted in bytes.
+    explicit Device(bool legacy = false) {
         auto app = structure<VkApplicationInfo>(VK_STRUCTURE_TYPE_APPLICATION_INFO);
         app.apiVersion = VK_API_VERSION_1_4;
         auto info = structure<VkInstanceCreateInfo>(VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO);
@@ -87,9 +92,13 @@ public:
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT);
         feedback.pNext = &vertexInput;
         feedback.transformFeedback = VK_TRUE;
+        auto legacyAttributes = structure<VkPhysicalDeviceLegacyVertexAttributesFeaturesEXT>(
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LEGACY_VERTEX_ATTRIBUTES_FEATURES_EXT);
+        legacyAttributes.pNext = &feedback;
+        legacyAttributes.legacyVertexAttributes = VK_TRUE;
         auto commands = structure<VkPhysicalDeviceDeviceAddressCommandsFeaturesKHR>(
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEVICE_ADDRESS_COMMANDS_FEATURES_KHR);
-        commands.pNext = &feedback;
+        commands.pNext = legacy ? static_cast<void*>(&legacyAttributes) : &feedback;
         commands.deviceAddressCommands = VK_TRUE;
         auto vulkan14 = structure<VkPhysicalDeviceVulkan14Features>(
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES);
@@ -108,9 +117,11 @@ public:
         features.pNext = &vulkan12;
         features.features.robustBufferAccess = VK_TRUE;
 
-        const std::array extensions{VK_KHR_DEVICE_ADDRESS_COMMANDS_EXTENSION_NAME,
+        std::vector<const char*> extensions{VK_KHR_DEVICE_ADDRESS_COMMANDS_EXTENSION_NAME,
             VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME,
             VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME, VK_KHR_ROBUSTNESS_2_EXTENSION_NAME};
+        if (legacy)
+            extensions.push_back(VK_EXT_LEGACY_VERTEX_ATTRIBUTES_EXTENSION_NAME);
         const float priority = 1;
         auto queueInfo =
             structure<VkDeviceQueueCreateInfo>(VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO);
@@ -120,7 +131,7 @@ public:
         deviceInfo.pNext = &features;
         deviceInfo.queueCreateInfoCount = 1;
         deviceInfo.pQueueCreateInfos = &queueInfo;
-        deviceInfo.enabledExtensionCount = extensions.size();
+        deviceInfo.enabledExtensionCount = static_cast<std::uint32_t>(extensions.size());
         deviceInfo.ppEnabledExtensionNames = extensions.data();
         check(instance_function<PFN_vkCreateDevice>(instance_, "vkCreateDevice")(
                   physical_, &deviceInfo, nullptr, &device_),
@@ -142,7 +153,7 @@ public:
                   device_, &allocate, &command_),
             "allocate command buffer");
         makeBuffers();
-        makeAttachment();
+        view_ = makeAttachment(4, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT).view;
         makePipelines();
     }
 
@@ -243,6 +254,69 @@ public:
         ++refused_;
     }
 
+    // The same kind of signed offset through Metal's own vertex fetch, which
+    // a pipeline with a static input state and no robustness takes when nothing
+    // is captured. The shader colours the point of vertex 1 by the word it
+    // reads, which is here the first one of the memory object.
+    void fetchesByMetal() {
+        const Buffer source = makeBuffer(kObject, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+        source.words[0] = 65535;
+        for (std::uint32_t i = 1; i < kWords; ++i)
+            source.words[i] = kFirstWord + i;
+        constexpr std::uint32_t side = 64;
+        const Buffer pixels = makeBuffer(side * side * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        const Attachment target = makeAttachment(
+            side, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+        const VkPipeline pipeline = makeMetalPipeline(side);
+
+        const VkResult ended = record([&](VkCommandBuffer cmd) {
+            auto color =
+                structure<VkRenderingAttachmentInfo>(VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO);
+            color.imageView = target.view;
+            color.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+            color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            auto rendering = structure<VkRenderingInfo>(VK_STRUCTURE_TYPE_RENDERING_INFO);
+            rendering.renderArea.extent = {side, side};
+            rendering.layerCount = 1;
+            rendering.colorAttachmentCount = 1;
+            rendering.pColorAttachments = &color;
+            function<PFN_vkCmdBeginRendering>("vkCmdBeginRendering")(cmd, &rendering);
+            function<PFN_vkCmdBindPipeline>("vkCmdBindPipeline")(
+                cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+            bindVertices(cmd, {-4, kObject + 4}, source.address);
+            function<PFN_vkCmdDraw>("vkCmdDraw")(cmd, 1, 1, 1, 0);
+            function<PFN_vkCmdEndRendering>("vkCmdEndRendering")(cmd);
+            auto drawn = structure<VkMemoryBarrier>(VK_STRUCTURE_TYPE_MEMORY_BARRIER);
+            drawn.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+            drawn.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+            function<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier")(cmd,
+                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                1, &drawn, 0, nullptr, 0, nullptr);
+            VkBufferImageCopy region{};
+            region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            region.imageExtent = {side, side, 1};
+            function<PFN_vkCmdCopyImageToBuffer>("vkCmdCopyImageToBuffer")(
+                cmd, target.image, VK_IMAGE_LAYOUT_GENERAL, pixels.buffer, 1, &region);
+            auto copied = structure<VkMemoryBarrier>(VK_STRUCTURE_TYPE_MEMORY_BARRIER);
+            copied.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            copied.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+            function<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier")(cmd,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &copied, 0,
+                nullptr, 0, nullptr);
+        });
+        require(ended == VK_SUCCESS, "Metal's fetch: the command buffer failed");
+        submit();
+        // The point is at (56, 36), and red says which word the shader read.
+        std::uint32_t pixel = 0;
+        std::memcpy(&pixel, pixels.words + 36 * side + 56, sizeof(pixel));
+        require(pixel == 0xff80bfbfu, "Metal's fetch: the pixel is " + std::to_string(pixel));
+        ++drawn_;
+    }
+
+    [[nodiscard]] VkDeviceAddress address() const {
+        return address_;
+    }
     [[nodiscard]] std::uint32_t drawn() const {
         return drawn_;
     }
@@ -274,6 +348,11 @@ private:
         info.indexType = VK_INDEX_TYPE_UINT32;
         function<PFN_vkCmdBindIndexBuffer3KHR>("vkCmdBindIndexBuffer3KHR")(cmd, &info);
     }
+
+    struct Attachment {
+        VkImage image{};
+        VkImageView view{};
+    };
 
     struct Buffer {
         VkBuffer buffer{};
@@ -334,48 +413,129 @@ private:
         feedbackWords_ = captured.words;
     }
 
-    void makeAttachment() {
+    Attachment makeAttachment(std::uint32_t side, VkImageUsageFlags usage) {
+        Attachment result;
         auto info = structure<VkImageCreateInfo>(VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO);
         info.imageType = VK_IMAGE_TYPE_2D;
         info.format = VK_FORMAT_R8G8B8A8_UNORM;
-        info.extent = {4, 4, 1};
+        info.extent = {side, side, 1};
         info.mipLevels = 1;
         info.arrayLayers = 1;
         info.samples = VK_SAMPLE_COUNT_1_BIT;
-        info.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-        check(function<PFN_vkCreateImage>("vkCreateImage")(device_, &info, nullptr, &image_),
+        info.usage = usage;
+        check(function<PFN_vkCreateImage>("vkCreateImage")(device_, &info, nullptr, &result.image),
             "create image");
         VkMemoryRequirements requirements{};
         function<PFN_vkGetImageMemoryRequirements>("vkGetImageMemoryRequirements")(
-            device_, image_, &requirements);
+            device_, result.image, &requirements);
         auto allocation = structure<VkMemoryAllocateInfo>(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO);
         allocation.allocationSize = requirements.size;
         const auto type = memory_type(memory_, requirements.memoryTypeBits, 0);
         require(type.has_value(), "no image memory");
         allocation.memoryTypeIndex = *type;
+        VkDeviceMemory memory{};
         check(function<PFN_vkAllocateMemory>("vkAllocateMemory")(
-                  device_, &allocation, nullptr, &imageMemory_),
+                  device_, &allocation, nullptr, &memory),
             "allocate image memory");
-        check(
-            function<PFN_vkBindImageMemory>("vkBindImageMemory")(device_, image_, imageMemory_, 0),
+        check(function<PFN_vkBindImageMemory>("vkBindImageMemory")(device_, result.image, memory, 0),
             "bind image memory");
         auto view = structure<VkImageViewCreateInfo>(VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO);
-        view.image = image_;
+        view.image = result.image;
         view.viewType = VK_IMAGE_VIEW_TYPE_2D;
         view.format = info.format;
         view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        check(function<PFN_vkCreateImageView>("vkCreateImageView")(device_, &view, nullptr, &view_),
+        check(function<PFN_vkCreateImageView>("vkCreateImageView")(
+                  device_, &view, nullptr, &result.view),
             "create image view");
+        return result;
+    }
+
+    VkShaderModule makeShader(std::span<const std::uint32_t> code) {
+        auto info =
+            structure<VkShaderModuleCreateInfo>(VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO);
+        info.codeSize = code.size_bytes();
+        info.pCode = code.data();
+        VkShaderModule module{};
+        check(function<PFN_vkCreateShaderModule>("vkCreateShaderModule")(
+                  device_, &info, nullptr, &module),
+            "create shader");
+        return module;
+    }
+
+    // Draws into a `side` by `side` image, with a static input state and no
+    // robustness.
+    VkPipeline makeMetalPipeline(std::uint32_t side) {
+        std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
+        for (auto& stage : stages) {
+            stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            stage.pName = "main";
+        }
+        stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+        stages[0].module = makeShader(legacy_vertex);
+        stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+        stages[1].module = makeShader(legacy_fragment);
+        const VkVertexInputBindingDescription binding{0, 4, VK_VERTEX_INPUT_RATE_VERTEX};
+        const VkVertexInputAttributeDescription attribute{0, 0, VK_FORMAT_R32_UINT, 0};
+        auto vertex = structure<VkPipelineVertexInputStateCreateInfo>(
+            VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO);
+        vertex.vertexBindingDescriptionCount = 1;
+        vertex.pVertexBindingDescriptions = &binding;
+        vertex.vertexAttributeDescriptionCount = 1;
+        vertex.pVertexAttributeDescriptions = &attribute;
+        auto assembly = structure<VkPipelineInputAssemblyStateCreateInfo>(
+            VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO);
+        assembly.topology = VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
+        const float extent = static_cast<float>(side);
+        const VkViewport viewport{0, 0, extent, extent, 0, 1};
+        const VkRect2D scissor{{0, 0}, {side, side}};
+        auto viewports = structure<VkPipelineViewportStateCreateInfo>(
+            VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO);
+        viewports.viewportCount = 1;
+        viewports.pViewports = &viewport;
+        viewports.scissorCount = 1;
+        viewports.pScissors = &scissor;
+        auto raster = structure<VkPipelineRasterizationStateCreateInfo>(
+            VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO);
+        raster.lineWidth = 1;
+        auto samples = structure<VkPipelineMultisampleStateCreateInfo>(
+            VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO);
+        samples.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        VkPipelineColorBlendAttachmentState written{};
+        written.colorWriteMask = 0xf;
+        auto blend = structure<VkPipelineColorBlendStateCreateInfo>(
+            VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO);
+        blend.attachmentCount = 1;
+        blend.pAttachments = &written;
+        auto robustness = structure<VkPipelineRobustnessCreateInfo>(
+            VK_STRUCTURE_TYPE_PIPELINE_ROBUSTNESS_CREATE_INFO);
+        robustness.vertexInputs = VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DISABLED;
+        const VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
+        auto rendering = structure<VkPipelineRenderingCreateInfo>(
+            VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO);
+        rendering.colorAttachmentCount = 1;
+        rendering.pColorAttachmentFormats = &format;
+        robustness.pNext = &rendering;
+        auto info = structure<VkGraphicsPipelineCreateInfo>(
+            VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO);
+        info.pNext = &robustness;
+        info.stageCount = stages.size();
+        info.pStages = stages.data();
+        info.pVertexInputState = &vertex;
+        info.pInputAssemblyState = &assembly;
+        info.pViewportState = &viewports;
+        info.pRasterizationState = &raster;
+        info.pMultisampleState = &samples;
+        info.pColorBlendState = &blend;
+        info.layout = layout_;
+        VkPipeline pipeline{};
+        check(function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(
+                  device_, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline),
+            "create pipeline");
+        return pipeline;
     }
 
     void makePipelines() {
-        auto moduleInfo =
-            structure<VkShaderModuleCreateInfo>(VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO);
-        moduleInfo.codeSize = sizeof(legacy_capture);
-        moduleInfo.pCode = legacy_capture.data();
-        check(function<PFN_vkCreateShaderModule>("vkCreateShaderModule")(
-                  device_, &moduleInfo, nullptr, &shader_),
-            "create shader");
+        const VkShaderModule shader = makeShader(legacy_capture);
         auto layoutInfo =
             structure<VkPipelineLayoutCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
         check(function<PFN_vkCreatePipelineLayout>("vkCreatePipelineLayout")(
@@ -386,7 +546,7 @@ private:
             auto stage = structure<VkPipelineShaderStageCreateInfo>(
                 VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO);
             stage.stage = VK_SHADER_STAGE_VERTEX_BIT;
-            stage.module = shader_;
+            stage.module = shader;
             stage.pName = "main";
             const VkVertexInputBindingDescription binding{0, 4, VK_VERTEX_INPUT_RATE_VERTEX};
             const VkVertexInputAttributeDescription attribute{0, 0, VK_FORMAT_R32_UINT, 0};
@@ -465,10 +625,7 @@ private:
     VkDeviceAddress address_{};
     VkBuffer feedback_{};
     std::uint32_t* feedbackWords_{};
-    VkImage image_{};
-    VkDeviceMemory imageMemory_{};
     VkImageView view_{};
-    VkShaderModule shader_{};
     VkPipelineLayout layout_{};
     std::array<VkPipeline, 3> pipelines_{};
     std::uint32_t drawn_ = 0;
@@ -526,6 +683,54 @@ void pastTheEnd(Device& device) {
         "indices past the end", &indices);
 }
 
+// A stride that is no multiple of the component is rounded down by the shader,
+// and the first element in memory is counted with what it rounds to.
+void unalignedStrides(Device& device) {
+    // Every element is then the first one, which lies in front of the memory.
+    device.expects(Pipeline::robust, {-65536, kObject + 65536, 2}, 32768, {0, 0, 0, 0},
+        "a stride that rounds to nothing");
+    const Binding split{-16, kObject + 16, 6};
+    device.expects(Pipeline::robust, split, 3, {0, word(0), word(1), word(2)},
+        "a stride that rounds down");
+    // Legacy attributes count the bytes of the stride.
+    Device bytes(true);
+    bytes.expects(Pipeline::robust, split, 2, {0, 0x10010000u, word(2), 0x10040000u},
+        "a stride counted in bytes");
+}
+
+// Offsets and sizes whose sums 32 bits do not hold.
+void beyond32Bits(Device& device) {
+    Binding attribute{0, kObject};
+    attribute.attribute = 0xfffffffcu;
+    device.expects(
+        Pipeline::robust, attribute, 0, {0, 0, 0, 0}, "an attribute offset near 4 GiB");
+    Binding empty = pastEnd(16);
+    empty.attribute = 0xfffffffcu;
+    device.expects(
+        Pipeline::robust, empty, 0, {0, 0, 0, 0}, "an attribute offset near 4 GiB of nothing");
+
+    constexpr std::int64_t four = std::int64_t{1} << 32;
+    require(device.address() > static_cast<VkDeviceAddress>(four) + 64,
+        "no room in front of the memory object");
+    constexpr std::uint32_t giga = 1u << 30; // the elements of 4 GiB
+    device.expects(Pipeline::robust, {64 - four, VkDeviceSize{four}}, giga - 16,
+        {word(0), word(1), word(2), word(3)}, "a range of 4 GiB");
+    device.expects(Pipeline::robust, {-four - 60, VkDeviceSize{four} + 124}, giga + 15,
+        {word(0), word(1), word(2), word(3)}, "more than 4 GiB in front");
+    // A shader that counts bytes reaches no element so far in, and none of
+    // them is fetched.
+    Device bytes(true);
+    require(bytes.address() > static_cast<VkDeviceAddress>(four) + 60,
+        "no room in front of the memory object");
+    const auto past = static_cast<std::uint32_t>((four + 60 + 5) / 6);
+    bytes.expects(Pipeline::robust, {-four - 60, VkDeviceSize{four} + 124, 6}, past,
+        {0, 0, 0, 0}, "bytes counted past 32 bits");
+}
+
+void metalFetch(Device& device) {
+    device.fetchesByMetal();
+}
+
 void refusedRanges(Device& device) {
     // Far enough from the vertex buffer's memory that no other object is there.
     constexpr VkDeviceSize far = VkDeviceSize{1} << 30;
@@ -554,6 +759,9 @@ int main(int argc, char** argv) {
     constexpr Scenario scenarios[] = {
         {"signed-offsets", signedOffsets},
         {"past-the-end", pastTheEnd},
+        {"unaligned-strides", unalignedStrides},
+        {"beyond-32-bits", beyond32Bits},
+        {"metal-fetch", metalFetch},
         {"refused", refusedRanges},
     };
     Device device;

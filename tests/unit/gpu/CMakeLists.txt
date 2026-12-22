@@ -274,8 +274,7 @@ if(TARGET uml_third_party_kosmickrisp)
         TIMEOUT 120
     )
     # A vertex fetch outside a memory object reads zero either way, so Metal's
-    # shader validation watches the loads. The address 0 is what an attribute
-    # with nothing to fetch reads.
+    # shader validation watches the loads.
     uml_add_unit_test(NAME gpu-kosmickrisp-vertex-ranges-validated
         COMMAND uml_gpu_kosmickrisp_vertex_range_tests
         LABELS gpu vulkan
@@ -284,8 +283,7 @@ if(TARGET uml_third_party_kosmickrisp)
         gpu-kosmickrisp-vertex-ranges-validated
         PROPERTIES
             ENVIRONMENT "MTL_SHADER_VALIDATION=1;MTL_SHADER_VALIDATION_REPORT_TO_STDERR=1"
-            FAIL_REGULAR_EXPRESSION
-                "Invalid load in [^,]*at (offset |GPU address 0x[0-9a-f]*[1-9a-f])"
+            FAIL_REGULAR_EXPRESSION "Invalid load"
             TIMEOUT 120
     )
 
