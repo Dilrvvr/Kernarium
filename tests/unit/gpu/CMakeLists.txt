@@ -234,6 +234,60 @@ if(TARGET uml_third_party_kosmickrisp)
         VULKAN
         TIMEOUT 120
     )
+    # Some copies that Metal does not allow still leave the right bytes on some
+    # devices (a row of a buffer longer than the widest texture, samples through
+    # a buffer), so Metal's validation layer watches the copies the driver makes.
+    uml_add_unit_test(NAME gpu-kosmickrisp-image-copies-validated
+        COMMAND uml_gpu_kosmickrisp_image_copy_tests
+        LABELS gpu vulkan
+    )
+    set_tests_properties(
+        gpu-kosmickrisp-image-copies-validated
+        PROPERTIES ENVIRONMENT "MTL_DEBUG_LAYER=1" TIMEOUT 120
+    )
+
+    # A drawable's texture lies in no memory object, and the driver's Metal
+    # swapchain draws each present into one.
+    uml_add_gpu_unit_test(
+        gpu-kosmickrisp-metal-swapchain
+        uml_gpu_kosmickrisp_metal_swapchain_tests
+        kosmickrisp_metal_swapchain_tests.mm
+        LIBRARIES
+            UML::ThirdPartyKosmicKrisp
+            "-framework Foundation"
+            "-framework Metal"
+            "-framework QuartzCore"
+        VULKAN
+        TIMEOUT 120
+    )
+    set_tests_properties(gpu-kosmickrisp-metal-swapchain PROPERTIES SKIP_RETURN_CODE 77)
+
+    # A vertex or index range bound by address that leaves memory as zink's
+    # legal OpenGL bindings do fetches nothing outside it and fails nothing;
+    # every other one is refused.
+    uml_add_gpu_unit_test(
+        gpu-kosmickrisp-vertex-ranges
+        uml_gpu_kosmickrisp_vertex_range_tests
+        kosmickrisp_vertex_range_tests.cpp
+        LIBRARIES UML::ThirdPartyKosmicKrisp
+        VULKAN
+        TIMEOUT 120
+    )
+    # A vertex fetch outside a memory object reads zero either way, so Metal's
+    # shader validation watches the loads. The address 0 is what an attribute
+    # with nothing to fetch reads.
+    uml_add_unit_test(NAME gpu-kosmickrisp-vertex-ranges-validated
+        COMMAND uml_gpu_kosmickrisp_vertex_range_tests
+        LABELS gpu vulkan
+    )
+    set_tests_properties(
+        gpu-kosmickrisp-vertex-ranges-validated
+        PROPERTIES
+            ENVIRONMENT "MTL_SHADER_VALIDATION=1;MTL_SHADER_VALIDATION_REPORT_TO_STDERR=1"
+            FAIL_REGULAR_EXPRESSION
+                "Invalid load in [^,]*at (offset |GPU address 0x[0-9a-f]*[1-9a-f])"
+            TIMEOUT 120
+    )
 
     # What a caller of the pipeline binary commands chooses is checked before
     # it is read, copied or dereferenced: the size of an imported key, the

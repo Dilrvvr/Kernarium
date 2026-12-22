@@ -12,6 +12,7 @@
 #include <vulkan/vulkan_core.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -293,6 +294,287 @@ public:
         destroy(target);
     }
 
+    // Uploads an image from rows of `rowTexels` texels and reads it back into
+    // such rows: every row arrives, and nothing between the rows is written.
+    // `imageRows`, when given, is the rows of texels from one slice to the next.
+    void rows(const Shape& shape, std::uint32_t rowTexels, const std::string& what,
+        std::uint32_t imageRows = 0) {
+        const Image image = makeImage(shape);
+        const VkExtent3D grid = shape.grid(0);
+        const std::size_t row = std::size_t{grid.width} * shape.format.bytes;
+        const std::size_t stride = std::size_t{rowTexels / shape.format.width} * shape.format.bytes;
+        const std::size_t slice =
+            stride * (imageRows != 0 ? imageRows / shape.format.height : grid.height);
+        // The layers of an image, or the slices of a 3D one.
+        const std::size_t slices = std::size_t{grid.depth} * shape.layers;
+        const std::size_t count = grid.height * slices;
+        const std::size_t span = slice * (slices - 1) + stride * (grid.height - 1) + row;
+        const auto line = [&](std::size_t index) {
+            return slice * (index / grid.height) + stride * (index % grid.height);
+        };
+
+        std::size_t at = 0;
+        VkBufferImageCopy region{};
+        region.bufferRowLength = rowTexels;
+        region.bufferImageHeight = imageRows;
+        region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, shape.layers};
+        region.imageExtent = shape.texels(0);
+        const auto place = [&] {
+            at = (at + 15) / 16 * 16;
+            const std::size_t result = at;
+            at += span;
+            require(at <= kBufferBytes, what + ": the buffer is too small for the rows");
+            return result;
+        };
+        const std::size_t from = place();
+        const std::size_t strided = place();
+        std::size_t tight = (at + 15) / 16 * 16;
+        require(tight + row * count <= kBufferBytes, what + ": the buffer is too small");
+
+        const std::uint32_t seed = 31 * ++cases_;
+        std::memset(mapped_, 0xcd, kBufferBytes);
+        for (std::size_t index = 0; index < count; ++index) {
+            for (std::size_t byte = 0; byte < row; ++byte)
+                mapped_[from + line(index) + byte] =
+                    static_cast<std::uint8_t>(seed + 7 * index + byte);
+        }
+
+        const VkResult ended = record([&](VkCommandBuffer cmd) {
+            transition(cmd, image.image);
+            VkBufferImageCopy copy = region;
+            copy.bufferOffset = from;
+            copyBufferToImage(cmd, image.image, {copy});
+            barrier(cmd);
+            copy.bufferOffset = strided;
+            copyImageToBuffer(cmd, image.image, copy);
+            copy.bufferOffset = tight;
+            copy.bufferRowLength = 0;
+            copy.bufferImageHeight = 0;
+            copyImageToBuffer(cmd, image.image, copy);
+            barrier(cmd);
+        });
+        require(ended == VK_SUCCESS,
+            what + ": a legal copy was refused (" + std::to_string(ended) + ")");
+        submit();
+
+        std::vector<std::uint8_t> expected(span, 0xcd);
+        for (std::size_t index = 0; index < count; ++index) {
+            const std::uint8_t* source = mapped_ + from + line(index);
+            require(std::memcmp(mapped_ + tight + index * row, source, row) == 0,
+                what + ": row " + std::to_string(index) + " did not arrive in the image");
+            std::memcpy(expected.data() + line(index), source, row);
+        }
+        require(std::memcmp(mapped_ + strided, expected.data(), span) == 0,
+            what + ": the rows did not arrive in the buffer, or it was written between them");
+        destroy(image);
+    }
+
+    // Blits the box with the corners `from` to the whole of another image of
+    // the shape, with the nearest filter. A direction the box is flat in lies
+    // at an edge of the level, whose texels every texel written then holds; in
+    // the others the box is the whole of the level.
+    void blitsFlat(
+        const Shape& shape, const std::array<VkOffset3D, 2>& from, const std::string& what) {
+        const Image source = makeImage(shape);
+        const Image target = makeImage(shape);
+        const VkExtent3D size = shape.texels(0);
+        std::size_t at = 0;
+        const VkBufferImageCopy upload = layout(shape, at).front();
+        const VkBufferImageCopy download = layout(shape, at).front();
+        const auto texel = [&](const VkBufferImageCopy& region, std::uint32_t x, std::uint32_t y,
+                               std::uint32_t z) {
+            return mapped_ + region.bufferOffset +
+                4 * (x + size.width * (y + std::size_t{size.height} * z));
+        };
+        ++cases_;
+        std::memset(mapped_, 0xcd, at);
+        for (std::uint32_t z = 0; z < size.depth; ++z) {
+            for (std::uint32_t y = 0; y < size.height; ++y) {
+                for (std::uint32_t x = 0; x < size.width; ++x) {
+                    const std::array<std::uint8_t, 4> value{static_cast<std::uint8_t>(x),
+                        static_cast<std::uint8_t>(y), static_cast<std::uint8_t>(z), 0xff};
+                    std::memcpy(texel(upload, x, y, z), value.data(), value.size());
+                }
+            }
+        }
+
+        const VkImageBlit region = blitRegion(shape, from, whole(shape));
+        const VkResult ended = record([&](VkCommandBuffer cmd) {
+            transition(cmd, source.image);
+            transition(cmd, target.image);
+            copyBufferToImage(cmd, source.image, {upload});
+            barrier(cmd);
+            blitImage(cmd, source.image, target.image, region);
+            barrier(cmd);
+            copyImageToBuffer(cmd, target.image, download);
+            barrier(cmd);
+        });
+        require(ended == VK_SUCCESS,
+            what + ": a legal blit was refused (" + std::to_string(ended) + ")");
+        submit();
+
+        const auto read = [](std::int32_t a, std::int32_t b, std::uint32_t at,
+                              std::uint32_t extent) {
+            if (a != b)
+                return at;
+            return a == 0 ? 0u : extent - 1;
+        };
+        for (std::uint32_t z = 0; z < size.depth; ++z) {
+            for (std::uint32_t y = 0; y < size.height; ++y) {
+                for (std::uint32_t x = 0; x < size.width; ++x) {
+                    const std::uint8_t* want =
+                        texel(upload, read(from[0].x, from[1].x, x, size.width),
+                            read(from[0].y, from[1].y, y, size.height),
+                            read(from[0].z, from[1].z, z, size.depth));
+                    require(std::memcmp(texel(download, x, y, z), want, 4) == 0,
+                        what + ": texel " + std::to_string(x) + "," + std::to_string(y) + "," +
+                            std::to_string(z) + " does not hold what the flat box names");
+                }
+            }
+        }
+        destroy(source);
+        destroy(target);
+    }
+
+    // A resolve region of no width or height is taken and writes nothing; the
+    // whole region after it writes what the samples hold.
+    void resolvesNothing(const Shape& shape) {
+        const Image source = makeImage(shape, VK_SAMPLE_COUNT_4_BIT);
+        const Image target = makeImage(shape);
+        const VkExtent3D size = shape.texels(0);
+        const auto width = static_cast<std::int32_t>(size.width);
+        const auto height = static_cast<std::int32_t>(size.height);
+        std::size_t at = 0;
+        const VkBufferImageCopy upload = layout(shape, at).front();
+        const VkBufferImageCopy download = layout(shape, at).front();
+        const std::size_t bytes = shape.levelBytes(0);
+        ++cases_;
+        std::memset(mapped_ + upload.bufferOffset, 0x11, bytes);
+        std::memset(mapped_ + download.bufferOffset, 0xcd, bytes);
+
+        const VkImageSubresourceLayers layers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        const std::array<VkImageResolve, 3> empty{{
+            {layers, {}, layers, {}, {0, size.height, 1}},
+            {layers, {}, layers, {}, {size.width, 0, 1}},
+            {layers, {width, height, 0}, layers, {width, height, 0}, {0, 0, 1}},
+        }};
+        const VkImageResolve whole{layers, {}, layers, {}, size};
+        const auto expect = [&](std::uint8_t value, const std::string& what) {
+            for (std::size_t byte = 0; byte < bytes; ++byte)
+                require(mapped_[download.bufferOffset + byte] == value,
+                    what + ": byte " + std::to_string(byte) + " is not what the resolve leaves");
+        };
+        const auto run = [&](const VkImageResolve* regions, std::uint32_t count,
+                             const std::string& what) {
+            const VkResult ended = record([&](VkCommandBuffer cmd) {
+                transition(cmd, source.image);
+                transition(cmd, target.image);
+                const VkClearColorValue ones{{1.0F, 1.0F, 1.0F, 1.0F}};
+                const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+                function<PFN_vkCmdClearColorImage>("vkCmdClearColorImage")(
+                    cmd, source.image, VK_IMAGE_LAYOUT_GENERAL, &ones, 1, &range);
+                copyBufferToImage(cmd, target.image, {upload});
+                barrier(cmd);
+                function<PFN_vkCmdResolveImage>("vkCmdResolveImage")(cmd, source.image,
+                    VK_IMAGE_LAYOUT_GENERAL, target.image, VK_IMAGE_LAYOUT_GENERAL, count, regions);
+                barrier(cmd);
+                copyImageToBuffer(cmd, target.image, download);
+                barrier(cmd);
+            });
+            require(ended == VK_SUCCESS,
+                what + ": a legal resolve was refused (" + std::to_string(ended) + ")");
+            submit();
+        };
+        run(empty.data(), empty.size(), "an empty resolve");
+        expect(0x11, "an empty resolve");
+        run(&whole, 1, "a whole resolve");
+        expect(0xff, "a whole resolve");
+        destroy(source);
+        destroy(target);
+    }
+
+    // Samples copy to samples of the same format. Metal has no copy of them to
+    // another format: that region is left out, and the command buffer does not
+    // fail for it.
+    void copiesSamples(const Shape& shape, const Format& other) {
+        const Shape converted{shape.type, other, shape.extent, 1, 1};
+        const Image source = makeImage(shape, VK_SAMPLE_COUNT_4_BIT);
+        const Image alike = makeImage(shape, VK_SAMPLE_COUNT_4_BIT);
+        const Image unlike = makeImage(converted, VK_SAMPLE_COUNT_4_BIT);
+        const Image fromAlike = makeImage(shape);
+        const Image fromUnlike = makeImage(converted);
+        const std::string what = std::string{"4x "} + shape.format.name + " to " + other.name;
+        std::size_t at = 0;
+        const VkBufferImageCopy readAlike = layout(shape, at).front();
+        const VkBufferImageCopy readUnlike = layout(converted, at).front();
+        const std::size_t bytes = shape.levelBytes(0);
+        ++cases_;
+        std::memset(mapped_, 0xcd, at);
+
+        const VkImageSubresourceLayers layers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        auto copy = structure<VkImageCopy2>(VK_STRUCTURE_TYPE_IMAGE_COPY_2);
+        copy.srcSubresource = layers;
+        copy.dstSubresource = layers;
+        copy.extent = shape.texels(0);
+        const VkImageResolve resolve{layers, {}, layers, {}, shape.texels(0)};
+        const VkResult ended = record([&](VkCommandBuffer cmd) {
+            const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            for (const Image* image : {&source, &alike, &unlike, &fromAlike, &fromUnlike})
+                transition(cmd, image->image);
+            const VkClearColorValue ones{{1.0F, 1.0F, 1.0F, 1.0F}};
+            const VkClearColorValue zeros{};
+            const auto clear = function<PFN_vkCmdClearColorImage>("vkCmdClearColorImage");
+            clear(cmd, source.image, VK_IMAGE_LAYOUT_GENERAL, &ones, 1, &range);
+            clear(cmd, alike.image, VK_IMAGE_LAYOUT_GENERAL, &zeros, 1, &range);
+            clear(cmd, unlike.image, VK_IMAGE_LAYOUT_GENERAL, &zeros, 1, &range);
+            barrier(cmd);
+            copyImage(cmd, source.image, alike.image, copy);
+            copyImage(cmd, source.image, unlike.image, copy);
+            barrier(cmd);
+            const auto resolveImage = function<PFN_vkCmdResolveImage>("vkCmdResolveImage");
+            resolveImage(cmd, alike.image, VK_IMAGE_LAYOUT_GENERAL, fromAlike.image,
+                VK_IMAGE_LAYOUT_GENERAL, 1, &resolve);
+            resolveImage(cmd, unlike.image, VK_IMAGE_LAYOUT_GENERAL, fromUnlike.image,
+                VK_IMAGE_LAYOUT_GENERAL, 1, &resolve);
+            barrier(cmd);
+            copyImageToBuffer(cmd, fromAlike.image, readAlike);
+            copyImageToBuffer(cmd, fromUnlike.image, readUnlike);
+            barrier(cmd);
+        });
+        require(ended == VK_SUCCESS,
+            what + ": a legal copy was refused (" + std::to_string(ended) + ")");
+        submit();
+        for (std::size_t byte = 0; byte < bytes; ++byte) {
+            require(mapped_[readAlike.bufferOffset + byte] == 0xff,
+                what + ": the samples of the same format were not copied");
+            require(mapped_[readUnlike.bufferOffset + byte] == 0,
+                what + ": the samples of the other format were written");
+        }
+
+        ++copy.dstOffset.x;
+        require(record([&](VkCommandBuffer cmd) {
+            copyImage(cmd, source.image, unlike.image, copy);
+        }) != VK_SUCCESS,
+            what + ": a copy that reaches outside was accepted");
+        ++refused_;
+        for (const Image* image : {&source, &alike, &unlike, &fromAlike, &fromUnlike})
+            destroy(*image);
+    }
+
+    // A blit that writes a flat box: the command buffer fails.
+    void refusesBlitTo(
+        const Shape& shape, const std::array<VkOffset3D, 2>& to, const std::string& what) {
+        const Image source = makeImage(shape);
+        const Image target = makeImage(shape);
+        const VkImageBlit region = blitRegion(shape, whole(shape), to);
+        const VkResult ended = record(
+            [&](VkCommandBuffer cmd) { blitImage(cmd, source.image, target.image, region); });
+        require(ended != VK_SUCCESS, what + ": a blit that writes no texel was accepted");
+        destroy(source);
+        destroy(target);
+        ++refused_;
+    }
+
     // The copy is one the images do not have: the command buffer fails.
     void refuses(
         const Shape& src, const Shape& dst, const Region& region, const std::string& what) {
@@ -359,16 +641,18 @@ private:
         mapped_ = static_cast<std::uint8_t*>(data);
     }
 
-    Image makeImage(const Shape& shape) {
+    Image makeImage(const Shape& shape, VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT) {
         auto info = structure<VkImageCreateInfo>(VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO);
         info.imageType = shape.type;
         info.format = shape.format.format;
         info.extent = shape.extent;
         info.mipLevels = shape.levels;
         info.arrayLayers = shape.layers;
-        info.samples = VK_SAMPLE_COUNT_1_BIT;
+        info.samples = samples;
         info.tiling = VK_IMAGE_TILING_OPTIMAL;
         info.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        if (samples != VK_SAMPLE_COUNT_1_BIT)
+            info.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
         Image result;
         check(function<PFN_vkCreateImage>("vkCreateImage")(device_, &info, nullptr, &result.image),
             "create image");
@@ -421,6 +705,11 @@ private:
             VK_IMAGE_LAYOUT_GENERAL, static_cast<std::uint32_t>(regions.size()), regions.data());
     }
 
+    void copyImageToBuffer(VkCommandBuffer cmd, VkImage image, const VkBufferImageCopy& region) {
+        function<PFN_vkCmdCopyImageToBuffer>("vkCmdCopyImageToBuffer")(
+            cmd, image, VK_IMAGE_LAYOUT_GENERAL, buffer_, 1, &region);
+    }
+
     void copyImage(VkCommandBuffer cmd, VkImage from, VkImage to, const VkImageCopy2& region) {
         auto info = structure<VkCopyImageInfo2>(VK_STRUCTURE_TYPE_COPY_IMAGE_INFO_2);
         info.srcImage = from;
@@ -430,6 +719,28 @@ private:
         info.regionCount = 1;
         info.pRegions = &region;
         function<PFN_vkCmdCopyImage2>("vkCmdCopyImage2")(cmd, &info);
+    }
+
+    static std::array<VkOffset3D, 2> whole(const Shape& shape) {
+        const VkExtent3D size = shape.texels(0);
+        return {VkOffset3D{0, 0, 0},
+            VkOffset3D{static_cast<std::int32_t>(size.width),
+                static_cast<std::int32_t>(size.height), static_cast<std::int32_t>(size.depth)}};
+    }
+
+    static VkImageBlit blitRegion(const Shape& shape, const std::array<VkOffset3D, 2>& from,
+        const std::array<VkOffset3D, 2>& to) {
+        VkImageBlit region{};
+        region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, shape.layers};
+        region.dstSubresource = region.srcSubresource;
+        std::copy(from.begin(), from.end(), region.srcOffsets);
+        std::copy(to.begin(), to.end(), region.dstOffsets);
+        return region;
+    }
+
+    void blitImage(VkCommandBuffer cmd, VkImage from, VkImage to, const VkImageBlit& region) {
+        function<PFN_vkCmdBlitImage>("vkCmdBlitImage")(cmd, from, VK_IMAGE_LAYOUT_GENERAL, to,
+            VK_IMAGE_LAYOUT_GENERAL, 1, &region, VK_FILTER_NEAREST);
     }
 
     void transition(VkCommandBuffer cmd, VkImage image) {
@@ -475,7 +786,7 @@ private:
         check(function<PFN_vkQueueWaitIdle>("vkQueueWaitIdle")(queue_), "wait");
     }
 
-    static constexpr VkDeviceSize kBufferBytes = 1u << 20;
+    static constexpr VkDeviceSize kBufferBytes = 1u << 22;
 
     VkInstance instance_{};
     VkPhysicalDevice physical_{};
@@ -727,6 +1038,29 @@ void rowsOfBlocks(Device& device) {
 
 // What a copy that reaches outside an image, or that names a row or a slice an
 // image has not, ends in.
+// A row of a buffer may be longer than the widest texture: the specification
+// bounds it by its bytes alone, 2^31-1
+// (VUID-VkCopyBufferToImageInfo2-bufferRowLength-09108).
+void longRows(Device& device) {
+    // The widest texture is 16384 texels, and 2048 of a 3D one.
+    for (const std::uint32_t texels : {16384u + 8u, 40000u}) {
+        const std::string tag = "rows of " + std::to_string(texels) + " texels";
+        device.rows(shaped(VK_IMAGE_TYPE_2D, kRgba8, {5, 3, 1}, 1, 1), texels, tag);
+        device.rows(shaped(VK_IMAGE_TYPE_1D, kR32, {5, 1, 1}, 1, 1), texels, tag + " 1d");
+        device.rows(shaped(VK_IMAGE_TYPE_2D, kBc1, {8, 8, 1}, 1, 1), texels, tag + " bc1");
+        device.rows(shaped(VK_IMAGE_TYPE_2D, kRgba8, {5, 3, 1}, 1, 3), texels, tag + " layers");
+    }
+    for (const std::uint32_t texels : {2048u + 8u, 4096u}) {
+        const std::string tag = "rows of " + std::to_string(texels) + " texels of a 3d image";
+        device.rows(shaped(VK_IMAGE_TYPE_3D, kRgba8, {5, 3, 2}, 1, 1), texels, tag);
+    }
+    // A block of ten texels, and an extent that ends inside one.
+    device.rows(shaped(VK_IMAGE_TYPE_2D, kAstc[8].unorm, {23, 12, 1}, 1, 1), 40000,
+        "rows of 40000 texels of astc10x5");
+    // Slices of a 3D image far apart.
+    device.rows(shaped(VK_IMAGE_TYPE_3D, kRgba8, {5, 3, 2}, 1, 1), 5, "slices far apart", 8192);
+}
+
 void refused(Device& device) {
     for (const Astc& format : kAstc) {
         for (const VkExtent3D& size : sizes(format.unorm)) {
@@ -827,6 +1161,45 @@ void refused(Device& device) {
     device.refuses(wide, thin, region, "two block rows of a 2d image into a 1d one");
 }
 
+void resolveEmpty(Device& device) {
+    device.resolvesNothing(shaped(VK_IMAGE_TYPE_2D, kRgba8, {8, 4, 1}, 1, 1));
+}
+
+// A blit may read a box that is flat in a direction, and never writes one.
+void blitFlat(Device& device) {
+    for (const VkImageType type : {VK_IMAGE_TYPE_2D, VK_IMAGE_TYPE_3D}) {
+        const std::uint32_t depth = type == VK_IMAGE_TYPE_3D ? 3 : 1;
+        const Shape shape = shaped(type, kRgba8, {8, 4, depth}, 1, 1);
+        const auto z = static_cast<std::int32_t>(depth);
+        const std::string tag = std::string{"flat "} + typeName(type) + " blit";
+        for (const std::int32_t edge : {0, 8})
+            device.blitsFlat(shape, {VkOffset3D{edge, 0, 0}, {edge, 4, z}}, tag + " in x");
+        for (const std::int32_t edge : {0, 4})
+            device.blitsFlat(shape, {VkOffset3D{0, edge, 0}, {8, edge, z}}, tag + " in y");
+        device.blitsFlat(shape, {VkOffset3D{8, 4, 0}, {8, 4, z}}, tag + " in x and y");
+        if (type == VK_IMAGE_TYPE_3D) {
+            for (const std::int32_t edge : {0, z})
+                device.blitsFlat(shape, {VkOffset3D{0, 0, edge}, {8, 4, edge}}, tag + " in z");
+            device.refusesBlitTo(shape, {VkOffset3D{0, 0, 1}, {8, 4, 1}}, tag + " to a flat z");
+        }
+        device.refusesBlitTo(shape, {VkOffset3D{3, 0, 0}, {3, 4, z}}, tag + " to a flat x");
+        device.refusesBlitTo(shape, {VkOffset3D{0, 4, 0}, {8, 4, z}}, tag + " to a flat y");
+    }
+}
+
+// A copy between multisampled images of two formats of one size.
+void samples(Device& device) {
+    constexpr Format others[] = {
+        {VK_FORMAT_R8G8B8A8_SRGB, 1, 1, 4, "rgba8-srgb"},
+        {VK_FORMAT_R8G8B8A8_UINT, 1, 1, 4, "rgba8-uint"},
+        {VK_FORMAT_B8G8R8A8_UNORM, 1, 1, 4, "bgra8"},
+        kR32,
+    };
+    const Shape shape = shaped(VK_IMAGE_TYPE_2D, kRgba8, {8, 4, 1}, 1, 1);
+    for (const Format& other : others)
+        device.copiesSamples(shape, other);
+}
+
 } // namespace
 
 // With no argument every scenario runs; with a scenario's name, that one alone.
@@ -840,6 +1213,10 @@ int main(int argc, char** argv) {
         {"astc", astc},
         {"one-row", oneRow},
         {"rows-of-blocks", rowsOfBlocks},
+        {"long-rows", longRows},
+        {"blit-flat", blitFlat},
+        {"resolve-empty", resolveEmpty},
+        {"samples", samples},
         {"refused", refused},
     };
     Device device;
