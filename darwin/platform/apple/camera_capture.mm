@@ -2855,7 +2855,7 @@ private:
         }
         refusals_.reset(camera);
         // A format change reverts some settings of the device: put them back.
-        if (settingsWrittenAgain(running.applied, activeBefore != anchor->format, settingsStale, plan.addInput))
+        if (settingsWrittenAgain(running.applied, activeBefore != anchor->format, settingsStale, plan.addInput || plan.addVideo))
             applyOnQueue(camera, running.settings, true);
         entry.exposureTracker->configured(settleNow());
         logJoin(camera);

@@ -798,12 +798,13 @@ struct StreamCache {
 
 // Whether an admission writes the settings the camera was applied before once more, though they compare equal to the ones
 // to be applied: the device may have lost them. It was moved to another format, its durations were written again after a
-// restore that was refused (`timingStale`), or its input was added to the session anew (`inputAdded`: a stream that was
-// stopped and is started again, a still that takes the camera back into the session). A camera nothing was applied to
-// has nothing to write.
-[[nodiscard]] constexpr bool settingsWrittenAgain(bool applied, bool formatChanged, bool timingStale, bool inputAdded) noexcept
+// restore that was refused (`timingStale`), or its input or its video output was added to the session anew
+// (`inputOrVideoAdded`: a stream that was stopped and is started again, a still that takes the camera back into the
+// session, and a video on a camera that a still holds, whose durations written for the video have cut a longer manual
+// exposure short). A camera nothing was applied to has nothing to write.
+[[nodiscard]] constexpr bool settingsWrittenAgain(bool applied, bool formatChanged, bool timingStale, bool inputOrVideoAdded) noexcept
 {
-    return applied && (formatChanged || timingStale || inputAdded);
+    return applied && (formatChanged || timingStale || inputOrVideoAdded);
 }
 
 // Applies a camera's settings: the stabilization wish is noted and `stabilize` runs first, whatever the other settings
