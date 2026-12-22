@@ -250,7 +250,9 @@ pop_flags 64, ldr, x
 
 .purgem pop_flags
 
-.macro leave width, load, store, host_register
+/* A 32-bit LEAVE pops four bytes and writes EBP, so its load is a W register
+ * and its store the whole zero-extended X register. */
+.macro leave width, load, load_register, store, store_register
 gadget leave_\width
 	ldr x23, [_stream], #8
 	ldr x25, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 5 * 8)]
@@ -259,14 +261,14 @@ gadget leave_\width
 	.endif
 	mov x7, x25
 	translate 0, UML_X86_64_TLB_READ_PAGE, (\width / 8), cross=Lx86_leave_cross\@
-	\load \host_register\()24, [x7]
+	\load \load_register\()24, [x7]
 Lx86_leave_done\@:
 	add x9, x25, #(\width / 8)
 	.if \width == 32
 	mov w9, w9
 	.endif
 	str x9, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 4 * 8)]
-	\store \host_register\()24, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 5 * 8)]
+	\store \store_register\()24, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 5 * 8)]
 	retire_and_next
 Lx86_leave_cross\@:
 	cross_page_load (\width / 8)
@@ -274,9 +276,9 @@ Lx86_leave_cross\@:
 	b Lx86_leave_done\@
 .endm
 
-leave 16, ldrh, strh, w
-leave 32, ldr, str, x
-leave 64, ldr, str, x
+leave 16, ldrh, w, strh, w
+leave 32, ldr, w, str, x
+leave 64, ldr, x, str, x
 
 .purgem leave
 

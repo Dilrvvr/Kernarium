@@ -3327,6 +3327,40 @@ void zero_conditional_moves_preserve_pending_flags()
 	}
 }
 
+/* A 32-bit LEAVE pops four bytes: what follows the saved EBP, here the return
+ * address a frame holds there, does not reach RBP, within a page or across
+ * one. A 16-bit LEAVE after it takes its stack address from that EBP.
+ */
+void compat32_leave_pops_four_bytes()
+{
+	using namespace uml::cpu::x86_64;
+	for (const std::uint64_t frame : {0x800ULL, 0xffeULL}) {
+		TestMemory memory;
+		memory.load(0, {0xc9, 0x66, 0xc9});
+		memory.load(frame, {0x00, 0x09, 0x00, 0x00, 0xef, 0xbe, 0xad, 0xde});
+		memory.load(0x900, {0x70, 0x17});
+		const auto block = require_built(
+			gadgets::build(memory, 0, ExecutionMode::compat32, 2),
+			"compat32 LEAVE pair did not build");
+		CpuState cpu{};
+		cpu.execution_mode = ExecutionMode::compat32;
+		cpu.gpr(Register::rbp) = frame;
+		const auto first = gadgets::execute(block.program, cpu, memory, 1);
+		require(first.retired_instructions == 1 &&
+			cpu.gpr(Register::rbp) == 0x900 &&
+			cpu.gpr(Register::rsp) == frame + 4,
+			"compat32 LEAVE took more than the saved EBP");
+		const auto rest = require_built(
+			gadgets::build(memory, cpu.rip, ExecutionMode::compat32, 1),
+			"compat32 16-bit LEAVE did not build");
+		const auto second = gadgets::execute(rest.program, cpu, memory, 1);
+		require(second.retired_instructions == 1 &&
+			cpu.gpr(Register::rbp) == 0x1770 &&
+			cpu.gpr(Register::rsp) == 0x902,
+			"compat32 16-bit LEAVE did not follow the loaded EBP");
+	}
+}
+
 /* glibc's i386 futex wait rejects a positive syscall result with this exact
  * TEST EAX,EAX; JG sequence.  The kernel bridge stores syscall returns in the
  * 64-bit backing slot, so retain upper garbage here and prove that compat32
@@ -13551,6 +13585,7 @@ int main(int argc, char **argv)
 	execute_absolute_memory_test_branch();
 	execute_lazy_zero_branches();
 	zero_conditional_moves_preserve_pending_flags();
+	compat32_leave_pops_four_bytes();
 	execute_compat32_test_greater_after_syscall();
 	execute_compat32_futex_result_validator();
 	shifts_overlay_lazy_arithmetic_flags();
