@@ -67,7 +67,8 @@ def options(*lines: str) -> str:
 
 
 # Each runner: the options argparse lists, its positivity message, and the
-# probes it compiles (source, then each binary with its target flags).
+# probes it compiles: a source with each binary and its target flags, or a
+# tuple of those when it compiles several sources.
 RUNNERS = {
     "smoke": (options(TIMEOUT), "timeout must be positive", None),
     "fenv": (
@@ -109,6 +110,15 @@ RUNNERS = {
         options(compiler(BOTH), TIMEOUT),
         "timeout must be positive",
         ("rflags_probe.cpp", (("rflags-probe", X86_64), ("rflags-probe32", I386))),
+    ),
+    "segments": (
+        options(compiler(BOTH), TIMEOUT),
+        "timeout must be positive",
+        (
+            ("segment_base_probe.cpp", (("segment-base-probe", X86_64),)),
+            ("segment_thread_probe.cpp", (("segment-thread-probe", X86_64),)),
+            ("i386_abi_probe.cpp", (("i386-abi-probe", I386),)),
+        ),
     ),
     "mm_shared": (
         options(compiler(ONE), TIMEOUT),
@@ -252,7 +262,8 @@ def check_runner(
 
     if probes is None:
         return
-    source, binaries = probes
+    builds = [probes] if isinstance(probes[0], str) else probes
+    compiled = [(source, *binary) for source, binaries in builds for binary in binaries]
     log = scratch / "compiler.log"
     log.write_text("")
     fake = scratch / "fake-clang"
@@ -270,7 +281,7 @@ def check_runner(
             "--timeout",
             "1",
         ],
-        {**environment, "FAKE_COMPILER_LOG": str(log), "FAKE_COMPILER_FAIL_AT": str(len(binaries))},
+        {**environment, "FAKE_COMPILER_LOG": str(log), "FAKE_COMPILER_FAIL_AT": str(len(compiled))},
     )
     failures.check(
         result.returncode != 0 and "CalledProcessError" in result.stderr,
@@ -278,7 +289,9 @@ def check_runner(
         f"{result.returncode} {result.stderr[-300:]!r}",
     )
     calls = [json.loads(line) for line in log.read_text().splitlines()]
-    expected = [[*target, *COMMON_FLAGS, source, "-o", binary] for binary, target in binaries]
+    expected = [
+        [*target, *COMMON_FLAGS, source, "-o", binary] for source, binary, target in compiled
+    ]
     # The source and the output sit in the repository and a temporary
     # directory; their names are what a probe's bytes and its guest path pin.
     calls = [
