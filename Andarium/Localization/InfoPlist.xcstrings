@@ -27,6 +27,12 @@
             "value" : "Andarium"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -92,6 +98,12 @@
           }
         },
         "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium"
+          }
+        },
+        "fr" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium"
@@ -167,6 +179,12 @@
             "value" : "Andarium solo usa la cámara cuando activas Cámara, para que las apps de la máquina virtual puedan usarla."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium utilise la caméra uniquement lorsque vous activez Caméra, afin que les apps de la machine virtuelle puissent l’utiliser."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -235,6 +253,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium solo usa Face ID cuando activas Face ID en Android, para que las apps de la máquina virtual puedan comprobar que eres tú."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium utilise Face ID uniquement lorsque vous activez Face ID dans Android, afin que les apps de la machine virtuelle puissent vérifier qu’il s’agit bien de vous."
           }
         },
         "ja" : {
@@ -307,6 +331,12 @@
             "value" : "Las apps que se ejecutan en Andarium usan este permiso para conectarse a dispositivos de tu red local. El acceso a Internet no lo necesita."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les apps exécutées dans Andarium utilisent cet accès pour se connecter aux appareils de votre réseau local. Il n’est pas nécessaire pour accéder à Internet."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -377,6 +407,12 @@
             "value" : "Andarium solo comparte la ubicación de este dispositivo cuando activas Ubicación, para que las apps de la máquina virtual puedan usarla."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium partage la position de cet appareil uniquement lorsque vous activez Position, afin que les apps de la machine virtuelle puissent l’utiliser."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -445,6 +481,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium solo graba con el micrófono cuando activas Micrófono, para que las apps de la máquina virtual puedan usarlo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium enregistre le son du micro uniquement lorsque vous activez Micro, afin que les apps de la machine virtuelle puissent l’utiliser."
           }
         },
         "ja" : {

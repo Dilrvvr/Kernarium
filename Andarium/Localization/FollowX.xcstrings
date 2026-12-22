@@ -22,6 +22,12 @@
             "value" : "Seguir al desarrollador en %@"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Suivre le développeur sur %@"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",

@@ -23,6 +23,12 @@
             "value" : "Las apps se abren hasta un 20 % más rápido que en la versión 1.2. Con JIT, se abren hasta un 51 % más rápido, y las apps de 32 bits funcionan hasta un 91 % más rápido."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les apps s’ouvrent jusqu’à 20 % plus vite qu’avec la version 1.2. Avec JIT, elles s’ouvrent jusqu’à 51 % plus vite, et les apps 32 bits s’exécutent jusqu’à 91 % plus vite."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -83,6 +89,12 @@
           }
         },
         "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT"
+          }
+        },
+        "fr" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "JIT"
@@ -153,6 +165,12 @@
             "value" : "JIT se activa automáticamente cuando StikDebug se conecta. En iPhone y iPad, toca Activar JIT en Inicio › Rendimiento. JIT mejora el rendimiento de la CPU más de un 100 % y reduce la carga del dispositivo anfitrión cerca de un 5 %. Las apps de 32 bits funcionan mucho más lento con JIT, así que déjalo desactivado si las usas."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT s’active désormais tout seul lorsque StikDebug s’attache : sur iPhone et iPad, touchez « Activer JIT » sous Performances dans Accueil. JIT améliore les performances du CPU de plus de 100 % tout en réduisant la charge de l’hôte d’environ 5 %. Les apps 32 bits s’exécutent beaucoup plus lentement avec JIT : laissez-le désactivé si vous en utilisez."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -219,6 +237,12 @@
             "value" : "Rendimiento"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Performances"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -282,6 +306,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Estadísticas ahora indica si Android se ejecuta con JIT. Si has activado JIT pero aún no está listo, Andarium pregunta antes de iniciar sin JIT."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Statistiques indique désormais si Android s’exécute avec JIT. Si vous avez activé JIT mais qu’il n’est pas prêt, Andarium vous demande votre accord avant de démarrer sans JIT."
           }
         },
         "ja" : {

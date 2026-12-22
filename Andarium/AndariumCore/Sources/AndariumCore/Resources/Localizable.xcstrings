@@ -27,6 +27,12 @@
             "value" : "No se pudo abrir el puerto %1$@ %2$@."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible d’ouvrir le port %1$@ %2$@."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -95,6 +101,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "El puerto %1$@ %2$@ ya está en uso en este dispositivo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le port %1$@ %2$@ est déjà utilisé sur cet appareil."
           }
         },
         "ja" : {
@@ -221,6 +233,30 @@
             }
           }
         },
+        "fr" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld ne fonctionne pas"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld ne fonctionnent pas"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld ne fonctionnent pas"
+                }
+              }
+            }
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -328,6 +364,30 @@
                 "stringUnit" : {
                   "state" : "translated",
                   "value" : "%lld activados"
+                }
+              }
+            }
+          }
+        },
+        "fr" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld activée"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld activées"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld activées"
                 }
               }
             }
@@ -488,6 +548,30 @@
                 "stringUnit" : {
                   "state" : "translated",
                   "value" : "%lld vCPU"
+                }
+              }
+            }
+          }
+        },
+        "fr" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld vCPU"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld vCPU"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld vCPU"
                 }
               }
             }
@@ -654,6 +738,12 @@
             "value" : "No se eliminó un archivo de la máquina virtual."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un fichier de la machine virtuelle n’a pas été supprimé."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -716,6 +806,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Por encima de %@, los juegos pueden quedarse sin memoria gráfica."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Au-dessus de %@, les jeux risquent de manquer de mémoire graphique."
           }
         },
         "ja" : {
@@ -783,6 +879,12 @@
             "value" : "Andarium se cerró inesperadamente"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium a planté"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -846,6 +948,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium se cerró mientras Android estaba en ejecución."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium s’est arrêté pendant l’exécution d’Android."
           }
         },
         "ja" : {
@@ -913,6 +1021,12 @@
             "value" : "Andarium se detuvo debido a un error propio mientras Android estaba en ejecución."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium s’est arrêté à cause d’une erreur interne pendant l’exécution d’Android."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -976,6 +1090,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium se detuvo inesperadamente"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium s’est arrêté de manière inattendue"
           }
         },
         "ja" : {
@@ -1042,6 +1162,12 @@
             "value" : "Android no puede instalar una aplicación desde un solo archivo .apk de %@ o más."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android ne peut pas installer une app à partir d’un seul fichier .apk de %@ ou plus."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1104,6 +1230,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android no puede instalar una aplicación con una parte de %@ o más."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android ne peut pas installer une app dont une partie fait %@ ou plus."
           }
         },
         "ja" : {
@@ -1171,6 +1303,12 @@
             "value" : "No se pudo reanudar Android"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android n’a pas pu reprendre"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1234,6 +1372,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android tiene menos memoria e iOS puede cerrar Andarium más a menudo. Una cuenta de Apple gratuita lo admite."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android reçoit moins de mémoire, et iOS peut fermer Andarium plus souvent. Un compte Apple gratuit permet de conserver cette fonctionnalité."
           }
         },
         "ja" : {
@@ -1301,6 +1445,12 @@
             "value" : "Android se mantuvo dentro del área segura"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android est resté dans la zone sûre"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1364,6 +1514,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android puede estar parcialmente cubierto"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android peut être partiellement masqué"
           }
         },
         "ja" : {
@@ -1430,6 +1586,12 @@
             "value" : "Android necesita %@ de espacio libre y tiene %@ disponibles. Libera espacio en Android o añade almacenamiento con Ampliar."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android a besoin de %@ d’espace libre et dispose de %@. Libérez de l’espace dans Android, ou ajoutez du stockage avec Agrandir."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1492,6 +1654,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android se quedó sin memoria gráfica"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android a manqué de mémoire graphique"
           }
         },
         "ja" : {
@@ -1559,6 +1727,12 @@
             "value" : "Android se detuvo"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android s’est arrêté"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1622,6 +1796,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android se detuvo por un error del núcleo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android s’est arrêté à cause d’une erreur du noyau."
           }
         },
         "ja" : {
@@ -1689,6 +1869,12 @@
             "value" : "Android se detuvo inesperadamente."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android s’est arrêté de manière inattendue."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1752,6 +1938,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android se detuvo por un fallo crítico del núcleo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android s’est arrêté à la suite d’une panique du noyau."
           }
         },
         "ja" : {
@@ -1819,6 +2011,12 @@
             "value" : "Android se detuvo por un fallo crítico del núcleo: %@."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android s’est arrêté à la suite d’une panique du noyau : %@."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1882,6 +2080,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android usó casi toda la memoria que permite iOS. Asignarle menos memoria es más seguro."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android a utilisé presque toute la mémoire autorisée par iOS. Une taille inférieure est plus sûre."
           }
         },
         "ja" : {
@@ -1949,6 +2153,12 @@
             "value" : "Fallo inesperado del núcleo de Android"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le noyau d’Android a planté"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2012,6 +2222,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "El núcleo de Android cerró Andarium."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le noyau d’Android a mis fin à Andarium."
           }
         },
         "ja" : {
@@ -2079,6 +2295,12 @@
             "value" : "Fallo crítico del núcleo de Android"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Panique du noyau d’Android"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2142,6 +2364,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No se pudo restaurar la memoria de Android, así que se iniciará de nuevo desde el arranque."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de restaurer la mémoire d’Android, qui redémarre donc entièrement."
           }
         },
         "ja" : {
@@ -2209,6 +2437,12 @@
             "value" : "arm64, páginas de %lld KiB"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "arm64, pages de %lld KiB"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2273,6 +2507,12 @@
             "value" : "Cerrar"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fermer"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2335,6 +2575,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Introduce un puerto entre 1 y 65535."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saisissez un port compris entre 1 et 65535."
           }
         },
         "ja" : {
@@ -2402,6 +2648,12 @@
             "value" : "Borrar máquina virtual"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Effacer la machine virtuelle"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2467,6 +2719,12 @@
             "value" : "Disponible en Configuración mientras se ejecuta la máquina virtual"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se trouve dans Réglages pendant l’exécution de la machine virtuelle"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2529,6 +2787,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Frecuencia de fotogramas reducida mientras el dispositivo está caliente"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fréquence d’images réduite tant que cet appareil est chaud"
           }
         },
         "ja" : {
@@ -2596,6 +2860,12 @@
             "value" : "Cómo solucionarlo"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Comment y remédier"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2661,6 +2931,12 @@
             "value" : "Si una app se muestra mal, ciérrala desde la vista de apps recientes de Android y vuelve a abrirla."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Si une app s’affiche mal, fermez-la d’un balayage dans Récents, puis rouvrez-la."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2724,6 +3000,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Instalado sin %@"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Installé sans %@"
           }
         },
         "ja" : {
@@ -2796,6 +3078,12 @@
             "value" : "iOS no permite que las apps usen el puerto %1$@ %2$@."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS n’autorise pas les apps à utiliser le port %1$@ %2$@."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2861,6 +3149,12 @@
             "value" : "iOS cerró Andarium"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS a mis fin à Andarium"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2923,6 +3217,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Es probable que iOS cierre Andarium por encima de %@."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS risque fort de fermer Andarium au-dessus de %@."
           }
         },
         "ja" : {
@@ -2990,6 +3290,12 @@
             "value" : "iOS puede cerrar Andarium. Reduce la memoria a %@ o menos en Máquina virtual › Editar."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS peut fermer Andarium. Réduisez la mémoire à %@ ou moins avec Modifier sous Machine virtuelle."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3053,6 +3359,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "no se pudo iniciar (%@)"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "elle n’a pas pu démarrer (%@)"
           }
         },
         "ja" : {
@@ -3120,6 +3432,12 @@
             "value" : "no se pudo iniciar (Andarium se instaló sin %@)"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "elle n’a pas pu démarrer (Andarium installé sans %@)"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3182,6 +3500,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "no se pudo iniciar (este dispositivo no pudo asignarle %@ de memoria)"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "elle n’a pas pu démarrer (cet appareil n’a pas pu lui fournir %@ de mémoire)"
           }
         },
         "ja" : {
@@ -3249,6 +3573,12 @@
             "value" : "Esta vez, Android no pudo ocupar toda la pantalla. Reinícialo y vuelve a intentarlo."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il n’a pas pu occuper tout l’écran cette fois-ci. Redémarrez Android pour réessayer."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3311,6 +3641,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "La última vez, la máquina virtual se ejecutó con una versión más reciente de Andarium. Instala una versión más reciente o borra la máquina virtual para empezar de nuevo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Elle a été exécutée pour la dernière fois avec une version plus récente d’Andarium. Installez une version plus récente, ou effacez la machine virtuelle pour repartir de zéro."
           }
         },
         "ja" : {
@@ -3378,6 +3714,12 @@
             "value" : "se detuvo desde la pantalla de arranque"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "elle a été arrêtée depuis l’écran de démarrage"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3442,6 +3784,12 @@
             "value" : "Los datos requieren una versión más reciente de Andarium. Borra la máquina virtual para empezar de nuevo con esta versión."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ses données nécessitent une version plus récente d’Andarium. Effacez la machine virtuelle pour repartir de zéro avec celle-ci."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3504,6 +3852,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Los archivos de la máquina virtual no coinciden con esta versión de Andarium. Borra la máquina virtual para empezar de nuevo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ses fichiers ne correspondent pas à cette version de l’app. Effacez la machine virtuelle pour repartir de zéro."
           }
         },
         "ja" : {
@@ -3577,6 +3931,12 @@
             "value" : "%1$@, %2$@"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@, %2$@"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3641,6 +4001,12 @@
             "value" : "Requiere un chip A14 o posterior"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nécessite une puce A14 ou ultérieure"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3703,6 +4069,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ninguno"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aucune"
           }
         },
         "ja" : {
@@ -3770,6 +4142,12 @@
             "value" : "Ahora no"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Plus tard"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3832,6 +4210,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Desactivado"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Désactivée"
           }
         },
         "ja" : {
@@ -3899,6 +4283,12 @@
             "value" : "Abre en GitHub la guía de instalación fuera de la App Store."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ouvre sur GitHub les notes sur l’installation hors App Store."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3962,6 +4352,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Las esquinas o la barra inferior pueden tapar parte de la pantalla de Android. Reinicia Android y vuelve a intentarlo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Certaines parties peuvent se trouver sous les coins ou la barre du bas. Redémarrez Android pour réessayer."
           }
         },
         "ja" : {
@@ -4028,6 +4424,12 @@
             "value" : "Puerto %@"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Port %@"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4090,6 +4492,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "El puerto 5555 está reservado para ADB por red."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le port 5555 est réservé à ADB via le réseau."
           }
         },
         "ja" : {
@@ -4157,6 +4565,12 @@
             "value" : "Reparar"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Réparer"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4222,6 +4636,12 @@
             "value" : "Reparando la máquina virtual"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Réparation de la machine virtuelle"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4285,6 +4705,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "resultado del entorno de ejecución %lld"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "résultat d’exécution %lld"
           }
         },
         "ja" : {
@@ -4358,6 +4784,12 @@
             "value" : "%1$@ %2$@"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ %2$@"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4417,6 +4849,12 @@
           }
         },
         "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP"
+          }
+        },
+        "fr" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "TCP"
@@ -4492,6 +4930,12 @@
             "value" : "TCP %@ → %@"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP %1$@ → %2$@"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4554,6 +4998,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "TCP y UDP"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP et UDP"
           }
         },
         "ja" : {
@@ -4626,6 +5076,12 @@
             "value" : "TCP y UDP, del puerto %1$@ al puerto %2$@"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP et UDP, port %1$@ vers port %2$@"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4694,6 +5150,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "TCP+UDP %@ → %@"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP+UDP %1$@ → %2$@"
           }
         },
         "ja" : {
@@ -4766,6 +5228,12 @@
             "value" : "TCP, del puerto %1$@ al puerto %2$@"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP, port %1$@ vers port %2$@"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4828,6 +5296,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "La máquina virtual no puede iniciarse desde %@: el nombre contiene un espacio, una coma, dos puntos o comillas."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La machine virtuelle ne peut pas démarrer à partir de %@ : son nom contient un espace, une virgule, un deux-points ou un guillemet."
           }
         },
         "ja" : {
@@ -4895,6 +5369,12 @@
             "value" : "No se pudo reparar la máquina virtual"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de réparer la machine virtuelle"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4958,6 +5438,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "La máquina virtual no pudo obtener %@ de memoria. Consulta Cómo solucionarlo para volver a instalar Andarium con esta función. O cierra Andarium desde el selector de apps, vuelve a abrirlo y reduce la memoria en Máquina virtual › Editar."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La machine virtuelle n’a pas pu obtenir %@ de mémoire. Consultez « Comment y remédier » pour réinstaller Andarium avec cette fonctionnalité. Ou fermez Andarium dans le sélecteur d’app, rouvrez l’app et réduisez la mémoire avec Modifier sous Machine virtuelle."
           }
         },
         "ja" : {
@@ -5025,6 +5511,12 @@
             "value" : "La máquina virtual no pudo obtener memoria suficiente para iniciarse. Consulta Cómo solucionarlo para volver a instalar Andarium con esta función."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La machine virtuelle n’a pas pu obtenir assez de mémoire pour démarrer. Consultez « Comment y remédier » pour réinstaller Andarium avec cette fonctionnalité."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5088,6 +5580,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "la máquina virtual no dejaba de reiniciarse"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "la machine virtuelle redémarrait sans cesse"
           }
         },
         "ja" : {
@@ -5155,6 +5653,12 @@
             "value" : "La máquina virtual necesita Metal 4, que este %@ no tiene."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La machine virtuelle nécessite Metal 4, dont votre %@ ne dispose pas."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5218,6 +5722,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Los datos de la máquina virtual están aquí, pero falta su configuración. Reparar conserva los datos y escribe una configuración nueva."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les données de la machine virtuelle sont bien là, mais ses réglages sont manquants. « Réparer » conserve les données et écrit de nouveaux réglages."
           }
         },
         "ja" : {
@@ -5285,6 +5795,12 @@
             "value" : "Los archivos de la máquina virtual no se pueden leer tal como están, así que no se escribió una configuración nueva. No se cambió nada."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les fichiers de la machine virtuelle ne peuvent pas être lus en l’état : aucun nouveau réglage n’a donc été écrit. Rien n’a été modifié."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5350,6 +5866,12 @@
             "value" : "La carpeta de la máquina virtual no se puede leer en este momento. No se cambió nada."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de lire le dossier de la machine virtuelle pour le moment. Rien n’a été modifié."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5412,6 +5934,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No hay suficiente espacio libre para configurar la máquina virtual."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’espace de stockage libre est insuffisant pour configurer la machine virtuelle."
           }
         },
         "ja" : {
@@ -5485,6 +6013,12 @@
             "value" : "La instalación requiere %2$@ libres. Este %1$@ tiene %3$@ disponibles. Libera espacio en Ajustes › General › Almacenamiento del %4$@."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’installation nécessite %2$@ d’espace libre, et votre %1$@ dispose de %3$@. Libérez de l’espace sur votre %4$@ dans Réglages › Général › Stockage."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5547,6 +6081,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Este archivo no contiene una aplicación. Elige un archivo .apk, .apks, .xapk o .apkm."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce fichier ne contient pas d’app. Choisissez un fichier .apk, .apks, .xapk ou .apkm."
           }
         },
         "ja" : {
@@ -5613,6 +6153,12 @@
             "value" : "Esta versión de la aplicación no es compatible con procesadores ARM. Elige una versión para ARM."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cette app n’est pas conçue pour les processeurs ARM. Choisissez-en une version ARM."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5677,6 +6223,12 @@
             "value" : "Este paquete solo sirve para publicar la aplicación. Elige un archivo .apk, .apks, .xapk o .apkm."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce fichier ne sert qu’à la publication. Choisissez un fichier .apk, .apks, .xapk ou .apkm."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5739,6 +6291,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Esta copia de Andarium no incluye una imagen del sistema."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cette copie d’Andarium ne contient pas de système."
           }
         },
         "ja" : {
@@ -5806,6 +6364,12 @@
             "value" : "Sin esta capacidad, el dispositivo no puede asignar el espacio de direcciones que necesita la máquina virtual. Para activarla, necesitas una cuenta de pago del Apple Developer Program."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sans cette fonctionnalité, cet appareil n’a pas assez de place pour la machine virtuelle. Son activation nécessite un compte Apple Developer payant."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5868,6 +6432,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Este archivo está dañado o cifrado. Descárgalo de nuevo o elige otro."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce fichier est endommagé ou chiffré. Téléchargez-le à nouveau ou choisissez-en un autre."
           }
         },
         "ja" : {
@@ -5934,6 +6504,12 @@
             "value" : "El archivo está dañado o sus componentes no coinciden. Descárgalo de nuevo o elige otro."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce fichier est endommagé ou ses parties ne correspondent pas entre elles. Téléchargez-le à nouveau ou choisissez-en un autre."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5996,6 +6572,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Este archivo está cifrado. Elige uno sin cifrar."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce fichier est chiffré. Choisissez-en un qui ne l’est pas."
           }
         },
         "ja" : {
@@ -6062,6 +6644,12 @@
             "value" : "Este archivo no es una aplicación. Elige uno con extensión .apk, .apks, .xapk o .apkm."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce n’est pas une app. Choisissez un fichier se terminant par .apk, .apks, .xapk ou .apkm."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6124,6 +6712,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No se puede iniciar esta máquina virtual"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cette machine virtuelle ne peut pas démarrer"
           }
         },
         "ja" : {
@@ -6191,6 +6785,12 @@
             "value" : "Esta máquina virtual se creó con una versión anterior y esta versión no puede iniciarla. Bórrala para configurar una nueva o cópiala antes a otro lugar con la app Archivos."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cette machine virtuelle a été créée par une version antérieure et ne peut pas être démarrée par celle-ci. Effacez-la pour en configurer une nouvelle, ou copiez-la d’abord ailleurs avec l’app Fichiers."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6254,6 +6854,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "La configuración de esta máquina virtual ya existe."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les réglages de cette machine virtuelle sont déjà présents."
           }
         },
         "ja" : {
@@ -6321,6 +6927,12 @@
             "value" : "Reintentar"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Réessayer"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6380,6 +6992,12 @@
           }
         },
         "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "UDP"
+          }
+        },
+        "fr" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "UDP"
@@ -6455,6 +7073,12 @@
             "value" : "UDP %@ → %@"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "UDP %1$@ → %2$@"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6525,6 +7149,12 @@
             "value" : "UDP, del puerto %1$@ al puerto %2$@"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "UDP, port %1$@ vers port %2$@"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6588,6 +7218,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "La máquina virtual finalizó: %@"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arrêt de la machine virtuelle : %@"
           }
         },
         "ja" : {
@@ -6655,6 +7291,12 @@
             "value" : "La máquina virtual finalizó: %@ tras %@"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arrêt de la machine virtuelle : %@ après %@"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6718,6 +7360,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No se puede leer la carpeta de la máquina virtual"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dossier de la machine virtuelle illisible"
           }
         },
         "ja" : {
@@ -6785,6 +7433,12 @@
             "value" : "Máquina virtual de una versión anterior"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Machine virtuelle d’une version antérieure"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6847,6 +7501,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "La máquina virtual tiene demasiada memoria asignada"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mémoire de la machine virtuelle élevée"
           }
         },
         "ja" : {
@@ -6914,6 +7574,12 @@
             "value" : "Falta la configuración de la máquina virtual"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Réglages de la machine virtuelle manquants"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6974,6 +7640,12 @@
           }
         },
         "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VRAM"
+          }
+        },
+        "fr" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "VRAM"
@@ -7043,6 +7715,12 @@
             "value" : "VRAM es memoria gráfica, separada de la memoria RAM de la máquina virtual."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La VRAM est la mémoire graphique, distincte de la RAM de la machine virtuelle."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7105,6 +7783,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Esperando a que Android se reanude."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En attente de la reprise d’Android."
           }
         },
         "ja" : {
@@ -7172,6 +7856,12 @@
             "value" : "Escribiendo una configuración nueva para los datos de la máquina virtual."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Écriture de nouveaux réglages pour les données de la machine virtuelle."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7234,6 +7924,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Puedes tener hasta 16 reenvíos."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vous pouvez avoir jusqu’à 16 redirections."
           }
         },
         "ja" : {
@@ -7306,6 +8002,12 @@
             "value" : "«%1$@» ya reenvía UDP al puerto %2$@ en Android."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "« %1$@ » redirige déjà UDP vers le port %2$@ dans Android."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7374,6 +8076,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "«%1$@» ya usa el puerto %2$@ %3$@ en este dispositivo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "« %1$@ » utilise déjà le port %2$@ %3$@ sur cet appareil."
           }
         },
         "ja" : {

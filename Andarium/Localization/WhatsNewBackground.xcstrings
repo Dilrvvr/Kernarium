@@ -22,6 +22,12 @@
             "value" : "Mantener la reproducción"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poursuivre la lecture"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -85,6 +91,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "La música y los podcasts siguen reproduciéndose al salir de Andarium, con controles en la pantalla bloqueada y en la Dynamic Island. Es la opción predeterminada en Inicio › Segundo plano."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La lecture de la musique et des podcasts se poursuit désormais quand vous quittez Andarium, avec des commandes sur l’écran verrouillé et dans la Dynamic Island. C’est le choix par défaut sous Arrière-plan dans Accueil."
           }
         },
         "ja" : {
@@ -152,6 +164,12 @@
             "value" : "En iPhone y iPad, Android puede seguir ejecutándose en una ventana pequeña mientras usas otras apps. En Inicio › Segundo plano, elige Imagen dentro de imagen."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sur iPhone et iPad, Android peut désormais continuer de fonctionner dans une petite fenêtre pendant que vous utilisez d’autres apps. Choisissez Image dans l’image sous Arrière-plan dans Accueil."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -215,6 +233,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Imagen dentro de imagen"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Image dans l’image"
           }
         },
         "ja" : {

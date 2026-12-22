@@ -22,6 +22,12 @@
             "value" : "%@ de %@"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ sur %@"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -87,6 +93,12 @@
             "value" : "%@ descomprimidos"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ une fois décompressé"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -147,6 +159,12 @@
           }
         },
         "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · %@"
+          }
+        },
+        "fr" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ · %@"
@@ -215,6 +233,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ · %@. Algunos servicios de correo rechazan mensajes de más de 20 MiB."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · %@. Certains services de messagerie refusent les e-mails de plus de 20 MiB."
           }
         },
         "ja" : {
@@ -316,6 +340,30 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No se añadieron %lld elementos"
+          }
+        },
+        "fr" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld élément n’a pas été ajouté"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld éléments n’ont pas été ajoutés"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld éléments n’ont pas été ajoutés"
+                }
+              }
+            }
           }
         },
         "ja" : {
@@ -467,6 +515,30 @@
             "value" : "Se quitaron %lld elementos de la lista. Revísala y vuelve a enviar el mensaje."
           }
         },
+        "fr" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld pièce jointe a été retirée de la liste. Vérifiez la liste, puis envoyez à nouveau."
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld pièces jointes ont été retirées de la liste. Vérifiez la liste, puis envoyez à nouveau."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld pièces jointes ont été retirées de la liste. Vérifiez la liste, puis envoyez à nouveau."
+                }
+              }
+            }
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -602,6 +674,30 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "^[%lld archivo adjunto](inflect: true)"
+          }
+        },
+        "fr" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld pièce jointe"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld pièces jointes"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld pièces jointes"
+                }
+              }
+            }
           }
         },
         "ja" : {
@@ -783,6 +879,30 @@
             "value" : "^[%lld archivo](inflect: true)"
           }
         },
+        "fr" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld fichier"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld fichiers"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld fichiers"
+                }
+              }
+            }
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -962,6 +1082,30 @@
             "value" : "^[%lld segundo](inflect: true)"
           }
         },
+        "fr" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld seconde"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld secondes"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld secondes"
+                }
+              }
+            }
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1093,6 +1237,12 @@
             "value" : "No se pudo leer un archivo. Comprueba que sigue en Archivos y que está descargado. Luego, inténtalo de nuevo."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de lire un fichier. Vérifiez qu’il est toujours dans Fichiers et qu’il est téléchargé, puis réessayez."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1156,6 +1306,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No se puede adjuntar una carpeta ni un paquete. Comprímelo primero en Archivos."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de joindre un dossier ou un paquet. Compressez-le d’abord dans Fichiers."
           }
         },
         "ja" : {
@@ -1223,6 +1379,12 @@
             "value" : "Añadir"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ajouter"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1286,6 +1448,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Añade una cuenta en Ajustes › Apps › Mail › Cuentas de Mail y vuelve a Andarium."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ajoutez un compte de messagerie dans Réglages › Apps › Mail › Comptes Mail, puis revenez ici."
           }
         },
         "ja" : {
@@ -1353,6 +1521,12 @@
             "value" : "Añadir una foto o un archivo"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ajouter une photo ou un fichier"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1416,6 +1590,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Añadir archivos"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ajouter des fichiers"
           }
         },
         "ja" : {
@@ -1483,6 +1663,12 @@
             "value" : "Añadir fotos o vídeos"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ajouter des photos ou des vidéos"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1546,6 +1732,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Un archivo vacío no se puede adjuntar."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de joindre un fichier vide."
           }
         },
         "ja" : {
@@ -1613,6 +1805,12 @@
             "value" : "Andarium no pudo abrir la ventana para redactar el correo."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium n’a pas pu ouvrir la fenêtre de rédaction d’e-mail."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1676,6 +1874,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No se pueden enviar archivos APK por correo"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les fichiers APK ne peuvent pas être envoyés par e-mail"
           }
         },
         "ja" : {
@@ -1743,6 +1947,12 @@
             "value" : "Archivo comprimido"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Archive"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1806,6 +2016,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Archivo comprimido, no se muestra"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Archive, non affichée"
           }
         },
         "ja" : {
@@ -1873,6 +2089,12 @@
             "value" : "Adjuntado"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Joint"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1936,6 +2158,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Archivo adjunto no disponible"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pièce jointe indisponible"
           }
         },
         "ja" : {
@@ -2003,6 +2231,12 @@
             "value" : "Adjuntos no disponibles"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pièces jointes indisponibles"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2066,6 +2300,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Informe de errores"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rapport de bug"
           }
         },
         "ja" : {
@@ -2133,6 +2373,12 @@
             "value" : "No se adjuntó el informe de errores"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rapport de bug non joint"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2196,6 +2442,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Cancelar"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Annuler"
           }
         },
         "ja" : {
@@ -2263,6 +2515,12 @@
             "value" : "No se puede enviar todavía"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Envoi impossible pour le moment"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2326,6 +2584,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Copiando el archivo"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copie du fichier"
           }
         },
         "ja" : {
@@ -2393,6 +2657,12 @@
             "value" : "Crear informe de errores"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Créer un rapport de bug"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2456,6 +2726,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Dañado, no se muestra"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Endommagé, non affiché"
           }
         },
         "ja" : {
@@ -2523,6 +2799,12 @@
             "value" : "Describe lo que hiciste y lo que pasó, y vuelve a enviar el mensaje."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Décrivez ce que vous avez fait et ce qui s’est passé, puis envoyez à nouveau."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2586,6 +2868,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Detalles"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Détails"
           }
         },
         "ja" : {
@@ -2653,6 +2941,12 @@
             "value" : "Descartar"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Supprimer"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2716,6 +3010,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "¿Descartar estos comentarios?"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Supprimer ces commentaires ?"
           }
         },
         "ja" : {
@@ -2783,6 +3083,12 @@
             "value" : "Cerrar"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fermer"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2846,6 +3152,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Cerrar el aviso sobre las apps de Google"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fermer la note sur les apps Google"
           }
         },
         "ja" : {
@@ -2913,6 +3225,12 @@
             "value" : "Vacío"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vide"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2976,6 +3294,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Cifrado, no se muestra"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chiffré, non affiché"
           }
         },
         "ja" : {
@@ -3043,6 +3367,12 @@
             "value" : "No se enviaron los comentarios"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Commentaires non envoyés"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3106,6 +3436,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Comentarios enviados"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Commentaires envoyés"
           }
         },
         "ja" : {
@@ -3173,6 +3509,12 @@
             "value" : "Archivo"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fichier"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3236,6 +3578,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Archivos"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fichiers"
           }
         },
         "ja" : {
@@ -3303,6 +3651,12 @@
             "value" : "Completa el campo Problema, describe qué ocurrió y vuelve a enviar el mensaje."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remplissez la ligne « Problème » et décrivez ce qui s’est passé, puis envoyez à nouveau."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3366,6 +3720,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Carpeta"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dossier"
           }
         },
         "ja" : {
@@ -3433,6 +3793,12 @@
             "value" : "Si encuentras un error, adjunta un informe de errores para que podamos ver qué ocurrió."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quel que soit le bug, joignez un rapport de bug. Il nous montre ce qui se passait."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3496,6 +3862,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Google solo concede licencias para estas apps a los fabricantes de dispositivos certificados. Puedes instalar apps desde archivos. Muchas funcionan sin las apps de Google."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Google ne les concède sous licence qu’aux fabricants d’appareils certifiés. Installez des apps à partir de fichiers ; beaucoup fonctionnent sans elles."
           }
         },
         "ja" : {
@@ -3563,6 +3935,12 @@
             "value" : "Ocultar"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Masquer"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3626,6 +4004,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ocultar detalles de la aplicación y el dispositivo"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Masquer les détails de l’app et de l’appareil"
           }
         },
         "ja" : {
@@ -3693,6 +4077,12 @@
             "value" : "Dentro del informe de errores."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dans le rapport de bug."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3756,6 +4146,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Instalado con"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Installé avec"
           }
         },
         "ja" : {
@@ -3823,6 +4219,12 @@
             "value" : "No se pudo copiar el archivo. Comprueba el espacio libre en este %@ y vuelve a intentarlo."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de le copier. Vérifiez l’espace libre sur votre %@, puis réessayez."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3886,6 +4288,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Se quitó de la lista. Revísala y vuelve a enviar el mensaje."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Elle a été retirée de la liste. Vérifiez la liste, puis envoyez à nouveau."
           }
         },
         "ja" : {
@@ -3953,6 +4361,12 @@
             "value" : "Seguir editando"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Continuer à modifier"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4016,6 +4430,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Los archivos grandes tardan un tiempo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les fichiers volumineux prennent un certain temps."
           }
         },
         "ja" : {
@@ -4083,6 +4503,12 @@
             "value" : "Mail no puede enviar correo desde este %@"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mail ne peut pas envoyer d’e-mails sur votre %@"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4146,6 +4572,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Mail no pudo enviar el mensaje."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mail n’a pas pu envoyer le message."
           }
         },
         "ja" : {
@@ -4213,6 +4645,12 @@
             "value" : "No se pudo abrir Mail"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mail ne s’est pas ouvert"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4276,6 +4714,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Los servicios de correo rechazan los archivos APK. Pega un enlace de descarga en Detalles."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les services de messagerie refusent les fichiers APK. Collez plutôt un lien de téléchargement dans les détails."
           }
         },
         "ja" : {
@@ -4343,6 +4787,12 @@
             "value" : "Haz que el problema vuelva a suceder."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reproduisez le problème."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4406,6 +4856,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "¿Faltan las apps de Google?"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pas d’apps Google ?"
           }
         },
         "ja" : {
@@ -4473,6 +4929,12 @@
             "value" : "Sin elegir"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Non précisé"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4536,6 +4998,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Formato no compatible, no se muestra"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Non pris en charge, non affiché"
           }
         },
         "ja" : {
@@ -4603,6 +5071,12 @@
             "value" : "No es texto, no se muestra"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Non textuel, non affiché"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4663,6 +5137,12 @@
           }
         },
         "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OK"
+          }
+        },
+        "fr" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "OK"
@@ -4731,6 +5211,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No se añadió un elemento"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un élément n’a pas été ajouté"
           }
         },
         "ja" : {
@@ -4832,6 +5318,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Solo se muestran los primeros %lld archivos."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seuls les %lld premiers fichiers sont affichés."
           }
         },
         "ja" : {
@@ -4947,6 +5439,12 @@
             "value" : "Solo mientras se ejecuta la máquina virtual"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uniquement lorsque la machine virtuelle est en cours d’exécution"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5010,6 +5508,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Abre Configuración desde los botones de la parte inferior de la pantalla, luego abre «Enviar comentarios» y adjunta un informe de errores."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ouvrez Réglages avec les touches en bas de l’écran, puis Envoyer des commentaires, et joignez un rapport de bug."
           }
         },
         "ja" : {
@@ -5077,6 +5581,12 @@
             "value" : "Opcional. Elige la herramienta con la que instalaste Andarium."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Facultatif. Choisissez l’outil avec lequel vous avez installé Andarium."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5140,6 +5650,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Otro"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Autre"
           }
         },
         "ja" : {
@@ -5207,6 +5723,12 @@
             "value" : "Foto"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Photo"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5270,6 +5792,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Fotos"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Photos"
           }
         },
         "ja" : {
@@ -5337,6 +5865,12 @@
             "value" : "Imagen"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Image"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5400,6 +5934,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Imagen, no se muestra"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Image, non affichée"
           }
         },
         "ja" : {
@@ -5467,6 +6007,12 @@
             "value" : "Posición"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Position"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5530,6 +6076,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Problema"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Problème"
           }
         },
         "ja" : {
@@ -5597,6 +6149,12 @@
             "value" : "Quitar informe de errores"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Retirer le rapport de bug"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5660,6 +6218,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Quitar archivo"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Retirer le fichier"
           }
         },
         "ja" : {
@@ -5727,6 +6291,12 @@
             "value" : "Quitar foto"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Retirer la photo"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5790,6 +6360,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Quitar captura de pantalla"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Retirer la capture d’écran"
           }
         },
         "ja" : {
@@ -5857,6 +6433,12 @@
             "value" : "Quitar registro de arranque"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Retirer le journal de démarrage"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5920,6 +6502,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Quitar vídeo"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Retirer la vidéo"
           }
         },
         "ja" : {
@@ -5987,6 +6575,12 @@
             "value" : "¿Quieres informar de un arranque lento?"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vous signalez un démarrage lent ?"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6050,6 +6644,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Captura"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capture d’écran"
           }
         },
         "ja" : {
@@ -6117,6 +6717,12 @@
             "value" : "No se tomó la captura de pantalla"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Échec de la capture d’écran"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6180,6 +6786,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Enviar"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Envoyer"
           }
         },
         "ja" : {
@@ -6247,6 +6859,12 @@
             "value" : "Enviar comentarios"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Envoyer des commentaires"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6310,6 +6928,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Enviar comentarios…"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Envoyer des commentaires…"
           }
         },
         "ja" : {
@@ -6377,6 +7001,12 @@
             "value" : "¿Enviar sin un informe de errores?"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Envoyer sans rapport de bug ?"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6440,6 +7070,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Enviar sin informe de errores"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Envoyer sans rapport de bug"
           }
         },
         "ja" : {
@@ -6507,6 +7143,12 @@
             "value" : "Mostrar"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Afficher"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6570,6 +7212,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Mostrar detalles de la aplicación y el dispositivo"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Afficher les détails de l’app et de l’appareil"
           }
         },
         "ja" : {
@@ -6637,6 +7285,12 @@
             "value" : "Muestra la respuesta"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Affiche la réponse"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6700,6 +7354,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Muestra el registro de arranque"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Affiche le journal de démarrage"
           }
         },
         "ja" : {
@@ -6767,6 +7427,12 @@
             "value" : "Muestra el contenido del informe de errores"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Affiche le contenu du rapport de bug"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6830,6 +7496,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Registro de arranque"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Journal de démarrage"
           }
         },
         "ja" : {
@@ -6897,6 +7569,12 @@
             "value" : "Inicia la máquina virtual."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Démarrez la machine virtuelle."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6960,6 +7638,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Toca los botones laterales, abre Configuración › Enviar comentarios y adjunta un informe de errores."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Avec les touches latérales, ouvrez Réglages › Envoyer des commentaires, et joignez un rapport de bug."
           }
         },
         "ja" : {
@@ -7027,6 +7711,12 @@
             "value" : "Texto"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Texte"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7090,6 +7780,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Gracias por ayudar a mejorar Andarium."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Merci de contribuer à l’amélioration d’Andarium."
           }
         },
         "ja" : {
@@ -7157,6 +7853,12 @@
             "value" : "Eso es a propósito."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "C’est voulu."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7220,6 +7922,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Eso es a propósito. ¿Por qué?"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "C’est voulu. Pourquoi"
           }
         },
         "ja" : {
@@ -7287,6 +7995,12 @@
             "value" : "No se pudo leer el archivo."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de lire le fichier."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7350,6 +8064,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Se adjuntó el registro de arranque. Para crear un informe de errores o una captura, espera a que Android termine de iniciarse."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le journal de démarrage est joint. Pour un rapport de bug et une capture d’écran, Android doit avoir fini de démarrer."
           }
         },
         "ja" : {
@@ -7417,6 +8137,12 @@
             "value" : "La pantalla de la máquina virtual no está disponible ahora mismo."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’écran de la machine virtuelle n’est pas disponible pour le moment."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7480,6 +8206,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No hay suficiente espacio libre en este %@. Libera espacio y vuelve a intentarlo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il n’y a pas assez d’espace libre sur votre %@. Libérez de l’espace, puis réessayez."
           }
         },
         "ja" : {
@@ -7547,6 +8279,12 @@
             "value" : "No se pudieron copiar los archivos. Comprueba el espacio libre en este %@ y vuelve a intentarlo."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de les copier. Vérifiez l’espace libre sur votre %@, puis réessayez."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7610,6 +8348,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Este archivo comprimido no contiene archivos."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cette archive ne contient aucun fichier."
           }
         },
         "ja" : {
@@ -7677,6 +8421,12 @@
             "value" : "No se puede leer este informe de errores. Puede estar dañado o incompleto."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de lire ce rapport de bug. Il est peut-être endommagé ou incomplet."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7740,6 +8490,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Este informe de errores no se puede mostrar aquí."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce rapport de bug ne peut pas être affiché ici."
           }
         },
         "ja" : {
@@ -7807,6 +8563,12 @@
             "value" : "No se puede leer este archivo. Puede estar dañado o incompleto."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de lire ce fichier. Il est peut-être endommagé ou incomplet."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7870,6 +8632,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Este archivo no se puede mostrar."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce fichier ne peut pas être affiché."
           }
         },
         "ja" : {
@@ -7937,6 +8705,12 @@
             "value" : "El archivo se adjuntará al correo tal como está."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce fichier est envoyé tel quel avec votre e-mail."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8000,6 +8774,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Demasiado grande, no se muestra"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trop volumineux, non affiché"
           }
         },
         "ja" : {
@@ -8067,6 +8847,12 @@
             "value" : "Archivo sin nombre"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fichier sans nom"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8130,6 +8916,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Vídeo"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vidéo"
           }
         },
         "ja" : {
@@ -8197,6 +8989,12 @@
             "value" : "¿Qué hiciste y qué pasó?"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Qu’avez-vous fait, et que s’est-il passé ?"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8260,6 +9058,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "¿Qué salió mal?"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quel est le problème ?"
           }
         },
         "ja" : {
@@ -8327,6 +9131,12 @@
             "value" : "¿Por qué?"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pourquoi"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8390,6 +9200,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sin un informe de errores, es muy probable que un problema no se solucione."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sans rapport de bug, un problème ne sera très probablement pas corrigé."
           }
         },
         "ja" : {
@@ -8457,6 +9273,12 @@
             "value" : "Sin un informe de errores, es muy probable que un problema no se solucione. Puedes omitirlo si vas a enviar una sugerencia o una pregunta, o si prefieres no compartirlo."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sans rapport de bug, un problème ne sera très probablement pas corrigé. Vous pouvez vous en passer pour une suggestion ou une question, ou si vous préférez ne pas le partager."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8520,6 +9342,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Describe el error en el campo Problema y vuelve a enviar el mensaje."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indiquez ce qui n’a pas fonctionné sur la ligne « Problème », puis envoyez à nouveau."
           }
         },
         "ja" : {

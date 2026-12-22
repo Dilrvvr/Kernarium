@@ -22,6 +22,12 @@
             "value" : "120 Hz"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "120 Hz"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -85,6 +91,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Al salir de Andarium, la grabación de la cámara se detiene y se guarda"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un enregistrement de la caméra s’arrête désormais et est sauvegardé lorsque vous quittez Andarium"
           }
         },
         "ja" : {
@@ -152,6 +164,12 @@
             "value" : "Si Android no se inicia por falta de la capacidad Increased Memory Limit, ahora se indica y se explica qué hacer"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Si un démarrage échoue parce que la fonctionnalité Increased Memory Limit manque, Andarium l’indique désormais et vous explique la marche à suivre"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -217,6 +235,12 @@
             "value" : "Una app de terminal en este dispositivo ya puede conectarse mediante ADB por red"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Une app de terminal sur cet appareil peut désormais se connecter à ADB via le réseau"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -277,6 +301,12 @@
           }
         },
         "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AOT"
+          }
+        },
+        "fr" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "AOT"
@@ -347,6 +377,12 @@
             "value" : "Añadir a la pantalla de inicio"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ajouter à l’écran d’accueil"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -410,6 +446,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium ya está disponible también en español"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium est désormais aussi disponible en espagnol"
           }
         },
         "ja" : {
@@ -477,6 +519,12 @@
             "value" : "Andarium ahora sigue el lector de pantalla que Android usó por última vez, no solo TalkBack"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium suit désormais le dernier lecteur d’écran utilisé par Android, et plus seulement TalkBack"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -542,6 +590,12 @@
             "value" : "Andarium ya es compatible con VoiceOver. Para escuchar lo que aparece en la pantalla de Android, activa TalkBack, el lector de pantalla de Android, en Accesibilidad."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium fonctionne désormais avec VoiceOver. Pour entendre l’écran d’Android, activez TalkBack, le lecteur d’écran d’Android, sous Accessibilité."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -605,6 +659,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android ya puede recibir los mensajes de texto que escribas. Mientras Android está en ejecución, elige Enviar mensaje de texto… en Configuración. El mensaje aparecerá como recibido en Android."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android peut désormais recevoir un SMS que vous écrivez. Choisissez « Envoyer un SMS… » dans Réglages pendant qu’Android est en cours d’exécution : il arrive comme un SMS entrant."
           }
         },
         "ja" : {
@@ -673,6 +733,12 @@
             "value" : "Android ahora puede hablar con las voces de este dispositivo. Elige «iOS voices» en los ajustes de conversión de texto a voz de Android."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android peut désormais parler avec les voix de cet appareil. Choisissez « iOS voices » dans les paramètres de la synthèse vocale d’Android."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -736,6 +802,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android ocupa toda la pantalla de forma predeterminada. Puedes elegir el área que ocupa en Inicio › Pantalla."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android remplit désormais tout l’écran par défaut. Choisissez la zone occupée sous Affichage dans Accueil."
           }
         },
         "ja" : {
@@ -803,6 +875,12 @@
             "value" : "Android reduce la frecuencia de fotogramas solo cuando el dispositivo se calienta demasiado. Para mantenerla en ese caso, ve a Rendimiento › Si se calienta y elige Sin limitar fps."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android ne réduit désormais la fréquence d’images que lorsque cet appareil est très chaud. Pour la conserver même dans ce cas, réglez « Si l’appareil chauffe » sur « Fréquence d’images maximale » sous Performances."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -866,6 +944,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android se inicia más rápido"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android démarre plus vite"
           }
         },
         "ja" : {
@@ -934,6 +1018,12 @@
             "value" : "El nivel de parche de seguridad de Android es ahora del 1 de noviembre de 2026."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le niveau du correctif de sécurité d’Android est désormais celui du 1er novembre 2026."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -999,6 +1089,12 @@
             "value" : "Las bibliotecas del sistema Android usan código traducido de antemano para que Android funcione más rápido."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les bibliothèques système d’Android s’exécutent désormais à partir de code traduit à l’avance, ce qui rend Android plus rapide."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1062,6 +1158,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Apple Pencil"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Pencil"
           }
         },
         "ja" : {
@@ -1130,6 +1232,12 @@
             "value" : "Las apps se abren hasta un 20 % más rápido que en la versión 1.2."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les apps s’ouvrent jusqu’à 20 % plus vite qu’avec la version 1.2."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1193,6 +1301,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Las apps que autorices en Magisk ya pueden ejecutarse como root. Activa Acceso root en Inicio para instalar la app oficial de Magisk en el siguiente arranque."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les apps que vous autorisez dans Magisk peuvent désormais s’exécuter en tant que root. Activez Accès root dans Accueil, et le prochain démarrage installera l’app Magisk officielle."
           }
         },
         "ja" : {
@@ -1260,6 +1374,12 @@
             "value" : "Explora el almacenamiento interno de la máquina virtual e importa o exporta archivos y carpetas."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Parcourez le stockage interne de la machine virtuelle, et importez ou exportez des fichiers et des dossiers."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1323,6 +1443,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Cámara"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Caméra"
           }
         },
         "ja" : {
@@ -1390,6 +1516,12 @@
             "value" : "Portapapeles"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Presse-papiers"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1453,6 +1585,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Pantalla"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Affichage"
           }
         },
         "ja" : {
@@ -1520,6 +1658,12 @@
             "value" : "Escribe al desarrollador desde Información en Inicio o desde Configuración mientras se ejecuta la máquina virtual. Puedes adjuntar capturas y un informe de errores."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Envoyez un e-mail au développeur depuis le menu Infos dans Accueil, ou depuis Réglages pendant l’exécution de la machine virtuelle, avec des captures d’écran et un rapport de bug si vous le souhaitez."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1583,6 +1727,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Explorador de archivos"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Explorateur de fichiers"
           }
         },
         "ja" : {
@@ -1650,6 +1800,12 @@
             "value" : "Se corrigió un error que impedía iniciar los gráficos 3D en aplicaciones que ejecutan programas de PC"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Correction d’un problème empêchant les graphismes 3D de démarrer dans les apps exécutant des programmes PC"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1713,6 +1869,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Se corrigió un cierre de Andarium al instalar un APK muy grande"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Correction de la fermeture inattendue d’Andarium lors de l’installation d’un APK très volumineux"
           }
         },
         "ja" : {
@@ -1780,6 +1942,12 @@
             "value" : "Se corrigió un problema de arranque de Android en algunos dispositivos con iOS 26"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Correction d’un problème empêchant Android de démarrer sur certains appareils sous iOS 26"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1843,6 +2011,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Se corrigió la pérdida de ubicación en Android cuando el dispositivo permanecía inmóvil"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Correction de la perte de la position dans Android lorsque cet appareil reste immobile"
           }
         },
         "ja" : {
@@ -1910,6 +2084,12 @@
             "value" : "Se corrigió un cierre inesperado al interrumpirse una conexión de red"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Correction d’un plantage lorsqu’une connexion réseau se ferme soudainement"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1973,6 +2153,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Se corrigió un cierre inesperado al volver a Andarium desde segundo plano"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Correction d’un plantage au retour dans Andarium depuis l’arrière-plan"
           }
         },
         "ja" : {
@@ -2040,6 +2226,12 @@
             "value" : "Se corrigió un cierre inesperado al usar el giroscopio"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Correction d’un plantage lors de l’utilisation du gyroscope"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2103,6 +2295,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Se corrigió la pérdida ocasional de aplicaciones y archivos añadidos justo antes de cerrarse Andarium"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Correction de la perte occasionnelle d’apps et de fichiers ajoutés juste avant la fermeture d’Andarium"
           }
         },
         "ja" : {
@@ -2170,6 +2368,12 @@
             "value" : "Se corrigió un problema que impedía temporalmente que las apps se conectaran a sus servidores al volver la red"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Correction d’un problème empêchant les apps de joindre des serveurs pendant un moment après le retour du réseau"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2233,6 +2437,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Se corrigió un problema que impedía que las apps instaladas con Instalar APK aparecieran en la pantalla de inicio de Android"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Correction d’un problème empêchant les apps installées avec « Installer un APK » d’apparaître sur l’écran d’accueil d’Android"
           }
         },
         "ja" : {
@@ -2300,6 +2510,12 @@
             "value" : "Se corrigió un problema que bloqueaba las conexiones al pasar de Wi-Fi a datos móviles"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Correction du blocage des connexions après le passage de cet appareil du Wi-Fi aux données cellulaires"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2363,6 +2579,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Se corrigieron cierres inesperados en algunos juegos y apps 3D"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Correction de plantages dans certains jeux et apps 3D"
           }
         },
         "ja" : {
@@ -2430,6 +2652,12 @@
             "value" : "Se corrigieron fallos de escaneo facial en algunas apps que usan la cámara frontal"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Correction de l’échec des scans du visage dans certaines apps utilisant la caméra avant"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2493,6 +2721,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Se corrigieron el alto uso de CPU y el calentamiento tras perder la conexión de red"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Correction d’une utilisation élevée du CPU et d’un échauffement après la perte d’une connexion réseau"
           }
         },
         "ja" : {
@@ -2560,6 +2794,12 @@
             "value" : "Se corrigieron más cierres inesperados en juegos y apps 3D"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Correction d’autres plantages dans des jeux et apps 3D"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2623,6 +2863,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Se corrigió el cierre al abrir algunas apps de 32 bits"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Correction de la fermeture de certaines apps 32 bits dès leur ouverture"
           }
         },
         "ja" : {
@@ -2690,6 +2936,12 @@
             "value" : "Se corrigió el reinicio del sonido tras una breve interrupción"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Correction d’un problème qui faisait redémarrer le son après une brève interruption"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2753,6 +3005,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Se corrigió un bloqueo en la vista previa de la cámara al tomar una foto"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Correction du blocage de l’aperçu de la caméra après la prise d’une photo"
           }
         },
         "ja" : {
@@ -2820,6 +3078,12 @@
             "value" : "Se corrigió el retraso de la vista previa de la cámara en modo de vídeo"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Correction du retard de l’aperçu de la caméra en mode vidéo"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2883,6 +3147,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Se corrigió la falta de sonido al principio de las grabaciones de vídeo"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Correction de l’absence de son au début d’un enregistrement vidéo"
           }
         },
         "ja" : {
@@ -2950,6 +3220,12 @@
             "value" : "Se corrigió un cierre inesperado de la máquina virtual en muchos modelos de iPhone"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Correction du plantage de la machine virtuelle sur de nombreux iPhone"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3013,6 +3289,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Se corrigió un problema que impedía iniciar la máquina virtual con más de 4 GiB de RAM"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Correction d’un problème empêchant la machine virtuelle de démarrer avec plus de 4 GiB de RAM"
           }
         },
         "ja" : {
@@ -3080,6 +3362,12 @@
             "value" : "Se corrigió una interrupción breve del Wi-Fi de la máquina virtual al volver a Andarium"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Correction de la brève coupure du Wi-Fi de la machine virtuelle au retour dans Andarium"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3143,6 +3431,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Se corrigió un problema que impedía que la máquina virtual volviera a conectarse al Wi-Fi"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Correction d’un problème empêchant le Wi-Fi de la machine virtuelle de se reconnecter après une coupure"
           }
         },
         "ja" : {
@@ -3210,6 +3504,12 @@
             "value" : "Correcciones y mejoras"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Corrections et améliorations"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3273,6 +3573,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Frecuencia de fotogramas a alta temperatura"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fréquence d’images si l’appareil chauffe"
           }
         },
         "ja" : {
@@ -3340,6 +3646,12 @@
             "value" : "Vibración háptica"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vibrations"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3403,6 +3715,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Inicio ahora avisa si Andarium se instaló sin la capacidad Increased Memory Limit"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Accueil vous avertit désormais si Andarium a été installé sans la fonctionnalité Increased Memory Limit"
           }
         },
         "ja" : {
@@ -3470,6 +3788,12 @@
             "value" : "Si se cierra una app creada para una versión anterior a Android 4.0, activa Compatibilidad con apps antiguas para esa app. Android la ejecutará de forma parecida a las versiones anteriores."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Si une app conçue pour une version d’Android antérieure à 4.0 plante, activez « Compatibilité des anciennes apps » pour celle-ci. Android exécute alors cette app davantage comme le faisaient les versions plus anciennes du système."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3533,6 +3857,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Instalar aplicaciones Android más antiguas"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Installer d’anciennes apps Android"
           }
         },
         "ja" : {
@@ -3600,6 +3930,12 @@
             "value" : "Mantén varios Android en un mismo dispositivo, cada perfil con sus propias aplicaciones, cuentas y archivos. Crea y elige perfiles en Inicio › Perfiles, donde también están tus instantáneas."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gardez plusieurs Android sur un même appareil, chaque profil ayant ses propres apps, comptes et fichiers. Créez et choisissez des profils sous Profils dans Accueil, où se trouvent aussi vos instantanés."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3663,6 +3999,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Teclado, ratón y mandos"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clavier, souris et manettes"
           }
         },
         "ja" : {
@@ -3730,6 +4072,12 @@
             "value" : "Ubicación"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Position"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3793,6 +4141,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Más correcciones"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Autres corrections"
           }
         },
         "ja" : {
@@ -3860,6 +4214,12 @@
             "value" : "Más memoria"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Plus de mémoire"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3923,6 +4283,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Compatibilidad con apps antiguas"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Compatibilité des anciennes apps"
           }
         },
         "ja" : {
@@ -3990,6 +4356,12 @@
             "value" : "En Inicio puedes elegir la resolución de la máquina virtual hasta la resolución nativa de la pantalla."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dans Accueil, choisissez la résolution de l’écran de la machine virtuelle, jusqu’à la résolution native de votre écran."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4053,6 +4425,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "En un iPhone o iPad con ProMotion, Android puede funcionar a 120 Hz para ofrecer más fluidez a costa de un mayor consumo de batería. Esta función está desactivada hasta que la actives en Inicio › Pantalla."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sur un iPhone ou un iPad ProMotion, Android peut désormais fonctionner à 120 Hz pour des mouvements plus fluides, en consommant davantage de batterie. Cette option est désactivée tant que vous ne l’activez pas sous Affichage dans Accueil."
           }
         },
         "ja" : {
@@ -4120,6 +4498,12 @@
             "value" : "En dispositivos compatibles, la RAM de la máquina virtual puede superar los 4 GiB."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sur les appareils qui le permettent, la RAM de la machine virtuelle peut désormais dépasser 4 GiB."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4183,6 +4567,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "En el iPad, el Apple Pencil funciona en Android como lápiz óptico, con presión e inclinación."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sur iPad, l’Apple Pencil fonctionne désormais dans Android comme un stylet, avec la pression et l’inclinaison."
           }
         },
         "ja" : {
@@ -4250,6 +4640,12 @@
             "value" : "En iPad, toda la aplicación ahora gira con el dispositivo, incluso mientras se ejecuta la máquina virtual."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sur iPad, toute l’app pivote désormais avec l’appareil, même pendant l’exécution de la machine virtuelle."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4315,6 +4711,12 @@
             "value" : "En iPhone y iPad con iOS 27, puedes añadir el icono de una app de Android a la pantalla de inicio y abrirla desde allí, desde Atajos o con Siri."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sur iPhone et iPad avec iOS 27, placez l’icône d’une app Android sur l’écran d’accueil, et ouvrez l’app depuis celui-ci, depuis Raccourcis ou avec Siri."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4378,6 +4780,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "En iPhone, la vibración de la máquina virtual ahora se reproduce en el Taptic Engine. Puedes desactivarla en Inicio › Funciones."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sur iPhone, les vibrations de la machine virtuelle sont désormais reproduites par le Taptic Engine. Vous pouvez les désactiver sous Fonctionnalités dans Accueil."
           }
         },
         "ja" : {
@@ -4446,6 +4854,12 @@
             "value" : "Rendimiento"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Performances"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4509,6 +4923,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Reenvío de puertos"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Redirection de ports"
           }
         },
         "ja" : {
@@ -4576,6 +4996,12 @@
             "value" : "Perfiles"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Profils"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4639,6 +5065,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Accede a un servidor que se ejecuta en Android desde este dispositivo o, si lo permites, desde otros. Elige Reenvío de puertos en Desarrollador."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Accédez à un serveur exécuté dans Android depuis cet appareil, ou depuis d’autres appareils si vous l’autorisez. Choisissez Redirection de ports sous Développeur."
           }
         },
         "ja" : {
@@ -4706,6 +5138,12 @@
             "value" : "Menos tirones y cortes de audio con carga alta"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Réduction des saccades et des coupures du son en cas de forte charge"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4769,6 +5207,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Resolución"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Résolution"
           }
         },
         "ja" : {
@@ -4836,6 +5280,12 @@
             "value" : "La resolución y el área de pantalla ahora están juntas en Inicio › Pantalla, y también los 120 Hz en un iPhone o iPad con ProMotion."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Résolution et Zone d’écran sont désormais regroupées sous Affichage dans Accueil, tout comme 120 Hz sur un iPhone ou un iPad ProMotion."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4899,6 +5349,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Acceso root"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Accès root"
           }
         },
         "ja" : {
@@ -4966,6 +5422,12 @@
             "value" : "Rotación en iPad"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rotation sur iPad"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5031,6 +5493,12 @@
             "value" : "Guarda los datos de la máquina virtual y restáuralos más tarde desde Inicio."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enregistrez les données de la machine virtuelle et restaurez-les plus tard, depuis Accueil."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5094,6 +5562,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Área de pantalla"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zone d’écran"
           }
         },
         "ja" : {
@@ -5162,6 +5636,12 @@
             "value" : "Parche de seguridad"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Correctif de sécurité"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5227,6 +5707,12 @@
             "value" : "Enviar comentarios"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Envoyer des commentaires"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5290,6 +5776,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Envía el texto que copies en este dispositivo al portapapeles de Android con un toque."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Envoyez d’un seul toucher le texte copié sur cet appareil vers le presse-papiers d’Android."
           }
         },
         "ja" : {
@@ -5358,6 +5850,12 @@
             "value" : "Comparte la ubicación de este dispositivo con la máquina virtual. Esta función está desactivada hasta que la actives en Inicio › Funciones."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Partagez la position de cet appareil avec la machine virtuelle. Cette option est désactivée tant que vous ne l’activez pas sous Fonctionnalités dans Accueil."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5421,6 +5919,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Instantáneas"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Instantanés"
           }
         },
         "ja" : {
@@ -5488,6 +5992,12 @@
             "value" : "Correcciones de estabilidad"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Corrections de stabilité"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5553,6 +6063,12 @@
             "value" : "Mensajes de texto"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SMS"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5616,6 +6132,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Los mensajes de texto que escribas ahora pueden llegar con más nombres de remitente"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les SMS que vous écrivez peuvent désormais provenir de davantage de noms d’expéditeur"
           }
         },
         "ja" : {
@@ -5684,6 +6206,12 @@
             "value" : "Conversión de texto a voz"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Synthèse vocale"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5747,6 +6275,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Los botones laterales se atenúan en reposo. Puedes ajustar la opacidad en Configuración."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les touches latérales s’estompent désormais en cas d’inactivité, et Réglages permet de choisir à quel point"
           }
         },
         "ja" : {
@@ -5814,6 +6348,12 @@
             "value" : "Aviso de actualización"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Avis de mise à jour"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5877,6 +6417,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Usa Instalar APK para instalar una aplicación diseñada para una versión mucho más antigua de Android. Andarium te avisa antes de instalarla de que podría no funcionar correctamente."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Utilisez « Installer un APK » pour installer une app conçue pour une version d’Android beaucoup plus ancienne. Andarium vous avertit d’abord que l’app risque de ne pas fonctionner correctement."
           }
         },
         "ja" : {
@@ -5944,6 +6490,12 @@
             "value" : "Usa un teclado físico y mandos de juego con la máquina virtual. En el iPad también puedes usar un ratón o un trackpad."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Utilisez un clavier physique et des manettes de jeu avec la machine virtuelle, ainsi qu’une souris ou un trackpad sur iPad."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6007,6 +6559,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Usa las cámaras de este dispositivo en la máquina virtual. Esta función está desactivada hasta que la actives en Inicio › Funciones."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Utilisez les caméras de cet appareil dans la machine virtuelle. Cette option est désactivée tant que vous ne l’activez pas sous Fonctionnalités dans Accueil."
           }
         },
         "ja" : {
@@ -6074,6 +6632,12 @@
             "value" : "Los vídeos VP9 ahora usan el decodificador por hardware de este dispositivo"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les vidéos VP9 sont désormais lues avec le décodeur matériel de cet appareil"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6137,6 +6701,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "VoiceOver y TalkBack"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VoiceOver et TalkBack"
           }
         },
         "ja" : {
@@ -6204,6 +6774,12 @@
             "value" : "Si Android solicita la ubicación cuando esta función está desactivada, aparece un aviso para activarla"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lorsqu’Android demande la position alors que Position est désactivée, un avis propose de l’activer"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6267,6 +6843,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Cuando hay una versión nueva de Andarium, Inicio te avisa y te muestra cómo actualizar. La búsqueda se realiza una vez al día y puedes desactivarla en Información."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lorsqu’une version plus récente d’Andarium est disponible, Accueil vous l’indique et vous montre comment effectuer la mise à jour. La vérification a lieu une fois par jour, et vous pouvez la désactiver dans Infos."
           }
         },
         "ja" : {
@@ -6334,6 +6916,12 @@
             "value" : "Con VoiceOver activado, Configuración ahora ocupa toda la pantalla"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Avec VoiceOver activé, Réglages remplit désormais l’écran"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6397,6 +6985,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Con el acceso root activado, puedes iniciar Android en modo seguro y reinstalar la app de Magisk desde Inicio"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Avec le root activé, Accueil peut démarrer Android en mode sécurisé et réinstaller l’app Magisk"
           }
         },
         "ja" : {

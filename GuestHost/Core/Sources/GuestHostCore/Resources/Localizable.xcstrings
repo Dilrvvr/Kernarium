@@ -22,6 +22,12 @@
             "value" : "Ya está disponible %@ %@. Tienes la versión %@."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ %@ est disponible. Vous avez la version %@."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -84,6 +90,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Buscar actualizaciones"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rechercher les mises à jour"
           }
         },
         "ja" : {
@@ -150,6 +162,12 @@
             "value" : "Busca actualizaciones una vez al día. No envía datos de la cuenta, identificadores ni datos de uso."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vérifie une fois par jour. N’envoie aucune donnée de compte, d’identifiant ou d’utilisation."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -209,6 +227,12 @@
           }
         },
         "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OK"
+          }
+        },
+        "fr" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "OK"
@@ -278,6 +302,12 @@
             "value" : "Descargar archivo de la app"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Télécharger le fichier de l’app"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -340,6 +370,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Descarga el archivo de la app."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Téléchargez le fichier de l’app."
           }
         },
         "ja" : {
@@ -406,6 +442,12 @@
             "value" : "Obtener actualización"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Obtenir la mise à jour"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -468,6 +510,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Cómo actualizar"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Comment mettre à jour"
           }
         },
         "ja" : {
@@ -534,6 +582,12 @@
             "value" : "Instálalo con la misma app o el mismo ordenador y la misma cuenta de Apple que usaste antes."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Installez-le avec la même app ou le même ordinateur, et le même identifiant Apple qu’avant."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -596,6 +650,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Versión instalada"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Installée"
           }
         },
         "ja" : {
@@ -663,6 +723,12 @@
             "value" : "Más tarde"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Plus tard"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -725,6 +791,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Abrir la página de la versión"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ouvrir la page de la version"
           }
         },
         "ja" : {
@@ -791,6 +863,12 @@
             "value" : "Fecha de publicación"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Date de sortie"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -853,6 +931,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Requisitos"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Requiert"
           }
         },
         "ja" : {
@@ -919,6 +1003,12 @@
             "value" : "Tamaño"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Taille"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -981,6 +1071,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Omitir esta versión"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ignorer cette version"
           }
         },
         "ja" : {
@@ -1047,6 +1143,12 @@
             "value" : "Actualización disponible"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mise à jour disponible"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1109,6 +1211,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Actualización disponible"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mise à jour disponible"
           }
         },
         "ja" : {
@@ -1176,6 +1284,12 @@
             "value" : "Actualizar con %@"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mettre à jour avec %@"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1240,6 +1354,12 @@
             "value" : "Actualizaciones"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mises à jour"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1302,6 +1422,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Usa la misma cuenta de Apple y la misma app que antes para conservar tu máquina virtual."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Utilisez le même identifiant Apple et la même app qu’avant pour conserver votre machine virtuelle."
           }
         },
         "ja" : {
@@ -1369,6 +1495,12 @@
             "value" : "Versión %@"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Version %@"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1432,6 +1564,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "iOS %@ o posterior"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS %@ ou ultérieur"
           }
         },
         "ja" : {

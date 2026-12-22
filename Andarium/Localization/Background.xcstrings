@@ -22,6 +22,12 @@
             "value" : "Android sigue en ejecución en una ventana pequeña. Ciérrala para pausarlo."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android continue de fonctionner dans une petite fenêtre. Fermez-la pour mettre Android en pause."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -85,6 +91,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android se pausa cuando sales de la app."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android est en pause pendant votre absence."
           }
         },
         "ja" : {
@@ -152,6 +164,12 @@
             "value" : "Android se queda en una pequeña ventana"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android reste dans une petite fenêtre"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -215,6 +233,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Segundo plano"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arrière-plan"
           }
         },
         "ja" : {
@@ -282,6 +306,12 @@
             "value" : "Se pausa todo"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tout est mis en pause"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -345,6 +375,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Mantener la reproducción"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poursuivre la lecture"
           }
         },
         "ja" : {
@@ -412,6 +448,12 @@
             "value" : "La música y los podcasts continúan"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La musique et les podcasts continuent"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -475,6 +517,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "La música y los podcasts siguen reproduciéndose al salir. Las demás apps se pausan."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La lecture de la musique et des podcasts se poursuit quand vous quittez l’app. Les autres apps sont mises en pause."
           }
         },
         "ja" : {
@@ -542,6 +590,12 @@
             "value" : "Pausar Android"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mettre Android en pause"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -607,6 +661,12 @@
             "value" : "Imagen dentro de imagen"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Image dans l’image"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -670,6 +730,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Al salir de la app"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quand vous quittez l’app"
           }
         },
         "ja" : {
