@@ -1791,6 +1791,12 @@ constexpr std::uint64_t string_step_elements = 4096;
  * which runs only the single instructions the host's segment model checked. */
 constexpr std::uint32_t space_segmented = 1U << 31;
 
+/* Two more key bits of a compatibility-mode space: which of FS and GS may
+ * refuse an access (checked_segments). A translation checks only those, so an
+ * access through a flat segment costs nothing. */
+constexpr std::uint32_t space_checks_shift = 29;
+constexpr std::uint32_t space_checks = 3U << space_checks_shift;
+
 /* The floating-point mode a translation for `cpu` assumes. */
 [[nodiscard]] std::uint32_t fp_mode_for(const CpuState &cpu) noexcept
 {
@@ -2086,8 +2092,9 @@ Space *FexEngine::Impl::create(unsigned long generation, ExecutionMode mode, boo
 		space->context->SetSyscallHandler(space->syscalls.get());
 		space->context->EnableEmbedding();
 		space->context->SetEmbedderTSCScale(timestamp_shift());
-		space->context->SetEmbedderFPMode(fp_mode & ~space_segmented);
+		space->context->SetEmbedderFPMode(fp_mode & ~(space_segmented | space_checks));
 		space->context->SetEmbedderSegmented((fp_mode & space_segmented) != 0);
+		space->context->SetEmbedderSegmentChecks((fp_mode & space_checks) >> space_checks_shift);
 		/* The map describes each destination file/page, even if another
 		 * file emitted identical code. Profile through the compiler. */
 		if (store_scratch)
@@ -2481,8 +2488,9 @@ JitRunResult FexEngine::dispatch(CpuState &cpu, GuestAddressSpace &memory, const
 		return run;
 	const auto fp_mode = fp_mode_for(cpu);
 	const bool ordered = request.orders_stores;
-	const auto key = fp_mode |
-		(cpu.execution_mode == ExecutionMode::compat32 && !cpu.flat_segments ? space_segmented : 0U);
+	const bool compat32 = cpu.execution_mode == ExecutionMode::compat32;
+	const auto key = fp_mode | (compat32 && !cpu.flat_segments ? space_segmented : 0U) |
+		(compat32 ? checked_segments(cpu) << space_checks_shift : 0U);
 	auto *space = impl_->find(request.generation, cpu.execution_mode, ordered, key);
 	if (space == nullptr) {
 		/* The first dispatch in this ordering or floating-point mode: a new

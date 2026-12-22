@@ -49,7 +49,7 @@ index 48294c62c98766bd1d8152c2c3f73f31ee241cf3..2f6afecca9b968c991e9c7f7cb50c8d5
    const auto Host = EmbedderTranslate(Address, Size, Core::EMBEDDER_ACCESS_ATOMIC);
    auto* Site = EmbedderColdSites.back().get();
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index e34dd51fecae3c20d15c9b4705cc9a58266b243a..964f20e13c9843691094fb7b75e6702449fc3f06 100644
+index 4532c7664996619b89bc796f6bfd9bf7047f740f..e0511966671169cf1f8f083e0b8234cc8928ef4f 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 @@ -1582,6 +1582,15 @@ void OpDispatchBuilder::CPUIDOp(OpcodeArgs) {

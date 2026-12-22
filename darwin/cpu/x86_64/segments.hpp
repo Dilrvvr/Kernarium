@@ -74,6 +74,11 @@ protected:
  * `flat_segments` after a change to any of them. */
 void refresh_segment_checks(CpuState &cpu) noexcept;
 
+/* Which of FS (bit 0) and GS (bit 1) may refuse an access: any that is not a
+ * writable data segment spanning all 4 GiB of offsets. A translation needs
+ * no check for the others. */
+[[nodiscard]] std::uint32_t checked_segments(const CpuState &cpu) noexcept;
+
 /* Whether the engines leave `instruction` to execute_segment_instruction:
  * a selector load (MOV or POP to a segment register, LDS, LES, LSS, LFS,
  * LGS), a far CALL, JMP or RET, IRET, and LAR, LSL, VERR, VERW, SLDT and

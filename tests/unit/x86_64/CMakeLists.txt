@@ -805,6 +805,19 @@ if(TARGET uml_x86_64_jit)
             COMMAND uml_x86_64_jit_address_size_tests${_t}
             LABELS cpu;x86-64
         )
+        # FS and GS limits in compatibility mode, over one engine so that the
+        # translations of earlier descriptors are still there.
+        uml_add_x86_64_test_binary(
+            uml_x86_64_jit_segment_limit_tests${_t}
+            x86_64_jit_segment_limit_tests.cpp
+            JIT
+            ${_region}
+        )
+        uml_add_unit_test(
+            NAME x86-64-jit-segment-limit${_n}
+            COMMAND uml_x86_64_jit_segment_limit_tests${_t}
+            LABELS cpu;x86-64
+        )
         # The gather encodings that raise #UD, and one that loads.
         uml_add_x86_64_test_binary(
             uml_x86_64_jit_gather_tests${_t}

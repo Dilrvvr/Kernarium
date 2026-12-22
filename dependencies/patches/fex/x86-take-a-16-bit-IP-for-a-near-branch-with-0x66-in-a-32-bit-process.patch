@@ -46,7 +46,7 @@ index 9bdebf33f249eaa34c7c3da1a035b3b731155526..58f40099b8170957da9039d341195ae2
      Type = DataMaskType::BRANCH;
    }
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index b8cb30b101e2dfad9fa3b258a8e3cc4dbab97ea2..68fd95e0d6aa2d071a070576a1668ec57b4b4632 100644
+index be6861da87043df78b12600084aa102ef69861d0..353b9e9103d76531d90405fc05f2b3d2ae3d1526 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 @@ -139,9 +139,13 @@ void OpDispatchBuilder::SyscallCompatOp(OpcodeArgs) {

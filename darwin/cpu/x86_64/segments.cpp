@@ -178,6 +178,15 @@ constexpr std::uint64_t ldt_system_descriptor = 0x000082000000ffffULL;
 	return static_cast<std::uint64_t>(cache.attributes) << 40U;
 }
 
+/* Whether a segment refuses no access: a writable data segment that is not
+ * expand-down and spans all 4 GiB of offsets. */
+[[nodiscard]] bool admits_every_offset(const SegmentCache &cache) noexcept
+{
+	const auto d = cache_descriptor(cache);
+	return cache.usable && descriptor_writable(d) &&
+		(descriptor_type(d) & 4U) == 0 && cache.limit == 0xffffffffU;
+}
+
 void compute_check(SegmentCache &cache) noexcept
 {
 	cache.check_low = never_low;
@@ -189,7 +198,7 @@ void compute_check(SegmentCache &cache) noexcept
 		return;
 	/* A segment spanning all 4 GiB of offsets refuses none: the i386 TLS
 	 * sequences address their variables at offsets just below 4 GiB. */
-	if ((descriptor_type(d) & 4U) == 0 && cache.limit == 0xffffffffU) {
+	if (admits_every_offset(cache)) {
 		cache.check_low = 0;
 		cache.check_span = ~std::uint64_t{};
 		return;
@@ -213,10 +222,7 @@ void compute_check(SegmentCache &cache) noexcept
 
 [[nodiscard]] bool flat_data(const SegmentCache &cache) noexcept
 {
-	const auto d = cache_descriptor(cache);
-	return cache.usable && descriptor_writable(d) &&
-		(descriptor_type(d) & 4U) == 0 && cache.base == 0 &&
-		cache.limit == 0xffffffffU;
+	return admits_every_offset(cache) && cache.base == 0;
 }
 
 [[nodiscard]] ExecutionMode mode_of(const SegmentCache &code) noexcept
@@ -1476,6 +1482,14 @@ void refresh_segment_checks(CpuState &cpu) noexcept
 		(flat_data(cpu.segments[index_of(SegmentRegister::es)]) &&
 			flat_data(cpu.segments[index_of(SegmentRegister::ss)]) &&
 			flat_data(cpu.segments[index_of(SegmentRegister::ds)]));
+}
+
+std::uint32_t checked_segments(const CpuState &cpu) noexcept
+{
+	return (admits_every_offset(
+			cpu.segments[index_of(SegmentRegister::fs)]) ? 0U : 1U) |
+		(admits_every_offset(
+			cpu.segments[index_of(SegmentRegister::gs)]) ? 0U : 2U);
 }
 
 SegmentFault enter_segments(CpuState &cpu) noexcept

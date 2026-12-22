@@ -35,7 +35,7 @@ Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
  5 files changed, 438 insertions(+), 115 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index f0c09332648bc1d19bc21912f6a534c5e3aab52d..a9838a1154768615928d96748b25ec12ddbf9031 100644
+index b5c10f7f5a094b6d0dc077e4b0f0ac613cda699c..f87aff3590a90e083f21dd39687ecddf2bb45ce1 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 @@ -894,7 +894,7 @@ void OpDispatchBuilder::LoopOp(OpcodeArgs) {

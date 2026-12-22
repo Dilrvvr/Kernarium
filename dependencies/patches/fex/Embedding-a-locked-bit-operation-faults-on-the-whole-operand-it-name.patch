@@ -22,7 +22,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  1 file changed, 8 insertions(+)
 
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index 27648cc58c5cc1106888de8913c78645640d8306..88dba9eb5d5106821db8e6a891bdc0f485ad3b33 100644
+index 8e0bd9397a741539e6c4f8dcf80c1024a015b50a..71f10043353e115c9bd3a1e9cff58aa85f1a3989 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 @@ -2774,6 +2774,14 @@ void OpDispatchBuilder::BTOp(OpcodeArgs, uint32_t SrcIndex, BTAction Action) {
