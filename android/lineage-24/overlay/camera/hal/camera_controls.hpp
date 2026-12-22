@@ -181,10 +181,11 @@ inline std::array<std::uint32_t, abi::region_words> region_words(const Region& r
 
 // The time of the frame a record is of, for the waits that are counted in the frames' time: a frame lasts as long as its exposure
 // (the host states the rate's interval, which a long exposure outlasts), and one whose interval is not known is a 30th of a second.
+// No longer than ten seconds, which is past every wait it is counted into: their sums do not wrap.
 [[nodiscard]] inline std::uint64_t frame_time_ns(const abi::Meta& meta) noexcept
 {
-    constexpr std::uint64_t unknown_ns = 33'333'334;
-    return std::max(meta.frame_duration_ns != 0 ? meta.frame_duration_ns : unknown_ns, meta.exposure_ns);
+    constexpr std::uint64_t unknown_ns = 33'333'334, longest_ns = 10'000'000'000;
+    return std::min(std::max(meta.frame_duration_ns != 0 ? meta.frame_duration_ns : unknown_ns, meta.exposure_ns), longest_ns);
 }
 
 // Whether the host's exposure has stopped changing, from what its records read, by the rule the host settles its own exposure with
@@ -199,10 +200,9 @@ public:
     // The time of the frames from the run's first record to its newest: a time, since a ramping device moves as far in a tenth of
     // a second at any rate, and a number of records is a shorter time the faster the rate.
     static constexpr std::uint64_t span_ns = 100'000'000;
-    // The records after the camera is opened, and after a write that moves the exposure, that are of the old exposure or of the
-    // device not having begun to move (the frames in flight, as ExposureHold passes over, and the time it takes to react): this
-    // many records, and this much time.
-    static constexpr unsigned results_after_a_write = 6;
+    // The time of the frames after the camera is opened, and after a write that moves the exposure, whose records are of the
+    // old exposure or of the device not having begun to move (the frames in flight and the time it takes to react): as long as
+    // the host's own settle passes over, so a time too.
     static constexpr std::uint64_t ns_after_a_write = 200'000'000;
     // A frame's duration is a whole number of nanoseconds, rounded down: three frames at 30 a second are 1 ns short of 100 ms.
     static constexpr std::uint64_t rounding_ns = 1'000'000;
@@ -213,25 +213,26 @@ public:
     // A write that the frames do not have yet, or an open of the camera.
     void pass_over() noexcept
     {
-        skip_ = results_after_a_write;
         skip_ns_ = ns_after_a_write;
+        passed_ = true;
         run_ = 0;
     }
 
-    void note(const abi::Meta& meta) noexcept
+    // Counts a record. Whether it is one of the old exposure, passed over: the host's state in it says nothing of the new one.
+    bool note(const abi::Meta& meta) noexcept
     {
-        if (meta.sequence != 0 && meta.sequence == sequence_) return; // a record that has been counted
+        if (meta.sequence != 0 && meta.sequence == sequence_) return passed_; // a record that has been counted
         sequence_ = meta.sequence;
-        if ((meta.flags & abi::frame_flag::still) != 0) return;
+        passed_ = skip_ns_ > rounding_ns;
+        if ((meta.flags & abi::frame_flag::still) != 0) return passed_;
         const std::uint64_t frame_ns = frame_time_ns(meta);
-        if (skip_ > 0 || skip_ns_ > rounding_ns) {
-            if (skip_ > 0) --skip_;
+        if (passed_) {
             skip_ns_ -= std::min(skip_ns_, frame_ns);
-            return;
+            return true;
         }
         if (meta.exposure_ns == 0 || meta.iso == 0) {
             run_ = 0;
-            return;
+            return false;
         }
         const double product = double(meta.exposure_ns) * double(meta.iso);
         if (run_ == 0 || !reading_alike(double(exposure_ns_), double(meta.exposure_ns)) ||
@@ -240,10 +241,11 @@ public:
             iso_ = meta.iso;
             run_ = 1;
             run_ns_ = 0;
-            return;
+            return false;
         }
         ++run_;
         run_ns_ += frame_ns;
+        return false;
     }
 
     [[nodiscard]] bool steady() const noexcept { return run_ >= results && run_ns_ + rounding_ns >= span_ns; }
@@ -256,8 +258,8 @@ private:
     std::uint64_t sequence_ = 0;
     unsigned run_ = 0;
     std::uint64_t run_ns_ = 0; // the time of the frames after the run's first
-    unsigned skip_ = 0;
     std::uint64_t skip_ns_ = 0;
+    bool passed_ = false; // the newest record, or the one before a write that no record has followed
 };
 
 // Plans the writes of each request.
@@ -374,11 +376,10 @@ public:
         // Flash: a torch lights the lens at once, a single flash is for the still. The request's flash mode counts only
         // when the AE mode leaves the flash to it (OFF or ON): under an auto-flash or always-flash AE mode the AE mode
         // decides and the flash mode is ignored, so a torch the application asks for there is not lit.
-        const bool flash_mode_counts = request.ae_mode == android_value::ae_off || request.ae_mode == android_value::ae_on;
+        const bool flash_mode_counts = flash_mode_counts_in(request.ae_mode);
         if (limits_.flags & abi::feature::torch)
             value(writes, abi::cid::flash_led_mode,
-                  flash_mode_counts && request.flash_mode == android_value::flash_torch ? abi::v4l2_value::flash_led_torch
-                                                                                        : abi::v4l2_value::flash_led_off);
+                  lights_torch(request) ? abi::v4l2_value::flash_led_torch : abi::v4l2_value::flash_led_off);
         if (limits_.flags & abi::feature::flash) {
             std::int64_t still = 0;
             if (request.ae_mode == android_value::ae_on_always_flash ||
@@ -434,6 +435,7 @@ public:
         steady_.pass_over();
         last_ae_lock_.reset();
         last_ae_region_.reset();
+        last_torch_.reset();
         last_af_mode_.reset();
         af_phase_ = AfPhase::idle;
         last_result_af_mode_.reset();
@@ -456,16 +458,17 @@ public:
     //  - A precapture trigger (START) of an automatic exposure that is not already locked starts a sequence (the AE state is
     //    PRECAPTURE from any state but LOCKED; with the lock on and the state LOCKED the trigger is ignored). The sequence
     //    reports PRECAPTURE for the request that triggers it and for every later result until the host's exposure is settled
-    //    (CONVERGED, or FLASH_REQUIRED, with the lock off; LOCKED when the request holds it) or, with the lock off, has stopped
-    //    changing (SteadyExposure: the host goes on saying it adjusts after its readings have stopped, and applications wait out
-    //    the sequence before they take a picture): the table has no step from PRECAPTURE to SEARCHING, INACTIVE or (with the lock
-    //    off) LOCKED. The result that ends it is LOCKED when the request holds the lock and otherwise the host's own state, or
-    //    CONVERGED where the host still says it searches. A sequence that nothing ends stops within `precapture_limit_ns` of
-    //    frames (a time: the number of frames is a different time at 10 and at 30 a second) or, at a high frame rate,
-    //    `precapture_results_limit` results (CTS gives up waiting for an AE that is stable after 100), with CONVERGED, or
-    //    LOCKED when the request holds the lock; SEARCHING may follow CONVERGED. An open of the camera, a change from a manual
-    //    to an automatic exposure, a change of the compensation or of the metering region, and a released lock, are ones the
-    //    frames do not have yet.
+    //    (CONVERGED, or FLASH_REQUIRED, with the lock off and of a record that is not passed over; LOCKED when the request holds
+    //    it) or, with the lock off, has stopped changing (SteadyExposure: the host goes on saying it adjusts after its readings
+    //    have stopped, and applications wait out the sequence before they take a picture): the table has no step from
+    //    PRECAPTURE to SEARCHING, INACTIVE or (with the lock off) LOCKED. The result that ends it is LOCKED when the request
+    //    holds the lock and otherwise the host's own state, or
+    //    CONVERGED where the host still says it searches. A sequence that nothing ends stops at the first result at or past
+    //    `precapture_limit_ns` of frames (a time: the number of frames is a different time at 10 and at 30 a second) or, at a
+    //    high frame rate, `precapture_results_limit` results (CTS gives up waiting for an AE that is stable after 100), with
+    //    CONVERGED, or LOCKED when the request holds the lock; SEARCHING may follow CONVERGED. An open of the camera, a change
+    //    from a manual to an automatic exposure, a change of the compensation or of the metering region, a released lock and a
+    //    switched torch are ones the frames do not have yet.
     //  - A cancel (CANCEL) ends a sequence under way with INACTIVE, and a change of the AE mode ends it the same way (a change
     //    of the mode resets the state to INACTIVE). Neither does anything to a lock that holds.
     //  - A lock that was reported (LOCKED) and is still asked for stays LOCKED, whatever the host's state says, except after a
@@ -485,8 +488,11 @@ public:
         precapture_end_ = nullptr;
         const bool released = last_ae_lock_.value_or(false) && !request.ae_lock;
         const bool region_moved = last_ae_region_ && !(*last_ae_region_ == request.ae_region);
+        const bool torch = lights_torch(request);
+        const bool torch_switched = last_torch_ && *last_torch_ != torch;
         last_ae_lock_ = request.ae_lock;
         last_ae_region_ = request.ae_region;
+        last_torch_ = torch;
         const bool had_precapture = precapture_;
         const bool mode_changed = last_ae_mode_ && *last_ae_mode_ != request.ae_mode;
         const bool left_manual = mode_changed && *last_ae_mode_ == ae_off;
@@ -500,7 +506,7 @@ public:
             compensation_ns_ = 0;
             compensation_results_ = 0;
         }
-        if (compensation_changed || region_moved || released || left_manual) steady_.pass_over();
+        if (compensation_changed || region_moved || released || left_manual || torch_switched) steady_.pass_over();
         if (request.ae_mode == ae_off) {
             steady_.restart();
             precapture_ = false;
@@ -522,19 +528,20 @@ public:
             steady_.restart();
             triggered = true;
         }
-        steady_.note(meta);
+        const bool passed_over = steady_.note(meta);
         if (precapture_) {
             if (triggered) return reported_ae_ = ae_state_precapture;
             precapture_ns_ += frame_ns;
             ++precapture_results_;
             // A request that holds the lock waits for the host's LOCKED: a CONVERGED of a frame from before the host had it is
-            // no answer.
+            // no answer. Without a lock, the same holds of a record that is passed over.
             const bool settled = request.ae_lock ? host_state == ae_state_locked
-                                                 : host_state == ae_state_converged || host_state == ae_state_flash_required;
+                                                 : !passed_over && (host_state == ae_state_converged ||
+                                                                    host_state == ae_state_flash_required);
             // A lock has an answer of the host's own (LOCKED), which the readings do not stand for.
             const bool steady = !request.ae_lock && steady_.steady();
-            // The limit is of the wait: the result after which another frame would take it past the limit ends it.
-            const bool late = precapture_ns_ + frame_ns > precapture_limit_ns + SteadyExposure::rounding_ns;
+            // The limit is of the wait: the first result at or past it ends it.
+            const bool late = precapture_ns_ + SteadyExposure::rounding_ns >= precapture_limit_ns;
             if (settled || steady || late || precapture_results_ >= precapture_results_limit) {
                 precapture_ = false;
                 precapture_end_ = settled ? "settled" : steady ? "steady" : "limit";
@@ -631,6 +638,16 @@ public:
     }
 
 private:
+    // The request's flash mode counts only when the AE mode leaves the flash to it.
+    [[nodiscard]] static bool flash_mode_counts_in(std::uint8_t ae_mode) noexcept
+    {
+        return ae_mode == android_value::ae_off || ae_mode == android_value::ae_on;
+    }
+    [[nodiscard]] bool lights_torch(const Request& request) const noexcept
+    {
+        return (limits_.flags & abi::feature::torch) != 0 && flash_mode_counts_in(request.ae_mode) &&
+            request.flash_mode == android_value::flash_torch;
+    }
     // Android states exposure compensation in steps of ev_step stops; the host
     // takes thousandths of a stop.
     [[nodiscard]] std::int64_t bias_of(std::int32_t steps) const noexcept
@@ -684,6 +701,7 @@ private:
     std::vector<std::pair<std::uint32_t, std::int64_t>> last_; // what the camera accepted
     std::array<std::uint32_t, abi::region_words> last_ae_words_{}, last_af_words_{};
     std::optional<std::uint8_t> last_af_mode_;
+    std::optional<bool> last_torch_; // what the last result's request lit
     bool focus_locked_ = false;
     bool focus_lock_waits_ = false; // for the end of the scan a picture trigger found
     bool host_scanning_ = false;    // at the last result

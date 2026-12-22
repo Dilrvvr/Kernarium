@@ -366,8 +366,9 @@ it rests before it starts a scan; a continuous mode's trigger waits only for a
 scan already under way, and continuous picture locks the lens after that scan, for
 a lock stops it where it is. Either holds its locked state until a cancel or a
 change of mode. A precapture sequence ends when the host's exposure is settled or
-its readings stop changing, after half a second at most, since applications wait
-for it before they take a picture.
+its readings stop changing, neither of them within 200 ms of a change that the
+frames do not have yet, and at the first result half a second on at the latest,
+since applications wait for it before they take a picture.
 A request that changes a manual exposure holds its buffers, for at most a
 second plus twice the exposure and never past a flush or a close (which ends the
 request before any buffer is queued), until the host's frame records state that
