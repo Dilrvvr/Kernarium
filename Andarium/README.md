@@ -293,8 +293,6 @@ On Release and AltStore install/archive actions, two gates run:
 
 Privacy manifests (`Config/PrivacyInfo.xcprivacy`, `Kernarium/PrivacyManifests`)
 are checked during framework packaging by `scripts/check-privacy-manifests.py`.
-The application also reads `ProcessInfo.systemUptime` for its thermal report,
-which `PrivacyInfo.xcprivacy` does not currently declare.
 
 ### Send feedback
 
