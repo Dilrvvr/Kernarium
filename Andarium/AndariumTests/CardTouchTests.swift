@@ -108,6 +108,18 @@ struct CardTouchTests {
             }
         }
 
+        /// Whether the cards are over Android's picture: a folding display standing turned has them on the keys' half.
+        var cardsAreOverAndroid: Bool {
+            if case .deck = model.sessionPlan?.keys { false } else { true }
+        }
+
+        /// The display's frame once the cards that are up have their share of it, which is nothing on a deck.
+        func frameUnderCards(_ whole: CGRect) async -> CGRect? {
+            if cardsAreOverAndroid { return await frame(after: whole) }
+            let frame = await frameAtRest()
+            return frame == whole ? frame : nil
+        }
+
         /// Whether the display has `whole` again.
         func wholeAgain(_ whole: CGRect) async -> Bool {
             await ScreenTree.eventually { display?.accessibilityFrame == whole ? true : nil } == true
@@ -279,11 +291,7 @@ struct CardTouchTests {
         #expect(run.display?.accessibilityTraits == .allowsDirectInteraction)
         Card.faceID.show(on: run.model)
         let (card, _) = try #require(await run.parts(of: .faceID), "no card")
-        let beside = await ScreenTree.eventually { () -> CGRect? in
-            guard let frame = run.display?.accessibilityFrame, frame != whole else { return nil }
-            return frame
-        }
-        let frame = try #require(beside, "the display's frame stayed \(whole) under the card at \(card)")
+        let frame = try #require(await run.frameUnderCards(whole), "the display has \(whole) under the card at \(card)")
         #expect(!frame.intersects(card), "the display's \(frame) is under the card at \(card)")
         #expect(frame.width * frame.height > whole.width * whole.height / 2, "the display kept \(frame) of \(whole)")
         try await expectTheCardIsTouched(.faceID, run, "reader on, \(turn)")
@@ -312,7 +320,10 @@ struct CardTouchTests {
         let boxes = run.boxes.map(\.accessibilityFrame).filter { $0.contains(card) }
         #expect(!boxes.isEmpty, "\(turn): the card at \(card) is in no box")
         var asked = 0
-        for point in across.flatMap({ x in down.map { CGPoint(x: x, y: $0) } }) where !taken.contains(point) {
+        // A folding display's closed side keys are on its edge, over Android's picture.
+        let keys = run.model.touchCovers.filter { !$0.intersects(card) }
+        for point in across.flatMap({ x in down.map { CGPoint(x: x, y: $0) } })
+        where !taken.contains(point) && !keys.contains(where: { $0.contains(point) }) {
             asked += 1
             #expect(run.touched(point) === display, "\(turn): \(point) is not Android's (card at \(card))")
             if turn != .upright {
@@ -321,6 +332,7 @@ struct CardTouchTests {
         }
         #expect(asked > 8, "\(turn): only \(asked) points beside the card at \(card)")
         run.model.faceID.request = nil
+        guard run.cardsAreOverAndroid else { return }
         // A card that hangs over the key bar leaves only the part over Android's picture.
         let there = CGPoint(x: card.midX, y: min(max(card.midY, whole.minY + 4), whole.maxY - 4))
         #expect(card.contains(there), "\(turn): the card \(card) is not over Android's picture \(whole)")
@@ -387,7 +399,8 @@ struct CardTouchTests {
         let whole = try #require(await on.frameAtRest(), "no display at rest")
         Card.faceID.show(on: on.model)
         let (shown, _) = try #require(await on.parts(of: .faceID), "no card")
-        let frame = try #require(await on.frame(after: whole), "the display kept \(whole)")
+        let frame = try #require(await on.frameUnderCards(whole), "the display kept \(whole)")
+        guard on.cardsAreOverAndroid else { return }
         // Just above the display is the card's still, and just inside it is Android's.
         #expect(frame.minY >= shown.maxY, "\(frame) starts in the card \(shown)")
         #expect(on.touched(CGPoint(x: shown.midX, y: frame.minY - 2)) !== on.display, "\(frame) under \(shown)")
@@ -403,7 +416,7 @@ struct CardTouchTests {
         Card.network.show(on: run.model)
         let (first, _) = try #require(await run.parts(of: .faceID), "no Face ID card")
         let (second, _) = try #require(await run.parts(of: .network), "no network card")
-        let frame = try #require(await run.frame(after: whole), "the display kept \(whole)")
+        let frame = try #require(await run.frameUnderCards(whole), "the display kept \(whole)")
         for card in [first, second] {
             #expect(!frame.intersects(card), "the display's \(frame) is under the card at \(card)")
         }
@@ -624,6 +637,8 @@ struct CardTouchTests {
         _ = try #require(await run.frameAtRest(), "no display at rest")
         let display = try #require(run.display)
         let described = GuestLayer.accessibility(of: run.model)
+        // A folding display's side keys cover their place all along.
+        let covers = run.model.touchCovers
         withObservationTracking {
             _ = GuestLayer.accessibility(of: run.model)
         } onChange: { [seen] in
@@ -637,7 +652,7 @@ struct CardTouchTests {
         _ = try #require(await run.element(starting: "text-message-send"), "no message bar")
         run.model.faceID.request = nil
         _ = run.model.session.textMessage.close()
-        #expect(await ScreenTree.eventuallyTrue { run.model.touchCovers.isEmpty }, "\(run.model.touchCovers) stayed")
+        #expect(await ScreenTree.eventuallyTrue { run.model.touchCovers == covers }, "\(run.model.touchCovers) stayed")
         #expect(run.touched(Self.centre(display.accessibilityFrame)) === display)
         #expect(seen.changes == 0 && GuestLayer.accessibility(of: run.model) == described)
     }
