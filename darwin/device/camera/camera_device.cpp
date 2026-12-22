@@ -758,13 +758,19 @@ public:
         if (runtime.videoRunning && runtime.runWidth == width && runtime.runHeight == height && runtime.runRate == rate) return;
         const bool wasFailed = runtime.failed;
         const bool wasRunning = runtime.videoRunning;
+        // A change of the rate alone of a capture that runs and delivers: its video connection, and the settings on it,
+        // stay as they are, and the frames go on (the platform changes the frame durations of the device only). Nothing
+        // is applied again, for the old settings would be applied over the ones the guest is about to write for the new
+        // rate, and the camera is not starting.
+        const bool rateOnly = wasRunning && !wasFailed && !runtime.resuming && runtime.interruption == Interruption::none && !runtime.lost &&
+            runtime.runWidth == width && runtime.runHeight == height;
         bool ok = false;
         if (admitsCamera(runtime)) {
             openFramesOf(runtime.description.platformIndex);
             // The settings first: the platform programs the stabilization the guest asks for on the new video connection
             // before the capture can deliver a frame, so the first picture has the crop the rest will have. (Applied after
             // the start, the picture would change its crop under a guest that already shows it.)
-            applySettings(runtime, true);
+            if (!rateOnly) applySettings(runtime, true);
             ok = session->startVideo(runtime.description.platformIndex, width, height, rate);
         }
         if (ok) {
@@ -780,7 +786,9 @@ public:
         runtime.failed = !ok;
         runtime.videoRetry = now();
         if (ok) runtime.bufferChecked = false;
-        if (ok) {
+        if (ok && rateOnly) {
+            // It delivers as before.
+        } else if (ok) {
             // The capture has to deliver before the stream has a picture of its own. Nothing stands in for it while it only
             // starts (`quietStart`); a camera that was down, or whose last start failed, gives its stand-ins at once.
             runtime.resuming = true;
