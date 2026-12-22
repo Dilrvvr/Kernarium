@@ -240,7 +240,8 @@ struct FoldSessionHostingTests {
         /// one's); by default it carries no helper, so nothing is asked of Android.
         init(
             _ pose: Pose, phase: Phase = .running(.normal), withoutGuest: Bool = false, withMachine: Bool = false,
-            plain: Bool = false, whole: Bool = true, release: Release = .noHelper, test: FoldSessionHostingTests
+            plain: Bool = false, whole: Bool = true, release: Release = .noHelper, voiceOver: Bool = false,
+            test: FoldSessionHostingTests
         ) async throws {
             self.pose = pose
             self.plain = plain
@@ -250,6 +251,10 @@ struct FoldSessionHostingTests {
             model.launchApplied = true
             model.screenArea = whole ? .bottom : .safeArea
             self.model = model
+            if voiceOver {
+                model.voiceOverRunning = { true }
+                model.voiceOverIsOn = true
+            }
             lease = try await HostWindow.take()
             windowBacking = lease.window.backgroundColor
             holder = UIView(frame: pose.reading.window)
@@ -1433,6 +1438,106 @@ struct FoldSessionHostingTests {
         let capsuleFirst = pose != .cover
         #expect(!capsuleFirst || statistics < title, "\(pose): the statistics come after the notice in \(labels)")
         #expect(statistics < power && title < button && button < power, "\(pose): the order is \(labels)")
+    }
+
+    /// Turns Android's screen reader on in `rig`'s run.
+    private func turnOnTheReader(_ rig: Rig) async throws {
+        rig.driver.screenReaderState = ScreenReaderState(
+            installedService: ScreenReader.services[0], enabledServices: [ScreenReader.services[0]])
+        await rig.model.refreshScreenReader()
+        try #require(rig.model.session.reader.isOn)
+    }
+
+    /// Activates the key `name` of the open keys, once it is on screen.
+    private func press(_ name: String, in rig: Rig) async throws {
+        var key: NSObject?
+        _ = await eventually {
+            key = Self.labelledNodes(in: rig.controller.view).first { $0.accessibilityLabel == name }
+            return key != nil
+        }
+        #expect(try #require(key, "no \(name) key").accessibilityActivate())
+    }
+
+    /// What the guest's display asked VoiceOver to move to, and whether a modal container was still up
+    /// as it asked (the open keys are one, and VoiceOver goes nowhere outside it).
+    @MainActor private final class Moves {
+        var elements: [Any] = []
+        var underModal: [Bool] = []
+    }
+
+    /// On a folding iPhone the side keys are what a person has under VoiceOver too. With Android's screen
+    /// reader on, Back and Home put them back on Android's screen, as they did before: the keys close, the
+    /// display takes VoiceOver's focus once, and nothing more is said.
+    @Test(arguments: [(Pose.uprightBook, "Back"), (Pose.uprightFlat, "Home"), (Pose.turnedFlat, "Back")])
+    func backAndHomeCloseTheKeysAndSendVoiceOverToAndroid(_ pose: Pose, _ name: String) async throws {
+        let rig = try await Rig(pose, voiceOver: true, test: self)
+        defer { rig.end() }
+        let moves = Moves()
+        var said: [String] = []
+        rig.model.announcer = { text, _, _ in said.append(text) }
+        rig.guest.voiceOverRunning = { true }
+        rig.guest.postsScreenChange = { [weak rig] element in
+            moves.elements.append(element)
+            moves.underModal.append(
+                rig.map { ScreenTree.nodes(in: $0.controller.view).contains { $0.accessibilityViewIsModal } } ?? true)
+        }
+        try await turnOnTheReader(rig)
+        // The display takes VoiceOver's focus as it first appears.
+        #expect(await eventually { moves.elements.count == 1 })
+        rig.model.session.sideKeysOpen = true
+        try await Task.sleep(for: .milliseconds(900))
+        moves.elements.removeAll()
+        moves.underModal.removeAll()
+        said.removeAll()
+
+        try await press(name, in: rig)
+        #expect(await eventually { !rig.model.session.sideKeysOpen }, "\(pose): the keys stayed open")
+        #expect(await eventually { !moves.elements.isEmpty }, "\(pose): VoiceOver was not moved")
+        try await Task.sleep(for: .milliseconds(900))
+        #expect(moves.elements.count == 1, "\(pose): VoiceOver was moved \(moves.elements.count) times")
+        #expect((moves.elements.first as? NSObject)?.accessibilityLabel == ScreenReaderWords.displayLabel)
+        #expect(moves.underModal == [false], "\(pose): the open keys still held VoiceOver")
+        #expect(said.isEmpty, "\(pose): \(said)")
+    }
+
+    /// Without VoiceOver, or with Android's screen reader off, Back and Home leave the keys open.
+    @Test(arguments: [(false, true), (true, false)])
+    func backAndHomeLeaveTheKeysOpenWithoutBothReaders(voiceOver: Bool, readerOn: Bool) async throws {
+        let rig = try await Rig(.uprightFlat, voiceOver: voiceOver, test: self)
+        defer { rig.end() }
+        if readerOn {
+            try await turnOnTheReader(rig)
+        } else {
+            await rig.model.refreshScreenReader()
+            rig.model.declineScreenReaderCard()
+        }
+        rig.model.session.sideKeysOpen = true
+        try await Task.sleep(for: .milliseconds(900))
+        for name in ["Back", "Home"] {
+            try await press(name, in: rig)
+            try await Task.sleep(for: .milliseconds(600))
+            #expect(rig.model.session.sideKeysOpen, "\(name) closed the keys")
+        }
+    }
+
+    /// No tip beside the closed keys while VoiceOver runs: its popover is a place VoiceOver would go to
+    /// without being asked, and a `TipView` that appears counts as one of the tip's three showings. A
+    /// folding iPhone keeps the edge keys under VoiceOver (a plain one has the key bar in their place).
+    @Test(arguments: [Pose.uprightBook, .uprightFlat, .turnedFlat])
+    func noTipShowsBesideTheClosedKeysWhileVoiceOverRuns(_ pose: Pose) async throws {
+        let rig = try await Rig(pose, voiceOver: true, test: self)
+        defer { rig.end() }
+        try await turnOnTheReader(rig)
+        let shown = { rig.lease.window.rootViewController?.presentedViewController != nil }
+        // Longer than the tip takes to show where it does (`theTipAtAnUnfoldLetsATouchOnTheKeysThrough`).
+        try await Task.sleep(for: .seconds(2))
+        rig.controller.view.layoutIfNeeded()
+        #expect(!shown(), "\(pose): the tip showed")
+        #expect(rig.labelled().contains { $0.label == "Side keys" }, "\(pose): no closed keys")
+        // Once VoiceOver goes off the tip may show again.
+        rig.model.voiceOverRunning = { false }
+        rig.model.voiceOverIsOn = false
+        #expect(await eventually(shown), "\(pose): the tip did not come with VoiceOver off")
     }
 
     // MARK: The other screens
