@@ -692,8 +692,9 @@ wait).
   VoiceOver's own, close as a notice or card comes up, close after their
   Settings key switches the screen reader, and, with Android's screen reader on,
   close after Back and Home, which send VoiceOver to Android's screen. While
-  VoiceOver runs, Settings over a session has the full height only, and the
-  screen reader's switch follows the apps and file sections.
+  VoiceOver runs, no tip shows beside the closed keys, Settings over a session
+  has the full height only, and the screen reader's switch follows the apps and
+  file sections.
   Hardware keyboards (HID usages, `CapsLockReconciler`, `HardwareInputPolicy`)
   and iPad pointer/mouse (optional "Use the pointer as touch", pointer capture
   via Game Controller) plug dynamically once booted. Resolution offers 1.0, 0.5

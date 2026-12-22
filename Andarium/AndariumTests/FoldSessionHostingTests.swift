@@ -1520,6 +1520,26 @@ struct FoldSessionHostingTests {
         }
     }
 
+    /// No tip beside the closed keys while VoiceOver runs: its popover is a place VoiceOver would go to
+    /// without being asked, and a `TipView` that appears counts as one of the tip's three showings. A
+    /// folding iPhone keeps the edge keys under VoiceOver (a plain one has the key bar in their place).
+    @Test(arguments: [Pose.uprightBook, .uprightFlat, .turnedFlat])
+    func noTipShowsBesideTheClosedKeysWhileVoiceOverRuns(_ pose: Pose) async throws {
+        let rig = try await Rig(pose, voiceOver: true, test: self)
+        defer { rig.end() }
+        try await turnOnTheReader(rig)
+        let shown = { rig.lease.window.rootViewController?.presentedViewController != nil }
+        // Longer than the tip takes to show where it does (`theTipAtAnUnfoldLetsATouchOnTheKeysThrough`).
+        try await Task.sleep(for: .seconds(2))
+        rig.controller.view.layoutIfNeeded()
+        #expect(!shown(), "\(pose): the tip showed")
+        #expect(rig.labelled().contains { $0.label == "Side keys" }, "\(pose): no closed keys")
+        // Once VoiceOver goes off the tip may show again.
+        rig.model.voiceOverRunning = { false }
+        rig.model.voiceOverIsOn = false
+        #expect(await eventually(shown), "\(pose): the tip did not come with VoiceOver off")
+    }
+
     // MARK: The other screens
 
     /// Welcome as `pose` lays it out, or as a display with no hinge does in
