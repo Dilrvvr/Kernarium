@@ -903,6 +903,19 @@ class CheckTests(RuntimeCase):
                 result = self.fixture.check()
                 self.assert_stale(result, f"{HINT}: {record.PACKAGING_SCRIPT}{command}\n")
 
+    def test_the_findings_of_one_application_name_one_command(self) -> None:
+        # Each framework's record is unreadable for a reason of its own, which names it.
+        for family, command in ((record.X86_64, "x86_64"), (record.ANDROID, "android")):
+            with self.subTest(family):
+                self.fixture.embed_without_a_record((FAMILY_RUNTIME[family], *GRAPHICS))
+                for name in (FAMILY_RUNTIME[family], *GRAPHICS):
+                    older = {"format": record.STAMP_FORMAT - 1, "framework": name}
+                    self.fixture.stamp_path(name).write_text(json.dumps(older))
+                result = self.fixture.check()
+                self.assertEqual(result.returncode, 1, result.stdout)
+                hints = {line.partition(HINT)[2] for line in result.stderr.splitlines()} - {""}
+                self.assertEqual(hints, {f": {record.PACKAGING_SCRIPT} --runtimes {command}"})
+
     def test_the_kernel_a_runtime_embeds_is_an_input_of_that_runtime_alone(self) -> None:
         for family, relatives in FAMILY_INPUTS.items():
             for relative in relatives:

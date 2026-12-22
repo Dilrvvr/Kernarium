@@ -208,14 +208,17 @@ def main(argv: list[str] | None = None) -> int:
     refused = archive or any(item.final for item in stale)
     reason = None if refused else record.override_reason(override, override_id)
     overridden = bool(reason)
+    # One command for the application, whatever the findings: a second one would replace what
+    # the first packaged.
+    command = record.repackage_command(
+        [framework.name.removesuffix(".framework") for framework in frameworks],
+        next((item.stamp["arguments"] for item in stale if item.stamp.get("arguments")), None),
+    )
     groups: dict[tuple[str, ...], list[Finding]] = {}
     for item in stale:
         groups.setdefault(tuple(item.reasons), []).append(item)
     for reasons, members in sorted(groups.items()):
         names = [item.name for item in members]
-        command = record.repackage_command(
-            names, next((m.stamp.get("arguments") for m in members), None)
-        )
         text = (
             f"the packaged runtime in {app.name} is stale: {', '.join(names)}: "
             f"{'; '.join(reasons)}. Package the runtime again (the script builds it from the "
