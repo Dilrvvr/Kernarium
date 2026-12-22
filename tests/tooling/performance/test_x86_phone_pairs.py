@@ -85,6 +85,9 @@ class LegTest(unittest.TestCase):
         }
         for name, (found, status) in cases.items():
             self.assertEqual(found.status, status, f"{name}: {found.reason}")
+        spoiled = good.replace("ns_per_call=9\n", f"ns_per_call={leg.LONGEST_CALL_NS}\n", 1)
+        self.assertIn("no call can take", read(spoiled).reason)
+        self.assertEqual(read(spoiled).status, "invalid")
         uneven = result_text(copies=2).replace("bench control scalar", "bench control other", 1)
         self.assertEqual(read(uneven, copies=2).status, "invalid")
         # Without the JIT no preparation is asked for.

@@ -43,6 +43,9 @@ HOT = ("serious", "critical")
 # The control kernels bracket a probe's rounds with a plain integer chain: they
 # show a change of the machine's speed and are not judged.
 CONTROL = "control"
+# No call of a kernel takes this long (about 17 minutes): such a time is a probe
+# whose clock reading was spoiled, and it would hide any change of the engine.
+LONGEST_CALL_NS = 10**12
 
 
 class PairError(RuntimeError):
@@ -212,6 +215,8 @@ def _rows(lines: list[str], programs: list[Program], copies: int, warm: int) -> 
         if any(not found for found in per_copy) or len({tuple(sorted(f)) for f in per_copy}) != 1:
             raise PairError(f"{program.name} did not print the same rows from every copy")
         for key in per_copy[0]:
+            if any(max(found[key]) >= LONGEST_CALL_NS for found in per_copy):
+                raise PairError(f"{program.name} {key}: a time no call can take")
             skip = 0 if key.startswith(f"{CONTROL} ") else warm
             medians = []
             for found in per_copy:
