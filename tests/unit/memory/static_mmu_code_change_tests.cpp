@@ -18,6 +18,7 @@
 #include "address_space_types.hpp"
 #include "allocation_fault.hpp"
 #include "domain_registry_testing.hpp"
+#include "execution_gate.hpp"
 #include "require.hpp"
 #include "scratch_backing.hpp"
 #include "wait_until.hpp"
@@ -402,6 +403,61 @@ void test_a_batch_publishes_what_it_changes()
 	require(seen.code_untracked);
 	require(darwin_uml_static_vm_destroy(generation) == 0);
 }
+
+#if DARWIN_UML_X86_64_GUEST
+/* A batch too wide to replay as ranges still marks its pages, for a reader
+ * that can use the marks. */
+void test_a_wide_batch_marks_its_pages()
+{
+	constexpr unsigned long generation = 511;
+	constexpr unsigned long base = 0x1c0'0000;
+	constexpr unsigned long untouched = base + 8 * page;
+	ScratchBacking backing{backing_name, 9 * page};
+	map(generation, base, backing, 0, 8, rwx, 1);
+	map(generation, untouched, backing, 8 * page, 1, rwx, 1);
+	require(darwin_uml_static_vm_activate(generation) == 0);
+	void *const context =
+		darwin_uml_static_vm_execution_context_create(generation);
+	require(context != nullptr);
+	/* Past the floor below which nothing is marked. */
+	require(darwin_uml_static_vm_execution_context_begin(context,
+		untouched) == 0);
+	for (std::uint64_t change = 0;
+	     change < uml::memory::CodeChangeRing::marks_floor; ++change)
+		require(uml::memory::execution_context_publish_code_change(
+			context, untouched));
+	require(darwin_uml_static_vm_execution_context_end(context) == 0);
+	Observer seen{generation};
+	const auto before = darwin_uml_static_vm_execution_context_sequences(
+		context).code_changes;
+
+	/* Seventeen operations, one more than a batch publishes ranges for. */
+	require(darwin_uml_static_vm_batch_begin(generation) == 0);
+	for (unsigned long index = 0; index < 8; ++index)
+		map(generation, base + index * page, backing,
+			((index + 1) % 8) * page, 1, rx, 1);
+	for (unsigned long index = 0; index < 8; ++index)
+		map(generation, base + index * page, backing,
+			((index + 2) % 8) * page, 1, rx, 1);
+	map(generation, base, backing, 3 * page, 1, rx, 1);
+	require(darwin_uml_static_vm_batch_end() == 0);
+	seen.consume();
+	require(seen.code_untracked);
+
+	std::array<std::uint64_t, 9> asked{};
+	for (std::size_t index = 0; index < asked.size(); ++index)
+		asked[index] = base + index * page;
+	std::array<std::uint8_t, 9> changed{};
+	require(darwin_uml_static_vm_execution_context_code_pages_changed(
+		context, before, asked.data(), asked.size(), changed.data()) == 8,
+		"the marks do not name the eight pages the batch changed");
+	for (std::size_t index = 0; index < 8; ++index)
+		require(changed[index] == 1);
+	require(changed[8] == 0);
+	darwin_uml_static_vm_execution_context_destroy(context);
+	require(darwin_uml_static_vm_destroy(generation) == 0);
+}
+#endif
 
 /* A flush drops every mapping at once and names the whole address space,
  * because a reader that kept a translation could not tell which pages
@@ -1480,6 +1536,81 @@ void test_an_unrecorded_change_is_marked()
 	require(marks.changed_since(before, pages, out) == 1 && out[0] == 1);
 }
 
+/* The first marked change is the one after marks_floor: a reader one short of
+ * the floor has not seen a change that has no mark, and is not answered. */
+void test_page_marks_begin_past_the_floor()
+{
+	constexpr auto floor = uml::memory::CodeChangeRing::marks_floor;
+	Marks marks;
+	std::vector<std::uint8_t> out;
+	const std::array<std::uint64_t, 1> pages{0x1000'0000};
+	while (marks.current() < floor - 1)
+		marks.publish(0x9000'0000);
+	marks.publish(pages[0]);
+	require(marks.current() == floor);
+	require(marks.changed_since(floor - 1, pages, out) == -1,
+		"marks answered for a change that has none");
+	require(marks.changed_since(floor, pages, out) == 0);
+	marks.publish(pages[0]);
+	require(marks.changed_since(floor, pages, out) == 1);
+}
+
+/* A reader asks which pages changed while writers publish: a page whose change
+ * it has seen counted, after its cursor, is marked. */
+void test_page_marks_answer_while_writers_publish()
+{
+	constexpr std::size_t writers = 3;
+	constexpr std::size_t changes_each = 4000;
+	Marks marks;
+	marks.pass_the_floor();
+	std::array<std::uint64_t, 64> pages{};
+	std::array<std::atomic_uint64_t, 64> last{};
+	for (std::size_t index = 0; index < pages.size(); ++index)
+		pages[index] = 0x4000'0000 + index * 0x100'0000;
+	std::atomic_size_t running{writers};
+	std::vector<std::thread> threads;
+	for (std::size_t writer = 0; writer < writers; ++writer)
+		threads.emplace_back([&, writer] {
+			for (std::size_t change = 0; change < changes_each; ++change) {
+				const auto index = (writer * 21 + change) % pages.size();
+				std::uint64_t sequence = 0;
+				{
+					uml::memory::CodeChangePublication publication{
+						marks.changes(), marks.ring()};
+					sequence = publication.next_sequence();
+					publication.add({pages[index], page});
+				}
+				/* Noted once the change is counted. */
+				auto noted = last[index].load();
+				while (noted < sequence &&
+				       !last[index].compare_exchange_weak(noted, sequence)) {
+				}
+			}
+			--running;
+		});
+	std::vector<std::uint8_t> out;
+	std::uint64_t cursor = marks.current();
+	std::uint64_t asked = 0;
+	for (bool more = true; more;) {
+		more = running.load() != 0;
+		std::array<std::uint64_t, 64> noted{};
+		for (std::size_t index = 0; index < pages.size(); ++index)
+			noted[index] = last[index].load(std::memory_order_acquire);
+		const auto now = marks.changes().load(std::memory_order_acquire);
+		require(marks.changed_since(cursor, pages, out) >= 0);
+		for (std::size_t index = 0; index < pages.size(); ++index)
+			if (noted[index] > cursor && noted[index] <= now) {
+				require(out[index] == 1,
+					"a change the reader saw counted was not marked");
+				++asked;
+			}
+		cursor = now;
+	}
+	for (auto &thread : threads)
+		thread.join();
+	require(asked != 0);
+}
+
 /* No page that changed is ever left unmarked, whatever shares its mark: the
  * pages lie anywhere in the address space, so some do share one. */
 void test_page_marks_never_lose_a_change()
@@ -1714,6 +1845,9 @@ int main()
 	test_mapping_and_unmapping_pages();
 	test_unmapping_a_sparse_user_range_costs_by_the_pages_mapped();
 	test_a_batch_publishes_what_it_changes();
+#if DARWIN_UML_X86_64_GUEST
+	test_a_wide_batch_marks_its_pages();
+#endif
 	test_a_flush_publishes_the_whole_address_space();
 	test_discarding_a_stale_page_publishes_it();
 	test_a_published_page_moves_its_stamp();
@@ -1734,6 +1868,8 @@ int main()
 	test_page_marks_give_up_on_a_change_of_everything();
 	test_an_unrecorded_change_is_marked();
 	test_page_marks_never_lose_a_change();
+	test_page_marks_begin_past_the_floor();
+	test_page_marks_answer_while_writers_publish();
 #endif
 	test_a_publication_within_a_publication_loses_the_history();
 	test_publications_are_read_back_across_the_ring();
