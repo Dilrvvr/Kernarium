@@ -380,7 +380,7 @@ index cea72f2711ef850a568d7fc8830a4414dc430326..9627a5c5d186c88327be7bf600c5cb4d
    // result's metadata, and the trailing blob header.
    virtual status_t ProduceBlob(uint32_t /*camera_id*/,
 diff --git a/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp b/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
-index 81083df1bb2a3d04e99ea771994a929648ac8346..1593f32d854a7f4be81ecac0958a90aa0f6c606c 100644
+index c90a2a1d04d428900a173d35c5118fd6d8e73efd..5b283e8ea19307206015181c23bf1df95bddc821 100644
 --- a/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
 +++ b/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
 @@ -470,6 +470,15 @@ status_t V4l2FrameSource::BeginRequest(const LogicalCameraSettings& settings, Bu
@@ -399,7 +399,7 @@ index 81083df1bb2a3d04e99ea771994a929648ac8346..1593f32d854a7f4be81ecac0958a90aa
    // The stills the device takes in this request are one capture. A JPEG made
    // here from a video frame is not one of them. The whole request has one
    // deadline.
-@@ -637,6 +646,49 @@ bool V4l2FrameSource::MetaOf(Camera* camera, uint64_t sequence, abi::Meta* meta)
+@@ -638,6 +647,49 @@ bool V4l2FrameSource::MetaOf(Camera* camera, uint64_t sequence, abi::Meta* meta)
    return camera->meta->Latest(meta);
  }
  
@@ -449,7 +449,7 @@ index 81083df1bb2a3d04e99ea771994a929648ac8346..1593f32d854a7f4be81ecac0958a90aa
  bool V4l2FrameSource::WaitFor(const SensorBuffer* buffer, V4l2Stream::Completion* completion,
                                const uint8_t** mapped, Pending* pending) {
    auto found = pending_.find(buffer);
-@@ -676,6 +728,7 @@ status_t V4l2FrameSource::ProduceFrame(uint32_t camera_id, nsecs_t /*timestamp*/
+@@ -677,6 +729,7 @@ status_t V4l2FrameSource::ProduceFrame(uint32_t camera_id, nsecs_t /*timestamp*/
      return BAD_VALUE;
    }
    if (completion.error) {
@@ -458,7 +458,7 @@ index 81083df1bb2a3d04e99ea771994a929648ac8346..1593f32d854a7f4be81ecac0958a90aa
    }
    if (camera->request_timestamp == 0) {
 diff --git a/devices/EmulatedCamera/hwl/V4l2FrameSource.h b/devices/EmulatedCamera/hwl/V4l2FrameSource.h
-index f28e5b4b60ed314c50d66028576d0cb9708428be..a396edff80720893606851536c32915a5c1b839c 100644
+index ef7d27b2dc78530a47a66aed0d02cc2740a2fe62..aca35b0aa090a291be3d169c7572a33b8144d85e 100644
 --- a/devices/EmulatedCamera/hwl/V4l2FrameSource.h
 +++ b/devices/EmulatedCamera/hwl/V4l2FrameSource.h
 @@ -65,6 +65,12 @@ class V4l2FrameSource : public IFrameSource {
@@ -474,7 +474,7 @@ index f28e5b4b60ed314c50d66028576d0cb9708428be..a396edff80720893606851536c32915a
    status_t ProduceBlob(uint32_t camera_id, const SensorSettings& settings,
                         SensorBuffer* buffer, HalCameraMetadata* result_metadata,
                         const SensorCharacteristics& chars) override;
-@@ -149,6 +155,8 @@ class V4l2FrameSource : public IFrameSource {
+@@ -151,6 +157,8 @@ class V4l2FrameSource : public IFrameSource {
      nsecs_t boottime_offset = 0;
      // The sizes the camera serves, with how each is made.
      andarium::camera::StreamSizes sizes;
@@ -483,7 +483,7 @@ index f28e5b4b60ed314c50d66028576d0cb9708428be..a396edff80720893606851536c32915a
    };
  
    struct Pending {
-@@ -176,6 +184,8 @@ class V4l2FrameSource : public IFrameSource {
+@@ -178,6 +186,8 @@ class V4l2FrameSource : public IFrameSource {
    bool MetaOf(Camera* camera, uint64_t sequence, andarium::camera::abi::Meta* meta);
    static bool HoldsVideo(const Camera& camera);
    void HoldForExposure(Camera* camera, int64_t exposure_ns, int64_t sensitivity, uint64_t newest);
@@ -492,7 +492,7 @@ index f28e5b4b60ed314c50d66028576d0cb9708428be..a396edff80720893606851536c32915a
    static andarium::camera::Request RequestOf(const SensorSettings& settings);
  
    std::map<uint32_t, Camera> cameras_;
-@@ -187,6 +197,11 @@ class V4l2FrameSource : public IFrameSource {
+@@ -189,6 +199,11 @@ class V4l2FrameSource : public IFrameSource {
    uint64_t still_free_requests_begun_ = 0;
    // A flush or a close is under way (Interrupt); the sensor clears it as it takes the next request.
    std::atomic<bool> interrupted_{false};
