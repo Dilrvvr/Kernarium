@@ -5,6 +5,8 @@
 #include "jit_linking.hpp"
 #include "jit_runtime_contract.hpp"
 
+#include "a32/a32_cold_record.h"
+#include "cpu/arm64/aarch32/guest_key.hpp"
 #include "cpu/arm64/detail/bfloat_multiply.hpp"
 #include "cpu/arm64/detail/half_fused_long.hpp"
 
@@ -632,19 +634,45 @@ std::uint32_t JitCompilerFamilies::dirty_vector_mask() const noexcept {
   return mask;
 }
 
+bool JitCompilerFamilies::gprs_in_kept_hosts(
+    std::uint16_t mask) const noexcept {
+  if (!resident_across_links_ || mask != 0x7fffU || gpr_host_first_ != 0)
+    return false;
+  for (std::size_t index = 0; index < 15U; ++index)
+    if (gpr_slots_[index].guest != index || gpr_slots_[index].stack_pointer)
+      return false;
+  return true;
+}
+
+bool JitCompilerFamilies::shares_link_fallback(
+    std::uint64_t key, std::size_t count) const noexcept {
+  return shared_cold_paths_ && gprs_in_kept_hosts(exit_gpr_mask_) &&
+         count < (std::size_t{1} << UML_A32_COLD_PACKED_BITS) &&
+         aarch32::key_is_aarch32(key) && aarch32::key_is_canonical(key);
+}
+
+std::uint32_t
+JitCompilerFamilies::cold_link_flags(std::uint64_t key,
+                                     std::size_t count) noexcept {
+  return 1U << UML_A32_COLD_NO_SITE | 1U << UML_A32_COLD_LINK |
+         (aarch32::key_is_thumb(key) ? 1U << UML_A32_COLD_THUMB : 0U) |
+         static_cast<std::uint32_t>(count);
+}
+
+void JitCompilerFamilies::call_shared_cold_path() {
+  auto &emitter = *static_cast<Arm64Emitter *>(family_emitter_);
+  if (!cold_call_label_)
+    cold_call_label_ = emitter.make_label();
+  emitter.branch_link(*cold_call_label_);
+}
+
 void JitCompilerFamilies::flush_gprs(std::uint16_t mask) {
   auto &emitter = *static_cast<Arm64Emitter *>(family_emitter_);
-  if (bulk_gpr_flush_ && resident_across_links_ && mask == 0x7fffU) {
-    bool whole = true;
-    for (std::size_t index = 0; index < 15U; ++index)
-      whole = whole && gpr_slots_[index].guest == index &&
-              !gpr_slots_[index].stack_pointer;
-    if (whole) {
-      if (!bulk_flush_label_)
-        bulk_flush_label_ = emitter.make_label();
-      emitter.branch_link(*bulk_flush_label_);
-      return;
-    }
+  if (bulk_gpr_flush_ && gprs_in_kept_hosts(mask)) {
+    if (!bulk_flush_label_)
+      bulk_flush_label_ = emitter.make_label();
+    emitter.branch_link(*bulk_flush_label_);
+    return;
   }
   for (std::size_t index = 0; index < gpr_slots_.size(); ++index) {
     const auto &slot = gpr_slots_[index];
@@ -892,6 +920,14 @@ void JitCompilerFamilies::emit_linked_exit(std::uint64_t target,
   emitter.branch_register(scratch);
 
   emitter.bind(fallback);
+  if (shares_link_fallback(target, count)) {
+    call_shared_cold_path();
+    emitter.emit(cold_link_flags(target, count));
+    emitter.emit(aarch32::key_pc(target));
+    exit_gpr_mask_set_ = false;
+    exit_vector_mask_set_ = false;
+    return;
+  }
   emitter.add_immediate(20, 20, static_cast<unsigned>(count));
   if (link_exit_counts_ != nullptr)
     link_exit_counts_->first_fallbacks += !emitter.has_epilogue();
@@ -1053,6 +1089,20 @@ void JitCompilerFamilies::emit_indirect_linked_exit(
   }
 
   emitter.bind(miss);
+  if (table == IndirectTargetTable::aarch32 && site_register == 11U &&
+      shares_link_fallback(source_key, count)) {
+    const auto flags = cold_link_flags(source_key, count) |
+                       1U << UML_A32_COLD_INDIRECT;
+    call_shared_cold_path();
+    emitter.emit(flags | 1U << UML_A32_COLD_MISS);
+    emitter.emit(aarch32::key_pc(source_key));
+    emitter.bind(fallback);
+    call_shared_cold_path();
+    emitter.emit(flags);
+    exit_gpr_mask_set_ = false;
+    exit_vector_mask_set_ = false;
+    return;
+  }
   emitter.store_x(8, 15, offsetof(CpuState, pc));
   emitter.store_x(site_register, 19, offsetof(JitChainState, indirect_miss));
   emitter.load_literal_constant(9, source_key);

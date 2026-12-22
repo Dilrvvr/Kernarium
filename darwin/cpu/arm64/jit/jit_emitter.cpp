@@ -55,6 +55,10 @@ Arm64Emitter::word(std::size_t index) const noexcept {
   return false;
 }
 
+void Arm64Emitter::emit_distance(Label label) {
+    patch(label, BranchKind::distance, 0U);
+  }
+
 void Arm64Emitter::branch(Label label) {
     patch(label, BranchKind::unconditional, 0x1400'0000U);
   }
@@ -462,7 +466,8 @@ void Arm64Emitter::return_dynamic(std::size_t instructions) {
     if (!valid_)
       return {};
     for (const auto &entry : patches_) {
-      if (entry.label >= labels_.size() || labels_[entry.label] == unbound)
+      if (entry.label >= labels_.size() ||
+          labels_[entry.label] >= unbound_referenced)
         return {};
       const auto target = static_cast<std::int64_t>(labels_[entry.label]);
       const auto source = static_cast<std::int64_t>(entry.word);
@@ -488,6 +493,9 @@ void Arm64Emitter::return_dynamic(std::size_t instructions) {
           return {};
         instruction |= (static_cast<std::uint32_t>(displacement) & 0x3fffU)
                        << 5;
+        break;
+      case BranchKind::distance:
+        instruction = static_cast<std::uint32_t>(displacement);
         break;
       }
     }
@@ -589,6 +597,8 @@ void Arm64Emitter::return_dynamic(std::size_t instructions) {
 
 void Arm64Emitter::patch(Label label, BranchKind kind, std::uint32_t instruction) {
     patches_.push_back({words_.size(), label, kind});
+    if (label < labels_.size() && labels_[label] == unbound)
+      labels_[label] = unbound_referenced;
     emit(instruction);
   }
 

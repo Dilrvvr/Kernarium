@@ -5,8 +5,10 @@
 // declined.
 
 #include "a32_compiler.hpp"
+#include "a32_cold_record.h"
 #include "a32_encoders.hpp"
 #include "a32_helpers.hpp"
+#include "cpu/arm64/jit/jit_a32_frame.hpp"
 #include "cpu/arm64/jit/jit_semantic_memory.hpp"
 
 namespace uml::cpu::arm64::jit::a32 {
@@ -19,7 +21,8 @@ void A32Compiler::emit_cold_paths() {
     mark = emitter_.size();
   };
   for (const auto &path : translation_cold_) {
-    emit_translation_cold(path);
+    if (!emit_shared_site(path))
+      emit_translation_cold(path);
     counted(0);
   }
   for (const auto &path : crossing_cold_) {
@@ -37,6 +40,8 @@ void A32Compiler::emit_cold_paths() {
     counted(2);
   }
   for (const auto &cold : cold_) {
+    if (cold.emitted)
+      continue;
     struct Counter final {
       decltype(counted) &count;
       std::size_t kind;
@@ -55,6 +60,14 @@ void A32Compiler::emit_cold_paths() {
       } else if (uses_tail) {
         unconverted_slow_ |= cold.unconverted_site;
       }
+    }
+    if (shares_cold_path(cold)) {
+      bind(cold.label);
+      call_shared_cold_path();
+      emit(1U << UML_A32_COLD_NO_SITE | cold_record_flags(cold));
+      emit(block_[cold.index].pc);
+      emit(block_[cold.index].inst.word);
+      continue;
     }
     set_exit_gpr_mask(cold.dirty_gprs);
     set_exit_vector_mask(cold.dirty_vectors);
@@ -147,6 +160,13 @@ void A32Compiler::emit_shared_tails() {
         reinterpret_cast<const void *>(&uml_arm64_jit_a32_execute_in_block));
     emitter_.return_dynamic(0U);
     counted(3U + static_cast<std::size_t>(ColdPath::Kind::slow), first);
+  }
+  if (cold_call_label_) {
+    const auto first = emitter_.size();
+    bind(*cold_call_label_);
+    emitter_.jump_preserving_flags(
+        reinterpret_cast<const void *>(&uml_arm64_jit_a32_cold));
+    counted(0U, first);
   }
   if (bulk_flush_label_) {
     const auto first = emitter_.size();

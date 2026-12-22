@@ -200,6 +200,8 @@ private:
     bool memory_site : 1 {};
     bool direct_slow : 1 {};
     bool unconverted_site : 1 {};
+    /* The site's call of the shared cold routine serves the edge. */
+    bool emitted : 1 {};
     std::uint64_t target{};
     /* A rollback that a predecessor's registers survive (a fused run that
      * may be linked to): the hosts that hold the registers the run
@@ -237,6 +239,10 @@ private:
      * them itself: the cold path leaves the host pointer in x9 and zero in
      * x8. */
     bool fold{};
+    /* The index in cold_ of the slow edge that also is the fault's, or
+     * none. */
+    std::uint16_t edge{no_edge};
+    static constexpr std::uint16_t no_edge = 0xffff;
   };
 
   /* An Advanced SIMD load whose span crosses a page: the cold path probes
@@ -432,6 +438,11 @@ private:
   /* x1 takes the page number of `address` and x0 the TLB entry's address. */
   void emit_tlb_index(unsigned address);
   void emit_translation_cold(const TranslationColdPath &path);
+  /* The site's cold paths as a call of the shared cold routine; false where
+   * the edge holds something the routine does not store. */
+  [[nodiscard]] bool emit_shared_site(const TranslationColdPath &path);
+  [[nodiscard]] bool shares_cold_path(const ColdPath &cold) const noexcept;
+  [[nodiscard]] std::uint32_t cold_record_flags(const ColdPath &cold) const;
   void emit_crossing_cold(const CrossingColdPath &path);
 #if UML_JIT_MEASUREMENT
   /* Where a translation compiled to count links counts what it executes

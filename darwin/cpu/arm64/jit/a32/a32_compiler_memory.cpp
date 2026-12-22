@@ -15,6 +15,7 @@
 
 #include "a32_compiler.hpp"
 
+#include "a32_cold_record.h"
 #include "a32_encoders.hpp"
 #include "a32_helpers.hpp"
 #include "a32_operations.hpp"
@@ -77,6 +78,10 @@ void A32Compiler::emit_translate(unsigned address, Access access,
     tag_checks_crossing = true;
   }
   const bool has_crossing = crossing && bytes > 1 && aligned < bytes;
+  auto edge = TranslationColdPath::no_edge;
+  if (fault == fallback)
+    if (const auto *slow_edge = cold_edge(fallback))
+      edge = static_cast<std::uint16_t>(slow_edge - cold_.data());
   if (!probing_) {
     // The slow label belongs to this instruction (every caller makes it with
     // cold_exit just before). A fused exclusive can have a separate fault and
@@ -125,6 +130,7 @@ void A32Compiler::emit_translate(unsigned address, Access access,
       .bytes = tag_checks_crossing ? bytes : 0U,
       .crossing = crossing_target,
       .fold = fold,
+      .edge = edge,
   });
   if (has_crossing)
     crossing_cold_.push_back({
@@ -190,6 +196,55 @@ void A32Compiler::emit_crossing_cold(const CrossingColdPath &path) {
     emitter_.move_x(path.address, 31);
   }
   emitter_.branch(path.continuation);
+}
+
+bool A32Compiler::shares_cold_path(const ColdPath &cold) const noexcept {
+  return shared_cold_paths_ && cold.kind == ColdPath::Kind::slow &&
+         !cold.scratch_window && cold.dirty_vectors == 0U &&
+         cold.pending_count == 0U && gprs_in_kept_hosts(cold.dirty_gprs) &&
+         cold.index < (std::size_t{1} << (UML_A32_COLD_PACKED_BITS - 8));
+}
+
+std::uint32_t A32Compiler::cold_record_flags(const ColdPath &cold) const {
+  return (thumb_ ? 1U << UML_A32_COLD_THUMB : 0U) |
+         (cold.flags == GuestFlagsState::host_dirty ? 1U << UML_A32_COLD_NZCV
+                                                    : 0U) |
+         static_cast<std::uint32_t>(cold.index) << 8U |
+         block_[cold.index].it;
+}
+
+bool A32Compiler::emit_shared_site(const TranslationColdPath &path) {
+  if (path.edge == TranslationColdPath::no_edge)
+    return false;
+  auto &cold = cold_[path.edge];
+  if (cold.emitted || path.address != address_register ||
+      path.bytes >= (std::size_t{1} << UML_A32_COLD_BYTES_BITS) ||
+      !shares_cold_path(cold))
+    return false;
+  const bool crosses = path.bytes != 0U && path.crossing != path.fault;
+  if (crosses || emitter_.referenced(cold.label)) {
+    /* An edge that goes to the helper without a try of the access. The hot
+     * path's miss comes to the call with a tag difference in x2. */
+    bind(cold.label);
+    emit(enc::movz(2, 0U));
+  }
+  cold.emitted = true;
+  emitter_.bind(path.label);
+#if UML_JIT_MEASUREMENT
+  count_traffic(offsetof(JitChainTraffic, tlb_refills));
+#endif
+  call_shared_cold_path();
+  emitter_.branch(path.continuation);
+  emit(cold_record_flags(cold) |
+       (path.access == Access::write ? 1U << UML_A32_COLD_WRITE : 0U) |
+       (path.fold ? 1U << UML_A32_COLD_FOLD : 0U) |
+       (crosses ? 1U << UML_A32_COLD_CROSSING : 0U) |
+       static_cast<std::uint32_t>(path.bytes) << UML_A32_COLD_BYTES);
+  emit(block_[cold.index].pc);
+  emit(block_[cold.index].inst.word);
+  if (crosses)
+    emitter_.emit_distance(path.crossing);
+  return true;
 }
 
 void A32Compiler::emit_translation_cold(const TranslationColdPath &path) {

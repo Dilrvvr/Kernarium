@@ -49,6 +49,8 @@ public:
     compare_nonzero,
     test_zero,
     test_nonzero,
+    /* A data word: the distance in words from itself to the label. */
+    distance,
   };
 
   struct Patch final {
@@ -78,6 +80,11 @@ public:
 
   [[nodiscard]] Label make_label();
   void bind(Label label);
+  /* Whether anything emitted so far refers to a label that is not bound. */
+  [[nodiscard]] bool referenced(Label label) const noexcept {
+    return labels_[label] == unbound_referenced;
+  }
+  void emit_distance(Label label);
   void emit(std::uint32_t instruction);
   /* emit() in the caller's translation unit, for one that appends a word at
    * every turn. */
@@ -183,6 +190,7 @@ public:
 private:
   static constexpr std::size_t unbound =
       std::numeric_limits<std::size_t>::max();
+  static constexpr std::size_t unbound_referenced = unbound - 1U;
 
   void patch(Label label, BranchKind kind, std::uint32_t instruction);
   /* Calls a jit_sme_transition.S routine, which preserves NZCV. */

@@ -165,9 +165,8 @@ void eligibility_and_exits() {
     require(counts.fold_sites == 1 && counts.crossing_tests == 1,
             "word LDR folds and tests for crossing");
     require(counts.all_convert == (expected == SiteReason::eligible) &&
-                counts.last_refill_read == counts.all_convert &&
-                counts.last_slow == counts.all_convert,
-            "tails disappear only when all their users convert");
+                counts.last_refill_read == 0 && counts.last_slow == 0,
+            "a tail is there only for the sites that do not convert");
   }
   const auto exclusive = fixture({0xe1b0'2f9fU, 0xf57f'f01fU, svc}).counts;
   require(reason(exclusive, SiteReason::other_slow) == 1,
@@ -212,9 +211,9 @@ void eligibility_and_exits() {
               direct.exits.indirect_with_record == 0 &&
               direct.exits.direct_without_record == 0 &&
               direct.exits.indirect_without_record == 0 &&
-              direct.exits.first_fallbacks == 1 && direct.bulk_tail == 1 &&
+              direct.exits.first_fallbacks == 0 && direct.bulk_tail == 0 &&
               direct.traffic_words == 3,
-          "direct exit record, first fallback and bulk tail");
+          "a direct exit has a record, and no fallback or tail of its own");
   const auto indirect = fixture({0xe12f'ff1eU}).counts; // bx lr
   require(indirect.exits.indirect_with_record == 1 &&
               indirect.exits.direct_with_record == 0 &&
@@ -418,10 +417,8 @@ std::size_t compile_allocations(arm64::jit::CompileArena &arena,
 }
 
 /* An ordinary linked block of a product executor compiles in the v2 compile
- * arena, which this one outgrows (a roomy arena holds it whole): its
- * cold-path list takes two heap buffers, at 72 and 144 records. A cold-path
- * record that grows pushes the other lists past the arena as well, and the
- * block then makes a third heap allocation or more. */
+ * arena, which holds the whole compilation. A cold-path record that grows
+ * pushes the lists past the arena, and the block then allocates. */
 void ordinary_block_in_the_product_arena() {
   std::array<std::uint32_t, 33> code;
   code.fill(0xe591'0000U); // ldr r0, [r1]
@@ -437,10 +434,10 @@ void ordinary_block_in_the_product_arena() {
   std::printf("A32 ordinary block: %zu words, %zu heap allocations in the "
               "product arena of %zu bytes\n",
               product_words, in_product, product.capacity());
-  require(product_words == roomy_words && product_words == 722,
+  require(product_words == roomy_words && product_words == 432,
           "the arena changes no word of the block");
   require(in_roomy == 0, "a roomy arena holds the whole compilation");
-  require(in_product == 2, "an ordinary block makes two heap allocations");
+  require(in_product == 0, "the product arena holds an ordinary block");
 }
 
 } // namespace

@@ -13,11 +13,16 @@
 extern "C" void uml_arm64_jit_a32_enter() noexcept;
 extern "C" void uml_arm64_jit_a32_enter_kept() noexcept;
 extern "C" void uml_arm64_jit_a32_leave() noexcept;
+/* The cold paths of a translation with kept registers (jit_a32_cold.S). */
+extern "C" void uml_arm64_jit_a32_cold() noexcept;
 
 namespace uml::cpu::arm64::jit {
 
 static_assert(maximum_chain_instructions == 4096);
 static_assert(offsetof(JitChainState, remaining_instructions) == 0);
 static_assert(offsetof(JitChainState, link_selector) == 24);
+static_assert(offsetof(JitChainState, indirect_miss) == 16);
+static_assert(offsetof(JitChainState, indirect_source_pc) == 32);
+static_assert(pack_jit_result(Event::continued, 0) == 0);
 
 } // namespace uml::cpu::arm64::jit

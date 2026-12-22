@@ -19,6 +19,7 @@ file records the lowering contracts that are not obvious from the code.
 | `jit_compile_arena.hpp` | The storage a compilation's working containers use, one per executor. |
 | `jit_runtime_contract.hpp` | The shared compiler result, relocation records and link ABI. |
 | `a32/` | Lowers A32 and T32. |
+| `jit_a32_cold.S` | The cold paths that AArch32 translations share. |
 | `jit_executor*.cpp`, `jit_linking.*` | The translation cache and the links. |
 | `jit_semantic_*.cpp` | The semantic slow path for what the compiler does not lower. |
 | `v2/`, `jit_executor_v2.cpp` | Lowers and executes A64 units. |
@@ -31,6 +32,13 @@ Translations belong to one address space and one executor. A32 and T32
 compilations take their working containers from the executor's compile arena.
 A64 uses a bounded unit builder and allocates a refill site table when it places
 a unit with memory refill sites.
+
+An AArch32 translation that keeps guest registers across links leaves the
+refills, slow helper calls and refused links of its ordinary sites to one
+routine of the image (`jit_a32_cold.S`), which it reaches through one veneer.
+The words behind each call describe the site
+([`a32_cold_record.h`](a32/a32_cold_record.h)). A site that holds changed vector
+registers keeps cold code of its own.
 
 ## Cache budget
 

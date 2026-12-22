@@ -87,6 +87,11 @@ protected:
    * the translation, called with BL, instead of a copy at every exit. The
    * owner emits its body where bulk_flush_label_ asks for it. */
   void share_gpr_write_back() noexcept { bulk_gpr_flush_ = true; }
+  /* The cold paths of an AArch32 translation with kept registers are one
+   * routine outside it (jit_a32_cold.S), which a site reaches through the
+   * translation's veneer, called with BL and a record behind the call. The
+   * owner emits the veneer where cold_call_label_ asks for it. */
+  void share_cold_paths() noexcept { shared_cold_paths_ = true; }
   /* Every link the translation takes adds one to the chain's count
    * (JitChainState::link_transitions): three words at the link, for the
    * measurement build's executor to ask for. */
@@ -357,6 +362,14 @@ private:
   [[nodiscard]] std::optional<std::size_t>
   allocate_vector_slot(unsigned guest);
   void flush_gprs(std::uint16_t mask);
+  /* The mask is all fifteen core registers, each in the host register that
+   * the shared routines take it from. */
+  [[nodiscard]] bool gprs_in_kept_hosts(std::uint16_t mask) const noexcept;
+  void call_shared_cold_path();
+  [[nodiscard]] bool shares_link_fallback(std::uint64_t key,
+                                          std::size_t count) const noexcept;
+  [[nodiscard]] static std::uint32_t cold_link_flags(std::uint64_t key,
+                                                     std::size_t count) noexcept;
   void flush_vectors(std::uint32_t mask);
   /* Called with the mask before the stores of flush_vectors, for a
    * translation whose vector registers hold a value that has not reached
@@ -377,7 +390,9 @@ private:
   std::uint16_t exit_gpr_mask_{};
   bool resident_across_links_{};
   bool bulk_gpr_flush_{};
+  bool shared_cold_paths_{};
   std::optional<std::size_t> bulk_flush_label_;
+  std::optional<std::size_t> cold_call_label_;
   bool count_link_transitions_{};
   LinkExitCounts *link_exit_counts_{};
   unsigned link_pointer_{12U};

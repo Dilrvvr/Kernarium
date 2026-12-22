@@ -66,6 +66,7 @@ A32Compiler::A32Compiler(void *link_context, LinkResolver link_resolver,
   if (kept_gprs_) {
     keep_gprs_across_links();
     share_gpr_write_back();
+    share_cold_paths();
   }
   attach_link_resolver(link_context, link_resolver);
   attach_indirect_link_resolver(link_context, indirect_link_resolver);
@@ -149,6 +150,7 @@ Result A32Compiler::compile(const Request &request) {
   slow_tail_.reset();
   refill_tail_ = {};
   bulk_flush_label_.reset();
+  cold_call_label_.reset();
   Result result;
 #if UML_JIT_MEASUREMENT
   const auto decode_start = JitRequestClock::begin_nested();
