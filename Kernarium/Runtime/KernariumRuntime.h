@@ -23,8 +23,13 @@
  * KERNARIUM_RUNTIME_ANDROID_HOST_BIOMETRIC to the Android host options; 68
  * adds android_language at the end of the boot request; 69 adds
  * KERNARIUM_RUNTIME_ANDROID_HOST_WIDE_COLOUR to the Android host options;
- * 70 adds settle_for_termination at the end of the table. */
-#define KERNARIUM_RUNTIME_API_VERSION 70U
+ * 70 adds settle_for_termination at the end of the table; 71 adds
+ * x86_translation_directory and x86_translation_key at the end of the boot
+ * request. */
+#define KERNARIUM_RUNTIME_API_VERSION 71U
+
+/* The size of kernarium_runtime_boot.x86_translation_key. */
+#define KERNARIUM_RUNTIME_TRANSLATION_KEY_BYTES 32U
 
 #if defined(__OBJC__)
 @class MTKView;
@@ -351,7 +356,20 @@ enum {
  * the device after every other device of every boot of the run, in either guest
  * flavour. Zero, and a request whose struct_size does not cover the field, add
  * nothing, and the guest's devices and kernel command line are exactly what they
- * were without the field. */
+ * were without the field.
+ *
+ * x86_translation_directory and x86_translation_key (runtime API 71) keep the
+ * x86-64 JIT's finished translations in files across app starts: an absolute
+ * folder that the runtime may create, and the
+ * KERNARIUM_RUNTIME_TRANSLATION_KEY_BYTES bytes of a key that only the
+ * application knows. The key authenticates every file, so another key, or
+ * another build, reads nothing back. The files are a cache the application may
+ * delete at any time, and they are not to be backed up. The runtime reads both
+ * only from a request whose struct_size covers them and only for a run on the
+ * x86-64 JIT; both null states none. It holds no copy of the key after the
+ * request is read. What is not valid (only one of the two, a folder that is not
+ * an absolute path) is dropped with a line on stderr: the folder never fails a
+ * boot. Restarts of the run keep what the first boot was given. */
 typedef struct kernarium_runtime_boot {
     uint32_t struct_size;
     uint32_t width;
@@ -390,6 +408,8 @@ typedef struct kernarium_runtime_boot {
     const char* seed_path;
     uint32_t data_layout;
     const char* android_language;
+    const char* x86_translation_directory;
+    const uint8_t* x86_translation_key;
 } kernarium_runtime_boot;
 
 /* The value of kernarium_runtime_boot.use_jit. */

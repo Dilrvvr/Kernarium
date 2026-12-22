@@ -31,6 +31,7 @@
 #include "KernariumSettle.hpp"
 #include "KernariumStatistics.hpp"
 #include "KernariumStylus.hpp"
+#include "KernariumTranslations.hpp"
 #include "KernariumVcpuQos.hpp"
 #include "exit_drain.hpp"
 #include "guest_end.hpp"
@@ -1870,6 +1871,13 @@ public:
     /* The handle every boot runs on; it outlives the guest's last boot. */
     void attach(uml_emulator* emulator) noexcept { emulator_ = emulator; }
 
+    /* Where the run's JIT keeps its translations across app starts, with the
+     * key, for every boot of the run; none unless the request stated them. */
+    void adoptTranslations(std::optional<kernarium::translations::Store> translations)
+    {
+        translations_ = std::move(translations);
+    }
+
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
     /* The run's cameras, discovered before the first boot (the GPU's pool
      * follows them); each boot composes the layout again. */
@@ -1948,6 +1956,9 @@ public:
     {
         if (stopRequested())
             return 0;
+        /* The handle's first run reads the key and closes its descriptor. */
+        if (translations_)
+            translations_->handOver();
         return uml::emulator::run_with_descriptors(
             emulator_,
             static_cast<int>(boot_->pointers.size()),
@@ -2186,6 +2197,8 @@ private:
                 "--jit-cache-budget=" +
                 std::to_string(request_.jitCacheBudget));
         }
+        if (translations_)
+            translations_->appendArguments(arguments);
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
         /* Android tags heap pointers, so the guest must run with the top byte
          * ignored exactly as it does on the macOS Android product. */
@@ -2510,6 +2523,7 @@ private:
 #endif
 
     const GuestRequest request_;
+    std::optional<kernarium::translations::Store> translations_;
     uml::gpu::InProcessGpuService& gpu_;
     const std::shared_ptr<uml::virtio::SharedMemoryRegions>
         sharedMemoryRegions_;
@@ -2794,6 +2808,10 @@ int runtimeRun(
                 request.jitCacheBudget = readyJitCacheBudget(
                     guestMemoryMiB, guestProcessorCount, request.jitStatus);
         }
+#if DARWIN_UML_X86_64_USERSPACE_ONLY && DARWIN_UML_X86_64_JIT
+        auto translations = kernarium::translations::open(
+            *boot, request.jitCacheBudget, stderr);
+#endif
         request.stylus = kernarium::stylus::requested(*boot);
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
         /* A bit the runtime has no row for is dropped, because a feature
@@ -3220,6 +3238,9 @@ int runtimeRun(
                 network};
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
             guest.adoptCameras(std::move(cameras));
+#endif
+#if DARWIN_UML_X86_64_USERSPACE_ONLY && DARWIN_UML_X86_64_JIT
+            guest.adoptTranslations(std::move(translations));
 #endif
             const uml_emulator_config config {
                 .abi_version = UML_EMULATOR_ABI_VERSION,
