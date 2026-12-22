@@ -9,9 +9,11 @@ runs all three, so that one failure does not hide the next. As on Linux x86,
 arch_prctl() and a thread's CLONE_SETTLS set an FS or GS base with a null
 selector, which keeps the base when the program later changes a TLS entry, a
 base above the user range is refused, and sigreturn, ptrace and
-set_thread_area() keep a selector with its base. The thread probe switches two
-threads between 64-bit and 32-bit code with FS holding the selector of their
-32-bit block, on a guest of ten vCPUs.
+set_thread_area() keep a selector with its base. A tracer may not write a
+selector without RPL 3, and reads and writes the TLS entries through
+NT_386_TLS. The thread probe switches two threads between 64-bit and 32-bit
+code with FS holding the selector of their 32-bit block, on a guest of ten
+vCPUs.
 """
 
 from __future__ import annotations

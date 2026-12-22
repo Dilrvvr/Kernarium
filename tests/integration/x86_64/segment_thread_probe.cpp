@@ -5,10 +5,11 @@
  *
  * Each thread has a 64-bit TLS block, set with arch_prctl or CLONE_SETTLS, and
  * a 32-bit one, which GDT entry 12 names. The first thread runs 32-bit code,
- * returns to 64-bit code and clones the second. As on Linux, FS:0 reads the
- * 64-bit block in 64-bit code, also after a set_thread_area(), and the 32-bit
- * block after a load of the selector in 32-bit code. Exits with the number of
- * failed checks. */
+ * returns to 64-bit code and clones the second while FS still holds the
+ * selector. As on Linux, CLONE_SETTLS gives the second a null selector, and
+ * FS:0 reads the 64-bit block in 64-bit code, also after a set_thread_area(),
+ * and the 32-bit block after a load of the selector in 32-bit code. Exits with
+ * the number of failed checks. */
 
 #include "probe_support.hpp"
 
@@ -62,6 +63,15 @@ UserDesc descriptors[2];
 volatile u32 tids[2];
 volatile u32 arrived;
 u32 misses[2][checks];
+u32 rounds_run[2];
+
+} // namespace
+
+/* int $0x80. The slice leaves the registers that carry its arguments cut to
+ * 32 bits, so the call keeps RBX and RBP, which a caller expects back. */
+extern "C" long probe_int80(long number, long argument);
+
+namespace {
 
 long syscall5(long number, long a0, long a1 = 0, long a2 = 0, long a3 = 0) {
     long result;
@@ -98,12 +108,7 @@ void set_fs(const u32* block) {
 long set_entry(u32 thread) {
     UserDesc& descriptor = descriptors[thread];
     descriptor = {12, static_cast<u32>(reinterpret_cast<u64>(teb[thread])), 0xfffff, 0x51};
-    long result;
-    __asm__ volatile("int $0x80"
-        : "=a"(result)
-        : "a"(ia32_nr_set_thread_area), "b"(&descriptor)
-        : "r8", "r9", "r10", "r11", "memory", "cc");
-    return static_cast<int>(result);
+    return probe_int80(ia32_nr_set_thread_area, reinterpret_cast<long>(&descriptor));
 }
 
 /* Far transfers to the 32-bit code segment, which loads FS with `selector`
@@ -144,6 +149,16 @@ u32 teb_marker(u32 thread) {
 extern "C" long probe_clone(u64 flags, void* stack, u32* parent_tid, u32* child_tid, u64 tls);
 
 __asm__(".text\n"
+        "probe_int80:\n"
+        "	push %rbx\n"
+        "	push %rbp\n"
+        "	mov %rdi, %rax\n"
+        "	mov %rsi, %rbx\n"
+        "	int $0x80\n"
+        "	cltq\n"
+        "	pop %rbp\n"
+        "	pop %rbx\n"
+        "	ret\n"
         "probe_clone:\n"
         "	mov %rcx, %r10\n"
         "	mov $56, %eax\n"
@@ -182,8 +197,9 @@ void thread_body(u64 argument) {
     count(thread, tls64_after_set_thread_area, fs_word() == tls64_marker(thread));
     if (thread == 0) {
         count(thread, teb_in_32_bit_code, read_in_32_bit_code(0x63) == teb_marker(thread));
+        const long second = start_thread(1);
         set_fs(tls64[thread]);
-        if (start_thread(1) <= 0) {
+        if (second <= 0) {
             count(thread, cloned, false);
             return;
         }
@@ -200,6 +216,7 @@ void thread_body(u64 argument) {
             fs_selector() == 0 && fs_word() == tls64_marker(thread));
         set_entry(thread);
         count(thread, tls64_after_set_thread_area, fs_word() == tls64_marker(thread));
+        ++rounds_run[thread];
     }
 }
 
@@ -227,6 +244,11 @@ int probe_main(long*) {
     join(1);
     unsigned failed = 0;
     for (u32 thread = 0; thread < 2; ++thread) {
+        const bool ran = rounds_run[thread] == rounds;
+        failed += ran ? 0U : 1U;
+        put(ran ? "ok   thread " : "FAIL thread ");
+        put_number(thread);
+        put(": every round run\n");
         for (unsigned check = 0; check < checks; ++check) {
             const u32 count = misses[thread][check];
             failed += count != 0 ? 1U : 0U;
