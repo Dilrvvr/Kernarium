@@ -84,7 +84,9 @@ struct AndroidAppsWordsTests {
         for key in Self.keys {
             let value = bundle.localizedString(forKey: key, value: "\u{0}missing", table: nil)
             #expect(value != "\u{0}missing", "\(language) has no entry for \(key)")
-            #expect(value != key, "\(language) says \(key) in English")
+            // German, French and Portuguese call an app "App", as English does.
+            let asEnglish = key == "App" && ["de", "fr", "pt-BR"].contains(language)
+            #expect(value != key || asEnglish, "\(language) says \(key) in English")
             // Each place a name goes stays a place for one.
             #expect(
                 value.components(separatedBy: "%@").count == key.components(separatedBy: "%@").count,

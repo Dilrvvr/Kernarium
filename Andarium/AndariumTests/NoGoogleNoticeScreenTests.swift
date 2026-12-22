@@ -231,9 +231,9 @@ struct NoGoogleNoticeScreenTests {
         } else {
             #expect(title != "No Google apps" && body != Self.body, "\(language) says it in English")
             #expect(title.contains("Google"), "\(language): the title does not name Google")
-            // Arabic puts a verb before the name.
+            // Arabic puts a verb before the name, Portuguese an article.
             #expect(
-                language == "ar" ? body.contains("Google") : body.hasPrefix("Google"),
+                ["ar", "pt-BR"].contains(language) ? body.contains("Google") : body.hasPrefix("Google"),
                 "\(language): the text does not name Google")
         }
         #if FEEDBACK_MAIL
