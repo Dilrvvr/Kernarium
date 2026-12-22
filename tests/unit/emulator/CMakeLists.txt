@@ -100,8 +100,7 @@ uml_add_unit_test(NAME emulator-run-end COMMAND uml_emulator_run_end_tests)
 add_executable(uml_emulator_elf_loader_tests elf_loader_tests.cpp)
 target_link_libraries(
     uml_emulator_elf_loader_tests
-    PRIVATE UML::ApiContract UML::BridgeAbi UML::MemorySharedBacking
-            uml_emulator_test_variant
+    PRIVATE UML::ApiContract UML::BridgeAbi UML::MemorySharedBacking uml_emulator_test_variant
 )
 target_include_directories(
     uml_emulator_elf_loader_tests
