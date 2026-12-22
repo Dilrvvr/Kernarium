@@ -84,6 +84,33 @@ instruction ranges and dynamic imports from digest-pinned guest ELF files
 without running them. Check the branch predicates and their target before
 choosing a timed workload. Instruction presence alone is not selector proof.
 
+## x86-64 phone pairs
+
+[`x86_phone_pairs.py`](x86_phone_pairs.py) measures a changed x86-64 engine
+against its control on a connected iPhone, on the JIT or on the gadgets. Its
+inputs are two x86_64 automation runtimes that
+`package-ios-frameworks.sh --automation --runtimes x86_64` packaged and the
+carrier application that
+[`x86_phone_carrier.py`](x86_phone_carrier.py) builds. No guest image is
+needed: the boot payload brings its own `/init` and the programs of
+[`x86-phone-pairs.json`](x86-phone-pairs.json), or of the list `--programs`
+names.
+
+A program prints `bench KERNEL ARM batch=N ns_per_call=T` lines; each
+program, kernel and arm is one row, and a `control` kernel's rows show the
+machine's drift without being judged. Blocks boot control, new, new, control,
+and the verdict (BETTER, WORSE or UNDECIDED) is
+[`qualify_judge.py`](qualify_judge.py)'s paired interval at 4, 8 or 20 blocks.
+A run stops at a boot that fails, at a refusal of the phone's tools and at any
+guest illegal instruction; the same `--out` goes on from the complete blocks,
+except after an illegal instruction. `--dry` runs it all against a scripted
+phone.
+
+The JIT needs a debugger:
+[`ios_jit_debugger.py`](../integration/support/ios_jit_debugger.py) for a phone
+on this Mac's cable, or the site's device kit, named by `--device-kit`, for
+one the [device route](../../docs/testing.md) reaches.
+
 ## Native graphics benchmarks
 
 - **RGB32 texel buffers.** `uml-kosmickrisp-rgb32-texel-bench` (manual target,
