@@ -107,6 +107,7 @@ def run_environment(root: Path, run: Path) -> dict[str, str]:
     environment = dict(os.environ)
     environment["KERNARIUM_PACKAGE_RUN"] = str(run)
     environment["KERNARIUM_PACKAGE_LIVE_ROOT"] = str(root)
+    environment["KERNARIUM_PACKAGE_FRONT"] = str(os.getpid())
     output = environment.get("KERNARIUM_XCFRAMEWORK_OUTPUT") or str(
         root / ".build/kernarium-xcframeworks"
     )

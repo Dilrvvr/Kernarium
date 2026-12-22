@@ -1028,6 +1028,10 @@ fi
 # concurrent run is never moved below another's tree: the first publish is an
 # exclusive rename, and a later one swaps the new tree in, which leaves the
 # tree it replaced at the stage path for cleanup to remove.
+# The run that handed over passes its signals on. One killed outright cannot:
+# this shell then has another parent, and nothing is published.
+[ "$INNER" -eq 0 ] || [ "$(ps -o ppid= -p "$$" | tr -d ' ')" = "$KERNARIUM_PACKAGE_FRONT" ] ||
+	fail "the packaging run that started this one is gone; nothing is published"
 publish=0
 "$PYTHON" "$ROOT_DIR/dependencies/publish-prefix.py" "$STAGE" "$OUTPUT" ||
 	publish=$?

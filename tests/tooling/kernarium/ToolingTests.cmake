@@ -91,7 +91,7 @@ uml_add_tooling_shards(
     NAME kernarium-package-runtime-record
     SCRIPT ${_packaged_runtime_tests}
     ARGS PackagingRecordTests
-    COUNT 4
+    COUNT 6
     LABELS kernarium;package
     TIMEOUT 240
 )

@@ -67,7 +67,8 @@ family (`scripts/packaged_runtime.py` lists them: a runtime embeds its own
 accepted kernel, and only the x86-64 runtime links FEX), the commit, digests
 of the ignored inputs and the names given with `--configure-arg`, never a file
 name. Packaging publishes nothing when the build changes a file of the commit,
-or when the checkout is not a Git work tree of its own. A device build of
+when the run is killed outright (its folder then stays under `.build/`), or when
+the checkout is not a Git work tree of its own. A device build of
 Andarium or Deckarium, an archive included, runs
 `scripts/check-packaged-runtime.py` on the frameworks it embeds (the "Check
 packaged runtime" build phase). It fails on a framework whose executable is not

@@ -1713,6 +1713,49 @@ class PackagingRecordTests(packaging.PackagingFixtureCase):
                 self.assertEqual(self.run_folders(), [])
                 self.assertEqual(self.published(output), before)
 
+    def test_a_run_killed_outright_publishes_nothing(self):
+        output, result = self.device_package("killed")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        before = self.published(output)
+        started, go = (self.fixture.root / name for name in ("killed-started", "killed-go"))
+        for path in (started, go):
+            self.addCleanup(path.unlink, True)
+        script = self.hook(
+            "wait-for-go",
+            f'touch "{started}"; tries=0\n'
+            f'while [ ! -e "{go}" ]; do\n'
+            '\ttries=$((tries + 1)); [ "$tries" -lt 900 ] || exit 9; sleep 0.1\n'
+            "done",
+        )
+        command, environment = self.fixture.invocation(
+            output, sdks=(packaging.DEVICE,), hooks={packaging.BUILD_HOOK: script}
+        )
+        process = subprocess.Popen(
+            [str(part) for part in command],
+            env=environment,
+            cwd=self.checkout,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            deadline = time.monotonic() + 90
+            while not started.exists() and time.monotonic() < deadline:
+                self.assertIsNone(process.poll())
+                time.sleep(0.1)
+            self.assertTrue(started.exists())
+            (left,) = self.run_folders()
+            self.addCleanup(shutil.rmtree, left, True)
+            process.kill()
+        finally:
+            go.touch()
+            # The script it started holds the pipe until it ends.
+            stderr = process.communicate(timeout=120)[1]
+        self.assertEqual(process.returncode, -signal.SIGKILL, stderr)
+        self.assertIn("is gone; nothing is published", stderr)
+        self.assertEqual(self.published(output), before)
+
     def test_runs_at_once_do_not_disturb_each_other(self):
         barrier = self.fixture.root / "barrier"
         barrier.mkdir()
