@@ -101,7 +101,7 @@
 	gadget_slot baked_compare_branch,       0, 0x036400,   0, 0x00000
 	gadget_slot baked_unrecorded,           0, 0x015800,   0, 0x00000
 	gadget_slot baked_stack,                0, 0x027480,   0, 0x00000
-	gadget_slot narrow_address,             0, 0x002300,   0, 0x000e00
+	gadget_slot narrow_address,             0, 0x006700,   0, 0x001c00
 
 /* The parts' offset-0 labels, which the order file names. The cold part's is
  * also what a host sample of a cold path reads, its own labels being

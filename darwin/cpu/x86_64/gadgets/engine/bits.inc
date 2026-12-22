@@ -63,21 +63,48 @@ gadget \operation\()_\width\()_r\form
 	retire_and_next
 .endm
 
-.macro bit_memory operation, width, load, store, host_register, form, locked
+/* `suffix` is blank, or `_unit` for a register bit offset whose unit has to
+ * join the address inside address generation: under a narrower address size
+ * than the mode's, or through FS or GS in compatibility mode, whose limit is
+ * checked there (narrow_address.inc, which instantiates it). */
+.macro bit_memory operation, width, load, store, host_register, form, locked, suffix
 	.if \locked
-gadget \operation\()_\width\()_m\form\()_locked
+gadget \operation\()_\width\()_m\form\()_locked\suffix
 	.else
-gadget \operation\()_\width\()_m\form
+gadget \operation\()_\width\()_m\form\suffix
 	.endif
 	.ifc \form,i
 	effective_address
 	ldr x26, [_stream], #8
 	and w26, w26, #(\width - 1)
 	.else
-	/* A register bit offset selects the operand unit that holds the bit,
-	 * which joins the effective address: the address size truncates the sum,
-	 * and the segment's base adds to that. The address descriptor, next in
-	 * the stream, holds the offset register's place in its low half. */
+	.ifb \suffix
+	effective_address
+	and x8, x23, #0xffff
+	\load \host_register\()26, [_vcpu, x8]
+	.if \width == 16
+	sxth x9, w26
+	.elseif \width == 32
+	sxtw x9, w26
+	.else
+	mov x9, x26
+	.endif
+	and w26, w26, #(\width - 1)
+	.if \width == 16
+	asr x9, x9, #4
+	add x7, x7, x9, lsl #1
+	.elseif \width == 32
+	asr x9, x9, #5
+	add x7, x7, x9, lsl #2
+	.else
+	asr x9, x9, #6
+	add x7, x7, x9, lsl #3
+	.endif
+	.else
+	/* The offset selects the operand unit that holds the bit, which joins
+	 * the effective address: the address size truncates the sum, and the
+	 * segment's base adds to that. The address descriptor, next in the
+	 * stream, holds the offset register's place in its low half. */
 	ldr x8, [_stream]
 	and x8, x8, #0xffff
 	\load \host_register\()26, [_vcpu, x8]
@@ -95,6 +122,7 @@ gadget \operation\()_\width\()_m\form
 	.endif
 	and w26, w26, #(\width - 1)
 	effective_address preadd=x15
+	.endif
 	.endif
 	mov x25, x7
 	.if \locked
@@ -156,10 +184,7 @@ bit_family btc
 
 .purgem bit_family
 .purgem bit_width
-.purgem bit_memory
 .purgem bit_register
-.purgem bit_compute
-.purgem bit_update_carry
 
 /* Scalar scans/counts use x24 for the source, x25 for the destination offset,
  * and x27 for the result.

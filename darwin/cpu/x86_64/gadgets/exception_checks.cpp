@@ -87,6 +87,15 @@ namespace {
 	return cpu.execution_mode == ExecutionMode::compat32 ? 4U : 8U;
 }
 
+/* A CALL, RET or ENTER moves the stack in units of the mode's width, or of
+ * two bytes in its 16-bit form. */
+[[nodiscard]] std::size_t transfer_bytes(const CpuState &cpu,
+	const Instruction &instruction) noexcept
+{
+	return instruction.destination.width == OperandWidth::word ?
+		2U : stack_bytes(cpu);
+}
+
 [[nodiscard]] std::uint64_t stack_address(const CpuState &cpu,
 	std::uint64_t address) noexcept
 {
@@ -373,15 +382,17 @@ bool misaligned_access(const CpuState &cpu, const Gadget &gadget) noexcept
 			misaligned(effective_address(cpu, gadget, instruction.source),
 				operand_bytes(instruction.source)))
 			return true;
-		const auto bytes = stack_bytes(cpu);
+		const auto bytes = transfer_bytes(cpu, instruction);
 		return misaligned(stack_address(cpu, rsp - bytes), bytes);
 	}
 	case Operation::ret:
+		return misaligned(stack_address(cpu, rsp),
+			transfer_bytes(cpu, instruction));
 	case Operation::interrupt_ret:
 		return misaligned(stack_address(cpu, rsp), stack_bytes(cpu));
 	case Operation::leave:
 		return misaligned(stack_address(cpu, cpu.gpr(Register::rbp)),
-			stack_bytes(cpu));
+			operand_bytes(instruction.destination));
 	case Operation::string_move:
 	case Operation::string_compare:
 	case Operation::string_store:

@@ -1241,27 +1241,33 @@ void record_subtract(CpuState &cpu, std::uint64_t left, std::uint64_t right,
 	}
 	case Operation::call:
 	case Operation::call_indirect: {
+		/* The 16-bit form (decoder.cpp) pushes and takes IP. */
+		const bool narrow = instruction.destination.width ==
+			OperandWidth::word;
+		const unsigned bytes = narrow ? 2U : 4U;
 		std::uint64_t target{};
 		if (instruction.operation == Operation::call) {
 			target = static_cast<std::uint32_t>(next +
 				instruction.source.immediate);
-		} else if (!accesses.operand_value(instruction.source, 4,
+		} else if (!accesses.operand_value(instruction.source, bytes,
 			target)) {
 			return accesses.result();
 		}
-		if (!push(next, 4))
+		if (!push(next & width_mask(bytes), bytes))
 			return accesses.result();
 		cpu.gpr(Register::rsp) = rsp();
-		next = static_cast<std::uint32_t>(target);
+		next = static_cast<std::uint32_t>(target & width_mask(bytes));
 		break;
 	}
 	case Operation::ret: {
-		if (!pop(value, 4))
+		const unsigned bytes = instruction.destination.width ==
+			OperandWidth::word ? 2U : 4U;
+		if (!pop(value, bytes))
 			return accesses.result();
 		sp += static_cast<std::int64_t>(instruction.source.immediate &
 			0xffffU);
 		cpu.gpr(Register::rsp) = rsp();
-		next = static_cast<std::uint32_t>(value);
+		next = static_cast<std::uint32_t>(value & width_mask(bytes));
 		break;
 	}
 	case Operation::enter: {
