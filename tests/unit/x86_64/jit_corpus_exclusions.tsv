@@ -3,3 +3,4 @@
 # <record name><TAB><class>. Each class is a correctness gap of the engine,
 # not of the record; the JIT corpus test fails when a listed record passes,
 # so a fix removes its rows in the same change.
+repository/compat-read-across-4-gib.s	crossing-4-gib

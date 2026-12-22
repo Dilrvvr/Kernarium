@@ -1,12 +1,17 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Corpus records a gadget-to-JIT handover is known to change, one per line as
-# <record name><TAB><class>. Each class is a difference between the engines
-# in a result the architecture leaves undefined, not a defect of either: the
-# tier switch test fails when a listed record ends the same from every
-# handover, so a fix removes its rows in the same change.
+# <record name><TAB><class>. Each class is a difference between the engines,
+# either in a result the architecture leaves undefined or in a gap of one
+# engine that its own corpus list carries: the tier switch test fails when a
+# listed record ends the same from every handover, so a fix removes its rows
+# in the same change.
 #
 # undefined-af-after-logical-op: AF after TEST, AND, OR or XOR is undefined.
 # The gadget engine clears it, as hardware does. The JIT, like FEXCore
 # upstream, leaves it as the instruction before did, and a handover is the
 # one place that instruction can have run on the other engine.
+#
+# crossing-4-gib: a 32-bit access that runs across 4 GiB faults on the JIT
+# (jit_corpus_exclusions.tsv).
+repository/compat-read-across-4-gib.s	crossing-4-gib
 repository/legacy-encodings-hardware-runs.s	undefined-af-after-logical-op
