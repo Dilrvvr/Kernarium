@@ -2703,9 +2703,11 @@ int runtimeRun(
             std::fputs("Kernarium: invalid boot request\n", stderr);
             return -UML_EMULATOR_INVALID_ARGUMENT;
         }
-        if (uml_elf_end - uml_elf_start == 0) {
+        if (const int refused = kernarium::imageboot::kernelRefusal(
+                static_cast<std::size_t>(uml_elf_end - uml_elf_start));
+            refused != 0) {
             std::fputs("Kernarium: this runtime carries no kernel\n", stderr);
-            return KERNARIUM_RUNTIME_RESULT_SYSTEM_DAMAGED;
+            return refused;
         }
         /* Read only from a request large enough to hold it, and no further
          * than the longest key: the string is the caller's. */
