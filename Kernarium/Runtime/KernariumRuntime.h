@@ -1146,25 +1146,27 @@ typedef void (*kernarium_runtime_set_location_receiver_callback_function)(
 typedef int (*kernarium_runtime_report_location_function)(
     const kernarium_runtime_location_fix* fix);
 
-/* The hardware keyboard, mouse and pointer of an Android guest
- * (darwin/device/input/README.md). The guest has the three devices from boot,
- * unplugged: it sees no keyboard, mouse or cursor until the application plugs
- * them, and unplugging takes them away again with every key and button
- * released. What the application last asked of each device holds for the run:
- * a guest that restarts itself has the devices plugged as the application left
- * them, and a plug asked for between two boots is kept for the next. A plug
- * that is asked for before the guest's driver has probed takes effect when it
- * has. The guest registers each device once its driver has set it up, and the
- * runtime says so with KERNARIUM_RUNTIME_INPUT_STATUS_KEYBOARD_REGISTERED and
+/* The hardware keyboard, mouse and pointer of an Android guest and of an
+ * x86-64 Linux guest (darwin/device/input/README.md). The guest has the three
+ * devices from boot, unplugged: it sees no keyboard, mouse or cursor until the
+ * application plugs them, and unplugging takes them away again with every key
+ * and button released. What the application last asked of each device holds
+ * for the run: a guest that restarts itself has the devices plugged as the
+ * application left them, and a plug asked for between two boots is kept for
+ * the next. A plug that is asked for before the guest's driver has probed
+ * takes effect when it has. The guest registers each device once its driver
+ * has set it up, and the runtime says so with
+ * KERNARIUM_RUNTIME_INPUT_STATUS_KEYBOARD_REGISTERED and
  * KERNARIUM_RUNTIME_INPUT_STATUS_POINTER_REGISTERED (the pointer is registered
  * while the mouse and the absolute pointer both are), and says they are not
- * when the guest restarts and when the run ends. An Android guest whose kernel
- * lacks the hot-plug topic never registers them: a plug changes nothing of
- * what it sees, and input sent to them is dropped. An application that takes
+ * when the guest restarts and when the run ends. A guest whose kernel lacks
+ * the hot-plug topic never registers them: a plug changes nothing of what it
+ * sees, and input sent to them is dropped. An application that takes
  * something from the guest for a device, such as the system pointer's clicks
- * for the mouse, does so only while that device is registered. The Linux
- * runtime keeps the entries and answers -ENODEV, as does a runtime with no
- * guest running.
+ * for the mouse, does so only while that device is registered. An x86-64
+ * guest's applications use the relative mouse (send_mouse) alone: its image
+ * ignores the absolute pointer. The arm64 Linux runtime keeps the entries and
+ * answers -ENODEV, as does a runtime with no guest running.
  *
  * Input for a device that is not plugged, or a key the keyboard has no code
  * for, is dropped and returns 0, and input sent between two boots returns

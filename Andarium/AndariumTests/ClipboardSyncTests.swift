@@ -247,7 +247,8 @@ struct ClipboardSyncTests {
         let link = FakeClipboardLink()
         let port = SyncEventPort()
         let sync = ClipboardSync(
-            capability: true, receivesAndroidCopies: true, pasteboard: FakeDevicePasteboard(), deliver: { _, _ in },
+            capability: true, receivesAndroidCopies: true, pasteboard: FakeDevicePasteboard(), looks: SyncRig.inline,
+            deliver: { _, _ in },
             makeLink: { handler in
                 port.set(handler)
                 return link

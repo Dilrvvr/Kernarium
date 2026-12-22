@@ -71,4 +71,27 @@ struct TurnedHudPlacementTests {
             #expect(width == ClosedKeysPlacement.size.width)
         }
     }
+
+    @Test(arguments: [(AndroidTurn.left, BesidePrompt.Side.left), (.right, .right)])
+    func aCardBesideAndroidsPromptIsAThirdOfAWideDisplayAtTheSideTheDeviceWasTurnedFrom(
+        turn: AndroidTurn, side: BesidePrompt.Side
+    ) {
+        #expect(
+            TurnedHudPlacement.besidePrompt(turn: turn, area: CGSize(width: 900, height: 400))
+                == BesidePrompt(width: 280, side: side))
+        #expect(
+            TurnedHudPlacement.besidePrompt(turn: turn, area: CGSize(width: 660, height: 400))
+                == BesidePrompt(width: 200, side: side))
+    }
+
+    /// Android's prompt is at the foot, or in the middle, of a display Android shows upright or upside down.
+    @Test(arguments: [AndroidTurn.upright, .upsideDown])
+    func uprightThereIsNoPlaceBesideIt(turn: AndroidTurn) {
+        #expect(TurnedHudPlacement.besidePrompt(turn: turn, area: CGSize(width: 900, height: 400)) == nil)
+    }
+
+    @Test(arguments: [AndroidTurn.left, .right])
+    func aDisplayTooNarrowForACardHasNoPlaceBesideIt(turn: AndroidTurn) {
+        #expect(TurnedHudPlacement.besidePrompt(turn: turn, area: CGSize(width: 659, height: 400)) == nil)
+    }
 }

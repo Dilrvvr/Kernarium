@@ -11,7 +11,7 @@ public enum RunReport {
         let elapsed = memoryRefused ? nil : uptimeSeconds.map(Formats.elapsed)
         return [
             "\(appName) \(appVersion) · \(release)",
-            "\(kernel) · \(Formats.vcpus(vCPUs)) · \(Formats.size(mib: memoryMiB))",
+            "\(kernel) · \(Formats.vcpus(vCPUs)) · \(Formats.size(mib: memoryMiB, in: nil))",
             ending(elapsed),
         ].joined(separator: "\n")
     }

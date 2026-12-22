@@ -155,6 +155,7 @@ struct AppOpenFailureBanner: View {
             .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(words.title.keepingTogether).noticeTitleText()
+                    .fixedSize(horizontal: false, vertical: true)
                 Text(words.text.keepingTogether)
                     .noticeBodyText()
                     .fixedSize(horizontal: false, vertical: true)
@@ -187,9 +188,7 @@ struct AppOpenFailureBanner: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("app-open-banner")
         .turnedSlot(.appOpenFailure)
-        // The banner appears over the Android screen without the cursor moving
-        // to it: VoiceOver is told what it says, as the graphics notice does.
-        .onAppear { VoiceOver.announce(Self.announcement(for: banner)) }
+        .announcedNotice(Self.announcement(for: banner))
     }
 
     /// What VoiceOver is told when the banner appears: its title and its text.

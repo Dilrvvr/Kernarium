@@ -12,7 +12,7 @@ struct SpokenTextTests {
     /// runtime's English `title` and `detail` are not what the screen shows. In
     /// English the two read alike, so the other languages are where a speech
     /// that took the runtime's text would differ.
-    @Test(arguments: ["en", "ja", "zh-Hans", "zh-Hant", "es", "ar"])
+    @Test(arguments: ShippedLanguages.all)
     func theLowSpaceScreenSpeaksTheWordsItShows(language: String) {
         let locale = Locale(identifier: language)
         for stage in [SpacePause.Stage.pausing, .paused, .notPaused] {

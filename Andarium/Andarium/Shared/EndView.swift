@@ -50,6 +50,8 @@ struct EndView: View {
                 Text(report)
                     .font(.system(size: 12, design: .monospaced))
                     .foregroundStyle(.secondary)
+                    // Every line whole: a longer language's last line wraps.
+                    .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(14)

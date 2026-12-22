@@ -219,6 +219,14 @@ private struct Word: Sendable {
         }
     }
 
+    /// The languages with no wording approved here read what the catalog holds as well.
+    @Test(arguments: ShippedLanguages.translated)
+    func everyProductionAccessorReadsTheCatalogInEveryLanguage(language: String) {
+        for word in Word.all() {
+            #expect(word.code(in: language) == Say.text(word.english, in: language), "\(word.name) in \(language)")
+        }
+    }
+
     /// A refusal's words are the same ones the alert's buttons and body use.
     @Test func eachRefusalNamesItsTitleAndBody() {
         let incomplete = KeyStoreWords.words(for: .incompleteStorage)

@@ -91,40 +91,27 @@ struct KeyBarWordsTests {
         #expect(model.keyBarShown && model.session.keysEdge == .bottom)
     }
 
-    @Test func theDisplaysHintsNameTheKeysAtTheBottom() async {
-        let bar = ScreenReaderWords.displayHintOffKeyBar
-        #expect(
-            bar == "Open Settings from the keys at the bottom of the screen to turn on Android\u{2019}s screen reader.")
-        let setup = ScreenReaderWords.displayHintSetupKeyBar
+    @Test func theDisplaysHintsNameAnActionAndTheWayBackNamesTheKeysAtTheBottom() async {
+        let off = ScreenReaderWords.displayHintOff
+        #expect(off == "Use Actions to turn on Android\u{2019}s screen reader.")
+        let setup = ScreenReaderWords.displayHintSetup
         #expect(
             setup
-                == "Setup needs the built-in screen reader, so open Settings from the keys at the bottom of the screen to turn it on. You can switch to your own later."
+                == "Setup needs the built-in screen reader. Use Actions to turn it on. You can switch to your own later."
         )
-        // Off, in setup, and on, for the bar and for the side keys.
-        for (state, withBar, side) in [
-            (
-                ScreenReaderState(
-                    installedService: talkBack, enabledServices: [], bootCompleted: true, setupComplete: true), bar,
-                ScreenReaderWords.displayHintOff
-            ),
-            (
-                ScreenReaderState(
-                    installedService: talkBack, enabledServices: [], bootCompleted: true, setupComplete: false), setup,
-                ScreenReaderWords.displayHintSetup
-            ),
-        ] {
+        for (setupDone, hint) in [(true, off), (false, setup)] {
+            let state = ScreenReaderState(
+                installedService: talkBack, enabledServices: [], bootCompleted: true, setupComplete: setupDone)
             let (model, _) = started(voiceOver: true, state: state)
             await model.refreshScreenReader()
-            let reader = model.session.reader
-            #expect(ScreenReaderWords.displayHint(reader, edge: .bottom) == withBar)
-            #expect(ScreenReaderWords.displayHint(reader, edge: .right) == side)
-            #expect(ScreenReaderWords.displayHint(reader, edge: model.session.keysEdge) == withBar)
+            #expect(GuestLayer.accessibility(of: model)?.hint == hint)
+            #expect(GuestLayer.accessibility(of: model)?.actionName == ScreenReaderWords.actionName(turningOn: true))
         }
         let (model, _) = started(
             voiceOver: true, state: ScreenReaderState(installedService: talkBack, enabledServices: [talkBack]))
         await model.refreshScreenReader()
         #expect(
-            ScreenReaderWords.displayHint(model.session.reader, edge: model.session.keysEdge)
+            GuestLayer.accessibility(of: model)?.hint
                 == "Touches go to Android. To come back to VoiceOver, touch the keys at the bottom of the screen.")
     }
 
@@ -147,9 +134,10 @@ struct KeyBarWordsTests {
         #expect(!side.keyBarGivesRoom)
     }
 
-    /// The names of the keys in the longest words of the five languages fit the narrowest
-    /// iPhone's key, at the largest size the names grow to and the least they shrink to.
-    @Test func theLongestNameFitsTheNarrowestKeyAtTheNamesLargestSize() {
+    /// The names of the keys in each language fit the narrowest iPhone's key, at the largest size the
+    /// names grow to and the least they shrink to.
+    @Test(arguments: ShippedLanguages.all)
+    func theLongestNameFitsTheNarrowestKeyAtTheNamesLargestSize(language: String) throws {
         #expect(BarFace.nameSizeLimit == .xLarge)
         let narrowest =
             KeyBar.keyFrames(in: CGRect(x: 0, y: 0, width: 375, height: 56), recovery: false)
@@ -158,20 +146,20 @@ struct KeyBarWordsTests {
             forTextStyle: .caption2, compatibleWith: UITraitCollection(preferredContentSizeCategory: .extraLarge)
         ).pointSize
         let font = UIFont.systemFont(ofSize: size, weight: .semibold)
-        let names = [
-            "Configuración", "Recientes", "Encendido", "Volumen", "Settings", "Overview", "返回", "ホーム",
-            "主屏幕", "主畫面", "電源",
-        ]
-        for name in names {
+        let path = try #require(Bundle.main.path(forResource: language, ofType: "lproj"), "\(language)")
+        let strings = try #require(Bundle(path: path), "\(language)")
+        for key in ["Back", "Home", "Overview", "Volume", "Settings", "Power", "Up", "Down"] {
+            let name = strings.localizedString(forKey: key, value: key, table: nil)
             let width = (name as NSString).size(withAttributes: [.font: font]).width
-            #expect(width * BarFace.nameMinimumScale <= narrowest, "\(name): \(width) in \(narrowest)")
+            #expect(width * BarFace.nameMinimumScale <= narrowest, "\(language): \(name): \(width) in \(narrowest)")
         }
     }
 
     @Test func theNewWordsKeepTalkBackAndTheGuestOutOfTheExplanations() {
         let texts = [
             ScreenReaderWords.wayBack(.bottom), ScreenReaderWords.announcement(on: true, edge: .bottom),
-            ScreenReaderWords.displayHintOffKeyBar, ScreenReaderWords.displayHintSetupKeyBar,
+            ScreenReaderWords.displayHintOff, ScreenReaderWords.displayHintSetup,
+            ScreenReaderWords.actionName(turningOn: true), ScreenReaderWords.actionName(turningOn: false),
             RootView.spoken(.running(.normal), keyBar: true) ?? "",
             RootView.spoken(.running(.recovery), keyBar: true) ?? "",
             String(localized: SendFeedbackSteps.lastStep(keyBar: true)),
