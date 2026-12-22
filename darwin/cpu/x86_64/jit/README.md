@@ -47,9 +47,8 @@ lists the handover exclusion; x86 guest runners accept `UML_TEST_JIT_TIER=N`.
 - One engine belongs to one vCPU thread and keeps bounded FEXCore contexts
   keyed by address-space generation, execution mode, store order and FP mode
   (`fex_engine.hpp`), recycling dead generations first.
-- Segmentation uses [`segments.hpp`](../segments.hpp); compat32 addresses wrap
-  at 4 GiB, though one access that runs across it goes on at 4 GiB instead of
-  at 0. compat32 uses `INT 0x80` and raises `#UD` on `SYSCALL`/`SYSENTER`.
+- Segmentation uses [`segments.hpp`](../segments.hpp); compat32 wraps at
+  4 GiB, uses `INT 0x80` and raises `#UD` on `SYSCALL`/`SYSENTER`.
 - Inline software TLB misses call into the engine (preserving all live
   registers); page/granule crossings use a bounce buffer, and cross-granule
   locked operands use `../split_operand_lock.hpp`. A split locked operand
