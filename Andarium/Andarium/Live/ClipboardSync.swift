@@ -100,12 +100,19 @@ final class SystemPasteboard: ClipboardPasteboard {
 nonisolated struct PasteboardLook: Equatable, Sendable {
     /// Nobody copies anything within this time of asking for a run's first look, wherever the copy is made.
     static let promptness = Duration.seconds(1)
+    /// How old the reading may be when a copy is offered by it. The main thread hears of it when it can, and another
+    /// device's copy may have taken the place of this one by then.
+    static let freshness = Duration.milliseconds(250)
 
     var count: Int
     /// Whether it holds text; false without asking for a count that is settled (`ClipboardHost.settledCounts`).
     var hasStrings: Bool
     /// The count came within `promptness` of being asked for.
     var prompt: Bool
+    /// When the pasteboard was last asked.
+    var read = ContinuousClock.now
+
+    var isFresh: Bool { ContinuousClock.now - read < Self.freshness }
 
     /// Asks the pasteboard: this waits for as long as the system's pasteboard service does not answer. Nil when the
     /// look is no longer `wanted` at its turn, and when the pasteboard changed between the count and the kind.
@@ -188,6 +195,7 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
     private let looks: LookRunner
     /// The look that has not ended, and whether it still counts (`voidLook`).
     private var pendingLook: OSAllocatedUnfairLock<Bool>?
+    private var pasteboardChanges: (any NSObjectProtocol)?
 
     /// Runs a look where it may wait, and says on the main thread what it found.
     typealias LookRunner =
@@ -225,6 +233,13 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
         bridge.sync = self
         bridge.link = makeLink { [weak self] event in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.linkEvent(event) } }
+        }
+        // iOS tells of this application's own copies (Settings has some) and of none made elsewhere.
+        pasteboardChanges = NotificationCenter.default.addObserver(
+            forName: UIPasteboard.changedNotification, object: nil, queue: nil
+        ) { [weak self] _ in
+            guard Thread.isMainThread else { return }
+            MainActor.assumeIsolated { self?.voidLook() }
         }
     }
 
@@ -276,6 +291,7 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
         timer?.cancel()
         timer = nil
         stopOfferPoll()
+        if let pasteboardChanges { NotificationCenter.default.removeObserver(pasteboardChanges) }
         bridge.link?.close()
     }
 
@@ -351,19 +367,23 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
     }
 
     /// What the look in progress finds says nothing any more: the application left the front, where the next copy is
-    /// made, the bridge itself wrote to the pasteboard, or the run is over. The next poll looks again.
+    /// made, the pasteboard was seen to change, or the run is over.
     private func voidLook() { pendingLook?.withLock { $0 = false } }
 
     /// A look ended. It took its time, so what allowed the offer is asked again. A first look that is void or came
-    /// late gives the run no baseline: the copy it found may be the run's own.
+    /// late gives the run no baseline: the copy it found may be the run's own. An answer that is void, or that waited
+    /// too long to be told, is thrown away and the pasteboard looked at again: it may speak of a copy that is gone,
+    /// which would be offered now and the one in its place after it.
     private func found(_ result: PasteboardLook?) {
         let look = pendingLook?.withLock(\.self) == true ? result : nil
         pendingLook = nil
         guard !stopped else { return }
         run { host.lookedAtPasteboard(count: look?.prompt == true ? look?.count : nil) }
-        guard let look, mayOffer, run({ host.pasteOfferDue(count: look.count, hasStrings: look.hasStrings) }) else {
+        guard let look, !look.hasStrings || look.isFresh else {
+            checkOffer()
             return
         }
+        guard mayOffer, run({ host.pasteOfferDue(count: look.count, hasStrings: look.hasStrings) }) else { return }
         offerUp = true
         pasteOffered?()
     }

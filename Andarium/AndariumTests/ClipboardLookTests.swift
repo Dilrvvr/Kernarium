@@ -4,6 +4,7 @@ import AndariumCore
 import AndariumCoreTestSupport
 import Foundation
 import Testing
+import UIKit
 @testable import Andarium
 
 /// A pasteboard whose service can stop answering, for the count and for the kind: a read waits until it answers again,
@@ -267,6 +268,49 @@ struct ClipboardLookTests {
         tell()
         #expect(rig.offers == 0 && rig.sync.host.settledCounts == [100])
         rig.sync.checkOffer()
+        looks.take()()
+        #expect(rig.offers == 1 && rig.sync.host.settledCounts == [100, 102])
+        rig.sync.stop()
+    }
+
+    /// Both readings of the look found one copy; the main thread is busy, and hears of it when another device's copy
+    /// has taken its place.
+    @Test func aCopyThatIsReplacedBeforeTheMainThreadHearsOfItIsNotAnnounced() async throws {
+        let pasteboard = StallingPasteboard()
+        let looks = HeldLooks()
+        let rig = SyncRig(receivesAndroidCopies: false, pasteboard: pasteboard, looks: looks.run)
+        rig.bringUp()
+        looks.take()()
+        pasteboard.copy()
+        rig.sync.checkOffer()
+        let tell = looks.take()
+        pasteboard.copy()
+        try await Task.sleep(for: PasteboardLook.freshness)
+        tell()
+        #expect(rig.offers == 0 && rig.sync.host.settledCounts == [100])
+        // It looks again by itself, and tells in time.
+        looks.take()()
+        #expect(rig.offers == 1 && rig.sync.host.settledCounts == [100, 102])
+        rig.sync.checkOffer()
+        looks.take()()
+        #expect(rig.offers == 1, "one copy, one announcement")
+        rig.sync.stop()
+    }
+
+    /// The application copies something itself while the main thread has not heard of a look.
+    @Test func aSeenChangeOfThePasteboardMakesTheWaitingAnswerVoid() {
+        let pasteboard = StallingPasteboard()
+        let looks = HeldLooks()
+        let rig = SyncRig(receivesAndroidCopies: false, pasteboard: pasteboard, looks: looks.run)
+        rig.bringUp()
+        looks.take()()
+        pasteboard.copy()
+        rig.sync.checkOffer()
+        let tell = looks.take()
+        pasteboard.copy()
+        NotificationCenter.default.post(name: UIPasteboard.changedNotification, object: nil)
+        tell()
+        #expect(rig.offers == 0 && rig.sync.host.settledCounts == [100])
         looks.take()()
         #expect(rig.offers == 1 && rig.sync.host.settledCounts == [100, 102])
         rig.sync.stop()
