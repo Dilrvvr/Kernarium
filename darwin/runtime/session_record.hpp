@@ -418,11 +418,14 @@ enum class BootRamdisk : std::uint8_t {
  * report its boot, say none. Any thread. */
 void set_session_boot_ramdisk(BootRamdisk ramdisk) noexcept;
 
-/* Whether the state carries what the guest's console printed: the kernel's
- * last output and the text of its panic. Off, a state holds neither and still
- * says how the session ended (guest_panic or kernel_abort, with its status).
- * A host turns it off for a guest whose console names the programs it runs.
- * On until it is set. Set it before each run; any thread. */
+/* Whether the state carries text that the guest or a library wrote. Off, a
+ * state holds neither the kernel's output nor the text of its panic, a panic
+ * names its thread with a fixed word, a host fault keeps only its signal and
+ * register values (checked as numbers, since the output they are read from is
+ * shared with the console), and the loader's reason for a kernel it refused
+ * is replaced by a fixed one. The state still says how the session ended. A
+ * host turns it off for a guest whose console names the programs it runs. On
+ * until it is set. Set it before each run; any thread. */
 void set_session_console_quoted(bool quoted) noexcept;
 
 /* The loader's reason for a kernel that did not run ("UML ELF: ..."), kept

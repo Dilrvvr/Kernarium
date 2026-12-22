@@ -2097,8 +2097,9 @@ void test_a_stopped_restart_loop_replaces_the_restart()
 }
 
 /* A host that must not keep what the console printed (an image guest's names
- * the programs it runs) gets no line of it in any state, whatever ends the
- * session; how it ended and the host's own words stay. */
+ * the programs it runs) gets no line of it in any state, nor in the name of
+ * the thread that crashed, whatever ends the session; how it ended and the
+ * host's own words stay. */
 void test_a_console_the_record_does_not_quote()
 {
 	const char output[] = "[ 9.0] SecretTitle.exe[42]: segfault\n"
@@ -2119,6 +2120,7 @@ void test_a_console_the_record_does_not_quote()
 		require(has(record, "\nend " + end + "\n"),
 			"the end was lost: " + record);
 		require(!has(record, "SecretTitle") &&
+			!has(record, "somegamer") &&
 			!has(record, "kernel-output"),
 			"the console was quoted: " + record);
 		return record;
@@ -2130,7 +2132,10 @@ void test_a_console_the_record_does_not_quote()
 	pthread_t thread;
 	require(pthread_create(&thread, nullptr, crash_on_a_thread, nullptr) ==
 		0);
-	require(pthread_join(thread, nullptr) == 0);
+	void *name = nullptr;
+	require(pthread_join(thread, &name) == 0);
+	require(std::string_view{static_cast<const char *>(name)} ==
+		"panic: guest kernel", "the crash report would name the program");
 	require(!has(require_unquoted("guest-panic"), "message "));
 
 	/* The host's own message of a failed end stays. */
@@ -2146,6 +2151,56 @@ void test_a_console_the_record_does_not_quote()
 	print(output);
 	uml::runtime::record_host_signal(SIGSEGV, 0x1a2b3c, 0x4);
 	require(has(require_unquoted("host-fault"), "message signal=11 pc="));
+
+	/* A host fault read from the output keeps the signal and the registers
+	 * after it, checked as numbers: the ring they are read from holds the
+	 * console too. An empty `kept` expects no message at all. */
+	const auto require_fault = [&](const char *registers, int status,
+					   const std::string &kept) {
+		begin(false);
+		print(output);
+		print(registers);
+		print("Darwin host fault: taken on a host thread which owns no "
+			"virtual CPU; the guest is not the faulting agent\n");
+		const std::string record = require_unquoted("host-fault");
+		require(has(record, "\nstatus " + std::to_string(status) + "\n"),
+			"the fault's signal was lost: " + record);
+		require(kept.empty() ? !has(record, "message ") :
+			has(record, "\nmessage " + kept + "\n"),
+			"the fault was recorded wrong: " + record);
+	};
+	require_fault("Darwin host fault: signal=11 esr=0x92000046 far=0 "
+		"pc=0x1a2b3c sp=0x16f000 lr=0x1a2b00\n", 11,
+		"signal=11 esr=0x92000046 far=0 pc=0x1a2b3c sp=0x16f000 "
+		"lr=0x1a2b00");
+	require_fault("Darwin host fault: signal=11 address=0x4\n", 11,
+		"signal=11 address=0x4");
+	require_fault("Darwin host fault: signal=11 pc=0x1234 SecretTitle.exe "
+		"account=somegamer\n", 11, "signal=11 pc=0x1234");
+	require_fault("Darwin host fault: signal=11 SecretTitle "
+		"account=somegamer\n", 11, "signal=11");
+	require_fault("Darwin host fault: signal=11 pc=SecretTitle\n", 11,
+		"signal=11");
+	require_fault("Darwin host fault: signal=11 pc=0xSecretTitle\n", 11,
+		"signal=11");
+	require_fault("Darwin host fault: signal=11 title=0x12 pc=0x1\n", 11,
+		"signal=11");
+	require_fault("Darwin host fault: signal=11 "
+		"address=0x12345678901234567\n", 11, "signal=11");
+	require_fault("Darwin host fault: signal=11 address=0x\n", 11,
+		"signal=11");
+	require_fault("Darwin host fault: signal=1234 pc=0x1\n", 0, "");
+	require_fault("Darwin host fault: signal=SecretTitle\n", 0, "");
+
+	/* The loader's reason carries the system's words and symbol names. */
+	begin(false);
+	uml::runtime::note_loader_failure(
+		"UML ELF: unresolved Darwin symbol: SecretTitle\n");
+	require(uml::runtime::loader_failure_message() ==
+		"the kernel did not start");
+	uml::runtime::note_loader_failure({});
+	require(uml::runtime::loader_failure_message().empty(),
+		"a load that begins kept the reason of the one before");
 
 	/* The stop of a restart loop, over the restart that came before. */
 	begin(false);
@@ -2168,6 +2223,10 @@ void test_a_console_the_record_does_not_quote()
 	uml::runtime::end_session_record(SessionEnd::failed, -5);
 	require(has(read_file(path), "SecretTitle.exe[42]: segfault"),
 		"the switch outlasted the session it was set for");
+	uml::runtime::note_loader_failure("UML ELF: PLT relocations\n");
+	require(uml::runtime::loader_failure_message() ==
+		"UML ELF: PLT relocations",
+		"a record that quotes lost the loader's reason");
 	uml::runtime::reset_session_record();
 	unlink(path.c_str());
 }
