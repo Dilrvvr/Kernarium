@@ -13,13 +13,14 @@ struct GuestDisplayGeometry {
 }
 
 /// What VoiceOver makes of the guest's display, in the application's words.
-/// Without `directTouch` the display is one element: VoiceOver's own gestures
-/// work over it. With `directTouch` it is a container of one element that
-/// covers it, a direct-touch area: its touches reach the guest, so a screen
-/// reader in the guest takes them, and VoiceOver says nothing of them. The
-/// element is a child of the display, not the display itself, because
-/// VoiceOver passes touches on only to a child element. Activating the
-/// element, a VoiceOver double-tap, sends the guest no touch.
+/// The display is a container of one element that covers it. Without
+/// `directTouch` VoiceOver's own gestures work over it. With `directTouch` it
+/// is a direct-touch area: its touches reach the guest, so a screen reader in
+/// the guest takes them, and VoiceOver says nothing of them. The element is a
+/// child of the display, not the display itself, because VoiceOver passes
+/// touches on only to a child element, and asks only a container what is under
+/// a finger (`GuestMetalView.accessibilityHitTest`). Activating the element, a
+/// VoiceOver double-tap, sends the guest no touch.
 struct GuestDisplayAccessibility: Equatable {
     var label: String
     /// What the display says of the guest, as its value.
@@ -303,8 +304,8 @@ final class GuestDisplayViewController: UIViewController {
 
 
 
-/// The display's accessibility element while a screen reader in the guest is
-/// on: it covers the display and takes no activation.
+/// The display's accessibility element: it covers the display and takes no
+/// activation.
 final class GuestDisplayElement: UIAccessibilityElement {
     override func accessibilityActivate() -> Bool { true }
 }
@@ -364,9 +365,9 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
     private var stylusObservers: [NSObjectProtocol] = []
     /// What the mouse's hover recogniser takes while the guest has no stylus.
     private var mouseHoverTouchTypes: [NSNumber]?
-    /// The direct-touch element while the display describes itself that way,
-    /// and whether the focus was last allowed to go to it.
-    private var directTouchElement: GuestDisplayElement?
+    /// The display's element while the display describes itself, and whether
+    /// the focus was last allowed to go to it as a direct-touch element.
+    private var displayElement: GuestDisplayElement?
     private var focusWasAllowed = false
     /// How VoiceOver's focus is taken to the direct-touch element, and whether VoiceOver runs; a test answers
     /// for both.
@@ -454,7 +455,7 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        directTouchElement?.accessibilityFrameInContainerSpace = bounds
+        displayElement?.accessibilityFrameInContainerSpace = bounds
         reportLayout()
         checkStylusMapping()
         pointerStyleDidChange()
@@ -540,48 +541,49 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
 
     func applyAccessibility(_ accessibility: GuestDisplayAccessibility?) {
         appliedAccessibility = accessibility
-        guard let accessibility, accessibility.directTouch else {
-            directTouchElement = nil
+        guard let accessibility else {
+            displayElement = nil
             focusWasAllowed = false
             accessibilityElements = nil
-            isAccessibilityElement = accessibility != nil
-            accessibilityLabel = accessibility?.label
-            accessibilityValue = accessibility?.value
-            accessibilityHint = accessibility?.hint
-            accessibilityTraits = .none
             return
         }
-        isAccessibilityElement = false
-        accessibilityLabel = nil
-        accessibilityValue = nil
-        accessibilityHint = nil
-        accessibilityTraits = .none
-        let appeared = directTouchElement == nil
-        let element = directTouchElement ?? GuestDisplayElement(accessibilityContainer: self)
+        // Another element as direct touch begins and as it ends, not the old
+        // one with another trait.
+        let traits: UIAccessibilityTraits = accessibility.directTouch ? .allowsDirectInteraction : .none
+        let kept = displayElement.flatMap { $0.accessibilityTraits == traits ? $0 : nil }
+        let element = kept ?? GuestDisplayElement(accessibilityContainer: self)
         element.accessibilityLabel = accessibility.label
         element.accessibilityValue = accessibility.value
         element.accessibilityHint = accessibility.hint
         // The trait first: the options apply to a direct-touch element.
-        element.accessibilityTraits = .allowsDirectInteraction
-        element.accessibilityDirectTouchOptions = .silentOnTouch
+        element.accessibilityTraits = traits
+        if accessibility.directTouch { element.accessibilityDirectTouchOptions = .silentOnTouch }
         element.accessibilityFrameInContainerSpace = bounds
-        directTouchElement = element
+        displayElement = element
         accessibilityElements = [element]
+        guard accessibility.directTouch else {
+            focusWasAllowed = false
+            return
+        }
         // VoiceOver's focus is on the element before the first touch, as the
         // element appears or as nothing covers it any more, so that touch is
         // not spent moving the focus there. A post before the view is in a
         // window is lost: it waits for `didMoveToWindow`.
         let mayPost = accessibility.takesFocus && window != nil
-        if mayPost, !accessibility.focusKept, appeared || !focusWasAllowed, voiceOverRunning() {
+        if mayPost, !accessibility.focusKept, kept == nil || !focusWasAllowed, voiceOverRunning() {
             postsScreenChange(element)
         }
         focusWasAllowed = mayPost
     }
 
-    /// A VoiceOver activation of the display is no touch: the default would tap
-    /// the guest at the element's activation point.
-    override func accessibilityActivate() -> Bool {
-        isAccessibilityElement ? true : super.accessibilityActivate()
+    /// VoiceOver reads the display only where a finger would touch it. Asked
+    /// for what is under a finger, UIKit answers with the first element in
+    /// reading order that is there, and the display is read before the
+    /// application's own views over it.
+    override func accessibilityHitTest(_ point: CGPoint, event: UIEvent?) -> Any? {
+        guard let window, let displayElement else { return super.accessibilityHitTest(point, event: event) }
+        let touched = window.hitTest(convert(point, to: nil), with: nil)
+        return touched?.isDescendant(of: self) == true ? displayElement : nil
     }
 
     // MARK: Touches
