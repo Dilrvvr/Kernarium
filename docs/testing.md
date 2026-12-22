@@ -597,8 +597,9 @@ Qualify a release candidate on its image across every engine that runs Android
   live on after the browser purges its discardable memory
   (`android-webview-renderer`, opt-in through
   `UML_ANDROID_WEBVIEW_RENDERER_RELEASE`). The renderer of a 32-bit application
-  is a 64-bit process in the accepted release, which the purge kills, so the test
-  fails on that release until a release carries the fix.
+  is a 32-bit process, a child of the 32-bit WebView zygote under the 32-bit
+  zygote; a release that starts it as a 64-bit process fails the test, and so
+  does one that starts no out-of-process renderer.
 - **CTS.** An Andarium release is cut only after the
   [Android CTS campaign](#android-cts-campaign) passed on the Android release it
   embeds.
