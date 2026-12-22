@@ -572,8 +572,9 @@ class AltStoreConfiguration(unittest.TestCase):
                 with self.subTest(configuration=configuration, value=value):
                     stated = f"MAIN_THREAD_WATCH_CONDITION={value}"
                     self.assertEqual(carried(configuration, stated), value != "")
+            with self.subTest(configuration=configuration):
+                self.assertTrue(carried(configuration), "Release.xcconfig has the value")
         self.assertFalse(carried("Debug"))
-        self.assertEqual(carried("AltStore"), carried("Release"), "Release.xcconfig has the value")
 
     def test_the_icon_is_duskember_in_altstore_and_duskjade_everywhere_else(self) -> None:
         for target, configuration, icon, other in (

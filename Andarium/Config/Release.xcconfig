@@ -18,7 +18,7 @@ FOLLOW_X_LOGO_SOURCE = local
 
 // The record of a main thread that stops answering (Andarium.xcconfig), for
 // Release and AltStore: MAIN_THREAD_WATCH, or empty for none.
-MAIN_THREAD_WATCH_CONDITION =
+MAIN_THREAD_WATCH_CONDITION = MAIN_THREAD_WATCH
 
 DEBUG_INFORMATION_FORMAT = dwarf-with-dsym
 ENABLE_NS_ASSERTIONS = NO
