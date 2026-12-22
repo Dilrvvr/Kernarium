@@ -68,6 +68,7 @@ extend-exclude = [
     "tools/arm64-tests/sp-fault-address-corpus.py",
     "tools/arm64-tests/tbi-memory-corpus.py",
     "tools/rootfs/steam-x86_64/arch_repo.py",
+    "tools/rootfs/steam-x86_64/battery/**",
     "tools/rootfs/steam-x86_64/graphics_inputs.py",
     "tools/rootfs/steam-x86_64/image_release.py",
     "tools/rootfs/steam-x86_64/licences.py",

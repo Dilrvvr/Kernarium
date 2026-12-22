@@ -134,6 +134,10 @@ __attribute__((target("aes"))) void make_keys() {
     "dec %[count]\n\t" \
     "jnz 1b\n\t"
 
+/* The clobber lists of the ymm blocks name the xmm registers: this file is
+ * compiled without AVX, where clang drops a ymm clobber and keeps live values
+ * in registers the block writes. */
+
 /* Round keys loaded or broadcast into a register. */
 #define V_ROUND(op, a, b) "vbroadcasti128 " #a "(%[key]), %%ymm8\n\t" YMM_STATES(op, "%%ymm8")
 
@@ -146,7 +150,7 @@ __attribute__((target("aes"))) void make_keys() {
                                                      YMM_STORE LOOP_END "vzeroupper\n\t" \
             : [in] "+r"(in), [out] "+r"(out), [count] "+r"(count) \
             : [key] "r"(key) \
-            : "ymm0", "ymm1", "ymm2", "ymm3", "ymm8", "memory", "cc"); \
+            : "xmm0", "xmm1", "xmm2", "xmm3", "xmm8", "memory", "cc"); \
     }
 
 VAES_REGISTER_KEY(encrypt_vaes, "vaesenc", "vaesenclast", 0, "160")
@@ -176,8 +180,8 @@ void encrypt_vaes_registers(const u8* in, u8* out, u64 count, const u8* wide) {
                         YMM_STATES("vaesenclast", "%%ymm14") YMM_STORE LOOP_END "vzeroupper\n\t"
         : [in] "+r"(in), [out] "+r"(out), [count] "+r"(count)
         : [wide] "r"(wide)
-        : "ymm0", "ymm1", "ymm2", "ymm3", "ymm4", "ymm5", "ymm6", "ymm7", "ymm8", "ymm9", "ymm10",
-        "ymm11", "ymm12", "ymm13", "ymm14", "memory", "cc");
+        : "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8", "xmm9", "xmm10",
+        "xmm11", "xmm12", "xmm13", "xmm14", "memory", "cc");
 }
 
 #define M_ROUND(op, a, b) YMM_STATES(op, #b "(%[wide])")
@@ -189,7 +193,7 @@ void encrypt_vaes_registers(const u8* in, u8* out, u64 count, const u8* wide) {
                     YMM_STORE LOOP_END "vzeroupper\n\t" \
             : [in] "+r"(in), [out] "+r"(out), [count] "+r"(count) \
             : [wide] "r"(wide) \
-            : "ymm0", "ymm1", "ymm2", "ymm3", "memory", "cc"); \
+            : "xmm0", "xmm1", "xmm2", "xmm3", "memory", "cc"); \
     }
 
 VAES_MEMORY_KEY(encrypt_vaes_memory)
