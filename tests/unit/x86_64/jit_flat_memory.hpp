@@ -21,6 +21,11 @@ class FlatMemory final : public ::uml::memory::GuestAddressSpace {
 public:
 	static constexpr std::size_t page_size = 4096;
 
+	/* Set, a refused read, write or validation is recorded at its address,
+	 * and validation refuses what a read or write would, as the guest's
+	 * memory does. */
+	bool records_faults{};
+
 	/* A region of `size` bytes (a multiple of the page) at `base`. An
 	 * executable one refuses stores unless `writable`. */
 	std::byte *add_region(std::uint64_t base, std::size_t size,
@@ -39,7 +44,7 @@ public:
 	{
 		const auto *source = locate(address, destination.size());
 		if (source == nullptr)
-			return false;
+			return refuse(address, ::uml::memory::MemoryAccess::read);
 		std::memcpy(destination.data(), source, destination.size());
 		return true;
 	}
@@ -49,9 +54,29 @@ public:
 	{
 		auto *destination = locate(address, source.size());
 		if (destination == nullptr || !is_writable(address))
-			return false;
+			return refuse(address, ::uml::memory::MemoryAccess::write);
 		std::memcpy(destination, source.data(), source.size());
 		return true;
+	}
+
+	[[nodiscard]] bool validate_access(std::uint64_t address,
+		std::size_t size, ::uml::memory::MemoryAccess access) override
+	{
+		if (!records_faults ||
+			(locate(address, size) != nullptr &&
+				(access != ::uml::memory::MemoryAccess::write || is_writable(address))))
+			return true;
+		return refuse(address, access);
+	}
+
+	[[nodiscard]] ::uml::memory::MemoryFault last_fault() const noexcept override
+	{
+		return fault_;
+	}
+
+	[[nodiscard]] bool has_fault() const noexcept override
+	{
+		return refused_;
 	}
 
 	[[nodiscard]] std::byte *atomic_pointer(std::uint64_t address,
@@ -73,6 +98,17 @@ public:
 	}
 
 private:
+	/* Returns false, for a refused access to return. */
+	bool refuse(std::uint64_t address,
+		::uml::memory::MemoryAccess access) noexcept
+	{
+		if (records_faults) {
+			fault_ = {address, access};
+			refused_ = true;
+		}
+		return false;
+	}
+
 	[[nodiscard]] bool is_writable(std::uint64_t address) const noexcept
 	{
 		for (const auto &region : regions_)
@@ -105,6 +141,8 @@ private:
 	}
 
 	std::vector<Region> regions_;
+	::uml::memory::MemoryFault fault_{};
+	bool refused_{};
 };
 
 } // namespace uml::testing
