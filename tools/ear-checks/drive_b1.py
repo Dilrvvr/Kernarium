@@ -35,11 +35,11 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from pathlib import Path
 
 import ear_driver
+import ear_files
 from ear_driver import ANDARIUM, SPRINGBOARD, Step, kit_step, pad_step, recorder_step
 
 CHECK = "B1"
@@ -151,8 +151,7 @@ def main(argv: list[str]) -> int:
         print("\n".join(problems), file=sys.stderr)
         return 2
     try:
-        os.mkdir(options.out, 0o700)
-        os.chmod(options.out, 0o700)
+        folder = ear_files.RunFolder(options.out)
     except OSError as error:
         print(
             f"drive_b1: cannot create fresh output directory {options.out}: {error}",
@@ -175,14 +174,14 @@ def main(argv: list[str]) -> int:
         clock = ear_driver.VirtualClock()
         transport = ear_driver.DryTransport(clock)
         recorder = ear_driver.DryRecorder(clock)
-        recorder_dir = str(options.out / "recorder")
+        recorder_dir = str(folder.path / "recorder")  # the recorder's own new folder
         use_keepalive = False
     runner = ear_driver.StepRunner(
         steps,
         transport,
         recorder,
         clock,
-        options.out / "events.jsonl",
+        folder,
         recorder_dir,
         capture_device=capture_device,
         use_keepalive=use_keepalive,
@@ -199,6 +198,7 @@ def main(argv: list[str]) -> int:
         "clip": {
             "first": CLIP_FIRST,
             "through": CLIP_LAST,
+            "step": ear_driver.window_label(CLIP_FIRST, CLIP_LAST),
             "expect": EXPECTATIONS[options.language],
         },
     }

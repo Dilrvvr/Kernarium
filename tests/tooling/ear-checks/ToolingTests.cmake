@@ -8,6 +8,7 @@ foreach(
     IN
     ITEMS
         audio-controls:test_ear_audio_controls.py
+        files:test_ear_files.py
         compare:test_ear_compare.py
         judge:test_ear_judge.py
         clock:test_ear_clock.py

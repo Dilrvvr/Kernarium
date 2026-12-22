@@ -5,8 +5,9 @@
 A plan is a list of `Step`s. A kit step is the arguments of one
 `Kernarium/scripts/ipad-automation.py` command, a pad is a wait while the
 recorder listens, and a recorder step starts or stops the recorder. The runner
-writes one record per step to a freshly created `events.jsonl` (mode 0600, on
-the monotonic clock the recorder shares).
+writes one record per step to `events.jsonl` in the run's new folder, on the
+monotonic clock the recorder shares. Every time limit is measured on the clock
+that goes on while the Mac sleeps (`ear_files.limit_ns`).
 
 This version is sound-only: no video is recorded, no `front` command is sent to
 the recorder, and no media gate exists. The driver's `state --host` reading
@@ -22,14 +23,13 @@ What the runner guarantees, whatever the plan says:
   are refused, and an Andarium launch must name a test guest.
 - Automated recording carries a `run_id`, a `max_duration_s`, a control
   `lease_s`, `manual: false`, and a required capture `device` (only its short
-  SHA-256 digest ever enters logs). An empty reply or closed socket is treated
-  as ambiguous and reconciled by `run_id` through `status`; `start` is never
-  retried.
+  SHA-256 digest ever enters logs). An empty reply, closed socket or reply
+  after its limit is ambiguous: `start` and `stop` are reconciled by `run_id`
+  through `status`, `start` is never retried, and the recording counts as
+  running until the recorder says otherwise.
 - A successful acquisition step (such as `launch`) is recorded BEFORE the
   post-step foreground probe, so a failed probe still cleans up what the run
   acquired. Refused or lost `recorder-start` runs zero device cleanup.
-- Existing `events.jsonl` paths are refused without modifying, reading, or
-  deleting them.
 
 `DryTransport` and a virtual clock make a plan run without a device or a
 recorder; a dry run is the default of `drive_b1.py`.
@@ -42,7 +42,6 @@ import hashlib
 import importlib.util
 import io
 import json
-import os
 import re
 import socket
 import subprocess
@@ -53,6 +52,8 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
+
+import ear_files
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 KIT_SCRIPT = REPOSITORY / "Kernarium/scripts/ipad-automation.py"
@@ -79,6 +80,11 @@ RECORDER_SLOW_COMMAND_TIMEOUT_S = {"start": 30.0, "stop": 30.0, "quit": 30.0, "a
 KIT = "kit"
 PAD = "pad"
 RECORDER = "recorder"
+
+
+def window_label(first: str, last: str) -> str:
+    """The name of the step, or run of steps, a clip and its verdict are of."""
+    return first if first == last else f"{first}..{last}"
 
 
 class PlanError(ValueError):
@@ -259,7 +265,9 @@ class Reply:
 
 
 class Clock(Protocol):
-    def now_ns(self) -> int: ...
+    def now_ns(self) -> int: ...  # the media clock: step times against the recorder's
+
+    def limit_ns(self) -> int: ...  # the clock of limits: sleep counts
 
     def sleep(self, seconds: float) -> None: ...
 
@@ -267,6 +275,9 @@ class Clock(Protocol):
 class RealClock:
     def now_ns(self) -> int:
         return time.monotonic_ns()
+
+    def limit_ns(self) -> int:
+        return ear_files.limit_ns()
 
     def sleep(self, seconds: float) -> None:
         time.sleep(seconds)
@@ -277,12 +288,20 @@ class VirtualClock:
 
     def __init__(self, start_ns: int = 1_000_000_000_000) -> None:
         self._now = start_ns
+        self._asleep = 0
 
     def now_ns(self) -> int:
         return self._now
 
+    def limit_ns(self) -> int:
+        return self._now + self._asleep
+
     def sleep(self, seconds: float) -> None:
         self._now += round(seconds * 1e9)
+
+    def suspend(self, seconds: float) -> None:
+        """The Mac sleeps: only the limit clock moves."""
+        self._asleep += round(seconds * 1e9)
 
 
 class Transport(Protocol):
@@ -328,6 +347,7 @@ class KitTransport:
         return [*head, *step.argv]
 
     def push(self, step: Step) -> Reply:
+        started = ear_files.limit_ns()
         try:
             done = subprocess.run(
                 self.command(step),
@@ -339,6 +359,8 @@ class KitTransport:
             )
         except (OSError, subprocess.TimeoutExpired) as error:
             return Reply(False, f"{type(error).__name__}: {error}")
+        if ear_files.limit_ns() - started > self.timeout_s * 1e9:  # the Mac slept
+            return Reply(False, f"the kit command took more than {self.timeout_s:.0f} s")
         return Reply(done.returncode == 0, (done.stdout + done.stderr).strip()[-400:])
 
 
@@ -415,6 +437,7 @@ class SocketRecorder:
         timeout_s = max(
             self.timeout_s, RECORDER_SLOW_COMMAND_TIMEOUT_S.get(str(message.get("cmd")), 0.0)
         )
+        started = ear_files.limit_ns()
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
             channel.settimeout(timeout_s)
             channel.connect(self.path)
@@ -425,22 +448,14 @@ class SocketRecorder:
                 if not chunk:
                     break
                 data += chunk
+        if ear_files.limit_ns() - started > timeout_s * 1e9:  # the Mac slept
+            raise AmbiguousReplyError("recorder reply arrived after its limit")
         if not data.strip():
             raise AmbiguousReplyError("recorder closed socket without a reply")
         parsed = json.loads(data.decode("utf-8"))
         if not isinstance(parsed, dict):
             raise AmbiguousReplyError("recorder reply is not a JSON object")
         return parsed
-
-
-def _private_open_text(path: Path):
-    """Exclusively create a private log file (mode 0600); never alter or reuse an existing path."""
-    if not path.parent.exists():
-        path.parent.mkdir(parents=True, mode=0o700)
-        os.chmod(path.parent, 0o700)
-    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    os.fchmod(fd, 0o600)
-    return os.fdopen(fd, "w", encoding="utf-8")
 
 
 @dataclass
@@ -458,7 +473,7 @@ class StepRunner:
         transport: Transport,
         recorder: Recorder,
         clock: Clock,
-        events: Path | None = None,
+        folder: ear_files.RunFolder | None = None,
         recorder_dir: str = "",
         *,
         capture_device: str = "",
@@ -479,10 +494,9 @@ class StepRunner:
         self.use_keepalive = use_keepalive
         self.expected_front: str | None = None
         self.recording = False
-        self.start_ambiguous = False
         self.acquired_steps: set[str] = set()
         self.records: list[dict] = []
-        self._events = _private_open_text(events) if events else None
+        self._events = folder.create_text("events.jsonl") if folder else None
         self._keepalive_stop = threading.Event()
         self._keepalive_thread: threading.Thread | None = None
 
@@ -513,10 +527,10 @@ class StepRunner:
 
     def _probe_front(self, bundle: str, probes: list[dict], *, phase: str) -> bool:
         """Ask the device directly whether `bundle` is runningForeground (state == 4)."""
-        t_start = self.clock.now_ns()
+        t_start, asked = self.clock.now_ns(), self.clock.limit_ns()
         reply = self.transport.push(kit_step(f"probe-{bundle}", "state", "--host", bundle=bundle))
         t_done = self.clock.now_ns()
-        duration_s = (t_done - t_start) / 1e9
+        duration_s = (self.clock.limit_ns() - asked) / 1e9
         state: int | None = None
         if reply.ok:
             try:
@@ -574,37 +588,43 @@ class StepRunner:
             return False, text
         return True, text
 
-    def _reconcile_ambiguous_start(self, log: list[dict]) -> None:
-        """Reconcile an ambiguous start by run_id via status; never retry start."""
+    def _ask(self, message: dict, log: list[dict]) -> dict | None:
+        """One recorder command, logged; None when its outcome is unknown."""
         try:
-            status = self.recorder.command({"cmd": "status"})
+            reply = self.recorder.command(message)
         except (OSError, ValueError) as error:
-            log.append(
-                {
-                    "cmd": "status",
-                    "t_mono_ns": self.clock.now_ns(),
-                    "reply": {"ok": False, "error": _scrub(str(error), self.capture_device)},
-                }
-            )
-            try:
-                stop_reply = self.recorder.command({"cmd": "stop", "run_id": self.run_id})
-            except (OSError, ValueError) as stop_error:
-                stop_reply = {
-                    "ok": False,
-                    "error": _scrub(str(stop_error), self.capture_device),
-                }
-            log.append({"cmd": "stop", "t_mono_ns": self.clock.now_ns(), "reply": stop_reply})
-            return
-        log.append({"cmd": "status", "t_mono_ns": self.clock.now_ns(), "reply": status})
-        if status.get("recording") and status.get("run_id") == self.run_id:
-            try:
-                stop_reply = self.recorder.command({"cmd": "stop", "run_id": self.run_id})
-            except (OSError, ValueError) as stop_error:
-                stop_reply = {
-                    "ok": False,
-                    "error": _scrub(str(stop_error), self.capture_device),
-                }
-            log.append({"cmd": "stop", "t_mono_ns": self.clock.now_ns(), "reply": stop_reply})
+            reply = {"ok": False, "error": _scrub(str(error), self.capture_device)}
+            unknown = True
+        else:
+            unknown = self._is_ambiguous_reply(reply)
+        shown = json.loads(_scrub(json.dumps(reply), self.capture_device))
+        log.append({"cmd": message["cmd"], "t_mono_ns": self.clock.now_ns(), "reply": shown})
+        return None if unknown else reply
+
+    def _says_not_ours(self, status: dict | None) -> bool:
+        """Whether this is the recorder's own word that it is not recording this run."""
+        if status is None or status.get("ok") is not True:
+            return False
+        return not (status.get("recording") and status.get("run_id") == self.run_id)
+
+    def _stop_recording(self, log: list[dict]) -> dict | None:
+        """Stop this run's recording and return the recorder's reply to `stop`.
+
+        `self.recording` stays true until the recorder itself says this run is
+        not recording. A lost reply is reconciled by `run_id` through `status`,
+        with one more `stop` while the recorder still records this run.
+        """
+        stop = {"cmd": "stop", "run_id": self.run_id}
+        reply = self._ask(stop, log)
+        if reply is None:
+            status = self._ask({"cmd": "status"}, log)
+            if self._says_not_ours(status):
+                self.recording = False
+            elif status is not None and status.get("ok") is True:
+                reply = self._ask(stop, log)
+        if reply is not None:
+            self.recording = False
+        return reply
 
     def _is_ambiguous_reply(self, reply: Any) -> bool:
         if not isinstance(reply, dict) or not isinstance(reply.get("ok"), bool):
@@ -629,15 +649,12 @@ class StepRunner:
                 "lease_s": self.lease_s,
                 "manual": False,
             }
-            try:
-                reply = self.recorder.command(message)
-            except (OSError, ValueError) as error:
-                self.start_ambiguous = True
-                self._reconcile_ambiguous_start(log)
-                return False, _scrub(str(error), self.capture_device)
-            if self._is_ambiguous_reply(reply):
-                self.start_ambiguous = True
-                self._reconcile_ambiguous_start(log)
+            reply = self._ask(message, log)
+            if reply is None:
+                # It may be recording this run: that stands until the recorder says no.
+                self.recording = not self._says_not_ours(self._ask({"cmd": "status"}, log))
+                if self.recording:
+                    self._stop_recording(log)
                 return False, "ambiguous start reply from recorder"
             text = _scrub(json.dumps(reply), self.capture_device)[:300]
             if reply.get("ok") is True:
@@ -648,14 +665,10 @@ class StepRunner:
             return False, text
         if command == "stop":
             self._stop_keepalive()
-            try:
-                reply = self.recorder.command({"cmd": "stop", "run_id": self.run_id})
-            except (OSError, ValueError) as error:
-                self.recording = False
-                self.expected_front = None
-                return False, _scrub(str(error), self.capture_device)
-            self.recording = False
+            reply = self._stop_recording(log)
             self.expected_front = None
+            if reply is None:
+                return False, "no reply from the recorder to stop"
             return self._validate_stop_reply(reply)
         if command == "mark":
             label = step.argv[1] if len(step.argv) > 1 else step.id
@@ -780,11 +793,7 @@ class StepRunner:
         finally:
             self._stop_keepalive()
             if self.recording:
-                try:
-                    self.recorder.command({"cmd": "stop", "run_id": self.run_id})
-                except (OSError, ValueError):
-                    pass
-                self.recording = False
+                self._stop_recording([])
             if self._events:
                 self._events.close()
                 self._events = None

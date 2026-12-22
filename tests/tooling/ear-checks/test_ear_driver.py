@@ -22,6 +22,7 @@ TOOLS = Path(__file__).resolve().parents[3] / "tools" / "ear-checks"
 sys.path.insert(0, str(TOOLS))
 import drive_b1  # noqa: E402
 import ear_driver  # noqa: E402
+import ear_files  # noqa: E402
 import recorder_ctl  # noqa: E402
 from ear_driver import ANDARIUM, SETTINGS, SPRINGBOARD, kit_step, pad_step, recorder_step  # noqa: E402
 
@@ -38,7 +39,7 @@ def run_dry(
     recorder_cls=None,
     *,
     capture_device: str = TEST_DEVICE,
-    events: Path | None = None,
+    folder: ear_files.RunFolder | None = None,
 ):
     clock = ear_driver.VirtualClock()
     transport = (transport_cls or ear_driver.DryTransport)(clock)
@@ -48,7 +49,7 @@ def run_dry(
         transport,
         recorder,
         clock,
-        events,
+        folder,
         "/nonexistent/rec",
         capture_device=capture_device,
     )
@@ -180,20 +181,14 @@ class RunnerTests(unittest.TestCase):
         self.assertGreater(start["lease_s"], 0)
         self.assertFalse(any(m.get("cmd") == "front" for m in recorder.sent))
 
-    def test_events_file_is_0600_exclusive_and_never_logs_raw_device(self) -> None:
+    def test_events_file_is_0600_in_the_new_folder_and_never_logs_raw_device(self) -> None:
         with tempfile.TemporaryDirectory() as scratch:
-            events_path = Path(scratch) / "events.jsonl"
-            result, _, _ = run_dry(b1_steps(), events=events_path)
+            folder = ear_files.RunFolder(Path(scratch) / "run")
+            result, _, _ = run_dry(b1_steps(), folder=folder)
             self.assertTrue(result.ok)
+            events_path = folder.path / "events.jsonl"
             self.assertEqual(events_path.stat().st_mode & 0o777, 0o600)
             self.assertNotIn(TEST_DEVICE, events_path.read_text(encoding="utf-8"))
-            # R9/R13: reusing an existing 0644 events file is refused without altering it.
-            events_path.chmod(0o644)
-            original = events_path.read_text(encoding="utf-8")
-            with self.assertRaises(FileExistsError):
-                run_dry(b1_steps(), events=events_path)
-            self.assertEqual(events_path.stat().st_mode & 0o777, 0o644)
-            self.assertEqual(events_path.read_text(encoding="utf-8"), original)
 
     def test_steps_inside_app_probe_front_at_both_start_and_end(self) -> None:
         result, _, _ = run_dry(b1_steps())
@@ -334,6 +329,70 @@ class RunnerTests(unittest.TestCase):
             result, _, _ = run_dry(b1_steps(), None, BadStop)
             self.assertFalse(result.ok)
             self.assertEqual(result.failed, "recorder-stop")
+
+
+class LostStopAndSleepTests(unittest.TestCase):
+    def test_a_stop_the_recorder_never_got_is_sent_again_until_it_says_stopped(self) -> None:
+        class DropsFirstStop(ear_driver.DryRecorder):
+            def command(self, message: dict) -> dict:
+                if message.get("cmd") == "stop" and not any(m["cmd"] == "stop" for m in self.sent):
+                    self.sent.append(message)
+                    raise TimeoutError("lost request")
+                return super().command(message)
+
+        result, recorder, _ = run_dry(b1_steps(), None, DropsFirstStop)
+        self.assertTrue(result.ok)
+        self.assertFalse(recorder.recording)
+        self.assertEqual([m["cmd"] for m in recorder.sent][-3:], ["stop", "status", "stop"])
+
+    def test_a_lost_stop_reply_fails_the_run_without_a_second_stop(self) -> None:
+        class LosesStopReply(ear_driver.DryRecorder):
+            def command(self, message: dict) -> dict:
+                reply = super().command(message)
+                if message.get("cmd") == "stop":
+                    raise TimeoutError("lost reply")
+                return reply
+
+        result, recorder, _ = run_dry(b1_steps(), None, LosesStopReply)
+        self.assertEqual((result.ok, result.failed), (False, "recorder-stop"))
+        self.assertEqual(sum(m["cmd"] == "stop" for m in recorder.sent), 1)
+
+    def test_an_unreachable_recorder_stays_recording_and_is_asked_a_bounded_number_of_times(
+        self,
+    ) -> None:
+        class GoesAway(ear_driver.DryRecorder):
+            def command(self, message: dict) -> dict:
+                if message.get("cmd") in ("stop", "status"):
+                    self.sent.append(message)
+                    raise ConnectionRefusedError("gone")
+                return super().command(message)
+
+        clock = ear_driver.VirtualClock()
+        recorder = GoesAway(clock)
+        runner = ear_driver.StepRunner(
+            b1_steps(),
+            ear_driver.DryTransport(clock),
+            recorder,
+            clock,
+            recorder_dir="/nonexistent/rec",
+            capture_device=TEST_DEVICE,
+        )
+        self.assertFalse(runner.run().ok)
+        self.assertTrue(runner.recording)  # nobody said it stopped: the lease ends it
+        sent = [m["cmd"] for m in recorder.sent]
+        self.assertEqual(sent[-4:], ["stop", "status", "stop", "status"])
+
+    def test_a_probe_the_mac_slept_through_is_not_fresh(self) -> None:
+        class SleepsInAProbe(ear_driver.DryTransport):
+            def push(self, step: ear_driver.Step) -> ear_driver.Reply:
+                if step.argv == ("state", "--host"):
+                    self.clock.suspend(60)
+                return super().push(step)
+
+        result, _, _ = run_dry(b1_steps(), SleepsInAProbe)
+        self.assertFalse(result.ok)
+        failed = next(r for r in result.records if r["step"] == result.failed)
+        self.assertIs(failed["front_verified"], False)
 
 
 class KitTransportTests(unittest.TestCase):

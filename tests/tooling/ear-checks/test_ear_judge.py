@@ -52,7 +52,7 @@ class JudgeBase(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.scratch = Path(scratch.name)
         self.clip = self.scratch / "sample-0badc0de.wav"
-        ear_audio.write_wav(self.clip, ear_audio.silence(1, 16000))
+        self.clip.write_bytes(ear_audio.wav_bytes(ear_audio.silence(1, 16000)))
 
     def write_slice_meta(
         self,
@@ -241,10 +241,8 @@ class AppServerBackendTests(JudgeBase):
     def test_list_metadata_label_is_stripped_before_appserver_and_command(self) -> None:
         marker = b"test label only\0"
         labeled = self._with_list_label(marker)
-        out = self.scratch / "sanitized.wav"
-        ear_judge.reencode_anonymous_pcm_wav(labeled, out)
-        self.assertNotIn(marker, out.read_bytes())
-        self.assertEqual(out.stat().st_mode & 0o777, 0o600)
+        data, *_ = ear_judge.anonymous_pcm_wav(labeled)
+        self.assertNotIn(marker, data)
         script = self.scratch / "check_wrapper.py"
         answer = json.dumps(ShapeTests.GOOD)
         script.write_text(

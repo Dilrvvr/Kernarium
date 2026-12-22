@@ -125,6 +125,7 @@ class CommandLineTests(unittest.TestCase):
             steps, capture, summary["clip"]["first"], summary["clip"]["through"]
         )
         self.assertGreater(window.end_ns - window.start_ns, 30 * 10**9)
+        self.assertEqual(summary["clip"]["step"], window.step)
 
     def test_existing_out_directory_is_refused_without_touching_mode(self) -> None:
         with tempfile.TemporaryDirectory() as scratch:

@@ -8,20 +8,19 @@ order or in any order, how many there may be, how many overlaps are allowed,
 and phrases that must not occur. The verdict is plain rule matching on the
 normalized text, never a model's opinion.
 
-In default **step** mode, `--clip`, `--judgement`, and `--slice-meta` are all
-required. All binding labels (`run_id`, `step`, `window`, `source_audio_sha256`,
-`clip_sha256`) are derived from the verified slice record — never from the
-command line alone. Manual `recorder_ctl.py` runs (`manual: true` or `ctl-`
+A verdict is always on one step of one run, both named by the caller
+(`--run-id`, `--step`): the slice record and the judgement must be of them, and
+the verdict records them. In default **step** mode `--clip`, `--judgement` and
+`--slice-meta` are all required; the window and the digests come from the
+verified slice record. Manual `recorder_ctl.py` runs (`manual: true` or `ctl-`
 prefix) are refused. Contradictory timing from the judge (two speakers
-overlapping in time with an empty overlap list) is `not_judged`.
+overlapping in time with an empty overlap list) is `not_judged`. `--control`
+scores a standalone calibration clip (control expectations only).
 
-Pass `--control` for standalone calibration control clips (mode `"control"`,
-control expectations only) or `--transcript-only` to score text rules alone
-without claiming a step passed.
-
-    ear_compare.py --expect NAME --judgement FILE --clip FILE --slice-meta FILE
-    ear_compare.py --expect CONTROL --judgement FILE --clip FILE --control --run-id ID --step STEP
-    ear_compare.py --expect NAME --judgement FILE --transcript-only
+    ear_compare.py --expect NAME --run-id ID --step STEP --judgement FILE \\
+        --clip FILE --slice-meta FILE [--out DIR]
+    ear_compare.py --expect CONTROL --run-id ID --step STEP --judgement FILE \\
+        --clip FILE --control [--out DIR]
     ear_compare.py --list
 
 Exit status: 0 pass, 1 fail or not_judged, 2 usage.
@@ -32,7 +31,6 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import os
 import re
 import sys
 import unicodedata
@@ -40,6 +38,7 @@ from pathlib import Path
 from typing import Any
 
 import ear_audio
+import ear_files
 
 SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 TIMING_OVERLAP_EPSILON_S = 0.02
@@ -407,45 +406,23 @@ def compare(
     answer: dict[str, Any] | None,
     clip: Path | None,
     *,
+    run_id: str,
+    step: str,
     mode: str = "step",
     slice_meta: dict[str, Any] | None = None,
-    expected_run_id: str | None = None,
-    expected_step: str | None = None,
-    transcript_only: bool = False,
 ) -> dict[str, Any]:
-    """The verdict record: slice binding, capture gate, timing sanity, then rules."""
-    if transcript_only:
-        mode = "transcript-only"
+    """The verdict record on `step` of run `run_id`, which the caller names.
+
+    The slice record (in step mode) and the judgement must both be of that run
+    and step; neither one supplies them. Then capture gate, timing sanity, rules.
+    """
+    if not isinstance(run_id, str) or not run_id or not isinstance(step, str) or not step:
+        raise ValueError("a verdict is on a named run and step")
+    if mode not in ("step", "control"):
+        raise ValueError(f"no such mode: {mode!r}")
     failures: list[str] = []
     not_judged: list[str] = []
     gate_record = None
-
-    if mode == "transcript-only":
-        if answer is None:
-            return {
-                "verdict": "not_judged",
-                "mode": "transcript-only",
-                "expectation": expectation.get("name", ""),
-                "gate": None,
-                "failures": ["no judgement supplied"],
-            }
-        not_judged.extend(contradictory_timing_problems(answer))
-        failures.extend(judge_answer(expectation, answer))
-        if not_judged:
-            return {
-                "verdict": "not_judged",
-                "mode": "transcript-only",
-                "expectation": expectation.get("name", ""),
-                "gate": None,
-                "failures": not_judged + failures,
-            }
-        return {
-            "verdict": "fail" if failures else "pass",
-            "mode": "transcript-only",
-            "expectation": expectation.get("name", ""),
-            "gate": None,
-            "failures": failures,
-        }
 
     verified_slice: dict[str, Any] | None = None
     if mode == "step":
@@ -453,15 +430,12 @@ def compare(
             not_judged.append("no slice record supplied for step verdict")
         else:
             verified_slice, slice_problems = validate_slice_record(slice_meta)
-            if slice_problems:
-                not_judged.extend(slice_problems)
-            elif verified_slice is not None:
-                if expected_run_id is not None and expected_run_id != verified_slice["run_id"]:
-                    not_judged.append("--run-id does not match slice record run_id")
-                if expected_step is not None and expected_step != verified_slice["step"]:
-                    not_judged.append("--step does not match slice record step")
-                expected_run_id = verified_slice["run_id"]
-                expected_step = verified_slice["step"]
+            not_judged.extend(slice_problems)
+            if verified_slice is not None:
+                if verified_slice["run_id"] != run_id:
+                    not_judged.append("slice record is of another run than the one asked for")
+                if verified_slice["step"] != step:
+                    not_judged.append("slice record is of another step than the one asked for")
 
     clip_sha: str | None = None
     if clip is None:
@@ -489,18 +463,16 @@ def compare(
             not_judged.append("no judgement supplied for an audible clip")
     else:
         meta = answer.get("meta")
-        meta_issues = judge_meta_problems(answer)
-        if meta_issues:
-            not_judged.extend(meta_issues)
+        not_judged.extend(judge_meta_problems(answer))
         not_judged.extend(contradictory_timing_problems(answer))
         if not isinstance(meta, dict):
             not_judged.append("judgement has no meta binding")
         else:
             if clip_sha is not None and meta.get("clip_sha256") != clip_sha:
                 not_judged.append("judgement clip_sha256 does not match --clip")
-            if expected_run_id is not None and meta.get("run_id") != expected_run_id:
+            if meta.get("run_id") != run_id:
                 not_judged.append("judgement run_id does not match expected run_id")
-            if expected_step is not None and meta.get("step") != expected_step:
+            if meta.get("step") != step:
                 not_judged.append("judgement step does not match expected step")
             if verified_slice is not None:
                 if meta.get("window") != verified_slice["window"]:
@@ -512,29 +484,18 @@ def compare(
             failures.append("the judge heard no speech in a clip that has bursts of sound")
 
     if not_judged:
-        return {
-            "verdict": "not_judged",
-            "mode": mode,
-            "expectation": expectation.get("name", ""),
-            "gate": gate_record,
-            "failures": not_judged + failures,
-        }
+        verdict, failures = "not_judged", not_judged + failures
+    else:
+        verdict = "fail" if failures else "pass"
     return {
-        "verdict": "fail" if failures else "pass",
+        "verdict": verdict,
         "mode": mode,
         "expectation": expectation.get("name", ""),
+        "run_id": run_id,
+        "step": step,
         "gate": gate_record,
         "failures": failures,
     }
-
-
-def _private_write_json(path: Path, data: dict[str, Any]) -> None:
-    path.unlink(missing_ok=True)
-    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    os.fchmod(fd, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        json.dump(data, handle, ensure_ascii=False, indent=2)
-        handle.write("\n")
 
 
 def main(argv: list[str]) -> int:
@@ -548,30 +509,23 @@ def main(argv: list[str]) -> int:
         type=Path,
         help="mandatory slice record from ear_clock.py slice (required in step mode)",
     )
-    parser.add_argument("--run-id", help="optional check (must match slice record in step mode)")
-    parser.add_argument("--step", help="optional check (must match slice record in step mode)")
+    parser.add_argument("--run-id", help="the run the verdict is asked for (required)")
+    parser.add_argument("--step", help="the step of that run (required)")
     parser.add_argument(
         "--control",
         action="store_true",
         help="score a standalone calibration control clip (control expectations only)",
     )
-    parser.add_argument(
-        "--transcript-only",
-        action="store_true",
-        help="score transcript rules only (never claims a step passed)",
-    )
-    parser.add_argument("--out", type=Path, help="write the verdict JSON here (mode 0600)")
+    parser.add_argument("--out", type=Path, help="a new folder for verdict.json")
     parser.add_argument("--list", action="store_true", help="print the built-in expectations")
     options = parser.parse_args(argv)
-    if options.out:
-        options.out.unlink(missing_ok=True)
     if options.list:
         print(json.dumps(EXPECTATIONS, ensure_ascii=False, indent=2))
         return 0
     if bool(options.expect) == bool(options.expect_file):
         parser.error("name exactly one of --expect and --expect-file")
-    if options.control and options.transcript_only:
-        parser.error("pass at most one of --control and --transcript-only")
+    if not options.run_id or not options.step:
+        parser.error("name the run and step the verdict is asked for: --run-id and --step")
     if options.judgement is None and options.clip is None:
         parser.error("give --judgement, --clip or both")
     expectation = (
@@ -584,67 +538,27 @@ def main(argv: list[str]) -> int:
     answer = (
         json.loads(options.judgement.read_text(encoding="utf-8")) if options.judgement else None
     )
-    if options.transcript_only:
-        mode = "transcript-only"
-        slice_meta = None
-    elif options.control:
-        mode = "control"
-        slice_meta = None
-        if options.clip is None or options.run_id is None or options.step is None:
-            record = {
-                "verdict": "not_judged",
-                "mode": "control",
-                "expectation": expectation.get("name", ""),
-                "gate": None,
-                "failures": ["control mode requires --clip, --run-id, and --step"],
-            }
-            if options.out:
-                _private_write_json(options.out, record)
-            print(json.dumps(record, ensure_ascii=False, indent=2))
-            return 1
-    else:
-        mode = "step"
-        if options.slice_meta is None:
-            record = {
-                "verdict": "not_judged",
-                "mode": "step",
-                "expectation": expectation.get("name", ""),
-                "gate": None,
-                "failures": ["no --slice-meta supplied for step verdict"],
-            }
-            if options.out:
-                _private_write_json(options.out, record)
-            print(json.dumps(record, ensure_ascii=False, indent=2))
-            return 1
+    slice_meta = None
+    if options.slice_meta is not None and not options.control:
         try:
             slice_meta = json.loads(options.slice_meta.read_text(encoding="utf-8"))
         except (OSError, ValueError) as error:
-            record = {
-                "verdict": "not_judged",
-                "mode": "step",
-                "expectation": expectation.get("name", ""),
-                "gate": None,
-                "failures": [f"cannot read --slice-meta: {error}"],
-            }
-            if options.out:
-                _private_write_json(options.out, record)
-            print(json.dumps(record, ensure_ascii=False, indent=2))
-            return 1
+            print(f"ear_compare: cannot read --slice-meta: {error}", file=sys.stderr)
     try:
         record = compare(
             expectation,
             answer,
             options.clip,
-            mode=mode,
+            run_id=options.run_id,
+            step=options.step,
+            mode="control" if options.control else "step",
             slice_meta=slice_meta,
-            expected_run_id=options.run_id,
-            expected_step=options.step,
         )
+        if options.out:
+            ear_files.RunFolder(options.out).write_json("verdict.json", record)
     except (ValueError, OSError) as error:
         print(f"ear_compare: {error}", file=sys.stderr)
         return 2
-    if options.out:
-        _private_write_json(options.out, record)
     print(json.dumps(record, ensure_ascii=False, indent=2))
     return 0 if record["verdict"] == "pass" else 1
 

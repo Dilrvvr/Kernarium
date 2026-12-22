@@ -21,7 +21,7 @@ writes a file and plays nothing):
 The judge sees only `sample-<hex>.wav`; `manifest.json` beside them is the
 only record of which is which and is for the person running the controls.
 
-    ear_controls.py make --out DIR
+    ear_controls.py make --out DIR    (DIR does not exist yet)
 """
 
 from __future__ import annotations
@@ -29,7 +29,6 @@ from __future__ import annotations
 import argparse
 import array
 import json
-import os
 import secrets
 import subprocess
 import sys
@@ -38,6 +37,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import ear_audio
+import ear_files
 
 RATE = 16000
 ENGLISH_VOICE = "Samantha"
@@ -131,20 +131,13 @@ def _manifest_entry(role: str) -> dict[str, object]:
 
 def write_controls(out: Path, clips: dict[str, ear_audio.Audio]) -> dict[str, dict]:
     """Write the clips under names that say nothing, and the manifest that decodes them."""
-    out.mkdir(parents=True, exist_ok=True, mode=0o700)
-    os.chmod(out, 0o700)
+    folder = ear_files.RunFolder(out)
     manifest: dict[str, dict] = {}
     for role, audio in clips.items():
         name = f"sample-{secrets.token_hex(4)}.wav"
-        ear_audio.write_wav(out / name, audio)
+        folder.write(name, ear_audio.wav_bytes(audio))
         manifest[name] = _manifest_entry(role)
-    manifest_path = out / "manifest.json"
-    manifest_path.unlink(missing_ok=True)
-    fd = os.open(manifest_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    os.fchmod(fd, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        json.dump(manifest, handle, indent=2, sort_keys=True)
-        handle.write("\n")
+    folder.write("manifest.json", json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     return manifest
 
 
@@ -152,7 +145,7 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
     make = commands.add_parser("make", help="write the eight control clips and their manifest")
-    make.add_argument("--out", required=True, type=Path)
+    make.add_argument("--out", required=True, type=Path, help="a folder that does not exist")
     options = parser.parse_args(argv)
     if options.command == "make":
         manifest = write_controls(options.out, build_clips(say_synth))

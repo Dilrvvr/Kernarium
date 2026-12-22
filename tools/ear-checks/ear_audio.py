@@ -12,8 +12,8 @@ from __future__ import annotations
 
 import array
 import hashlib
+import io
 import math
-import os
 import struct
 import wave
 from dataclasses import dataclass
@@ -115,20 +115,17 @@ def read_wav(path: str | Path) -> Audio:
     return Audio(rate, samples)
 
 
-def write_wav(path: str | Path, audio: Audio) -> None:
-    """Write mono 16-bit PCM with private mode 0600; samples beyond full scale are clipped."""
+def wav_bytes(audio: Audio) -> bytes:
+    """A mono 16-bit PCM WAV of the samples; those beyond full scale are clipped."""
     clipped = (max(-1.0, min(1.0, value)) for value in audio.samples)
     raw = b"".join(struct.pack("<h", round(value * 32767.0)) for value in clipped)
-    target = Path(path)
-    target.unlink(missing_ok=True)
-    fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    os.fchmod(fd, 0o600)
-    with os.fdopen(fd, "wb") as handle:
-        with wave.open(handle, "wb") as wav:
-            wav.setnchannels(1)
-            wav.setsampwidth(2)
-            wav.setframerate(audio.rate)
-            wav.writeframes(raw)
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(audio.rate)
+        wav.writeframes(raw)
+    return buffer.getvalue()
 
 
 def _dbfs(power: float) -> float:

@@ -156,7 +156,7 @@ class ControlCaseTests(unittest.TestCase):
     def test_r7_two_speakers_overlapping_with_empty_overlaps_is_not_judged(self) -> None:
         with tempfile.TemporaryDirectory() as scratch:
             clip = Path(scratch) / "clip.wav"
-            ear_audio.write_wav(clip, loud_tone())
+            clip.write_bytes(ear_audio.wav_bytes(loud_tone()))
             sha = ear_audio.sha256_file(clip)
             slice_meta = make_slice(sha)
             conflict = heard(
@@ -176,7 +176,7 @@ class ControlCaseTests(unittest.TestCase):
                     "window": "s1",
                 },
             )
-            verdict = ear_compare.compare(CONTROL, conflict, clip, slice_meta=slice_meta)
+            verdict = judged(CONTROL, conflict, clip, slice_meta=slice_meta)
             self.assertEqual(verdict["verdict"], "not_judged")
             self.assertTrue(any("contradictory timing" in f for f in verdict["failures"]))
 
@@ -195,10 +195,17 @@ class ControlCaseTests(unittest.TestCase):
         self.assertTrue(any("did not complete" in item for item in self.failures(incomplete)))
 
 
+def judged(expectation, answer, clip, **given):
+    """A verdict on step s1 of run run-1, the one `make_slice` records."""
+    return ear_compare.compare(
+        expectation, answer, clip, **{"run_id": "run-1", "step": "s1", **given}
+    )
+
+
 class CaptureGateAndBindingTests(unittest.TestCase):
     def clip(self, scratch: str, audio: ear_audio.Audio, name: str = "clip.wav") -> Path:
         path = Path(scratch) / name
-        ear_audio.write_wav(path, audio)
+        path.write_bytes(ear_audio.wav_bytes(audio))
         return path
 
     def test_silent_empty_and_too_short_clips_fail(self) -> None:
@@ -220,7 +227,7 @@ class CaptureGateAndBindingTests(unittest.TestCase):
                     "step": "s1",
                     "window": "s1",
                 }
-                verdict = ear_compare.compare(
+                verdict = judged(
                     CONTROL,
                     heard(("en", "English"), ("zh-Hans", "英语"), meta=meta),
                     path,
@@ -247,26 +254,20 @@ class CaptureGateAndBindingTests(unittest.TestCase):
             }
             good = heard(("en", "English"), ("zh-Hans", "英语"), meta=good_meta)
             # Valid slice record -> pass.
-            self.assertEqual(
-                ear_compare.compare(CONTROL, good, clip, slice_meta=slice_meta)["verdict"], "pass"
-            )
+            self.assertEqual(judged(CONTROL, good, clip, slice_meta=slice_meta)["verdict"], "pass")
             # Missing slice record -> not_judged!
             self.assertEqual(
-                ear_compare.compare(
-                    CONTROL, good, clip, expected_run_id="run-1", expected_step="s1"
-                )["verdict"],
+                judged(CONTROL, good, clip)["verdict"],
                 "not_judged",
             )
             # Manual slice record -> not_judged!
             self.assertEqual(
-                ear_compare.compare(CONTROL, good, clip, slice_meta=make_slice(sha, manual=True))[
-                    "verdict"
-                ],
+                judged(CONTROL, good, clip, slice_meta=make_slice(sha, manual=True))["verdict"],
                 "not_judged",
             )
             # ctl- prefix run_id -> not_judged!
             self.assertEqual(
-                ear_compare.compare(
+                judged(
                     CONTROL,
                     heard(
                         ("en", "English"),
@@ -275,12 +276,13 @@ class CaptureGateAndBindingTests(unittest.TestCase):
                     ),
                     clip,
                     slice_meta=make_slice(sha, run_id="ctl-1"),
+                    run_id="ctl-1",
                 )["verdict"],
                 "not_judged",
             )
             # manual: true in judgement meta -> not_judged!
             self.assertEqual(
-                ear_compare.compare(
+                judged(
                     CONTROL,
                     heard(
                         ("en", "English"), ("zh-Hans", "英语"), meta={**good_meta, "manual": True}
@@ -293,7 +295,7 @@ class CaptureGateAndBindingTests(unittest.TestCase):
             # Mismatched clip bytes against slice record (even when judgement matches other!) -> not_judged.
             other_sha = ear_audio.sha256_file(other)
             self.assertEqual(
-                ear_compare.compare(
+                judged(
                     CONTROL,
                     heard(
                         ("en", "English"),
@@ -306,7 +308,7 @@ class CaptureGateAndBindingTests(unittest.TestCase):
                 "not_judged",
             )
             self.assertEqual(
-                ear_compare.compare(
+                judged(
                     CONTROL,
                     heard(
                         ("en", "English"),
@@ -319,17 +321,80 @@ class CaptureGateAndBindingTests(unittest.TestCase):
                 "not_judged",
             )
             self.assertEqual(
-                ear_compare.compare(
-                    CONTROL, good, clip, slice_meta=slice_meta, expected_run_id="wrong"
-                )["verdict"],
+                judged(CONTROL, good, clip, slice_meta=slice_meta, run_id="wrong")["verdict"],
                 "not_judged",
             )
             self.assertEqual(
-                ear_compare.compare(
-                    CONTROL, good, clip, slice_meta=slice_meta, expected_step="wrong"
-                )["verdict"],
+                judged(CONTROL, good, clip, slice_meta=slice_meta, step="wrong")["verdict"],
                 "not_judged",
             )
+
+
+class NamedRunAndStepTests(unittest.TestCase):
+    """A verdict is on the run and step the caller names, never on the slice record's."""
+
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.scratch = Path(scratch.name)
+        self.clip = self.scratch / "clip.wav"
+        self.clip.write_bytes(ear_audio.wav_bytes(loud_tone()))
+        self.sha = ear_audio.sha256_file(self.clip)
+        self.answer = heard(
+            ("en", "English"),
+            ("zh-Hans", "英语"),
+            meta={
+                "backend": "appserver",
+                "turn_status": "completed",
+                "tool_calls": 0,
+                "clip_sha256": self.sha,
+                "source_audio_sha256": SOURCE_SHA,
+                "run_id": "run-1",
+                "step": "s1",
+                "window": "s1",
+            },
+        )
+
+    def test_there_is_no_verdict_without_both(self) -> None:
+        for given in ({}, {"run_id": "run-1"}, {"step": "s1"}):
+            with self.assertRaises(TypeError):
+                ear_compare.compare(CONTROL, self.answer, self.clip, **given)
+        for given in (("", "s1"), ("run-1", ""), (None, "s1"), ("run-1", None)):
+            with self.assertRaises(ValueError):
+                ear_compare.compare(CONTROL, self.answer, self.clip, run_id=given[0], step=given[1])
+
+    def test_an_old_whole_set_fails_for_a_newer_run_or_another_step(self) -> None:
+        passing = judged(CONTROL, self.answer, self.clip, slice_meta=make_slice(self.sha))
+        self.assertEqual(
+            (passing["verdict"], passing["run_id"], passing["step"]), ("pass", "run-1", "s1")
+        )
+        for asked in ({"run_id": "run-2"}, {"step": "launch..hand-over-pad"}):
+            verdict = judged(
+                CONTROL, self.answer, self.clip, slice_meta=make_slice(self.sha), **asked
+            )
+            self.assertEqual(verdict["verdict"], "not_judged", asked)
+            self.assertTrue(any("asked for" in item for item in verdict["failures"]), verdict)
+
+    def test_a_judgement_of_another_run_or_step_fails_beside_the_right_slice(self) -> None:
+        for other in ({"run_id": "run-0"}, {"step": "s0"}):
+            answer = {**self.answer, "meta": {**self.answer["meta"], **other}}
+            verdict = judged(CONTROL, answer, self.clip, slice_meta=make_slice(self.sha))
+            self.assertEqual(verdict["verdict"], "not_judged", other)
+
+    def test_the_command_needs_both_and_prints_no_verdict_without_them(self) -> None:
+        judgement = self.scratch / "judgement.json"
+        judgement.write_text(json.dumps(self.answer), encoding="utf-8")
+        base = ["--expect", "control-english-chinese", "--judgement", str(judgement)]
+        base += ["--clip", str(self.clip), "--control"]
+        for given in ([], ["--run-id", "run-1"], ["--step", "s1"], ["--run-id", "", "--step", ""]):
+            out, errors = io.StringIO(), io.StringIO()
+            with (
+                contextlib.redirect_stdout(out),
+                contextlib.redirect_stderr(errors),
+                self.assertRaises(SystemExit) as caught,
+            ):
+                ear_compare.main([*base, *given])
+            self.assertEqual((caught.exception.code, out.getvalue()), (2, ""), given)
 
 
 class CardHandOverTests(unittest.TestCase):
@@ -388,7 +453,7 @@ class CommandLineTests(unittest.TestCase):
     def test_step_mode_refuses_without_slice_meta_and_control_mode_refuses_b1(self) -> None:
         with tempfile.TemporaryDirectory() as scratch:
             clip = Path(scratch) / "clip.wav"
-            ear_audio.write_wav(clip, loud_tone())
+            clip.write_bytes(ear_audio.wav_bytes(loud_tone()))
             sha = ear_audio.sha256_file(clip)
             good = Path(scratch) / "good.json"
             good.write_text(

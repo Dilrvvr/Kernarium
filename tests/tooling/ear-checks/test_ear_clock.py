@@ -244,6 +244,13 @@ class SliceTests(unittest.TestCase):
             ear_clock.slice_clip(self.audio, self.clock, too_long)
 
 
+def a_recording() -> ear_audio.Audio:
+    """Twelve seconds: a tone in the first step's window, silence, a tone in the next."""
+    return ear_audio.concat(
+        [tone_between(3.0, 4.0, 5.0), ear_audio.silence(2.0, RATE), tone_between(0.0, 1.0, 5.0)]
+    )
+
+
 class CommandLineTests(unittest.TestCase):
     def _write_run(
         self,
@@ -254,7 +261,7 @@ class CommandLineTests(unittest.TestCase):
         stop_ok: bool = True,
     ) -> tuple[Path, Path, Path, str]:
         audio_path = root / "audio.wav"
-        ear_audio.write_wav(audio_path, audio)
+        audio_path.write_bytes(ear_audio.wav_bytes(audio))
         real_sha = ear_audio.sha256_file(audio_path)
         recorded_sha = digest_override if digest_override is not None else real_sha
         cap_path = root / "capture.jsonl"
@@ -268,19 +275,12 @@ class CommandLineTests(unittest.TestCase):
         )
         return cap_path, events_path, audio_path, real_sha
 
-    def test_slice_requires_matching_recorder_digest_and_writes_mandatory_meta_0600(self) -> None:
+    def test_slice_requires_matching_recorder_digest_and_writes_record_beside_clip(self) -> None:
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
-            audio = ear_audio.concat(
-                [
-                    tone_between(3.0, 4.0, 5.0),
-                    ear_audio.silence(2.0, RATE),
-                    tone_between(0.0, 1.0, 5.0),
-                ]
-            )
-            cap_path, events_path, audio_path, real_sha = self._write_run(root, audio)
-            out_clip = root / "clip.wav"
-            meta_path = root / "clip.slice.json"
+            cap_path, events_path, audio_path, real_sha = self._write_run(root, a_recording())
+            sliced = root / "sliced"
+            out_clip, meta_path = sliced / "clip.wav", sliced / "clip.slice.json"
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 code = ear_clock.main(
@@ -295,9 +295,7 @@ class CommandLineTests(unittest.TestCase):
                         "--step",
                         "launch",
                         "--out",
-                        str(out_clip),
-                        "--meta-out",
-                        str(meta_path),
+                        str(sliced),
                     ]
                 )
             self.assertEqual(code, 0)
@@ -312,9 +310,11 @@ class CommandLineTests(unittest.TestCase):
             self.assertEqual(meta["clip_sha256"], ear_audio.sha256_file(out_clip))
             self.assertFalse(meta["manual"])
 
-            # R6: same-rate WAV from another run (digest mismatch) MUST be refused and invalidate outputs!
+            # R6: a same-rate WAV of another run (digest mismatch) is refused: nothing is made, and
+            # what an earlier slice made stays as it was.
             other_audio = root / "other.wav"
-            ear_audio.write_wav(other_audio, tone_between(0.0, 1.0, 12.0))
+            other_audio.write_bytes(ear_audio.wav_bytes(tone_between(0.0, 1.0, 12.0)))
+            kept = (out_clip.read_bytes(), meta_path.read_bytes())
             with contextlib.redirect_stderr(io.StringIO()):
                 bad_digest_rc = ear_clock.main(
                     [
@@ -328,22 +328,18 @@ class CommandLineTests(unittest.TestCase):
                         "--step",
                         "launch",
                         "--out",
-                        str(out_clip),
-                        "--meta-out",
-                        str(meta_path),
+                        str(root / "refused"),
                     ]
                 )
             self.assertEqual(bad_digest_rc, 2)
-            self.assertFalse(out_clip.exists())
-            self.assertFalse(meta_path.exists())
+            self.assertFalse((root / "refused").exists())
+            self.assertEqual((out_clip.read_bytes(), meta_path.read_bytes()), kept)
 
-    def test_slice_refuses_failed_recorder_stop_and_missing_meta_out(self) -> None:
+    def test_slice_refuses_failed_recorder_stop_and_makes_no_folder(self) -> None:
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
             audio = tone_between(0.0, 1.0, 12.0)
             cap_path, events_path, audio_path, _ = self._write_run(root, audio, stop_ok=False)
-            out_clip = root / "clip.wav"
-            meta_path = root / "clip.slice.json"
             with contextlib.redirect_stderr(io.StringIO()):
                 rc = ear_clock.main(
                     [
@@ -357,30 +353,11 @@ class CommandLineTests(unittest.TestCase):
                         "--step",
                         "launch",
                         "--out",
-                        str(out_clip),
-                        "--meta-out",
-                        str(meta_path),
+                        str(root / "sliced"),
                     ]
                 )
             self.assertEqual(rc, 2)
-            self.assertFalse(out_clip.exists())
-            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as caught:
-                ear_clock.parse_arguments(
-                    [
-                        "slice",
-                        "--capture",
-                        str(cap_path),
-                        "--events",
-                        str(events_path),
-                        "--audio",
-                        str(audio_path),
-                        "--step",
-                        "launch",
-                        "--out",
-                        str(out_clip),
-                    ]
-                )
-            self.assertEqual(caught.exception.code, 2)
+            self.assertFalse((root / "sliced").exists())
 
 
 class SharedClockTests(unittest.TestCase):

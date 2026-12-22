@@ -43,14 +43,12 @@ def fake_synth(text: str, voice: str, words_per_minute: int | None) -> ear_audio
 
 
 class WavTests(unittest.TestCase):
-    def test_write_then_read_round_trips_with_private_mode_0600(self) -> None:
+    def test_write_then_read_round_trips(self) -> None:
         source = tone(440.0, 0.5)
         with tempfile.TemporaryDirectory() as scratch:
             path = Path(scratch) / "a.wav"
-            ear_audio.write_wav(path, source)
-            mode = path.stat().st_mode & 0o777
+            path.write_bytes(ear_audio.wav_bytes(source))
             back = ear_audio.read_wav(path)
-        self.assertEqual(mode, 0o600)
         self.assertEqual(back.rate, RATE)
         self.assertEqual(len(back.samples), len(source.samples))
         worst = max(abs(a - b) for a, b in zip(source.samples, back.samples, strict=True))
@@ -187,7 +185,7 @@ class ControlTests(unittest.TestCase):
 
     def test_written_names_say_nothing_and_the_manifest_decodes_them(self) -> None:
         with tempfile.TemporaryDirectory() as scratch:
-            out = Path(scratch)
+            out = Path(scratch) / "controls"
             manifest = ear_controls.write_controls(out, self.clips)
             written = sorted(p.name for p in out.glob("*.wav"))
             self.assertEqual(written, sorted(manifest))

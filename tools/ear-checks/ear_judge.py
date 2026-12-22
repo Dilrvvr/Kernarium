@@ -15,8 +15,8 @@ and derives `run_id`, `step`, `window`, and `source_audio_sha256` from the
 verified slice record — never from the command line alone.
 
     ear_judge.py --clip sample.wav --slice-meta clip.slice.json \\
-        --backend appserver --appserver-command "<codex> app-server ..."
-    ear_judge.py --clip sample.wav --backend command --command "<script> {clip}"
+        --backend appserver --appserver-command "<codex> app-server ..." [--out DIR]
+    ear_judge.py --clip sample.wav --backend command --command "<script> {clip}" [--out DIR]
 
 Exit status: 0 answer valid, 2 usage (or slice-meta mismatch), 3 backend
 error (or tool use), 4 wrong answer shape.
@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import math
 import os
@@ -36,10 +37,11 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 import wave
 from pathlib import Path
 from typing import Any
+
+import ear_files
 
 PROMPT = """\
 You are given one audio clip, attached to this message. Listen to it and report only \
@@ -77,21 +79,6 @@ def allowed_environment(source: dict[str, str] | None = None) -> dict[str, str]:
     """The environment a spawned agent gets: the allow-listed names that are set."""
     source = os.environ if source is None else source
     return {name: source[name] for name in ENVIRONMENT_ALLOW if name in source}
-
-
-def _private_write_text(path: Path, text: str) -> None:
-    path.unlink(missing_ok=True)
-    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    os.fchmod(fd, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(text)
-
-
-def _private_open_text(path: Path):
-    path.unlink(missing_ok=True)
-    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    os.fchmod(fd, 0o600)
-    return os.fdopen(fd, "w", encoding="utf-8")
 
 
 def _sha256_file(path: Path) -> str:
@@ -143,12 +130,12 @@ def verify_slice_meta(path: Path, clip: Path) -> dict[str, Any]:
     return record
 
 
-def reencode_anonymous_pcm_wav(source: Path, dest: Path) -> tuple[str, str, float]:
-    """Re-encode validated PCM frames into a minimal anonymous WAV (mode 0600).
+def anonymous_pcm_wav(source: Path) -> tuple[bytes, str, str, float]:
+    """Re-encode validated PCM frames into a minimal anonymous WAV.
 
     Drops every non-PCM chunk (LIST/INFO/INAM/id3/bext/trailing data) so no
     embedded label or path can reach any backend. Returns
-    `(source_sha256, pcm_sha256, duration_s)`.
+    `(wav_bytes, source_sha256, pcm_sha256, duration_s)`.
     """
     source_sha = _sha256_file(source)
     if source.stat().st_size > MAX_CLIP_BYTES:
@@ -169,18 +156,23 @@ def reencode_anonymous_pcm_wav(source: Path, dest: Path) -> tuple[str, str, floa
     pcm_sha = hashlib.sha256(raw).hexdigest()
     actual_frames = len(raw) // (channels * width)
     duration_s = actual_frames / rate
-    dest.unlink(missing_ok=True)
-    fd = os.open(dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    os.fchmod(fd, 0o600)
-    with os.fdopen(fd, "wb") as handle:
-        with wave.open(handle, "wb") as writer:
-            writer.setnchannels(channels)
-            writer.setsampwidth(width)
-            writer.setframerate(rate)
-            writer.writeframes(raw)
-    if dest.stat().st_size > MAX_CLIP_BYTES:
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as writer:
+        writer.setnchannels(channels)
+        writer.setsampwidth(width)
+        writer.setframerate(rate)
+        writer.writeframes(raw)
+    data = buffer.getvalue()
+    if len(data) > MAX_CLIP_BYTES:
         raise BackendError(f"the sanitized clip is over {MAX_CLIP_BYTES} bytes")
-    return source_sha, pcm_sha, duration_s
+    return data, source_sha, pcm_sha, duration_s
+
+
+def _hand_over(scratch: str, clip: Path) -> tuple[ear_files.RunFolder, Path, tuple]:
+    """A new folder in `scratch` holding the anonymous copy of `clip` as `clip.wav`."""
+    data, *facts = anonymous_pcm_wav(clip)
+    work = ear_files.RunFolder(Path(os.path.realpath(scratch)) / "work")
+    return work, work.write("clip.wav", data), tuple(facts)
 
 
 def extract_json(text: str) -> Any:
@@ -305,7 +297,7 @@ def validate(answer: Any, clip_seconds: float | None = None) -> tuple[dict[str, 
 class RpcSession:
     """One `codex app-server` process spoken to over newline-delimited JSON-RPC."""
 
-    def __init__(self, argv: list[str], workdir: str, events: Path | None) -> None:
+    def __init__(self, argv: list[str], workdir: str, keep: ear_files.RunFolder | None) -> None:
         self.refused = 0
         self.items: dict[str, int] = {}
         self.final = ""
@@ -315,7 +307,7 @@ class RpcSession:
         self._next = 0
         self._bytes_read = 0
         self._lines: queue.Queue[dict | None] = queue.Queue()
-        self._events = _private_open_text(events) if events else None
+        self._events = keep.create_text("events.jsonl") if keep else None
         try:
             self._proc = subprocess.Popen(
                 argv,
@@ -391,7 +383,7 @@ class RpcSession:
                     if item.get("type") == "agentMessage" and item.get("text"):
                         self.final = item["text"]
 
-    def call(self, method: str, params: dict, deadline: float) -> dict:
+    def call(self, method: str, params: dict, deadline: int) -> dict:
         self._next += 1
         wanted = self._next
         self._send({"id": wanted, "method": method, "params": params})
@@ -403,22 +395,26 @@ class RpcSession:
                 return message.get("result") or {}
             self._handle(message)
 
-    def _next_message(self, deadline: float, what: str) -> dict:
+    def _next_message(self, deadline: int, what: str) -> dict:
+        """The next message; `deadline` is on the limit clock and also refuses a late one."""
+        late = f"no answer to {what} before the deadline"
         while True:
-            left = deadline - time.monotonic()
+            left = (deadline - ear_files.limit_ns()) / 1e9
             if left <= 0:
-                raise BackendError(f"no answer to {what} before the deadline")
+                raise BackendError(late)
             try:
                 message = self._lines.get(timeout=min(left, 0.5))
             except queue.Empty:
                 continue
+            if ear_files.limit_ns() >= deadline:
+                raise BackendError(late)
             if message is None:
                 raise BackendError("the server closed its output")
             if "__ear_error__" in message:
                 raise BackendError(str(message["__ear_error__"]))
             return message
 
-    def run_turn(self, thread_id: str, params: dict, deadline: float) -> None:
+    def run_turn(self, thread_id: str, params: dict, deadline: int) -> None:
         """Start a turn and process the server's messages until it completes."""
         started = self.call("turn/start", {"threadId": thread_id, **params}, deadline)
         self._turn_id = (started.get("turn") or {}).get("id", "")
@@ -453,22 +449,20 @@ def ask_appserver(
     clip: Path,
     configs: list[tuple[str, str]],
     timeout_s: float,
-    events: Path | None,
+    keep: ear_files.RunFolder | None,
 ) -> tuple[str, dict[str, Any]]:
     """Send the prompt and an anonymous re-encoded PCM clip to `codex app-server`."""
     options = dict(configs)
     unknown = sorted(set(options) - set(APPSERVER_CONFIG))
     if unknown:
         raise BackendError(f"no such appserver option: {', '.join(unknown)}")
-    started = time.monotonic()
-    deadline = started + timeout_s
+    started = ear_files.limit_ns()
+    deadline = started + round(timeout_s * 1e9)
     with tempfile.TemporaryDirectory(prefix="ear-judge-") as scratch:
-        os.chmod(scratch, 0o700)
-        workdir = os.path.realpath(scratch)
-        handed = Path(workdir) / "clip.wav"
-        source_sha, pcm_sha, duration_s = reencode_anonymous_pcm_wav(clip, handed)
+        work, handed, (source_sha, pcm_sha, duration_s) = _hand_over(scratch, clip)
+        workdir = str(work.path)
         command = [part.replace("{workdir}", workdir) for part in argv]
-        session = RpcSession(command, workdir, events)
+        session = RpcSession(command, workdir, keep)
         failed = True
         try:
             session.call(
@@ -517,18 +511,16 @@ def ask_appserver(
             failed = False
         finally:
             session.close(0.0 if failed else 5.0)
-    meta["seconds"] = round(time.monotonic() - started, 1)
+    meta["seconds"] = round((ear_files.limit_ns() - started) / 1e9, 1)
     return text, meta
 
 
 def ask_command(argv: list[str], clip: Path, timeout_s: float) -> tuple[str, dict[str, Any]]:
     """Run a wrapper program with the anonymous re-encoded clip; its stdout is the answer."""
-    started = time.monotonic()
+    started = ear_files.limit_ns()
     with tempfile.TemporaryDirectory(prefix="ear-judge-") as scratch:
-        os.chmod(scratch, 0o700)
-        workdir = os.path.realpath(scratch)
-        handed = Path(workdir) / "clip.wav"
-        source_sha, pcm_sha, duration_s = reencode_anonymous_pcm_wav(clip, handed)
+        work, handed, (source_sha, pcm_sha, duration_s) = _hand_over(scratch, clip)
+        workdir = str(work.path)
         command = [part.replace("{clip}", str(handed)) for part in argv]
         try:
             done = subprocess.run(
@@ -543,6 +535,9 @@ def ask_command(argv: list[str], clip: Path, timeout_s: float) -> tuple[str, dic
             )
         except (OSError, subprocess.TimeoutExpired) as error:
             raise BackendError(f"{argv[0]}: {error}") from error
+        seconds = (ear_files.limit_ns() - started) / 1e9
+        if seconds > timeout_s:  # the Mac slept: the timeout above did not count that
+            raise BackendError(f"{argv[0]} answered after its limit ({seconds:.0f} s)")
         if done.returncode != 0:
             raise BackendError(f"{argv[0]} ended with status {done.returncode}")
         if len(done.stdout.encode("utf-8", errors="replace")) > MAX_RESPONSE_TOTAL_BYTES:
@@ -552,16 +547,18 @@ def ask_command(argv: list[str], clip: Path, timeout_s: float) -> tuple[str, dic
             "clip_sha256": source_sha,
             "pcm_sha256": pcm_sha,
             "clip_seconds": round(duration_s, 3),
-            "seconds": round(time.monotonic() - started, 1),
+            "seconds": round(seconds, 1),
         }
         return done.stdout, meta
 
 
-def run_backend(options: argparse.Namespace, clip: Path) -> tuple[str, dict[str, Any]]:
+def run_backend(
+    options: argparse.Namespace, clip: Path, keep: ear_files.RunFolder | None
+) -> tuple[str, dict[str, Any]]:
     configs = [tuple(item.split("=", 1)) for item in options.config]
     if options.backend == "appserver":
         return ask_appserver(
-            shlex.split(options.appserver_command), clip, configs, options.timeout, options.events
+            shlex.split(options.appserver_command), clip, configs, options.timeout, keep
         )
     return ask_command(shlex.split(options.command), clip, options.timeout)
 
@@ -599,8 +596,11 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--run-id", help="control-only run identifier (must match --slice-meta)")
     parser.add_argument("--step", help="control-only step identifier (must match --slice-meta)")
     parser.add_argument("--timeout", type=float, default=300.0, help="seconds for the whole ask")
-    parser.add_argument("--events", type=Path, help="write the server's protocol lines here")
-    parser.add_argument("--raw", type=Path, help="also write the model's raw answer text here")
+    parser.add_argument(
+        "--out",
+        type=Path,
+        help="a new folder for judgement.json, raw.txt and events.jsonl",
+    )
     options = parser.parse_args(argv)
     if options.backend == "appserver" and not options.appserver_command:
         parser.error(
@@ -633,12 +633,17 @@ def main(argv: list[str]) -> int:
             print("ear_judge: --step disagrees with --slice-meta", file=sys.stderr)
             return EXIT_USAGE
     try:
-        text, meta = run_backend(options, options.clip)
+        keep = ear_files.RunFolder(options.out) if options.out else None
+    except OSError as error:
+        print(f"ear_judge: {error}", file=sys.stderr)
+        return EXIT_USAGE
+    try:
+        text, meta = run_backend(options, options.clip, keep)
     except BackendError as error:
         print(f"ear_judge: {error}", file=sys.stderr)
         return EXIT_BACKEND
-    if options.raw:
-        _private_write_text(options.raw, text)
+    if keep:
+        keep.write("raw.txt", text)
     try:
         answer = extract_json(text)
     except ValueError as error:
@@ -661,6 +666,8 @@ def main(argv: list[str]) -> int:
         if options.step:
             meta["step"] = options.step
     judgement["meta"] = {"backend": options.backend, **meta}
+    if keep:
+        keep.write_json("judgement.json", judgement)
     print(json.dumps(judgement, ensure_ascii=False, indent=2))
     return 0
 

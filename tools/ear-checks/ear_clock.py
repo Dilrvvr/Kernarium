@@ -22,27 +22,28 @@ logs on the one Mac monotonic clock (`time.monotonic_ns()`, the clock behind
   the sliced window,
 - matching `run_id`, matching sample rate, full duration coverage, successful
   steps with no `front_verified: false`, and
-- a mandatory `--meta-out` slice record binding `run_id`, `step`, `window`,
-  `window_start_ns`, `window_end_ns`, `source_audio_sha256`, and `clip_sha256`.
-
-Any failure removes prior `--out` and `--meta-out` files.
+- a new `--out` folder, which is made only after the clip has passed all of
+  this: it gets `clip.wav` and the slice record `clip.slice.json`, which binds
+  `run_id`, `step`, `window`, `window_start_ns`, `window_end_ns`,
+  `source_audio_sha256` and `clip_sha256`.
 
     ear_clock.py slice --capture capture.jsonl --events events.jsonl \\
-        --audio audio.wav --step ID [--through ID] --out clip.wav --meta-out clip.slice.json
+        --audio audio.wav --step ID [--through ID] --out DIR
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
-import os
 import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 import ear_audio
-from ear_driver import FRONT_PROBE_MAX_S, STATE_RUNNING_FOREGROUND  # noqa: F401
+import ear_files
+from ear_driver import FRONT_PROBE_MAX_S, STATE_RUNNING_FOREGROUND, window_label  # noqa: F401
 
 NS = 1_000_000_000
 DEFAULT_LEAD_S = 0.1
@@ -248,8 +249,7 @@ def window_for(
                 f"step {record.get('step')!r} belongs to run {step_run_id!r}, not {clock.run_id!r}"
             )
     _verify_matching_stop(steps, b, clock.run_id, str(end["audio_sha256"]))
-    label = f"{first}..{last}" if b > a else first
-    return Window(label, first, last, windows[a].start_ns, windows[b].end_ns)
+    return Window(window_label(first, last), first, last, windows[a].start_ns, windows[b].end_ns)
 
 
 def slice_clip(audio: ear_audio.Audio, clock: ClockMap, window: Window) -> ear_audio.Audio:
@@ -274,15 +274,6 @@ def slice_clip(audio: ear_audio.Audio, clock: ClockMap, window: Window) -> ear_a
     return ear_audio.slice_audio(audio, max(0.0, start), min(audio.seconds, end))
 
 
-def _private_write_json(path: Path, data: dict) -> None:
-    path.unlink(missing_ok=True)
-    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    os.fchmod(fd, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        json.dump(data, handle, ensure_ascii=False, indent=2)
-        handle.write("\n")
-
-
 def parse_arguments(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -292,20 +283,12 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
     cut.add_argument("--audio", required=True, type=Path)
     cut.add_argument("--step", required=True)
     cut.add_argument("--through", help="the last step of a run of steps")
-    cut.add_argument("--out", required=True, type=Path)
-    cut.add_argument(
-        "--meta-out",
-        required=True,
-        type=Path,
-        help="mandatory slice record JSON (mode 0600)",
-    )
+    cut.add_argument("--out", required=True, type=Path, help="a folder that does not exist")
     return parser.parse_args(argv)
 
 
 def main(argv: list[str]) -> int:
     options = parse_arguments(argv)
-    options.out.unlink(missing_ok=True)
-    options.meta_out.unlink(missing_ok=True)
     try:
         capture = read_jsonl(options.capture)
         steps = read_jsonl(options.events)
@@ -315,8 +298,7 @@ def main(argv: list[str]) -> int:
         window = window_for(steps, capture, options.step, options.through)
         audio = ear_audio.read_wav(options.audio)
         clip = slice_clip(audio, clock, window)
-        ear_audio.write_wav(options.out, clip)
-        clip_sha = ear_audio.sha256_file(options.out)
+        data = ear_audio.wav_bytes(clip)
         summary = {
             "kind": "ear-slice",
             "run_id": clock.run_id,
@@ -329,15 +311,15 @@ def main(argv: list[str]) -> int:
             "seconds": len(clip.samples) / clip.rate,
             "sample_rate": clip.rate,
             "source_audio_sha256": source_sha,
-            "clip_sha256": clip_sha,
+            "clip_sha256": hashlib.sha256(data).hexdigest(),
             "manual": False,
         }
-        _private_write_json(options.meta_out, summary)
+        folder = ear_files.RunFolder(options.out)
+        folder.write("clip.wav", data)
+        folder.write_json("clip.slice.json", summary)
         print(json.dumps(summary))
         return 0
     except (ClockError, ear_audio.AudioError, OSError) as error:
-        options.out.unlink(missing_ok=True)
-        options.meta_out.unlink(missing_ok=True)
         print(f"ear_clock: {error}", file=sys.stderr)
         return 2
 
