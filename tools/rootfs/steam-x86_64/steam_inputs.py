@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Pins, package lists and parsers the Steam x86-64 image's input tools share.
 
-`sources.json` is the lock: one Arch Linux Archive day (the SHA-256 of its `core` and `extra` lists and of the
-keyring package), the Debian snapshot that supplies the four host packages running pacman, and the digest of the guest
-graphics source list. `prepare-inputs.py` fetches what the lock names, `resolve-pins.py` proposes a new lock, and the
-tests read both through this module.
+`sources.json` is the lock: one Arch Linux Archive day (the SHA-256 of its `core`, `extra` and `multilib` lists and
+of the keyring package), the Debian snapshot that supplies the four host packages running pacman, and the digest of the
+guest graphics source list. `prepare-inputs.py` fetches what the lock names, `resolve-pins.py` proposes a new lock,
+and the tests read both through this module.
 """
 
 from __future__ import annotations
@@ -32,14 +32,24 @@ GRAPHICS_COMPONENTS = ("venus-protocol", "mesa", "vulkan-headers", "vulkan-loade
 
 ARCHIVE = "https://archive.archlinux.org/repos"
 DEBIAN_SNAPSHOT = "https://snapshot.debian.org/archive/debian"
-ARCH_REPOSITORIES = ("core", "extra")
+ARCH_REPOSITORIES = ("core", "extra", "multilib")
 ARCH_DAY = re.compile(r"^[0-9]{4}/[0-9]{2}/[0-9]{2}$")
 TIMESTAMP = re.compile(r"^[0-9]{8}T[0-9]{6}Z$")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
 FINGERPRINT = re.compile(r"^[0-9A-F]{40}$")
 # The package lists whose names make the image's root; `builder` adds only the packages the builder root
 # needs on top of them, and `first` names what is installed in a transaction before the rest.
-IMAGE_LISTS = ("base", "desktop", "fonts")
+IMAGE_LISTS = ("base", "desktop", "fonts", "lib32")
+# What pacman does not unpack into the shipped root (prepare-base.sh gives it as NoExtract), and so what the audit
+# does not expect of the pinned packages. Headers, manuals and documentation of the libraries are build-time matter:
+# the builder root has them. No 32-bit program of the image needs the 32-bit tools beside the 64-bit ones, the
+# 32-bit static libraries or the 32-bit gcc runtimes of languages and sanitizers that no compiler in the image
+# produces. pacman matches these as fnmatch does without FNM_PATHNAME: `*` crosses `/`.
+NOT_UNPACKED = (
+    "usr/include/*", "usr/share/man/*", "usr/share/info/*", "usr/share/gtk-doc/*", "usr/bin/*-32", "usr/lib32/*.a",
+    "usr/lib32/libgo.so*", "usr/lib32/libgphobos.so*", "usr/lib32/libgdruntime.so*", "usr/lib32/libgfortran.so*",
+    "usr/lib32/libquadmath.so*", "usr/lib32/libobjc.so*", "usr/lib32/lib*san.so*",
+)
 PACKAGE_NAME = re.compile(r"[a-z0-9@_+][a-z0-9@._+-]*")
 # The Debian packages that run pacman on the build host. The host has no pacman and nothing is installed
 # on it: they are unpacked into the build's own work directory. makepkg only supplies libmakepkg, which
@@ -47,7 +57,7 @@ PACKAGE_NAME = re.compile(r"[a-z0-9@_+][a-z0-9@._+-]*")
 HOST_PACKAGES = ("pacman-package-manager", "libalpm15", "libgpgme11t64", "makepkg")
 KEYRING_PACKAGE = "archlinux-keyring"
 GAMESCOPE_SERIES = "3.16."
-LOCK_SCHEMA = 6
+LOCK_SCHEMA = 7
 LOCK_KEYS = (
     "schema", "arch_snapshot", "arch_repositories", "arch_keyring", "debian_snapshot", "host_packages",
     "guest_graphics_sources_sha256",
@@ -80,15 +90,21 @@ def series_tree(series: str, vulkan: Path = VULKAN) -> str:
     raise RuntimeError(f"the series {series} records no tree")
 
 
+def runtime_sections(runtime: dict) -> tuple[tuple[str, str], ...]:
+    """The sections of a runtime's record: the i386 one, beside the x86-64 one, builds no Vulkan loader."""
+    i386 = runtime.get("architecture", {}).get("debian") == "i386"
+    return tuple(row for row in RUNTIME_SECTIONS if not (i386 and row[0] == "vulkan_loader"))
+
+
 def graphics_identity_errors(runtime: dict, built: list[dict] | None = None, *,
                              rows: dict[str, dict[str, str]] | None = None, vulkan: Path = VULKAN) -> list[str]:
     """What differs between the installed runtime (and the sources that were built) and the tracked pins.
 
-    `runtime` is the image's guest-runtime.json; `built` the verified source clones the inputs receipt lists.
+    `runtime` is one of the image's runtime records; `built` the verified source clones the inputs receipt lists.
     """
     rows = rows if rows is not None else graphics_rows(vulkan / "sources.tsv")
     errors = []
-    for section, component in RUNTIME_SECTIONS:
+    for section, component in runtime_sections(runtime):
         row, record = rows[component], runtime.get(section)
         if not isinstance(record, dict):
             errors.append(f"the runtime records no {section}")

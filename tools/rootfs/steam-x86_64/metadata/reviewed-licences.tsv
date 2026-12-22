@@ -37,6 +37,14 @@ kdsoap	97bb9096b09d9a39cb8f86f993795fc931b91839cfba01a10e99a6be20179358	MIT
 krb5	1dbe6ae138d8a6daba909f729408f328442d9d06e6bc3d51a36178c8797e529a	BSD-2-Clause; BSD-2-Clause OR GPL-2.0-or-later; BSD-2-Clause-first-lines; BSD-3-Clause; BSD-4-Clause; BSD-4-Clause-UC; Brian-Gladman-2-Clause; CC-BY-SA-3.0; FSFAP; HPND; HPND-export-US; HPND-export-US-acknowledgement; HPND-export-US-modify; ISC; LicenseRef-krb5-NRL-CCS; LicenseRef-krb5-UMich-CITI; MIT; MIT-CMU; OLDAP-2.8; OpenVision; RSA-MD
 l-smash	2bfae9fc226b8faf9d75595cf045537ef7c8e58e0783ed8d1386844a78fc93a7	ISC
 leancrypto	c97cf987e47185ffdd1f1d19c5a73aad603d80822e1f65a437c13c581e0b92ff	Apache-2.0; BSD-3-Clause OR GPL-2.0-only; CC0-1.0; GPL-2.0-only WITH Linux-syscall-note; GPL-2.0-or-later OR BSD-3-Clause; ISC; LicenseRef-PublicDomain; LicenseRef-leancrypto-gpl3-unspecified; LicenseRef-leancrypto-nordic-bsd2; MIT; Unlicense
+lib32-libglvnd	96899ec6cb48a59c69dc3fc31b1e96913761fe8086afbec41a494b555b6fa5e9	LicenseRef-libglvnd
+lib32-libx11	9f6ac8e01017b058c6701299dcd3231792eca44033ac7be2c6fa3019e38c7478	BSD-1-Clause; HPND; HPND-doc; HPND-doc-sell; HPND-sell-variant; ISC; LicenseRef-Tektronix-TekHVC; MIT; MIT-open-group; SMLNJ; X11
+lib32-libxau	c15d36475374eb855ab010e103cd4ca253732539bd2f73be9a29f3fc35546a5b	MIT-open-group
+lib32-libxcb	a78fc523bd354363bbe37a6830b52dcce7a9ac35f6cdd69f2035465d8efdacca	X11
+lib32-libxdmcp	a2952efad21bc9a4c9d4df8da827a620e183497fdeb62c84a6b1e946600f0da2	MIT-open-group
+lib32-libxext	ce4647a94d811c5739bd30196a6f1cc8481727948ca08a9731543f027d8f05f0	HPND; HPND-doc; HPND-doc-sell; HPND-sell-variant; ISC; MIT; MIT-open-group; SMLNJ; X11
+lib32-libxshmfence	fca161945cd2337c1bc34f377bd9eaaa95f7803745e1612356a5c8023e03b46d	HPND-sell-variant
+lib32-libxxf86vm	1ee7316cc20285e99bb8393970640e4914668ffd60197e135953925bb25d65cc	X11
 libarchive	49fe97939d175a3bbd797a163fd0018d5b259b7dd374faa7fae6b37cea0e2435	Apache-2.0 OR CC0-1.0 OR OpenSSL; BSD-2-Clause; BSD-3-Clause
 libass	56e9c81fdba9369b8c76aebc3cf1edb120b65269d61923affeffa88b4e8c5d19	ISC
 libavif	05e48e2c7aeed495327f8ced4c13e864183ee246fa11258bbe7cc23c214c801f	Apache-2.0; BSD-2-Clause; BSD-3-Clause; IJG

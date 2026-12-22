@@ -78,6 +78,7 @@ def main() -> None:
     parser.add_argument("--root", type=Path, help="the system image's tree")
     parser.add_argument("--inputs-sample", type=Path, metavar="FILE", help="the file --sample-inputs wrote")
     parser.add_argument("--graphics-receipt", type=Path)
+    parser.add_argument("--i386-graphics-receipt", type=Path, help="the receipt of the i386 runtime beside it")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     here = Path(__file__).resolve().parent
@@ -96,14 +97,19 @@ def main() -> None:
         source.pop("directory", None)
     recorded["build_inputs"] = settled_inputs(repository, here / "metadata/input-paths.tsv",
                                               json.loads(args.inputs_sample.read_text()))
-    # The maintained Vulkan guest publishes the installed runtime's identity
-    # here, and the image carries no other record of which one it ships.
-    graphics = args.root / "usr/share/uml-vulkan/guest-runtime.json"
-    if graphics.is_file():
-        recorded["vulkan_runtime"] = json.loads(graphics.read_text())
-    if args.graphics_receipt is not None:
-        receipt = args.graphics_receipt.read_bytes()
-        recorded["vulkan_runtime_receipt_sha256"] = hashlib.sha256(receipt).hexdigest()
+    # The maintained Vulkan guest publishes the installed runtimes' identity
+    # here, and the image carries no other record of which ones it ships.
+    for key, relative, supplied in (
+        ("vulkan_runtime", "usr/share/uml-vulkan/guest-runtime.json", args.graphics_receipt),
+        ("vulkan_runtime_i386", "usr/share/uml-vulkan/guest-runtime-i386.json", args.i386_graphics_receipt),
+    ):
+        graphics = args.root / relative
+        if graphics.is_file():
+            recorded[key] = json.loads(graphics.read_text())
+        if supplied is None:
+            continue
+        receipt = supplied.read_bytes()
+        recorded[f"{key}_receipt_sha256"] = hashlib.sha256(receipt).hexdigest()
         # The record names the prepared inputs the image was built from; the runtime it carries must have been built
         # in the same roots, or the record would name a toolchain the runtime's binaries never saw.
         try:

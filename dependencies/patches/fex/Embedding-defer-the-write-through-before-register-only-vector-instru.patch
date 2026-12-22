@@ -30,7 +30,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  3 files changed, 78 insertions(+), 3 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
-index 282d8139458dddd976024ac998bf4cf09878e29d..a49a42814b7bac7df83e2a44897514fce5c140f6 100644
+index 3700ce4a0c3784be651fdeda142f5562edb1ca24..37306729d7930945cd2b7749ba50eb357c59423c 100644
 --- a/FEXCore/Source/Interface/Core/Core.cpp
 +++ b/FEXCore/Source/Interface/Core/Core.cpp
 @@ -670,8 +670,16 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue

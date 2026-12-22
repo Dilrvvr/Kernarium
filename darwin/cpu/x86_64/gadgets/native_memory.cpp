@@ -591,4 +591,102 @@ extern "C" std::uint32_t uml_x86_64_gadget_bulk_store(
 	return 0;
 }
 
+namespace {
+
+/* The largest x87 image, FNSAVE's and FRSTOR's: seven environment fields of
+ * four bytes and eight registers of an 8- and a 2-byte part. */
+constexpr std::uint32_t largest_x87_image = 108;
+
+/* How many of an image's `size` bytes come before its wrap, `room` bytes
+ * before the end of the address size's space. An x87 image wraps between
+ * fields, so a field that starts before the end runs on past it; extended
+ * state wraps between bytes. */
+[[nodiscard]] std::uint32_t bytes_before_wrap(std::uint32_t size,
+	std::uint64_t room) noexcept
+{
+	if (size > largest_x87_image)
+		return static_cast<std::uint32_t>(room);
+	std::uint32_t start = 0;
+	while (start < room && start < size)
+		start += x87_field_size(size, start);
+	return start;
+}
+
+/* The two parts of an image whose offset reaches `boundary`, the end of a
+ * narrowed address size's space: `first_size` bytes lie at `address`, and the
+ * rest at `second`, which wrapped to the segment's start. Only compatibility
+ * mode addresses with 16 bits, and its linear addresses wrap at 4 GiB. */
+struct WrappedImage {
+	std::uint64_t second;
+	std::uint32_t first_size;
+};
+
+[[nodiscard]] WrappedImage wrapped_image(std::uint64_t address,
+	std::uint64_t offset, std::uint64_t boundary,
+	std::uint32_t size) noexcept
+{
+	auto start = address - offset;
+	if (boundary == 0x10000U)
+		start = static_cast<std::uint32_t>(start);
+	const auto first = bytes_before_wrap(size, boundary - offset);
+	return {start + (offset + first - boundary), first};
+}
+
+} // namespace
+
+extern "C" std::uint32_t uml_x86_64_gadget_bulk_load_wrapped(
+	NativeExecutionContext *context, std::uint64_t address,
+	void *destination, std::uint32_t size, std::uint64_t offset,
+	std::uint64_t boundary) noexcept
+{
+	if (offset + size <= boundary)
+		return uml_x86_64_gadget_bulk_load(context, address,
+			destination, size);
+	const auto parts = wrapped_image(address, offset, boundary, size);
+	if (parts.first_size >= size)
+		return uml_x86_64_gadget_bulk_load(context, address,
+			destination, size);
+	auto *bytes = static_cast<std::byte *>(destination);
+	if (uml_x86_64_gadget_bulk_load(context, address, bytes,
+		parts.first_size) == 0U)
+		return 0;
+	return uml_x86_64_gadget_bulk_load(context, parts.second,
+		bytes + parts.first_size, size - parts.first_size);
+}
+
+extern "C" std::uint32_t uml_x86_64_gadget_bulk_store_wrapped(
+	NativeExecutionContext *context, std::uint64_t address,
+	const void *source, std::uint32_t size, std::uint64_t offset,
+	std::uint64_t boundary) noexcept
+{
+	if (offset + size <= boundary)
+		return uml_x86_64_gadget_bulk_store(context, address, source,
+			size);
+	if (context == nullptr || context->memory == nullptr ||
+		source == nullptr || size == 0U || size > maximum_bulk_size)
+		return 0;
+	const auto parts = wrapped_image(address, offset, boundary, size);
+	if (parts.first_size >= size)
+		return uml_x86_64_gadget_bulk_store(context, address, source,
+			size);
+	const auto *bytes = static_cast<const std::byte *>(source);
+	const std::array<::uml::memory::GuestWriteFragment, 2> fragments{{
+		{address, {bytes, parts.first_size}, false},
+		{parts.second, {bytes + parts.first_size,
+			size - parts.first_size}, false}}};
+	try {
+		if (context->memory->write_image(fragments)) {
+			for (const auto &fragment : fragments)
+				publish_code_write(*context, fragment.address,
+					fragment.bytes.size());
+			/* The gadget leaves the block, whatever was written. */
+			context->write_reached = 0;
+			return 2;
+		}
+	} catch (...) {
+	}
+	record_fault(*context, address, ::uml::memory::MemoryAccess::write);
+	return 0;
+}
+
 } // namespace uml::cpu::x86_64::gadgets

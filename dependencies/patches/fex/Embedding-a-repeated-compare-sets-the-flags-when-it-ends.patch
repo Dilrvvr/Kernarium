@@ -20,7 +20,7 @@ ends.
  3 files changed, 151 insertions(+), 47 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index 20a4d843cc37a9a46949afb33b9dd795bd531c9a..a26d966641be6ecdd71778b2537c658696496c3c 100644
+index 5c2082b615408a1367e685ab5588ddfd0139c220..4532c7664996619b89bc796f6bfd9bf7047f740f 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 @@ -3668,6 +3668,16 @@ IR::OpSize OpDispatchBuilder::GetStringOpSize(X86Tables::DecodedOp Op) const {

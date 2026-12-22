@@ -6,6 +6,10 @@ Subject: [PATCH] arm64: add i386 userspace task support
 Add the complete i386 process ABI to the dedicated x86-family UML slice: ELF loading, task and register mode, signal frames, TLS, ptrace register layout, restart handling, and compat structure translation.
 
 Generate the i386 dispatch table from the canonical Linux 6.18 syscall specification, retaining slice-owned adapters where x86 ABI layouts or argument order differ, and dispatch long-mode INT 0x80 through it. Keep this isolated from normal arm64 and Android configurations.
+
+A 32-bit call of a 64-bit task maps below 4 GiB, as on x86-64 Linux.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
 ---
  arch/Kconfig                                |   4 +
  arch/arm64/um/Kconfig                       |  16 +-
@@ -18,7 +22,7 @@ Generate the i386 dispatch table from the canonical Linux 6.18 syscall specifica
  arch/arm64/um/asm/syscall.h                 |  17 +-
  arch/arm64/um/asm/unistd.h                  |  13 +
  arch/arm64/um/asm/user.h                    |  27 +
- arch/arm64/um/mmap.c                        |   9 +
+ arch/arm64/um/mmap.c                        |  67 ++-
  arch/arm64/um/ptrace.c                      |  96 ++++
  arch/arm64/um/shared/sysdep/ptrace.h        |  15 +
  arch/arm64/um/signal.c                      | 516 ++++++++++++++++-
@@ -41,7 +45,7 @@ Generate the i386 dispatch table from the canonical Linux 6.18 syscall specifica
  include/linux/syscall_user_dispatch_types.h |   2 +-
  kernel/entry/Makefile                       |   3 +-
  net/ethtool/ioctl.c                         |   1 +
- 34 files changed, 1740 insertions(+), 189 deletions(-)
+ 34 files changed, 1787 insertions(+), 200 deletions(-)
  create mode 100644 arch/arm64/um/asm/seccomp.h
  create mode 100644 arch/arm64/um/x86_32.h
  create mode 100644 arch/arm64/um/x86_32_syscalls.c
@@ -421,10 +425,10 @@ index 0000000000000000000000000000000000000000..0a18146580cafbf787d4480fc3590777
 +
 +#endif
 diff --git a/arch/arm64/um/asm/syscall.h b/arch/arm64/um/asm/syscall.h
-index 4b693f9c17a44cf36913cf91ca080661b5efe504..cb86e2e833d370030817b0a0b358733af0eb917f 100644
+index b2af8482eb60021a2c51d00608176cdfcc17f870..a1914e583c16c5e2f729dba90e45dffe0257b783 100644
 --- a/arch/arm64/um/asm/syscall.h
 +++ b/arch/arm64/um/asm/syscall.h
-@@ -15,25 +15,32 @@ extern const sys_call_ptr_t sys_call_table[];
+@@ -15,12 +15,13 @@ extern const sys_call_ptr_t sys_call_table[];
   * and compat tasks, the i386 table. handle_syscall() picks them with these.
   */
  #define UML_SYSCALL_TABLE(r) \
@@ -440,7 +444,8 @@ index 4b693f9c17a44cf36913cf91ca080661b5efe504..cb86e2e833d370030817b0a0b358733a
 +	(UPT_X86_64_COMPAT_SYSCALL(r) ? 158 : 24)
  #define UML_SYSCALL_OUT_OF_TABLE(r, nr) (-ENOSYS)
  
- static inline int syscall_get_arch(struct task_struct *task)
+ /*
+@@ -40,13 +41,19 @@ static inline int syscall_get_arch(struct task_struct *task)
  {
  	struct uml_pt_regs *regs = &task->thread.regs.regs;
  
@@ -537,7 +542,7 @@ index df4bc4b93f2e4bf46d06cc7b4e17350d27673ae6..c7e2d98d504185a16c1bba37298b4f60
 +
  #endif
 diff --git a/arch/arm64/um/mmap.c b/arch/arm64/um/mmap.c
-index d840d7887265609d58cfe47450ce8a3fd792054e..038a19097ba9f5a3be393058c13bcf34d2066efd 100644
+index d840d7887265609d58cfe47450ce8a3fd792054e..3cf8114f34da0ec537bda08568d4bf4aa58b948d 100644
 --- a/arch/arm64/um/mmap.c
 +++ b/arch/arm64/um/mmap.c
 @@ -1,6 +1,7 @@
@@ -548,7 +553,91 @@ index d840d7887265609d58cfe47450ce8a3fd792054e..038a19097ba9f5a3be393058c13bcf34
  #include <linux/hugetlb.h>
  #include <linux/mm.h>
  #include <linux/mman.h>
-@@ -67,6 +68,10 @@ arch_get_unmapped_area(struct file *filp, unsigned long addr,
+@@ -22,38 +23,38 @@ static unsigned long stack_guard_placement(vm_flags_t vm_flags)
+ 	return 0;
+ }
+ 
++/* A free range in [begin, end), at the hint if it is free there; search is
++ * the info.flags of vm_unmapped_area().
++ */
+ static unsigned long
+-uml_x86_64_get_unmapped_area_32bit(struct file *filp, unsigned long addr,
+-				   unsigned long len, unsigned long flags,
+-				   vm_flags_t vm_flags)
++uml_x86_64_get_unmapped_area_within(struct file *filp, unsigned long addr,
++				    unsigned long len, unsigned long flags,
++				    vm_flags_t vm_flags, unsigned long begin,
++				    unsigned long end, unsigned long search)
+ {
+ 	struct mm_struct *mm = current->mm;
+ 	struct vm_area_struct *vma, *prev;
+ 	struct vm_unmapped_area_info info = {};
+-	unsigned long begin = UML_X86_64_MAP32_BEGIN;
+ 
+ 	if (flags & MAP_FIXED)
+ 		return addr;
+ 
+-	if (current->flags & PF_RANDOMIZE)
+-		begin = randomize_page(begin, UML_X86_64_MAP32_RANDOM_RANGE);
+-
+-	if (len > UML_X86_64_MAP32_END - begin)
++	if (len > end - begin)
+ 		return -ENOMEM;
+ 
+ 	if (addr) {
+ 		addr = PAGE_ALIGN(addr);
+ 		vma = find_vma_prev(mm, addr, &prev);
+-		if (UML_X86_64_MAP32_END - len >= addr &&
+-		    addr >= mmap_min_addr &&
++		if (end - len >= addr && addr >= mmap_min_addr &&
+ 		    (!vma || addr + len <= vm_start_gap(vma)) &&
+ 		    (!prev || addr >= vm_end_gap(prev)))
+ 			return addr;
+ 	}
+ 
++	info.flags = search;
+ 	info.length = len;
+ 	info.low_limit = begin;
+-	info.high_limit = UML_X86_64_MAP32_END;
++	info.high_limit = end;
+ 	info.start_gap = stack_guard_placement(vm_flags);
+ 	if (filp && is_file_hugepages(filp))
+ 		info.align_mask = huge_page_mask_align(filp);
+@@ -61,12 +62,48 @@ uml_x86_64_get_unmapped_area_32bit(struct file *filp, unsigned long addr,
+ 	return vm_unmapped_area(&info);
+ }
+ 
++static unsigned long
++uml_x86_64_get_unmapped_area_32bit(struct file *filp, unsigned long addr,
++				   unsigned long len, unsigned long flags,
++				   vm_flags_t vm_flags)
++{
++	unsigned long begin = UML_X86_64_MAP32_BEGIN;
++
++	if (!(flags & MAP_FIXED) && (current->flags & PF_RANDOMIZE))
++		begin = randomize_page(begin, UML_X86_64_MAP32_RANDOM_RANGE);
++
++	return uml_x86_64_get_unmapped_area_within(filp, addr, len, flags,
++						   vm_flags, begin,
++						   UML_X86_64_MAP32_END, 0);
++}
++
++/* A 32-bit call of a 64-bit task (INT 0x80) maps in the 32-bit address space
++ * and ignores MAP_32BIT, as on x86-64 Linux.
++ */
++static unsigned long
++uml_x86_32_call_get_unmapped_area(struct file *filp, unsigned long addr,
++				  unsigned long len, unsigned long flags,
++				  vm_flags_t vm_flags)
++{
++	return uml_x86_64_get_unmapped_area_within(filp, addr, len, flags,
++			vm_flags, max_t(unsigned long, PAGE_SIZE, mmap_min_addr),
++			UML_X86_32_TASK_SIZE, VM_UNMAPPED_AREA_TOPDOWN);
++}
++
+ unsigned long
+ arch_get_unmapped_area(struct file *filp, unsigned long addr,
+ 		       unsigned long len, unsigned long pgoff,
  		       unsigned long flags, vm_flags_t vm_flags)
  {
  	addr = uml_darwin_mmap_hint(addr, len, flags);
@@ -556,16 +645,24 @@ index d840d7887265609d58cfe47450ce8a3fd792054e..038a19097ba9f5a3be393058c13bcf34
 +		return generic_get_unmapped_area(filp, addr, len, pgoff, flags,
 +					 vm_flags);
 +
++	if (in_compat_syscall())
++		return uml_x86_32_call_get_unmapped_area(filp, addr, len, flags,
++							 vm_flags);
++
  	if (flags & MAP_32BIT)
  		return uml_x86_64_get_unmapped_area_32bit(filp, addr, len, flags,
  						     vm_flags);
-@@ -87,6 +92,10 @@ arch_get_unmapped_area_topdown(struct file *filp, unsigned long addr,
+@@ -87,6 +124,14 @@ arch_get_unmapped_area_topdown(struct file *filp, unsigned long addr,
  	unsigned long result;
  
  	addr = uml_darwin_mmap_hint(addr, len, flags);
 +	if (is_compat_task())
 +		return generic_get_unmapped_area_topdown(filp, addr, len, pgoff,
 +						 flags, vm_flags);
++
++	if (in_compat_syscall())
++		return uml_x86_32_call_get_unmapped_area(filp, addr, len, flags,
++							 vm_flags);
 +
  	if (flags & MAP_32BIT)
  		return uml_x86_64_get_unmapped_area_32bit(filp, addr, len, flags,
@@ -694,7 +791,7 @@ index 9b5193e03c41bc20f551bb236f9d96f70ed2926c..e8d509dab1e4e87fe0d4d9db8e065385
  	return &uml_x86_64_view;
  }
 diff --git a/arch/arm64/um/shared/sysdep/ptrace.h b/arch/arm64/um/shared/sysdep/ptrace.h
-index 4c2b1f5b3f7a4a1324ded4909d0ed190ef82a628..0accca74c5d96461a73eb1f9b0bd702ba2e40e22 100644
+index 04e2fecb1c4fa74bb31a4909df942b67bf01ce20..d933703dc7124526c511f191bc15baa52bb16d20 100644
 --- a/arch/arm64/um/shared/sysdep/ptrace.h
 +++ b/arch/arm64/um/shared/sysdep/ptrace.h
 @@ -90,6 +90,7 @@ struct uml_pt_regs {
@@ -1969,7 +2066,7 @@ index 0000000000000000000000000000000000000000..05a36dea0110573f859fc4487e04f89e
 +	return copy_to_user(user_desc, &info, sizeof(info)) ? -EFAULT : 0;
 +}
 diff --git a/arch/arm64/um/x86_64_syscalls.c b/arch/arm64/um/x86_64_syscalls.c
-index 080245ce771a548546b79b6139a60b036d418907..0a47c2a37da978937041f41ef2be43f0df6c4576 100644
+index b6ca0deceb0be89d1cbc56dfc8d3a9b864510b86..2e716a9e40f02ccb588adc49d96ae5115d29e08a 100644
 --- a/arch/arm64/um/x86_64_syscalls.c
 +++ b/arch/arm64/um/x86_64_syscalls.c
 @@ -20,6 +20,7 @@
@@ -2551,7 +2648,7 @@ index 705b9ca9d065199f8c0e288e93eccbccf50dd8d2..3578f84851a571004edecacfae919460
  {
  	current->thread.arch.tpidr_el0 = tls;
 diff --git a/arch/um/kernel/skas/syscall.c b/arch/um/kernel/skas/syscall.c
-index a3f6798dfc469e038e4f01fa301a3159371106bb..b4af4e470d1c0ba7515ac64ccd589c815f9f9b05 100644
+index 1d6fae652eac7ea62935479e644194ab229833c8..225bc24041953e2ec6af456bc5c62792cb8a1fd7 100644
 --- a/arch/um/kernel/skas/syscall.c
 +++ b/arch/um/kernel/skas/syscall.c
 @@ -6,6 +6,7 @@
@@ -2562,7 +2659,7 @@ index a3f6798dfc469e038e4f01fa301a3159371106bb..b4af4e470d1c0ba7515ac64ccd589c81
  #include <kern_util.h>
  #include <sysdep/ptrace.h>
  #include <sysdep/ptrace_user.h>
-@@ -71,6 +72,11 @@ void handle_syscall(struct uml_pt_regs *r)
+@@ -78,6 +79,11 @@ void handle_syscall(struct uml_pt_regs *r)
  	UPT_SYSCALL_NR(r) = UPT_SYSCALL_ARCH_NR(r);
  	if (UPT_SYSCALL_PRESET_ENOSYS(r))
  		PT_REGS_SET_SYSCALL_RETURN(regs, -ENOSYS);
@@ -2574,7 +2671,7 @@ index a3f6798dfc469e038e4f01fa301a3159371106bb..b4af4e470d1c0ba7515ac64ccd589c81
  
  	if (syscall_trace_enter(regs))
  		goto out;
-@@ -89,12 +95,10 @@ void handle_syscall(struct uml_pt_regs *r)
+@@ -96,12 +102,10 @@ void handle_syscall(struct uml_pt_regs *r)
  			goto out;
  		}
  	}

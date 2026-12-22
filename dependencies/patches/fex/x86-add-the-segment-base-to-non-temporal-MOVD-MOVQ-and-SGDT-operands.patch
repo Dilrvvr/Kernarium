@@ -1,0 +1,133 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 23:23:05 +0900
+Subject: [PATCH] x86: add the segment base to non-temporal, MOVD/MOVQ and SGDT
+ operands
+
+MOVNTPS, MOVNTPD, MOVNTDQ and MOVNTDQA, their VEX forms, a MOVD or
+MOVQ store from a vector or MMX register, SGDT and SIDT took their
+address without the segment's base, so a store through FS or GS went
+to the bare offset and a load read from it. SGDT and SIDT also take
+their base field at its own offset under the address-size prefix.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ .../Interface/Core/OpcodeDispatcher.cpp       | 22 +++++++++++++++----
+ .../Core/OpcodeDispatcher/AVX_128.cpp         |  6 ++---
+ .../Core/OpcodeDispatcher/Vector.cpp          |  6 ++---
+ 3 files changed, 24 insertions(+), 10 deletions(-)
+
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+index 78d8a39deb32fc4437483f4f6f00d55658465884..b126ce703a0fbaa6d10e7dd18c213508a976c2f9 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+@@ -3381,7 +3381,7 @@ void OpDispatchBuilder::EnterOp(OpcodeArgs) {
+ }
+ 
+ void OpDispatchBuilder::SGDTOp(OpcodeArgs) {
+-  auto DestAddress = LoadSourceGPR(Op, Op->Dest, Op->Flags, {.LoadData = false});
++  auto DestAddress = MakeSegmentAddress(Op, Op->Dest);
+ 
+   // Store an emulated value in the format of:
+   // uint16_t Limit;
+@@ -3399,12 +3399,19 @@ void OpDispatchBuilder::SGDTOp(OpcodeArgs) {
+     GDTStoreSize = OpSize::i32Bit;
+   }
+ 
++  // The base is a second field, with its own offset at the address size.
++  BeginImage(Op, Op->Dest);
+   _StoreMemGPRAutoTSO(OpSize::i16Bit, DestAddress, Constant(0));
+-  _StoreMemGPRAutoTSO(GDTStoreSize, AddressMode {.Base = DestAddress, .Offset = 2, .AddrSize = OpSize::i64Bit}, Constant(GDTAddress));
++  if (NarrowImageOperand) {
++    _StoreMemGPRAutoTSO(GDTStoreSize, NarrowField(Constant(2)), Constant(GDTAddress));
++  } else {
++    _StoreMemGPRAutoTSO(GDTStoreSize, AddressMode {.Base = DestAddress, .Offset = 2, .AddrSize = OpSize::i64Bit}, Constant(GDTAddress));
++  }
++  EndImage();
+ }
+ 
+ void OpDispatchBuilder::SIDTOp(OpcodeArgs) {
+-  auto DestAddress = LoadSourceGPR(Op, Op->Dest, Op->Flags, {.LoadData = false});
++  auto DestAddress = MakeSegmentAddress(Op, Op->Dest);
+ 
+   // See SGDTOp, matches Linux in reported values. Embedded, the values
+   // Linux's UMIP emulation stores, as an x86 host with UMIP gives user
+@@ -3417,8 +3424,15 @@ void OpDispatchBuilder::SIDTOp(OpcodeArgs) {
+     IDTStoreSize = OpSize::i32Bit;
+   }
+ 
++  // The base is a second field, with its own offset at the address size.
++  BeginImage(Op, Op->Dest);
+   _StoreMemGPRAutoTSO(OpSize::i16Bit, DestAddress, Constant(CTX->Embedded ? 0 : 0xfff));
+-  _StoreMemGPRAutoTSO(IDTStoreSize, AddressMode {.Base = DestAddress, .Offset = 2, .AddrSize = OpSize::i64Bit}, Constant(IDTAddress));
++  if (NarrowImageOperand) {
++    _StoreMemGPRAutoTSO(IDTStoreSize, NarrowField(Constant(2)), Constant(IDTAddress));
++  } else {
++    _StoreMemGPRAutoTSO(IDTStoreSize, AddressMode {.Base = DestAddress, .Offset = 2, .AddrSize = OpSize::i64Bit}, Constant(IDTAddress));
++  }
++  EndImage();
+ }
+ 
+ void OpDispatchBuilder::SMSWOp(OpcodeArgs) {
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/AVX_128.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/AVX_128.cpp
+index dda18c14c6c398ff37c4f848b5071d0862893516..582d9c5be10311e5719c239c71de4229300e0b7a 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/AVX_128.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/AVX_128.cpp
+@@ -373,7 +373,7 @@ void OpDispatchBuilder::AVX128_MOVVectorNT(OpcodeArgs) {
+   if (Op->Dest.IsGPR()) {
+     ///< MOVNTDQA load non-temporal comes from SSE4.1 and is extended by AVX/AVX2.
+     RefPair Src {};
+-    Ref SrcAddr = LoadSourceGPR(Op, Op->Src[0], Op->Flags, {.LoadData = false});
++    Ref SrcAddr = MakeSegmentAddress(Op, Op->Src[0]);
+     Src.Low = _VLoadNonTemporal(OpSize::i128Bit, SrcAddr, 0);
+ 
+     if (Is128Bit) {
+@@ -384,7 +384,7 @@ void OpDispatchBuilder::AVX128_MOVVectorNT(OpcodeArgs) {
+     AVX128_StoreResult_WithOpSize(Op, Op->Dest, Src);
+   } else {
+     auto Src = AVX128_LoadSource_WithOpSize(Op, Op->Src[0], Op->Flags, !Is128Bit, MemoryAccessType::STREAM);
+-    Ref Dest = LoadSourceGPR(Op, Op->Dest, Op->Flags, {.LoadData = false});
++    Ref Dest = MakeSegmentAddress(Op, Op->Dest);
+ 
+     if (Is128Bit) {
+       // Single store non-temporal for 128-bit operations.
+@@ -786,7 +786,7 @@ void OpDispatchBuilder::AVX128_MOVBetweenGPR_FPR(OpcodeArgs) {
+       StoreResultGPR(Op, Op->Dest, Src.Low);
+     } else {
+       // Storing first element to memory.
+-      Ref Dest = LoadSourceGPR(Op, Op->Dest, Op->Flags, {.LoadData = false});
++      Ref Dest = MakeSegmentAddress(Op, Op->Dest);
+       _StoreMemFPR(OpSizeFromDst(Op), Dest, Src.Low, OpSize::i8Bit);
+     }
+   }
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
+index e9e9887d177c0cc1d4253418d7ae6891aea758bb..d33ed271610f39d48c03370b94604f01c98754bb 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
+@@ -64,7 +64,7 @@ void OpDispatchBuilder::MOVVectorNTOp(OpcodeArgs, bool IsAVX) {
+ 
+   if (Op->Dest.IsGPR() && Size >= OpSize::i128Bit) {
+     ///< MOVNTDQA load non-temporal comes from SSE4.1 and is extended by AVX/AVX2.
+-    Ref SrcAddr = LoadSourceGPR(Op, Op->Src[0], Op->Flags, {.LoadData = false});
++    Ref SrcAddr = MakeSegmentAddress(Op, Op->Src[0]);
+     auto Src = _VLoadNonTemporal(Size, SrcAddr, 0);
+ 
+     if (IsAVX) {
+@@ -89,7 +89,7 @@ void OpDispatchBuilder::MOVVectorNTOp(OpcodeArgs, bool IsAVX) {
+       // MMX 64-bit comes from MOVNTQ
+       StoreResultFPR(Op, Src, OpSize::i8Bit, MemoryAccessType::STREAM);
+     } else {
+-      Ref Dest = LoadSourceGPR(Op, Op->Dest, Op->Flags, {.LoadData = false});
++      Ref Dest = MakeSegmentAddress(Op, Op->Dest);
+ 
+       // Single store non-temporal for larger operations.
+       _VStoreNonTemporal(Size, Src, Dest, 0);
+@@ -3171,7 +3171,7 @@ void OpDispatchBuilder::MOVBetweenGPR_FPR(OpcodeArgs, VectorOpType VectorType) {
+       const auto DstSize = std::max(OpSize::i32Bit, OpSizeFromDst(Op));
+ 
+       // Storing first element to memory.
+-      Ref Dest = LoadSourceGPR(Op, Op->Dest, Op->Flags, {.LoadData = false});
++      Ref Dest = MakeSegmentAddress(Op, Op->Dest);
+       _StoreMemFPR(DstSize, Dest, Src, OpSize::i8Bit);
+     }
+   }

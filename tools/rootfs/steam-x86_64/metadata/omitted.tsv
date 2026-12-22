@@ -9,11 +9,46 @@
 # the one the build pins: a package that moves past it is read again by a person.
 kind	name	package	version	reason
 package	kdsoap-ws-discovery-client	kdsoap-ws-discovery-client	0.4.0-3	only the SMB worker of kio-extras links it
+package	lib32-brotli	lib32-brotli	1.2.0-2	only the 32-bit curl and gnutls ask for it, and no 32-bit file that stays links it
+package	lib32-bzip2	lib32-bzip2	1.0.8-4	only the 32-bit libelf asks for it, and no 32-bit file that stays links it
+package	lib32-curl	lib32-curl	8.22.0-1	only the 32-bit libelf asks for it, and no 32-bit file that stays links it
+package	lib32-e2fsprogs	lib32-e2fsprogs	1.47.4-1	only the 32-bit krb5 asks for it, and no 32-bit file that stays links it
+package	lib32-gmp	lib32-gmp	6.3.0-2	only the 32-bit nettle asks for it, and no 32-bit file that stays links it
+package	lib32-gnutls	lib32-gnutls	3.8.13-3	only the 32-bit libngtcp2 asks for it, and no 32-bit file that stays links it
+package	lib32-icu	lib32-icu	78.3-1	only the 32-bit libxml2 asks for it, and no 32-bit file that stays links it
+package	lib32-json-c	lib32-json-c	0.19-1	only the 32-bit libelf asks for it, and no 32-bit file that stays links it
+package	lib32-keyutils	lib32-keyutils	1.6.3-4	only the 32-bit krb5 asks for it, and no 32-bit file that stays links it
+package	lib32-krb5	lib32-krb5	1.22.2-1	only the 32-bit curl and keyutils ask for it, and no 32-bit file that stays links it
+package	lib32-libelf	lib32-libelf	0.196-2	only the 32-bit mesa asks for it, and no 32-bit file that stays links it
+package	lib32-libidn2	lib32-libidn2	2.3.8-1	only the 32-bit curl, gnutls and libpsl ask for it, and no 32-bit file that stays links it
+package	lib32-libldap	lib32-libldap	2.7.1-1	only the 32-bit krb5 asks for it, and no 32-bit file that stays links it
+package	lib32-libnghttp2	lib32-libnghttp2	1.70.0-1	only the 32-bit curl asks for it, and no 32-bit file that stays links it
+package	lib32-libnghttp3	lib32-libnghttp3	1.18.0-1	only the 32-bit curl asks for it, and no 32-bit file that stays links it
+package	lib32-libngtcp2	lib32-libngtcp2	1.25.0-1	only the 32-bit curl asks for it, and no 32-bit file that stays links it
+package	lib32-libpciaccess	lib32-libpciaccess	0.19-1	only the 32-bit libdrm asks for it, and no 32-bit file that stays links it
+package	lib32-libpsl	lib32-libpsl	0.21.5-1	only the 32-bit curl asks for it, and no 32-bit file that stays links it
+package	lib32-libssh2	lib32-libssh2	1.11.1-5	only the 32-bit curl asks for it, and no 32-bit file that stays links it
+package	lib32-libtasn1	lib32-libtasn1	4.21.0-1	only the 32-bit gnutls and p11-kit ask for it, and no 32-bit file that stays links it
+package	lib32-libunistring	lib32-libunistring	1.4.2-1	only the 32-bit libidn2 and libpsl ask for it, and no 32-bit file that stays links it
+package	lib32-libxcrypt	lib32-libxcrypt	4.5.2-1	only the 32-bit libldap asks for it, and no 32-bit file that stays links it
+package	lib32-libxml2	lib32-libxml2	2.15.4-1	only the 32-bit llvm-libs and wayland ask for it, and no 32-bit file that stays links it
+package	lib32-llvm-libs	lib32-llvm-libs	1:23.1.1-1	only the 32-bit mesa asks for it, and no 32-bit file that stays links it
+package	lib32-lm_sensors	lib32-lm_sensors	1:3.6.2-2	only the 32-bit mesa asks for it, and no 32-bit file that stays links it
+package	lib32-mesa	lib32-mesa	1:26.2.4-1	the project's own i386 Mesa build takes its place
+package	lib32-ncurses	lib32-ncurses	6.6-2	only the 32-bit llvm-libs asks for it, and no 32-bit file that stays links it
+package	lib32-nettle	lib32-nettle	4.0-2	only the 32-bit gnutls asks for it, and no 32-bit file that stays links it
+package	lib32-openssl	lib32-openssl	1:3.6.5-1	only the 32-bit curl, krb5, libldap, libngtcp2 and libssh2 ask for it, and no 32-bit file that stays links it
+package	lib32-p11-kit	lib32-p11-kit	0.26.5-1	only the 32-bit gnutls asks for it, and no 32-bit file that stays links it
+package	lib32-spirv-tools	lib32-spirv-tools	1:1.4.363.0-1	only the 32-bit mesa asks for it, and no 32-bit file that stays links it
+package	lib32-xz	lib32-xz	5.8.4-1	only the 32-bit libelf asks for it, and no 32-bit file that stays links it
 package	libfdk-aac	libfdk-aac	3.0.0-1	only PipeWire's Bluetooth AAC plug-in links it, and the image has no Bluetooth
 package	ripgrep	ripgrep	15.2.0-1	only ripgrep-all needs it
 package	ripgrep-all	ripgrep-all	0.10.10-3	searches inside documents; kio-extras needs it by declaration only
 file	usr/lib/qt6/plugins/kf6/kio/smb.so	kio-extras	26.08.2-1	the SMB worker links the WS-Discovery client
 file	usr/lib/spa-0.2/bluez5/libspa-codec-bluez5-aac.so	pipewire-audio	1:1.6.9-1	the AAC plug-in links libfdk-aac
+file	usr/lib32/libdrm_intel.so	lib32-libdrm	2.4.134-1	needs the 32-bit libpciaccess, which the image leaves out
+file	usr/lib32/libdrm_intel.so.1	lib32-libdrm	2.4.134-1	needs the 32-bit libpciaccess, which the image leaves out
+file	usr/lib32/libdrm_intel.so.1.134.0	lib32-libdrm	2.4.134-1	needs the 32-bit libpciaccess, which the image leaves out
 file	usr/share/konqueror/dirtree/remote/smb-network.desktop	kio-extras	26.08.2-1	lists Samba shares through the SMB worker
 file	usr/share/remoteview/smb-network.desktop	kio-extras	26.08.2-1	lists Samba shares through the SMB worker
 library	libKDSoapWSDiscoveryClient.so.0	kdsoap-ws-discovery-client	0.4.0-3	left out with its package
