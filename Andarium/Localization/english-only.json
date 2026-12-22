@@ -36,7 +36,9 @@
     { "catalog": "AndariumCore", "key": "Port %@", "reason": "Written as the English in Turkish." },
     { "catalog": "Feedback", "key": "Video", "reason": "Written as the English in Turkish." },
     { "catalog": "Localizable", "key": "%@ · %@ · %@ RAM", "reason": "Written as the English in Turkish." },
-    { "catalog": "Localizable", "key": "Port", "reason": "Written as the English in Turkish." }
+    { "catalog": "Localizable", "key": "Port", "reason": "Written as the English in Turkish." },
+    { "catalog": "Feedback", "key": "OK", "reason": "Written as the English in Ukrainian." },
+    { "catalog": "Localizable", "key": "OK", "reason": "Written as the English in Ukrainian." }
   ],
   "required": [
     { "catalog": "Localizable", "key": "Root", "term": "Root", "reason": "The label of the section, which every language keeps as Android's own words for it do." },

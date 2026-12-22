@@ -66,6 +66,15 @@
             ]
           }
         },
+        "uk" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Відкрити ${target} в ${applicationName}",
+              "Відкрити програму Android в ${applicationName}"
+            ]
+          }
+        },
         "zh-Hans" : {
           "stringSet" : {
             "state" : "translated",

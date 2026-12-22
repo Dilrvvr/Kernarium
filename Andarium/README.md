@@ -855,7 +855,8 @@ embedded) and their digest is verified at archive time.
 ## Languages
 
 Supported in English, Simplified Chinese, Traditional Chinese (Taiwan),
-Japanese, Spanish (Spain), Arabic, Portuguese (Brazil), Russian and Turkish
+Japanese, Spanish (Spain), Arabic, Portuguese (Brazil), Russian, Turkish and
+Ukrainian
 via String Catalogs (`Localization/`,
 `AndariumCore`, and conditional `JIT`, `Background`, `WhatsNewBackground`,
 `WhatsNewJIT`, `Feedback`, `FollowX` tables excluded when their feature is

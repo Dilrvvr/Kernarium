@@ -45,6 +45,12 @@
             "value" : "Andarium"
           }
         },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -98,6 +104,12 @@
           }
         },
         "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium"
+          }
+        },
+        "uk" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium"
@@ -161,6 +173,12 @@
             "value" : "Andarium, sanal makinedeki uygulamaların kullanabilmesi için kamerayı yalnızca siz Kamera’yı açtığınızda kullanır."
           }
         },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium використовує камеру, лише якщо ви ввімкнете перемикач «Камера», щоб програми у віртуальній машині могли нею користуватися."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -217,6 +235,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium, sanal makinedeki uygulamaların siz olduğunuzu doğrulayabilmesi için Face ID’yi yalnızca siz Android’de Face ID’yi açtığınızda kullanır."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium використовує Face ID, лише якщо ви ввімкнете «Face ID в Android», щоб програми у віртуальній машині могли перевірити, що це ви."
           }
         },
         "zh-Hans" : {
@@ -277,6 +301,12 @@
             "value" : "Andarium’da çalışan uygulamalar bunu yerel ağınızdaki aygıtlara bağlanmak için kullanır. İnternet erişimi için gerekmez."
           }
         },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Програми, що працюють в Andarium, використовують це, щоб підʼєднуватися до пристроїв у вашій локальній мережі. Для доступу до інтернету це не потрібно."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -335,6 +365,12 @@
             "value" : "Andarium, sanal makinedeki uygulamaların kullanabilmesi için bu aygıtın konumunu yalnızca siz Konum’u açtığınızda paylaşır."
           }
         },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium надає геопозицію цього пристрою, лише якщо ви ввімкнете перемикач «Геопозиція», щоб програми у віртуальній машині могли нею користуватися."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -391,6 +427,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium, sanal makinedeki uygulamaların kullanabilmesi için mikrofondan yalnızca siz Mikrofon’u açtığınızda kayıt yapar."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium записує звук із мікрофона, лише якщо ви ввімкнете перемикач «Мікрофон», щоб програми у віртуальній машині могли ним користуватися."
           }
         },
         "zh-Hans" : {

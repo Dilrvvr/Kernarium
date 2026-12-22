@@ -40,6 +40,12 @@
             "value" : "Ortam oynatmayı sürdür"
           }
         },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не зупиняти медіа"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -91,6 +97,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium’dan ayrıldıktan sonra müzik ve podcast’ler artık çalmayı sürdürüyor; denetimler Kilitli Ekran’da ve Dynamic Island’da görünüyor. Bu, Ana Sayfa’daki Arka Plan bölümünde saptanmış seçimdir."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Музика й подкасти тепер відтворюються далі, коли ви виходите з Andarium, а керувати ними можна на замкненому екрані та в Dynamic Island. Це типовий вибір у розділі «Фоновий режим» на головній сторінці."
           }
         },
         "zh-Hans" : {
@@ -146,6 +158,12 @@
             "value" : "iPhone ve iPad’de Android artık siz diğer uygulamaları kullanırken küçük bir pencerede çalışmayı sürdürebiliyor. Ana Sayfa’daki Arka Plan bölümünde Resim İçinde Resim’i seçin."
           }
         },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "На iPhone та iPad Android тепер може працювати далі в маленькому вікні, поки ви користуєтеся іншими програмами. Виберіть «Кадр у кадрі» в розділі «Фоновий режим» на головній сторінці."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -197,6 +215,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Resim İçinde Resim"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Кадр у кадрі"
           }
         },
         "zh-Hans" : {

@@ -40,6 +40,12 @@
             "value" : "%1$@ %2$@ çıktı. Sizde %3$@ var."
           }
         },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Випущено %@ %@. У вас %@."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -90,6 +96,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Güncellemeleri Denetle"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Шукати оновлення"
           }
         },
         "zh-Hans" : {
@@ -144,6 +156,12 @@
             "value" : "Günde bir kez denetler. Hesap, kimlik veya kullanım verisi göndermez."
           }
         },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Перевіряє раз на день. Не надсилає даних про обліковий запис, ідентифікатор чи використання."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -194,6 +212,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Bitti"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Готово"
           }
         },
         "zh-Hans" : {
@@ -248,6 +272,12 @@
             "value" : "Uygulama Dosyasını İndir"
           }
         },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Викачати файл програми"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -298,6 +328,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Uygulama dosyasını indirin."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Викачайте файл програми."
           }
         },
         "zh-Hans" : {
@@ -352,6 +388,12 @@
             "value" : "Güncellemeyi Al"
           }
         },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Отримати оновлення"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -402,6 +444,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Nasıl güncellenir"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Як оновити"
           }
         },
         "zh-Hans" : {
@@ -456,6 +504,12 @@
             "value" : "Daha önce kullandığınız uygulama veya bilgisayarla ve aynı Apple Hesabı ile yükleyin."
           }
         },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Інсталюйте його тією самою програмою або з того самого компʼютера та з тим самим Apple ID, що й раніше."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -506,6 +560,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Yüklü"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Інстальовано"
           }
         },
         "zh-Hans" : {
@@ -561,6 +621,12 @@
             "value" : "Sonra"
           }
         },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пізніше"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -611,6 +677,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sürüm Sayfasını Aç"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Відкрити сторінку випуску"
           }
         },
         "zh-Hans" : {
@@ -665,6 +737,12 @@
             "value" : "Çıkış tarihi"
           }
         },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Випущено"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -715,6 +793,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Gereksinim"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Потребує"
           }
         },
         "zh-Hans" : {
@@ -769,6 +853,12 @@
             "value" : "Büyüklük"
           }
         },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Розмір"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -819,6 +909,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Bu Sürümü Atla"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пропустити цю версію"
           }
         },
         "zh-Hans" : {
@@ -873,6 +969,12 @@
             "value" : "Güncelleme Var"
           }
         },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Є оновлення"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -923,6 +1025,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Güncelleme var"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Є оновлення"
           }
         },
         "zh-Hans" : {
@@ -978,6 +1086,12 @@
             "value" : "%@ ile Güncelle"
           }
         },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Оновити через %@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1030,6 +1144,12 @@
             "value" : "Güncellemeler"
           }
         },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Оновлення"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1080,6 +1200,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sanal makinenizin korunması için öncekiyle aynı Apple Hesabı’nı ve uygulamayı kullanın."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Щоб зберегти віртуальну машину, використовуйте той самий Apple ID і ту саму програму, що й раніше."
           }
         },
         "zh-Hans" : {
@@ -1135,6 +1261,12 @@
             "value" : "Sürüm %@"
           }
         },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Версія %@"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1186,6 +1318,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "iOS %@ veya daha yenisi"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS %@ або новіша"
           }
         },
         "zh-Hans" : {

@@ -40,6 +40,12 @@
             "value" : "Android küçük bir pencerede çalışmayı sürdürür. Android’i duraklatmak için pencereyi kapatın."
           }
         },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android працює далі в маленькому вікні. Закрийте його, щоб призупинити Android."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -91,6 +97,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Siz yokken Android duraklatılır."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Поки ви не в Andarium, Android на паузі."
           }
         },
         "zh-Hans" : {
@@ -146,6 +158,12 @@
             "value" : "Android küçük bir pencerede kalır"
           }
         },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android залишається в маленькому вікні"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -197,6 +215,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Arka Plan"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Фоновий режим"
           }
         },
         "zh-Hans" : {
@@ -252,6 +276,12 @@
             "value" : "Her şey duraklatılır"
           }
         },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Усе призупиняється"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -303,6 +333,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ortam oynatmayı sürdür"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не зупиняти медіа"
           }
         },
         "zh-Hans" : {
@@ -358,6 +394,12 @@
             "value" : "Müzik ve podcast’ler devam eder"
           }
         },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Музика й подкасти відтворюються далі"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -409,6 +451,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Siz ayrıldıktan sonra müzik ve podcast’ler çalmayı sürdürür. Diğer uygulamalar duraklatılır."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Музика й подкасти відтворюються далі після вашого виходу. Інші програми призупиняються."
           }
         },
         "zh-Hans" : {
@@ -464,6 +512,12 @@
             "value" : "Android’i duraklat"
           }
         },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Призупинити Android"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -517,6 +571,12 @@
             "value" : "Resim İçinde Resim"
           }
         },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Кадр у кадрі"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -568,6 +628,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ayrıldığınızda"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Коли ви виходите"
           }
         },
         "zh-Hans" : {
