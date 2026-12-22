@@ -65,6 +65,22 @@ extern "C" {
  * guest pages. */
 int kernarium_runtime_loader_select(uint32_t guest_flavor);
 
+/* The step at which the selection above failed, for an application that
+ * records it without the message the loader prints, which carries paths and
+ * system text. KERNARIUM_RUNTIME_LOAD_OK when none failed. */
+enum {
+    KERNARIUM_RUNTIME_LOAD_OK = 0,
+    KERNARIUM_RUNTIME_LOAD_UNSUPPORTED_FLAVOR = 1,
+    KERNARIUM_RUNTIME_LOAD_FRAMEWORKS_UNREADABLE = 2,
+    /* Not exactly one embedded runtime of the flavour. */
+    KERNARIUM_RUNTIME_LOAD_FRAMEWORK_COUNT = 3,
+    KERNARIUM_RUNTIME_LOAD_NO_EXECUTABLE = 4,
+    KERNARIUM_RUNTIME_LOAD_NOT_OPENED = 5,
+    KERNARIUM_RUNTIME_LOAD_NO_ENTRY_POINT = 6,
+    KERNARIUM_RUNTIME_LOAD_API_REJECTED = 7,
+};
+uint32_t kernarium_runtime_loader_load_failure(void);
+
 /* Forwards the selected framework's kernarium_runtime_run_function result. */
 int kernarium_runtime_loader_run(
     MTKView* view,

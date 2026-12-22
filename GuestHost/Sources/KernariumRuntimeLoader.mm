@@ -32,6 +32,7 @@ std::mutex selectionMutex;
 std::atomic<const kernarium_runtime_api*> selectedApi;
 uint32_t selectedFlavor;
 bool selectionAttempted;
+std::atomic<uint32_t> loadFailure {KERNARIUM_RUNTIME_LOAD_OK};
 /* The runtime relay can still call into the loader while exit() destroys
  * ordinary statics. Keep its lock and retained handlers alive together. */
 guesthost::ConsoleOutputRelay& consoleOutput = *new guesthost::ConsoleOutputRelay(
@@ -371,8 +372,10 @@ __attribute__((constructor)) void isolateGuestTimerFromApplicationThreads()
     uint32_t guestFlavor)
 {
     NSURL* frameworks = NSBundle.mainBundle.privateFrameworksURL;
-    if (frameworks == nil)
+    if (frameworks == nil) {
+        loadFailure.store(KERNARIUM_RUNTIME_LOAD_FRAMEWORKS_UNREADABLE);
         return nil;
+    }
 
     NSError* error = nil;
     NSArray<NSURL*>* contents = [NSFileManager.defaultManager
@@ -385,6 +388,7 @@ __attribute__((constructor)) void isolateGuestTimerFromApplicationThreads()
             stderr,
             "Kernarium: cannot inspect embedded frameworks: %s\n",
             error.localizedDescription.UTF8String ?: "unknown error");
+        loadFailure.store(KERNARIUM_RUNTIME_LOAD_FRAMEWORKS_UNREADABLE);
         return nil;
     }
 
@@ -405,6 +409,7 @@ __attribute__((constructor)) void isolateGuestTimerFromApplicationThreads()
             "found %lu\n",
             prefix.UTF8String,
             static_cast<unsigned long>(matches.count));
+        loadFailure.store(KERNARIUM_RUNTIME_LOAD_FRAMEWORK_COUNT);
         return nil;
     }
     return matches.firstObject;
@@ -513,6 +518,8 @@ void publishRuntime(const kernarium_runtime_api* api)
     NSString* executable = bundle.executablePath;
     if (executable == nil) {
         std::fputs("Kernarium: selected runtime has no framework executable\n", stderr);
+        if (framework != nil)
+            loadFailure.store(KERNARIUM_RUNTIME_LOAD_NO_EXECUTABLE);
         return -1;
     }
 
@@ -524,6 +531,7 @@ void publishRuntime(const kernarium_runtime_api* api)
             stderr,
             "Kernarium: cannot load selected runtime: %s\n",
             error == nullptr ? "unknown dlopen error" : error);
+        loadFailure.store(KERNARIUM_RUNTIME_LOAD_NOT_OPENED);
         return -1;
     }
 
@@ -536,6 +544,7 @@ void publishRuntime(const kernarium_runtime_api* api)
             "Kernarium: selected runtime lacks API v28: %s\n",
             symbolError == nullptr ? "symbol unavailable" : symbolError);
         (void)dlclose(handle);
+        loadFailure.store(KERNARIUM_RUNTIME_LOAD_NO_ENTRY_POINT);
         return -1;
     }
     const auto getter = reinterpret_cast<
@@ -543,6 +552,7 @@ void publishRuntime(const kernarium_runtime_api* api)
     const kernarium_runtime_api* api = getter();
     if (!validApi(api, guestFlavor)) {
         (void)dlclose(handle);
+        loadFailure.store(KERNARIUM_RUNTIME_LOAD_API_REJECTED);
         return -1;
     }
 
@@ -569,6 +579,8 @@ extern "C" int kernarium_runtime_loader_select(uint32_t guestFlavor)
             stderr,
             "Kernarium: unsupported guest flavour %u\n",
             guestFlavor);
+        if (api() == nullptr)
+            loadFailure.store(KERNARIUM_RUNTIME_LOAD_UNSUPPORTED_FLAVOR);
         return -1;
     }
 
@@ -578,7 +590,13 @@ extern "C" int kernarium_runtime_loader_select(uint32_t guestFlavor)
     if (selectionAttempted)
         return -1;
     selectionAttempted = true;
+    loadFailure.store(KERNARIUM_RUNTIME_LOAD_OK);
     return loadRuntime(prefix, guestFlavor);
+}
+
+extern "C" uint32_t kernarium_runtime_loader_load_failure(void)
+{
+    return loadFailure.load();
 }
 
 extern "C" int kernarium_runtime_loader_run(

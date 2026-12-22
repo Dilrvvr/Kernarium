@@ -25,6 +25,10 @@
  *                                         being selected is registered with it
  *   loader_memory_pressure_tests --console restart boundaries and registration
  *                                         changes through the loader's setters
+ *   loader_memory_pressure_tests --load NO_ENTRY API_LESS
+ *                                         the step the loader names for a
+ *                                         selection that failed; the arguments
+ *                                         are the two stub runtimes
  */
 #include "KernariumMemoryPressure.hpp"
 #include "KernariumSettle.hpp"
@@ -41,6 +45,8 @@
 #include <algorithm>
 #include <mutex>
 #include <pthread.h>
+#include <spawn.h>
+#include <sys/wait.h>
 #include <string>
 #include <thread>
 #include <utility>
@@ -1683,6 +1689,89 @@ extern "C" void loaderTestAfterStaticDestruction(void)
     std::_Exit(0);
 }
 
+/* One selection in a process of its own, which the application's Frameworks
+ * directory beside the executable decides: the loader names `expected`. */
+void loadStageTest(uint32_t expected)
+{
+    check(kernarium_runtime_loader_load_failure() == KERNARIUM_RUNTIME_LOAD_OK,
+          "a failure was named before any selection");
+    check(kernarium_runtime_loader_select(KERNARIUM_RUNTIME_GUEST_LINUX_X86_64) == -1,
+          "a runtime that cannot load was selected");
+    check(kernarium_runtime_loader_load_failure() == expected, "the wrong step was named");
+    check(kernarium_runtime_loader_select(KERNARIUM_RUNTIME_GUEST_LINUX_X86_64) == -1,
+          "a second selection succeeded");
+    check(kernarium_runtime_loader_load_failure() == expected,
+          "a second selection renamed the step");
+}
+
+/* Every step of a selection that can fail: a selection is once per process, so
+ * the test copies itself into a directory with each layout and runs there. */
+void loadFailureTests(NSString* noEntry, NSString* noTable)
+{
+    check(kernarium_runtime_loader_select(99) == -1, "an unknown flavor was selected");
+    check(kernarium_runtime_loader_load_failure() == KERNARIUM_RUNTIME_LOAD_UNSUPPORTED_FLAVOR,
+          "an unknown flavor was not named");
+
+    NSFileManager* const files = NSFileManager.defaultManager;
+    /* The test's own scratch directory, which CTest names. */
+    const char* const scratch = std::getenv("TMPDIR");
+    NSString* const root = [(scratch == nullptr ? NSTemporaryDirectory() : @(scratch))
+        stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    NSString* const framework = @"Frameworks/KRuntime_X86_64_0_4K.framework";
+    const struct {
+        uint32_t expected;
+        NSString* directory;
+        NSString* library;
+    } layouts[] = {
+        {KERNARIUM_RUNTIME_LOAD_FRAMEWORKS_UNREADABLE, nil, nil},
+        {KERNARIUM_RUNTIME_LOAD_FRAMEWORK_COUNT, @"Frameworks", nil},
+        {KERNARIUM_RUNTIME_LOAD_NO_EXECUTABLE, framework, nil},
+        {KERNARIUM_RUNTIME_LOAD_NOT_OPENED, framework, @""},
+        {KERNARIUM_RUNTIME_LOAD_NO_ENTRY_POINT, framework, noEntry},
+        {KERNARIUM_RUNTIME_LOAD_API_REJECTED, framework, noTable},
+    };
+    for (const auto& layout : layouts) {
+        NSString* const directory = [root
+            stringByAppendingPathComponent:[NSString stringWithFormat:@"%u", layout.expected]];
+        NSString* const program = [directory stringByAppendingPathComponent:@"loader"];
+        NSString* const inner = layout.directory == nil ?
+            directory : [directory stringByAppendingPathComponent:layout.directory];
+        check([files createDirectoryAtPath:inner withIntermediateDirectories:YES
+                                attributes:nil error:nil],
+              "cannot make a layout");
+        check([files copyItemAtPath:NSBundle.mainBundle.executablePath toPath:program error:nil],
+              "cannot copy the test");
+        if (layout.library != nil) {
+            NSString* const runtime = [inner stringByAppendingPathComponent:@"Runtime"];
+            check([@{@"CFBundleExecutable" : @"Runtime"}
+                      writeToFile:[inner stringByAppendingPathComponent:@"Info.plist"]
+                       atomically:NO],
+                  "cannot describe a runtime");
+            check(layout.library.length == 0 ?
+                      [@"no program" writeToFile:runtime atomically:NO
+                                        encoding:NSUTF8StringEncoding error:nil] :
+                      [files copyItemAtPath:layout.library toPath:runtime error:nil],
+                  "cannot place a runtime");
+        }
+        const std::string path = program.fileSystemRepresentation;
+        const std::string stage = std::to_string(layout.expected);
+        char* const arguments[] = {
+            const_cast<char*>(path.c_str()), const_cast<char*>("--load-stage"),
+            const_cast<char*>(stage.c_str()), nullptr};
+        char* const environment[] = {nullptr};
+        pid_t child = 0;
+        check(posix_spawn(&child, path.c_str(), nullptr, nullptr, arguments, environment) == 0,
+              "cannot start the copy");
+        int status = 0;
+        check(waitpid(child, &status, 0) == child, "lost the copy");
+        if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+            std::fprintf(stderr, "step %s ended with status %#x\n", stage.c_str(), status);
+            fail("a step was named wrong");
+        }
+    }
+    check([files removeItemAtPath:root error:nil], "cannot remove the layouts");
+}
+
 int main(int argc, char** argv)
 {
     @autoreleasepool {
@@ -1706,6 +1795,14 @@ int main(int argc, char** argv)
         if (argc > 1 && std::strcmp(argv[1], "--console") == 0) {
             consoleTests();
             dispatch_main();
+        }
+        if (argc > 3 && std::strcmp(argv[1], "--load") == 0) {
+            loadFailureTests(@(argv[2]), @(argv[3]));
+            return 0;
+        }
+        if (argc > 2 && std::strcmp(argv[1], "--load-stage") == 0) {
+            loadStageTest(static_cast<uint32_t>(std::strtoul(argv[2], nullptr, 10)));
+            return 0;
         }
         static kernarium_runtime_api api {};
         api.set_memory_pressure_callback = fakeSet;
