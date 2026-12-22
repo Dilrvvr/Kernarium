@@ -387,7 +387,7 @@ Lx86_stack_write_ready\@:
 .macro call_push_and_exit width, store, host_register, linked=0, indirect=0, positioned=1
 	ldr x25, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 4 * 8)]
 	sub x25, x25, #(\width / 8)
-	.if \width == 32
+	.if \width != 64
 	mov w25, w25
 	.endif
 	mov x7, x25
@@ -519,11 +519,6 @@ call_indirect_memory call_indirect_32_m, 32, ldr, w, str, w
 call_indirect_memory call_indirect_m_cached, 64, ldr, x, str, x, 1
 call_indirect_memory call_indirect_32_m_cached, 32, ldr, w, str, w, 1
 
-.purgem call_indirect_memory
-.purgem call_indirect_register
-.purgem call_direct
-.purgem call_push_and_exit
-.purgem invalidate_stack_write
 
 /* A RET has no site tier: the addresses a function returns to belong to its
  * callers, so the set grows with the call sites and a two-way tier keyed on
@@ -535,7 +530,7 @@ call_indirect_memory call_indirect_32_m_cached, 32, ldr, w, str, w, 1
 gadget \name
 	ldr x23, [_stream], #8
 	ldr x25, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 4 * 8)]
-	.if \width == 32
+	.if \width != 64
 	mov w25, w25
 	.endif
 	mov x7, x25
@@ -549,7 +544,7 @@ Lx86_return_slow\@:
 Lx86_return_done\@:
 	add x9, x25, #(\width / 8)
 	add x9, x9, w23, uxth
-	.if \width == 32
+	.if \width != 64
 	mov w9, w9
 	.endif
 	str x9, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 4 * 8)]
@@ -619,9 +614,6 @@ jump_indirect_memory jump_indirect_32_m, 32, ldr, w
 jump_indirect_memory jump_indirect_m_cached, 64, ldr, x, 1
 jump_indirect_memory jump_indirect_32_m_cached, 32, ldr, w, 1
 
-.purgem jump_indirect_memory
-.purgem jump_indirect_register
-.purgem return_gadget
 
 .macro scalar_extend name, load, load_register, store, store_register
 gadget \name

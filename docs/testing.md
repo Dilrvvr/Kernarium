@@ -670,7 +670,8 @@ test device. A release is qualified with every row of the list except the
   as `PROGRAM DEVICE PORT`, listening on that loopback port itself; the USB-cable
   refusal is iproxy's and is not made for it). A test guest starts in English
   (`--device-language` names another), because the product starts a fresh guest
-  in the device's first language and the suite's UI selectors are English text.
+  in the application's first language and the suite's UI selectors are English
+  text.
   A Mac folder and a device folder merge into the release verdict. A row the
   device cannot take (lease, locked, too warm, a system alert, a camera that is
   not shared, a report store without free slots) is

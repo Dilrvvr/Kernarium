@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* The `_narrow` forms of the operands that are read or written in parts,
  * under an address size narrower than the mode's (16-bit addressing in
- * compatibility mode, the 67h prefix in long mode). Each part is truncated at
- * the address size on its own, so these differ from the ordinary forms; they
- * have a group of their own at the region's end, so that no other gadget
+ * compatibility mode, the 67h prefix in long mode), where each part is
+ * truncated at the address size on its own, and the 16-bit near branches.
+ * They have a group of their own at the region's end, so that no other gadget
  * moves.
  */
 
@@ -145,3 +145,52 @@ x87_environment_save state108, 28, 1, 1, _narrow
 .purgem extended_state_load_extent
 .purgem extended_state_extent
 .purgem narrow_image_bounds
+
+/* BT, BTS, BTR and BTC with a register bit offset, whose operand unit joins
+ * the address before the address size truncates it and the inline segment
+ * check sees it (bits.inc). */
+.irp operation, bt, bts, btr, btc
+bit_memory \operation, 16, ldrh, strh, w, r, 0, _unit
+bit_memory \operation, 32, ldr, str, w, r, 0, _unit
+bit_memory \operation, 64, ldr, str, x, r, 0, _unit
+.ifnc \operation,bt
+bit_memory \operation, 16, ldrh, strh, w, r, 1, _unit
+bit_memory \operation, 32, ldr, str, w, r, 1, _unit
+bit_memory \operation, 64, ldr, str, x, r, 1, _unit
+.endif
+.endr
+
+.purgem bit_memory
+.purgem bit_compute
+.purgem bit_update_carry
+
+/* The 16-bit near CALL, JMP and RET of compatibility mode. IP is what they
+ * push, pop and branch to; the builder truncates a direct target. */
+gadget call_16_positioned
+	call_direct 16, strh, w, 0, 1
+
+gadget call_16_positioned_linked
+	call_direct 16, strh, w, 1, 1
+
+call_indirect_register call_indirect_16_r, 16, ldrh, w, strh, w
+call_indirect_register call_indirect_16_r_cached, 16, ldrh, w, strh, w, 1
+call_indirect_memory call_indirect_16_m, 16, ldrh, w, strh, w
+call_indirect_memory call_indirect_16_m_cached, 16, ldrh, w, strh, w, 1
+return_gadget return_16, 16, ldrh, w
+return_gadget return_16_cached, 16, ldrh, w, 1
+jump_indirect_register jump_indirect_16_r, ldrh, w
+jump_indirect_register jump_indirect_16_r_cached, ldrh, w, 1
+jump_indirect_memory jump_indirect_16_m, 16, ldrh, w
+jump_indirect_memory jump_indirect_16_m_cached, 16, ldrh, w, 1
+
+.purgem call_indirect_memory
+.purgem call_indirect_register
+.purgem call_direct
+.purgem call_push_and_exit
+.purgem invalidate_stack_write
+.purgem jump_indirect_memory
+.purgem jump_indirect_register
+.purgem return_gadget
+.purgem follow_indirect_link
+.purgem follow_target_link
+.purgem follow_block_link

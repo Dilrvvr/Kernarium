@@ -1940,9 +1940,10 @@ void save_state(Space &space, CpuState &cpu) noexcept
  * it has; the guest restarts it with what remains. The backend gathers into a temporary and leaves the
  * state as it was before the instruction, so the host redoes the elements
  * in order up to the first that faults, as the gadget engine does, with the
- * backend's address arithmetic: segment base plus base plus displacement plus
- * the scaled, sign-extended index, wrapped to the address size. If no element faults
- * now, the state and the fault stay as the dispatch left them. */
+ * backend's address arithmetic: base plus displacement plus the scaled,
+ * sign-extended index, wrapped to the address size, then the segment base, and
+ * in compatibility mode wrapped at 4 GiB. If no element faults now, the state
+ * and the fault stay as the dispatch left them. */
 void complete_gather(CpuState &cpu, GuestAddressSpace &memory, ::uml::cpu::FaultInfo &fault) noexcept
 {
 	const auto decoded = decode(memory, cpu.rip, cpu.execution_mode);
@@ -1962,10 +1963,8 @@ void complete_gather(CpuState &cpu, GuestAddressSpace &memory, ::uml::cpu::Fault
 	std::uint64_t base = static_cast<std::uint64_t>(static_cast<std::int64_t>(operand.displacement));
 	if (operand.base != MemoryOperand::no_register)
 		base += cpu.registers[operand.base];
-	if (operand.segment == Segment::fs)
-		base += cpu.fs_base;
-	else if (operand.segment == Segment::gs)
-		base += cpu.gs_base;
+	const std::uint64_t segment_base = operand.segment == Segment::fs ? cpu.fs_base :
+		operand.segment == Segment::gs ? cpu.gs_base : 0;
 	unsigned shift = 0;
 	while ((1U << shift) < operand.scale)
 		++shift;
@@ -1987,6 +1986,9 @@ void complete_gather(CpuState &cpu, GuestAddressSpace &memory, ::uml::cpu::Fault
 		}
 		std::uint64_t address = base + (static_cast<std::uint64_t>(offset) << shift);
 		if (operand.address_32)
+			address = static_cast<std::uint32_t>(address);
+		address += segment_base;
+		if (cpu.execution_mode == ExecutionMode::compat32)
 			address = static_cast<std::uint32_t>(address);
 		std::array<std::byte, 8> value{};
 		if (!memory.read(address, std::span<std::byte>{value.data(), data})) {

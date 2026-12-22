@@ -1271,6 +1271,35 @@ UML_X86_DECLARE_LOCKED_BIT(bts)
 UML_X86_DECLARE_LOCKED_BIT(btr)
 UML_X86_DECLARE_LOCKED_BIT(btc)
 
+/* The 16-bit near branches of compatibility mode. */
+void uml_x86_64_gadget_call_16_positioned();
+void uml_x86_64_gadget_call_16_positioned_linked();
+void uml_x86_64_gadget_call_indirect_16_r();
+void uml_x86_64_gadget_call_indirect_16_r_cached();
+void uml_x86_64_gadget_call_indirect_16_m();
+void uml_x86_64_gadget_call_indirect_16_m_cached();
+void uml_x86_64_gadget_return_16();
+void uml_x86_64_gadget_return_16_cached();
+void uml_x86_64_gadget_jump_indirect_16_r();
+void uml_x86_64_gadget_jump_indirect_16_r_cached();
+void uml_x86_64_gadget_jump_indirect_16_m();
+void uml_x86_64_gadget_jump_indirect_16_m_cached();
+
+/* A register bit offset under a narrower address size than the mode's. */
+#define UML_X86_DECLARE_NARROW_BIT(operation, suffix) \
+	void uml_x86_64_gadget_##operation##_16_mr##suffix##_unit(); \
+	void uml_x86_64_gadget_##operation##_32_mr##suffix##_unit(); \
+	void uml_x86_64_gadget_##operation##_64_mr##suffix##_unit();
+
+UML_X86_DECLARE_NARROW_BIT(bt, )
+UML_X86_DECLARE_NARROW_BIT(bts, )
+UML_X86_DECLARE_NARROW_BIT(btr, )
+UML_X86_DECLARE_NARROW_BIT(btc, )
+UML_X86_DECLARE_NARROW_BIT(bts, _locked)
+UML_X86_DECLARE_NARROW_BIT(btr, _locked)
+UML_X86_DECLARE_NARROW_BIT(btc, _locked)
+#undef UML_X86_DECLARE_NARROW_BIT
+
 #define UML_X86_DECLARE_LOCKED_UNARY(operation) \
 	void uml_x86_64_gadget_##operation##_8_m_locked(); \
 	void uml_x86_64_gadget_##operation##_16_m_locked(); \

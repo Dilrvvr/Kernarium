@@ -3361,6 +3361,159 @@ void compat32_leave_pops_four_bytes()
 	}
 }
 
+/* A near CALL, JMP or RET with the operand-size prefix in compatibility mode
+ * takes IP: it moves two bytes on the stack, and EIP's upper half clears. */
+void compat32_near_branches_take_ip()
+{
+	using namespace uml::cpu::x86_64;
+	constexpr std::uint32_t high = 0x1234'0000;
+	constexpr std::uint32_t slot = high + 0x2000;
+	constexpr std::uint32_t top = high + 0x3000;
+	struct Case {
+		std::string_view name;
+		std::vector<std::uint8_t> code;
+		std::uint32_t rip;
+		std::uint32_t esp;
+		/* The word left below the old ESP, or 0 for none. */
+		std::uint16_t pushed;
+	};
+	const std::vector<Case> cases{
+		{"jmp rel8", {0x66, 0xeb, 0x10}, 0x0013, top, 0},
+		{"jmp rel16", {0x66, 0xe9, 0x00, 0x01}, 0x0104, top, 0},
+		{"jmp rel16 back", {0x66, 0xe9, 0xf0, 0xff}, 0xfff4, top, 0},
+		{"jmp bx", {0x66, 0xff, 0xe3}, 0xbeef, top, 0},
+		{"jmp word [m]", {0x66, 0xff, 0x25, 0x00, 0x20, 0x34, 0x12},
+			0x9abc, top, 0},
+		{"call rel16", {0x66, 0xe8, 0x00, 0x01}, 0x0104, top - 2, 0x0004},
+		{"call ax", {0x66, 0xff, 0xd0}, 0x5678, top - 2, 0x0003},
+		{"call word [m]", {0x66, 0xff, 0x15, 0x00, 0x20, 0x34, 0x12},
+			0x9abc, top - 2, 0x0007},
+		{"ret", {0x66, 0xc3}, 0x5678, top + 2, 0},
+		{"ret imm", {0x66, 0xc2, 0x04, 0x00}, 0x5678, top + 6, 0},
+	};
+	/* Again with SS based above zero, where the segment model moves the
+	 * stack itself. */
+	for (const bool segmented : {false, true})
+	for (const auto &test : cases) {
+		const std::uint32_t ss_base = segmented ? 0x1000 : 0;
+		TestMemory memory{high, 0x4000};
+		memory.fill(high, std::as_bytes(std::span{test.code}));
+		std::array<std::uint8_t, 16> around{};
+		around.fill(0xaa);
+		around[8] = 0x78;
+		around[9] = 0x56;
+		around[10] = 0x34;
+		around[11] = 0x12;
+		memory.fill(top - 8, std::as_bytes(std::span{around}));
+		memory.load(slot, {0xbc, 0x9a, 0xff, 0xff});
+		const auto block = require_built(
+			gadgets::build(memory, high, ExecutionMode::compat32, 1),
+			"a 16-bit near branch did not build");
+		CpuState cpu{};
+		cpu.execution_mode = ExecutionMode::compat32;
+		if (segmented) {
+			cpu.segment_selectors = {0x2b, 0x23, 0x6b, 0x2b, 0, 0};
+			cpu.tls_descriptors[1] = 0x00cf'f300'1000'ffffULL;
+			require(!enter_segments(cpu), "the based SS did not load");
+		}
+		cpu.rip = high;
+		cpu.gpr(Register::rax) = 0xabcd'5678U;
+		cpu.gpr(Register::rbx) = 0x1111'beefU;
+		cpu.gpr(Register::rsp) = top - ss_base;
+		gadgets::Executor stepper;
+		stepper.prepare(memory, 1, 1, 1);
+		const uml::cpu::InterruptToken interrupt{};
+		/* As the runtime runs each: a block, or the segment step. */
+		const auto result = segmented ?
+			gadgets::segment_step(cpu, memory, stepper, interrupt, 0,
+				1) :
+			gadgets::execute(block.program, cpu, memory, 1);
+		require(result.retired_instructions == 1 && cpu.rip == test.rip &&
+			cpu.gpr(Register::rsp) == test.esp - ss_base, test.name);
+		if (test.pushed == 0)
+			continue;
+		std::array<std::uint8_t, 4> below{};
+		require(memory.read(top - 4,
+				std::as_writable_bytes(std::span{below})) &&
+			below[0] == 0xaa && below[1] == 0xaa &&
+			below[2] == (test.pushed & 0xff) &&
+			below[3] == (test.pushed >> 8), test.name);
+	}
+
+	/* The forms that link to the next block, in a loop. */
+	TestMemory memory;
+	memory.load(0x100, {0xb9, 0x10, 0x00, 0x00, 0x00}); // mov ecx, 16
+	memory.load(0x105, {0x66, 0xe8, 0xf7, 0x00});       // call 0x200
+	memory.load(0x109, {0x49, 0x75, 0xf9});             // dec ecx; jnz 0x105
+	memory.load(0x10c, {0x66, 0xff, 0x25, 0x00, 0x08, 0x00, 0x00}); // jmp [0x800]
+	memory.load(0x150, {0xcd, 0x80});
+	memory.load(0x200, {0x40, 0x66, 0xff, 0xd3});       // inc eax; call bx
+	memory.load(0x204, {0x66, 0xff, 0xe2});             // jmp dx
+	memory.load(0x260, {0x66, 0xc3});                   // ret
+	memory.load(0x300, {0x66, 0xc2, 0x00, 0x00});       // ret 0
+	memory.load(0x800, {0x50, 0x01, 0xff, 0xff});
+	gadgets::Executor executor;
+	executor.prepare(memory, 1, 1, 1);
+	CpuState cpu{};
+	cpu.execution_mode = ExecutionMode::compat32;
+	cpu.rip = 0x100;
+	cpu.gpr(Register::rbx) = 0x5555'0260U;
+	cpu.gpr(Register::rdx) = 0x6666'0300U;
+	cpu.gpr(Register::rsp) = 0x3000;
+	gadgets::ExecuteResult result{};
+	for (int dispatch = 0; dispatch < 1000; ++dispatch) {
+		const auto selected = executor.select_program(memory, cpu.rip,
+			ExecutionMode::compat32);
+		require(selected.status == gadgets::BuildStatus::built &&
+			selected.program != nullptr, "a linked block did not build");
+		result = gadgets::execute(*selected.program, cpu, memory, executor,
+			64);
+		if (result.event != uml::cpu::EngineEvent::continued)
+			break;
+	}
+	require(result.event == uml::cpu::EngineEvent::system_call &&
+		cpu.rip == 0x152 && cpu.gpr(Register::rax) == 16 &&
+		cpu.gpr(Register::rcx) == 0 && cpu.gpr(Register::rsp) == 0x3000,
+		"a loop of 16-bit near branches went astray");
+}
+
+/* The alignment check of ENTER and LEAVE follows the operand size. */
+void compat32_16_bit_frames_check_two_bytes()
+{
+	using namespace uml::cpu::x86_64;
+	/* Each is aligned for two bytes and not for four. */
+	for (const bool enter : {true, false}) {
+		TestMemory memory;
+		if (enter)
+			memory.load(0, {0x66, 0xc8, 0x00, 0x00, 0x00, // enter 0, 0
+				0xcd, 0x80});
+		else
+			memory.load(0, {0x66, 0xc9, 0xcd, 0x80}); // leave
+		CpuState cpu{};
+		cpu.execution_mode = ExecutionMode::compat32;
+		cpu.rflags = 0x2 | (1ULL << 18U);
+		cpu.gpr(Register::rsp) = 0x802;
+		cpu.gpr(Register::rbp) = 0x902;
+		gadgets::Executor executor;
+		executor.prepare(memory);
+		gadgets::ExecuteResult result{};
+		for (int dispatch = 0; dispatch < 8; ++dispatch) {
+			const auto checked = gadgets::checked_exceptions(cpu);
+			const auto built = require_built(gadgets::build(memory,
+				cpu.rip, ExecutionMode::compat32, 64, {}, checked),
+				"a 16-bit frame instruction did not build");
+			result = gadgets::execute_checked(built.program, cpu, memory,
+				executor, 64, {}, false, checked);
+			if (result.event != uml::cpu::EngineEvent::continued)
+				break;
+		}
+		require(result.event == uml::cpu::EngineEvent::system_call &&
+			cpu.gpr(Register::rsp) == (enter ? 0x800U : 0x904U),
+			enter ? "16-bit ENTER under AC faulted" :
+				"16-bit LEAVE under AC faulted");
+	}
+}
+
 /* glibc's i386 futex wait rejects a positive syscall result with this exact
  * TEST EAX,EAX; JG sequence.  The kernel bridge stores syscall returns in the
  * 64-bit backing slot, so retain upper garbage here and prove that compat32
@@ -5483,6 +5636,26 @@ void decode_gather_register_aliases()
 			decoded.status == DecodeStatus::illegal_instruction;
 		require(shape.legal ? legal : illegal, shape.message);
 	}
+	/* The vector index is named by a SIB byte, which a register operand,
+	 * another r/m field and 16-bit addressing do not have. */
+	constexpr std::array<std::array<std::uint8_t, 6>, 3> unindexed{{
+		{0xc4, 0xe2, 0x69, 0x90, 0x00, 0x90},
+		{0xc4, 0xe2, 0x69, 0x90, 0xc1, 0x90},
+		{0x67, 0xc4, 0xe2, 0x69, 0x90, 0x04},
+	}};
+	for (const auto &bytes : unindexed)
+		for (const auto mode : {ExecutionMode::long64,
+			ExecutionMode::compat32}) {
+			/* In 64-bit code 0x67 keeps the SIB byte. */
+			if (bytes[0] == 0x67 && mode == ExecutionMode::long64)
+				continue;
+			TestMemory memory;
+			memory.load(0, {bytes[0], bytes[1], bytes[2], bytes[3],
+				bytes[4], bytes[5]});
+			require(decode(memory, 0, mode).status ==
+					DecodeStatus::illegal_instruction,
+				"a gather without a vector index decoded");
+		}
 }
 
 /* In 32-bit code C4 and C5 are LES and LDS unless the next byte's top two bits
@@ -13586,6 +13759,8 @@ int main(int argc, char **argv)
 	execute_lazy_zero_branches();
 	zero_conditional_moves_preserve_pending_flags();
 	compat32_leave_pops_four_bytes();
+	compat32_near_branches_take_ip();
+	compat32_16_bit_frames_check_two_bytes();
 	execute_compat32_test_greater_after_syscall();
 	execute_compat32_futex_result_validator();
 	shifts_overlay_lazy_arithmetic_flags();

@@ -191,6 +191,15 @@ struct Prefixes final {
 		OperandWidth::dword : OperandWidth::qword;
 }
 
+/* A near CALL, JMP or RET with the operand-size prefix in compatibility
+ * mode takes IP, a 16-bit instruction pointer. Long mode ignores the prefix
+ * on an Intel processor. The instruction says so in its destination's width. */
+[[nodiscard]] constexpr bool near_branch_16(
+	const Prefixes &prefixes) noexcept
+{
+	return prefixes.mode == ExecutionMode::compat32 && prefixes.operand_size;
+}
+
 [[nodiscard]] constexpr bool address_32(
 	const Prefixes &prefixes) noexcept
 {
@@ -708,6 +717,7 @@ private:
 		case 2:
 		case 4:
 			if (!rm_operand(modrm,
+				near_branch_16(prefixes_) ? OperandWidth::word :
 				prefixes_.mode == ExecutionMode::compat32 ?
 					OperandWidth::dword : OperandWidth::qword,
 				operand))
@@ -715,6 +725,8 @@ private:
 			instruction.operation = group == 2 ?
 				Operation::call_indirect : Operation::jump_indirect;
 			instruction.source = operand;
+			if (near_branch_16(prefixes_))
+				instruction.destination.width = OperandWidth::word;
 			return true;
 		case 3:
 		case 5: {
@@ -3125,10 +3137,14 @@ private:
 			instruction.operation = Operation::ret;
 			instruction.source = immediate_operand(
 				adjustment, OperandWidth::word);
+			if (near_branch_16(prefixes_))
+				instruction.destination.width = OperandWidth::word;
 			return true;
 		}
 		case 0xc3:
 			instruction.operation = Operation::ret;
+			if (near_branch_16(prefixes_))
+				instruction.destination.width = OperandWidth::word;
 			return true;
 		case 0xca: {
 			std::uint64_t adjustment{};
@@ -3261,9 +3277,12 @@ private:
 		case 0x9a:
 		case 0xea:
 			return decode_far_direct(instruction, opcode);
-		case 0xe8: return decode_relative(instruction, Operation::call, 4);
-		case 0xe9: return decode_relative(instruction, Operation::jump, 4);
-		case 0xeb: return decode_relative(instruction, Operation::jump, 1);
+		case 0xe8:
+			return decode_near_branch(instruction, Operation::call, 4);
+		case 0xe9:
+			return decode_near_branch(instruction, Operation::jump, 4);
+		case 0xeb:
+			return decode_near_branch(instruction, Operation::jump, 1);
 		case 0xe0:
 		case 0xe1:
 		case 0xe2:
@@ -3322,6 +3341,18 @@ private:
 		default:
 			return false;
 		}
+	}
+
+	/* A direct near CALL or JMP, whose 32-bit displacement is 16 bits in
+	 * the 16-bit form. */
+	[[nodiscard]] bool decode_near_branch(Instruction &instruction,
+		Operation operation, unsigned bytes)
+	{
+		if (!near_branch_16(prefixes_))
+			return decode_relative(instruction, operation, bytes);
+		instruction.destination.width = OperandWidth::word;
+		return decode_relative(instruction, operation,
+			bytes == 4 ? 2U : bytes);
 	}
 
 	ByteReader reader_;
