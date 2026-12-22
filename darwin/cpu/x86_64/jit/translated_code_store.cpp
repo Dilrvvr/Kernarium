@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "translated_code_store.hpp"
+#include "translated_code_files.hpp"
+
 #include <algorithm>
 #include <cstring>
 #include <mutex>
@@ -12,6 +14,8 @@ namespace {
 using namespace FEXCore::Context;
 constexpr auto segment_bytes = translated_unit_bytes;
 constexpr unsigned segments_per_shard = 15;
+/* With the files' index out of the store's memory. */
+constexpr unsigned segments_beside_files = 13;
 constexpr std::size_t shards_count = 64;
 constexpr std::size_t buckets_count = 1024;
 constexpr std::size_t candidates_count = 4;
@@ -119,11 +123,12 @@ bool proves(const Entry &entry, TranslatedCodeStore::Page page) noexcept
 
 struct TranslatedCodeStore::Impl {
 	std::array<Shard, shards_count> shards;
+	unsigned per_shard{segments_per_shard};
 
-	static unsigned segments(std::size_t shard) noexcept
+	unsigned segments(std::size_t shard) const noexcept
 	{
 		// The first shard gives one segment to the index and its owner.
-		return shard == 0 ? segments_per_shard - 1 : segments_per_shard;
+		return shard == 0 ? per_shard - 1 : per_shard;
 	}
 
 	void advance(Shard &shard, unsigned count, std::size_t request_bytes) noexcept
@@ -157,27 +162,37 @@ struct TranslatedCodeStore::Impl {
 	}
 };
 
-TranslatedCodeStore::TranslatedCodeStore() noexcept
+TranslatedCodeStore::TranslatedCodeStore(const TranslatedFilesConfig *files) noexcept
 {
 	constexpr auto owner_bytes = (sizeof(Impl) + segment_bytes - 1) / segment_bytes * segment_bytes;
 	static_assert(owner_bytes + (shards_count * segments_per_shard - 1) * segment_bytes <= translated_store_bytes);
-	auto *memory = ::mmap(nullptr, translated_store_bytes, PROT_READ | PROT_WRITE,
+	static_assert(owner_bytes + (shards_count * segments_beside_files - 1) * segment_bytes +
+		translated_files_index_bytes <= translated_store_bytes);
+	if (files != nullptr)
+		files_ = TranslatedCodeFiles::open(*files);
+	bytes_ = files_ ? translated_store_bytes - translated_files_index_bytes : translated_store_bytes;
+	auto *memory = ::mmap(nullptr, bytes_, PROT_READ | PROT_WRITE,
 		MAP_PRIVATE | MAP_ANON, -1, 0);
-	if (memory == MAP_FAILED)
+	if (memory == MAP_FAILED) {
+		files_.reset();
 		return;
+	}
 	impl_ = ::new (memory) Impl{};
+	if (files_)
+		impl_->per_shard = segments_beside_files;
 	auto *arena = static_cast<std::byte *>(memory) + owner_bytes;
 	for (std::size_t i = 0; i < shards_count; ++i) {
 		impl_->shards[i].arena = arena;
-		arena += Impl::segments(i) * segment_bytes;
+		arena += impl_->segments(i) * segment_bytes;
 	}
 }
 
 TranslatedCodeStore::~TranslatedCodeStore()
 {
+	files_.reset();
 	if (impl_ != nullptr) {
 		impl_->~Impl();
-		(void)::munmap(impl_, translated_store_bytes);
+		(void)::munmap(impl_, bytes_);
 	}
 }
 
@@ -187,6 +202,18 @@ bool TranslatedCodeStore::lookup(const StoreRequest &request, Page page, StoreCo
 	if (impl_ == nullptr)
 		return false;
 	const auto hash = prefix(request, page);
+	if (lookup_memory(hash, request, page, copy, unit, placement))
+		return true;
+	if (!files_ || !files_->lookup(hash, request, page, copy, unit))
+		return false;
+	/* No entry in memory: placed() has nothing to mark. */
+	placement = {hash, 0};
+	return true;
+}
+
+bool TranslatedCodeStore::lookup_memory(std::uint64_t hash, const StoreRequest &request, Page page,
+	StoreCopy &copy, StoredCode &unit, StorePlacement &placement) noexcept
+{
 	auto &shard = impl_->shards[hash % shards_count];
 	std::lock_guard lock{shard.mutex};
 	for (const auto &slot : shard.bucket(hash)) {
@@ -241,6 +268,16 @@ void TranslatedCodeStore::compiled(const StoreRequest &request, Page page,
 		return;
 
 	const auto hash = prefix(request, page);
+	if (insert(hash, request, bytes, emission) && files_)
+		files_->append(hash, request, bytes, emission);
+}
+
+/* Whether the translation was not in memory yet. */
+bool TranslatedCodeStore::insert(std::uint64_t hash, const StoreRequest &request,
+	std::span<const StoreByte> bytes, const StoreEmission &emission) noexcept
+{
+	const auto size = aligned_size(sizeof(Entry) + bytes.size_bytes() +
+		emission.Sites.size_bytes() + emission.Code.size_bytes());
 	const auto shard_number = hash % shards_count;
 	auto &shard = impl_->shards[shard_number];
 	std::lock_guard lock{shard.mutex};
@@ -255,14 +292,14 @@ void TranslatedCodeStore::compiled(const StoreRequest &request, Page page,
 		if (it->hash == hash && matches(entry->source, request) &&
 		    entry->shared_stubs == emission.SharedStubs &&
 		    std::ranges::equal(std::span{entry->bytes(), entry->observations}, bytes))
-			return;
+			return false;
 	}
 	if (size + shard.end[shard.head] > segment_bytes) {
-		impl_->advance(shard, Impl::segments(shard_number), size);
+		impl_->advance(shard, impl_->segments(shard_number), size);
 		free = std::ranges::find_if(bucket, [](const auto &slot) { return !slot.offset_plus_one; });
 	}
 	if (free == bucket.end())
-		return;
+		return true;
 
 	const auto offset = shard.head * segment_bytes + shard.end[shard.head];
 	auto *data = shard.arena + offset;
@@ -285,10 +322,13 @@ void TranslatedCodeStore::compiled(const StoreRequest &request, Page page,
 	std::memcpy(data, emission.Code.data(), emission.Code.size_bytes());
 	*free = {hash, static_cast<std::uint32_t>(offset + 1)};
 	shard.end[shard.head] += size;
+	return true;
 }
 
 void TranslatedCodeStore::placed(StorePlacement placement) noexcept
 {
+	if (placement.ticket == 0)
+		return;
 	auto &shard = impl_->shards[placement.hash % shards_count];
 	std::lock_guard lock{shard.mutex};
 	for (const auto &slot : shard.bucket(placement.hash)) {

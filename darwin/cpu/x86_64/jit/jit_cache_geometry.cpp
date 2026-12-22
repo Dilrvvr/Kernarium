@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "jit_cache_geometry.hpp"
+#include "translated_code_files.hpp"
 #include "translated_code_store.hpp"
 
 #include "cpu/jit_memory/executable_memory.hpp"
@@ -284,6 +285,7 @@ void JitCacheRegistry::retire_store() noexcept
 		UmlX86CodeStoreReferenceReport();
 #endif
 	store_.reset();
+	code_files_.reset();
 	store_attempted_ = false;
 	store_retiring_ = false;
 	if (bounded_mac_)
@@ -308,6 +310,12 @@ void JitCacheRegistry::release() noexcept
 		retire_store();
 }
 
+void JitCacheRegistry::set_code_files(std::unique_ptr<TranslatedFilesConfig> files) noexcept
+{
+	std::lock_guard lock{mutex_};
+	code_files_ = std::move(files);
+}
+
 TranslatedCodeStore *JitCacheRegistry::store() noexcept
 {
 	std::lock_guard lock{mutex_};
@@ -315,7 +323,9 @@ TranslatedCodeStore *JitCacheRegistry::store() noexcept
 		return nullptr;
 	if (!store_attempted_) {
 		store_attempted_ = true;
-		store_.reset(new (std::nothrow) TranslatedCodeStore{});
+		store_.reset(new (std::nothrow) TranslatedCodeStore{code_files_.get()});
+		/* The writer holds its own subkeys. */
+		code_files_.reset();
 		if (store_ && !store_->available())
 			store_.reset();
 	}

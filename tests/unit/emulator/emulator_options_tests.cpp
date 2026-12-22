@@ -806,6 +806,36 @@ void test_session_record_option()
 		"/tmp/rootfs.erofs").valid, "an empty session record was accepted");
 }
 
+void test_x86_code_cache_options()
+{
+	const char *absent[]{"uml-test"};
+	auto options = uml::emulator::prepare_emulator_options(1, absent,
+		"/tmp/rootfs.erofs");
+	require(options.x86_code_cache_path.empty() && options.x86_code_cache_key_fd == -1,
+		"a launch that names no code cache got one");
+	const char *named[]{"uml-test", "--x86-code-cache=/tmp/code cache",
+		"--x86-code-cache-key-fd=7", "ip=dhcp"};
+	options = uml::emulator::prepare_emulator_options(4, named,
+		"/tmp/rootfs.erofs");
+	require(options.valid && options.x86_code_cache_path == "/tmp/code cache" &&
+		options.x86_code_cache_key_fd == 7 && !contains(options, named[1]) &&
+		!contains(options, named[2]) && contains(options, "ip=dhcp"),
+		"the code cache was not consumed by the host");
+	for (const char *bad : {"--x86-code-cache=relative", "--x86-code-cache=",
+		"--x86-code-cache-key-fd=2", "--x86-code-cache-key-fd=3x"}) {
+		const char *arguments[]{"uml-test", "--x86-code-cache=/tmp/code",
+			"--x86-code-cache-key-fd=3", bad};
+		require(!uml::emulator::prepare_emulator_options(4, arguments,
+			"/tmp/rootfs.erofs").valid, "a bad code cache option was accepted");
+	}
+	for (const char *alone : {"--x86-code-cache=/tmp/code", "--x86-code-cache-key-fd=3"}) {
+		const char *arguments[]{"uml-test", alone};
+		require(!uml::emulator::prepare_emulator_options(2, arguments,
+			"/tmp/rootfs.erofs").valid,
+			"a folder without a key, or a key without a folder, was accepted");
+	}
+}
+
 void test_jit_tier_option()
 {
 	const char *absent[]{"uml-test"};
@@ -1340,6 +1370,7 @@ int main()
 		test_jit_tier_option();
 		test_guest_hibernation_option();
 		test_session_record_option();
+		test_x86_code_cache_options();
 		test_scalable_native_kernel_layout_geometry();
 		test_process_native_window_is_one_reservation();
 		test_native_guest_memory_trial_leaves_the_window_whole();

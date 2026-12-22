@@ -79,6 +79,12 @@ struct EmulatorOptions final {
 	/* --session-record=: the file the run records how its session ended in,
 	 * for the next launch (runtime/session_record.hpp). Empty keeps none. */
 	std::string session_record_path;
+	/* --x86-code-cache= and --x86-code-cache-key-fd=: a folder the x86-64
+	 * JIT keeps translations in across runs, and the descriptor its 32-byte
+	 * key is read from once. Both or neither; the key is never an argument,
+	 * a variable or a file. */
+	std::string x86_code_cache_path;
+	int x86_code_cache_key_fd{-1};
 	/* --aot, --aot=on|off|auto: ahead-of-time code for the Android image's
 	 * own libraries (cpu/arm64/aot). Auto, the default, is on in a build that
 	 * carries the component unless DARWIN_UML_AOT=0; on fails a launch whose

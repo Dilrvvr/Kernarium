@@ -28,6 +28,8 @@ constexpr std::string_view gadget_cache_budget_prefix{
 constexpr std::string_view guest_hibernation_prefix{"--guest-hibernation="};
 constexpr std::string_view memory_limit_prefix{"--memory-limit="};
 constexpr std::string_view session_record_prefix{"--session-record="};
+constexpr std::string_view x86_code_cache_prefix{"--x86-code-cache="};
+constexpr std::string_view x86_code_cache_key_prefix{"--x86-code-cache-key-fd="};
 namespace {
 
 [[nodiscard]] bool has_argument(
@@ -516,6 +518,28 @@ EmulatorOptions prepare_emulator_options(
 			}
 			continue;
 		}
+		if (argument.starts_with(x86_code_cache_prefix)) {
+			prepared.x86_code_cache_path =
+				argument.substr(x86_code_cache_prefix.size());
+			if (!prepared.x86_code_cache_path.starts_with('/')) {
+				prepared.valid = false;
+				return prepared;
+			}
+			continue;
+		}
+		if (argument.starts_with(x86_code_cache_key_prefix)) {
+			const std::string_view text{std::string_view{argument}.substr(
+				x86_code_cache_key_prefix.size())};
+			const auto *end = text.data() + text.size();
+			const auto parsed = std::from_chars(text.data(), end,
+				prepared.x86_code_cache_key_fd);
+			if (parsed.ec != std::errc{} || parsed.ptr != end ||
+			    prepared.x86_code_cache_key_fd < 3) {
+				prepared.valid = false;
+				return prepared;
+			}
+			continue;
+		}
 		if (argument.starts_with(guest_hibernation_prefix)) {
 			if (!parse_guest_hibernation(
 					argument.substr(guest_hibernation_prefix.size()),
@@ -554,6 +578,10 @@ EmulatorOptions prepare_emulator_options(
 			continue;
 		}
 		prepared.arguments.emplace_back(argument);
+	}
+	if (prepared.x86_code_cache_path.empty() != (prepared.x86_code_cache_key_fd < 0)) {
+		prepared.valid = false;
+		return prepared;
 	}
 	if (prepared.arguments.empty())
 		prepared.arguments.emplace_back("uml-darwin");

@@ -35,6 +35,7 @@
 #include <new>
 #include <optional>
 #include <algorithm>
+#include <array>
 #include <span>
 #include <string>
 #include <string_view>
@@ -58,6 +59,29 @@ extern "C" {
 namespace uml::emulator {
 
 namespace {
+
+/* --x86-code-cache=: the key comes over its descriptor once, so it is in no
+ * argument, variable or file. A run without it keeps no translations. */
+void keep_translated_code(std::string_view directory, int descriptor) noexcept
+{
+	std::array<std::uint8_t, 32> key{};
+	std::size_t filled{};
+	while (filled < key.size()) {
+		const auto got = ::read(descriptor, key.data() + filled, key.size() - filled);
+		if (got < 0 && errno == EINTR)
+			continue;
+		if (got <= 0)
+			break;
+		filled += static_cast<std::size_t>(got);
+	}
+	(void)::close(descriptor);
+	if (filled == key.size())
+		::uml::runtime::set_translated_code_files(directory, key);
+	else
+		std::fputs("Darwin UML: x86 code cache: no key; this run keeps none\n", stderr);
+	bzero(key.data(), key.size());
+	__asm__ volatile("" ::"r"(key.data()) : "memory");
+}
 
 /* A kernel without the console's "sync" command can only be asked for SysRq
  * 's', which reports that its writeback started, not that it finished. This
@@ -797,6 +821,9 @@ public:
 				prepared.jit_cache_budget, prepared.guest_cpus,
 				prepared.jit_executor_cache_budget))
 			return -UML_EMULATOR_RUNTIME_ERROR;
+		if (jit_run && !prepared.x86_code_cache_path.empty())
+			keep_translated_code(prepared.x86_code_cache_path,
+				prepared.x86_code_cache_key_fd);
 		/* Before any gadget executor exists, for the same reason; an
 		 * x86-64 address space starts on the gadget engine in a JIT run
 		 * too. The limit the launch states for a host that sets none comes

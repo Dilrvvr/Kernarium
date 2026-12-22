@@ -1,0 +1,1027 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "translated_code_files.hpp"
+
+#include "translated_code_files_format.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <bit>
+#include <cerrno>
+#include <condition_variable>
+#include <cstdio>
+#include <cstring>
+#include <ctime>
+#include <dirent.h>
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <mach-o/loader.h>
+#include <mutex>
+#include <new>
+#include <pthread.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <thread>
+#include <unistd.h>
+#include <vector>
+
+namespace uml::cpu::x86_64::jit {
+namespace {
+
+using namespace FEXCore::Context;
+using Clock = std::chrono::steady_clock;
+
+/* The index is 8 bytes a slot, written by the writer's thread alone and read
+ * without a lock. A slot holds the high bits of the hash, the segment's
+ * number from one and the entry's offset in eights. */
+constexpr std::size_t index_slots = translated_files_index_bytes / sizeof(std::uint64_t);
+constexpr std::uint64_t dead_slot = ~std::uint64_t{};
+/* A lookup reads at most this many slots and checks at most this many
+ * entries of its hash. */
+constexpr std::size_t probe_slots = 64;
+constexpr unsigned checked_candidates = 8;
+/* Files mapped at once, and so the most the folder keeps: many short runs
+ * leave many short files. */
+constexpr std::size_t maximum_segments = 2048;
+static_assert(maximum_segments < 4096);
+constexpr std::size_t maximum_kinds = 255;
+/* A writer this many buffers behind costs translations, not memory or a
+ * vCPU's time. */
+constexpr std::size_t maximum_queued = 4;
+constexpr std::size_t maximum_file_bytes = files::segment_bytes + files::maximum_rows * sizeof(files::Row);
+/* A temporary file this old has no writer. */
+constexpr std::time_t stale_seconds = 60;
+constexpr unsigned failures_to_stop = 3;
+
+/* The filter of translations seen before: 2^21 bits, started again once a
+ * quarter of them are set. */
+constexpr std::size_t filter_words = 32U * 1024U;
+constexpr std::size_t filter_bits = filter_words * 64;
+constexpr std::array<char, 8> filter_magic{'u', 'm', 'l', 'x', '8', '6', 's', 'f'};
+
+constexpr std::string_view segment_suffix{".seg"};
+constexpr std::string_view temporary_suffix{".tmp"};
+constexpr std::string_view filter_name{"/translated.seen"};
+
+constexpr std::size_t aligned(std::size_t bytes) noexcept
+{
+	return (bytes + 7U) & ~std::size_t{7};
+}
+
+constexpr std::uint64_t slot_tag(std::uint64_t value) noexcept
+{
+	return value >> 36U;
+}
+
+/* The UUID the linker gave the image this code is in: a build with another
+ * translator, helper frame or answer to the guest has another one. */
+std::optional<ImageIdentity> running_image() noexcept
+{
+	Dl_info info{};
+	if (::dladdr(reinterpret_cast<const void *>(&running_image), &info) == 0 || info.dli_fbase == nullptr)
+		return std::nullopt;
+	const auto *header = static_cast<const mach_header_64 *>(info.dli_fbase);
+	const auto *command = reinterpret_cast<const std::uint8_t *>(header + 1);
+	for (std::uint32_t i = 0; i < header->ncmds; ++i) {
+		load_command load;
+		std::memcpy(&load, command, sizeof(load));
+		if (load.cmd == LC_UUID) {
+			ImageIdentity result;
+			std::memcpy(result.data(), command + offsetof(uuid_command, uuid), result.size());
+			return result;
+		}
+		command += load.cmdsize;
+	}
+	return std::nullopt;
+}
+
+std::string random_name(std::string_view suffix)
+{
+	std::array<std::uint64_t, 2> random;
+	arc4random_buf(random.data(), sizeof(random));
+	std::array<char, 40> name;
+	std::snprintf(name.data(), name.size(), "/%016llx%016llx", static_cast<unsigned long long>(random[0]),
+		static_cast<unsigned long long>(random[1]));
+	return std::string{name.data()} + std::string{suffix};
+}
+
+bool put(int fd, const void *data, std::size_t size, off_t at) noexcept
+{
+	const auto *bytes = static_cast<const std::byte *>(data);
+	while (size != 0) {
+		const auto written = ::pwrite(fd, bytes, size, at);
+		if (written < 0 && errno == EINTR)
+			continue;
+		if (written <= 0)
+			return false;
+		bytes += written;
+		size -= static_cast<std::size_t>(written);
+		at += written;
+	}
+	return true;
+}
+
+bool get(int fd, void *data, std::size_t size, off_t at) noexcept
+{
+	auto *bytes = static_cast<std::byte *>(data);
+	while (size != 0) {
+		const auto read = ::pread(fd, bytes, size, at);
+		if (read < 0 && errno == EINTR)
+			continue;
+		if (read <= 0)
+			return false;
+		bytes += read;
+		size -= static_cast<std::size_t>(read);
+		at += read;
+	}
+	return true;
+}
+
+struct Descriptor {
+	int fd;
+	~Descriptor()
+	{
+		if (fd >= 0)
+			(void)::close(fd);
+	}
+};
+
+bool equal_tags(const void *first, const void *second) noexcept
+{
+	std::array<std::uint64_t, 2> a, b;
+	std::memcpy(a.data(), first, sizeof(a));
+	std::memcpy(b.data(), second, sizeof(b));
+	return ((a[0] ^ b[0]) | (a[1] ^ b[1])) == 0;
+}
+
+/* An entry in the caller's scratch, its parts within the entry's size. */
+struct Parsed {
+	files::Entry head;
+	std::span<const files::Run> runs;
+	const std::byte *sites;
+	std::uint8_t *code;
+	const std::uint8_t *values;
+};
+
+bool parse(std::byte *data, std::size_t size, Parsed &out) noexcept
+{
+	std::memcpy(&out.head, data, sizeof(out.head));
+	const std::size_t runs = out.head.runs_and_stubs & 0x7fU;
+	const std::size_t fixed = sizeof(files::Entry) + runs * sizeof(files::Run) +
+		std::size_t{out.head.sites} * sizeof(std::uint32_t) + std::size_t{out.head.code_size};
+	if (out.head.size != size || fixed > size)
+		return false;
+	out.runs = {reinterpret_cast<const files::Run *>(data + sizeof(files::Entry)), runs};
+	out.sites = data + sizeof(files::Entry) + runs * sizeof(files::Run);
+	out.code = reinterpret_cast<std::uint8_t *>(data + fixed - out.head.code_size);
+	out.values = reinterpret_cast<const std::uint8_t *>(data + fixed);
+	std::size_t values{};
+	for (const auto &run : out.runs) {
+		if (run.length > StorePageSize || run.offset > StorePageSize - run.length)
+			return false;
+		values += run.length;
+	}
+	return values <= size - fixed && values <= StorePageSize;
+}
+
+struct Segment {
+	const std::byte *base{};
+	std::size_t mapped{};
+	std::uint32_t entries_end{};
+	std::array<std::uint8_t, 16> id{};
+	std::array<std::uint8_t, files::header_kinds> kind{}; /* the index's numbers */
+	std::uint32_t kinds{};
+	std::string path;
+	std::atomic_uint64_t served{}; /* the hit that last served it, or none */
+	std::uint64_t marked{};        /* the one its file's time says; writer only */
+
+	~Segment()
+	{
+		if (base != nullptr)
+			(void)::munmap(const_cast<std::byte *>(base), mapped);
+	}
+};
+
+/* A segment being filled: its bytes and, past them, its rows. Entries below
+ * `end` no longer change, except that the writer's thread tags them. */
+struct Pending {
+	static constexpr std::size_t bytes = maximum_file_bytes;
+
+	std::byte *memory{};
+	std::size_t end{files::header_bytes};
+	std::uint32_t count{};
+	std::uint32_t tagged{};     /* writer only, as are the three below */
+	std::size_t written{};      /* the end its file holds */
+	std::size_t file_bytes{};
+	std::string path;
+	files::Header header{};
+
+	static std::unique_ptr<Pending> make() noexcept
+	{
+		std::unique_ptr<Pending> result{new (std::nothrow) Pending};
+		if (!result)
+			return nullptr;
+		auto *memory = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+		if (memory == MAP_FAILED)
+			return nullptr;
+		result->memory = static_cast<std::byte *>(memory);
+		return result;
+	}
+
+	files::Row *rows() noexcept
+	{
+		return reinterpret_cast<files::Row *>(memory + files::segment_bytes);
+	}
+
+	~Pending()
+	{
+		if (memory != nullptr)
+			(void)::munmap(memory, bytes);
+	}
+};
+
+struct Found {
+	std::int64_t time;
+	std::size_t size;
+	std::string path;
+};
+
+std::uint64_t piece(const files::Kind &kind, std::uint64_t rip, std::span<const StoreByte> bytes) noexcept
+{
+	std::uint64_t hash = 14695981039346656037ULL;
+	const auto mix = [&hash](std::uint64_t word) { hash = (hash ^ word) * 0x100000001b3ULL; };
+	mix(kind.mode);
+	for (const auto word : kind.config.Words)
+		mix(word);
+	mix(rip % StorePageSize);
+	for (const auto byte : bytes)
+		mix(std::uint64_t{byte.Offset} << 8U | byte.Value);
+	hash ^= hash >> 32U;
+	hash *= 0xd6e8feb86659fd93ULL;
+	return hash ^ (hash >> 32U);
+}
+
+} // namespace
+
+TranslatedFilesConfig::~TranslatedFilesConfig()
+{
+	bzero(key.data(), key.size());
+	__asm__ volatile("" ::"r"(key.data()) : "memory");
+}
+
+struct TranslatedCodeFiles::Impl {
+	const std::string directory;
+	const std::size_t limit;
+	const std::chrono::milliseconds interval;
+	const ImageIdentity image;
+	const files::Keys keys;
+
+	std::atomic_uint64_t *index{};
+	std::array<std::unique_ptr<Segment>, maximum_segments> segments;
+	std::atomic_size_t segment_count{};
+	std::array<files::Kind, maximum_kinds> kinds{};
+	std::atomic_uint32_t kind_count{};
+
+	std::mutex mutex;
+	std::condition_variable wake, done;
+	std::unique_ptr<Pending> filling;
+	std::array<std::unique_ptr<Pending>, maximum_queued> queue;
+	std::size_t queued{};
+	std::uint64_t flush_requested{}, flush_done{};
+	bool stop{}, opened{};
+
+	std::atomic_bool scanned{}, closed{};
+	std::atomic_uint64_t disk_bytes{};
+	std::atomic_uint64_t entries{}, removed{}, hits{}, misses{}, mismatched{}, damaged{},
+		appended{}, refused{}, known_count{}, dropped{};
+	std::array<std::atomic_uint64_t, filter_words> filter{};
+	std::atomic_bool filter_dirty{};
+	unsigned failures{};
+	std::thread writer;
+
+	Impl(const TranslatedFilesConfig &config, const ImageIdentity &identity)
+		: directory{config.directory}, limit{config.limit_bytes}, interval{config.flush_interval},
+		  image{identity}, keys{config.key, identity}
+	{
+		auto *memory = ::mmap(nullptr, translated_files_index_bytes, PROT_READ | PROT_WRITE,
+			MAP_PRIVATE | MAP_ANON, -1, 0);
+		if (memory != MAP_FAILED)
+			index = static_cast<std::atomic_uint64_t *>(memory);
+	}
+
+	~Impl()
+	{
+		if (index != nullptr)
+			(void)::munmap(index, translated_files_index_bytes);
+	}
+
+	[[nodiscard]] bool header_valid(const files::Header &header, std::size_t size) const noexcept
+	{
+		return header.magic == files::magic && header.version == files::format_version &&
+			header.image == image && header.kinds <= files::header_kinds &&
+			header.entries <= files::maximum_rows && header.index_offset >= files::header_bytes &&
+			header.index_offset <= files::segment_bytes && header.index_offset % 8 == 0 &&
+			size == header.index_offset + std::size_t{header.entries} * sizeof(files::Row);
+	}
+
+	/* The open file at `path` and its header, or nothing for a file that is
+	 * not one of this build's segments. */
+	[[nodiscard]] bool read_header(const char *path, Descriptor &file, files::Header &header,
+		std::size_t &size) const noexcept
+	{
+		file.fd = ::open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+		struct stat status{};
+		if (file.fd < 0 || ::fstat(file.fd, &status) != 0 || !S_ISREG(status.st_mode) ||
+		    status.st_size < static_cast<off_t>(files::header_bytes) ||
+		    status.st_size > static_cast<off_t>(maximum_file_bytes))
+			return false;
+		size = static_cast<std::size_t>(status.st_size);
+		return get(file.fd, &header, sizeof(header), 0) && header_valid(header, size);
+	}
+
+	void remove(const std::string &path) noexcept
+	{
+		if (::unlink(path.c_str()) == 0)
+			removed.fetch_add(1, std::memory_order_relaxed);
+	}
+
+	/* Takes out what no run will use and what served least recently, then
+	 * indexes the rest, the most recently served first. */
+	void open_all()
+	{
+		std::vector<Found> found;
+		if (auto *stream = ::opendir(directory.c_str())) {
+			const auto now = std::time(nullptr);
+			auto header = std::make_unique<files::Header>();
+			while (const auto *row = ::readdir(stream)) {
+				const std::string_view name{row->d_name};
+				const bool temporary = name.ends_with(temporary_suffix);
+				if (!temporary && !name.ends_with(segment_suffix))
+					continue;
+				const auto path = directory + "/" + std::string{name};
+				struct stat status{};
+				if (::lstat(path.c_str(), &status) != 0 || !S_ISREG(status.st_mode))
+					continue;
+				if (temporary) {
+					if (now - status.st_mtimespec.tv_sec > stale_seconds)
+						remove(path);
+					continue;
+				}
+				Descriptor file{-1};
+				std::size_t size{};
+				if (!read_header(path.c_str(), file, *header, size)) {
+					remove(path);
+					continue;
+				}
+				found.push_back({status.st_mtimespec.tv_sec * 1'000'000'000LL +
+					status.st_mtimespec.tv_nsec, size, path});
+			}
+			(void)::closedir(stream);
+		}
+		std::ranges::sort(found, std::ranges::greater{}, &Found::time);
+		std::uint64_t total{};
+		std::size_t kept{};
+		while (kept < found.size() && kept < maximum_segments / 8 * 7 &&
+		       total + found[kept].size <= limit / 8 * 7)
+			total += found[kept++].size;
+		for (auto i = kept; i < found.size(); ++i)
+			remove(found[i].path);
+		found.resize(kept);
+		disk_bytes.store(total, std::memory_order_relaxed);
+		scanned.store(true, std::memory_order_release);
+		load_filter();
+		for (const auto &file : found) {
+			{
+				std::lock_guard lock{mutex};
+				if (stop)
+					return;
+			}
+			load(file);
+		}
+	}
+
+	void load(const Found &found)
+	{
+		Descriptor file{-1};
+		auto header = std::make_unique<files::Header>();
+		std::size_t size{};
+		const auto refuse = [&] {
+			remove(found.path);
+			disk_bytes.fetch_sub(found.size, std::memory_order_relaxed);
+		};
+		if (!read_header(found.path.c_str(), file, *header, size) || size != found.size) {
+			refuse();
+			return;
+		}
+		std::vector<files::Row> rows(header->entries);
+		std::array<std::uint8_t, 16> expected;
+		if (!get(file.fd, rows.data(), rows.size() * sizeof(files::Row), header->index_offset)) {
+			refuse();
+			return;
+		}
+		keys.header_tag(*header, rows, expected);
+		if (!equal_tags(expected.data(), header->tag.data())) {
+			refuse();
+			return;
+		}
+		auto *mapped = ::mmap(nullptr, size, PROT_READ, MAP_PRIVATE | MAP_FILE, file.fd, 0);
+		if (mapped == MAP_FAILED)
+			return;
+		/* A first start's translations are read ahead of its asking. */
+		(void)::madvise(mapped, size, MADV_WILLNEED);
+		publish(mapped, size, *header, rows, found.path);
+	}
+
+	/* Owns the mapping from here. Entries are reachable once their slot is
+	 * stored, after everything a lookup reads through it. */
+	void publish(void *mapped, std::size_t size, const files::Header &header,
+		std::span<const files::Row> rows, const std::string &path)
+	{
+		std::unique_ptr<Segment> segment{new (std::nothrow) Segment};
+		const auto number = segment_count.load(std::memory_order_relaxed);
+		if (!segment || number == maximum_segments ||
+		    entries.load(std::memory_order_relaxed) + rows.size() > index_slots / 10 * 7) {
+			(void)::munmap(mapped, size);
+			return;
+		}
+		segment->base = static_cast<const std::byte *>(mapped);
+		segment->mapped = size;
+		segment->entries_end = header.index_offset;
+		segment->id = header.segment;
+		segment->kinds = header.kinds;
+		segment->path = path;
+		auto count = kind_count.load(std::memory_order_relaxed);
+		for (std::size_t i = 0; i < header.kinds; ++i) {
+			const auto known = static_cast<std::size_t>(std::ranges::find(kinds.begin(),
+				kinds.begin() + count, header.kind[i]) - kinds.begin());
+			if (known == count && count < maximum_kinds)
+				kinds[count++] = header.kind[i];
+			segment->kind[i] = static_cast<std::uint8_t>(known < count ? known : maximum_kinds);
+		}
+		kind_count.store(count, std::memory_order_release);
+		segments[number] = std::move(segment);
+		segment_count.store(number + 1, std::memory_order_relaxed);
+		const auto name = static_cast<std::uint64_t>(number + 1) << 24U;
+		for (const auto &row : rows) {
+			if (row.offset < files::header_bytes || row.offset % 8 != 0 ||
+			    std::uint64_t{row.offset} + sizeof(files::Entry) > header.index_offset) {
+				damaged.fetch_add(1, std::memory_order_relaxed);
+				continue;
+			}
+			const auto value = slot_tag(row.hash) << 36U | name | row.offset / 8;
+			for (std::size_t n = 0; n < probe_slots; ++n) {
+				auto &place = index[(row.hash + n) % index_slots];
+				if (place.load(std::memory_order_relaxed) != 0)
+					continue;
+				place.store(value, std::memory_order_release);
+				entries.fetch_add(1, std::memory_order_relaxed);
+				break;
+			}
+		}
+	}
+
+	[[nodiscard]] const files::Kind *kind_of(const Segment &segment, std::uint8_t local) const noexcept
+	{
+		if (local >= segment.kinds)
+			return nullptr;
+		const auto number = segment.kind[local];
+		return number < kind_count.load(std::memory_order_acquire) ? &kinds[number] : nullptr;
+	}
+
+	bool lookup(std::uint64_t hash, const StoreRequest &request, TranslatedCodeFiles::Page page,
+		StoreCopy &copy, StoredCode &unit) noexcept
+	{
+		auto *scratch = copy.bytes.data();
+		unsigned candidates{};
+		for (std::size_t n = 0; n < probe_slots; ++n) {
+			auto &place = index[(hash + n) % index_slots];
+			const auto slot = place.load(std::memory_order_acquire);
+			if (slot == 0)
+				break;
+			if (slot == dead_slot || slot_tag(slot) != slot_tag(hash))
+				continue;
+			if (candidates++ == checked_candidates)
+				break;
+			auto &segment = *segments[((slot >> 24U) & 0xfffU) - 1];
+			const auto offset = static_cast<std::size_t>(slot & 0xffffffU) * 8;
+			const auto damage = [&] {
+				damaged.fetch_add(1, std::memory_order_relaxed);
+				place.store(dead_slot, std::memory_order_relaxed);
+			};
+			std::uint32_t size{};
+			if (offset < files::header_bytes || offset + sizeof(files::Entry) > segment.entries_end) {
+				damage();
+				continue;
+			}
+			std::memcpy(&size, segment.base + offset + offsetof(files::Entry, size), sizeof(size));
+			if (size < sizeof(files::Entry) || size > copy.bytes.size() ||
+			    size > segment.entries_end - offset) {
+				damage();
+				continue;
+			}
+			/* Everything below reads the private copy alone. */
+			std::memcpy(scratch, segment.base + offset, size);
+			Parsed entry;
+			if (!parse(scratch, size, entry)) {
+				damage();
+				continue;
+			}
+			const auto *kind = kind_of(segment, entry.head.kind);
+			bool equal = kind != nullptr && *kind == files::Kind{request.mode, request.config} &&
+				entry.head.rip % StorePageSize == request.rip % StorePageSize;
+			std::size_t observed{};
+			for (const auto &run : entry.runs) {
+				if (!equal)
+					break;
+				for (std::size_t i = 0; i < run.length && observed < copy.observed.size(); ++i) {
+					const auto value = entry.values[observed];
+					equal &= __atomic_load_n(page.data() + run.offset + i, __ATOMIC_RELAXED) == value;
+					copy.observed[observed++] = {static_cast<std::uint16_t>(run.offset + i), value};
+				}
+			}
+			if (!equal) {
+				mismatched.fetch_add(1, std::memory_order_relaxed);
+				continue;
+			}
+			std::array<std::uint8_t, 16> expected;
+			keys.entry_tag(segment.id, static_cast<std::uint32_t>(offset),
+				{reinterpret_cast<const std::uint8_t *>(scratch) + 16, size - 16U}, expected);
+			if (!equal_tags(expected.data(), scratch) || entry.head.sites > copy.sites.size()) {
+				damage();
+				continue;
+			}
+			bool placeable = true;
+			for (std::size_t i = 0; i < entry.head.sites; ++i) {
+				std::uint32_t site;
+				std::memcpy(&site, entry.sites + i * sizeof(site), sizeof(site));
+				copy.sites[i] = {.Offset = (site & 0xffffU) * 4,
+					.Kind = static_cast<StoreSiteKind>((site >> 16U) & 7U),
+					.Register = static_cast<std::uint8_t>((site >> 19U) & 31U)};
+				placeable &= copy.sites[i].Offset < entry.head.code_size &&
+					copy.sites[i].Kind <= StoreSiteKind::BudgetStub;
+			}
+			if (!placeable) {
+				damage();
+				continue;
+			}
+			unit = {
+				.SourceRIP = entry.head.rip,
+				.EntryOffset = entry.head.entry_offset,
+				.SharedStubs = (entry.head.runs_and_stubs & 0x80U) != 0,
+				.Bytes = {copy.observed.data(), observed},
+				.Sites = {copy.sites.data(), entry.head.sites},
+				.Code = {entry.code, entry.head.code_size},
+			};
+			segment.served.store(hits.fetch_add(1, std::memory_order_relaxed) + 1,
+				std::memory_order_relaxed);
+			return true;
+		}
+		misses.fetch_add(1, std::memory_order_relaxed);
+		return false;
+	}
+
+	/* Whether a file already holds this translation. It only saves writing
+	 * it again, so the mapping is compared as it is. */
+	[[nodiscard]] bool known(std::uint64_t hash, const files::Kind &kind, std::uint64_t rip,
+		std::span<const files::Run> runs, std::span<const std::uint8_t> values, bool stubs) const noexcept
+	{
+		for (std::size_t n = 0; n < probe_slots; ++n) {
+			const auto slot = index[(hash + n) % index_slots].load(std::memory_order_acquire);
+			if (slot == 0)
+				return false;
+			if (slot == dead_slot || slot_tag(slot) != slot_tag(hash))
+				continue;
+			const auto &segment = *segments[((slot >> 24U) & 0xfffU) - 1];
+			const auto offset = static_cast<std::size_t>(slot & 0xffffffU) * 8;
+			files::Entry head;
+			if (offset + sizeof(head) > segment.entries_end)
+				continue;
+			std::memcpy(&head, segment.base + offset, sizeof(head));
+			const auto tail = sizeof(head) + runs.size_bytes() +
+				std::size_t{head.sites} * sizeof(std::uint32_t) + std::size_t{head.code_size};
+			const auto *other = kind_of(segment, head.kind);
+			if (other != nullptr && *other == kind && head.rip % StorePageSize == rip % StorePageSize &&
+			    head.runs_and_stubs == (runs.size() | (stubs ? 0x80U : 0U)) &&
+			    offset + tail + values.size() <= segment.entries_end &&
+			    std::memcmp(segment.base + offset + sizeof(head), runs.data(), runs.size_bytes()) == 0 &&
+			    std::memcmp(segment.base + offset + tail, values.data(), values.size()) == 0)
+				return true;
+		}
+		return false;
+	}
+
+	bool seen_before(std::uint64_t identity) noexcept
+	{
+		bool seen = true;
+		for (const auto bit : {identity % filter_bits, (identity >> 32U) % filter_bits}) {
+			const auto mask = std::uint64_t{1} << (bit % 64);
+			if ((filter[bit / 64].fetch_or(mask, std::memory_order_relaxed) & mask) == 0) {
+				seen = false;
+				filter_dirty.store(true, std::memory_order_relaxed);
+			}
+		}
+		return seen;
+	}
+
+	void append(std::uint64_t hash, const StoreRequest &request, std::span<const StoreByte> bytes,
+		const StoreEmission &emission) noexcept
+	{
+		if (closed.load(std::memory_order_relaxed)) {
+			dropped.fetch_add(1, std::memory_order_relaxed);
+			return;
+		}
+		if (bytes.size() > StorePageSize || emission.Code.empty() ||
+		    emission.Code.size() > translated_unit_bytes ||
+		    emission.Sites.size() > std::tuple_size_v<decltype(StoreCopy::sites)>)
+			return;
+		/* A site the packed form cannot hold keeps the translation out. */
+		for (const auto &site : emission.Sites)
+			if (site.Offset % 4 != 0 || site.Offset / 4 > 0xffffU || site.Offset >= emission.Code.size() ||
+			    site.Kind > StoreSiteKind::BudgetStub || site.Register > 31 || site.Reserved != 0)
+				return;
+		std::array<files::Run, files::maximum_runs> runs;
+		std::array<std::uint8_t, StorePageSize> values;
+		std::size_t count{};
+		for (std::size_t i = 0; i < bytes.size(); ++i) {
+			if (bytes[i].Offset >= StorePageSize)
+				return;
+			values[i] = bytes[i].Value;
+			if (count != 0 && runs[count - 1].offset + runs[count - 1].length == bytes[i].Offset) {
+				++runs[count - 1].length;
+				continue;
+			}
+			if (count == runs.size())
+				return;
+			runs[count++] = {bytes[i].Offset, 1};
+		}
+		const auto size = aligned(sizeof(files::Entry) + count * sizeof(files::Run) +
+			emission.Sites.size() * sizeof(std::uint32_t) + emission.Code.size() + bytes.size());
+		if (size > translated_unit_bytes)
+			return;
+		const files::Kind kind{request.mode, request.config};
+		if (known(hash, kind, request.rip, {runs.data(), count}, {values.data(), bytes.size()},
+			    emission.SharedStubs)) {
+			known_count.fetch_add(1, std::memory_order_relaxed);
+			return;
+		}
+		/* Everything until the files are half full; after that only what
+		 * was translated before. */
+		if (scanned.load(std::memory_order_acquire) && disk_bytes.load(std::memory_order_relaxed) >= limit / 2 &&
+		    !seen_before(piece(kind, request.rip, bytes))) {
+			refused.fetch_add(1, std::memory_order_relaxed);
+			return;
+		}
+
+		std::lock_guard lock{mutex};
+		auto *pending = filling.get();
+		const auto local = [&] {
+			return static_cast<std::uint32_t>(std::ranges::find(pending->header.kind.begin(),
+				pending->header.kind.begin() + pending->header.kinds, kind) -
+				pending->header.kind.begin());
+		};
+		auto number = pending ? local() : 0U;
+		if (!pending || pending->end + size > files::segment_bytes ||
+		    pending->count == files::maximum_rows || number == files::header_kinds) {
+			if (pending) {
+				if (queued == maximum_queued) {
+					dropped.fetch_add(1, std::memory_order_relaxed);
+					return;
+				}
+				queue[queued++] = std::move(filling);
+				wake.notify_all();
+			}
+			filling = Pending::make();
+			pending = filling.get();
+			if (!pending) {
+				dropped.fetch_add(1, std::memory_order_relaxed);
+				return;
+			}
+			number = 0;
+		}
+		if (number == pending->header.kinds)
+			pending->header.kind[pending->header.kinds++] = kind;
+
+		auto *data = pending->memory + pending->end;
+		const files::Entry head{.tag = {}, .rip = request.rip,
+			.size = static_cast<std::uint32_t>(size),
+			.code_size = static_cast<std::uint32_t>(emission.Code.size()),
+			.entry_offset = emission.EntryOffset,
+			.sites = static_cast<std::uint16_t>(emission.Sites.size()),
+			.kind = static_cast<std::uint8_t>(number),
+			.runs_and_stubs = static_cast<std::uint8_t>(count | (emission.SharedStubs ? 0x80U : 0U))};
+		std::memcpy(data, &head, sizeof(head));
+		data += sizeof(head);
+		std::memcpy(data, runs.data(), count * sizeof(files::Run));
+		data += count * sizeof(files::Run);
+		for (const auto &site : emission.Sites) {
+			const std::uint32_t packed = site.Offset / 4 | static_cast<std::uint32_t>(site.Kind) << 16U |
+				static_cast<std::uint32_t>(site.Register) << 19U;
+			std::memcpy(data, &packed, sizeof(packed));
+			data += sizeof(packed);
+		}
+		std::memcpy(data, emission.Code.data(), emission.Code.size());
+		data += emission.Code.size();
+		std::memcpy(data, values.data(), bytes.size());
+		pending->rows()[pending->count++] = {hash, static_cast<std::uint32_t>(pending->end),
+			static_cast<std::uint32_t>(size)};
+		pending->end += size;
+		appended.fetch_add(1, std::memory_order_relaxed);
+	}
+
+	/* Writes what `pending` holds to its file, whole, under a temporary name
+	 * that is then renamed; `map` indexes it too. */
+	void seal(Pending &pending, bool map)
+	{
+		auto header = std::make_unique<files::Header>();
+		std::uint32_t count;
+		std::size_t end;
+		{
+			std::lock_guard lock{mutex};
+			count = pending.count;
+			end = pending.end;
+			*header = pending.header;
+		}
+		if (count == 0 || closed.load(std::memory_order_relaxed) || (!map && end == pending.written))
+			return;
+		if (pending.path.empty()) {
+			arc4random_buf(pending.header.segment.data(), pending.header.segment.size());
+			header->segment = pending.header.segment;
+			pending.path = directory + random_name(segment_suffix);
+		}
+		const std::span<const files::Row> rows{pending.rows(), count};
+		for (; pending.tagged < count; ++pending.tagged) {
+			const auto &row = rows[pending.tagged];
+			auto *entry = reinterpret_cast<std::uint8_t *>(pending.memory + row.offset);
+			keys.entry_tag(header->segment, row.offset, {entry + 16, row.size - 16U},
+				std::span<std::uint8_t, 16>{entry, 16});
+		}
+		header->magic = files::magic;
+		header->version = files::format_version;
+		header->entries = count;
+		header->index_offset = static_cast<std::uint32_t>(end);
+		header->image = image;
+		keys.header_tag(*header, rows, header->tag);
+		const auto size = end + rows.size_bytes();
+		/* Writing stops at the limit; the next open makes room. */
+		if (disk_bytes.load(std::memory_order_relaxed) - pending.file_bytes + size > limit) {
+			closed.store(true, std::memory_order_relaxed);
+			return;
+		}
+
+		const auto temporary = pending.path + std::string{temporary_suffix};
+		void *mapped = MAP_FAILED;
+		bool written{};
+		{
+			const Descriptor file{::open(temporary.c_str(),
+				O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600)};
+			written = file.fd >= 0 && put(file.fd, header.get(), sizeof(files::Header), 0) &&
+				put(file.fd, pending.memory + files::header_bytes, end - files::header_bytes,
+					files::header_bytes) &&
+				put(file.fd, rows.data(), rows.size_bytes(), static_cast<off_t>(end));
+			if (written && map)
+				mapped = ::mmap(nullptr, size, PROT_READ, MAP_PRIVATE | MAP_FILE, file.fd, 0);
+		}
+		if (!written || ::rename(temporary.c_str(), pending.path.c_str()) != 0) {
+			(void)::unlink(temporary.c_str());
+			if (mapped != MAP_FAILED)
+				(void)::munmap(mapped, size);
+			/* A full or read-only disk: stop trying. */
+			if (++failures >= failures_to_stop)
+				closed.store(true, std::memory_order_relaxed);
+			dropped.fetch_add(map ? count : 0, std::memory_order_relaxed);
+			return;
+		}
+		failures = 0;
+		disk_bytes.fetch_add(size - pending.file_bytes, std::memory_order_relaxed);
+		pending.file_bytes = size;
+		pending.written = end;
+		if (mapped != MAP_FAILED)
+			publish(mapped, size, *header, rows, pending.path);
+	}
+
+	/* A file's time says when it last served, not first: what served at the
+	 * start of a run and again later is the more recent. Those that served
+	 * since the last look get times in the order of their last service. */
+	void touch_served() noexcept
+	{
+		const auto count = segment_count.load(std::memory_order_relaxed);
+		std::array<std::pair<std::uint64_t, std::size_t>, maximum_segments> due;
+		std::size_t found{};
+		for (std::size_t i = 0; i < count; ++i) {
+			auto &segment = *segments[i];
+			const auto served = segment.served.load(std::memory_order_relaxed);
+			if (served != segment.marked) {
+				segment.marked = served;
+				due[found++] = {served, i};
+			}
+		}
+		std::sort(due.begin(), due.begin() + found);
+		timespec now{};
+		(void)::clock_gettime(CLOCK_REALTIME, &now);
+		for (std::size_t i = 0; i < found; ++i) {
+			/* A microsecond apart, so that no two are equal. */
+			const auto nanoseconds = now.tv_nsec + static_cast<long>(i) * 1000;
+			const std::array<timespec, 2> times{{{0, UTIME_OMIT},
+				{now.tv_sec + nanoseconds / 1'000'000'000, nanoseconds % 1'000'000'000}}};
+			(void)::utimensat(AT_FDCWD, segments[due[i].second]->path.c_str(), times.data(),
+				AT_SYMLINK_NOFOLLOW);
+		}
+	}
+
+	/* The filter only decides what is written, so it carries no tag. */
+	void load_filter()
+	{
+		const auto path = directory + std::string{filter_name};
+		const Descriptor file{::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW)};
+		struct stat status{};
+		constexpr auto bytes = filter_words * sizeof(std::uint64_t);
+		std::array<char, 8> found;
+		if (file.fd < 0 || ::fstat(file.fd, &status) != 0 || !S_ISREG(status.st_mode) ||
+		    status.st_size != static_cast<off_t>(found.size() + bytes) ||
+		    !get(file.fd, found.data(), found.size(), 0) || found != filter_magic)
+			return;
+		std::vector<std::uint64_t> words(filter_words);
+		if (!get(file.fd, words.data(), bytes, found.size()))
+			return;
+		std::size_t set{};
+		for (const auto word : words)
+			set += static_cast<std::size_t>(std::popcount(word));
+		if (set > filter_bits / 4)
+			return;
+		for (std::size_t i = 0; i < filter_words; ++i)
+			filter[i].fetch_or(words[i], std::memory_order_relaxed);
+	}
+
+	void save_filter()
+	{
+		if (!filter_dirty.exchange(false, std::memory_order_relaxed))
+			return;
+		std::vector<std::uint64_t> words(filter_words);
+		for (std::size_t i = 0; i < filter_words; ++i)
+			words[i] = filter[i].load(std::memory_order_relaxed);
+		const auto temporary = directory + random_name(temporary_suffix);
+		bool written{};
+		{
+			const Descriptor file{::open(temporary.c_str(),
+				O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600)};
+			written = file.fd >= 0 && put(file.fd, filter_magic.data(), filter_magic.size(), 0) &&
+				put(file.fd, words.data(), words.size() * sizeof(std::uint64_t), filter_magic.size());
+		}
+		if (!written || ::rename(temporary.c_str(), (directory + std::string{filter_name}).c_str()) != 0)
+			(void)::unlink(temporary.c_str());
+	}
+
+	/* The writer's thread: opens the folder, then writes. */
+	void run() noexcept
+	{
+		(void)::pthread_setname_np("x86-code-files");
+		(void)::pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
+		try {
+			open_all();
+		} catch (...) {
+			/* Short of memory: what is indexed stays. */
+		}
+		{
+			std::lock_guard lock{mutex};
+			opened = true;
+		}
+		done.notify_all();
+		(void)::pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+		auto next = Clock::now() + interval;
+		for (;;) {
+			std::unique_ptr<Pending> full;
+			bool stopping;
+			std::uint64_t request;
+			{
+				std::unique_lock lock{mutex};
+				(void)wake.wait_until(lock, next, [this] {
+					return stop || queued != 0 || flush_requested != flush_done;
+				});
+				stopping = stop;
+				request = flush_requested;
+				if (queued != 0) {
+					full = std::move(queue[0]);
+					std::ranges::move(queue.begin() + 1, queue.begin() + queued, queue.begin());
+					--queued;
+				}
+			}
+			try {
+				if (full) {
+					seal(*full, !stopping);
+					continue;
+				}
+				if (stopping || request != flush_done || Clock::now() >= next) {
+					Pending *tail;
+					{
+						std::lock_guard lock{mutex};
+						tail = filling.get();
+					}
+					/* Appenders only move it to the queue, which this
+					 * thread alone empties. */
+					if (tail != nullptr)
+						seal(*tail, false);
+					touch_served();
+					save_filter();
+					next = Clock::now() + interval;
+					{
+						std::lock_guard lock{mutex};
+						flush_done = request;
+					}
+					done.notify_all();
+				}
+			} catch (...) {
+				closed.store(true, std::memory_order_relaxed);
+			}
+			if (stopping)
+				return;
+		}
+	}
+};
+
+TranslatedCodeFiles::TranslatedCodeFiles(std::unique_ptr<Impl> impl) noexcept
+	: impl_{std::move(impl)}
+{
+}
+
+std::unique_ptr<TranslatedCodeFiles> TranslatedCodeFiles::open(const TranslatedFilesConfig &config) noexcept
+{
+	if (config.directory.empty() || config.directory.front() != '/' || config.limit_bytes == 0)
+		return nullptr;
+	const auto image = config.image ? config.image : running_image();
+	if (!image)
+		return nullptr;
+	if (::mkdir(config.directory.c_str(), 0700) != 0 && errno != EEXIST)
+		return nullptr;
+	struct stat status{};
+	if (::lstat(config.directory.c_str(), &status) != 0 || !S_ISDIR(status.st_mode))
+		return nullptr;
+	try {
+		auto impl = std::make_unique<Impl>(config, *image);
+		if (impl->index == nullptr)
+			return nullptr;
+		std::unique_ptr<TranslatedCodeFiles> result{new TranslatedCodeFiles{std::move(impl)}};
+		result->impl_->writer = std::thread{[target = result->impl_.get()] { target->run(); }};
+		return result;
+	} catch (...) {
+		return nullptr;
+	}
+}
+
+TranslatedCodeFiles::~TranslatedCodeFiles()
+{
+	if (!impl_->writer.joinable())
+		return;
+	{
+		std::lock_guard lock{impl_->mutex};
+		impl_->stop = true;
+	}
+	impl_->wake.notify_all();
+	impl_->writer.join();
+}
+
+bool TranslatedCodeFiles::lookup(std::uint64_t hash, const StoreRequest &request, Page page,
+	StoreCopy &copy, StoredCode &unit) noexcept
+{
+	return impl_->lookup(hash, request, page, copy, unit);
+}
+
+void TranslatedCodeFiles::append(std::uint64_t hash, const StoreRequest &request,
+	std::span<const StoreByte> bytes, const StoreEmission &emission) noexcept
+{
+	impl_->append(hash, request, bytes, emission);
+}
+
+void TranslatedCodeFiles::flush() noexcept
+{
+	std::unique_lock lock{impl_->mutex};
+	const auto request = ++impl_->flush_requested;
+	impl_->wake.notify_all();
+	(void)impl_->done.wait_for(lock, std::chrono::seconds{10},
+		[this, request] { return impl_->flush_done >= request || impl_->stop; });
+}
+
+void TranslatedCodeFiles::wait_open() noexcept
+{
+	std::unique_lock lock{impl_->mutex};
+	impl_->done.wait(lock, [this] { return impl_->opened; });
+}
+
+TranslatedFilesCounts TranslatedCodeFiles::counts() const noexcept
+{
+	const auto read = [](const auto &value) { return std::uint64_t{value.load(std::memory_order_relaxed)}; };
+	return {
+		.segments = read(impl_->segment_count),
+		.entries = read(impl_->entries),
+		.disk_bytes = read(impl_->disk_bytes),
+		.removed = read(impl_->removed),
+		.hits = read(impl_->hits),
+		.misses = read(impl_->misses),
+		.mismatched = read(impl_->mismatched),
+		.damaged = read(impl_->damaged),
+		.appended = read(impl_->appended),
+		.refused = read(impl_->refused),
+		.known = read(impl_->known_count),
+		.dropped = read(impl_->dropped),
+	};
+}
+
+} // namespace uml::cpu::x86_64::jit
