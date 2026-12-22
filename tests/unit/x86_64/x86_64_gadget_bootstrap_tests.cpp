@@ -3708,6 +3708,39 @@ void compat32_x87_environment_through_ss()
 	}
 }
 
+void compat32_gathers_through_ss()
+{
+	using namespace uml::cpu::x86_64;
+	/* vpgatherdd xmm0, [ebp + xmm1], xmm2 and its [esp] form */
+	for (const auto &code : {
+		std::vector<std::uint8_t>{0xc4, 0xe2, 0x69, 0x90, 0x44, 0x0d, 0},
+		std::vector<std::uint8_t>{0xc4, 0xe2, 0x69, 0x90, 0x04, 0x0c}}) {
+		TestMemory memory{0, 0x4000};
+		memory.fill(0, std::as_bytes(std::span{code}));
+		memory.load(0x200, {0x55, 0x55, 0x55, 0x55});
+		memory.load(0x1200, {0x78, 0x56, 0x34, 0x12});
+		CpuState cpu{};
+		cpu.execution_mode = ExecutionMode::compat32;
+		cpu.segment_selectors = {0x2b, 0x23, 0x6b, 0x2b, 0, 0};
+		cpu.tls_descriptors[1] = 0x00cf'f300'1000'ffffULL;
+		require(!enter_segments(cpu), "the based SS did not load");
+		cpu.gpr(Register::rbp) = 0x200;
+		cpu.gpr(Register::rsp) = 0x200;
+		for (std::size_t i = 0; i < 16; ++i)
+			cpu.vectors[2][i] = std::byte{0xff};
+		gadgets::Executor stepper;
+		stepper.prepare(memory, 1, 1, 1);
+		const uml::cpu::InterruptToken interrupt{};
+		const auto result = gadgets::segment_step(cpu, memory, stepper,
+			interrupt, 0, 1);
+		require(result.retired_instructions == 1,
+			"a gather through SS did not retire");
+		std::uint32_t lane{};
+		std::memcpy(&lane, cpu.vectors[0].data(), sizeof lane);
+		require(lane == 0x12345678U, "a gather did not read through SS");
+	}
+}
+
 /* 67h accesses at the limit of a 64 KiB FS: a field past it raises #GP,
  * FNSAVE and FNSTENV run across the top, and FXSAVE goes on byte by byte. */
 void compat32_images_at_a_64k_fs()
@@ -14125,6 +14158,7 @@ int main(int argc, char **argv)
 	compat32_x87_images_wrap_between_fields();
 	compat32_x87_environment_through_ss();
 	execute_fxsave_clears_reserved_bytes();
+	compat32_gathers_through_ss();
 	compat32_images_at_a_64k_fs();
 	compat32_stack_forms();
 	compat32_16_bit_frames_check_two_bytes();

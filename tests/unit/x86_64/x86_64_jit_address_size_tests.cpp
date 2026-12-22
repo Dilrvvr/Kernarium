@@ -6,7 +6,8 @@
  * with the upper halves kept, an element runs on past the top, a zero CX
  * changes nothing, and a fault between two elements leaves the registers at
  * the element that faulted; a bit string's unit, which FS's limit applies to;
- * the implicit and whole-vector stores through FS and SS; a gather's fault;
+ * the implicit and whole-vector stores through FS and SS; gathers through
+ * SS; a gather's fault;
  * the stack forms; and the 16-bit near branches. */
 #include "cpu/execution_types.hpp"
 #include "cpu/x86_64/cpu_state.hpp"
@@ -720,6 +721,43 @@ void stack_operands_through_ss()
 		{0xf0, 0x0f, 0xc1, 0x45, 0x00});
 }
 
+/* A gather's vector of offsets leaves [ebp] and [esp] in SS too. */
+void gathers_through_ss()
+{
+	const auto check = [](const std::string &name,
+		std::initializer_list<std::uint8_t> code) {
+		Machine machine{code, whole};
+		for (std::uint8_t index = 0; index < 16; ++index) {
+			machine.put(0x200 + index, {0x55});
+			machine.put(0x1200 + index,
+				{static_cast<std::uint8_t>(0xa0 + index)});
+		}
+		auto cpu = state_of({0, 0, 0, 0});
+		load_segments(cpu, true, name);
+		cpu.gpr(Register::rbp) = 0x200;
+		cpu.gpr(Register::rsp) = 0x200;
+		/* XMM1 the offsets 0 and 8, or 0, 4, 8 and 12, and XMM2 the
+		 * mask. */
+		const bool qwords = *(code.begin() + 2) == 0xe9;
+		for (unsigned lane = 0; lane < 4; ++lane)
+			cpu.vectors[1][lane * 4] = static_cast<std::byte>(
+				qwords ? (lane == 2 ? 8 : 0) : lane * 4);
+		for (std::size_t index = 0; index < 16; ++index)
+			cpu.vectors[2][index] = std::byte{0xff};
+		const auto result = machine.run(cpu);
+		expect(result.reason == ExitReason::system_call, name,
+			"reason");
+		expect(std::memcmp(cpu.vectors[0].data(),
+				machine.data + 0x1200, 16) == 0,
+			name, "gathered through SS",
+			static_cast<std::uint64_t>(cpu.vectors[0][0]), 0xa0);
+	};
+	/* vpgatherdd and vpgatherqq xmm0, [ebp + xmm1], xmm2 */
+	check("vpgatherdd [ebp]", {0xc4, 0xe2, 0x69, 0x90, 0x44, 0x0d, 0x00});
+	check("vpgatherqq [ebp]", {0xc4, 0xe2, 0xe9, 0x91, 0x44, 0x0d, 0x00});
+	check("vpgatherdd [esp]", {0xc4, 0xe2, 0x69, 0x90, 0x04, 0x0c});
+}
+
 /* A 64-bit gather under the address-size prefix adds the segment's base after
  * cutting the address to 32 bits, also where it replays from a fault. */
 void gather_fault_through_a_high_fs()
@@ -964,6 +1002,7 @@ int main()
 	x87_images_wrap_between_fields();
 	images_through_a_64k_fs();
 	stack_operands_through_ss();
+	gathers_through_ss();
 	gather_fault_through_a_high_fs();
 	stack_forms();
 	near_branches_take_ip();
