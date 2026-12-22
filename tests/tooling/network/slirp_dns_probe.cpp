@@ -24,8 +24,8 @@
  * that fails, a start that finds the daemon gone, a deadline and a lost
  * connection while the check is out, a retransmission and a flood of missing
  * names meanwhile, no query of the system left behind on any of these paths,
- * and the questions the check does not apply to (another type or class, an
- * alias that was followed).
+ * and the questions the check does not apply to (the root name, another type
+ * or class, an alias that was followed).
  *
  * While the host has no network path the system resolver says "no such
  * record" at once, and the guest must be told to try again instead. The
@@ -963,7 +963,11 @@ void check_missing_names(uml::network::SlirpProvider &provider, Guest &guest)
 	    is_one_answer(ask(guest, v6_only_name, ++id, ++port,
 			      dns::type_aaaa)),
 	    "no record", 0);
-	tally.expect("the counts of the system's answers", 10, 0);
+	/* The root has neither address, and it exists. */
+	row("A of the root name",
+	    is_nodata(ask(guest, ".", ++id, ++port, dns::type_a)),
+	    "not NOERROR with no answer", 0);
+	tally.expect("the counts of the system's answers", 11, 0);
 
 	/* What the check does not apply to. */
 	row("TXT of a missing name",
