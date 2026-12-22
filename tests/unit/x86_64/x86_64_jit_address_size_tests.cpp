@@ -427,9 +427,9 @@ void gather_fault_through_a_high_fs()
 		0xffffffff'00000000ULL);
 }
 
-/* A near CALL, JMP or RET with the operand-size prefix in compatibility mode
- * takes IP. The branches sit above 64 KiB, so an untruncated target is
- * unmapped. */
+/* A near CALL, JMP, RET, Jcc, LOOP or JECXZ with the operand-size prefix in
+ * compatibility mode takes IP. The branches sit above 64 KiB, so an
+ * untruncated target is unmapped. */
 struct Branches {
 	static constexpr std::uint64_t high = 0x1234'0000;
 
@@ -544,6 +544,25 @@ void near_branches_take_ip()
 			"ret" + tail);
 		near_branch({0x66, 0xc2, 0x04, 0x00}, 0x1002, start + 6, segmented,
 			"ret imm" + tail);
+	}
+	/* XOR EDX,EDX sets ZF and OR EDX,1 clears it; ECX is zero. */
+	for (const bool segmented : {false, true}) {
+		const std::string tail = segmented ? ", segmented SS" : "";
+		const std::uint32_t start = segmented ? 0x2800 : 0x3800;
+		near_branch({0x31, 0xd2, 0x66, 0x74, 0x0e}, 0x15, start,
+			segmented, "jz rel8" + tail);
+		near_branch({0x31, 0xd2, 0x66, 0x0f, 0x84, 0xf9, 0x0f}, 0x1002,
+			start, segmented, "jz rel16" + tail);
+		near_branch({0x66, 0xe2, 0x10}, 0x15, start, segmented,
+			"loop" + tail);
+		near_branch({0x66, 0xe3, 0x10}, 0x15, start, segmented,
+			"jecxz" + tail);
+		/* Not taken, in all 32 bits to the `int 0x80` behind it. */
+		near_branch({0x83, 0xca, 0x01, 0x66, 0x74, 0x10, 0xcd, 0x80},
+			0x1234'0008, start, segmented, "jz rel8, not taken" + tail);
+		near_branch({0x83, 0xca, 0x01, 0x66, 0x0f, 0x84, 0x00, 0x10, 0xcd,
+			0x80}, 0x1234'000a, start, segmented,
+			"jz rel16, not taken" + tail);
 	}
 	/* call ax and call word [0x3900], to `int 0x80`. */
 	near_branch({0x66, 0xff, 0xd0}, 0x1002, 0x37fe, false, "call ax");

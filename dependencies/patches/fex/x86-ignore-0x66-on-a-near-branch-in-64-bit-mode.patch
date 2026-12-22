@@ -15,7 +15,7 @@ Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
  1 file changed, 6 insertions(+)
 
 diff --git a/FEXCore/Source/Interface/Core/Frontend.cpp b/FEXCore/Source/Interface/Core/Frontend.cpp
-index 58f40099b8170957da9039d341195ae29037fc53..3fc7df8f8a8977b0e4098fe5224e51041d775e24 100644
+index 1a85867101ce8b7cb6af656b8c94dce1011ef455..df31a4815bc2fc29593778573ab21e926ac8e786 100644
 --- a/FEXCore/Source/Interface/Core/Frontend.cpp
 +++ b/FEXCore/Source/Interface/Core/Frontend.cpp
 @@ -454,7 +454,13 @@ Decoder::DecodedBlockStatus Decoder::NormalOp(const FEXCore::X86Tables::X86InstI

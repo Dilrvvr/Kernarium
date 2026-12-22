@@ -191,9 +191,10 @@ struct Prefixes final {
 		OperandWidth::dword : OperandWidth::qword;
 }
 
-/* A near CALL, JMP or RET with the operand-size prefix in compatibility
- * mode takes IP, a 16-bit instruction pointer. Long mode ignores the prefix
- * on an Intel processor. The instruction says so in its destination's width. */
+/* A near CALL, JMP, RET, Jcc, LOOP or JECXZ with the operand-size prefix in
+ * compatibility mode takes IP, a 16-bit instruction pointer. Long mode ignores
+ * the prefix on an Intel processor. The instruction says so in its
+ * destination's width. */
 [[nodiscard]] constexpr bool near_branch_16(
 	const Prefixes &prefixes) noexcept
 {
@@ -2622,7 +2623,7 @@ private:
 			return decode_vector_insert(instruction);
 		if (opcode >= 0x80 && opcode <= 0x8f) {
 			instruction.condition = static_cast<Condition>(opcode & 0xfU);
-			return decode_relative(instruction,
+			return decode_near_branch(instruction,
 				Operation::jump_conditional, 4);
 		}
 		if (opcode >= 0x40 && opcode <= 0x4f) {
@@ -2909,7 +2910,7 @@ private:
 		}
 		if (opcode >= 0x70 && opcode <= 0x7f) {
 			instruction.condition = static_cast<Condition>(opcode & 0xfU);
-			return decode_relative(instruction,
+			return decode_near_branch(instruction,
 				Operation::jump_conditional, 1);
 		}
 		if (opcode >= 0x90 && opcode <= 0x97) {
@@ -3287,7 +3288,7 @@ private:
 		case 0xe1:
 		case 0xe2:
 		case 0xe3:
-			if (!decode_relative(instruction, Operation::loop, 1))
+			if (!decode_near_branch(instruction, Operation::loop, 1))
 				return false;
 			instruction.vector_opcode = opcode;
 			instruction.vector_control = address_16(prefixes_) ? 2U :
@@ -3343,8 +3344,8 @@ private:
 		}
 	}
 
-	/* A direct near CALL or JMP, whose 32-bit displacement is 16 bits in
-	 * the 16-bit form. */
+	/* A relative near branch, whose 32-bit displacement is 16 bits in the
+	 * 16-bit form. */
 	[[nodiscard]] bool decode_near_branch(Instruction &instruction,
 		Operation operation, unsigned bytes)
 	{

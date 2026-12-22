@@ -31,7 +31,7 @@ using NativeEntry = void (*)();
 /* A direct CALL's opcode and 32-bit displacement. */
 constexpr unsigned direct_call_length = 5;
 
-/* A 16-bit near CALL, JMP or RET (decoder.cpp). */
+/* A 16-bit near branch (decoder.cpp). */
 [[nodiscard]] constexpr bool near_branch_16(
 	const Instruction &instruction) noexcept
 {
@@ -44,11 +44,7 @@ constexpr unsigned direct_call_length = 5;
 	const auto target = normalize_instruction_pointer(mode,
 		next_instruction_pointer(gadget, mode) +
 		gadget.instruction.source.immediate);
-	const auto &instruction = gadget.instruction;
-	const bool narrow = near_branch_16(instruction) &&
-		(instruction.operation == Operation::jump ||
-			instruction.operation == Operation::call);
-	return narrow ? target & 0xffffU : target;
+	return near_branch_16(gadget.instruction) ? target & 0xffffU : target;
 }
 
 [[nodiscard]] std::uintptr_t entry_address(NativeEntry entry) noexcept

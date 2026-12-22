@@ -4,37 +4,39 @@ Date: Tue, 22 Dec 2026 23:29:20 +0900
 Subject: [PATCH] x86: take a 16-bit IP for a near branch with 0x66 in a 32-bit
  process
 
-A near CALL, JMP or RET with the operand-size prefix pushes, pops and
-branches to IP, so the upper half of EIP clears. The dispatcher moved
-four bytes and kept all 32 bits, so the stack and the target were both
-wrong. A 16-bit direct branch is no member of a multiblock and has no
-displacement to patch. 64-bit mode keeps ignoring the prefix here.
+A near CALL, JMP, RET, Jcc, LOOP or JECXZ with the operand-size prefix
+branches to IP, so the upper half of EIP clears, and a CALL and RET push
+and pop two bytes. The dispatcher moved four bytes and kept all 32 bits,
+so the stack and the target were both wrong. A 16-bit direct branch is
+no member of a multiblock and has no displacement to patch. An untaken
+conditional branch goes on at the next instruction, and 64-bit mode
+keeps ignoring the prefix here.
 
 Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
 ---
- FEXCore/Source/Interface/Core/Frontend.cpp    | 10 ++++++-
- .../Interface/Core/OpcodeDispatcher.cpp       | 27 +++++++++++++++++--
- .../Source/Interface/Core/OpcodeDispatcher.h  |  8 ++++++
- 3 files changed, 42 insertions(+), 3 deletions(-)
+ FEXCore/Source/Interface/Core/Frontend.cpp    | 10 +++-
+ .../Interface/Core/OpcodeDispatcher.cpp       | 48 +++++++++++++++----
+ .../Source/Interface/Core/OpcodeDispatcher.h  | 11 +++++
+ 3 files changed, 60 insertions(+), 9 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Core/Frontend.cpp b/FEXCore/Source/Interface/Core/Frontend.cpp
-index 9bdebf33f249eaa34c7c3da1a035b3b731155526..58f40099b8170957da9039d341195ae29037fc53 100644
+index 3349f13ad29544c819b2fddb2f59807323f55126..9f038e254fe780e2c01c8f24df8d4d0c550bf91d 100644
 --- a/FEXCore/Source/Interface/Core/Frontend.cpp
 +++ b/FEXCore/Source/Interface/Core/Frontend.cpp
-@@ -1275,6 +1275,12 @@ void Decoder::BranchTargetInMultiblockRange() {
+@@ -1281,6 +1281,12 @@ void Decoder::BranchTargetInMultiblockRange() {
      return;
    }
  
-+  // A 16-bit near JMP of a 32-bit process leaves for an address cut to 16
++  // A 16-bit near branch of a 32-bit process leaves for an address cut to 16
 +  // bits, which the dispatcher reaches by an indirect exit.
-+  if (!BlockInfo.Is64BitMode && (DecodeInst->Flags & DecodeFlags::FLAG_OPERAND_SIZE) && (DecodeInst->OP == 0xE9 || DecodeInst->OP == 0xEB)) {
++  if (!BlockInfo.Is64BitMode && (DecodeInst->Flags & DecodeFlags::FLAG_OPERAND_SIZE)) {
 +    return;
 +  }
 +
    // Calls are handled above
    switch (DecodeInst->OP) {
    case 0x70 ... 0x7F:   // Conditional JUMP
-@@ -1615,7 +1621,9 @@ void Decoder::DetectDataMasks(uint64_t OpAddress, DecodedBlocks& Block) {
+@@ -1621,7 +1627,9 @@ void Decoder::DetectDataMasks(uint64_t OpAddress, DecodedBlocks& Block) {
    }
    // jmp/call branches that use a literal rip-relative offset
    // some of those may be inlined by multiblock and will be cleaned up at decode end
@@ -46,7 +48,7 @@ index 9bdebf33f249eaa34c7c3da1a035b3b731155526..58f40099b8170957da9039d341195ae2
      Type = DataMaskType::BRANCH;
    }
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index be6861da87043df78b12600084aa102ef69861d0..353b9e9103d76531d90405fc05f2b3d2ae3d1526 100644
+index be6861da87043df78b12600084aa102ef69861d0..4e849e21cbeac6db976d9a912e06f142a96a6d3e 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 @@ -139,9 +139,13 @@ void OpDispatchBuilder::SyscallCompatOp(OpcodeArgs) {
@@ -99,7 +101,77 @@ index be6861da87043df78b12600084aa102ef69861d0..353b9e9103d76531d90405fc05f2b3d2
    // Store the RIP
    const uint64_t NextRIP = Op->PC + Op->InstSize;
    ExitFunction(JMPPCOffset, BranchHint::Call, ConstantPC, [&]() {
-@@ -951,6 +967,10 @@ void OpDispatchBuilder::JUMPOp(OpcodeArgs) {
+@@ -751,6 +767,15 @@ void OpDispatchBuilder::CMOVOp(OpcodeArgs) {
+   StoreResultGPR(Op, SrcCond);
+ }
+ 
++void OpDispatchBuilder::ExitTakenBranch(OpcodeArgs, int64_t TargetOffset) {
++  if (NarrowBranch(Op)) {
++    // IP takes the low half of the sum.
++    ExitFunction(_And(OpSize::i32Bit, GetRelocatedPC(Op, TargetOffset), Constant(0xFFFF)));
++    return;
++  }
++  ExitRelocatedPC(Op, TargetOffset);
++}
++
+ void OpDispatchBuilder::CondJUMPOp(OpcodeArgs) {
+   // Calculate flags early.
+   CalculateDeferredFlags();
+@@ -775,7 +800,7 @@ void OpDispatchBuilder::CondJUMPOp(OpcodeArgs) {
+   }
+ 
+   FlushRegisterCache();
+-  auto TrueBlock = JumpTargets.find(Target);
++  auto TrueBlock = NarrowBranch(Op) ? JumpTargets.end() : JumpTargets.find(Target);
+   auto FalseBlock = JumpTargets.find(Op->PC + Op->InstSize);
+ 
+   auto CurrentBlock = GetCurrentBlock();
+@@ -802,7 +827,7 @@ void OpDispatchBuilder::CondJUMPOp(OpcodeArgs) {
+       StartNewBlock();
+ 
+       // Store the new RIP
+-      ExitRelocatedPC(Op, TargetOffset);
++      ExitTakenBranch(Op, TargetOffset);
+     }
+ 
+     // Failure to take branch
+@@ -834,7 +859,7 @@ void OpDispatchBuilder::CondJUMPRCXOp(OpcodeArgs) {
+ 
+   Ref CondReg = LoadGPRRegister(X86State::REG_RCX, JcxGPRSize);
+ 
+-  auto TrueBlock = JumpTargets.find(Target);
++  auto TrueBlock = NarrowBranch(Op) ? JumpTargets.end() : JumpTargets.find(Target);
+   auto FalseBlock = JumpTargets.find(Op->PC + Op->InstSize);
+ 
+   auto CurrentBlock = GetCurrentBlock();
+@@ -853,7 +878,7 @@ void OpDispatchBuilder::CondJUMPRCXOp(OpcodeArgs) {
+       StartNewBlock();
+ 
+       // Store the new RIP
+-      ExitRelocatedPC(Op, Op->Src[0].Literal());
++      ExitTakenBranch(Op, Op->Src[0].Literal());
+     }
+ 
+     // Failure to take branch
+@@ -906,7 +931,7 @@ void OpDispatchBuilder::LoopOp(OpcodeArgs) {
+   }
+ 
+   CalculateDeferredFlags();
+-  auto TrueBlock = JumpTargets.find(Target);
++  auto TrueBlock = NarrowBranch(Op) ? JumpTargets.end() : JumpTargets.find(Target);
+   auto FalseBlock = JumpTargets.find(Op->PC + Op->InstSize);
+ 
+   {
+@@ -923,7 +948,7 @@ void OpDispatchBuilder::LoopOp(OpcodeArgs) {
+       StartNewBlock();
+ 
+       // Store the new RIP
+-      ExitRelocatedPC(Op, Op->Src[0].Literal());
++      ExitTakenBranch(Op, Op->Src[0].Literal());
+     }
+ 
+     // Failure to take branch
+@@ -951,6 +976,10 @@ void OpDispatchBuilder::JUMPOp(OpcodeArgs) {
  
    // Jump instruction only uses up to 32-bit signed displacement
    int64_t TargetOffset = Op->Src[0].Literal();
@@ -110,7 +182,7 @@ index be6861da87043df78b12600084aa102ef69861d0..353b9e9103d76531d90405fc05f2b3d2
    uint64_t InstRIP = Op->PC + Op->InstSize;
    uint64_t TargetRIP = InstRIP + TargetOffset;
  
-@@ -998,6 +1018,9 @@ void OpDispatchBuilder::JUMPAbsoluteOp(OpcodeArgs) {
+@@ -998,6 +1027,9 @@ void OpDispatchBuilder::JUMPAbsoluteOp(OpcodeArgs) {
    // This uses ModRM to determine its location
    // No way to use this effectively in multiblock
    auto RIPOffset = LoadSourceGPR(Op, Op->Src[0], Op->Flags);
@@ -121,20 +193,23 @@ index be6861da87043df78b12600084aa102ef69861d0..353b9e9103d76531d90405fc05f2b3d2
    // Store the new RIP
    ExitFunction(RIPOffset);
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-index 973f166b21c46a55073ce01edb62d819f944c668..1e92150a8c1054bc479f15bc9a4ee5664d401e53 100644
+index 973f166b21c46a55073ce01edb62d819f944c668..d77a560e93fac6039b11423306b704288be7f224 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-@@ -1869,6 +1869,14 @@ private:
+@@ -1869,6 +1869,17 @@ private:
      return IR::SizeToOpSize(GetSrcSize(Op));
    }
  
-+  // A near CALL, JMP or RET with the operand-size prefix in a 32-bit process
-+  // takes IP, a 16-bit instruction pointer. Long mode ignores the prefix on
-+  // an Intel processor.
++  // A near CALL, JMP, RET, Jcc, LOOP or JECXZ with the operand-size prefix in a
++  // 32-bit process takes IP, a 16-bit instruction pointer, when it branches.
++  // Long mode ignores the prefix on an Intel processor.
 +  [[nodiscard]]
 +  bool NarrowBranch(X86Tables::DecodedOp Op) const {
 +    return !Is64BitMode && (Op->Flags & X86Tables::DecodeFlags::FLAG_OPERAND_SIZE);
 +  }
++
++  // Ends the block at a conditional branch's taken target.
++  void ExitTakenBranch(X86Tables::DecodedOp Op, int64_t TargetOffset);
 +
    // The address size: the mode's, or with the address-size prefix the one half
    // as wide. It selects an implicit operand's count and pointers.

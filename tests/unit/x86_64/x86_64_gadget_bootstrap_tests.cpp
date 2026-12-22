@@ -3376,6 +3376,8 @@ void compat32_near_branches_take_ip()
 		std::uint32_t esp;
 		/* The word left below the old ESP, or 0 for none. */
 		std::uint16_t pushed;
+		/* One block of this many instructions, the branch last. */
+		std::size_t instructions{1};
 	};
 	const std::vector<Case> cases{
 		{"jmp rel8", {0x66, 0xeb, 0x10}, 0x0013, top, 0},
@@ -3390,6 +3392,19 @@ void compat32_near_branches_take_ip()
 			0x9abc, top - 2, 0x0007},
 		{"ret", {0x66, 0xc3}, 0x5678, top + 2, 0},
 		{"ret imm", {0x66, 0xc2, 0x04, 0x00}, 0x5678, top + 6, 0},
+		/* ZF and ECX are zero. A branch that is not taken goes on in all
+		 * 32 bits. */
+		{"jnz rel8", {0x66, 0x75, 0x10}, 0x0013, top, 0},
+		{"jnz rel16", {0x66, 0x0f, 0x85, 0x00, 0x01}, 0x0105, top, 0},
+		{"jz rel8, not taken", {0x66, 0x74, 0x10}, high + 3, top, 0},
+		{"jz rel16, not taken", {0x66, 0x0f, 0x84, 0x00, 0x01},
+			high + 5, top, 0},
+		{"cmp; jz rel8", {0x39, 0xc0, 0x66, 0x74, 0x10}, 0x0015, top, 0,
+			2},
+		{"cmp; jz rel16", {0x39, 0xc0, 0x66, 0x0f, 0x84, 0x00, 0x01},
+			0x0107, top, 0, 2},
+		{"loop", {0x66, 0xe2, 0x10}, 0x0013, top, 0},
+		{"jecxz", {0x66, 0xe3, 0x10}, 0x0013, top, 0},
 	};
 	/* Again with SS based above zero, where the segment model moves the
 	 * stack itself. */
@@ -3407,7 +3422,8 @@ void compat32_near_branches_take_ip()
 		memory.fill(top - 8, std::as_bytes(std::span{around}));
 		memory.load(slot, {0xbc, 0x9a, 0xff, 0xff});
 		const auto block = require_built(
-			gadgets::build(memory, high, ExecutionMode::compat32, 1),
+			gadgets::build(memory, high, ExecutionMode::compat32,
+				test.instructions),
 			"a 16-bit near branch did not build");
 		CpuState cpu{};
 		cpu.execution_mode = ExecutionMode::compat32;
@@ -3424,11 +3440,15 @@ void compat32_near_branches_take_ip()
 		stepper.prepare(memory, 1, 1, 1);
 		const uml::cpu::InterruptToken interrupt{};
 		/* As the runtime runs each: a block, or the segment step. */
-		const auto result = segmented ?
-			gadgets::segment_step(cpu, memory, stepper, interrupt, 0,
-				1) :
-			gadgets::execute(block.program, cpu, memory, 1);
-		require(result.retired_instructions == 1 && cpu.rip == test.rip &&
+		std::size_t retired = 0;
+		if (segmented)
+			for (std::size_t step = 0; step < test.instructions; ++step)
+				retired += gadgets::segment_step(cpu, memory, stepper,
+					interrupt, 0, 1).retired_instructions;
+		else
+			retired = gadgets::execute(block.program, cpu, memory,
+				test.instructions).retired_instructions;
+		require(retired == test.instructions && cpu.rip == test.rip &&
 			cpu.gpr(Register::rsp) == test.esp - ss_base, test.name);
 		if (test.pushed == 0)
 			continue;
