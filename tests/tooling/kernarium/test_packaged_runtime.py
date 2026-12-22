@@ -1037,6 +1037,29 @@ class OverrideTests(RuntimeCase):
         write(self.fixture.repo, INPUT_FILE, "// two\n")
         self.assertNotEqual(override_id(self.fixture.check()), first)
 
+    def test_the_id_follows_what_was_found_about_the_same_sources(self) -> None:
+        # The work tree holds what it held, and one more file is named: it was changed in a
+        # commit and put back without one.
+        other = "CMakeLists.txt"
+        original = (self.fixture.repo / other).read_text()
+        self.edit_input("and back", other)
+        write(self.fixture.repo, other, original)
+        result = self.fixture.check()
+        self.assert_stale(result, other)
+        self.assertNotEqual(override_id(result), self.id)
+
+    def test_the_id_follows_the_record_of_the_package(self) -> None:
+        # The same sources, executables and findings about a package of a later commit.
+        write(self.fixture.repo, INPUT_FILE, f"// {INPUT_FILE}\n")
+        commit(self.fixture.repo, "the input back")
+        write(self.fixture.repo, NOT_INPUTS[0], "no input\n")
+        commit(self.fixture.repo, "no input changed")
+        self.fixture.restage()
+        self.assertEqual(self.fixture.stamp().returncode, 0)
+        self.fixture.embed()
+        self.edit_input()
+        self.assertNotEqual(override_id(self.fixture.check()), self.id)
+
     def test_the_id_follows_each_part_of_each_finding(self) -> None:
         base = [
             {"framework": "A", "uuid": "1", "record": ["c"], "current": "x", "reasons": ["r"]},
