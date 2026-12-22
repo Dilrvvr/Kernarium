@@ -2,19 +2,20 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """A device build refuses a packaged runtime that is not what the commit it builds makes.
 
-scripts/stamp-packaged-runtime.py writes PackagedFrom.json into every framework
-slice a package holds, from the content of the runtime inputs and the identity
-of the executable of each slice, and scripts/check-packaged-runtime.py reads it
-back from the frameworks of a built application. Each case builds a synthetic
-Git repository that holds one file of each kind of input and synthetic Mach-O
-build outputs, packages them with the real stamping script, embeds them in a
-synthetic application, then changes one thing and runs the real check. The
-packaging script itself runs in PackagingRecordTests, over its own fixture. The
-"Check packaged runtime" build phase of Andarium is run from its own text: a
-device build runs the check, an archive refuses what an override would let a
-build carry, and a Simulator build does not start it. BuildPhaseCase and
-NestedPathCase are the same tests for Deckarium's project, which Deckarium's own
-tooling tests run.
+scripts/stamp-packaged-runtime.py writes PackagedFrom.json into the device slice
+of every framework a package holds, from the content of the runtime inputs, the
+identity of the executable and the digests of what was read beside the commit,
+and scripts/check-packaged-runtime.py reads it back from the frameworks of a
+built application. Each case builds a synthetic Git repository that holds one
+file of each kind of input and synthetic Mach-O build outputs, packages them
+with the real stamping script, embeds them in a synthetic application, then
+changes one thing and runs the real check. The packaging script itself, with the
+clone it builds a device's runtimes from, runs in PackagingRecordTests over its
+own fixture. The "Check packaged runtime" build phase of Andarium is run from its
+own text: a device build runs the check, an archive refuses what an override
+would let a build carry, and a Simulator build does not start it. BuildPhaseCase
+and NestedPathCase are the same tests for Deckarium's project, which Deckarium's
+own tooling tests run.
 """
 
 from __future__ import annotations
@@ -25,18 +26,22 @@ import json
 import os
 import re
 import shutil
+import signal
 import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
 REPOSITORY = Path(__file__).resolve().parents[3]
 CHECK = REPOSITORY / "scripts/check-packaged-runtime.py"
 STAMP = REPOSITORY / "scripts/stamp-packaged-runtime.py"
+FRONT = REPOSITORY / "scripts/package-from-commit.py"
 sys.path.insert(0, str(REPOSITORY / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import automation_shards  # noqa: E402
 import packaged_runtime as record  # noqa: E402
 import test_package_framework_signatures as packaging  # noqa: E402
 
@@ -50,7 +55,7 @@ GRAPHICS = ("MesaEGL", "MesaGallium", "KosmicKrisp")
 FRAMEWORKS = (*FAMILY_RUNTIME.values(), *GRAPHICS)
 ARGUMENTS = "--runtimes x86_64 --sdk device"
 REPACKAGE = f"{record.PACKAGING_SCRIPT} {ARGUMENTS}"
-HINT = "Package the runtime again (the script builds the runtime trees first)"
+HINT = "Package the runtime again (the script builds it from the commit)"
 # The slices of a package, by SDK: the folder of the XCFramework and the Mach-O platform.
 SLICES = {"device": ("ios-arm64", 2), "simulator": ("ios-arm64-simulator", 7)}
 # One tracked file of each kind of input, and files that no runtime is made of.
@@ -93,8 +98,29 @@ X86_64_JIT = (
     'int fex_engine(void) __asm__("__ZN3uml3cpu6x86_643jit9FexEngineC2Ev");\n'
     "int fex_engine(void) { return 2; }\n"
 )
-# A name that must never reach a package: the account a developer builds as.
-PRIVATE = "someone-private-name"
+# The ignored inputs a runtime tree reads, per family: the CMake cache variable
+# that names each and the folder the fixture keeps for it.
+TREE_INPUTS = {
+    record.LINUX: (
+        ("UML_MAINLINE_618_KERNEL_ARTIFACT_DIR", "linux-kernel"),
+        ("UML_IOS_NETWORK_DEPENDENCY_PREFIX", "network"),
+    ),
+    record.ANDROID: (
+        ("UML_ANDROID17_KERNEL_ARTIFACT_DIR", "android-kernel"),
+        ("UML_IOS_NETWORK_DEPENDENCY_PREFIX", "network"),
+    ),
+    record.X86_64: (
+        ("UML_MAINLINE_618_KERNEL_ARTIFACT_DIR", "x86-kernel"),
+        ("UML_IOS_NETWORK_DEPENDENCY_PREFIX", "network"),
+        ("UML_IOS_X86_DEPENDENCY_PREFIX", "x86"),
+    ),
+}
+EXTERNAL_KEYS = {
+    record.LINUX: {"gpu-prefix", "kernel", "network-prefix"},
+    record.ANDROID: {"gpu-prefix", "kernel", "network-prefix"},
+    record.X86_64: {"gpu-prefix", "kernel", "network-prefix", "x86-prefix"},
+    record.GPU: {"gpu-prefix"},
+}
 
 
 def git(repo: Path, *arguments: str) -> str:
@@ -161,7 +187,8 @@ def override_id(result: subprocess.CompletedProcess) -> str:
 
 
 class RuntimeFixture:
-    """A repository, live build outputs, a package stage and a built application."""
+    """A repository that stands for the clone of the commit, the build trees the clone made, a
+    package stage and a built application."""
 
     def __init__(self, root: Path, python: str = sys.executable) -> None:
         self.python = python
@@ -174,61 +201,69 @@ class RuntimeFixture:
             *(name for names in FAMILY_INPUTS.values() for name in names),
         )
         self.first = make_repository(self.repo, files)
-        self.live = root / "live"
+        self.built = root / "built"
         self.stage = root / "stage"
-        self.snapshot = root / "begin.json"
         self.app = root / "Fixture.app"
+        self.ignored = root / "ignored"
+        self.trees = root / "trees"
         self.generation = 0
+        for name in ("gpu", "linux-kernel", "android-kernel", "x86-kernel", "network", "x86"):
+            write(self.ignored, f"{name}/content", f"{name}\n")
+        for family in TREE_INPUTS:
+            self.configure(family)
+
+    def configure(self, family: str, **changes: object) -> None:
+        """The CMake cache of a family's build tree; a value of None leaves the variable out."""
+        values = {"UML_APPLE_GPU_DEPENDENCY_PREFIX": self.ignored / "gpu"}
+        values.update((variable, self.ignored / folder) for variable, folder in TREE_INPUTS[family])
+        values.update(changes)
+        text = "".join(f"{k}:PATH={v}\n" for k, v in values.items() if v is not None)
+        write(self.trees, f"{family}/CMakeCache.txt", text)
 
     def build(self, names: tuple[str, ...] = FRAMEWORKS, sdks: tuple[str, ...] = tuple(SLICES)):
         """Build outputs: a new executable, with an identity of its own, of each framework."""
         self.generation += 1
         for sdk in sdks:
             for name in names:
-                framework = self.live / sdk / f"{name}.framework"
+                framework = self.built / sdk / f"{name}.framework"
                 framework.mkdir(parents=True, exist_ok=True)
                 binary = macho(f"{name} {sdk} {self.generation}", SLICES[sdk][1])
                 (framework / name).write_bytes(binary)
 
-    def live_binary(self, name: str, sdk: str = "device") -> Path:
-        return self.live / sdk / f"{name}.framework" / name
-
-    def sources(self) -> str:
-        return "\n".join(str(path) for path in sorted(self.live.glob("*/*.framework"))) + "\n"
+    def built_binary(self, name: str, sdk: str = "device") -> Path:
+        return self.built / sdk / f"{name}.framework" / name
 
     def restage(self, names: tuple[str, ...] = FRAMEWORKS) -> None:
-        """The stage a package is made of: a copy of each live output in the slice of its SDK."""
+        """The stage a package is made of: a copy of each build output in the slice of its SDK."""
         shutil.rmtree(self.stage, ignore_errors=True)
         for sdk, (slice_name, _) in SLICES.items():
             for name in names:
-                source = self.live / sdk / f"{name}.framework"
+                source = self.built / sdk / f"{name}.framework"
                 framework = self.stage / f"{name}.xcframework" / slice_name / f"{name}.framework"
                 shutil.copytree(source, framework)
                 (framework / "Info.plist").write_bytes(b"<plist/>\n")
 
-    def step(
+    def staged(self, name: str = RUNTIME, sdk: str = "device") -> Path:
+        return self.stage / f"{name}.xcframework/{SLICES[sdk][0]}/{name}.framework"
+
+    def staged_stamps(self) -> list[Path]:
+        return sorted(self.stage.glob(f"**/{record.STAMP_NAME}"))
+
+    def stamp(
         self,
-        step: str,
         repository: Path | None = None,
         arguments: str = ARGUMENTS,
-        extra: tuple[str, ...] = (),
-        python: str | None = None,
+        configure: tuple[str, ...] = (),
+        families: tuple[str, ...] = tuple(TREE_INPUTS),
     ) -> subprocess.CompletedProcess:
-        command = [
-            python or self.python,
-            "-B",
-            str(STAMP),
-            step,
-            "--repository",
-            str(repository or self.repo),
-            "--snapshot",
-            str(self.snapshot),
-        ]
-        if step != "begin":
-            command += ["--stage", str(self.stage), "--sources", self.sources()]
-            command += ["--arguments", arguments]
+        command = [self.python, "-B", str(STAMP), "--repository", str(repository or self.repo)]
+        command += ["--stage", str(self.stage), "--arguments", arguments]
+        for family in families:
+            command += ["--tree", f"{family}={self.trees / family}"]
+        for name in configure:
+            command += ["--configure", name]
         return subprocess.run(
-            [*command, *extra],
+            command,
             check=False,
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -242,13 +277,12 @@ class RuntimeFixture:
         names: tuple[str, ...] = FRAMEWORKS,
         arguments: str = ARGUMENTS,
         repository: Path | None = None,
+        configure: tuple[str, ...] = (),
     ) -> subprocess.CompletedProcess:
-        """A packaging run: the inputs taken, the outputs built, staged and recorded."""
-        begin = self.step("begin", repository)
-        assert begin.returncode == 0, begin.stderr
+        """A packaging run: the outputs built, staged and recorded."""
         self.build(names)
         self.restage(names)
-        return self.step("stamp", repository, arguments)
+        return self.stamp(repository, arguments, configure)
 
     def embed(self, names: tuple[str, ...] = FRAMEWORKS, slice_name: str = "ios-arm64") -> None:
         """What Xcode embeds: the device slice of each packaged framework."""
@@ -265,8 +299,10 @@ class RuntimeFixture:
             framework.mkdir(parents=True)
             (framework / name).write_bytes(macho(name, 2))
 
-    def packaged_and_embedded(self, names: tuple[str, ...] = FRAMEWORKS) -> None:
-        result = self.package(names)
+    def packaged_and_embedded(
+        self, names: tuple[str, ...] = FRAMEWORKS, configure: tuple[str, ...] = ()
+    ) -> None:
+        result = self.package(names, configure=configure)
         assert result.returncode == 0, result.stderr
         self.embed(names)
 
@@ -328,18 +364,16 @@ class RuntimeCase(unittest.TestCase):
 
 
 class StampTests(RuntimeCase):
-    def test_every_slice_of_every_framework_records_its_executable_and_the_inputs(self) -> None:
-        stamps = sorted(self.fixture.stage.glob(f"*.xcframework/*/*.framework/{record.STAMP_NAME}"))
-        self.assertEqual(len(stamps), 2 * len(FRAMEWORKS))
+    def test_every_device_slice_records_its_executable_the_inputs_and_what_was_read(self) -> None:
+        stamps = self.fixture.staged_stamps()
+        self.assertEqual(len(stamps), len(FRAMEWORKS))
         hashes = record.Hashes(self.fixture.repo)
         for path in stamps:
             data = json.loads(path.read_text())
             name = path.parent.name.removesuffix(".framework")
-            slice_name = path.parent.parent.name
-            platform = "ios" if slice_name == "ios-arm64" else "ios-simulator"
-            sdk = "device" if slice_name == "ios-arm64" else "simulator"
             family = record.family_of(name)
-            with self.subTest(path.relative_to(self.fixture.stage).as_posix()):
+            with self.subTest(name):
+                self.assertEqual(path.parent.parent.name, "ios-arm64")
                 self.assertEqual(
                     sorted(data),
                     sorted(
@@ -350,8 +384,9 @@ class StampTests(RuntimeCase):
                             "platform",
                             "binary",
                             "commit",
-                            "dirty_count",
                             "inputs",
+                            "external",
+                            "configure",
                             "arguments",
                             "packaged_at",
                         ]
@@ -360,38 +395,91 @@ class StampTests(RuntimeCase):
                 self.assertEqual(data["format"], record.STAMP_FORMAT)
                 self.assertEqual(data["framework"], name)
                 self.assertEqual(data["family"], family)
-                self.assertEqual(data["platform"], platform)
+                self.assertEqual(data["platform"], "ios")
                 self.assertEqual(
-                    data["binary"], record.macho_identity(self.fixture.live_binary(name, sdk)).uuid
+                    data["binary"], record.macho_identity(self.fixture.built_binary(name)).uuid
                 )
                 self.assertEqual(data["commit"], self.fixture.first)
-                self.assertEqual(data["dirty_count"], 0)
                 self.assertEqual(data["inputs"], record.inputs_digest(hashes.family(family)))
+                self.assertEqual(set(data["external"]), EXTERNAL_KEYS[family])
+                self.assertEqual(data["configure"], [])
                 self.assertEqual(data["arguments"], ARGUMENTS)
                 self.assertRegex(data["packaged_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
 
-    def test_the_slices_of_one_framework_record_executables_of_their_own(self) -> None:
+    def test_the_digest_of_an_ignored_input_is_of_what_the_runtime_read(self) -> None:
+        def external() -> dict:
+            return {name: self.fixture.stamp_of(name)["external"] for name in FRAMEWORKS}
+
+        before = external()
+        write(self.fixture.ignored, "android-kernel/content", "another bundle\n")
+        self.fixture.packaged_and_embedded()
+        after = external()
         for name in FRAMEWORKS:
-            device = json.loads(
-                (
-                    self.fixture.stage
-                    / f"{name}.xcframework/ios-arm64/{name}.framework"
-                    / record.STAMP_NAME
-                ).read_text()
-            )
-            simulator = json.loads(
-                (
-                    self.fixture.stage
-                    / f"{name}.xcframework/ios-arm64-simulator/{name}.framework"
-                    / record.STAMP_NAME
-                ).read_text()
-            )
             with self.subTest(name):
-                self.assertNotEqual(device["binary"], simulator["binary"])
-                self.assertEqual(
-                    (device["platform"], simulator["platform"]), ("ios", "ios-simulator")
-                )
-                self.assertEqual(device["inputs"], simulator["inputs"])
+                changed = {key for key in before[name] if before[name][key] != after[name][key]}
+                expected = {"kernel"} if record.family_of(name) == record.ANDROID else set()
+                self.assertEqual(changed, expected)
+
+    def test_a_tree_that_does_not_name_what_it_read_records_nothing(self) -> None:
+        for family in (record.LINUX, record.ANDROID, record.X86_64):
+            variable = TREE_INPUTS[family][0][0]
+            with self.subTest(family):
+                self.fixture.configure(family, **{variable: None})
+                self.fixture.restage()
+                result = self.fixture.stamp()
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(f"the {family} runtime tree sets no {variable}", result.stderr)
+                self.assertEqual(self.fixture.staged_stamps(), [])
+                self.fixture.configure(family)
+        for family in TREE_INPUTS:
+            self.fixture.configure(family, UML_APPLE_GPU_DEPENDENCY_PREFIX=None)
+        self.fixture.restage()
+        result = self.fixture.stamp()
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(
+            "no runtime tree of this package sets UML_APPLE_GPU_DEPENDENCY_PREFIX", result.stderr
+        )
+
+    def test_a_framework_whose_family_has_no_tree_records_nothing(self) -> None:
+        self.fixture.restage()
+        result = self.fixture.stamp(families=(record.LINUX, record.ANDROID))
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("the x86_64 runtime has no build tree", result.stderr)
+        self.assertEqual(self.fixture.staged_stamps(), [])
+
+    def test_an_ignored_input_that_is_not_there_records_nothing(self) -> None:
+        shutil.rmtree(self.fixture.ignored / "x86")
+        self.fixture.restage()
+        result = self.fixture.stamp()
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("is not an input the record can name", result.stderr)
+        self.assertEqual(self.fixture.staged_stamps(), [])
+
+    def test_the_aot_component_records_the_artifact_it_was_made_from(self) -> None:
+        names = (FAMILY_RUNTIME[record.ANDROID], "UmlArm64Aot")
+        write(self.fixture.ignored, "aot/artifact.json", "{}\n")
+        self.fixture.configure(record.ANDROID, UML_AOT_ARTIFACT=self.fixture.ignored / "aot")
+        self.fixture.packaged_and_embedded(names)
+        expected = record.path_digest(self.fixture.ignored / "aot")
+        for name in names:
+            self.assertEqual(self.fixture.stamp_of(name)["external"]["aot"], expected, name)
+        # A tree that names none took the accepted release's installed artifact.
+        self.fixture.configure(record.ANDROID)
+        release = "android/lineage-24/metadata/accepted-release.env"
+        write(self.fixture.repo, release, "LINEAGE24_ACCEPTED_DIRECTORY_NAME='release'\n")
+        write(self.fixture.repo, ".build/android/aot/release/artifact.json", "{}\n")
+        self.fixture.packaged_and_embedded(names)
+        installed = record.path_digest(self.fixture.repo / ".build/android/aot/release")
+        self.assertEqual(self.fixture.stamp_of("UmlArm64Aot")["external"]["aot"], installed)
+        write(self.fixture.repo, release, "# names none\n")
+        result = self.fixture.package(names)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("names no release directory", result.stderr)
+
+    def test_the_names_of_the_values_the_run_was_given_are_recorded(self) -> None:
+        self.fixture.packaged_and_embedded(configure=("UML_ONE", "UML_TWO"))
+        for name in FRAMEWORKS:
+            self.assertEqual(self.fixture.stamp_of(name)["configure"], ["UML_ONE", "UML_TWO"])
 
     def test_a_run_that_prints_nothing_else_names_what_it_recorded(self) -> None:
         result = self.fixture.package()
@@ -399,48 +487,31 @@ class StampTests(RuntimeCase):
         self.assertEqual(result.stderr, "")
         self.assertEqual(
             result.stdout.strip(),
-            f"stamp-packaged-runtime: {2 * len(FRAMEWORKS)} frameworks record "
+            f"stamp-packaged-runtime: {len(FRAMEWORKS)} frameworks record "
             f"{self.fixture.first[:12]}",
         )
 
     def test_the_binaries_and_the_plists_are_left_as_they_were(self) -> None:
         for name in FRAMEWORKS:
-            framework = self.fixture.stage / f"{name}.xcframework/ios-arm64/{name}.framework"
+            framework = self.fixture.staged(name)
             self.assertEqual(
-                (framework / name).read_bytes(), self.fixture.live_binary(name).read_bytes()
+                (framework / name).read_bytes(), self.fixture.built_binary(name).read_bytes()
             )
             self.assertEqual((framework / "Info.plist").read_bytes(), b"<plist/>\n")
             self.assertEqual(
                 sorted(path.name for path in framework.iterdir()),
                 sorted([name, "Info.plist", record.STAMP_NAME]),
             )
-
-    def test_a_record_holds_no_file_name_even_when_inputs_have_uncommitted_changes(self) -> None:
-        write(self.fixture.repo, INPUT_FILE, "// not committed\n")
-        write(self.fixture.repo, f"darwin/{PRIVATE}.cpp", "// not added\n")
-        result = self.fixture.package()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        # The local diagnostic names them: the package that goes into a bundle does not.
-        self.assertIn("2 runtime input files have uncommitted changes", result.stderr)
-        self.assertIn(PRIVATE, result.stderr)
-        self.assertIn("a device build of an application refuses this runtime", result.stderr)
-        for path in self.fixture.stage.glob(f"*.xcframework/*/*.framework/{record.STAMP_NAME}"):
-            text = path.read_text()
-            for part in (PRIVATE, "cpu_state", "darwin", "uncommitted", ".hpp", ".cpp"):
-                self.assertNotIn(part, text)
-            self.assertEqual(json.loads(text)["dirty_count"], 2)
+            self.assertFalse((self.fixture.staged(name, "simulator") / record.STAMP_NAME).exists())
 
     def test_a_package_outside_a_git_work_tree_fails_and_records_nothing(self) -> None:
         loose = self.root / "loose"
         loose.mkdir()
-        begin = self.fixture.step("begin", loose)
-        self.assertEqual(begin.returncode, 1)
-        self.assertIn("is not the top level of a Git work tree with a commit", begin.stderr)
-        self.fixture.build()
         self.fixture.restage()
-        result = self.fixture.step("stamp", loose)
+        result = self.fixture.stamp(loose)
         self.assertEqual(result.returncode, 1)
-        self.assertEqual(list(self.fixture.stage.glob(f"**/{record.STAMP_NAME}")), [])
+        self.assertIn("is not the top level of a Git work tree with a commit", result.stderr)
+        self.assertEqual(self.fixture.staged_stamps(), [])
 
     def test_a_checkout_inside_another_work_tree_is_not_a_work_tree_of_its_own(self) -> None:
         # A source export unpacked below a checkout that ignores it: Git there answers with the
@@ -451,7 +522,8 @@ class StampTests(RuntimeCase):
         commit(parent, "ignore the export")
         inner = parent / "export"
         shutil.copytree(self.fixture.repo, inner, ignore=shutil.ignore_patterns(".git"))
-        result = self.fixture.step("begin", inner)
+        self.fixture.restage()
+        result = self.fixture.stamp(inner)
         self.assertEqual(result.returncode, 1)
         self.assertIn("is not the top level of a Git work tree", result.stderr)
 
@@ -459,43 +531,36 @@ class StampTests(RuntimeCase):
         empty = self.root / "empty"
         empty.mkdir()
         git(empty, "init", "-q", "--template=", ".")
-        result = self.fixture.step("begin", empty)
+        self.fixture.restage()
+        result = self.fixture.stamp(empty)
         self.assertEqual(result.returncode, 1)
         self.assertIn("with a commit", result.stderr)
 
-    def test_begin_says_nothing_and_keeps_the_inputs_of_every_family(self) -> None:
-        result = self.fixture.step("begin")
-        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
-        data = json.loads(self.fixture.snapshot.read_text())
-        self.assertEqual(sorted(data["families"]), sorted(record.FAMILIES))
-        self.assertIn(INPUT_FILE, data["families"][record.X86_64])
-        self.assertNotIn("darwin/README.md", data["families"][record.X86_64])
-
-    def test_an_input_changed_while_packaging_fails_and_nothing_is_recorded(self) -> None:
+    def test_a_file_of_the_commit_changed_while_building_records_nothing(self) -> None:
         for what in ("edited", "added", "deleted", "moved"):
             with self.subTest(what):
-                self.assertEqual(self.fixture.step("begin").returncode, 0)
-                self.fixture.build()
                 self.fixture.restage()
+                name = INPUT_FILE
                 if what == "edited":
                     write(self.fixture.repo, INPUT_FILE, "// edited by a build\n")
                 elif what == "added":
-                    write(self.fixture.repo, "darwin/generated.cpp", "// by a build\n")
+                    name = "darwin/generated.cpp"
+                    write(self.fixture.repo, name, "// by a build\n")
                 elif what == "deleted":
                     (self.fixture.repo / INPUT_FILE).unlink()
                 else:
                     git(self.fixture.repo, "mv", INPUT_FILE, "darwin/cpu/x86_64/moved.md")
-                result = self.fixture.step("stamp")
+                result = self.fixture.stamp()
                 self.assertEqual(result.returncode, 1, result.stdout)
-                self.assertIn("1 runtime input files changed while packaging", result.stderr)
-                self.assertIn("; package again", result.stderr)
-                self.assertEqual(list(self.fixture.stage.glob(f"**/{record.STAMP_NAME}")), [])
+                self.assertIn(
+                    "1 files of the commit changed while the runtimes were built", result.stderr
+                )
+                self.assertIn(name, result.stderr)
+                self.assertEqual(self.fixture.staged_stamps(), [])
                 git(self.fixture.repo, "reset", "-q", "--hard")
                 git(self.fixture.repo, "clean", "-q", "-fd")
 
     def test_a_change_that_is_not_an_input_or_has_no_effect_is_no_change(self) -> None:
-        self.assertEqual(self.fixture.step("begin").returncode, 0)
-        self.fixture.build()
         self.fixture.restage()
         write(self.fixture.repo, "darwin/README.md", "# a note\n")
         write(self.fixture.repo, "darwin/app/macos/main.mm", "// the macOS app\n")
@@ -503,133 +568,75 @@ class StampTests(RuntimeCase):
         write(self.fixture.repo, INPUT_FILE, "// a detour\n")
         write(self.fixture.repo, INPUT_FILE, original)
         os.utime(self.fixture.repo / "CMakeLists.txt", (1, 1))
-        result = self.fixture.step("stamp")
+        result = self.fixture.stamp()
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_a_change_to_the_inputs_of_another_family_fails_only_that_family(self) -> None:
         names = (FAMILY_RUNTIME[record.X86_64], "MesaEGL")
-        self.assertEqual(self.fixture.step("begin").returncode, 0)
-        self.fixture.build(names)
         self.fixture.restage(names)
         write(self.fixture.repo, FAMILY_INPUTS[record.ANDROID][0], "// another kernel\n")
-        self.assertEqual(self.fixture.step("stamp").returncode, 0)
+        self.assertEqual(self.fixture.stamp().returncode, 0)
         write(self.fixture.repo, FAMILY_INPUTS[record.X86_64][0], "// the kernel it embeds\n")
-        result = self.fixture.step("stamp")
+        self.fixture.restage(names)
+        result = self.fixture.stamp()
         self.assertEqual(result.returncode, 1)
-        self.assertIn("1 runtime input files changed while packaging", result.stderr)
+        self.assertIn("files of the commit changed while the runtimes were built", result.stderr)
 
-    def test_a_staged_executable_that_is_not_the_one_the_build_holds_fails(self) -> None:
-        # The live output was built again after the stage was made from it: the record would
-        # describe bytes the package does not hold.
-        for sdk in SLICES:
-            with self.subTest(sdk):
-                self.assertEqual(self.fixture.step("begin").returncode, 0)
-                self.fixture.build()
-                self.fixture.restage()
-                self.fixture.live_binary(RUNTIME, sdk).write_bytes(
-                    macho("built again", SLICES[sdk][1])
-                )
-                result = self.fixture.step("stamp")
-                self.assertEqual(result.returncode, 1, result.stdout)
-                self.assertIn(
-                    f"the staged {RUNTIME} ({'ios' if sdk == 'device' else 'ios-simulator'}) "
-                    "is not the executable its build holds now",
-                    result.stderr,
-                )
-                self.assertEqual(list(self.fixture.stage.glob(f"**/{record.STAMP_NAME}")), [])
-
-    def test_a_staged_executable_with_no_build_output_to_hold_it_to_fails(self) -> None:
-        self.assertEqual(self.fixture.step("begin").returncode, 0)
-        self.fixture.build()
-        self.fixture.restage()
-        self.fixture.live_binary(RUNTIME).unlink()
-        result = self.fixture.step("stamp")
-        self.assertEqual(result.returncode, 1)
-        self.assertIn(f"{RUNTIME} (ios) has no build output", result.stderr)
-        # And a build output of the other SDK alone is not one for this slice.
-        self.fixture.build((RUNTIME,), ("simulator",))
-        self.assertEqual(self.fixture.step("stamp").returncode, 1)
-
-    def test_each_slice_is_held_to_the_build_of_its_own_sdk(self) -> None:
-        # Only the device runtime was built again: the simulator slice keeps the identity of the
-        # simulator build, and neither is held to the other's.
-        self.assertEqual(self.fixture.step("begin").returncode, 0)
-        self.fixture.build()
-        before = record.macho_identity(self.fixture.live_binary(RUNTIME, "simulator"))
-        self.fixture.build((RUNTIME,), ("device",))
-        self.fixture.restage()
-        self.assertEqual(self.fixture.step("stamp").returncode, 0)
-        slices = {
-            sdk: json.loads(
-                (
-                    self.fixture.stage
-                    / f"{RUNTIME}.xcframework/{SLICES[sdk][0]}/{RUNTIME}.framework"
-                    / record.STAMP_NAME
-                ).read_text()
-            )
-            for sdk in SLICES
-        }
-        self.assertEqual(
-            slices["device"]["binary"],
-            record.macho_identity(self.fixture.live_binary(RUNTIME, "device")).uuid,
-        )
-        self.assertEqual(slices["simulator"]["binary"], before.uuid)
-        self.assertNotEqual(slices["device"]["binary"], slices["simulator"]["binary"])
-
-    def test_verify_holds_the_stage_to_the_record_it_was_stamped_with(self) -> None:
-        self.assertEqual(self.fixture.step("verify").returncode, 0)
-        # An input changed after the record.
-        write(self.fixture.repo, INPUT_FILE, "// after the record\n")
-        result = self.fixture.step("verify")
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("1 runtime input files changed while packaging", result.stderr)
-        git(self.fixture.repo, "checkout", "-q", "--", INPUT_FILE)
-        self.assertEqual(self.fixture.step("verify").returncode, 0)
-        # A build output that was built again.
-        self.fixture.live_binary(RUNTIME).write_bytes(macho("again", 2))
-        self.assertEqual(self.fixture.step("verify").returncode, 1)
-
-    def test_verify_fails_for_a_framework_whose_record_is_not_the_stamped_one(self) -> None:
-        path = (
-            self.fixture.stage
-            / f"{RUNTIME}.xcframework/ios-arm64/{RUNTIME}.framework"
-            / record.STAMP_NAME
-        )
-        data = json.loads(path.read_text())
-        path.write_text(json.dumps({**data, "binary": uuid_of("another")}))
-        result = self.fixture.step("verify")
-        self.assertEqual(result.returncode, 1)
-        self.assertIn(f"the record of {RUNTIME} is not that of the package", result.stderr)
-        path.unlink()
-        self.assertEqual(self.fixture.step("verify").returncode, 1)
-
-    def test_a_stage_with_no_framework_or_an_unknown_one_is_an_error(self) -> None:
+    def test_a_stage_with_no_device_framework_or_an_unknown_one_is_an_error(self) -> None:
         shutil.rmtree(self.fixture.stage)
         self.fixture.stage.mkdir()
-        result = self.fixture.step("stamp")
+        result = self.fixture.stamp()
         self.assertEqual(result.returncode, 1)
-        self.assertIn("no framework below", result.stderr)
+        self.assertIn("no device framework below", result.stderr)
+        simulator = self.fixture.staged(RUNTIME, "simulator")
+        simulator.mkdir(parents=True)
+        (simulator / RUNTIME).write_bytes(macho("simulator", 7))
+        self.assertIn("no device framework below", self.fixture.stamp().stderr)
         framework = self.fixture.stage / "Other.xcframework/ios-arm64/Other.framework"
         framework.mkdir(parents=True)
         (framework / "Other").write_bytes(macho("other", 2))
-        result = self.fixture.step("stamp")
+        result = self.fixture.stamp()
         self.assertEqual(result.returncode, 1)
         self.assertIn("Other.framework is not a framework the record knows", result.stderr)
 
-    def test_a_snapshot_that_is_not_the_one_of_begin_is_an_error(self) -> None:
-        self.fixture.snapshot.write_text("not json")
-        result = self.fixture.step("stamp")
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("is not the record of begin", result.stderr)
-
     def test_a_framework_with_no_arm64_executable_is_an_error(self) -> None:
-        binary = (
-            self.fixture.stage / f"{RUNTIME}.xcframework/ios-arm64/{RUNTIME}.framework/{RUNTIME}"
-        )
-        binary.write_bytes(b"not a Mach-O\n")
-        result = self.fixture.step("stamp")
+        self.fixture.restage()
+        (self.fixture.staged() / RUNTIME).write_bytes(b"not a Mach-O\n")
+        result = self.fixture.stamp()
         self.assertEqual(result.returncode, 1)
         self.assertIn(f"{RUNTIME} has no arm64 executable", result.stderr)
+
+
+class PathDigestTests(unittest.TestCase):
+    def test_a_folder_is_named_by_its_files_and_links_and_their_names(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="packaged-runtime.") as scratch:
+            folder = Path(scratch) / "prefix"
+            write(folder, "lib/one", "1\n")
+            seen = [record.path_digest(folder)]
+            self.assertEqual(seen[0], record.path_digest(folder))
+
+            def changed(what: str) -> None:
+                with self.subTest(what):
+                    now = record.path_digest(folder)
+                    self.assertNotIn(now, seen)
+                    seen.append(now)
+
+            write(folder, "lib/one", "2\n")
+            changed("the content")
+            (folder / "lib/one").rename(folder / "lib/two")
+            changed("a name")
+            write(folder, "include/three", "3\n")
+            changed("a file more")
+            (folder / "current").symlink_to("lib")
+            changed("a link to a folder")
+            (folder / "current").unlink()
+            (folder / "current").symlink_to("include")
+            changed("a link that leads elsewhere")
+            self.assertEqual(
+                record.path_digest(folder / "lib/two"), record.path_digest(folder / "lib/two")
+            )
+            with self.assertRaises(record.RuntimeRecordError):
+                record.path_digest(folder / "missing")
 
 
 class MachOTests(unittest.TestCase):
@@ -772,18 +779,29 @@ class CheckTests(RuntimeCase):
         commit(self.fixture.repo, "remove an input")
         self.assert_stale(self.fixture.check(), INPUT_FILE)
 
-    def test_a_package_made_with_uncommitted_inputs_fails_whatever_the_tree_is_now(self) -> None:
-        write(self.fixture.repo, INPUT_FILE, "// not committed\n")
-        self.fixture.packaged_and_embedded()
-        # Packaged from a dirty tree: the record says so, and the inputs it describes are gone.
-        self.assert_stale(self.fixture.check(), "it was packaged with 1 uncommitted input files")
-        git(self.fixture.repo, "checkout", "-q", "--", INPUT_FILE)
+    def test_inputs_that_the_work_tree_no_longer_holds_are_said_to_differ(self) -> None:
+        stamp = self.fixture.stamp_path()
+        data = json.loads(stamp.read_text())
+        stamp.write_text(json.dumps({**data, "inputs": "0" * 64}))
+        self.assert_stale(
+            self.fixture.check(), "(the work tree no longer holds the files the change was in)"
+        )
+
+    def test_a_runtime_configured_with_values_of_its_own_is_warned_of_and_never_archived(
+        self,
+    ) -> None:
+        self.fixture.packaged_and_embedded(configure=("UML_OWN_VALUE",))
         result = self.fixture.check()
-        self.assert_stale(result, "it was packaged with 1 uncommitted input files")
-        self.assertIn("no commit holds", result.stderr)
-        # Committing what was packaged makes the same bytes current at the new commit.
-        self.edit_input("not committed")
-        self.assert_stale(self.fixture.check(), "it was packaged with 1 uncommitted input files")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            "warning: the packaged runtime in Fixture.app was configured with values of its own "
+            "(UML_OWN_VALUE), which an archive refuses",
+            result.stderr,
+        )
+        archived = self.fixture.check(action="install")
+        self.assert_stale(archived, "it was configured with values of its own (UML_OWN_VALUE)")
+        excused = self.fixture.check(override="0" * 12 + " a reason", action="install")
+        self.assert_stale(excused, f"{record.OVERRIDE_ENV} does not apply to an archive")
 
     def test_a_framework_without_a_record_fails_and_says_how_to_package_again(self) -> None:
         self.fixture.stamp_path().unlink()
@@ -791,7 +809,7 @@ class CheckTests(RuntimeCase):
         self.assert_stale(
             result,
             RUNTIME,
-            f"it has no {record.STAMP_NAME}: it was packaged before the record existed",
+            f"it has no {record.STAMP_NAME}: this script did not build it from a commit",
             f"{HINT}: {record.PACKAGING_SCRIPT} --runtimes x86_64",
         )
         # The frameworks that have one are current: they are a finding of their own, or none.
@@ -836,7 +854,9 @@ class CheckTests(RuntimeCase):
             ("no commit", {"commit": None}),
             ("not a commit id", {"commit": "HEAD"}),
             ("no digest", {"inputs": 5}),
-            ("no count", {"dirty_count": "0"}),
+            ("no external", {"external": None}),
+            ("no configure", {"configure": "UML_X"}),
+            ("configure not names", {"configure": [1]}),
         ):
             with self.subTest(what):
                 stamp.write_text(json.dumps({**data, **changed}))
@@ -851,7 +871,7 @@ class CheckTests(RuntimeCase):
         self.edit_input()
         self.assert_stale(
             self.fixture.check(),
-            f"the commit {'1' * 12} it was packaged at is not in this repository",
+            f"(the commit {'1' * 12} it was built from is not in this repository)",
         )
 
     def test_an_unreadable_record_fails(self) -> None:
@@ -886,14 +906,9 @@ class CheckTests(RuntimeCase):
                 framework.write_bytes(original)
                 self.assertEqual(self.fixture.check().returncode, 0)
 
-    def test_the_record_of_the_other_slice_is_not_the_one_of_this_slice(self) -> None:
-        simulator = (
-            self.fixture.stage
-            / f"{RUNTIME}.xcframework/ios-arm64-simulator/{RUNTIME}.framework"
-            / record.STAMP_NAME
-        )
-        self.fixture.stamp_path().write_text(simulator.read_text())
-        self.assert_stale(self.fixture.check(), "its executable is not the one that was packaged")
+    def test_a_simulator_slice_in_a_device_application_has_no_record(self) -> None:
+        self.fixture.embed(FRAMEWORKS, "ios-arm64-simulator")
+        self.assert_stale(self.fixture.check(), f"it has no {record.STAMP_NAME}")
 
     def test_a_check_outside_a_git_work_tree_fails(self) -> None:
         shutil.rmtree(self.fixture.repo / ".git")
@@ -957,10 +972,14 @@ class OverrideTests(RuntimeCase):
         self.assertIn(INPUT_FILE, warnings[0])
         self.assertIn(REPACKAGE, warnings[0])
 
-    def test_the_id_alone_is_enough(self) -> None:
-        result = self.fixture.check(override=self.id)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(f"{record.OVERRIDE_ENV} carries {self.id} and lets this build", result.stderr)
+    def test_the_id_without_a_reason_is_not_enough(self) -> None:
+        for value in (self.id, f"  {self.id}  "):
+            with self.subTest(value):
+                result = self.fixture.check(override=value)
+                self.assert_stale(
+                    result, f"{record.OVERRIDE_ENV} carries {self.id} without a reason after it"
+                )
+                self.assertNotIn("warning:", result.stderr)
 
     def test_an_archive_never_takes_it(self) -> None:
         result = self.fixture.check(override=f"{self.id} because", action="install")
@@ -1003,15 +1022,39 @@ class OverrideTests(RuntimeCase):
         self.assert_stale(result, "does not carry")
         self.assertNotEqual(override_id(result), self.id)
 
-    def test_the_id_follows_the_stale_frameworks_and_their_executables(self) -> None:
-        names = {FRAMEWORKS[0]: uuid_of("a"), FRAMEWORKS[1]: uuid_of("b")}
-        first = record.stale_id(list(names.items()))
-        self.assertEqual(first, record.stale_id(list(reversed(names.items()))))
-        self.assertNotEqual(first, record.stale_id([(FRAMEWORKS[0], uuid_of("a"))]))
-        self.assertNotEqual(
-            first, record.stale_id([(FRAMEWORKS[0], uuid_of("a")), (FRAMEWORKS[1], uuid_of("c"))])
-        )
+    def test_the_id_excuses_these_sources_and_not_the_next_ones(self) -> None:
+        # The same executables and the same findings by name: other content has another id.
+        self.edit_input("further")
+        result = self.fixture.check(override=f"{self.id} left over")
+        self.assert_stale(result, "does not carry")
+        self.assertNotEqual(override_id(result), self.id)
+        self.edit_input("changed")
+        self.assertEqual(override_id(self.fixture.check()), self.id)
+
+    def test_the_id_follows_uncommitted_content(self) -> None:
+        write(self.fixture.repo, INPUT_FILE, "// one\n")
+        first = override_id(self.fixture.check())
+        write(self.fixture.repo, INPUT_FILE, "// two\n")
+        self.assertNotEqual(override_id(self.fixture.check()), first)
+
+    def test_the_id_follows_each_part_of_each_finding(self) -> None:
+        base = [
+            {"framework": "A", "uuid": "1", "record": ["c"], "current": "x", "reasons": ["r"]},
+            {"framework": "B", "uuid": "2", "record": ["c"], "current": "x", "reasons": ["r"]},
+        ]
+        first = record.override_id(base)
         self.assertRegex(first, r"^[0-9a-f]{12}$")
+        self.assertEqual(first, record.override_id(list(reversed(base))))
+        self.assertNotEqual(first, record.override_id(base[:1]))
+        for key, value in (
+            ("uuid", "3"),
+            ("record", ["d"]),
+            ("current", "y"),
+            ("reasons", ["r", "s"]),
+        ):
+            with self.subTest(key):
+                changed = [{**base[0], key: value}, base[1]]
+                self.assertNotEqual(first, record.override_id(changed))
 
     def test_the_option_does_what_the_environment_does(self) -> None:
         result = self.fixture.check("--override", f"{self.id} why")
@@ -1129,14 +1172,14 @@ class SystemPythonTests(RuntimeCase):
 
     def test_the_writer_and_the_checker_run_under_the_system_python(self) -> None:
         self.assertEqual(self.fixture.check().returncode, 0)
-        self.assertEqual(self.fixture.step("verify").returncode, 0)
         self.edit_input()
         result = self.fixture.check()
         self.assert_stale(result, INPUT_FILE)
-        self.assertEqual(self.fixture.check(override=override_id(result)).returncode, 0)
+        excused = self.fixture.check(override=f"{override_id(result)} why")
+        self.assertEqual(excused.returncode, 0, excused.stderr)
 
     def test_the_scripts_read_under_the_oldest_python_a_phase_runs(self) -> None:
-        for path in (CHECK, STAMP, REPOSITORY / "scripts/packaged_runtime.py"):
+        for path in (CHECK, STAMP, FRONT, REPOSITORY / "scripts/packaged_runtime.py"):
             text = path.read_text()
             ast.parse(text, filename=str(path), feature_version=(3, 9))
             self.assertNotRegex(text, r"(?m)^\s*(import datetime|from datetime import)")
@@ -1349,11 +1392,21 @@ class AndariumBuildPhaseTests(BuildPhaseCase, unittest.TestCase):
     PROJECT = REPOSITORY / "Andarium/Andarium.xcodeproj/project.xcproj"
 
 
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
 class PackagingRecordTests(packaging.PackagingFixtureCase):
-    """The packaging script builds the runtime trees, records the bytes it publishes in every
-    slice and fails when it cannot show them to be current."""
+    """The packaging script builds a device's runtimes from a clone of the commit, records what it
+    built in every device slice and leaves no run folder behind."""
 
     ANDROID_ARGUMENTS = "--runtimes android --sdk device --sdk simulator"
+    PRESET = "kernarium-ios-device-android"
+    HEADER = "darwin/platform/host_battery.hpp"
 
     def record_in(self, framework: Path) -> dict:
         return json.loads((framework / record.STAMP_NAME).read_text())
@@ -1370,6 +1423,11 @@ class PackagingRecordTests(packaging.PackagingFixtureCase):
         self.addCleanup(git, self.checkout, "checkout", "-q", "--", relative)
         return self.checkout / relative
 
+    def edited(self, text: str = "// not committed") -> Path:
+        header = self.restore_until_the_test_ends(self.HEADER)
+        header.write_text(header.read_text() + f"{text}\n")
+        return header
+
     def hook(self, name: str, text: str) -> Path:
         script = self.fixture.root / "hooks" / name
         script.parent.mkdir(exist_ok=True)
@@ -1381,219 +1439,419 @@ class PackagingRecordTests(packaging.PackagingFixtureCase):
         log = self.fixture.builds
         return log.read_text().splitlines() if log.exists() else []
 
-    def test_every_published_slice_carries_the_record_of_its_own_executable(self):
+    def run_folders(self) -> list[Path]:
+        return sorted((self.checkout / ".build").glob("kernarium-package-run.*"))
+
+    def committed_inputs(self) -> dict[str, str]:
         hashes = record.Hashes(self.checkout)
+        return {name: record.inputs_digest(hashes.family(name)) for name in record.FAMILIES}
+
+    def device_package(self, name: str, **options):
+        return self.package_again(name, sdks=(packaging.DEVICE,), **options)
+
+    def device_slices(self, output: Path) -> list[Path]:
+        found = sorted(output.glob(f"*.xcframework/{packaging.SLICE_DEVICE}/*.framework"))
+        self.assertTrue(found, output)
+        return found
+
+    def runtime_record(self, output: Path) -> dict:
+        folder = output / f"{packaging.RUNTIME}.xcframework" / packaging.SLICE_DEVICE
+        return self.record_in(folder / f"{packaging.RUNTIME}.framework")
+
+    def published(self, output: Path) -> dict[str, bytes]:
+        return {
+            path.relative_to(output).as_posix(): path.read_bytes()
+            for path in sorted(output.rglob("*"))
+            if path.is_file()
+        }
+
+    def checked(self, output: Path) -> subprocess.CompletedProcess:
+        """The check of an application of the checkout that embeds the device slices."""
+        app = self.fixture.root / f"{output.name}.app"
+        self.addCleanup(shutil.rmtree, app, True)
+        for framework in self.device_slices(output):
+            shutil.copytree(framework, app / "Frameworks" / framework.name)
+        return subprocess.run(
+            [sys.executable, "-B", str(CHECK), "--repository", str(self.checkout), "--app", app],
+            check=False,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            env=clean_environment(),
+            timeout=120,
+        )
+
+    def assert_refused(self, output: Path, result, *parts: str) -> None:
+        """Nothing is published and no run folder is left."""
+        self.assertNotEqual(result.returncode, 0)
+        for part in parts:
+            self.assertIn(part, result.stderr)
+        self.assertFalse(output.exists())
+        self.assertEqual(self.run_folders(), [])
+
+    def test_every_device_slice_carries_the_record_and_no_simulator_slice_does(self):
+        inputs = self.committed_inputs()
         for framework in self.slices():
             name = framework.name.removesuffix(".framework")
-            platform = "ios" if framework.parent.name == packaging.SLICE_DEVICE else "ios-simulator"
             with self.subTest(framework.relative_to(self.output).as_posix()):
+                if framework.parent.name != packaging.SLICE_DEVICE:
+                    self.assertFalse((framework / record.STAMP_NAME).exists())
+                    continue
                 data = self.record_in(framework)
+                family = record.family_of(name)
                 self.assertEqual(data["format"], record.STAMP_FORMAT)
                 self.assertEqual(data["framework"], name)
-                self.assertEqual(data["family"], record.family_of(name))
-                self.assertEqual(data["platform"], platform)
+                self.assertEqual(data["family"], family)
+                self.assertEqual(data["platform"], "ios")
                 self.assertEqual(data["binary"], record.macho_identity(framework / name).uuid)
                 self.assertEqual(data["commit"], self.head())
-                self.assertEqual(data["dirty_count"], 0)
-                self.assertEqual(
-                    data["inputs"], record.inputs_digest(hashes.family(data["family"]))
-                )
+                self.assertEqual(data["inputs"], inputs[family])
                 self.assertEqual(data["arguments"], self.ANDROID_ARGUMENTS)
+                self.assertEqual(data["configure"], [])
+                expected = {"gpu-prefix"}
+                if family == record.ANDROID:
+                    expected |= {"kernel", "network-prefix", "aot"}
+                self.assertEqual(set(data["external"]), expected)
                 self.assertNotIn("darwin/", json.dumps(data))
 
-    def test_the_record_of_the_runtime_names_the_executable_its_build_holds(self):
-        # A package of its own: the builds the shared package was made from may be built again.
-        output, result = self.package_again("live")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        for sdk in (packaging.DEVICE, packaging.SIMULATOR):
-            slice_name = (
-                packaging.SLICE_DEVICE if sdk is packaging.DEVICE else packaging.SLICE_SIMULATOR
-            )
-            published = output / f"{packaging.RUNTIME}.xcframework" / slice_name
-            with self.subTest(sdk.name):
-                live = record.macho_identity(self.runtime_tree_framework(sdk) / packaging.RUNTIME)
-                data = self.record_in(published / f"{packaging.RUNTIME}.framework")
-                self.assertEqual(data["binary"], live.uuid)
-                self.assertEqual(data["platform"], live.platform)
-
-    def test_each_runtime_tree_is_built_before_its_frameworks_are_published(self):
-        created = self.fixture.root / "built-before-the-xcframeworks"
-        self.addCleanup(created.unlink, True)
-        script = self.hook(
-            "created", f'[ -e "{created}" ] || cat "{self.fixture.builds}" > "{created}"'
+    def test_the_record_of_the_runtime_names_the_executable_the_run_built(self):
+        built = record.macho_identity(
+            self.runtime_tree_framework(packaging.DEVICE) / packaging.RUNTIME
         )
-        before = len(self.builds())
-        output, result = self.package_again("builds", hooks={packaging.CREATE_HOOK: script})
-        self.assertEqual(result.returncode, 0, result.stderr)
-        # The trees are named as the script names them: by their folder, in the checkout.
-        for logged in (self.builds()[before:], created.read_text().splitlines()):
-            for sdk in (packaging.DEVICE, packaging.SIMULATOR):
-                self.assertTrue(
-                    any(
-                        line.startswith("--build ") and line.endswith(f"/.build/{sdk.tree}")
-                        for line in logged
-                    ),
-                    (sdk.tree, logged),
-                )
+        self.assertEqual(self.runtime_record(self.output)["binary"], built.uuid)
 
-    def test_an_input_that_a_build_changes_fails_packaging_and_publishes_nothing(self):
-        header = self.restore_until_the_test_ends("darwin/platform/host_battery.hpp")
-        script = self.hook("edit", f'echo "// edited by a build" >> "{header}"')
-        output, result = self.package_again("edited", hooks={packaging.BUILD_HOOK: script})
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("runtime input files changed while packaging", result.stderr)
-        self.assertIn("darwin/platform/host_battery.hpp", result.stderr)
-        # It stops where the record is made: the check before publishing is not the one that fails.
-        self.assertIn("the frameworks cannot be recorded as packaged", result.stderr)
-        self.assertNotIn("the inputs or a build changed while packaging", result.stderr)
-        self.assertFalse(output.exists())
+    def test_the_device_trees_are_configured_and_built_in_a_folder_of_the_run(self):
+        where = self.fixture.root / "build-folder"
+        created = self.fixture.root / "built-before-the-xcframeworks"
+        self.addCleanup(where.unlink, True)
+        self.addCleanup(created.unlink, True)
+        hooks = {
+            packaging.BUILD_HOOK: self.hook("where", f'[ "$2" != --preset ] || pwd >"{where}"'),
+            packaging.CREATE_HOOK: self.hook(
+                "created", f'[ -e "{created}" ] || cat "{self.fixture.builds}" >"{created}"'
+            ),
+        }
+        before = len(self.builds())
+        output, result = self.package_again("builds", hooks=hooks)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        logged = self.builds()[before:]
+        configured = logged.index(f"configure --preset {self.PRESET}")
+        self.assertLess(configured, logged.index(f"--build --preset {self.PRESET}"))
+        self.assertIn(f"--build --preset {self.PRESET}", created.read_text().splitlines())
+        folder = Path(where.read_text().strip())
+        self.assertEqual(folder.name, "source")
+        self.assertEqual(folder.parent.parent, (self.checkout / ".build").resolve())
+        self.assertTrue(folder.parent.name.startswith("kernarium-package-run."), folder)
+        self.assertFalse(folder.parent.exists())
+        self.assertEqual(self.run_folders(), [])
+        # No device tree of the checkout is built.
+        own = f"{(self.checkout / '.build').resolve()}/{packaging.DEVICE.tree}"
+        self.assertEqual([line for line in logged if own in line], [])
+
+    def test_an_edit_of_the_checkout_during_the_run_does_not_reach_the_package(self):
+        header = self.restore_until_the_test_ends(self.HEADER)
+        inputs = self.committed_inputs()
+        script = self.hook("edit", f'echo "// edited while packaging" >>"{header}"')
+        output, result = self.device_package(
+            "edited", hooks={packaging.BUILD_HOOK: script, packaging.SIGN_HOOK: script}
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("edited while packaging", header.read_text())
+        self.assertEqual(self.runtime_record(output)["inputs"], inputs[record.ANDROID])
+        done = self.checked(output)
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn(self.HEADER, done.stderr)
+
+    def test_a_build_that_changes_a_file_of_the_commit_publishes_nothing(self):
+        # A build step runs in the clone: what it writes there is not the commit's.
+        script = self.hook(
+            "self-edit", f'[ "$2" != --preset ] || echo "// by a build" >>{self.HEADER}'
+        )
+        output, result = self.device_package("self-edited", hooks={packaging.BUILD_HOOK: script})
+        self.assert_refused(
+            output,
+            result,
+            "files of the commit changed while the runtimes were built",
+            self.HEADER,
+            "the frameworks cannot be recorded as built from the commit",
+        )
+        self.assertEqual(git(self.checkout, "status", "--porcelain"), "")
 
     def test_a_runtime_tree_that_fails_to_build_fails_packaging(self):
         script = self.hook("fail", "exit 3")
-        output, result = self.package_again("failed", hooks={packaging.BUILD_HOOK: script})
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("could not build the runtime tree .build/", result.stderr)
-        self.assertFalse(output.exists())
-
-    def test_a_runtime_built_again_after_it_was_staged_fails_packaging(self):
-        live = self.runtime_tree_framework(packaging.DEVICE) / packaging.RUNTIME
-        original = live.read_bytes()
-        self.addCleanup(live.write_bytes, original)
-        other = (
-            self.checkout
-            / ".build"
-            / packaging.DEVICE.tree
-            / "lib"
-            / f"{packaging.AOT}.framework"
-            / packaging.AOT
+        output, result = self.device_package("failed", hooks={packaging.BUILD_HOOK: script})
+        self.assert_refused(
+            output, result, f"could not build the runtime of the commit: preset {self.PRESET}"
         )
-        script = self.hook("again", f'cp "{other}" "{live}"')
-        output, result = self.package_again("again", hooks={packaging.CREATE_HOOK: script})
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn(f"the staged {packaging.RUNTIME} (ios) is not the executable", result.stderr)
-        self.assertFalse(output.exists())
 
-    def test_a_runtime_that_has_no_build_output_after_it_was_staged_fails_packaging(self):
-        live = self.runtime_tree_framework(packaging.DEVICE) / packaging.RUNTIME
-        original = live.read_bytes()
-        self.addCleanup(live.write_bytes, original)
-        script = self.hook("remove", f'rm -f "{live}"')
-        output, result = self.package_again("removed", hooks={packaging.CREATE_HOOK: script})
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn(f"{packaging.RUNTIME} (ios) has no build output", result.stderr)
-        self.assertFalse(output.exists())
-
-    def test_an_input_changed_after_the_record_fails_packaging_before_it_publishes(self):
-        header = self.restore_until_the_test_ends("darwin/platform/host_battery.hpp")
-        script = self.hook("late", f'echo "// edited late" >> "{header}"')
-        output, result = self.package_again("late", hooks={packaging.SIGN_HOOK: script})
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("runtime input files changed while packaging", result.stderr)
-        self.assertIn("the inputs or a build changed while packaging", result.stderr)
-        self.assertFalse(output.exists())
-
-    def test_inputs_with_uncommitted_changes_are_recorded_by_count_and_named_in_a_warning(self):
-        header = self.restore_until_the_test_ends("darwin/platform/host_battery.hpp")
-        header.write_text(header.read_text() + "// changed after the commit\n")
-        output, result = self.package_again("changed", sdks=(packaging.DEVICE,))
+    def test_a_run_that_fails_leaves_the_previous_package(self):
+        output, result = self.device_package("kept")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("1 runtime input files have uncommitted changes", result.stderr)
-        self.assertIn("darwin/platform/host_battery.hpp", result.stderr)
-        for framework in sorted(output.glob("*.xcframework/*/*.framework")):
-            text = (framework / record.STAMP_NAME).read_text()
-            self.assertEqual(json.loads(text)["dirty_count"], 1)
-            self.assertNotIn("host_battery", text)
+        before = self.published(output)
+        script = self.hook("fail", "exit 3")
+        again = self.fixture.package(
+            output, sdks=(packaging.DEVICE,), hooks={packaging.BUILD_HOOK: script}
+        )
+        self.assertNotEqual(again.returncode, 0)
+        self.assertEqual(self.published(output), before)
+        self.assertEqual(self.run_folders(), [])
+
+    def test_an_interrupted_run_stops_its_builds_and_keeps_the_previous_package(self):
+        output, result = self.device_package("interrupted")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        before = self.published(output)
+        for number in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(number.name):
+                started = self.fixture.root / f"started-{number.value}"
+                self.addCleanup(started.unlink, True)
+                script = self.hook(
+                    "stall",
+                    f'echo $$ >"{started}.new" && mv "{started}.new" "{started}"; exec sleep 90',
+                )
+                command, environment = self.fixture.invocation(
+                    output, sdks=(packaging.DEVICE,), hooks={packaging.BUILD_HOOK: script}
+                )
+                process = subprocess.Popen(
+                    [str(part) for part in command],
+                    env=environment,
+                    cwd=self.checkout,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                try:
+                    deadline = time.monotonic() + 90
+                    while not started.exists() and time.monotonic() < deadline:
+                        self.assertIsNone(process.poll())
+                        time.sleep(0.1)
+                    self.assertTrue(started.exists())
+                    self.assertEqual(len(self.run_folders()), 1)
+                    process.send_signal(number)
+                    stderr = process.communicate(timeout=60)[1]
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                        process.communicate(timeout=30)
+                self.assertEqual(process.returncode, 128 + number, stderr)
+                self.assertIn("interrupted by signal", stderr)
+                self.assertFalse(alive(int(started.read_text())))
+                self.assertEqual(self.run_folders(), [])
+                self.assertEqual(self.published(output), before)
+
+    def test_runs_at_once_do_not_disturb_each_other(self):
+        barrier = self.fixture.root / "barrier"
+        barrier.mkdir()
+        self.addCleanup(shutil.rmtree, barrier)
+        # Each build waits for the other run's: both run folders exist at once.
+        script = self.hook(
+            "barrier",
+            f'touch "{barrier}/$$"; tries=0\n'
+            f'while [ "$(ls "{barrier}" | wc -l)" -lt 2 ]; do\n'
+            '\ttries=$((tries + 1)); [ "$tries" -lt 600 ] || exit 9; sleep 0.1\n'
+            "done",
+        )
+        outputs = [Path(self.scratch.name) / name for name in ("first", "second")]
+        processes = []
+        try:
+            for output in outputs:
+                self.addCleanup(shutil.rmtree, output, True)
+                command, environment = self.fixture.invocation(
+                    output, sdks=(packaging.DEVICE,), hooks={packaging.BUILD_HOOK: script}
+                )
+                processes.append(
+                    subprocess.Popen(
+                        [str(part) for part in command],
+                        env=environment,
+                        cwd=self.checkout,
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                    )
+                )
+            for process in processes:
+                stderr = process.communicate(timeout=180)[1]
+                self.assertEqual(process.returncode, 0, stderr)
+        finally:
+            for process in processes:
+                if process.poll() is None:
+                    process.terminate()
+                    process.communicate(timeout=60)
+        first, second = (self.runtime_record(output) for output in outputs)
+        del first["packaged_at"], second["packaged_at"]
+        self.assertEqual(first, second)
+        self.assertEqual(self.run_folders(), [])
+
+    def test_uncommitted_inputs_are_refused_and_named_and_nothing_is_built(self):
+        self.edited()
+        added = self.checkout / "darwin/platform/added_file.cpp"
+        self.addCleanup(added.unlink, True)
+        added.write_text("// not added\n")
+        before = len(self.builds())
+        output, result = self.device_package("refused")
+        self.assert_refused(
+            output,
+            result,
+            "2 runtime input files have uncommitted changes",
+            self.HEADER,
+            "darwin/platform/added_file.cpp",
+            "--ignore-uncommitted",
+        )
+        self.assertEqual(self.builds()[before:], [])
+
+    def test_ignore_uncommitted_packages_the_commit_without_the_changes(self):
+        inputs = self.committed_inputs()
+        header = self.edited()
+        output, result = self.device_package("ignored", extra=("--ignore-uncommitted",))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for part in ("without the uncommitted changes of:", self.HEADER, record.OVERRIDE_ENV):
+            self.assertIn(part, result.stderr)
+        for framework in self.device_slices(output):
+            data = self.record_in(framework)
+            self.assertEqual(data["inputs"], inputs[data["family"]])
+            self.assertNotIn("host_battery", json.dumps(data))
+        self.assertIn("not committed", header.read_text())
+        done = self.checked(output)
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn(self.HEADER, done.stderr)
+
+    def test_documentation_that_is_not_committed_is_no_reason_to_refuse(self):
+        note = self.checkout / "darwin/platform/notes.md"
+        self.addCleanup(note.unlink, True)
+        note.write_text("# a note\n")
+        output, result = self.device_package("noted")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_configure_argument_reaches_the_configure_and_its_name_is_recorded(self):
+        before = len(self.builds())
+        output, result = self.device_package(
+            "own",
+            extra=(
+                "--configure-arg",
+                "-DUML_OWN_VALUE=a-value",
+                "--configure-arg",
+                "-DUML_TYPED:STRING=two words",
+            ),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (line,) = [line for line in self.builds()[before:] if line.startswith("configure ")]
+        self.assertIn("-DUML_OWN_VALUE=a-value -DUML_TYPED:STRING=two words", line)
+        for framework in self.device_slices(output):
+            data = self.record_in(framework)
+            self.assertEqual(data["configure"], ["UML_OWN_VALUE", "UML_TYPED"])
+            self.assertEqual(data["arguments"], "--runtimes android --sdk device")
+            self.assertNotIn("a-value", json.dumps(data))
+
+    def test_the_measurement_and_the_accepted_aot_reach_the_device_configure(self):
+        before = len(self.builds())
+        output, result = self.device_package("measured", extra=("--jit-measurement",))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (line,) = [line for line in self.builds()[before:] if line.startswith("configure ")]
+        self.assertIn("-DUML_AOT_MODE=ON", line)
+        self.assertIn("-DUML_JIT_MEASUREMENT=ON", line)
+        arguments = self.runtime_record(output)["arguments"]
+        self.assertEqual(arguments, "--runtimes android --sdk device --jit-measurement")
+
+    def test_the_package_goes_to_the_checkout_or_where_the_caller_says(self):
+        """A relative folder or prefix is the caller's, not the run folder's, which goes away."""
+        prefix = self.gpu_prefix(packaging.DEVICE)
+        relative = os.path.relpath(prefix, self.checkout)
+        outputs = {None: self.checkout / ".build/kernarium-xcframeworks"}
+        outputs["named"] = self.checkout / "named"
+        for named, output in outputs.items():
+            with self.subTest(named):
+                self.addCleanup(shutil.rmtree, output, True)
+                command, environment = self.fixture.invocation(
+                    output,
+                    sdks=(packaging.DEVICE,),
+                    gpu_prefixes={packaging.DEVICE.gpu_variable: relative},
+                )
+                del environment["KERNARIUM_XCFRAMEWORK_OUTPUT"]
+                if named:
+                    environment["KERNARIUM_XCFRAMEWORK_OUTPUT"] = named
+                before = len(self.builds())
+                result = subprocess.run(
+                    command,
+                    check=False,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    cwd=self.checkout,
+                    env=environment,
+                    timeout=240,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(self.device_slices(output))
+                (line,) = [line for line in self.builds()[before:] if line.startswith("configure ")]
+                self.assertIn(f"-DUML_APPLE_GPU_DEPENDENCY_PREFIX={prefix.resolve()}", line)
+                self.assertEqual(self.run_folders(), [])
+
+    def test_a_configure_argument_that_is_not_one_is_refused(self):
+        for extra in (
+            ("--configure-arg", "UML=1"),
+            ("--configure-arg", "-DUML"),
+            ("--configure-arg", "-D=1"),
+            ("--configure-arg", "-DUML X=1"),
+            ("--configure-arg",),
+        ):
+            with self.subTest(extra):
+                before = len(self.builds())
+                output, result = self.device_package("bad", extra=extra)
+                self.assert_refused(output, result, "--configure-arg")
+                self.assertEqual(self.builds()[before:], [])
+
+    def test_the_options_of_a_device_package_are_refused_without_the_device(self):
+        for extra in (("--configure-arg", "-DUML_X=1"), ("--ignore-uncommitted",)):
+            with self.subTest(extra):
+                output, result = self.package_again(
+                    "no-device", sdks=(packaging.SIMULATOR,), extra=extra
+                )
+                self.assert_refused(
+                    output,
+                    result,
+                    "--configure-arg and --ignore-uncommitted apply to a device package",
+                )
+
+    def test_a_run_for_one_sdk_records_the_slices_of_that_sdk(self):
+        output, result = self.device_package("device")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for framework in self.device_slices(output):
+            data = self.record_in(framework)
+            self.assertEqual(data["platform"], "ios")
+            self.assertEqual(data["commit"], self.head())
+            self.assertEqual(data["arguments"], "--runtimes android --sdk device")
+        # The Simulator's package is of its trees as they stand: nothing is configured,
+        # built from a commit or recorded, whatever the checkout holds.
+        self.edited()
+        before = len(self.builds())
+        output, result = self.package_again("simulator", sdks=(packaging.SIMULATOR,))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(list(output.rglob(record.STAMP_NAME)), [])
+        self.assertEqual(
+            [line for line in self.builds()[before:] if not line.startswith("--build /")], []
+        )
+        self.assertNotIn("package-from-commit", result.stderr)
+
+    def test_the_run_folder_is_removed_without_following_its_links(self):
+        def linked() -> dict[str, str]:
+            return {
+                name: record.path_digest(self.checkout / ".build" / name)
+                for name in ("dependencies", "kernel", "android")
+            }
+
+        before = linked()
+        output, result = self.device_package("links")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.run_folders(), [])
+        self.assertEqual(linked(), before)
 
     def test_a_checkout_that_is_not_a_work_tree_fails_packaging(self):
         away = self.checkout / ".git-away"
         (self.checkout / ".git").rename(away)
         self.addCleanup(away.rename, self.checkout / ".git")
-        output, result = self.package_again("no-git", sdks=(packaging.DEVICE,))
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("is not the top level of a Git work tree", result.stderr)
-        self.assertFalse(output.exists())
-
-    def test_a_run_for_one_sdk_records_the_slices_of_that_sdk_and_its_own_commit(self):
-        output, result = self.package_again("device", sdks=(packaging.DEVICE,))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn("stamp-packaged-runtime", result.stderr)
-        for framework in sorted(output.glob("*.xcframework/*/*.framework")):
-            data = self.record_in(framework)
-            self.assertEqual(data["platform"], "ios")
-            self.assertEqual(data["commit"], self.head())
-            self.assertEqual(data["arguments"], "--runtimes android --sdk device")
-
-    def rebuilt(self, sdk: packaging.Sdk) -> None:
-        """The runtime of one SDK built again, with another executable than the one it had."""
-        live = self.runtime_tree_framework(sdk) / packaging.RUNTIME
-        before = record.macho_identity(live).uuid
-        self.addCleanup(self.fixture.build_runtime, sdk, sdk.vulkan_driver)
-        self.fixture.build_runtime(sdk, sdk.vulkan_driver, "MesaEGL")
-        self.assertNotEqual(record.macho_identity(live).uuid, before)
-
-    def test_a_run_after_only_one_sdk_was_built_again_records_each_slice_as_it_is(self):
-        for rebuilt, other in (
-            (packaging.DEVICE, packaging.SIMULATOR),
-            (packaging.SIMULATOR, packaging.DEVICE),
-        ):
-            with self.subTest(rebuilt.name):
-                other_before = record.macho_identity(
-                    self.runtime_tree_framework(other) / packaging.RUNTIME
-                ).uuid
-                self.rebuilt(rebuilt)
-                output, result = self.package_again(f"rebuilt-{rebuilt.name}")
-                self.assertEqual(result.returncode, 0, result.stderr)
-                slices = {
-                    sdk: self.record_in(
-                        output
-                        / f"{packaging.RUNTIME}.xcframework"
-                        / (
-                            packaging.SLICE_DEVICE
-                            if sdk is packaging.DEVICE
-                            else packaging.SLICE_SIMULATOR
-                        )
-                        / f"{packaging.RUNTIME}.framework"
-                    )
-                    for sdk in (packaging.DEVICE, packaging.SIMULATOR)
-                }
-                self.assertEqual(
-                    slices[rebuilt]["binary"],
-                    record.macho_identity(
-                        self.runtime_tree_framework(rebuilt) / packaging.RUNTIME
-                    ).uuid,
-                )
-                self.assertEqual(slices[other]["binary"], other_before)
-                self.assertNotEqual(slices[rebuilt]["binary"], slices[other]["binary"])
-                # And each slice, embedded as its own application would, is current.
-                for sdk in (rebuilt, other):
-                    slice_name = (
-                        packaging.SLICE_DEVICE
-                        if sdk is packaging.DEVICE
-                        else packaging.SLICE_SIMULATOR
-                    )
-                    app = self.fixture.root / f"{rebuilt.name}-{sdk.name}.app"
-                    self.addCleanup(shutil.rmtree, app, True)
-                    (app / "Frameworks").mkdir(parents=True)
-                    for framework in output.glob(f"*.xcframework/{slice_name}/*.framework"):
-                        shutil.copytree(framework, app / "Frameworks" / framework.name)
-                    done = subprocess.run(
-                        [
-                            sys.executable,
-                            "-B",
-                            str(CHECK),
-                            "--repository",
-                            str(self.checkout),
-                            "--app",
-                            str(app),
-                        ],
-                        check=False,
-                        stdin=subprocess.DEVNULL,
-                        capture_output=True,
-                        text=True,
-                        env=clean_environment(),
-                        timeout=120,
-                    )
-                    self.assertEqual(done.returncode, 0, done.stderr)
+        output, result = self.device_package("no-git")
+        self.assert_refused(output, result, "is not the top level of a Git work tree with a commit")
 
     def test_the_record_is_in_the_aot_seal_and_the_binaries_are_untouched(self):
         for framework in self.slices():
@@ -1601,8 +1859,10 @@ class PackagingRecordTests(packaging.PackagingFixtureCase):
                 if framework.name == f"{packaging.AOT}.framework":
                     self.assertTrue(packaging.codesign_verifies(framework))
                 names = sorted(path.name for path in framework.iterdir())
-                self.assertIn(record.STAMP_NAME, names)
                 self.assertIn(framework.name.removesuffix(".framework"), names)
+                self.assertEqual(
+                    record.STAMP_NAME in names, framework.parent.name == packaging.SLICE_DEVICE
+                )
 
 
 class NestedPathCase:
@@ -1702,27 +1962,27 @@ class AndariumNestedPathTests(NestedPathCase, packaging.PackagingFixtureCase):
 
 
 class SourceTests(unittest.TestCase):
-    def test_packaging_records_the_inputs_before_it_builds_and_the_bytes_before_it_publishes(
-        self,
-    ) -> None:
+    def test_a_device_package_is_handed_over_before_anything_is_read_or_built(self) -> None:
         script = (REPOSITORY / record.PACKAGING_SCRIPT).read_text()
-        for step in ("begin", "stamp", "verify"):
-            self.assertEqual(script.count(f'stamp-packaged-runtime.py" {step}'), 1, step)
-        begin = script.index('stamp-packaged-runtime.py" begin')
-        build = script.index('"$CMAKE" --build "$ROOT_DIR/.build/$runtime_tree"')
-        stamp = script.index('stamp-packaged-runtime.py" stamp')
-        verify = script.index('stamp-packaged-runtime.py" verify')
-        # The inputs are taken, then the trees are built, then the frameworks are staged ...
-        self.assertLess(begin, build)
+        handover = script.index('exec "$PYTHON" -B "$ROOT_DIR/scripts/package-from-commit.py"')
+        for later in (
+            "find_tool CODESIGN",
+            '"$ROOT_DIR/dependencies/build-apple-gpu.sh"',
+            '"$CMAKE" --build',
+        ):
+            self.assertLess(handover, script.index(later), later)
+
+    def test_the_record_is_made_once_with_the_binaries_final(self) -> None:
+        script = (REPOSITORY / record.PACKAGING_SCRIPT).read_text()
+        self.assertEqual(script.count('stamp-packaged-runtime.py" "$@"'), 1)
+        stamp = script.index('stamp-packaged-runtime.py" "$@"')
+        build = script.index('[ -z "$DEVICE_BUILDS" ] || build_device_trees')
         self.assertLess(build, script.index('"$XCODEBUILD" -create-xcframework'))
-        # ... then the record is made with the binaries final: after the strip, before the AOT
-        # framework is signed so that its seal covers the record ...
+        # After the strip, before the AOT framework is signed so that its seal covers the
+        # record, and before the package is published.
         self.assertGreater(stamp, script.index("strip_debug_maps $RUNTIME_FRAMEWORKS"))
         self.assertLess(stamp, script.index('"$CODESIGN" --force --sign - "$slice_framework"'))
-        # ... and the package is held to it again once nothing else changes it, before it is
-        # published.
-        self.assertGreater(verify, script.index('"$CODESIGN" --force --sign - "$slice_framework"'))
-        self.assertLess(verify, script.index("publish-prefix.py"))
+        self.assertLess(stamp, script.index('publish-prefix.py" "$STAGE"'))
 
     def test_the_binary_of_a_framework_is_found_by_its_name(self) -> None:
         self.assertEqual(
@@ -1736,4 +1996,4 @@ class SourceTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    automation_shards.main(verbosity=2)

@@ -67,7 +67,7 @@ set(_packaged_runtime_tests ${PROJECT_SOURCE_DIR}/tests/tooling/kernarium/test_p
 uml_add_tooling_test(
     NAME kernarium-packaged-runtime-record
     COMMAND ${Python3_EXECUTABLE} -B ${_packaged_runtime_tests}
-        StampTests MachOTests InputListTests SourceTests
+        StampTests PathDigestTests MachOTests InputListTests SourceTests
     LABELS kernarium;package
     TIMEOUT 240
 )
@@ -87,11 +87,24 @@ uml_add_tooling_test(
     TIMEOUT 240
 )
 
-uml_add_tooling_test(
+uml_add_tooling_shards(
     NAME kernarium-package-runtime-record
-    COMMAND ${Python3_EXECUTABLE} -B ${_packaged_runtime_tests} PackagingRecordTests
+    SCRIPT ${_packaged_runtime_tests}
+    ARGS PackagingRecordTests
+    COUNT 4
     LABELS kernarium;package
-    TIMEOUT 300
+    TIMEOUT 240
+)
+
+# The same script over a small real CMake and Ninja project: the checkout's own
+# incremental tree holds bytes that a fresh build of the commit would not make,
+# and the published runtime holds the commit's.
+uml_add_tooling_shards(
+    NAME kernarium-package-real-build
+    SCRIPT ${PROJECT_SOURCE_DIR}/tests/tooling/kernarium/test_package_real_build.py
+    COUNT 4
+    LABELS kernarium;package
+    TIMEOUT 240
 )
 
 uml_add_tooling_test(

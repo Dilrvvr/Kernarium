@@ -1,41 +1,49 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Record the inputs a runtime was built from in every framework a package holds.
+"""Record in every device framework of a package what the run built it from.
 
-Kernarium/scripts/package-ios-frameworks.sh calls this in three steps, so that
-each framework slice carries PackagedFrom.json and
-scripts/check-packaged-runtime.py can hold an application to it
-(scripts/packaged_runtime.py describes the record):
+Kernarium/scripts/package-ios-frameworks.sh runs this on the frameworks it
+staged from the runtime trees it built, from a clone of the commit of the run
+(scripts/package-from-commit.py), and scripts/check-packaged-runtime.py holds an
+application to the records (scripts/packaged_runtime.py describes them). A
+Simulator slice is taken from the trees as they stand, so it gets none.
 
-  begin   before the runtime trees are built: keep the content of the runtime
-          inputs, in a file of the packaging run's own;
-  stamp   with the frameworks staged: require the inputs to hold the same
-          content, and every staged executable to be the one its build tree
-          holds now, then write the records;
-  verify  before the package is published: the same requirements again.
-
-It fails, and the script publishes nothing, when the checkout is not a Git
-work tree of its own, when an input changed meanwhile, or when a staged
-executable is not the live build's (another build ran, or the output was
-removed): the record would describe other bytes than the package holds. A
-runtime packaged from uncommitted changes is published with a warning, and an
-application build refuses it unless it is told to go on.
+It fails, and the script publishes nothing, when the repository is not a Git work
+tree of its own, when a build changed one of the files of the commit, or when an
+input the build read cannot be named.
 """
 
 from __future__ import annotations
 
 import argparse
-import json
+import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import packaged_runtime as record  # noqa: E402
 
-REFUSAL = (
-    "a device build of an application refuses this runtime (scripts/check-packaged-runtime.py)"
-)
-SNAPSHOT_FORMAT = 1
+DEVICE_SLICE = "ios-arm64"
+GPU_PREFIX = "UML_APPLE_GPU_DEPENDENCY_PREFIX"
+AOT_FRAMEWORK = "UmlArm64Aot"
+AOT_RELEASE = "android/lineage-24/metadata/accepted-release.env"
+# What a runtime tree read that the commit does not hold, per family: the name it
+# has in the record and the cache variable that says where. `kernel` must be set.
+EXTERNAL = {
+    record.LINUX: (
+        ("kernel", "UML_MAINLINE_618_KERNEL_ARTIFACT_DIR"),
+        ("network-prefix", "UML_IOS_NETWORK_DEPENDENCY_PREFIX"),
+    ),
+    record.ANDROID: (
+        ("kernel", "UML_ANDROID17_KERNEL_ARTIFACT_DIR"),
+        ("network-prefix", "UML_IOS_NETWORK_DEPENDENCY_PREFIX"),
+    ),
+    record.X86_64: (
+        ("kernel", "UML_MAINLINE_618_KERNEL_ARTIFACT_DIR"),
+        ("network-prefix", "UML_IOS_NETWORK_DEPENDENCY_PREFIX"),
+        ("x86-prefix", "UML_IOS_X86_DEPENDENCY_PREFIX"),
+    ),
+}
 
 
 def say(text: str) -> None:
@@ -43,91 +51,94 @@ def say(text: str) -> None:
 
 
 def staged_frameworks(stage: Path) -> list[Path]:
-    return sorted(stage.glob("*.xcframework/*/*.framework"))
+    return sorted(stage.glob(f"*.xcframework/{DEVICE_SLICE}/*.framework"))
 
 
-def read_snapshot(path: Path) -> dict[str, dict[str, str]]:
+def cache_value(tree: Path, name: str) -> str | None:
+    """A variable of a build tree's CMake cache, None where it is not set."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        families = data["families"]
-        if data["format"] != SNAPSHOT_FORMAT or not isinstance(families, dict):
-            raise ValueError("another format")
-    except (OSError, ValueError, KeyError) as error:
-        raise record.RuntimeRecordError(f"{path} is not the record of begin: {error}") from error
-    return families
+        text = (tree / "CMakeCache.txt").read_text(encoding="utf-8", errors="replace")
+    except OSError as error:
+        raise record.RuntimeRecordError(f"{tree} has no CMake cache: {error}") from error
+    found = re.search(rf"^{name}(?::[A-Z]+)?=(.*)$", text, re.MULTILINE)
+    return found.group(1) if found and found.group(1) else None
 
 
-def live_identities(text: str) -> dict[tuple[str, str], record.Identity]:
-    """(framework, platform) -> the identity of each live build output named."""
-    found = {}
-    for line in text.splitlines():
-        if not line:
-            continue
-        framework = Path(line)
-        identity = record.macho_identity(record.runtime_binary(framework))
-        if identity is not None:
-            found[framework.name.removesuffix(".framework"), identity.platform] = identity
-    return found
+def aot_directory(repo: Path, tree: Path) -> Path:
+    named = cache_value(tree, "UML_AOT_ARTIFACT")
+    if named:
+        return Path(named)
+    text = (repo / AOT_RELEASE).read_text(encoding="utf-8")
+    found = re.search(r"^LINEAGE24_ACCEPTED_DIRECTORY_NAME='([^']+)'$", text, re.MULTILINE)
+    if not found:
+        raise record.RuntimeRecordError(f"{AOT_RELEASE} names no release directory")
+    return repo / ".build/android/aot" / found.group(1)
 
 
-def check_inputs(tree: record.Tree, frameworks: list[Path], before: dict) -> list[str]:
-    """What changed in the inputs of the frameworks' families since `begin`."""
-    problems = []
-    for family in sorted(
-        {record.family_of(path.name.removesuffix(".framework")) for path in frameworks}
-    ):
-        if family not in before:
-            problems.append(f"begin recorded no inputs of the {family} frameworks")
-            continue
-        moved = record.differing(before[family], tree.hashes.family(family))
-        if moved:
-            problems.append(
-                f"{len(moved)} runtime input files changed while packaging "
-                f"({record.listed(moved)}); package again"
-            )
-    return problems
+class Externals:
+    """The digests of the ignored inputs of each family, each path read once."""
+
+    def __init__(self, repo: Path, trees: dict[str, Path], with_aot: bool):
+        self.repo = repo
+        self.trees = trees
+        self.with_aot = with_aot
+        self.digests: dict[Path, str] = {}
+
+    def digest(self, path: Path) -> str:
+        if path not in self.digests:
+            self.digests[path] = record.path_digest(path)
+        return self.digests[path]
+
+    def gpu(self) -> str:
+        for tree in self.trees.values():
+            prefix = cache_value(tree, GPU_PREFIX)
+            if prefix:
+                return self.digest(Path(prefix))
+        raise record.RuntimeRecordError(f"no runtime tree of this package sets {GPU_PREFIX}")
+
+    def of(self, family: str) -> dict[str, str]:
+        found = {"gpu-prefix": self.gpu()}
+        if family == record.GPU:
+            return found
+        tree = self.trees.get(family)
+        if tree is None:
+            raise record.RuntimeRecordError(f"the {family} runtime has no build tree")
+        for key, variable in EXTERNAL[family]:
+            value = cache_value(tree, variable)
+            if value:
+                found[key] = self.digest(Path(value))
+            elif key == "kernel":
+                raise record.RuntimeRecordError(f"the {family} runtime tree sets no {variable}")
+        if family == record.ANDROID and self.with_aot:
+            found["aot"] = self.digest(aot_directory(self.repo, tree))
+        return found
 
 
-def check_executables(
-    frameworks: list[Path], live: dict[tuple[str, str], record.Identity]
-) -> tuple[list[str], dict[Path, record.Identity]]:
-    """Each staged executable against the live build output of the same framework and platform."""
-    problems = []
-    staged = {}
-    for path in frameworks:
-        name = path.name.removesuffix(".framework")
-        identity = record.macho_identity(record.runtime_binary(path))
-        if identity is None:
-            problems.append(f"{name} has no arm64 executable in {path.parent.name}")
-            continue
-        staged[path] = identity
-        source = live.get((name, identity.platform))
-        if source is None:
-            problems.append(
-                f"{name} ({identity.platform}) has no build output to hold the staged executable to"
-            )
-        elif source.uuid != identity.uuid:
-            problems.append(
-                f"the staged {name} ({identity.platform}) is not the executable its build holds "
-                f"now: it was built again while packaging"
-            )
-    return problems, staged
+def parse_tree(text: str) -> tuple[str, Path]:
+    family, separator, folder = text.partition("=")
+    if not separator or family not in record.FAMILIES:
+        raise argparse.ArgumentTypeError(f"--tree takes FAMILY=BUILD_DIRECTORY: {text}")
+    return family, Path(folder)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("step", choices=("begin", "stamp", "verify"))
     parser.add_argument(
-        "--repository", type=Path, required=True, help="the checkout being packaged"
+        "--repository", type=Path, required=True, help="the clone of the commit that was built"
+    )
+    parser.add_argument("--stage", type=Path, required=True, help="the folder of XCFrameworks")
+    parser.add_argument(
+        "--tree",
+        type=parse_tree,
+        action="append",
+        default=[],
+        help="FAMILY=BUILD_DIRECTORY, a runtime tree the frameworks came from",
     )
     parser.add_argument(
-        "--snapshot", type=Path, required=True, help="the packaging run's record of begin"
-    )
-    parser.add_argument("--stage", type=Path, help="the folder of XCFrameworks")
-    parser.add_argument(
-        "--sources",
-        default="",
-        help="the live framework folders the stage was made from, one per line",
+        "--configure",
+        action="append",
+        default=[],
+        help="the name of a CMake value the run was given of its own",
     )
     parser.add_argument(
         "--arguments", default="", help="the packaging script's own arguments, kept for the hint"
@@ -136,82 +147,60 @@ def main(argv: list[str] | None = None) -> int:
     repo = options.repository.resolve()
 
     try:
-        if not record.is_work_tree(repo) or record.head_commit(repo) is None:
+        commit = record.head_commit(repo) if record.is_work_tree(repo) else None
+        if commit is None:
             say(
                 f"{repo} is not the top level of a Git work tree with a commit, so the package "
-                "cannot record the inputs it is built from"
+                "cannot record what it was built from"
             )
             return 1
-        tree = record.Tree(repo)
-        if options.step == "begin":
-            families = {family: tree.hashes.family(family) for family in record.FAMILIES}
-            options.snapshot.write_text(
-                json.dumps({"format": SNAPSHOT_FORMAT, "families": families}), encoding="utf-8"
-            )
-            return 0
-
-        if options.stage is None:
-            say(f"{options.step} needs --stage")
-            return 2
         frameworks = staged_frameworks(options.stage)
         if not frameworks:
-            say(f"no framework below {options.stage}")
+            say(f"no device framework below {options.stage}")
             return 1
-        unknown = [
-            path.name
-            for path in frameworks
-            if record.family_of(path.name.removesuffix(".framework")) is None
-        ]
+        names = {path: path.name.removesuffix(".framework") for path in frameworks}
+        unknown = [path.name for path, name in names.items() if record.family_of(name) is None]
         if unknown:
             say(f"error: {', '.join(unknown)} is not a framework the record knows")
             return 1
-        before = read_snapshot(options.snapshot)
-        problems = check_inputs(tree, frameworks, before)
-        executables, staged = check_executables(frameworks, live_identities(options.sources))
-        problems += executables
-        for problem in problems:
-            say(f"error: {problem}")
-        if problems:
-            return 1
 
-        if options.step == "verify":
-            for path in frameworks:
-                stamp = record.read_stamp(path)
-                name = path.name.removesuffix(".framework")
-                family = record.family_of(name)
-                if (
-                    stamp is None
-                    or stamp.get("binary") != staged[path].uuid
-                    or stamp.get("inputs") != tree.digest(family)
-                ):
-                    say(f"error: the record of {name} is not that of the package being published")
-                    return 1
-            return 0
-
-        commit = record.head_commit(repo)
-        for family in sorted(
-            {record.family_of(p.name.removesuffix(".framework")) for p in frameworks}
-        ):
-            dirty = tree.uncommitted(family)
-            if dirty:
+        tree = record.Tree(repo)
+        identities = {}
+        for path, name in names.items():
+            identity = record.macho_identity(record.runtime_binary(path))
+            if identity is None:
+                say(f"error: {name} has no arm64 executable in {path.parent.name}")
+                return 1
+            identities[path] = identity
+        families = sorted({record.family_of(name) for name in names.values()})
+        for family in families:
+            changed = tree.uncommitted(family)
+            if changed:
                 say(
-                    f"warning: {len(dirty)} runtime input files have uncommitted changes "
-                    f"({record.listed(dirty)}); {REFUSAL}"
+                    f"error: {len(changed)} files of the commit changed while the runtimes were "
+                    f"built ({record.listed(changed)})"
                 )
-        for path in frameworks:
-            family = record.family_of(path.name.removesuffix(".framework"))
-            stamp = record.make_record(
+                return 1
+        externals = Externals(
+            repo, dict(options.tree), any(name == AOT_FRAMEWORK for name in names.values())
+        )
+        records = {
+            path: record.make_record(
                 path,
-                staged[path],
+                identities[path],
                 commit,
-                len(tree.uncommitted(family)),
-                tree.digest(family),
+                tree.digest(record.family_of(name)),
+                externals.of(record.family_of(name)),
+                options.configure,
                 options.arguments,
             )
+            for path, name in names.items()
+        }
+        for path, stamp in records.items():
             record.write_stamp(path, stamp)
-        print(f"stamp-packaged-runtime: {len(frameworks)} frameworks record {record.short(commit)}")
+        print(f"stamp-packaged-runtime: {len(records)} frameworks record {record.short(commit)}")
         return 0
-    except record.RuntimeRecordError as error:
+    except (record.RuntimeRecordError, OSError) as error:
         say(f"error: {error}")
         return 1
 

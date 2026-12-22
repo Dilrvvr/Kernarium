@@ -12,21 +12,23 @@ build metadata stay what the toolchain made. scripts/check-packaged-runtime.py
 reads the record back from the frameworks an application embeds and compares it
 with the work tree.
 
-The record describes the bytes, not the checkout at the time of packaging. The
-packaging run builds the runtime trees it packages, takes the content of the
-inputs before that build and requires the same content when it stamps and when
-it publishes, and requires each staged binary to be the one the tree holds
-(`macho_identity`). The record then holds, and no file name:
+A device package is built from the commit and from nothing else: the packaging
+script resolves HEAD once, clones the commit into a folder of the run's own and
+configures and builds the runtimes there, in folders that did not exist before
+(scripts/package-from-commit.py). Each device slice then records, and no file
+name:
 
 - ``inputs``: a digest of the content of the runtime's inputs (`INPUTS`, the
-  rows of the runtime's family), so that a change, a deletion, a move, or a
-  change that was changed back is judged by what the inputs hold and not by
-  file times or by which commit named them;
+  rows of the runtime's family) in the commit's files that were built, so that a
+  change, a deletion, a move, or a change that was changed back is judged by
+  what the inputs hold and not by file times or by which commit named them;
 - ``binary``, ``platform``, ``framework``: the identity of the executable, which
   the application's embedded copy must still have;
-- ``commit`` and ``dirty_count``: HEAD, and how many inputs had uncommitted
-  changes, so that a runtime packaged from code no commit holds is never taken
-  for the commit's;
+- ``commit``: the commit that was built;
+- ``external``: digests of the ignored inputs the build read (the accepted
+  kernel, the dependency prefixes, the AOT artifact);
+- ``configure``: the names of the CMake values the run was given of its own
+  (``--configure-arg``), which an archive refuses;
 - ``arguments``: how it was packaged, for the command that packages it again.
 
 The check names what changed from the commit and the work tree. The record
@@ -47,7 +49,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 STAMP_NAME = "PackagedFrom.json"
-STAMP_FORMAT = 2
+STAMP_FORMAT = 3
 # A device build that is not an archive may embed a stale runtime when this
 # carries the id the error names; the check logs it.
 OVERRIDE_ENV = "PACKAGED_RUNTIME_OVERRIDE"
@@ -371,12 +373,41 @@ def runtime_binary(framework: Path) -> Path:
     return framework / framework.name.removesuffix(".framework")
 
 
+def path_digest(path: Path) -> str:
+    """A digest of a file, or of a folder's files and links by their relative names."""
+    total = hashlib.sha256()
+
+    def add(name: str, entry: Path) -> None:
+        if entry.is_symlink():
+            kind, data = "l", os.readlink(entry).encode("utf-8", "surrogateescape")
+        else:
+            digest = hashlib.sha256()
+            with entry.open("rb") as handle:
+                for block in iter(lambda: handle.read(1 << 20), b""):
+                    digest.update(block)
+            kind, data = "f", digest.hexdigest().encode("ascii")
+        total.update(name.encode("utf-8", "surrogateescape") + b"\0" + kind.encode() + data + b"\n")
+
+    if path.is_file():
+        add("", path)
+    elif path.is_dir():
+        for folder, folders, files in os.walk(path):
+            folders.sort()
+            base = Path(folder)
+            for name in sorted(files + [n for n in folders if (base / n).is_symlink()]):
+                add((base / name).relative_to(path).as_posix(), base / name)
+    else:
+        raise RuntimeRecordError(f"{path} is not an input the record can name")
+    return total.hexdigest()
+
+
 def make_record(
     framework: Path,
     identity: Identity,
     commit: str,
-    dirty_count: int,
     digest: str,
+    external: dict[str, str],
+    configure: list[str],
     arguments: str,
 ) -> dict:
     """What the packaging run records in one framework slice."""
@@ -391,8 +422,9 @@ def make_record(
         "platform": identity.platform,
         "binary": identity.uuid,
         "commit": commit,
-        "dirty_count": dirty_count,
         "inputs": digest,
+        "external": external,
+        "configure": configure,
         "arguments": arguments,
         "packaged_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
@@ -440,25 +472,31 @@ class Tree:
         return self.moved[commit, family]
 
 
-def stale_reasons(tree: Tree, framework: Path, record: dict | None) -> list[str]:
+def stale_reasons(
+    tree: Tree, framework: Path, record: dict | None, archive: bool = False
+) -> list[str]:
     """Why a framework in an application is not what the commit being built needs, empty if it is.
 
     A record vouches for the inputs and for the executable's identity; the names
-    of what changed come from Git here and are never in the record.
+    of what changed come from Git here and are never in the record. An archive
+    also refuses a runtime that was configured with values of its own.
     """
     name = framework.name.removesuffix(".framework")
     if record is None:
-        return [f"it has no {STAMP_NAME}: it was packaged before the record existed"]
+        return [f"it has no {STAMP_NAME}: this script did not build it from a commit"]
     family = family_of(name)
     commit = record.get("commit")
     inputs = record.get("inputs")
+    configure = record.get("configure")
     if (
         record.get("framework") != name
         or record.get("family") != family
         or not isinstance(commit, str)
         or not COMMIT_RE.fullmatch(commit)
         or not isinstance(inputs, str)
-        or not isinstance(record.get("dirty_count"), int)
+        or not isinstance(record.get("external"), dict)
+        or not isinstance(configure, list)
+        or not all(isinstance(value, str) for value in configure)
     ):
         return [f"its {STAMP_NAME} is not the record of {name}"]
     reasons = []
@@ -471,8 +509,6 @@ def stale_reasons(tree: Tree, framework: Path, record: dict | None) -> list[str]
             f"(identity {identity.uuid[:8]} {identity.platform}, record "
             f"{str(record.get('binary'))[:8]} {record.get('platform')})"
         )
-    if record["dirty_count"]:
-        reasons.append(f"it was packaged with {record['dirty_count']} uncommitted input files")
     if tree.digest(family) != inputs:
         names = sorted(
             set(tree.uncommitted(family))
@@ -486,16 +522,18 @@ def stale_reasons(tree: Tree, framework: Path, record: dict | None) -> list[str]
         elif has_commit(tree.repo, commit):
             reasons.append(
                 "the runtime inputs differ from those it was built from "
-                "(it was built from changes that no commit holds and the work tree no longer has)"
+                "(the work tree no longer holds the files the change was in)"
             )
         else:
             reasons.append(
                 "the runtime inputs differ from those it was built from "
-                f"(the commit {short(commit)} it was packaged at is not in this repository)"
+                f"(the commit {short(commit)} it was built from is not in this repository)"
             )
     elif tree.uncommitted(family):
         now = tree.uncommitted(family)
         reasons.append(f"{len(now)} runtime input files have uncommitted changes ({listed(now)})")
+    if configure and archive:
+        reasons.append(f"it was configured with values of its own ({listed(configure)})")
     return reasons
 
 
@@ -510,18 +548,23 @@ def repackage_command(frameworks: list[str], arguments: str | None) -> str:
     return PACKAGING_SCRIPT
 
 
-def stale_id(members: list[tuple[str, str]]) -> str:
-    """The id of a set of stale frameworks: each name with the identity of its executable.
+def override_id(members: list[dict]) -> str:
+    """The id of what a build would go on with: each stale framework with the identity of its
+    executable, what its record says it was built from, the inputs the work tree holds now and
+    the findings.
 
-    The override must carry it, so that it excuses these frameworks and not the
-    packages that replace them.
+    The override must carry it, so that it excuses these findings about these bytes and these
+    sources, and not the next ones.
     """
-    text = "".join(f"{name}\0{uuid}\n" for name, uuid in sorted(members))
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+    text = json.dumps(sorted(members, key=lambda member: member["framework"]), sort_keys=True)
+    return hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()[:12]
 
 
 def override_reason(value: str | None, expected: str) -> str | None:
-    """The reason that goes with the id in the override, None where it does not carry the id."""
+    """The reason that goes with the id in the override, None where it does not carry the id.
+
+    An empty reason is "".
+    """
     if value is None:
         return None
     words = value.split()

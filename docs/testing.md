@@ -226,13 +226,15 @@ Kernarium runtime presets target arm64 Linux, Android, and x86-64 userspace on
 iOS device (`kernarium-ios-device*`) and Simulator (`kernarium-ios-simulator*`).
 The x86-64 runtime presets require the `ios-x86` dependency prefix.
 `Kernarium/scripts/package-ios-frameworks.sh --sdk device|simulator` packages
-slices for Xcode. Deckarium uses `--runtimes x86_64`. Pass `EXCLUDED_ARCHS=x86_64` for generic Simulator
-destinations. KosmicKrisp is device-only and Lavapipe Simulator-only
-(`Kernarium/scripts/embed-device-framework.sh`). Signing comes from the ignored
-`GuestHost/Config/Signing.local.xcconfig` ([setup](../GuestHost/README.md#signing));
-Simulator builds work unsigned without it. Apple builds validate the accepted
-kernel bundle's ABI, page profile, product family, and `6.18` series without
-building Linux or Android.
+slices for Xcode: device slices from the commit, in full
+([Kernarium](../Kernarium/README.md)), Simulator slices from the built Simulator
+trees. Deckarium uses `--runtimes x86_64`. Pass `EXCLUDED_ARCHS=x86_64` for
+generic Simulator destinations. KosmicKrisp is device-only and Lavapipe
+Simulator-only (`Kernarium/scripts/embed-device-framework.sh`). Signing comes
+from the ignored `GuestHost/Config/Signing.local.xcconfig`
+([setup](../GuestHost/README.md#signing)); Simulator builds work unsigned
+without it. Apple builds validate the accepted kernel bundle's ABI, page
+profile, product family, and `6.18` series without building Linux or Android.
 
 `Kernarium/scripts/run-ios-mac.sh` and `make-guest-bundle.py` (`--help`) launch
 and assemble bundles on an Apple silicon Mac via `xcodebuild test` (which

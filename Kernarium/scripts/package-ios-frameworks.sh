@@ -65,15 +65,23 @@
 # hoc after the strip, so a build that embeds without code signing carries a
 # binary whose signature is intact.
 #
-# Every framework slice also carries PackagedFrom.json: the identity of its
-# executable, the commit and a digest of the content of the runtime inputs this
-# run packaged (scripts/packaged_runtime.py). The run builds the runtime trees
-# it packages, so the build system judges whether each is current, and fails,
-# publishing nothing, when an input changed while it ran or a staged executable
-# is not the one its build tree holds (scripts/stamp-packaged-runtime.py). A
-# device build of Andarium or Deckarium refuses frameworks packaged from other
-# inputs than the ones it builds (scripts/check-packaged-runtime.py), and the
-# record is the only link between this script and the application build.
+# A package for the device (--sdk device) is built from the commit: the run
+# resolves HEAD, clones it into a run folder of its own below .build and
+# configures and builds the device runtimes there, so no build tree an earlier
+# build left, and no edit made while packaging, reaches the package
+# (scripts/package-from-commit.py). It refuses runtime inputs with uncommitted
+# changes; --ignore-uncommitted packages the commit without them.
+# KERNARIUM_DEVICE_GPU_PREFIX names another GPU prefix than the preset's, and
+# --configure-arg -DNAME=VALUE (repeatable) gives the device configure a value of
+# the developer's own, such as a kernel bundle or a measurement input, which the
+# record names and an archive refuses. A package for the Simulator takes the
+# Simulator's build trees as they stand (configure and build them first).
+#
+# Every device framework also carries PackagedFrom.json: the identity of its
+# executable, the commit and digests of what the build read
+# (scripts/packaged_runtime.py, scripts/stamp-packaged-runtime.py). A device
+# build of Andarium or Deckarium refuses frameworks built from other inputs than
+# the ones it builds (scripts/check-packaged-runtime.py).
 #
 # KernariumTests also links HostBattery.xcframework: the Apple battery
 # provider's archive, as the Android runtime links it, with its header. The
@@ -94,48 +102,12 @@ fail() {
 AUTOMATION=0
 ANDROID_AUTOMATION=0
 JIT_MEASUREMENT=0
+IGNORE_UNCOMMITTED=0
 RUNTIMES=all
 SDKS=
-USAGE="usage: package-ios-frameworks.sh [--sdk device|simulator]... [--automation] [--android-automation] [--jit-measurement] [--runtimes all|android|x86_64]"
-while [ "$#" -gt 0 ]; do
-	case "$1" in
-	--sdk)
-		[ "$#" -ge 2 ] || fail "$USAGE"
-		case "$2" in
-		device | simulator) ;;
-		*) fail "--sdk takes device or simulator: $2" ;;
-		esac
-		case " $SDKS " in
-		*" $2 "*) fail "--sdk $2 is named twice" ;;
-		esac
-		SDKS="$SDKS $2"
-		shift
-		;;
-	--automation) AUTOMATION=1 ;;
-	--android-automation) ANDROID_AUTOMATION=1 ;;
-	--jit-measurement) JIT_MEASUREMENT=1 ;;
-	--runtimes)
-		[ "$#" -ge 2 ] || fail "$USAGE"
-		RUNTIMES=$2
-		shift
-		;;
-	*) fail "$USAGE" ;;
-	esac
-	shift
-done
-case "$RUNTIMES" in
-all) ;;
-android)
-	[ "$AUTOMATION" -eq 0 ] ||
-		fail "--automation packages the Linux runtime; it conflicts with --runtimes android"
-	;;
-x86_64)
-	[ "$ANDROID_AUTOMATION" -eq 0 ] ||
-		fail "--android-automation packages the Android runtime; it conflicts with --runtimes x86_64"
-	;;
-*) fail "--runtimes takes all, android or x86_64: $RUNTIMES" ;;
-esac
-
+# Each --configure-arg on a line of its own, and the names they set.
+CONFIGURE_ARGS=
+CONFIGURE_NAMES=
 find_tool() {
 	variable=$1
 	shift
@@ -149,7 +121,95 @@ find_tool() {
 	fail "required packaging tool is unavailable: $*"
 }
 
+USAGE="usage: package-ios-frameworks.sh [--sdk device|simulator]... [--automation] [--android-automation] [--jit-measurement] [--runtimes all|android|x86_64] [--ignore-uncommitted] [--configure-arg -DNAME=VALUE]..."
+pending=
+for argument in "$@"; do
+	case "$pending" in
+	--sdk)
+		case "$argument" in
+		device | simulator) ;;
+		*) fail "--sdk takes device or simulator: $argument" ;;
+		esac
+		case " $SDKS " in
+		*" $argument "*) fail "--sdk $argument is named twice" ;;
+		esac
+		SDKS="$SDKS $argument"
+		pending=
+		continue
+		;;
+	--runtimes)
+		RUNTIMES=$argument
+		pending=
+		continue
+		;;
+	--configure-arg)
+		case "$argument" in
+		-D?*=*) ;;
+		*) fail "--configure-arg takes -DNAME=VALUE: $argument" ;;
+		esac
+		configure_name=${argument#-D}
+		configure_name=${configure_name%%=*}
+		configure_name=${configure_name%%:*}
+		case "$configure_name" in
+		'' | *[!A-Za-z0-9_]*) fail "--configure-arg takes -DNAME=VALUE: $argument" ;;
+		esac
+		CONFIGURE_ARGS="$CONFIGURE_ARGS$argument
+"
+		CONFIGURE_NAMES="$CONFIGURE_NAMES $configure_name"
+		pending=
+		continue
+		;;
+	esac
+	case "$argument" in
+	--sdk | --runtimes | --configure-arg) pending=$argument ;;
+	--automation) AUTOMATION=1 ;;
+	--android-automation) ANDROID_AUTOMATION=1 ;;
+	--jit-measurement) JIT_MEASUREMENT=1 ;;
+	--ignore-uncommitted) IGNORE_UNCOMMITTED=1 ;;
+	*) fail "$USAGE" ;;
+	esac
+done
+[ -z "$pending" ] || fail "$USAGE"
+case "$RUNTIMES" in
+all) ;;
+android)
+	[ "$AUTOMATION" -eq 0 ] ||
+		fail "--automation packages the Linux runtime; it conflicts with --runtimes android"
+	;;
+x86_64)
+	[ "$ANDROID_AUTOMATION" -eq 0 ] ||
+		fail "--android-automation packages the Android runtime; it conflicts with --runtimes x86_64"
+	;;
+*) fail "--runtimes takes all, android or x86_64: $RUNTIMES" ;;
+esac
+
 [ -n "$SDKS" ] || SDKS=device
+has_sdk() {
+	case " $SDKS " in
+	*" $1 "*) return 0 ;;
+	esac
+	return 1
+}
+# The script of the clone runs inside the run folder that package-from-commit.py
+# made; anywhere else, a device package starts it.
+INNER=0
+LIVE_ROOT=$ROOT_DIR
+if [ -n "${KERNARIUM_PACKAGE_RUN:-}" ] && [ "$ROOT_DIR" = "$KERNARIUM_PACKAGE_RUN/source" ]; then
+	INNER=1
+	LIVE_ROOT=$KERNARIUM_PACKAGE_LIVE_ROOT
+fi
+if has_sdk device; then
+	if [ "$INNER" -eq 0 ]; then
+		ignore=
+		[ "$IGNORE_UNCOMMITTED" -eq 0 ] || ignore=--ignore-uncommitted
+		find_tool PYTHON python3
+		# shellcheck disable=SC2086 # one word or none
+		exec "$PYTHON" -B "$ROOT_DIR/scripts/package-from-commit.py" \
+			--root "$ROOT_DIR" --runtimes "$RUNTIMES" $ignore -- "$@"
+	fi
+elif [ -n "$CONFIGURE_ARGS" ] || [ "$IGNORE_UNCOMMITTED" -eq 1 ]; then
+	fail "--configure-arg and --ignore-uncommitted apply to a device package"
+fi
 # This run's own arguments, as the record in each framework gives them for the
 # command that packages again.
 PACKAGE_ARGUMENTS="--runtimes $RUNTIMES"
@@ -160,12 +220,6 @@ done
 [ "$ANDROID_AUTOMATION" -eq 0 ] ||
 	PACKAGE_ARGUMENTS="$PACKAGE_ARGUMENTS --android-automation"
 [ "$JIT_MEASUREMENT" -eq 0 ] || PACKAGE_ARGUMENTS="$PACKAGE_ARGUMENTS --jit-measurement"
-has_sdk() {
-	case " $SDKS " in
-	*" $1 "*) return 0 ;;
-	esac
-	return 1
-}
 
 find_tool XCODEBUILD xcodebuild
 find_tool CMAKE cmake
@@ -177,16 +231,15 @@ find_tool DSYMUTIL dsymutil
 find_tool CODESIGN codesign
 
 STAGE=
-INPUTS_RECORD=
 cleanup() {
 	if [ -n "${STAGE:-}" ] && [ -d "$STAGE" ]; then
 		"$CMAKE" -E remove_directory "$STAGE"
 	fi
-	if [ -n "${INPUTS_RECORD:-}" ]; then
-		rm -f -- "$INPUTS_RECORD"
-	fi
 }
-trap cleanup EXIT HUP INT TERM
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 RUNTIME_4K="KRuntime_6_18_4K"
 
@@ -213,7 +266,7 @@ SIMULATOR_RUNTIME_TREE=kernarium-runtime-ios-simulator
 SIMULATOR_ANDROID_TREE=kernarium-runtime-ios-simulator-android-4k
 [ "$ANDROID_AUTOMATION" -eq 0 ] ||
 	SIMULATOR_ANDROID_TREE=kernarium-runtime-ios-simulator-android-4k-automation
-SIMULATOR_RUNTIME_4K="$ROOT_DIR/.build/$SIMULATOR_RUNTIME_TREE/Kernarium/Runtime/$RUNTIME_4K.framework"
+SIMULATOR_RUNTIME_4K="$LIVE_ROOT/.build/$SIMULATOR_RUNTIME_TREE/Kernarium/Runtime/$RUNTIME_4K.framework"
 # The x86-64 runtime trees: --automation selects the automation build.
 X86_64_TREE=kernarium-runtime-ios-device-x86_64-4k
 SIMULATOR_X86_64_TREE=kernarium-runtime-ios-simulator-x86_64-4k
@@ -227,16 +280,25 @@ if [ "$RUNTIMES" = x86_64 ] && [ "$JIT_MEASUREMENT" -eq 1 ]; then
 	[ "$AUTOMATION" -eq 1 ] || fail "x86 translated-code measurements require --automation"
 	X86_64_TREE=kernarium-runtime-ios-device-x86_64-4k-measurement
 fi
+# The presets that make the device trees.
+RUNTIME_PRESET=kernarium-ios-device
+[ "$AUTOMATION" -eq 0 ] || RUNTIME_PRESET=$RUNTIME_PRESET-automation
+ANDROID_PRESET=kernarium-ios-device-android
+[ "$ANDROID_AUTOMATION" -eq 0 ] || ANDROID_PRESET=$ANDROID_PRESET-automation
+X86_64_PRESET=kernarium-ios-device-x86_64
+[ "$AUTOMATION" -eq 0 ] || X86_64_PRESET=$X86_64_PRESET-automation
+[ "$X86_64_TREE" != kernarium-runtime-ios-device-x86_64-4k-measurement ] ||
+	X86_64_PRESET=kernarium-ios-device-x86_64-measurement
 DEVICE_RUNTIME_X86_64="$ROOT_DIR/.build/$X86_64_TREE/Kernarium/Runtime/$RUNTIME_X86_64_4K.framework"
-SIMULATOR_RUNTIME_X86_64="$ROOT_DIR/.build/$SIMULATOR_X86_64_TREE/Kernarium/Runtime/$RUNTIME_X86_64_4K.framework"
-SIMULATOR_RUNTIME_ANDROID="$ROOT_DIR/.build/$SIMULATOR_ANDROID_TREE/Kernarium/Runtime/$RUNTIME_ANDROID_4K.framework"
+SIMULATOR_RUNTIME_X86_64="$LIVE_ROOT/.build/$SIMULATOR_X86_64_TREE/Kernarium/Runtime/$RUNTIME_X86_64_4K.framework"
+SIMULATOR_RUNTIME_ANDROID="$LIVE_ROOT/.build/$SIMULATOR_ANDROID_TREE/Kernarium/Runtime/$RUNTIME_ANDROID_4K.framework"
 HOST_BATTERY="$ROOT_DIR/.build/$ANDROID_TREE/darwin/platform/libuml_host_battery.a"
 HOST_BATTERY_HEADER="$ROOT_DIR/darwin/platform/host_battery.hpp"
 ANDROID_RUNTIME_TREE="$ROOT_DIR/.build/$ANDROID_TREE"
 HOST_VIDEO_ENCODER="$ANDROID_RUNTIME_TREE/darwin/platform/libuml_video_encoder.a"
 HOST_VIDEO_ENCODER_HEADERS="$ROOT_DIR/darwin/platform/video_encoder.hpp $ROOT_DIR/darwin/platform/video_decoder.hpp"
-SIMULATOR_HOST_BATTERY="$ROOT_DIR/.build/$SIMULATOR_ANDROID_TREE/darwin/platform/libuml_host_battery.a"
-SIMULATOR_ANDROID_RUNTIME_TREE="$ROOT_DIR/.build/$SIMULATOR_ANDROID_TREE"
+SIMULATOR_HOST_BATTERY="$LIVE_ROOT/.build/$SIMULATOR_ANDROID_TREE/darwin/platform/libuml_host_battery.a"
+SIMULATOR_ANDROID_RUNTIME_TREE="$LIVE_ROOT/.build/$SIMULATOR_ANDROID_TREE"
 SIMULATOR_HOST_VIDEO_ENCODER="$SIMULATOR_ANDROID_RUNTIME_TREE/darwin/platform/libuml_video_encoder.a"
 # The ahead-of-time framework of each Android runtime tree.
 AOT_FRAMEWORK=UmlArm64Aot
@@ -260,6 +322,12 @@ SIMULATOR_GPU_FRAMEWORKS="$GL_FRAMEWORKS Lavapipe"
 # packaged runtime must also carry the record its build made of the prefix it
 # linked (Kernarium/Runtime/GpuPrefixRecord.cmake), and a runtime linked with
 # another prefix, or with none recorded, fails.
+tree_directory() {
+	case "$1" in
+	*ios-simulator*) printf '%s' "$LIVE_ROOT/.build/$1" ;;
+	*) printf '%s' "$ROOT_DIR/.build/$1" ;;
+	esac
+}
 gpu_canonical() {
 	# shellcheck disable=SC1007 # Match the repository's CDPATH audit.
 	(CDPATH= cd -- "$1" 2>/dev/null && pwd -P) || printf '%s\n' "${1%/}"
@@ -273,9 +341,9 @@ gpu_prefix() {
 	gpu_configured=
 	gpu_first=
 	for gpu_tree in "$@"; do
-		[ -f "$ROOT_DIR/.build/$gpu_tree/CMakeCache.txt" ] || continue
-		gpu_value=$(sed -n 's/^UML_APPLE_GPU_DEPENDENCY_PREFIX:[A-Z]*=//p' \
-			"$ROOT_DIR/.build/$gpu_tree/CMakeCache.txt")
+		gpu_cache="$(tree_directory "$gpu_tree")/CMakeCache.txt"
+		[ -f "$gpu_cache" ] || continue
+		gpu_value=$(sed -n 's/^UML_APPLE_GPU_DEPENDENCY_PREFIX:[A-Z]*=//p' "$gpu_cache")
 		[ -n "$gpu_value" ] || continue
 		if [ -z "$gpu_configured" ]; then
 			gpu_configured=$gpu_value
@@ -295,7 +363,7 @@ gpu_prefix() {
 }
 # gpu_linked_with PREFIX TREE FRAMEWORK
 gpu_linked_with() {
-	gpu_record="$ROOT_DIR/.build/$2/Kernarium/Runtime/$3.framework.gpu-prefix"
+	gpu_record="$(tree_directory "$2")/Kernarium/Runtime/$3.framework.gpu-prefix"
 	gpu_linked=
 	[ ! -f "$gpu_record" ] || gpu_linked=$(sed -n 1p "$gpu_record")
 	[ -n "$gpu_linked" ] ||
@@ -321,19 +389,77 @@ x86_64)
 	has_sdk simulator && SIMULATOR_GPU_TREES=$SIMULATOR_X86_64_TREE
 	;;
 esac
-# What a package holds is what its runtime trees build to, from the inputs as
-# they are before that build: the build system judges whether each runtime is
-# current (a change to any input it reads, a deleted header, one edited while
-# an earlier build ran), and the record of the inputs is taken first so that a
-# change meanwhile fails the run. A tree that is not configured is named below.
-INPUTS_RECORD=$(mktemp "${TMPDIR:-/tmp}/kernarium-package-inputs.XXXXXX")
-"$PYTHON" -B "$ROOT_DIR/scripts/stamp-packaged-runtime.py" begin \
-	--repository "$ROOT_DIR" --snapshot "$INPUTS_RECORD" ||
-	fail "the inputs of the runtimes cannot be recorded before they are built"
-for runtime_tree in $DEVICE_GPU_TREES $SIMULATOR_GPU_TREES; do
-	[ -f "$ROOT_DIR/.build/$runtime_tree/CMakeCache.txt" ] || continue
-	"$CMAKE" --build "$ROOT_DIR/.build/$runtime_tree" ||
-		fail "could not build the runtime tree .build/$runtime_tree"
+
+# The device trees of this run and the preset of each, in the order they are
+# configured.
+DEVICE_BUILDS=
+if [ "$INNER" -eq 1 ]; then
+	case "$RUNTIMES" in
+	all) DEVICE_BUILDS="$RUNTIME_PRESET:$RUNTIME_TREE $ANDROID_PRESET:$ANDROID_TREE" ;;
+	android) DEVICE_BUILDS="$ANDROID_PRESET:$ANDROID_TREE" ;;
+	x86_64) DEVICE_BUILDS="$X86_64_PRESET:$X86_64_TREE" ;;
+	esac
+fi
+# configure_device PRESET: a fresh configuration in a folder this run makes.
+configure_device() {
+	configured_preset=$1
+	set -- --preset "$configured_preset"
+	[ -z "${KERNARIUM_DEVICE_GPU_PREFIX:-}" ] ||
+		set -- "$@" "-DUML_APPLE_GPU_DEPENDENCY_PREFIX=$KERNARIUM_DEVICE_GPU_PREFIX"
+	# The commit says whether its device runtime carries the ahead-of-time code;
+	# a configuration that cannot take the accepted artifact then fails.
+	case "$configured_preset" in
+	*android*)
+		if LC_ALL=C grep -q "^LINEAGE24_ACCEPTED_AOT_ARCHIVES='yes'" \
+			"$ROOT_DIR/android/lineage-24/metadata/accepted-aot.env" 2>/dev/null; then
+			set -- "$@" -DUML_AOT_MODE=ON
+		fi
+		;;
+	esac
+	# The arm64 JIT executor's measurement build; the x86-64 one is a preset.
+	case "$JIT_MEASUREMENT:$RUNTIMES" in
+	1:x86_64 | 0:*) ;;
+	*) set -- "$@" -DUML_JIT_MEASUREMENT=ON ;;
+	esac
+	old_ifs=$IFS
+	IFS='
+'
+	set -f
+	# shellcheck disable=SC2086 # one argument per line
+	for extra in $CONFIGURE_ARGS; do
+		set -- "$@" "$extra"
+	done
+	set +f
+	IFS=$old_ifs
+	# shellcheck disable=SC1007 # Match the repository's CDPATH audit.
+	(CDPATH= cd -- "$ROOT_DIR" && "$CMAKE" "$@") ||
+		fail "could not configure the runtime of the commit: preset $configured_preset"
+}
+# build_device_trees: every device tree at once, each line naming its preset.
+build_device_trees() {
+	build_pids=
+	for build in $DEVICE_BUILDS; do
+		built_preset=${build%%:*}
+		(
+			built=0
+			# shellcheck disable=SC1007 # Match the repository's CDPATH audit.
+			(CDPATH= cd -- "$ROOT_DIR" && "$CMAKE" --build --preset "$built_preset") 2>&1 ||
+				built=$?
+			printf '%s\n' "$built" >"$KERNARIUM_PACKAGE_RUN/$built_preset.status"
+		) | sed -l "s/^/[$built_preset] /" &
+		build_pids="$build_pids $!"
+	done
+	for build_pid in $build_pids; do
+		wait "$build_pid"
+	done
+	for build in $DEVICE_BUILDS; do
+		built_preset=${build%%:*}
+		[ "$(sed -n 1p "$KERNARIUM_PACKAGE_RUN/$built_preset.status" 2>/dev/null)" = 0 ] ||
+			fail "could not build the runtime of the commit: preset $built_preset"
+	done
+}
+for build in $DEVICE_BUILDS; do
+	configure_device "${build%%:*}"
 done
 # shellcheck disable=SC2086 # tree names hold no whitespace
 gpu_prefix DEVICE_GPU_PREFIX KERNARIUM_DEVICE_GPU_PREFIX \
@@ -357,6 +483,7 @@ if has_sdk simulator; then
 	"$ROOT_DIR/dependencies/build-apple-gpu.sh" --platform ios-simulator \
 		--prefix "$SIMULATOR_GPU_PREFIX" --verify-only
 fi
+[ -z "$DEVICE_BUILDS" ] || build_device_trees
 
 if has_sdk device; then
 	if [ "$RUNTIMES" = x86_64 ]; then
@@ -474,31 +601,6 @@ fi
 AOT_FRAMEWORKS=
 if [ "$AOT_DEVICE" -eq 1 ] || [ "$AOT_SIMULATOR" -eq 1 ]; then
 	AOT_FRAMEWORKS=$AOT_FRAMEWORK
-fi
-
-# The live outputs the staged frameworks are copies of: each staged executable
-# must still be the one its build holds when the record is made and when the
-# package is published, or a build ran meanwhile and the record would describe
-# other bytes.
-LIVE_SOURCES=
-add_source() {
-	LIVE_SOURCES="$LIVE_SOURCES$1
-"
-}
-for live_runtime in "$@"; do
-	add_source "$live_runtime"
-done
-if [ "$AOT_DEVICE" -eq 1 ]; then add_source "$DEVICE_AOT"; fi
-if [ "$AOT_SIMULATOR" -eq 1 ]; then add_source "$SIMULATOR_AOT"; fi
-if has_sdk device; then
-	for live_framework in $GPU_FRAMEWORKS; do
-		add_source "$DEVICE_GPU/$live_framework.framework"
-	done
-fi
-if has_sdk simulator; then
-	for live_framework in $SIMULATOR_GPU_FRAMEWORKS; do
-		add_source "$SIMULATOR_GPU/$live_framework.framework"
-	done
 fi
 
 OUTPUT_PARENT=$(dirname -- "$OUTPUT")
@@ -651,13 +753,25 @@ done
 # Lavapipe has no device slice, whatever SDKs this run packages.
 [ ! -e "$STAGE/Lavapipe.xcframework/ios-arm64" ] ||
 	fail "Lavapipe has a device slice"
-# The record of what this run packaged goes into every slice, before the one
-# signature below that seals the bundle (a warning is printed for a package that
-# an application build will refuse).
-"$PYTHON" -B "$ROOT_DIR/scripts/stamp-packaged-runtime.py" stamp --repository "$ROOT_DIR" \
-	--snapshot "$INPUTS_RECORD" --stage "$STAGE" --sources "$LIVE_SOURCES" \
-	--arguments "$PACKAGE_ARGUMENTS" ||
-	fail "the frameworks cannot be recorded as packaged from the current inputs and builds"
+# The record of what this run built goes into every device slice, before the one
+# signature below that seals the bundle.
+if [ "$INNER" -eq 1 ]; then
+	set -- --repository "$ROOT_DIR" --stage "$STAGE" --arguments "$PACKAGE_ARGUMENTS"
+	for name in $CONFIGURE_NAMES; do
+		set -- "$@" --configure "$name"
+	done
+	for build in $DEVICE_BUILDS; do
+		built_tree=${build#*:}
+		case "$built_tree" in
+		"$RUNTIME_TREE") built_family=linux ;;
+		"$ANDROID_TREE") built_family=android ;;
+		*) built_family=x86_64 ;;
+		esac
+		set -- "$@" --tree "$built_family=$ROOT_DIR/.build/$built_tree"
+	done
+	"$PYTHON" -B "$ROOT_DIR/scripts/stamp-packaged-runtime.py" "$@" ||
+		fail "the frameworks cannot be recorded as built from the commit"
+fi
 for framework in $RUNTIME_FRAMEWORKS; do
 	install_privacy_manifest "$framework" KRuntime
 done
@@ -909,11 +1023,6 @@ else
 	"$PYTHON" -B "$ROOT_DIR/scripts/check-no-aot-diagnostics.py" "$STAGE" ||
 		fail "a packaged iOS framework carries the AOT diagnostics build or the JIT measurement build (--jit-measurement packages the latter)"
 fi
-
-# The package is still what the builds hold, from the inputs it was made of.
-"$PYTHON" -B "$ROOT_DIR/scripts/stamp-packaged-runtime.py" verify --repository "$ROOT_DIR" \
-	--snapshot "$INPUTS_RECORD" --stage "$STAGE" --sources "$LIVE_SOURCES" ||
-	fail "the inputs or a build changed while packaging; package again"
 
 # Publish with one atomic rename, so the XCFrameworks are never absent and a
 # concurrent run is never moved below another's tree: the first publish is an
