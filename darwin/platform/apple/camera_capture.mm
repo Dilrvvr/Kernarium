@@ -3616,6 +3616,10 @@ void noteCompensation(uml::platform::CameraStillFailure& failure, AVCapturePhoto
         noteStillFailure(_result.failure, uml::platform::CameraStillStage::missingData);
         return;
     }
+    const size_t width = CVPixelBufferGetWidth(photo.pixelBuffer), height = CVPixelBufferGetHeight(photo.pixelBuffer);
+    if (_scales && (width != _jpegSize.width || height != _jpegSize.height))
+        std::fprintf(stderr, "Camera: camera %zu: the %zux%zu photo of a stabilized video was scaled to %ux%u\n", _camera, width, height,
+                     _jpegSize.width, _jpegSize.height);
     _result.jpeg = std::move(encoded.jpeg);
     _jpegReadings = readings;
 }
