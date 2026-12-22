@@ -1386,6 +1386,7 @@ void test_a_second_writer_waits_for_the_first()
 {
 	std::atomic_uint64_t changes{1};
 	auto ring = std::make_unique<uml::memory::CodeChangeRing>();
+	ring->writers_take_turns = true;
 	std::atomic_bool asked{};
 	std::atomic_bool published{};
 	std::thread second;
@@ -1440,6 +1441,7 @@ void test_a_reader_that_keeps_up_is_never_told_to_retire_everything()
 	constexpr std::uint64_t publishers = 2;
 	std::atomic_uint64_t changes{1};
 	auto ring = std::make_unique<uml::memory::CodeChangeRing>();
+	ring->writers_take_turns = true;
 	std::atomic_uint64_t consumed{1};
 	std::array<std::atomic_uint64_t, publishers> returned{};
 	const auto deadline =
@@ -1735,6 +1737,7 @@ void test_a_publication_within_a_publication_loses_the_history()
 {
 	std::atomic_uint64_t changes{1};
 	auto ring = std::make_unique<uml::memory::CodeChangeRing>();
+	ring->writers_take_turns = true;
 	const uml::memory::CodeChangeRange first{0x1000'0000, page};
 	const uml::memory::CodeChangeRange inner{0x2000'0000, page};
 	std::array<uml::memory::CodeChangeRange, 8> told{};
