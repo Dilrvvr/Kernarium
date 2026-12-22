@@ -53,10 +53,12 @@ overrides, in long mode and in compatibility mode. A task whose `DS`, `ES` or
 
 A 32-bit program's addresses wrap at 4 GiB, whatever 64-bit code left above
 bit 31 of a register: ESP, register bit offsets and an access that runs across
-4 GiB included. A fused entry it can name has a second entry 16 bytes before it
-that sums in 32 bits (`compat32_entry` in `engine/common.inc`), and its indexed
-addresses, `PUSH` and `POP` have entries of their own; the 16-bit stack forms
-it shares with long mode have twins in `engine/narrow_address.inc`.
+4 GiB included. Code that a store running across 4 GiB writes in page 0 is not
+seen as changed; Linux maps no page there. A fused entry it can name has a
+second entry 16 bytes before it that sums in 32 bits (`compat32_entry` in
+`engine/common.inc`), and its indexed addresses, `PUSH` and `POP` have entries
+of their own; the 16-bit stack forms it shares with long mode have twins in
+`engine/narrow_address.inc`.
 
 ## Stream and block contracts
 
