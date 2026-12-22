@@ -571,7 +571,7 @@ class StepRunner:
         return True
 
     def _validate_stop_reply(self, reply: dict) -> tuple[bool, str]:
-        text = _scrub(json.dumps(reply), self.capture_device)[:300]
+        text = _scrub(json.dumps(reply), self.capture_device)  # whole: ear_clock parses it
         if reply.get("ok") is not True:
             return False, text
         if reply.get("warning") or reply.get("error") or reply.get("incomplete") is True:

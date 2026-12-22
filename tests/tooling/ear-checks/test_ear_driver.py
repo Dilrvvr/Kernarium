@@ -330,6 +330,15 @@ class RunnerTests(unittest.TestCase):
             self.assertFalse(result.ok)
             self.assertEqual(result.failed, "recorder-stop")
 
+    def test_a_long_stop_reply_is_recorded_whole(self) -> None:
+        class SlowFinish(ear_driver.DryRecorder):
+            def command(self, message: dict) -> dict:
+                return {**super().command(message), "files": ["x" * 300]}
+
+        result, _, _ = run_dry(b1_steps(), None, SlowFinish)
+        (stop,) = [r for r in result.records if r["step"] == "recorder-stop"]
+        self.assertEqual(json.loads(stop["reply"])["files"], ["x" * 300])
+
 
 class LostStopAndSleepTests(unittest.TestCase):
     def test_a_stop_the_recorder_never_got_is_sent_again_until_it_says_stopped(self) -> None:

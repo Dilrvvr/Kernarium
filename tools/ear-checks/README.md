@@ -33,7 +33,8 @@ truncated, replaced or re-moded: every other path a caller names is only read,
 and an existing destination is refused.
 
 Every time limit is measured on a clock that goes on while the Mac sleeps. A
-reply, a probe or a finalization that ends after its limit is a failure.
+reply or a probe that ends after its limit is a failure. A recording is good
+when it is complete, however long its finish took.
 
 ## Judge
 
@@ -115,10 +116,10 @@ takes one JSON object per line, `{"cmd": ...}`:
 | --- | --- |
 | `status` | permissions, recording state, `run_id`, `device_digest`, `expired_reason` |
 | `authorize` | asks macOS for the Camera and Microphone permission; the only command that can raise a system prompt |
-| `start` (`dir`, `device`, `run_id`, `max_duration_s`, optional `lease_s`, optional `manual`) | creates `dir`, which must not exist (0700/0600); logs only `device_digest`; answered once the first sound sample is written; refused with no prompt while a permission is missing |
+| `start` (`dir`, `device`, `run_id`, `max_duration_s`, optional `lease_s`, optional `manual`) | creates `dir`, which must not exist (0700/0600); logs only `device_digest`; answered once the first sound sample is written; fails and stops the recording if that takes over 10 s; refused with no prompt while a permission is missing |
 | `heartbeat` (`run_id`) | renews the control lease if and only if the run has not expired |
 | `mark` (`label`, optional `run_id`) | a labelled time stamp |
-| `stop` (optional `run_id`) | finalizes, fsyncs, and digests `audio.wav` before writing `end`; fails on any write, format, expiry, finalize, digest, or zero-audio error, or a finalization over its limit |
+| `stop` (optional `run_id`) | finalizes, fsyncs, and digests `audio.wav` before writing `end`; fails on any write, format, expiry, finalize, digest, or zero-audio error; the reply says how long it took (`finish_s`) |
 | `quit` | stops a running recording, with the reply `stop` would give, then ends the application |
 
 Expiry (`max_duration` or `control_lost`) is latched and enforced on every
