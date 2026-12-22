@@ -192,9 +192,15 @@ def notice_record(data: bytes, identifier: str) -> dict[str, str]:
     return {"identifier": identifier, "text": data.decode("utf-8"), "sha256": digest(data)}
 
 
+def graphics_components(runtime: dict) -> list[tuple[str, ...]]:
+    """The rows of GRAPHICS whose component the runtime of this record builds."""
+    sections = {section for section, _ in steam_inputs.runtime_sections(runtime)}
+    return [row for row in GRAPHICS if row[0] in sections]
+
+
 def add_graphics_notices(receipt: Path, sources: Path) -> None:
     runtime = json.loads(receipt.read_text())
-    for key, _, name, directory, relative, identifier in GRAPHICS:
+    for key, _, name, directory, relative, identifier in graphics_components(runtime):
         path = sources / directory / relative
         if path.is_symlink() or not path.is_file():
             raise ValueError(f"{name}: missing source notice {relative}")
@@ -210,7 +216,7 @@ def add_graphics_notices(receipt: Path, sources: Path) -> None:
 def graphics_rows(runtime: dict, pins: dict | None = None) -> list[tuple[str, str, str, str, bytes]]:
     pins = steam_inputs.graphics_rows() if pins is None else pins
     rows = []
-    for key, pin, name, _, _, identifier in GRAPHICS:
+    for key, pin, name, _, _, identifier in graphics_components(runtime):
         component = runtime.get(key, {})
         version = pins[pin]["release_ref"]
         if (not isinstance(component, dict) or component.get("release_ref") != version
@@ -230,7 +236,8 @@ def verify_graphics_notices(receipt: Path, sources: Path) -> None:
     runtime = json.loads(receipt.read_text())
     pins = steam_inputs.graphics_rows()
     rows = graphics_rows(runtime, pins)
-    for (_, pin, name, directory, relative, _), (_, _, _, _, notice) in zip(GRAPHICS, rows, strict=True):
+    for (_, pin, name, directory, relative, _), (_, _, _, _, notice) in zip(
+            graphics_components(runtime), rows, strict=True):
         repository = (sources / directory).resolve(strict=True)
         # The prepared repository has already been checked against the lock.
         # Read from its pinned Git object, independent of the supplied receipt

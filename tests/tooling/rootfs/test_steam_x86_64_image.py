@@ -385,6 +385,25 @@ def restore_tree(root: Path, snapshot: dict[str, tuple]) -> None:
         raise AssertionError(f"the shared tree was not restored: {differing[:5]}")
 
 
+def runtime_record(architecture: str) -> dict:
+    """The record of a runtime built from the pinned sources, without its files: the i386 one builds no loader."""
+    rows = lockfile.graphics_rows()
+    record: dict = {"architecture": {"debian": architecture}}
+    for section, component in lockfile.runtime_sections(record):
+        row = rows[component]
+        record[section] = {
+            key: row[key]
+            for key in ("repository", "release_ref", "release_object", "base_commit", "base_tree")
+        }
+        record[section]["patched_tree"] = (
+            lockfile.series_tree(row["series"]) if row["series"] != "-" else row["base_tree"]
+        )
+        record[section]["release"] = row["release_ref"]
+    for section, *_, identifier in licences.graphics_components(record):
+        record[section]["licence"] = licences.notice_record(b"fixture notice", identifier)
+    return record
+
+
 def build_image(root: Path) -> None:
     """A system tree that satisfies every check, from the real overlay files."""
     for relative in (*image.REQUIRED_ELF, *image.REQUIRED_LIBRARIES):
@@ -508,26 +527,11 @@ def build_image(root: Path) -> None:
         write(root / image.HOME_PATHS[1] / name, f"# {name}\n")
     library = root / "usr/lib/libvulkan.so.1.4.0"
     write_elf(library, AMD64)
-    rows = lockfile.graphics_rows()
-    sections = {}
-    for section, component in lockfile.RUNTIME_SECTIONS:
-        row = rows[component]
-        sections[section] = {
-            key: row[key]
-            for key in ("repository", "release_ref", "release_object", "base_commit", "base_tree")
-        }
-        sections[section]["patched_tree"] = (
-            lockfile.series_tree(row["series"]) if row["series"] != "-" else row["base_tree"]
-        )
-        sections[section]["release"] = row["release_ref"]
-    for section, _, _, _, _, identifier in licences.GRAPHICS:
-        sections[section]["licence"] = licences.notice_record(b"fixture notice", identifier)
     write(
         root / "usr/share/uml-vulkan/guest-runtime.json",
         json.dumps(
             {
-                **sections,
-                "architecture": {"debian": "amd64"},
+                **runtime_record("amd64"),
                 "installed_files": [
                     {
                         "path": "/usr/lib/libvulkan.so.1.4.0",
@@ -7876,6 +7880,29 @@ class Licences(unittest.TestCase):
     @staticmethod
     def exceptions(*names: str) -> str:
         return "".join(f"== SPDX exception text {name} ==\n{name} text\n" for name in names)
+
+    def test_the_i386_receipt_has_no_vulkan_loader_and_mesa_alone_to_give_a_notice(self) -> None:
+        receipt = self.root / "i386.receipt.json"
+        mesa = json.loads(self.receipt.read_text())["mesa"]
+        write(receipt, json.dumps({"architecture": {"debian": "i386"}, "mesa": mesa}))
+        licences.add_graphics_notices(receipt, self.sources)
+        recorded = json.loads(receipt.read_text())
+        self.assertNotIn("vulkan_loader", recorded)
+        self.assertEqual([row[0] for row in licences.graphics_rows(recorded, self.pins)], ["mesa"])
+        # Only an i386 record may be without the loader: any other one still needs its notice and its pin.
+        for architecture in ({"debian": "amd64"}, None):
+            with self.subTest(architecture=architecture):
+                other = {"mesa": recorded["mesa"]}
+                if architecture:
+                    other["architecture"] = architecture
+                with self.assertRaisesRegex(ValueError, "vulkan-loader: version differs"):
+                    licences.graphics_rows(other, self.pins)
+        self.assertEqual(lockfile.graphics_identity_errors(runtime_record("i386")), [])
+        whole = runtime_record("amd64")
+        del whole["vulkan_loader"]
+        self.assertEqual(
+            lockfile.graphics_identity_errors(whole), ["the runtime records no vulkan_loader"]
+        )
 
     def test_licences_come_from_the_declared_terms_of_an_arch_notice(self) -> None:
         holder, spdx, exceptions = self.HOLDER, self.spdx, self.exceptions

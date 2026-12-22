@@ -80,15 +80,21 @@ def series_tree(series: str, vulkan: Path = VULKAN) -> str:
     raise RuntimeError(f"the series {series} records no tree")
 
 
+def runtime_sections(runtime: dict) -> tuple[tuple[str, str], ...]:
+    """The sections of a runtime's record: the i386 one, beside the x86-64 one, builds no Vulkan loader."""
+    i386 = runtime.get("architecture", {}).get("debian") == "i386"
+    return tuple(row for row in RUNTIME_SECTIONS if not (i386 and row[0] == "vulkan_loader"))
+
+
 def graphics_identity_errors(runtime: dict, built: list[dict] | None = None, *,
                              rows: dict[str, dict[str, str]] | None = None, vulkan: Path = VULKAN) -> list[str]:
     """What differs between the installed runtime (and the sources that were built) and the tracked pins.
 
-    `runtime` is the image's guest-runtime.json; `built` the verified source clones the inputs receipt lists.
+    `runtime` is one of the image's runtime records; `built` the verified source clones the inputs receipt lists.
     """
     rows = rows if rows is not None else graphics_rows(vulkan / "sources.tsv")
     errors = []
-    for section, component in RUNTIME_SECTIONS:
+    for section, component in runtime_sections(runtime):
         row, record = rows[component], runtime.get(section)
         if not isinstance(record, dict):
             errors.append(f"the runtime records no {section}")
