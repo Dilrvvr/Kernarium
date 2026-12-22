@@ -234,16 +234,18 @@ a buffer and an image reads or writes (rows of the row length, slices of the
 image height, in the blocks of the format). The mip level, texels and layers a
 region of such a copy names must lie in the image (a 3D image has one layer,
 whatever it is made to be seen as), and a region that cannot be
-converted (a row length or image height below the extent, or one a row cannot
-hold) fails the command buffer. A copy between two images is held to the same:
+converted (a row length or image height below the extent, or a row of more
+than 4 GiB) fails the command buffer. A copy between two images is held to the
+same:
 the aspect, mip level, layers, offset and extent of each side lie in its image
 (a 3D image has one layer, whatever it is made to be seen as), the samples
 match, a compressed image's regions are whole blocks or end at its edge, and a
 copy that passes through a staging buffer, because the formats or the
 dimensions differ, is sized by the whole product of extent, layers and depth.
 A region that fails is left out, and fails the command buffer; the others are
-copied. The aspects, mip levels and layers that an image view or a clear names
-must lie in the image (the slices of a 3D image at the base level count as its
+copied. A copy between multisample images of two formats copies nothing and
+fails nothing. The aspects, mip levels and layers that an image view or a clear
+names must lie in the image (the slices of a 3D image at the base level count as its
 layers, and "all the rest" of a count is taken from a base inside the image;
 a clear names only the aspects it clears). The creation of a view whose range
 does not lie in its image fails and makes nothing, and a clear with such a
@@ -269,7 +271,11 @@ vertex and index buffers they bind, and the bytes a copy of memory, an update or
 a fill writes: the bytes the command names, held to the memory object from the
 address of its destination whatever size that range claims. A copy between
 memory and an image is held to the range claimed as well. A range of no bytes
-is valid at any address. A command buffer remembers the last eight memory
+is valid at any address. Two vertex or index ranges that Zink makes from legal
+OpenGL fail nothing: a vertex range that starts in front of the memory object it
+ends in, of which a pipeline with `robustBufferAccess2` fetches nothing in
+front, and the wrapped 32-bit size of an offset past the end of a buffer, which
+binds an empty range. A command buffer remembers the last eight memory
 objects it found an address in, so that check is a compare, and takes the
 device's lock and walks its allocations only for an object it has not used
 since the last free of memory. The address of a buffer is where its memory
