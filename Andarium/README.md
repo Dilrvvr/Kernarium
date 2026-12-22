@@ -678,7 +678,9 @@ wait).
   with its keyboard and a folding display's side keys each take their share of
   the screen, and a sheet, an alert or a screen over the run takes all of it
   (`AppModel.touchCovers`). What is beside a card gets no touches while it is up.
-  VoiceOver's focus stays in the open side keys. While VoiceOver runs, Settings
+  VoiceOver's focus stays in the open side keys, which have a Close element of
+  VoiceOver's own, close as a notice or card comes up, and close after their
+  Settings key switches the screen reader. While VoiceOver runs, Settings
   over a session has the full height only, and the screen reader's switch
   follows the apps and file sections.
   Hardware keyboards (HID usages, `CapsLockReconciler`, `HardwareInputPolicy`)

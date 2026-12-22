@@ -316,18 +316,31 @@ struct KeyBarAccessibilityTests {
         #expect(model.session.reader.changing == (reader == .off), "\(reader)")
     }
 
-    /// The same on the Settings key of the side keys.
+    /// The open side keys for the test, over the binding a session gives them: `keys.open` follows what they do.
+    private final class Keys { var open = true }
+
+    /// Returns once the keys have appeared, which they report to the session with their edge: a change before that
+    /// is not one to them.
+    private func openKeys(_ keys: Keys, model: AppModel, in lease: HostWindow.Lease) async -> UIViewController {
+        let overlay = SideKeysOverlay(
+            mode: .normal, lit: true, open: Binding(get: { keys.open }, set: { keys.open = $0 }),
+            tip: SideKeysTip(offersInstall: false), actions: actions(Log())
+        )
+        .frame(width: 390, height: 700)
+        model.session.keysOnAnEdge = false
+        let controller = ScreenTree.host(overlay, model: model, in: lease)
+        #expect(await ScreenTree.eventuallyTrue { model.session.keysOnAnEdge }, "the keys never appeared")
+        return controller
+    }
+
+    /// The same on the Settings key of the side keys, which then step aside: VoiceOver's focus would stay in them.
     @Test func theSideKeysSettingsKeySwitchesTheReader() async throws {
         let lease = try await HostWindow.take()
         defer { lease.give() }
         let model = running(reader: .off, voiceOver: true)
         model.followVoiceOver()
-        let overlay = SideKeysOverlay(
-            mode: .normal, lit: true, open: .constant(true), tip: SideKeysTip(offersInstall: false),
-            actions: actions(Log())
-        )
-        .frame(width: 390, height: 700)
-        let controller = ScreenTree.host(overlay, model: model, in: lease)
+        let keys = Keys()
+        let controller = await openKeys(keys, model: model, in: lease)
         let name = ScreenReaderWords.actionName(turningOn: true)
         let found = await ScreenTree.eventually {
             ScreenTree.first(in: controller.view) {
@@ -339,6 +352,66 @@ struct KeyBarAccessibilityTests {
         let action = try #require(settings.accessibilityCustomActions?.first { $0.name == name })
         #expect(action.actionHandler?(action) == true)
         #expect(model.session.reader.changing == true)
+        #expect(!keys.open, "the keys stayed open")
+    }
+
+    /// What comes up over Android while the keys are open.
+    enum Arrival: CaseIterable, Sendable {
+        case readersCard, networkNotice, heatNotice
+
+        @MainActor func raise(on model: AppModel) {
+            switch self {
+            case .readersCard: model.session.reader.card = .ask
+            case .networkNotice: model.previewNetworkNotice(.wifi)
+            case .heatNotice: model.previewThermalNotice()
+            }
+        }
+    }
+
+    /// A notice or card that comes up could not be reached from the open keys: under VoiceOver they close for it,
+    /// and without VoiceOver they stay.
+    @Test(arguments: Arrival.allCases, [true, false])
+    func theOpenSideKeysCloseForWhatComesUp(_ arrival: Arrival, voiceOver: Bool) async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let model = running(reader: .off, voiceOver: voiceOver)
+        model.followVoiceOver()
+        let keys = Keys()
+        let controller = await openKeys(keys, model: model, in: lease)
+        _ = try #require(
+            await ScreenTree.eventually { ScreenTree.element(labelled: "Power", in: controller.view) },
+            "no keys: is ApplicationAccessibilityEnabled set?")
+        #expect(keys.open)
+        arrival.raise(on: model)
+        if voiceOver {
+            #expect(await ScreenTree.eventuallyTrue { !keys.open }, "\(arrival): the keys stayed open")
+        } else {
+            try await Task.sleep(for: .milliseconds(500))
+            #expect(keys.open, "\(arrival): the keys closed without VoiceOver")
+        }
+    }
+
+    /// Besides the escape gesture the open keys have an element that closes them, for VoiceOver alone.
+    @Test(arguments: [true, false])
+    func theOpenSideKeysHaveAWayOutUnderVoiceOver(voiceOver: Bool) async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let model = running(reader: .off, voiceOver: voiceOver)
+        model.followVoiceOver()
+        let keys = Keys()
+        let controller = await openKeys(keys, model: model, in: lease)
+        _ = try #require(
+            await ScreenTree.eventually { ScreenTree.element(labelled: "Power", in: controller.view) },
+            "no keys: is ApplicationAccessibilityEnabled set?")
+        let close = ScreenTree.element(labelled: "Close", in: controller.view)
+        guard voiceOver else {
+            #expect(close == nil)
+            return
+        }
+        let element = try #require(close, "no Close element")
+        #expect(element.accessibilityTraits.contains(.button))
+        #expect(element.accessibilityActivate())
+        #expect(await ScreenTree.eventuallyTrue { !keys.open }, "the keys stayed open")
     }
 
     @Test func powerSaysWhatItDoesAndOffersThePowerMenu() async throws {

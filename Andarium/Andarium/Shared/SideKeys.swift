@@ -162,6 +162,10 @@ struct SideKeysOverlay: View {
         .onChange(of: leading) { publishEdge() }
         // A turn of Android brings the faded keys back, so that the person sees where they are.
         .onChange(of: turn) { wake += 1 }
+        // A notice or card that comes up could not be reached from the open keys under VoiceOver: they close.
+        .onChange(of: model?.piecesOverAndroid ?? []) { old, new in
+            if open, modal, zip(old, new).contains(where: { !$0 && $1 }) { setOpen(false) }
+        }
         .onChange(of: open) { _, isOpen in
             guard isOpen else { return }
             // The closed keys come back whole whenever they were faded: closing
@@ -172,6 +176,30 @@ struct SideKeysOverlay: View {
                 if open { focus = .power }
             }
         }
+    }
+
+    /// VoiceOver runs: its focus stays in the open keys.
+    private var modal: Bool { voiceOver || model?.voiceOverIsOn == true }
+
+    /// The height of the element that closes the open keys, and of its room with the gap to them.
+    private static let closeHeight: CGFloat = 44
+    private static let closeReach = closeHeight + KeyMetrics.rowGap
+
+    /// The element that closes the open keys, which nothing draws: above them, or below where there is no room.
+    private func closeElement(above: Bool) -> some View {
+        Color.clear
+            .frame(width: KeyMetrics.width, height: Self.closeHeight)
+            .allowsHitTesting(false)
+            .accessibilityElement()
+            .accessibilityLabel("Close")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityIdentifier("side-keys-close")
+            .accessibilitySortPriority(-1)
+            .accessibilityAction {
+                setOpen(false)
+                focus = .closed
+            }
+            .offset(y: above ? -Self.closeReach : Self.closeReach)
     }
 
     /// The place the keys were left in stays within the range their frame has now: a taller frame's (the inner
@@ -222,13 +250,17 @@ struct SideKeysOverlay: View {
                         }
                     }
                 }
-                // VoiceOver's focus stays in the open keys; their escape gesture closes them.
+                // VoiceOver's focus stays in the open keys. Their escape gesture closes them, and so does an element
+                // of theirs that nothing draws, after the keys in VoiceOver's order.
+                .overlay(alignment: group.minY >= Self.closeReach ? .top : .bottom) {
+                    if modal { closeElement(above: group.minY >= Self.closeReach) }
+                }
                 .accessibilityElement(children: .contain)
                 .accessibilityAction(.escape) {
                     setOpen(false)
                     focus = .closed
                 }
-                .accessibilityAddTraits(voiceOver || model?.voiceOverIsOn == true ? .isModal : [])
+                .accessibilityAddTraits(modal ? .isModal : [])
                 .takesTouchesFromAndroid()
                 .position(x: group.midX, y: group.midY)
             } else {
@@ -313,6 +345,7 @@ struct SideKeysOverlay: View {
     private var guestColumn: some View {
         GuestKeys(
             settings: openSettings,
+            readerSwitched: { setOpen(false) },
             back: { pressed(actions.back) },
             home: { pressed(actions.home) }
         )
@@ -537,12 +570,14 @@ struct PowerKey: View {
 /// Settings across from Power, and Back above Home across from the rocker.
 struct GuestKeys: View {
     let settings: () -> Void
+    /// The Settings key switched Android's screen reader by VoiceOver's action.
+    var readerSwitched: () -> Void = {}
     let back: () -> Void
     let home: () -> Void
 
     var body: some View {
         VStack(spacing: KeyMetrics.rowGap) {
-            SettingsKey(action: settings)
+            SettingsKey(action: settings, readerSwitched: readerSwitched)
 
             KeyPair(
                 top: ("arrowtriangle.backward.fill", String(localized: "Back"), back),
@@ -559,6 +594,8 @@ struct SettingsKey: View {
     var recovery = false
     var size = CGSize(width: KeyMetrics.width, height: KeyMetrics.keyHeight)
     let action: () -> Void
+    /// Called after VoiceOver's action switched Android's screen reader.
+    var readerSwitched: () -> Void = {}
 
     @Environment(AppModel.self) private var model: AppModel?
 
@@ -577,7 +614,10 @@ struct SettingsKey: View {
             recovery ? "Reboot, ADB, stats and options" : "Install apps, ADB, stats and options")
         .accessibilityActions {
             if let reader = model?.screenReaderAction {
-                Button(reader.name) { model?.switchScreenReaderFromAction(reader.turningOn) }
+                Button(reader.name) {
+                    model?.switchScreenReaderFromAction(reader.turningOn)
+                    readerSwitched()
+                }
             }
         }
     }
