@@ -95,6 +95,24 @@ struct FormatsTests {
         #expect(Formats.gibibytes(mib: 4096) == "4")
     }
 
+    /// What a person reads takes the separator of the application's language,
+    /// with Latin digits and the same units.
+    @Test(arguments: [("ru", ","), ("de", ","), ("en", "."), ("ar", "."), ("ja", ".")])
+    func aFractionTakesTheSeparatorOfTheApplicationsLanguage(language: String, separator: String) {
+        #expect(Formats.size(mib: 1280, in: language) == "1\(separator)25 GiB")
+        #expect(Formats.size(bytes: bytes(gib: 2.5), in: language) == "2\(separator)5 GiB")
+        #expect(Formats.size(bytes: bytes(gib: 1.82 * 1024), in: language) == "1\(separator)82 TiB")
+        #expect(Formats.size(gib: 8, in: language) == "8 GiB")
+        #expect(Formats.size(bytes: bytes(mib: 1023.6), in: language) == "1 GiB")
+        #expect(Formats.gibibytes(mib: 512, in: language) == "0\(separator)5")
+    }
+
+    @Test func aLogOrAReportKeepsThePoint() {
+        #expect(Formats.size(mib: 1280, in: nil) == "1.25 GiB")
+        #expect(Formats.size(bytes: bytes(gib: 2.5), in: nil) == "2.5 GiB")
+        #expect(Formats.gibibytes(mib: 512, in: nil) == "0.5")
+    }
+
     @Test func elapsedTimePadsSeconds() {
         #expect(Formats.elapsed(0) == "0:00")
         #expect(Formats.elapsed(74) == "1:14")

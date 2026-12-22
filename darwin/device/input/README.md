@@ -65,9 +65,12 @@ unchanged.
 
 ## Connected state
 
-The hardware keyboard, mouse and pointer exist from boot and are plugged and
-unplugged dynamically (`EventQueue::Attachment::pluggable`); the mouse and
-pointer are plugged together as one mouse to Android.
+The hardware keyboard, mouse and pointer exist from boot, in an Android guest
+and in an x86-64 Linux guest (the arm64 Linux runtime has none and answers
+`-ENODEV`), and are plugged and unplugged dynamically
+(`EventQueue::Attachment::pluggable`); the mouse and pointer are plugged
+together as one mouse. An x86-64 guest's image ignores the absolute pointer, so
+its applications use the relative mouse alone.
 
 - A device advertises its event bitmaps only while plugged and probed, and
   raises configuration changes only for visible transitions.

@@ -211,7 +211,7 @@ struct NoGoogleNoticeScreenTests {
 
     /// The notice names Google in Latin letters and in no other way, in every language, and says why in the
     /// owner's words.
-    @Test(arguments: ["en", "ja", "zh-Hans", "zh-Hant", "es", "ar"])
+    @Test(arguments: ShippedLanguages.all)
     func theNoticeSaysItsWordsInEachLanguage(language: String) {
         func text(_ key: String.LocalizationValue, table: String? = nil) -> String {
             String(localized: LocalizedStringResource(key, table: table, locale: Locale(identifier: language), bundle: .main))
@@ -231,9 +231,9 @@ struct NoGoogleNoticeScreenTests {
         } else {
             #expect(title != "No Google apps" && body != Self.body, "\(language) says it in English")
             #expect(title.contains("Google"), "\(language): the title does not name Google")
-            // Arabic puts a verb before the name.
+            // Arabic puts a verb before the name, Portuguese an article.
             #expect(
-                language == "ar" ? body.contains("Google") : body.hasPrefix("Google"),
+                ["ar", "pt-BR"].contains(language) ? body.contains("Google") : body.hasPrefix("Google"),
                 "\(language): the text does not name Google")
         }
         #if FEEDBACK_MAIL
