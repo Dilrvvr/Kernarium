@@ -42680,183 +42680,6 @@
         }
       }
     },
-    "Open Settings from the keys at the bottom of the screen to turn on Android’s screen reader." : {
-      "comment" : "Spoken hint of the display that shows Android while no screen reader of Android is on and the keys are in a row at the bottom of the screen. Settings is Andarium's Settings.",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "يمكن فتح الإعدادات من الأزرار في أسفل الشاشة لتشغيل قارئ الشاشة في Android."
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Öffne „Einstellungen“ über die Tasten unten auf dem Bildschirm, um den Screenreader von Android zu aktivieren."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Abre Configuración desde los botones de la parte inferior de la pantalla para activar el lector de pantalla de Android."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ouvrez Réglages avec les touches en bas de l’écran pour activer le lecteur d’écran d’Android."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Androidのスクリーンリーダーをオンにするには、画面の下にあるキーから「設定」を開いてください。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android의 스크린 리더를 켜려면 화면 하단의 키에서 설정을 여십시오."
-          }
-        },
-        "pl" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Aby włączyć czytnik ekranu Androida, otwórz Ustawienia za pomocą klawiszy na dole ekranu."
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Abra Configurações pelas teclas na parte inferior da tela para ativar o leitor de tela do Android."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Чтобы включить программу чтения с экрана в Android, откройте «Настройки» с помощью кнопок внизу экрана."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android’in ekran okuyucusunu açmak için ekranın altındaki tuşlardan Ayarlar’ı açın."
-          }
-        },
-        "uk" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Відкрийте Налаштування кнопкою внизу екрана, щоб увімкнути читач екрана Android."
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mở Cài đặt từ các phím ở cuối màn hình để bật trình đọc màn hình của Android."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "要开启Android的屏幕阅读器，请在屏幕底部的按键中打开“设置”。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "若要開啟Android的螢幕閱讀器，請在螢幕底部的按鍵中打開「設定」。"
-          }
-        }
-      }
-    },
-    "Open Settings from the side keys to turn on Android’s screen reader." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "يمكن فتح الإعدادات من الأزرار الجانبية لتشغيل قارئ الشاشة في Android."
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Öffne „Einstellungen“ über die Randtasten, um den Screenreader von Android zu aktivieren."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Abre Configuración desde los botones laterales para activar el lector de pantalla de Android."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ouvrez Réglages avec les touches latérales pour activer le lecteur d’écran d’Android."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "サイドキーの“設定”で、Androidのスクリーンリーダーをオンにしてください。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android의 스크린 리더를 켜려면 사이드 키에서 설정을 여십시오."
-          }
-        },
-        "pl" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Aby włączyć czytnik ekranu Androida, otwórz Ustawienia za pomocą klawiszy bocznych."
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Abra Configurações pelas teclas laterais para ativar o leitor de tela do Android."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Чтобы включить программу чтения с экрана в Android, откройте «Настройки» с помощью боковых кнопок на экране."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android’in ekran okuyucusunu açmak için yan tuşlardan Ayarlar’ı açın."
-          }
-        },
-        "uk" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Відкрийте Налаштування бічними кнопками на екрані, щоб увімкнути читач екрана Android."
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mở Cài đặt từ các phím cạnh để bật trình đọc màn hình của Android."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "请在侧边按键的“设置”中开启Android的屏幕阅读器。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "請在側邊按鍵的「設定」中開啟Android的螢幕閱讀器。"
-          }
-        }
-      }
-    },
     "Open Shortcuts" : {
       "localizations" : {
         "ar" : {
@@ -53985,180 +53808,37 @@
         }
       }
     },
-    "Setup needs the built-in screen reader, so open Settings from the keys at the bottom of the screen to turn it on. You can switch to your own later." : {
-      "comment" : "Spoken hint of the display that shows Android, while Android's first-run setup runs and no screen reader of Android is on, and the keys are in a row at the bottom of the screen. The built-in screen reader is TalkBack; Settings is one of Andarium's keys. Your own is another screen reader the person installs in Android.",
+    "Setup needs the built-in screen reader. Use Actions to turn it on. You can switch to your own later." : {
+      "comment" : "Spoken hint of the display that shows Android, while Android's first-run setup runs and no screen reader of Android is on. The built-in screen reader is TalkBack. \"Use Actions\" names VoiceOver's Actions rotor on this element, whose custom action turns the screen reader on. Your own is another screen reader the person installs in Android.",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "يتطلب الإعداد قارئ الشاشة المدمج، لذا يمكن فتح الإعدادات من الأزرار في أسفل الشاشة لتشغيله. يمكن التبديل لاحقًا إلى قارئ الشاشة الخاص بك."
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Für die Einrichtung ist der integrierte Screenreader erforderlich. Öffne „Einstellungen“ über die Tasten unten auf dem Bildschirm, um ihn zu aktivieren. Du kannst später zu deinem eigenen wechseln."
+            "value" : "يتطلب الإعداد قارئ الشاشة المدمج. يمكن استخدام الإجراءات لتشغيله. يمكن التبديل لاحقًا إلى قارئ الشاشة الخاص بك."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Para configurar Android necesitas el lector de pantalla integrado. Abre Configuración desde los botones de la parte inferior de la pantalla y actívalo. Después puedes cambiar al tuyo."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "La configuration nécessite le lecteur d’écran intégré : ouvrez Réglages avec les touches en bas de l’écran pour l’activer. Vous pourrez passer au vôtre plus tard."
+            "value" : "Para configurar Android necesitas el lector de pantalla integrado. Usa Acciones para activarlo. Después puedes cambiar al tuyo."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "セットアップには内蔵のスクリーンリーダーが必要です。画面の下にあるキーから「設定」を開いてオンにしてください。あとでほかのスクリーンリーダーに切り替えられます。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "초기 설정에는 내장 스크린 리더가 필요합니다. 화면 하단의 키에서 설정을 열어 스크린 리더를 켜십시오. 나중에 원하는 스크린 리더로 전환할 수 있습니다."
-          }
-        },
-        "pl" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Konfiguracja wymaga wbudowanego czytnika ekranu, więc otwórz Ustawienia za pomocą klawiszy na dole ekranu i włącz go. Później możesz przełączyć się na własny."
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "A configuração precisa do leitor de tela integrado: abra Configurações pelas teclas na parte inferior da tela para ativá-lo. Você pode mudar para o seu depois."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Для настройки нужна встроенная программа чтения с экрана. Чтобы включить ее, откройте «Настройки» с помощью кнопок внизу экрана. Позже можно перейти на свою."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kurulum için yerleşik ekran okuyucu gerekiyor; ekranın altındaki tuşlardan Ayarlar’a girip onu açın. Daha sonra kendi ekran okuyucunuza geçebilirsiniz."
-          }
-        },
-        "uk" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Для налаштування потрібен вбудований читач екрана. Щоб увімкнути його, відкрийте Налаштування кнопкою внизу екрана. Пізніше можна перейти на власний."
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Quá trình thiết lập cần trình đọc màn hình tích hợp sẵn, vì vậy hãy mở Cài đặt từ các phím ở cuối màn hình để bật. Sau này, bạn có thể chuyển sang trình đọc màn hình của riêng mình."
+            "value" : "セットアップには内蔵のスクリーンリーダーが必要です。アクションを使ってオンにしてください。あとでほかのスクリーンリーダーに切り替えられます。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "首次设置需要内置屏幕阅读器。请在屏幕底部的按键中打开“设置”来开启它。之后可以切换为你自己的屏幕阅读器。"
+            "value" : "首次设置需要内置屏幕阅读器。使用此处的“操作”开启它。之后可以切换为你自己的屏幕阅读器。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "首次設定需要內建螢幕閱讀器。請在螢幕底部的按鍵中打開「設定」來開啟它。之後可以切換成你自己的螢幕閱讀器。"
-          }
-        }
-      }
-    },
-    "Setup needs the built-in screen reader: use the on-screen side keys to open Settings and turn it on. You can switch to your own later." : {
-      "comment" : "Spoken hint of the display that shows Android, while Android's first-run setup runs and no screen reader of Android is on. The built-in screen reader is TalkBack; the side keys are Andarium's keys on the screen's edge; Settings is Andarium's Settings. Your own is another screen reader the person installs in Android.",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "يتطلب الإعداد قارئ الشاشة المدمج: من الأزرار الجانبية على الشاشة يمكن فتح الإعدادات ثم تشغيله. يمكن التبديل لاحقًا إلى قارئ الشاشة الخاص بك."
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Für die Einrichtung ist der integrierte Screenreader erforderlich. Öffne „Einstellungen“ über die Randtasten auf dem Bildschirm und aktiviere ihn. Du kannst später zu deinem eigenen wechseln."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Para configurar Android necesitas el lector de pantalla integrado: desde los botones laterales en pantalla, abre Configuración y actívalo. Después puedes cambiar al tuyo."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "La configuration nécessite le lecteur d’écran intégré : utilisez les touches latérales à l’écran pour ouvrir Réglages et l’activer. Vous pourrez passer au vôtre plus tard."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "セットアップには内蔵のスクリーンリーダーが必要なため、画面上のサイドキーから“設定”を開いてオンにしてください。あとでほかのスクリーンリーダーに切り替えられます。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "초기 설정에는 내장 스크린 리더가 필요합니다. 화면의 사이드 키에서 설정을 열어 스크린 리더를 켜십시오. 나중에 원하는 스크린 리더로 전환할 수 있습니다."
-          }
-        },
-        "pl" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Konfiguracja wymaga wbudowanego czytnika ekranu: otwórz Ustawienia za pomocą klawiszy bocznych na ekranie i włącz go. Później możesz przełączyć się na własny."
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "A configuração precisa do leitor de tela integrado: use as teclas laterais na tela para abrir Configurações e ativá-lo. Você pode mudar para o seu depois."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Для настройки нужна встроенная программа чтения с экрана. Чтобы включить ее, откройте «Настройки» с помощью боковых кнопок на экране. Позже можно перейти на свою."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kurulum için yerleşik ekran okuyucu gerekiyor: ekrandaki yan tuşlardan Ayarlar’a girip onu açın. Daha sonra kendi ekran okuyucunuza geçebilirsiniz."
-          }
-        },
-        "uk" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Для налаштування потрібен вбудований читач екрана. Щоб увімкнути його, відкрийте Налаштування бічними кнопками на екрані. Пізніше можна перейти на власний."
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Quá trình thiết lập cần trình đọc màn hình tích hợp sẵn: hãy dùng các phím cạnh trên màn hình để mở Cài đặt rồi bật. Sau này, bạn có thể chuyển sang trình đọc màn hình của riêng mình."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "首次设置需要内置屏幕阅读器：请通过屏幕上的侧边按键打开“设置”并将其开启。之后可以切换为你自己的。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "首次設定需要內建螢幕閱讀器：請透過螢幕上的側邊按鍵打開「設定」並將其開啟。之後可以切換成你自己的。"
+            "value" : "首次設定需要內建螢幕閱讀器。使用此處的「動作」開啟它。之後可以切換成你自己的螢幕閱讀器。"
           }
         }
       }
@@ -71805,6 +71485,41 @@
         }
       }
     },
+    "Turn off Android’s screen reader" : {
+      "comment" : "Name of a VoiceOver custom action on the Settings key: it turns off the screen reader of the Android system, TalkBack or another one.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إيقاف قارئ الشاشة في Android"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desactivar el lector de pantalla de Android"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidのスクリーンリーダーをオフにする"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭Android的屏幕阅读器"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "關閉Android的螢幕閱讀器"
+          }
+        }
+      }
+    },
     "Turn off for “%@”?" : {
       "comment" : "The title of the alert that asks before Old app compatibility is turned off for an app that is open; the app's own name is quoted.",
       "localizations" : {
@@ -72333,6 +72048,41 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "請在「設定」中為Andarium開啟%@。"
+          }
+        }
+      }
+    },
+    "Turn on Android’s screen reader" : {
+      "comment" : "Name of a VoiceOver custom action, on the screen that shows Android and on the Settings key: it turns on the screen reader of the Android system, TalkBack or another one the person installed.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تشغيل قارئ الشاشة في Android"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Activar el lector de pantalla de Android"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidのスクリーンリーダーをオンにする"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "开启Android的屏幕阅读器"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "開啟Android的螢幕閱讀器"
           }
         }
       }
@@ -74714,6 +74464,41 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "使用%@解鎖Android並登入應用程式。"
+          }
+        }
+      }
+    },
+    "Use Actions to turn on Android’s screen reader." : {
+      "comment" : "Spoken hint of the display that shows Android, while no screen reader of Android is on. \"Use Actions\" names VoiceOver's Actions rotor on this element, whose custom action turns the screen reader on.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يمكن استخدام الإجراءات لتشغيل قارئ الشاشة في Android."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usa Acciones para activar el lector de pantalla de Android."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アクションを使ってAndroidのスクリーンリーダーをオンにしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用此处的“操作”开启Android的屏幕阅读器。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用此處的「動作」開啟Android的螢幕閱讀器。"
           }
         }
       }

@@ -91,12 +91,6 @@ struct SessionNoticesOverlay: View {
                 column(denial: denial, opening: opening, failure: failure)
             }
         }
-        // Touches on the cards are theirs also while Android's screen reader takes the display's (`GuestLayer`).
-        .onGeometryChange(for: CGRect.self) {
-            $0.frame(in: .global)
-        } action: {
-            model.cardsFrame = $0
-        }
         .padding(
             .top,
             showing

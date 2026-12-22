@@ -3,6 +3,17 @@
 import SwiftUI
 import UIKit
 
+/// Where the application's cards and keys that take their own touches over Android's picture are, in the window's
+/// coordinates: each gives its own frame (`View.takesTouchesFromAndroid`), and the session hands them to the model,
+/// for while Android's screen reader is on VoiceOver would give their touches to Android (`AppModel.touchCovers`).
+struct TouchCoverKey: PreferenceKey {
+    static let defaultValue: [CGRect] = []
+
+    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) {
+        value += nextValue()
+    }
+}
+
 /// What the notices over Android's screen are drawn on, and in. A notice's
 /// words are read over a screen the person cannot choose, and glass shows
 /// whatever Android draws behind it: over a light screen in dark mode the
@@ -110,12 +121,23 @@ private struct NoticeBackingModifier<S: InsettableShape>: ViewModifier {
 
 extension View {
     /// The backing of a notice over Android's screen: an opaque card with a
-    /// hairline edge and a soft shadow.
+    /// hairline edge and a soft shadow. Its touches are the card's.
     func noticeBacking() -> some View {
         modifier(NoticeBackingModifier(shape: .rect(cornerRadius: NoticeBacking.cornerRadius)))
+            .takesTouchesFromAndroid()
     }
 
-    /// The same backing in another shape (the capsule of a short notice).
+    /// The view's frame is out of Android's screen reader's reach (`TouchCoverKey`).
+    func takesTouchesFromAndroid() -> some View {
+        background {
+            GeometryReader { proxy in
+                Color.clear.preference(key: TouchCoverKey.self, value: [proxy.frame(in: .global)])
+            }
+        }
+    }
+
+    /// The same backing in another shape (the capsule of a short notice, which lets touches through, and the cards
+    /// over the whole session, which `AppModel.touchCovers` counts as covering everything).
     func noticeBacking(_ shape: some InsettableShape) -> some View {
         modifier(NoticeBackingModifier(shape: shape))
     }
@@ -204,6 +226,9 @@ struct NoticeColumn<Content: View>: View {
                     .padding(.horizontal, -Self.inset)
                     .padding(room)
             }
+            // The scroll view takes every touch in it, so its frame stands for those of the cards it holds.
+            .transformPreference(TouchCoverKey.self) { $0 = [] }
+            .takesTouchesFromAndroid()
             .scrollBounceBehavior(.basedOnSize)
             .frame(maxWidth: Self.scrollWidth)
             .padding(.horizontal, Self.inset - room)
