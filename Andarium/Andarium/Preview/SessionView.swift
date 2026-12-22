@@ -83,7 +83,7 @@ struct SessionView: View {
                     guest
                         .frame(width: plan.guest.width, height: plan.guest.height)
                         .clipped()
-                        .guestScreenAccessibility(model.session.reader, edge: model.session.keysEdge, offered: model.offersScreenReader)
+                        .guestScreenAccessibility(model)
                         // As on the device, a touch on the guest closes the keys
                         // and still reaches the guest.
                         .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in model.session.closeSideKeys() })
@@ -106,7 +106,7 @@ struct SessionView: View {
                     // The keyboard of the text message bar leaves the guest still.
                     .ignoresSafeArea(.keyboard)
                     .clipped()
-                    .guestScreenAccessibility(model.session.reader, edge: model.session.keysEdge, offered: model.offersScreenReader)
+                    .guestScreenAccessibility(model)
                     // As on the device, a touch on the guest closes the keys and
                     // still reaches the guest.
                     .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in model.session.closeSideKeys() })
@@ -314,7 +314,12 @@ private extension View {
     /// activation (an action that does nothing, as the device's
     /// `accessibilityActivate`).
     @ViewBuilder
-    func guestScreenAccessibility(_ reader: ScreenReaderSession, edge: KeysEdge?, offered: Bool) -> some View {
+    func guestScreenAccessibility(_ model: AppModel) -> some View {
+        let reader = model.session.reader
+        let offered = model.offersScreenReader
+        let action = reader.isOn ? nil : model.screenReaderAction
+        let hint = offered
+            ? ScreenReaderWords.displayHint(reader, edge: model.session.keysEdge, offersAction: action != nil) ?? "" : ""
         if reader.isOn {
             accessibilityHidden(true)
                 .overlay {
@@ -325,7 +330,7 @@ private extension View {
                         .accessibilityElement()
                         .accessibilityLabel(ScreenReaderWords.displayLabel)
                         .accessibilityValue(offered && !reader.displayWaitsForRead ? ScreenReaderWords.displayValue(reader) : "")
-                        .accessibilityHint(offered ? ScreenReaderWords.displayHint(reader, edge: edge) ?? "" : "")
+                        .accessibilityHint(hint)
                         .accessibilityDirectTouch(true, options: .silentOnTouch)
                         .accessibilityAction(.default) {}
                         .accessibilityIdentifier("guest-display")
@@ -335,8 +340,11 @@ private extension View {
             accessibilityElement(children: .ignore)
                 .accessibilityLabel(ScreenReaderWords.displayLabel)
                 .accessibilityValue(offered && !reader.displayWaitsForRead ? ScreenReaderWords.displayValue(reader) : "")
-                .accessibilityHint(offered ? ScreenReaderWords.displayHint(reader, edge: edge) ?? "" : "")
+                .accessibilityHint(hint)
                 .accessibilityAction(.default) {}
+                .accessibilityActions {
+                    if let action { Button(action.name) { model.switchScreenReaderFromAction(action.turningOn) } }
+                }
                 .accessibilityIdentifier("guest-display")
         }
     }

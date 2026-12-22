@@ -24,14 +24,22 @@ extension AppModel {
         }
     }
 
-    /// A notice, card or pill hangs over Android's picture (`SessionNoticesOverlay`).
-    var noticesShowing: Bool {
+    /// Which of the notices, cards and the pill that hang over Android's picture (`SessionNoticesOverlay`) do now.
+    private var noticesUp: [Bool] {
         let opening = androidApps.open.pending.map { $0.stage == .opening || $0.stage == .launching } ?? false
-        return networkDenialShowing != nil || graphicsNotice.isShowing || edgesNoticeShowing || thermalNotice.isShowing
-            || cameraNoticeShowing || opening || androidApps.open.banner != nil || locationBanner != nil
-            || locationConfirmationShowing || clipboardNotice != nil || clipboardOffer != nil
-            || FaceIDPromptSlot.showing(self)
+        return [
+            networkDenialShowing != nil, graphicsNotice.isShowing, edgesNoticeShowing, thermalNotice.isShowing,
+            cameraNoticeShowing, opening, androidApps.open.banner != nil, locationBanner != nil,
+            locationConfirmationShowing, clipboardNotice != nil, clipboardOffer != nil, FaceIDPromptSlot.showing(self),
+        ]
     }
+
+    /// A notice, card or pill hangs over Android's picture (`SessionNoticesOverlay`).
+    var noticesShowing: Bool { noticesUp.contains(true) }
+
+    /// Each piece that can come up over Android's picture, in a fixed order: the notices above, then the reader's
+    /// card and the cards of a task or a pause, which cover the whole of it.
+    var piecesOverAndroid: [Bool] { noticesUp + [session.reader.card != nil, busy != nil, spacePause != nil] }
 
     /// How far the capsule and the notices hang below the sensor housing (`hudLift`): the housing is at the glass's
     /// top, which is the person's top only while Android is upright.

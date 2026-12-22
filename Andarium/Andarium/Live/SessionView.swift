@@ -13,6 +13,12 @@ struct SessionView: View {
     var body: some View {
         @Bindable var model = model
         content
+            // The cards and keys over Android's picture take their own touches also while Android's screen reader
+            // takes the picture's (`AppModel.touchCovers`).
+            .onPreferenceChange(TouchCoverKey.self) { [model] frames in
+                MainActor.assumeIsolated { model.touchCoverFrames = frames }
+            }
+            .onDisappear { model.touchCoverFrames = [] }
             // The text message bar, over Android and above the keyboard.
             .overlay(alignment: .bottom) { TextMessageBarOverlay() }
             .statusBarHidden(true)
@@ -83,7 +89,10 @@ struct SessionView: View {
     static func actions(of model: AppModel) -> SideKeyActions {
         var runtime: LiveRuntime? { model.driver as? LiveRuntime }
         return SideKeyActions(
-            power: { runtime?.press(.power) },
+            power: {
+                model.faceIDPersonAsksAgain()
+                runtime?.press(.power)
+            },
             powerHold: { runtime?.hold(.power) },
             volumeUp: { runtime?.press(.volumeUp) },
             volumeDown: { runtime?.press(.volumeDown) },
