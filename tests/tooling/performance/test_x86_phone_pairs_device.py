@@ -227,9 +227,7 @@ class DeviceRunTest(unittest.TestCase):
         self.assertEqual(debug[debug.index("--until") + 1], "Kernarium: runtime returned")
         # The device and the log folder are the kit's own.
         self.assertFalse({"--device", "--log"} & set(debug))
-        self.assertEqual(
-            copy[:4], ["300", "files-copy", BUNDLE, "Documents/x86pair-console.txt"]
-        )
+        self.assertEqual(copy[:4], ["300", "files-copy", BUNDLE, "Documents/x86pair-console.txt"])
         log = self.directory / "out" / "legs" / "001-control"
         self.assertEqual(Path(copy[4]), log / leg.RESULT_NAME)
         self.assertNotIn("PHONENAME", (log / "kit-jit-debug.log").read_text())
