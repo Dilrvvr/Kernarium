@@ -30,6 +30,7 @@ struct SideKeysBar: View {
         KeyBarLayout(recovery: recovery) {
             ForEach(KeyBar.keys(recovery: recovery), id: \.self) { key in
                 keyView(key)
+                    .modifier(HiddenWhileCovered(covers: model?.session.textBarCovers ?? []))
             }
         }
         .frame(height: KeyBar.keyHeight(pad: pad))
@@ -74,12 +75,12 @@ struct SideKeysBar: View {
         if key == .volume {
             BarVolumeKey(
                 face: BarFace(key: key), volume: volume, slides: withoutVoiceOver,
+                plays: actions.androidPlays, shell: { model?.keyBarShell },
                 adjust: {
                     keyPresses += 1; adjust(up: $0)
                 },
-                slide: {
-                    keyPresses += 1; pressVolume(up: $0)
-                })
+                counted: { keyPresses += 1 },
+                press: { pressVolume(up: $0) })
         } else {
             BarKey(
                 key: key, face: BarFace(key: key), recovery: recovery, holdsForMenu: withoutVoiceOver,
@@ -115,6 +116,23 @@ struct SideKeysBar: View {
     /// The key device's volume key, which Android answers with its own volume panel.
     private func pressVolume(up: Bool) {
         if up { actions.volumeUp() } else { actions.volumeDown() }
+    }
+}
+
+/// Takes a key out of the accessibility tree while it is covered (`KeyBar.isCovered`): the bar keeps its
+/// place under the text message bar and the iOS keyboard, where VoiceOver cannot act on it.
+private struct HiddenWhileCovered: ViewModifier {
+    let covers: [CGRect]
+    @State private var frame = CGRect.zero
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: CGRect.self) {
+                $0.frame(in: .global)
+            } action: {
+                frame = $0
+            }
+            .accessibilityHidden(KeyBar.isCovered(frame, by: covers))
     }
 }
 
@@ -208,16 +226,25 @@ private struct BarKey: View {
 /// Volume: one adjustable key. With VoiceOver a swipe up is louder and a swipe down softer,
 /// through the Volume channel (`KeyBarVolume`), which says the level back; without it (`slides`)
 /// a slide up or down on the key presses the key device's volume key, one step for a short
-/// flick and one more for each further stretch of the slide (`KeyBarSlide`), and Android shows
-/// its own volume panel. A tap would go one way only, and the slide is the same gesture as the
-/// swipe, so one key has one way to be used.
+/// flick and one more for each further stretch of the slide (`KeyBarSlide`), at once while
+/// something plays and else at a pace Android takes (`KeyBarSlidePacer`), and Android shows its
+/// own volume panel. A tap would go one way only, and the slide is the same gesture as the swipe,
+/// so one key has one way to be used.
 private struct BarVolumeKey: View {
     let face: BarFace
     let volume: KeyBarVolume?
     let slides: Bool
+    /// Whether something plays in Android now, asked as a slide counts a step.
+    let plays: () -> Bool
+    /// The guest's shell, asked for Android's touch and hold delay as a slide begins.
+    let shell: () -> (any GuestShell)?
     let adjust: (_ up: Bool) -> Void
-    let slide: (_ up: Bool) -> Void
+    /// A step the slide counted, which is felt as it is counted.
+    let counted: () -> Void
+    /// The key device's volume key.
+    let press: KeyBarSlidePacer.Press
     @State private var touch = KeyBarSlide()
+    @State private var pacer = KeyBarSlidePacer()
     /// A slide toward the person's top is louder, whichever glass edge that is.
     @Environment(\.androidTurn) private var turn
 
@@ -238,6 +265,7 @@ private struct BarVolumeKey: View {
             }
             // With VoiceOver on the touch is VoiceOver's, and the slide does nothing.
             .gesture(slideGesture, including: slides ? .all : .subviews)
+            .onDisappear { pacer.cancel() }
             .accessibilityIdentifier(KeyBar.Key.volume.identifier)
     }
 
@@ -246,7 +274,9 @@ private struct BarVolumeKey: View {
             .onChanged { value in
                 let up = turn.towardPersonTop(dx: value.translation.width, dy: value.translation.height)
                 let steps = touch.steps(for: up, from: value.startLocation)
-                for _ in 0..<abs(steps) { slide(steps > 0) }
+                guard steps != 0 else { return }
+                for _ in 0..<abs(steps) { counted() }
+                pacer.take(steps, from: value.startLocation, plays: plays(), shell: shell()) { press($0) }
             }
             .onEnded { _ in touch = KeyBarSlide() }
     }

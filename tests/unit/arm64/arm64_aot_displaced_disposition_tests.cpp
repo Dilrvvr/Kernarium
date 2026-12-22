@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <latch>
 #include <new>
 #include <optional>
 #include <thread>
@@ -251,12 +252,12 @@ void no_reader_sees_a_torn_record(Ring &ring, std::uint64_t publishes)
 {
 	std::atomic<bool> stop{false};
 	std::atomic<unsigned> torn{0};
-	std::atomic<std::uint64_t> reads{0};
+	std::latch reading{3};
 	std::vector<std::thread> readers;
 	for (unsigned thread = 0; thread < 3; ++thread)
 		readers.emplace_back([&] {
 			std::uint64_t last = 0;
-			std::uint64_t made = 0;
+			bool first = true;
 			while (!stop.load(std::memory_order_relaxed)) {
 				const auto record = ring.newest();
 				std::uint64_t words[2];
@@ -264,10 +265,13 @@ void no_reader_sees_a_torn_record(Ring &ring, std::uint64_t publishes)
 				if (words[0] != words[1] || words[0] < last)
 					torn.fetch_add(1);
 				last = words[0];
-				++made;
+				if (first)
+					reading.count_down();
+				first = false;
 			}
-			reads.fetch_add(made);
 		});
+	/* A loaded host can run every publish before it runs a new thread. */
+	reading.wait();
 	for (std::uint64_t value = 1; value <= publishes; ++value) {
 		const std::uint64_t words[2] = {value, value};
 		struct sigaction action;
@@ -277,7 +281,6 @@ void no_reader_sees_a_torn_record(Ring &ring, std::uint64_t publishes)
 	stop.store(true);
 	for (auto &reader : readers)
 		reader.join();
-	require(reads.load() > 0);
 	require(torn.load() == 0, "a reader saw a record that was not published");
 }
 

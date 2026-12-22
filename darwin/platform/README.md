@@ -106,8 +106,11 @@ Simulator, and `camera_authorization.hpp` handles system permission.
   (`video_stabilization.hpp`), never automatic. Stills capture JPEG, Bayer
   (carrying DNG colour data via `dng_color.hpp`), or both, at exact requested
   anchor sizes (excluding 24 MP deferred proxies); failures report structured
-  reasons (`camera_still_failure.hpp`). Still exposure comes from Exif/DNG
-  (`still_exposure.hpp`), with missing or implausible values reported as zero.
+  reasons (`camera_still_failure.hpp`). While a video is stabilized the host
+  takes a JPEG still's pixels, which may be a crop, and scales and encodes them
+  to the size asked (`apple/turned_still.hpp`); Bayer stills are not scaled.
+  Still exposure comes from Exif/DNG (`still_exposure.hpp`), with missing or
+  implausible values reported as zero.
   Each setting is written to the device alone, so one the device refuses costs
   no other; a camera states the sensitivity and exposure range of its anchor
   format, and a manual exposure is brought within the running format's range.
@@ -122,16 +125,27 @@ Simulator, and `camera_authorization.hpp` handles system permission.
   yet answered, or where it was taken before the lock latched and states
   another exposure); a write that is not answered ends its wait after a bound
   that grows with the exposure and the frame duration, and states what the
-  device holds. The same bound ends a device's flag that it is adjusting its
-  exposure or white balance, where its readings stay at rest: within a few
-  percent of the first of their run for 100 ms. An automatic exposure is not at
-  rest in the 200 ms after a manual one, or after the camera is opened or its
-  streams are configured anew, and a lock that a bias moves is waited for
-  longer, since a phone ramps over seconds. A frame
+  device holds. The first frames of a video that starts are held back while a
+  manual exposure is not in them, to the same bound and never so long that the
+  stand-ins come first; frames of a running video
+  and of a start with no manual exposure are not held, and the device layer's
+  wait for a first picture covers the hold. The same bound ends a device's flag
+  that it is adjusting its exposure or white balance, where its readings stay at
+  rest: within a few percent of the first of their run for 100 ms. An automatic
+  exposure is not at rest in the 200 ms after a write that follows another (from
+  the time the device applies it), nor in the first 200 ms of delivered frames
+  after the camera is opened, its streams are configured anew (a change of the
+  rate alone is none) or its torch is switched, and a lock that a bias moves is
+  waited for longer, since a phone ramps over seconds. A metering region
+  written alone starts that wait afresh, but in a run of such writes less than
+  600 ms apart the third and later do so only a second after the last wait
+  began, so that an application that follows a subject is not left searching;
+  the device is told every region. A photo of an
+  automatic exposure is searching while the preview is. A frame
   duration that cuts a manual exposure short releases the time asked. The
   tracker lives exactly as long as the camera's input is in the session, and
-  an admission that adds the input writes the applied settings again
-  (`settingsWrittenAgain`). The torch is lit at the
+  an admission that adds the input or the video output writes the applied
+  settings again (`settingsWrittenAgain`). The torch is lit at the
   brightest level the system allows and is reported fired while it is active.
 - **Interruptions and recovery.** System interruptions deliver events without
   stopping the session; system pressure caps frame rates (20 fps serious, 15 fps

@@ -162,7 +162,9 @@ public enum EdgesPayload: Equatable, Hashable, Sendable {
     /// The first 8 lower case hex digits of SHA-256 over the canonical body's
     /// ASCII bytes. It guards against accident, not attack.
     public var digest: String {
-        SHA256.hash(data: Data(canonical.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
+        let digits = Array("0123456789abcdef".utf8)
+        let bytes = SHA256.hash(data: Data(canonical.utf8)).prefix(4)
+        return String(decoding: bytes.flatMap { [digits[Int($0 >> 4)], digits[Int($0 & 15)]] }, as: UTF8.self)
     }
 
     /// Whether the helper tells Android something: a body, and not `off`.

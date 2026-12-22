@@ -401,6 +401,31 @@ uml_add_unit_test(NAME kernarium-console-output-relay
     LABELS kernarium
 )
 
+# The two runtimes the loader refuses once it has opened them.
+add_library(uml_kernarium_loader_stub_no_entry MODULE loader_runtime_stub.cpp)
+add_library(uml_kernarium_loader_stub_no_table MODULE loader_runtime_stub.cpp)
+target_compile_definitions(uml_kernarium_loader_stub_no_table PRIVATE KERNARIUM_STUB_ENTRY)
+# Without the test support every test target links: its initializers need the
+# program's own, and these are dynamic libraries the program opens.
+set_target_properties(
+    uml_kernarium_loader_stub_no_entry
+    uml_kernarium_loader_stub_no_table
+    PROPERTIES LINK_LIBRARIES ""
+)
+add_dependencies(
+    uml_kernarium_loader_memory_pressure_tests
+    uml_kernarium_loader_stub_no_entry
+    uml_kernarium_loader_stub_no_table
+)
+uml_add_unit_test(NAME kernarium-loader-load-failure
+    COMMAND
+        uml_kernarium_loader_memory_pressure_tests --load
+        $<TARGET_FILE:uml_kernarium_loader_stub_no_entry>
+        $<TARGET_FILE:uml_kernarium_loader_stub_no_table>
+    TIMEOUT 60
+    LABELS kernarium
+)
+
 uml_add_unit_test(NAME kernarium-loader-api-table
     COMMAND uml_kernarium_loader_memory_pressure_tests --table
     TIMEOUT 60

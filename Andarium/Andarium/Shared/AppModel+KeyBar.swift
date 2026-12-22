@@ -226,11 +226,4 @@ extension AppModel {
         guard keyBarGivesRoom else { return size }
         return CGSize(width: size.width, height: max(0, size.height - KeyBar.room(pad: keyBarPad)))
     }
-
-    /// Android's Overview. Android takes Meta+Tab only from an alphabetic keyboard,
-    /// which the key device is not, so the app-switch key goes through the guest's shell.
-    func pressOverview() {
-        guard let shell = keyBarShell else { return }
-        Task { _ = try? await shell.run("input keyevent KEYCODE_APP_SWITCH", limit: .seconds(3)) }
-    }
 }
