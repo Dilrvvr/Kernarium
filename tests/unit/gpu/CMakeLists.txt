@@ -223,6 +223,18 @@ if(TARGET uml_third_party_kosmickrisp)
         TIMEOUT 120
     )
 
+    # A copy between two images of any types, 1D included, and into the blocks
+    # of ASTC at sizes that are no power of two, moves the blocks it names and
+    # no others; a copy that reaches outside is refused.
+    uml_add_gpu_unit_test(
+        gpu-kosmickrisp-image-copies
+        uml_gpu_kosmickrisp_image_copy_tests
+        kosmickrisp_image_copy_tests.cpp
+        LIBRARIES UML::ThirdPartyKosmicKrisp
+        VULKAN
+        TIMEOUT 120
+    )
+
     # What a caller of the pipeline binary commands chooses is checked before
     # it is read, copied or dereferenced: the size of an imported key, the
     # size of its data, and which of the three sources a create request
