@@ -11,16 +11,70 @@
             "value" : "أصبح فتح التطبيقات أسرع بنسبة تصل إلى 20% مقارنة بالإصدار 1.2. ومع JIT، يصبح الفتح أسرع بنسبة تصل إلى 51%، وتعمل تطبيقات 32 بت أسرع بنسبة تصل إلى 91%."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apps werden bis zu 20 % schneller geöffnet als in 1.2. Mit JIT werden sie bis zu 51 % schneller geöffnet, und 32-Bit-Apps laufen bis zu 91 % schneller."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Las apps se abren hasta un 20 % más rápido que en la versión 1.2. Con JIT, se abren hasta un 51 % más rápido, y las apps de 32 bits funcionan hasta un 91 % más rápido."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les apps s’ouvrent jusqu’à 20 % plus vite qu’avec la version 1.2. Avec JIT, elles s’ouvrent jusqu’à 51 % plus vite, et les apps 32 bits s’exécutent jusqu’à 91 % plus vite."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "バージョン1.2と比べて、アプリが最大20%速く開くようになりました。JITを使うと、最大51%速く開き、32ビットアプリは最大91%速く動作します。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "앱이 1.2 버전보다 최대 20% 더 빠르게 열립니다. JIT를 사용하면 앱이 최대 51% 더 빠르게 열리고, 32비트 앱은 최대 91% 더 빠르게 실행됩니다."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aplikacje otwierają się nawet o 20% szybciej niż w wersji 1.2. Z JIT otwierają się nawet o 51% szybciej, a aplikacje 32-bitowe działają nawet o 91% szybciej."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Os apps abrem até 20% mais rápido do que na versão 1.2. Com JIT, abrem até 51% mais rápido, e os apps de 32 bits funcionam até 91% mais rápido."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Приложения открываются быстрее, чем в версии 1.2 (ускорение до 20 %). С JIT ускорение при открытии — до 51 %, а в работе 32‑разрядных приложений — до 91 %."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uygulamalar 1.2 sürümüne göre en fazla %20 daha hızlı açılıyor. JIT ile uygulamalar en fazla %51 daha hızlı açılıyor, 32 bit uygulamalar en fazla %91 daha hızlı çalışıyor."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Програми відкриваються швидше, ніж у версії 1.2 (прискорення до 20%). З JIT прискорення відкриття — до 51%, а 32-бітних програм — до 91%."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ứng dụng mở nhanh hơn tới 20% so với phiên bản 1.2. Với JIT, ứng dụng mở nhanh hơn tới 51% và ứng dụng 32-bit chạy nhanh hơn tới 91%."
           }
         },
         "zh-Hans" : {
@@ -46,13 +100,67 @@
             "value" : "JIT"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "JIT"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT"
+          }
+        },
         "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT"
+          }
+        },
+        "vi" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "JIT"
@@ -81,16 +189,70 @@
             "value" : "يتم الآن تشغيل JIT تلقائيًا عند اتصال StikDebug: على iPhone وiPad، يمكن الضغط على «تشغيل JIT» ضمن «الأداء» في الرئيسية. يحسن JIT أداء CPU بنسبة تزيد على 100% مع خفض الحمل على هذا الجهاز بنحو 5%. تعمل تطبيقات 32 بت بشكل أبطأ بكثير مع JIT، لذا يُفضل إبقاء JIT معطلًا عند استخدامها."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT wird jetzt automatisch aktiviert, wenn StikDebug sich verbindet: Tippe auf iPhone und iPad auf der Startseite unter „Leistung“ auf „JIT aktivieren“. JIT verbessert die CPU-Leistung um mehr als 100 % und verringert die Auslastung dieses Geräts um etwa 5 %. 32-Bit-Apps laufen mit JIT viel langsamer. Lass JIT deaktiviert, wenn du solche Apps verwendest."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "JIT se activa automáticamente cuando StikDebug se conecta. En iPhone y iPad, toca Activar JIT en Inicio › Rendimiento. JIT mejora el rendimiento de la CPU más de un 100 % y reduce la carga del dispositivo anfitrión cerca de un 5 %. Las apps de 32 bits funcionan mucho más lento con JIT, así que déjalo desactivado si las usas."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT s’active désormais tout seul lorsque StikDebug s’attache : sur iPhone et iPad, touchez « Activer JIT » sous Performances dans Accueil. JIT améliore les performances du CPU de plus de 100 % tout en réduisant la charge de l’hôte d’environ 5 %. Les apps 32 bits s’exécutent beaucoup plus lentement avec JIT : laissez-le désactivé si vous en utilisez."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "StikDebugが接続すると、JITが自動的にオンになるようになりました。iPhoneとiPadでは、“ホーム”の“パフォーマンス”で“JITをオンにする”をタップしてください。JITはCPU性能を100%以上向上させ、ホストの負荷を約5%減らします。32ビットアプリはJITを使うと大幅に遅くなるため、使用する場合はJITをオフのままにしてください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이제 StikDebug가 연결되면 JIT가 자동으로 켜집니다. iPhone 및 iPad에서는 홈의 성능에서 ‘JIT 켜기’를 탭하십시오. JIT는 CPU 성능을 100% 넘게 향상하고 호스트 부하를 약 5% 줄입니다. 32비트 앱은 JIT를 사용하면 훨씬 느리게 실행되므로, 32비트 앱을 사용한다면 JIT를 꺼 두십시오."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT włącza się teraz sam, gdy StikDebug się podłączy: na iPhonie i iPadzie stuknij we Włącz JIT na ekranie startowym w sekcji Wydajność. JIT zwiększa wydajność procesora o ponad 100%, a obciążenie urządzenia zmniejsza o około 5%. Aplikacje 32-bitowe działają z JIT znacznie wolniej, więc jeśli ich używasz, pozostaw JIT wyłączony."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O JIT agora é ativado automaticamente quando o StikDebug se conecta: no iPhone e iPad, toque em Ativar JIT em Início › Desempenho. O JIT melhora o desempenho da CPU em mais de 100% e reduz a carga do dispositivo em cerca de 5%. Os apps de 32 bits ficam muito mais lentos com JIT, então deixe o JIT desativado se você os usa."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT теперь включается сам, когда подключается StikDebug: на iPhone и iPad нажмите «Включить JIT» в разделе «Производительность» на главном экране Andarium. JIT повышает производительность CPU более чем на 100 % и снижает нагрузку на устройство примерно на 5 %. 32‑разрядные приложения работают с JIT намного медленнее, поэтому не включайте JIT, если пользуетесь ими."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug bağlandığında JIT artık kendiliğinden açılıyor: iPhone ve iPad’de, Ana Sayfa’daki Performans bölümünde “JIT’i aç” düğmesine dokunun. JIT, CPU performansını %100’den fazla artırırken aygıtın yükünü yaklaşık %5 azaltır. 32 bit uygulamalar JIT ile çok daha yavaş çalışır; bu tür uygulamalar kullanıyorsanız JIT’i kapalı bırakın."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT тепер вмикається сам, коли приєднується StikDebug: на iPhone та iPad торкніть «Увімкнути JIT» у розділі «Продуктивність» на головній сторінці. JIT підвищує продуктивність процесора більш ніж на 100% і водночас зменшує навантаження на пристрій приблизно на 5%. 32-бітні програми з JIT працюють значно повільніше, тому не вмикайте JIT, якщо користуєтеся ними."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT giờ tự bật khi StikDebug kết nối: trên iPhone và iPad, hãy chạm vào Bật JIT trong mục Hiệu năng trên Trang chủ. JIT cải thiện hiệu năng CPU hơn 100% và giảm khoảng 5% tải cho thiết bị này. Ứng dụng 32-bit chạy chậm hơn nhiều với JIT, vì vậy hãy để JIT tắt nếu bạn dùng những ứng dụng đó."
           }
         },
         "zh-Hans" : {
@@ -117,16 +279,70 @@
             "value" : "الأداء"
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Leistung"
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Rendimiento"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Performances"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "パフォーマンス"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "성능"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wydajność"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desempenho"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Производительность"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Performans"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Продуктивність"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hiệu năng"
           }
         },
         "zh-Hans" : {
@@ -152,16 +368,70 @@
             "value" : "تعرض «الإحصائيات» الآن ما إذا كان Android يعمل باستخدام JIT. وإذا تم تشغيل JIT ولم يكن جاهزًا بعد، يسأل Andarium قبل البدء من دون JIT."
           }
         },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Statistik zeigt jetzt, ob Android mit JIT läuft. Wenn du JIT aktiviert hast, es aber nicht bereit ist, fragt Andarium nach, bevor es ohne JIT startet."
+          }
+        },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Estadísticas ahora indica si Android se ejecuta con JIT. Si has activado JIT pero aún no está listo, Andarium pregunta antes de iniciar sin JIT."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Statistiques indique désormais si Android s’exécute avec JIT. Si vous avez activé JIT mais qu’il n’est pas prêt, Andarium vous demande votre accord avant de démarrer sans JIT."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "“統計情報”に、AndroidがJITで動作しているかどうかが表示されます。JITをオンにしても準備ができていないときは、JITなしで起動する前に確認します。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이제 Android가 JIT로 실행되는지 통계에 표시됩니다. JIT를 켰지만 준비되지 않은 경우, Andarium이 JIT 없이 시작할지 먼저 묻습니다."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Statystyki pokazują teraz, czy Android działa z JIT. Jeśli JIT jest włączony, ale nie jest gotowy, Andarium pyta przed uruchomieniem bez JIT."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "As estatísticas agora mostram se o Android está usando JIT. Se você ativou o JIT, mas ele não está pronto, o Andarium pergunta antes de iniciar sem JIT."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Статистика теперь показывает, работает ли Android с JIT. Если JIT включен, но не готов, Andarium спросит, прежде чем запускать без JIT."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "İstatistikler artık Android’in JIT ile çalışıp çalışmadığını gösteriyor. JIT’i açtıysanız ama hazır değilse Andarium, JIT olmadan başlatmadan önce sorar."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Статистика тепер показує, чи працює Android із JIT. Якщо ви ввімкнули JIT, але він не готовий, Andarium запитає, перш ніж запускати без JIT."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thông số giờ cho biết Android có đang chạy bằng JIT hay không. Nếu bạn đã bật JIT nhưng JIT chưa sẵn sàng, Andarium sẽ hỏi trước khi khởi động không có JIT."
           }
         },
         "zh-Hans" : {

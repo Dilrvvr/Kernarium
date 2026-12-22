@@ -6,6 +6,11 @@ import Foundation
 /// How a part of a whole is written. English says "of" in all of them; the
 /// languages differ, so each readout has its own key and its own comment.
 enum MeterWords {
+    /// A share of a whole as a figure, the number and the sign where the language puts it (45%, Turkish %45).
+    static func percent(_ value: Int, in strings: Bundle = .main) -> String {
+        String(localized: "\(value)%", bundle: strings)
+    }
+
     /// A meter or a progress readout: 1.4 GiB of 2.5 GiB, written
     /// "1.4 GiB / 2.5 GiB" in Chinese and Japanese.
     static func of(_ part: String, _ whole: String) -> String {

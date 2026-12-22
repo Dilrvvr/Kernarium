@@ -47,6 +47,17 @@ MAGISK = REPOSITORY / "android/lineage-24/metadata/magisk.env"
 CATALOG = REPOSITORY / "Andarium/Localization/Localizable.xcstrings"
 
 
+def app_languages() -> tuple[str, ...]:
+    """The languages Andarium is translated into, as localization.py lists them."""
+    spec = importlib.util.spec_from_file_location(
+        "localization", REPOSITORY / "Andarium/scripts/localization.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["localization"] = module
+    spec.loader.exec_module(module)
+    return module.ANDARIUM_LANGUAGES
+
+
 class AcknowledgementsTests(unittest.TestCase):
     def setUp(self) -> None:
         self.document = json.loads(ack.RESOURCE.read_text(encoding="utf-8"))
@@ -404,9 +415,7 @@ class TranslatedLibrariesTests(unittest.TestCase):
         strings = json.loads(CATALOG.read_text(encoding="utf-8"))["strings"]
         for key in (APPROVED_PARAGRAPH, ROW_TITLE):
             entry = strings[key]
-            self.assertEqual(
-                sorted(entry["localizations"]), ["ar", "es", "ja", "zh-Hans", "zh-Hant"]
-            )
+            self.assertEqual(sorted(entry["localizations"]), sorted(app_languages()))
             for language, localization in entry["localizations"].items():
                 self.assertEqual(localization["stringUnit"]["state"], "translated", language)
                 self.assertTrue(localization["stringUnit"]["value"].strip(), language)

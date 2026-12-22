@@ -134,9 +134,10 @@ struct KeyBarWordsTests {
         #expect(!side.keyBarGivesRoom)
     }
 
-    /// The names of the keys in the longest words of the five languages fit the narrowest
-    /// iPhone's key, at the largest size the names grow to and the least they shrink to.
-    @Test func theLongestNameFitsTheNarrowestKeyAtTheNamesLargestSize() {
+    /// The names of the keys in each language fit the narrowest iPhone's key, at the largest size the
+    /// names grow to and the least they shrink to.
+    @Test(arguments: ShippedLanguages.all)
+    func theLongestNameFitsTheNarrowestKeyAtTheNamesLargestSize(language: String) throws {
         #expect(BarFace.nameSizeLimit == .xLarge)
         let narrowest =
             KeyBar.keyFrames(in: CGRect(x: 0, y: 0, width: 375, height: 56), recovery: false)
@@ -145,13 +146,12 @@ struct KeyBarWordsTests {
             forTextStyle: .caption2, compatibleWith: UITraitCollection(preferredContentSizeCategory: .extraLarge)
         ).pointSize
         let font = UIFont.systemFont(ofSize: size, weight: .semibold)
-        let names = [
-            "Configuración", "Recientes", "Encendido", "Volumen", "Settings", "Overview", "返回", "ホーム",
-            "主屏幕", "主畫面", "電源",
-        ]
-        for name in names {
+        let path = try #require(Bundle.main.path(forResource: language, ofType: "lproj"), "\(language)")
+        let strings = try #require(Bundle(path: path), "\(language)")
+        for key in ["Back", "Home", "Overview", "Volume", "Settings", "Power", "Up", "Down"] {
+            let name = strings.localizedString(forKey: key, value: key, table: nil)
             let width = (name as NSString).size(withAttributes: [.font: font]).width
-            #expect(width * BarFace.nameMinimumScale <= narrowest, "\(name): \(width) in \(narrowest)")
+            #expect(width * BarFace.nameMinimumScale <= narrowest, "\(language): \(name): \(width) in \(narrowest)")
         }
     }
 
