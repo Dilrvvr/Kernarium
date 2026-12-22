@@ -401,6 +401,27 @@ final class RootStartTests {
         model.runEnded(RunEnd(result: -100, restartedInALoop: true), uptimeSeconds: 4)
         #expect(model.guest?.root.attention == .failedStart)
         #expect(driver.savedGuest?.root.attention == .failedStart)
+        // The failure screen says that this end paused Root.
+        #expect(model.runEnd.rootPaused)
+    }
+
+    @Test func aRootImageTheRuntimeCannotUsePausesRootAndTheScreenSaysSo() {
+        let (model, driver) = model(rootOn: true)
+        // The runtime ends before it records the boot: the result alone says why.
+        driver.recordsTheBoot = false
+        model.start(.normal)
+        model.runEnded(RunEnd(result: -107, cause: .rootImage), uptimeSeconds: 1)
+        #expect(model.guest?.root.attention == .failedStart)
+        #expect(driver.savedGuest?.root.attention == .failedStart)
+        #expect(model.runEnd.rootPaused)
+    }
+
+    @Test func anEndThatFindsRootAlreadyPausedDoesNotSayThatItPausedIt() {
+        let (model, _) = model(rootOn: true)
+        model.guest?.root.attention = .failedStart
+        model.start(.normal)
+        model.runEnded(RunEnd(result: -100, restartedInALoop: true), uptimeSeconds: 4)
+        #expect(!model.runEnd.rootPaused)
     }
 
     @Test func aKernelThatExitedWithAnErrorBeforeBootPausesRootAtTheEndOfTheRun() {
