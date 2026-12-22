@@ -250,7 +250,9 @@ pop_flags 64, ldr, x
 
 .purgem pop_flags
 
-.macro leave width, load, store, host_register
+/* A 32-bit LEAVE pops four bytes and writes EBP, so its load is a W register
+ * and its store the whole zero-extended X register. */
+.macro leave width, load, load_register, store, store_register
 gadget leave_\width
 	ldr x23, [_stream], #8
 	ldr x25, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 5 * 8)]
@@ -259,14 +261,14 @@ gadget leave_\width
 	.endif
 	mov x7, x25
 	translate 0, UML_X86_64_TLB_READ_PAGE, (\width / 8), cross=Lx86_leave_cross\@
-	\load \host_register\()24, [x7]
+	\load \load_register\()24, [x7]
 Lx86_leave_done\@:
 	add x9, x25, #(\width / 8)
 	.if \width == 32
 	mov w9, w9
 	.endif
 	str x9, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 4 * 8)]
-	\store \host_register\()24, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 5 * 8)]
+	\store \store_register\()24, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 5 * 8)]
 	retire_and_next
 Lx86_leave_cross\@:
 	cross_page_load (\width / 8)
@@ -274,9 +276,9 @@ Lx86_leave_cross\@:
 	b Lx86_leave_done\@
 .endm
 
-leave 16, ldrh, strh, w
-leave 32, ldr, str, x
-leave 64, ldr, str, x
+leave 16, ldrh, w, strh, w
+leave 32, ldr, w, str, x
+leave 64, ldr, x, str, x
 
 .purgem leave
 
@@ -385,7 +387,7 @@ Lx86_stack_write_ready\@:
 .macro call_push_and_exit width, store, host_register, linked=0, indirect=0, positioned=1
 	ldr x25, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 4 * 8)]
 	sub x25, x25, #(\width / 8)
-	.if \width == 32
+	.if \width != 64
 	mov w25, w25
 	.endif
 	mov x7, x25
@@ -517,11 +519,6 @@ call_indirect_memory call_indirect_32_m, 32, ldr, w, str, w
 call_indirect_memory call_indirect_m_cached, 64, ldr, x, str, x, 1
 call_indirect_memory call_indirect_32_m_cached, 32, ldr, w, str, w, 1
 
-.purgem call_indirect_memory
-.purgem call_indirect_register
-.purgem call_direct
-.purgem call_push_and_exit
-.purgem invalidate_stack_write
 
 /* A RET has no site tier: the addresses a function returns to belong to its
  * callers, so the set grows with the call sites and a two-way tier keyed on
@@ -533,7 +530,7 @@ call_indirect_memory call_indirect_32_m_cached, 32, ldr, w, str, w, 1
 gadget \name
 	ldr x23, [_stream], #8
 	ldr x25, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 4 * 8)]
-	.if \width == 32
+	.if \width != 64
 	mov w25, w25
 	.endif
 	mov x7, x25
@@ -547,7 +544,7 @@ Lx86_return_slow\@:
 Lx86_return_done\@:
 	add x9, x25, #(\width / 8)
 	add x9, x9, w23, uxth
-	.if \width == 32
+	.if \width != 64
 	mov w9, w9
 	.endif
 	str x9, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 4 * 8)]
@@ -617,9 +614,6 @@ jump_indirect_memory jump_indirect_32_m, 32, ldr, w
 jump_indirect_memory jump_indirect_m_cached, 64, ldr, x, 1
 jump_indirect_memory jump_indirect_32_m_cached, 32, ldr, w, 1
 
-.purgem jump_indirect_memory
-.purgem jump_indirect_register
-.purgem return_gadget
 
 .macro scalar_extend name, load, load_register, store, store_register
 gadget \name

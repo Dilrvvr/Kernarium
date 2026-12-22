@@ -74,3 +74,11 @@ default) keeps libraries in the multiarch `usr/lib/<triplet>` and reads the
 root's dpkg database, `--layout arch` keeps them in `usr/lib` and reads
 pacman's. The receipt's architecture records an Arch layout, which
 `install-runtime.py` follows and refuses to install under another.
+
+An Arch amd64 root also carries an i386 runtime for 32-bit programs, built from
+the same sources and series with `gcc -m32` (`--architecture i386 --layout
+arch`) into `usr/lib32`, with its own receipt and
+`/usr/share/uml-vulkan/guest-runtime-i386.json`. It has no Vulkan loader of its
+own, the image supplies `lib32-vulkan-icd-loader`, and it leaves `usr/share` to
+the amd64 runtime, so `install-runtime.py` installs it after that one and only
+if those files are byte for byte what its build made.

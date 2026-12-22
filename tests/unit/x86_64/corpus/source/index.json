@@ -9652,7 +9652,23 @@
       "file": "k-tests-single-instruction-tests-xor.jsonl"
     },
     {
+      "name": "repository/addr32-counts-xlat-moffs-and-masked-stores-in-long-mode.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
       "name": "repository/addr32-eip-relative.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/addr32-operands-across-4-gib-in-long-mode.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/addr32-rep-strings-in-long-mode.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/addr32-single-strings-zero-counts-and-wrap-in-long-mode.s",
       "file": "repository-cases.jsonl"
     },
     {
@@ -9665,6 +9681,30 @@
     },
     {
       "name": "repository/avx2-gathers-clear-every-mask-element.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/bit-strings-wrap-at-the-address-size.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/compat-16-bit-addressing-and-loop.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/compat-16-bit-implicit-operands-through-fs.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/compat-16-bit-operands-across-64-kib.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/compat-and-long-mode-run-the-same-bytes.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/compat-cmpxchg8b-across-16-byte-lines.s",
       "file": "repository-cases.jsonl"
     },
     {

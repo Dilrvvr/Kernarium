@@ -188,9 +188,15 @@ gadget x87_store_status
 	x87_scalar_store 2, x9
 	finish_store 2
 
-.macro x87_environment_restore name, environment_size, full
-gadget x87_environment_restore_\name
+/* The `_narrow` forms of the four images, for the narrowed address sizes,
+ * are in narrow_address.inc. */
+.macro x87_environment_restore name, environment_size, full, narrow=0, suffix
+gadget x87_environment_restore_\name\suffix
+	.if \narrow
+	effective_address offset=x26
+	.else
 	effective_address
+	.endif
 	mov x25, x7
 	.set Lx86_x87_environment_total\@, (\environment_size + (\full * 80))
 	.if Lx86_x87_environment_total\@ <= 96
@@ -199,8 +205,19 @@ gadget x87_environment_restore_\name
 	.set Lx86_x87_environment_stack\@, 112
 	.endif
 	sub sp, sp, #Lx86_x87_environment_stack\@
+	.if \narrow
+	x86_marks_guest_memory
+	mov x0, _context
+	mov x1, x25
+	mov x2, sp
+	mov w3, #Lx86_x87_environment_total\@
+	narrow_image_bounds x26
+	helper_call uml_x86_64_gadget_bulk_load_wrapped
+	cbz w0, Lx86_x87_environment_restore_fault\@
+	.else
 	x87_bulk_load Lx86_x87_environment_total\@, sp, \
 		Lx86_x87_environment_restore_fault\@
+	.endif
 	ldrh w9, [sp]
 	strh w9, [_vcpu, #UML_X86_64_CPU_X87_CONTROL]
 	.if \environment_size == 28
@@ -243,9 +260,13 @@ Lx86_x87_environment_restore_fault\@:
 	b Lx86_memory_fault
 .endm
 
-.macro x87_environment_save name, environment_size, full
-gadget x87_environment_save_\name
+.macro x87_environment_save name, environment_size, full, narrow=0, suffix
+gadget x87_environment_save_\name\suffix
+	.if \narrow
+	effective_address offset=x26
+	.else
 	effective_address
+	.endif
 	mov x25, x7
 	.set Lx86_x87_environment_total\@, (\environment_size + (\full * 80))
 	.if Lx86_x87_environment_total\@ <= 96
@@ -298,8 +319,20 @@ Lx86_x87_environment_save_loop\@:
 	cmp w11, #8
 	b.lo Lx86_x87_environment_save_loop\@
 	.endif
+	.if \narrow
+	x86_marks_guest_memory
+	mov x0, _context
+	mov x1, x25
+	mov x2, sp
+	mov w3, #Lx86_x87_environment_total\@
+	narrow_image_bounds x26
+	helper_call uml_x86_64_gadget_bulk_store_wrapped
+	cbz w0, Lx86_x87_environment_save_fault\@
+	mov w26, w0
+	.else
 	x87_bulk_store Lx86_x87_environment_total\@, sp, \
 		Lx86_x87_environment_save_fault\@
+	.endif
 	add sp, sp, #Lx86_x87_environment_stack\@
 	.if \full
 	x87_initialize_state
@@ -307,6 +340,13 @@ Lx86_x87_environment_save_loop\@:
 	ldrh w9, [_vcpu, #UML_X86_64_CPU_X87_CONTROL]
 	orr w9, w9, #0x3f
 	strh w9, [_vcpu, #UML_X86_64_CPU_X87_CONTROL]
+	.endif
+	.if \narrow
+	/* A wrapped image is two pieces: leave the block after it. */
+	cmp w26, #2
+	b.ne Lx86_x87_environment_save_whole\@
+	b Lx86_store_code_exit
+Lx86_x87_environment_save_whole\@:
 	.endif
 	finish_store Lx86_x87_environment_total\@
 Lx86_x87_environment_save_fault\@:
@@ -323,8 +363,7 @@ x87_environment_save env28, 28, 0
 x87_environment_save state94, 14, 1
 x87_environment_save state108, 28, 1
 
-.purgem x87_environment_save
-.purgem x87_environment_restore
+/* narrow_address.inc takes the two environment macros from here. */
 .purgem x87_store_memory
 .purgem x87_store_status_keep
 .purgem x87_load_converted

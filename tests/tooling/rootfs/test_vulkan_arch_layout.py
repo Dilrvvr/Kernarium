@@ -29,6 +29,7 @@ __import__("sys").dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[3]
 VULKAN = ROOT / "tools/rootfs/vulkan"
 TRIPLET = "x86_64-linux-gnu"
+I386_TRIPLET = "i386-linux-gnu"
 
 
 def load_tool(name: str, relative: str):
@@ -123,6 +124,27 @@ def arch_root(root: Path) -> Path:
     )
     add_package(root, "zstd", "1.5.7-3", ["usr/", "usr/lib/", "usr/lib/libzstd.so.1"])
     add_package(root, "filesystem", "2025.05.03-1", ["usr/", "usr/lib/", "usr/bin/"])
+    return root
+
+
+def add_lib32(root: Path) -> Path:
+    """lib32-glibc beside the Arch root's own: usr/lib32, and the loader's name in usr/lib."""
+    for name in ("libc.so.6", "ld-linux.so.2"):
+        write(root / "usr/lib32" / name, f"lib32-glibc {name}")
+    (root / "usr/lib/ld-linux.so.2").symlink_to("../lib32/ld-linux.so.2")
+    add_package(
+        root,
+        "lib32-glibc",
+        "2.42-1",
+        [
+            "usr/",
+            "usr/lib/",
+            "usr/lib/ld-linux.so.2",
+            "usr/lib32/",
+            "usr/lib32/ld-linux.so.2",
+            "usr/lib32/libc.so.6",
+        ],
+    )
     return root
 
 
@@ -262,6 +284,80 @@ class ArchProfile(unittest.TestCase):
         self.assertEqual(profile["triplet"], "aarch64-linux-gnu")
         self.assertEqual(profile["guest_libraries"], "/usr/lib")
         self.assertEqual(profile["elf_machine"], "AArch64")
+
+    def test_i386_beside_amd64_keeps_its_libraries_in_lib32(self) -> None:
+        profile = sealer.architecture_profile("i386", "arch")
+        amd64 = sealer.architecture_profile("amd64", "arch")
+        self.assertEqual(profile["libdir"], "lib32")
+        self.assertEqual(profile["guest_libraries"], "/usr/lib32")
+        self.assertEqual(profile["elf_machine"], "Intel 80386")
+        self.assertIn("--libdir=lib32", profile["mesa_options"])
+        self.assertEqual(profile["mesa_build_options"]["libdir"], "lib32")
+        self.assertEqual(profile["mesa_runtime_files"], profile["mesa_elf_stage_files"])
+        self.assertTrue(
+            all(path.startswith("usr/lib32/") for path in profile["mesa_runtime_files"])
+        )
+        self.assertEqual(
+            {Path(path).name for path in profile["mesa_runtime_files"]},
+            {Path(path).name for path in amd64["mesa_elf_stage_files"]},
+        )
+        # Meson installs the same data files for i386; the amd64 runtime brings them.
+        self.assertEqual(
+            profile["mesa_shared_files"],
+            {path for path in amd64["mesa_stage_files"] if path.startswith("usr/share/")},
+        )
+        self.assertIn("usr/share/vulkan/icd.d/virtio_icd.json", profile["mesa_shared_files"])
+        self.assertTrue(
+            all(path.startswith("usr/lib32/") for path in profile["mesa_guest_symlinks"])
+        )
+        self.assertFalse(profile["builds_loader"])
+        self.assertEqual(
+            [
+                profile["loader_stage"],
+                profile["loader_runtime"],
+                profile["loader_symlinks"],
+                profile["loader_options"],
+            ],
+            [set(), None, {}, ()],
+        )
+        self.assertTrue(
+            all(path.startswith("/usr/lib32/") for path in profile["closure_consumers"])
+        )
+        self.assertFalse([path for path in profile["closure_consumers"] if "/libvulkan.so" in path])
+        self.assertEqual(len(profile["closure_consumers"]), len(amd64["closure_consumers"]) - 1)
+
+    def test_i386_is_built_as_amd64_is_but_for_the_cross_compiler_and_spirv_tools(self) -> None:
+        profile = sealer.architecture_profile("i386", "arch")
+        amd64 = sealer.architecture_profile("amd64", "arch")
+        self.assertEqual(
+            list(profile["mesa_options"]),
+            [option.replace("--libdir=lib", "--libdir=lib32") for option in amd64["mesa_options"]]
+            + ["-Dspirv-tools=disabled"],
+        )
+        self.assertEqual(
+            profile["mesa_build_options"],
+            {**amd64["mesa_build_options"], "libdir": "lib32", "spirv-tools": "disabled"},
+        )
+        self.assertIsNone(amd64["cross_file"])
+        self.assertTrue(amd64["builds_loader"])
+        self.assertEqual(amd64["mesa_runtime_files"], amd64["mesa_stage_files"])
+        self.assertEqual(amd64["mesa_shared_files"], set())
+        for line in (
+            "c = ['gcc', '-m32']",
+            "cpp = ['g++', '-m32']",
+            "cpu_family = 'x86'",
+            "pkg_config_libdir = ['/usr/lib32/pkgconfig', '/usr/share/pkgconfig']",
+        ):
+            self.assertIn(line, profile["cross_file"].splitlines())
+
+    def test_a_debian_i386_root_still_builds_natively_with_its_loader(self) -> None:
+        profile = sealer.architecture_profile("i386")
+        self.assertEqual(profile["libdir"], f"lib/{I386_TRIPLET}")
+        self.assertIsNone(profile["cross_file"])
+        self.assertTrue(profile["builds_loader"])
+        self.assertEqual(profile["mesa_runtime_files"], profile["mesa_stage_files"])
+        self.assertNotIn("spirv-tools", profile["mesa_build_options"])
+        self.assertEqual(profile["loader_runtime"], f"/usr/lib/{I386_TRIPLET}/libvulkan.so.1.4.363")
 
     def test_any_other_layout_fails(self) -> None:
         for layout in ("ubuntu", "", "Arch", None):
@@ -678,14 +774,15 @@ class ArchClosure(unittest.TestCase):
 class Staging:
     """stage-runtime.py over a synthetic root, with the verified builds replaced."""
 
-    def __init__(self, directory: Path) -> None:
+    def __init__(self, directory: Path, architecture: str = "amd64") -> None:
         self.directory = directory
+        self.architecture = architecture
         self.work = directory / "work"
         self.work.mkdir(parents=True)
 
     def options(self, closure: Path, layout: str | None) -> argparse.Namespace:
         options = argparse.Namespace(
-            architecture="amd64",
+            architecture=self.architecture,
             work_root=self.work,
             metadata_root=VULKAN,
             outer_root=ROOT,
@@ -701,21 +798,27 @@ class Staging:
 
     def stage(self, layout: str | None, root: Path) -> tuple[dict, dict, GuestCommands]:
         """Run stage(); return its summary, the receipt it wrote and the guest commands."""
-        profile = sealer.architecture_profile("amd64", layout or "debian")
+        profile = sealer.architecture_profile(self.architecture, layout or "debian")
         mesa_stage = self.work / "stage/mesa"
         for relative in profile["mesa_stage_files"]:
             write(mesa_stage / relative, f"mesa {relative}")
-        loader_stage = self.work / "stage/vulkan-loader"
-        loader_library = write(loader_stage / profile["loader_runtime"].lstrip("/"), "loader")
-        stages = sealer.RuntimeStages(
-            self.work / "build/Vulkan-Headers",
-            self.work / "stage/vulkan-headers",
-            self.work / "build/Vulkan-Loader",
-            loader_stage,
-            loader_library,
-            "b" * 40,
-        )
-        if layout == "arch":
+        headers = (self.work / "build/Vulkan-Headers", self.work / "stage/vulkan-headers")
+        if profile["builds_loader"]:
+            loader_stage = self.work / "stage/vulkan-loader"
+            loader_library = write(loader_stage / profile["loader_runtime"].lstrip("/"), "loader")
+            stages = sealer.RuntimeStages(
+                *headers, self.work / "build/Vulkan-Loader", loader_stage, loader_library, "b" * 40
+            )
+        else:
+            stages = sealer.RuntimeStages(*headers, None, None, None, None)
+        if self.architecture == "i386":
+            ldd = (
+                "\tlinux-gate.so.1 (0xf7f00000)\n"
+                "\tlibc.so.6 => /usr/lib32/libc.so.6 (0x2)\n"
+                "\tlibgallium-26.3.1.so => /usr/lib32/libgallium-26.3.1.so (0x3)\n"
+                "\t/lib/ld-linux.so.2 => /usr/lib/ld-linux.so.2 (0x4)\n"
+            )
+        elif layout == "arch":
             ldd = (
                 "\tlinux-vdso.so.1 (0x1)\n"
                 "\tlibc.so.6 => /usr/lib/libc.so.6 (0x2)\n"
@@ -739,6 +842,11 @@ class Staging:
         )
         os_release = write(self.directory / "host-os-release", 'PRETTY_NAME="The Builder"\n')
         with contextlib.ExitStack() as stack:
+            self.verifier = stack.enter_context(
+                mock.patch.object(
+                    sealer, "verify_mesa_build_stage", return_value=["meson", "setup"]
+                )
+            )
             for replacement in (
                 mock.patch.object(stage_runtime.os, "geteuid", return_value=0),
                 mock.patch.object(sealer, "run", guest.run),
@@ -747,9 +855,6 @@ class Staging:
                 mock.patch.object(sealer, "verify_source", return_value=source),
                 mock.patch.object(sealer, "verify_bundled_vulkan"),
                 mock.patch.object(sealer, "verify_protocol_build", return_value={"generator": "g"}),
-                mock.patch.object(
-                    sealer, "verify_mesa_build_stage", return_value=["meson", "setup"]
-                ),
                 mock.patch.object(sealer, "verify_runtime_stages", return_value=stages),
             ):
                 stack.enter_context(replacement)
@@ -866,6 +971,66 @@ class StageRuntime(unittest.TestCase):
                 self.assertEqual(receipt["toolchain"]["os"], "The Builder")
                 paths = [record["path"] for record in receipt["mesa"]["files"]]
                 self.assertIn(f"/usr/lib/{TRIPLET}/libvulkan_virtio.so", paths)
+
+    def test_an_i386_stage_is_its_own_receipt_beside_the_amd64_one(self) -> None:
+        root = add_lib32(arch_root(self.directory / "root"))
+        staging = Staging(self.directory / "i386", "i386")
+        summary, receipt, guest = staging.stage("arch", root)
+        self.assertEqual(
+            receipt["architecture"],
+            {
+                "debian": "i386",
+                "triplet": I386_TRIPLET,
+                "library_directory": "/usr/lib32",
+                "layout": "arch",
+            },
+        )
+        self.assertNotIn("vulkan_loader", receipt)
+        paths = [record["path"] for record in receipt["mesa"]["files"]]
+        self.assertEqual(summary["files"], len(paths))
+        self.assertTrue(paths)
+        self.assertTrue(
+            all(path.startswith("/usr/lib32/") for path in paths + list(receipt["symlinks"]))
+        )
+        shared = {record["path"]: record for record in receipt["shared_files"]}
+        self.assertEqual(
+            set(shared),
+            {
+                f"/{path}"
+                for path in sealer.architecture_profile("i386", "arch")["mesa_shared_files"]
+            },
+        )
+        manifest = shared["/usr/share/vulkan/icd.d/virtio_icd.json"]
+        self.assertEqual(
+            manifest["sha256"],
+            hashlib.sha256(b"mesa usr/share/vulkan/icd.d/virtio_icd.json").hexdigest(),
+        )
+        self.assertEqual(
+            receipt["mesa"]["cross_file"], sealer.architecture_profile("i386", "arch")["cross_file"]
+        )
+        self.assertEqual(
+            receipt["closure_base"]["required_libraries"],
+            ["/usr/lib32/ld-linux.so.2", "/usr/lib32/libc.so.6"],
+        )
+        self.assertEqual(receipt["closure_base"]["packages"], {"lib32-glibc": "2.42-1"})
+        for tree in (staging.directory / "runtime", root):
+            self.assertTrue((tree / "usr/lib32/libvulkan_virtio.so").is_file())
+            self.assertFalse((tree / "usr/lib32/libvulkan.so").exists())
+        self.assertFalse((staging.directory / "runtime/usr/share").exists())
+        self.assertIn(["chroot", str(root), "/sbin/ldconfig"], guest.commands)
+
+    def test_the_stage_hands_a_cross_builds_cross_file_to_the_verifier(self) -> None:
+        for architecture, root in (
+            ("i386", add_lib32(arch_root(self.directory / "i386-root"))),
+            ("amd64", arch_root(self.directory / "amd64-root")),
+        ):
+            with self.subTest(architecture=architecture):
+                staging = Staging(self.directory / architecture, architecture)
+                staging.stage("arch", root)
+                self.assertEqual(
+                    staging.verifier.call_args.args[5],
+                    staging.work / sealer.MESON_CROSS_FILE_NAME if architecture == "i386" else None,
+                )
 
     def test_the_architecture_record_adds_the_layout_only_for_arch(self) -> None:
         debian = stage_runtime.architecture_record(sealer.architecture_profile("amd64"))
@@ -1040,6 +1205,201 @@ class InstallRuntime(unittest.TestCase):
         self.assertFalse((image / "usr/lib" / TRIPLET).exists())
         recorded = json.loads((image / importer.METADATA.lstrip("/")).read_text(encoding="utf-8"))
         self.assertEqual(recorded["architecture"], receipt["architecture"])
+
+
+class CrossBuild(unittest.TestCase):
+    """The sealer checks a cross build against the profile's cross file and records it."""
+
+    def setUp(self) -> None:
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.profile = sealer.architecture_profile("i386", "arch")
+        self.build = self.directory / "build"
+        self.stage = self.directory / "stage"
+        self.cross = self.directory / sealer.MESON_CROSS_FILE_NAME
+
+    def verify(self, cross: Path | None) -> list[str]:
+        installed = {
+            str(write(self.build / relative, relative)): f"/{relative}"
+            for relative in self.profile["mesa_stage_files"]
+        }
+        plan = {"targets": {source: {"tag": "runtime"} for source in installed}}
+        introspection = json.dumps({"installed": installed, "install_plan": plan})
+        with (
+            mock.patch.object(sealer, "verify_mesa_build", return_value=("nofallback", [])),
+            mock.patch.object(sealer, "verify_mesa_stage_inventory"),
+            mock.patch.object(sealer, "run"),
+            mock.patch.object(sealer, "output", return_value=introspection),
+            mock.patch.object(sealer, "sha256", return_value="s" * 64),
+        ):
+            return sealer.verify_mesa_build_stage(
+                self.directory / "tree",
+                self.build,
+                self.stage,
+                self.directory / "protocol",
+                self.profile,
+                cross,
+            )
+
+    def test_the_configure_record_names_the_cross_file(self) -> None:
+        write(self.cross, self.profile["cross_file"])
+        self.assertIn(f"--cross-file={self.cross}", self.verify(self.cross))
+
+    def test_a_cross_build_without_its_cross_file_is_refused(self) -> None:
+        with self.assertRaisesRegex(sealer.SealError, "needs its Meson cross file"):
+            self.verify(None)
+        with self.assertRaisesRegex(sealer.SealError, "not a regular file"):
+            self.verify(self.cross)
+        write(self.cross, self.profile["cross_file"].replace("-m32", "-m64"))
+        with self.assertRaisesRegex(sealer.SealError, "differs from the profile's"):
+            self.verify(self.cross)
+
+
+class TwoRuntimes(unittest.TestCase):
+    """One Arch image takes the amd64 runtime and the i386 one beside it, from their own receipts."""
+
+    def setUp(self) -> None:
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        closure = add_lib32(arch_root(self.directory / "closure"))
+        self.stagings = {}
+        for architecture in ("amd64", "i386"):
+            staging = Staging(self.directory / architecture, architecture)
+            staging.stage("arch", closure)
+            self.stagings[architecture] = staging
+        self.image = self.directory / "image"
+        self.image.mkdir()
+
+    def install(self, architecture: str) -> dict:
+        staging = self.stagings[architecture]
+        with mock.patch.object(
+            importer.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout="")
+        ):
+            return importer.install(
+                staging.directory / "runtime",
+                staging.directory / "receipt.json",
+                self.image,
+                architecture,
+                "arch",
+            )
+
+    def record(self, name: str) -> dict:
+        return json.loads((self.image / name.lstrip("/")).read_text(encoding="utf-8"))
+
+    def snapshot(self) -> dict[str, str]:
+        return {
+            path.relative_to(self.image).as_posix(): os.readlink(path)
+            if path.is_symlink()
+            else path.read_text(encoding="utf-8")
+            for path in self.image.rglob("*")
+            if path.is_symlink() or path.is_file()
+        }
+
+    def edit_receipt(self, architecture: str, change) -> None:
+        path = self.stagings[architecture].directory / "receipt.json"
+        value = json.loads(path.read_text(encoding="utf-8"))
+        change(value)
+        path.chmod(0o644)
+        path.write_text(json.dumps(value), encoding="utf-8")
+
+    def test_the_two_records_never_share_a_path(self) -> None:
+        self.install("amd64")
+        amd64 = self.record(importer.METADATA)
+        result = self.install("i386")
+        self.assertEqual(result["metadata"], importer.I386_METADATA)
+        self.assertNotEqual(importer.I386_METADATA, importer.METADATA)
+        # The amd64 record is untouched, byte for byte, and so is everything it names.
+        self.assertEqual(self.record(importer.METADATA), amd64)
+        i386 = self.record(importer.I386_METADATA)
+
+        def paths(record: dict) -> set[str]:
+            return {entry["path"] for entry in record["installed_files"]} | set(record["symlinks"])
+
+        self.assertEqual(paths(amd64) & paths(i386), set())
+        self.assertTrue(all(path.startswith("/usr/lib32/") for path in paths(i386)))
+        self.assertFalse([path for path in paths(amd64) if path.startswith("/usr/lib32/")])
+        self.assertNotIn("vulkan_loader", i386)
+        self.assertEqual({entry["path"] for entry in i386["shared_files"]} - paths(amd64), set())
+        for entry in amd64["installed_files"]:
+            self.assertEqual(
+                hashlib.sha256((self.image / entry["path"].lstrip("/")).read_bytes()).hexdigest(),
+                entry["sha256"],
+            )
+
+    def test_the_i386_runtime_leaves_the_shared_data_as_the_amd64_one_left_it(self) -> None:
+        self.install("amd64")
+        write(self.image / "usr/share/vulkan/icd.d/another_icd.json", "{}")
+        before = {
+            name: content
+            for name, content in self.snapshot().items()
+            if name.startswith("usr/share/vulkan/")
+            or name.startswith(("usr/share/drirc.d/", "usr/share/glvnd/"))
+        }
+        self.install("i386")
+        self.assertEqual(
+            {name: content for name, content in self.snapshot().items() if name in before}, before
+        )
+        self.assertEqual(
+            sorted(path.name for path in (self.image / "usr/share/vulkan/icd.d").iterdir()),
+            ["another_icd.json", "virtio_icd.json"],
+        )
+
+    def test_the_i386_runtime_needs_the_amd64_one_there_first(self) -> None:
+        with self.assertRaisesRegex(importer.RuntimeImportError, "install the amd64 runtime first"):
+            self.install("i386")
+        self.assertEqual(self.snapshot(), {})
+
+    def test_a_shared_file_of_another_build_is_refused_before_anything_changes(self) -> None:
+        self.install("amd64")
+        write(self.image / "usr/share/drirc.d/00-zink-defaults.conf", "another driver set")
+        before = self.snapshot()
+        with self.assertRaisesRegex(importer.RuntimeImportError, "00-zink-defaults.conf"):
+            self.install("i386")
+        self.assertEqual(self.snapshot(), before)
+
+    def test_an_i386_receipt_may_not_install_outside_lib32(self) -> None:
+        self.install("amd64")
+        before = self.snapshot()
+        self.edit_receipt(
+            "i386",
+            lambda value: value["symlinks"].update({"/usr/lib/libgbm.so.1": "libgbm.so.1.0.0"}),
+        )
+        with self.assertRaisesRegex(importer.RuntimeImportError, "outside /usr/lib32"):
+            self.install("i386")
+        self.assertEqual(self.snapshot(), before)
+
+    def test_an_amd64_receipt_may_not_install_into_lib32(self) -> None:
+        self.edit_receipt(
+            "amd64",
+            lambda value: value["symlinks"].update({"/usr/lib32/libgbm.so.1": "libgbm.so.1.0.0"}),
+        )
+        with self.assertRaisesRegex(importer.RuntimeImportError, "inside /usr/lib32"):
+            self.install("amd64")
+        self.assertEqual(self.snapshot(), {})
+
+    def test_an_i386_receipt_names_its_manifest_and_carries_no_loader(self) -> None:
+        self.install("amd64")
+        before = self.snapshot()
+        original = self.stagings["i386"].directory / "receipt.json"
+        text = original.read_text(encoding="utf-8")
+        for change, message in (
+            (lambda value: value.update(vulkan_loader={}), "carries no Vulkan loader"),
+            (lambda value: value.pop("shared_files"), "names no shared Vulkan manifest"),
+            (
+                lambda value: value["shared_files"].__delitem__(
+                    next(
+                        index
+                        for index, entry in enumerate(value["shared_files"])
+                        if entry["path"].endswith("virtio_icd.json")
+                    )
+                ),
+                "names no shared Vulkan manifest",
+            ),
+        ):
+            with self.subTest(message=message):
+                self.edit_receipt("i386", change)
+                with self.assertRaisesRegex(importer.RuntimeImportError, message):
+                    self.install("i386")
+                self.assertEqual(self.snapshot(), before)
+                original.write_text(text, encoding="utf-8")
 
 
 if __name__ == "__main__":
