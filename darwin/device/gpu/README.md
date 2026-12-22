@@ -117,13 +117,14 @@ A context cannot hold the others back for long:
 ## Scanout of a busy texture
 
 A flush of a Virgl scanout asks the renderer for the resource's Metal texture.
-While the context that writes it still has the work queued behind a shader
-compile, the renderer answers `EAGAIN`. The device then answers the flush as
-success, keeps the previous picture, and records the flush as pending: the
-resource, the union of the damage since, and the frame's description. The
-transport thread retries it every 500 µs for as long as one is pending
-(`pollPendingScanout`) and presents it as a flush would, with no readback. A
-scanout change, a removal of the resource and a reset drop it.
+Asking switches context, which waits for a compiling one; while the GPU has not
+finished the work that writes the texture, the renderer then answers `EAGAIN`.
+The device then answers the flush as success, keeps the previous picture, and
+records the flush as pending: the resource, the union of the damage since, and
+the frame's description. The transport thread retries it every 500 µs for as
+long as one is pending (`pollPendingScanout`) and presents it as a flush would,
+with no readback. A scanout change, a removal of the resource and a reset drop
+it.
 
 ## Scanout textures
 
@@ -205,22 +206,22 @@ after the context's fenced work has returned.
 The host holds the GPU still for a suspended or backgrounded app in three
 steps: the gate stops admitting requests, the deferred fences complete, and
 the renderer quiesces: it makes a fence on every GL context and polls them
-until each has signalled or the hold's own deadline has passed, so no wait on
-one context outlasts the hold, whichever context is current. It checks the
-deadline before each context it makes current and stops walking once it has
-passed. Leaving a context flushes it and waits for its driver thread, as
-every context switch of the renderer does; that one wait, a shader compile
-included, can run past the deadline. A hold that has not drained by then
-reports that the host is not quiet, and the renderer frees and wakes
-nothing after it. The quiesce also waits, with the time the GL wait left, for
-the fences the Venus contexts owe the guest (`virgl_renderer_quiesce_venus`,
-which submits nothing, so it is safe on a context whose driver queue is gone).
-A device reset quiesces the renderer the same way before it releases a
-resource or destroys a context, so no context's queue reads memory that has
-gone and no Vulkan device is destroyed with work the guest was owed. Work a context had queued before the hold still reaches the GPU from its
-driver thread; iOS rejects each such commit, which the driver reports and
-replaces the queue for, as it does for a guest that is backgrounded with no
-hold at all.
+until each has signalled or the hold's own deadline has passed, so no wait for
+a fence outlasts the hold. It checks the deadline before each context it makes
+current and stops walking once it has passed. Leaving a context flushes it and
+waits for its driver thread, as every context switch of the renderer does; that
+one wait, a shader compile included, can run past the deadline. A hold that has
+not drained by then reports that the host is not quiet, and the renderer frees
+and wakes nothing after it. The quiesce also waits, with the time the GL wait
+left, for the fences the Venus contexts owe the guest
+(`virgl_renderer_quiesce_venus`, which submits nothing, so it is safe on a
+context whose driver queue is gone). A device reset quiesces the renderer the
+same way before it releases a resource or destroys a context, so no context's
+queue reads memory that has gone and no Vulkan device is destroyed with work
+the guest was owed. Work a context had queued before the hold still reaches the
+GPU from its driver thread; iOS rejects each such commit, which the driver
+reports and replaces the queue for, as it does for a guest that is backgrounded
+with no hold at all.
 
 The gate asks the device (`holdBegun`) once for each hold on a served
 connection and the hold waits for the answer, which is given only when the
