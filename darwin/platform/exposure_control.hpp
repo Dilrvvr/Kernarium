@@ -226,6 +226,10 @@ public:
     // What frame times round short by: three frames at 30 a second are 1 ns short of 100 ms.
     static constexpr std::uint64_t roundingNanoseconds = 1'000'000;
 
+    RestingRun() = default;
+    // A run that has to last `span`, not `leastNanoseconds`.
+    explicit RestingRun(std::uint64_t span) noexcept : span_(span) {}
+
     // A reading taken at `at`; whether the run is at rest with it.
     [[nodiscard]] bool add(std::uint64_t at, const RestValues& values) noexcept
     {
@@ -236,7 +240,7 @@ public:
             return false;
         }
         if (count_ < leastReadings) ++count_;
-        return count_ >= leastReadings && at >= since_ && at - since_ >= leastNanoseconds - roundingNanoseconds;
+        return count_ >= leastReadings && at >= since_ && at - since_ >= span_ - roundingNanoseconds;
     }
 
     void end() noexcept { count_ = 0; }
@@ -245,6 +249,7 @@ private:
     RestValues first_ {};
     std::uint64_t since_ {};
     unsigned count_ {};
+    std::uint64_t span_ {leastNanoseconds};
 };
 
 // A device's flag that it is adjusting (its exposure, its white balance) is a run of frames. The flag is waited for to a bound
@@ -336,7 +341,7 @@ struct ExposureDecision {
 //     at the first settled frame and holds it for the life of the target: a frame taken while an output is added, or a
 //     sensor step of a few percent, is the same lock's. A lock that comes with a bias moves the locked exposure by it (the
 //     device does not say it adjusts under a lock): it is settled only where the readings have reached the exposure the bias
-//     moves to, or the wait has run out. The exposure it moves from is the newest frame strictly before the sync time, which
+//     moves to, or have stayed short of it for `staysNanoseconds` (a limit of the device), or the wait has run out. The exposure it moves from is the newest frame strictly before the sync time, which
 //     is kept while the answer is awaited (the frames come on their own thread, and may come first), by the device's exact
 //     reading where it was read before the change applied, and not by the standard step of a frame's attachment.
 //   - A photo reads the target in force at its own capture time and changes nothing of it. A photo taken before the lock
@@ -373,6 +378,9 @@ public:
     // A lock that a bias moves: a phone's ramps over two or three stops took 1.9 to 2.65 s, and a latch before the end of
     // one holds an exposure on the way.
     static constexpr std::uint64_t lockedMoveNanoseconds = 3'000'000'000;
+    // A device that clamps the bias leaves the exposure short of it: readings that have stayed this long are the ones the
+    // lock holds. A ramp starts within a few frames of its sync time and pauses for about two at a step.
+    static constexpr std::uint64_t staysNanoseconds = 1'000'000'000;
     static constexpr std::size_t targetsKept = 8;
     // A bias of less than this many stops moves nothing worth waiting for; a locked exposure has reached the one a bias moves
     // it to when its product of time and sensitivity is within this many stops of it.
@@ -652,6 +660,7 @@ private:
         bool placed {};                       // the exposure the bias moves from is chosen: no frame of before is kept after it
         double moveStops {};                  // the stops the bias moves it by
         RestingRun rest;                      // the readings that may be at rest
+        RestingRun stays {staysNanoseconds};  // those short of the bias, which may be where the device stops
         bool settled {};
     };
 
@@ -717,6 +726,7 @@ private:
             if (latest.held) return decided(in, *latest.held, CameraControlState::locked);
             if (in.deviceAdjusting) {
                 latest.rest.end();
+                latest.stays.end();
                 return decided(in, current, CameraControlState::searching);
             }
             movedFrom(latest);
@@ -861,13 +871,19 @@ private:
     bool settle(Target& target, const ExposureFrameInput& in, ExposureReading current, bool givenUp) const noexcept
     {
         const std::uint64_t at = in.captureNanoseconds.value_or(in.nowNanoseconds);
-        // Still short of the exposure the bias moves to, or too early to be at rest: the run does not begin.
+        // Too early to be at rest: no run begins.
         const bool opening = target.kind == CameraExposureMode::continuousAuto && openedAt_ && passedOver(*openedAt_, at);
-        if (!movedTo(target, current) || opening ||
-            (target.passOver && passedOver(target.sync, at))) {
+        if (opening || (target.passOver && passedOver(target.sync, at))) {
             target.rest.end();
+            target.stays.end();
             return givenUp;
         }
+        // Short of the exposure the bias moves to.
+        if (!movedTo(target, current)) {
+            target.rest.end();
+            return target.stays.add(at, restValuesOf(current)) || givenUp;
+        }
+        target.stays.end();
         return target.rest.add(at, restValuesOf(current)) || givenUp;
     }
 

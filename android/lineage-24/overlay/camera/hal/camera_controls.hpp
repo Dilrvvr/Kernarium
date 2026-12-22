@@ -192,7 +192,7 @@ inline std::array<std::uint32_t, abi::region_words> region_words(const Region& r
 // (exposure_control.hpp): a run of records whose time, sensitivity and product of the two are each within a few percent of the
 // run's first (a ramp that creeps along by less than that a record does not stay within it, nor one that moves both parts a
 // little), lasting `span_ns` of frames with `results` records at least. A record without readings (a host that has none, a camera
-// that is black) says nothing, and ends the run; a still's record is of its own exposure.
+// that is black) says nothing, and ends the run; a still's record is of its own exposure, and its state is no answer.
 class SteadyExposure {
 public:
     // The records a run holds at least: iOS pauses two frames at a step on its way to a value.
@@ -218,13 +218,14 @@ public:
         run_ = 0;
     }
 
-    // Counts a record. Whether it is one of the old exposure, passed over: the host's state in it says nothing of the new one.
+    // Counts a record. Whether it is passed over, one of the old exposure or a still's: its state says nothing of the new one.
     bool note(const abi::Meta& meta) noexcept
     {
+        // A still's record counts for nothing, its sequence and its place among the records passed over included.
+        if ((meta.flags & abi::frame_flag::still) != 0) return true;
         if (meta.sequence != 0 && meta.sequence == sequence_) return passed_; // a record that has been counted
         sequence_ = meta.sequence;
         passed_ = skip_ns_ > rounding_ns;
-        if ((meta.flags & abi::frame_flag::still) != 0) return passed_;
         const std::uint64_t frame_ns = frame_time_ns(meta);
         if (passed_) {
             skip_ns_ -= std::min(skip_ns_, frame_ns);

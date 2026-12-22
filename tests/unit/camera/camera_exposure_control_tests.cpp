@@ -1021,7 +1021,7 @@ void aLockWithABiasIsNotLatchedBeforeTheExposureHasMoved()
 {
     BiasedLock lockedByBias;
     lockedByBias.lock(-1.0);
-    for (int step = 0; step < 5; ++step)
+    for (int step = 0; step < 27; ++step)
         require(lockedByBias.next(lockedByBias.settled).ae == CameraControlState::searching, "frames still at the old exposure latch nothing");
     // The exposure goes down to half of it (one stop), as the device ramps; the ramp is not latched on its way.
     const std::uint32_t ramp[] = {380, 340, 300, 270, 240, 220};
@@ -1035,22 +1035,40 @@ void aLockWithABiasIsNotLatchedBeforeTheExposureHasMoved()
     require(lockedByBias.next({20'000'000, 400}).reading.iso == 201, "and the lock holds it");
 }
 
-// The device's own limits can leave the exposure short of where the bias moves it: the lock is latched at the end of the wait.
-void aLockWhoseBiasTheDeviceCannotReachIsLatchedAtTheBound()
+// The device's own limits can leave the exposure short of where the bias moves it: readings that have stayed for a second
+// are what the lock holds, and one that never stays is held at the end of the wait.
+void aLockWhoseBiasTheDeviceCannotReachIsLatchedWhereItStays()
 {
-    BiasedLock lockedByBias;
-    // +2 stops of 20 ms and ISO 400, with a time and a sensitivity that stop at 33 ms and ISO 640 (1.07 stops).
-    lockedByBias.lock(2.0);
+    // +2 stops of 20 ms and ISO 400, with a time and a sensitivity that stop at 33 ms and ISO 640 (1.4 stops).
     const ExposureReading limit {33'333'333, 640};
-    for (int step = 0; step < 6; ++step)
-        require(lockedByBias.next(limit).ae == CameraControlState::searching, "at the device's limit, short of the exposure asked");
-    // A lock that a bias moves is waited for longer than other writes: a phone ramps over seconds.
+    BiasedLock stopped;
+    stopped.lock(2.0);
+    for (int step = 0; step < 31; ++step)
+        require(stopped.next(limit).ae == CameraControlState::searching, "at the device's limit for less than a second, short of the exposure asked");
+    const auto held = stopped.next(limit);
+    require(held.ae == CameraControlState::locked && held.reading.iso == 640, "readings that have stayed a second latch");
+    require(stopped.next({20'000'000, 400}).reading.iso == 640, "and the lock holds them");
+
+    // A ramp that stops partway: the second is counted from where it stops.
+    BiasedLock partway;
+    partway.lock(2.0);
+    for (const auto iso : {440u, 480u, 520u, 560u, 600u})
+        require(partway.next({20'000'000, iso}).ae == CameraControlState::searching, "a ramp on its way");
+    for (int step = 0; step < 31; ++step) require(partway.next(limit).ae == CameraControlState::searching, "stopped for less than a second");
+    require(partway.next(limit).ae == CameraControlState::locked, "stopped for a second");
+
+    // A device whose readings never stay is waited for longer than other writes: a phone ramps over seconds.
+    BiasedLock wandering;
+    wandering.lock(2.0);
     const std::uint64_t usual = ExposureTracker::waitBound(0, 33'333'333), wait = ExposureTracker::lockedMoveNanoseconds;
     require(wait == 3 * second && wait > usual, "longer than the wait of another write");
-    require(lockedByBias.tracker.resolveFrame(frame(lockedByBias.written + usual + 1, limit, locked)).ae == CameraControlState::searching, "past that wait");
-    require(lockedByBias.tracker.resolveFrame(frame(lockedByBias.written + wait, limit, locked)).ae == CameraControlState::searching, "within its own");
-    const auto held = lockedByBias.tracker.resolveFrame(frame(lockedByBias.written + wait + 1, limit, locked));
-    require(held.ae == CameraControlState::locked && held.reading.iso == 640, "the wait ends it, at what the device holds");
+    const auto reads = [&](std::uint64_t at, std::uint32_t iso) {
+        return wandering.tracker.resolveFrame(frame(wandering.written + at, {20'000'000, iso}, locked)).ae;
+    };
+    require(reads(100 * millisecond, 500) == CameraControlState::searching, "at the start");
+    for (std::uint64_t at = 133 * millisecond; at <= wait; at += 33 * millisecond)
+        require(reads(at, (at / (33 * millisecond)) % 2 != 0 ? 640 : 500) == CameraControlState::searching, "within the wait");
+    require(reads(wait + 1, 640) == CameraControlState::locked, "the wait ends it, at what the device holds");
 }
 
 // What the bias moves from is the exposure of the last frames before the sync time, where the preview had not settled before
@@ -2498,7 +2516,7 @@ int main()
     aWaitThatEndsWithoutAnAnswerStatesNothingAsAsked();
     aPhotoNeverTakesTheValuesOfAnOlderTargetOnceANewerOneWasWrittenBeforeIt();
     aLockWithABiasIsNotLatchedBeforeTheExposureHasMoved();
-    aLockWhoseBiasTheDeviceCannotReachIsLatchedAtTheBound();
+    aLockWhoseBiasTheDeviceCannotReachIsLatchedWhereItStays();
     theExposureABiasMovesFromIsTheOneOfTheFramesBeforeTheSyncTime();
     aBiasThatMovesNothingIsNotWaitedFor();
     aBiasOfAnAutomaticExposureIsLeftToTheDevicesFlag();

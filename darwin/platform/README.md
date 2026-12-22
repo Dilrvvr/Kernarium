@@ -118,8 +118,9 @@ Simulator, and `camera_authorization.hpp` handles system permission.
   the photos: frames before a changed exposure applies are searching at any
   age, a manual exposure is the one asked from the frame it applies at, a lock
   holds the exposure it settled at until the next write (one that comes with
-  a bias settles only once the readings have moved by it from the newest
-  frame before the device's sync time; a region alone under a lock is no
+  a bias settles once the readings have moved by it from the newest
+  frame before the device's sync time, or have stayed short of it for a
+  second, as at a limit of the device; a region alone under a lock is no
   write), and a photo is read
   from the write it was captured under (its own where a newer write is not
   yet answered, or where it was taken before the lock latched and states

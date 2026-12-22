@@ -1894,6 +1894,33 @@ void check_the_precapture_ends_when_the_exposure_stops()
     require(still.next(reading(searching, false, 3)) == precapture && still.next(reading(searching, false, 4)) == precapture &&
                 still.next(reading(searching, false, 5)) == converged,
             "and does not end the run of the preview's records");
+    // A still's CONVERGED is no answer, and its record takes no place among the preview's: the preview record that
+    // was passed over before it is still passed over when another result carries it.
+    AeRun answered;
+    for (std::uint64_t sequence = 1; sequence <= 3; ++sequence) answered.next(reading(converged, false, sequence));
+    auto change = reading(converged, false, 4, start);
+    change.compensation = 3;
+    answered.next(change);
+    for (std::uint64_t sequence = 5; sequence <= 9; ++sequence) {
+        auto one = reading(converged, false, sequence);
+        one.compensation = 3;
+        require(answered.next(one) == precapture, "passed over for 200 ms");
+    }
+    auto shot = reading(converged, false, 10);
+    shot.compensation = 3;
+    shot.flags = abi::frame_flag::still;
+    require(answered.next(shot) == precapture, "a still's state is no answer, after the 200 ms too");
+    auto late = reading(converged, false, 9);
+    late.compensation = 3;
+    require(answered.next(late) == precapture, "and the record before it is still passed over");
+    auto searched = reading(searching, false, 11);
+    searched.compensation = 3;
+    require(answered.next(searched) == precapture, "a preview record past the 200 ms, not converged");
+    shot.sequence = 12;
+    require(answered.next(shot) == precapture, "a still's CONVERGED does not answer for it");
+    auto live = reading(converged, false, 13);
+    live.compensation = 3;
+    require(answered.next(live) == converged, "until a later preview record answers");
 
     // A write that moves the exposure: the records after it are of the old one, or of a device that has not begun to move.
     for (int write = 0; write < 3; ++write) {
