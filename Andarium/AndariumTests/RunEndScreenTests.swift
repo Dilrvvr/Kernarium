@@ -19,8 +19,8 @@ struct RunEndScreenTests {
     }
 
     /// What the runtime's statuses say the start met: a status of its own for a full disk, a data disk that
-    /// could not be made, camera memory and a root image; the loader's 126 only before the kernel ran; and the
-    /// library's four statuses only before Android booted and with no stop asked for.
+    /// could not be made, camera memory, a root image and a damaged system; the loader's 126 only before the kernel
+    /// ran; and the library's four statuses only before Android booted and with no stop asked for.
     @Test func theRuntimesStatusesNameWhatTheStartMet() {
         let named: [(Int32, StartCause)] = [
             (Int32(KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_NO_SPACE), .noSpace),
@@ -38,9 +38,12 @@ struct RunEndScreenTests {
         for boot in [BootMilestone.kernelRunning, .androidStarting, .screenStarting, .ready] {
             #expect(ended(126, boot: boot).cause == nil, "126 at \(boot)")
         }
-        for status: Int32 in [-1, -2, -3, -4] {
+        let library: [(Int32, StartCause)] = [
+            (-1, .unexplained), (-2, .outOfMemory), (-3, .unsupportedSetup), (-4, .setupFailed),
+        ]
+        for (status, cause) in library {
             for boot in [BootMilestone.starting, .kernelRunning, .screenStarting] {
-                #expect(ended(status, boot: boot).cause == .unexplained, "\(status) at \(boot)")
+                #expect(ended(status, boot: boot).cause == cause, "\(status) at \(boot)")
                 #expect(ended(status, stoppedByUser: true, boot: boot).cause == nil, "\(status) stopped at \(boot)")
             }
             #expect(ended(status).cause == nil, "\(status) after Android booted")
@@ -102,7 +105,10 @@ struct RunEndScreenTests {
         // The same status before Android booted is a start that failed.
         let never = EndWords(ended(-2, boot: .kernelRunning), leastOfferedMiB: 1536)
         #expect(never.headline == "The virtual machine could not start")
-        #expect(never.advice == stopped.advice)
+        #expect(
+            never.advice
+                == "This device ran out of memory while starting. Close other apps, then close Andarium in the App Switcher and open it again."
+        )
     }
 
     /// A start that ended before the runtime ran the guest names no stop of a guest: whatever stopped it, the
@@ -140,11 +146,11 @@ struct RunEndScreenTests {
         let cases: [(RunEnd, String, String)] = [
             (
                 ended(126, boot: .starting), "The virtual machine could not start",
-                "This copy of Andarium couldn’t load what it needs. Reinstalling Andarium may help."
+                "This copy of Andarium couldn’t load what it needs. Installing Andarium again may help. Your virtual machine is erased if you delete Andarium first."
             ),
             (
                 ended(Int32(KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE)), "The virtual machine could not start",
-                "Its files couldn’t be prepared. Close Andarium in the App Switcher and reopen it, then restore a snapshot or erase the virtual machine."
+                "Its files couldn’t be prepared. Close Andarium in the App Switcher and open it again. If it happens again, restore a snapshot or erase the virtual machine."
             ),
             (
                 ended(Int32(KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_NO_SPACE)), "Not enough free space",
@@ -211,7 +217,7 @@ struct RunEndScreenTests {
             #expect(words.headline == "The virtual machine could not start", "\(entitlements) \(installation)")
             #expect(
                 words.advice
-                    == "This device couldn’t make enough memory room for the virtual machine. Closing other apps or reinstalling Andarium with its memory capabilities may help.",
+                    == "This device couldn’t make enough memory room for the virtual machine. Closing other apps or installing Andarium again with its memory capabilities may help. Your virtual machine is erased if you delete Andarium first.",
                 "\(entitlements) \(installation)")
             #expect(words.howToFix == offers, "\(entitlements) \(installation)")
         }
@@ -234,7 +240,7 @@ struct RunEndScreenTests {
         #expect(pal.headline == "Installed without Increased Memory Limit")
         #expect(
             pal.advice
-                == "The virtual machine couldn’t get enough memory to start. Update or reinstall Andarium from AltStore PAL."
+                == "The virtual machine couldn’t get enough memory to start. Update Andarium in AltStore PAL, or install it again. Your virtual machine is erased if you delete Andarium first."
         )
         #expect(!pal.howToFix)
     }

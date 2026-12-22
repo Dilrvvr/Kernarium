@@ -28,7 +28,7 @@ enum FailedStartPreview {
             model.alert = AppAlert(
                 title: String(localized: "Andarium is incomplete"),
                 message: String(
-                    localized: "This copy of Andarium is missing files it needs to start. Reinstall Andarium to fix it."
+                    localized: "This copy of Andarium is missing files it needs to start. Install Andarium again to fix it. Your virtual machine is erased if you delete Andarium first."
                 ))
         case "home-no-metal", "welcome-no-metal":
             model.host.runsGuestGraphics = false
@@ -46,7 +46,7 @@ enum FailedStartPreview {
                 model.startBlocked = true
             }
         case "failed-before-runtime":
-            // A start that ended before the runtime ran the guest: here, the display was not ready.
+            // A start that ended before the runtime ran the guest, with no cause named.
             model.fail(
                 RunEnd(result: -1, startFailure: "the display is not ready", beforeRuntime: true),
                 uptimeSeconds: nil)
@@ -65,6 +65,18 @@ enum FailedStartPreview {
             model.fail(RunEnd(result: -103, cause: .noSpace), uptimeSeconds: nil)
         case "failed-camera-memory":
             model.fail(RunEnd(result: -106, cause: .cameraMemory), uptimeSeconds: nil)
+        case "failed-out-of-memory":
+            model.fail(RunEnd(result: -2, cause: .outOfMemory), uptimeSeconds: 4)
+        case "failed-setup":
+            model.fail(RunEnd(result: -4, cause: .setupFailed), uptimeSeconds: 4)
+        case "failed-unsupported-setup":
+            model.fail(RunEnd(result: -3, cause: .unsupportedSetup), uptimeSeconds: 4)
+        case "failed-screen-not-ready":
+            model.fail(
+                RunEnd(
+                    result: -1, startFailure: "the display is not ready", beforeRuntime: true,
+                    cause: .screenNotReady),
+                uptimeSeconds: nil)
         case "failed-root-paused":
             model.fail(RunEnd(result: -100, restartedInALoop: true, rootPaused: true), uptimeSeconds: 12)
         case "failed-memory-minimum":

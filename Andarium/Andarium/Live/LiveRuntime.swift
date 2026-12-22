@@ -872,7 +872,7 @@ final class LiveRuntime: RuntimeDriver {
             jit: decision.jit, jitRecord: decision.record, jitChoice: decision.choice,
             translatedLibraries: Self.translatedLibrariesStart(of: model))
         guard let view, let geometry else {
-            end(startFailure: "the display is not ready")
+            end(startFailure: "the display is not ready", cause: .screenNotReady)
             return
         }
         launch(run, view: view, geometry: geometry, extras: extras)
@@ -2105,7 +2105,10 @@ final class LiveRuntime: RuntimeDriver {
         case 126 where boot == .starting: .damagedApp
         // The library's own statuses (UML_EMULATOR_INVALID_ARGUMENT to UML_EMULATOR_RUNTIME_ERROR of
         // uml/emulator.h, negated): before Android booted they are a start that failed.
-        case -4 ... -1 where boot != .ready && !stoppedByUser: .unexplained
+        case -2 where boot != .ready && !stoppedByUser: .outOfMemory
+        case -3 where boot != .ready && !stoppedByUser: .unsupportedSetup
+        case -4 where boot != .ready && !stoppedByUser: .setupFailed
+        case -1 where boot != .ready && !stoppedByUser: .unexplained
         default: nil
         }
     }

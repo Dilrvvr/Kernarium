@@ -1891,6 +1891,13 @@ final class AppModel {
         #endif
     }
 
+    /// Opens the Send feedback sheet, in a build that can send it (`offersSendFeedback`).
+    func openSendFeedback() {
+        #if FEEDBACK_MAIL
+        feedbackSheetOpen = true
+        #endif
+    }
+
     var guest: Guest? {
         get { lifecycle.guest }
         set {
@@ -3409,7 +3416,7 @@ final class AppModel {
         let cannotPrepare =
             switch end.cause {
             case .noSpace?, .unpreparedFiles?, .cameraMemory?, .damagedApp?: (bootRecord?.restarts ?? 0) == 0
-            case .rootImage?, .unexplained?, nil: false
+            case .rootImage?, .outOfMemory?, .setupFailed?, .unsupportedSetup?, .screenNotReady?, .unexplained?, nil: false
             }
         // The boot that was told Android's shape is over: nothing it told stands. It counts as not completed for the
         // next start (`edgesBootMarker`), unless the guest never ran it: the host would not give its memory, or the

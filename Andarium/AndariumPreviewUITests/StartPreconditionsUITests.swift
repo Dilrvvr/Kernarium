@@ -41,7 +41,7 @@ final class StartPreconditionsUITests: XCTestCase {
         XCTAssertTrue(alert.waitForExistence(timeout: 20), "the launch's alert")
         XCTAssertTrue(
             alert.staticTexts[
-                "This copy of Andarium is missing files it needs to start. Reinstall Andarium to fix it."
+                "This copy of Andarium is missing files it needs to start. Install Andarium again to fix it. Your virtual machine is erased if you delete Andarium first."
             ].exists)
         alert.buttons["OK"].tap()
         let start = app.buttons["Start"]

@@ -45,7 +45,7 @@ final class LaunchProblemTests {
     // MARK: C02: no system
 
     private static let missingFiles =
-        "This copy of Andarium is missing files it needs to start. Reinstall Andarium to fix it."
+        "This copy of Andarium is missing files it needs to start. Install Andarium again to fix it. Your virtual machine is erased if you delete Andarium first."
 
     @Test func aCopyWithNoSystemFolderSaysItIsMissingFilesAndOffersNoStart() throws {
         let (entry, _) = try launch()

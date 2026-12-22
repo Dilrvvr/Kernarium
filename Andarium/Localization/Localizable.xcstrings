@@ -12304,6 +12304,9 @@
         }
       }
     },
+    "Android couldn’t get ready to start. Close Andarium in the App Switcher and open it again." : {
+
+    },
     "Android did not power off." : {
       "localizations" : {
         "ar" : {
@@ -32094,6 +32097,9 @@
         }
       }
     },
+    "Install Andarium again to start a virtual machine. Your virtual machine is erased if you delete Andarium first." : {
+
+    },
     "Install anyway" : {
       "localizations" : {
         "ar" : {
@@ -33771,7 +33777,7 @@
         }
       }
     },
-    "Its files couldn’t be prepared. Close Andarium in the App Switcher and reopen it, then restore a snapshot or erase the virtual machine." : {
+    "Its files couldn’t be prepared. Close Andarium in the App Switcher and open it again. If it happens again, restore a snapshot or erase the virtual machine." : {
 
     },
     "Its storage isn’t ready yet. The files appear here in a moment." : {
@@ -64057,6 +64063,9 @@
         }
       }
     },
+    "The screen wasn’t ready in time. Close Andarium in the App Switcher and open it again." : {
+
+    },
     "The size beside a snapshot is what deleting it frees. Shared old data makes the total larger than the sum." : {
       "localizations" : {
         "ar" : {
@@ -68463,10 +68472,10 @@
         }
       }
     },
-    "This copy of Andarium couldn’t load what it needs. Reinstalling Andarium may help." : {
+    "This copy of Andarium couldn’t load what it needs. Installing Andarium again may help. Your virtual machine is erased if you delete Andarium first." : {
 
     },
-    "This copy of Andarium is missing files it needs to start. Reinstall Andarium to fix it." : {
+    "This copy of Andarium is missing files it needs to start. Install Andarium again to fix it. Your virtual machine is erased if you delete Andarium first." : {
 
     },
     "This device couldn’t give it %@ of memory. Close Andarium in the App Switcher and reopen it, then lower the memory with Edit under Virtual machine." : {
@@ -68560,7 +68569,7 @@
     "This device couldn’t give it enough memory. Closing other apps, or reopening Andarium and choosing fewer processors or turning off Camera, may help." : {
 
     },
-    "This device couldn’t make enough memory room for the virtual machine. Closing other apps or reinstalling Andarium with its memory capabilities may help." : {
+    "This device couldn’t make enough memory room for the virtual machine. Closing other apps or installing Andarium again with its memory capabilities may help. Your virtual machine is erased if you delete Andarium first." : {
 
     },
     "This device gets hotter, the battery drains faster, and iOS may close Andarium." : {
@@ -69183,6 +69192,9 @@
         }
       }
     },
+    "This device ran out of memory while starting. Close other apps, then close Andarium in the App Switcher and open it again." : {
+
+    },
     "This isn’t an Android app that Andarium can open." : {
       "localizations" : {
         "ar" : {
@@ -69535,6 +69547,9 @@
           }
         }
       }
+    },
+    "This version of Andarium can’t run the virtual machine with its current setup. Update Andarium, or install it again. Your virtual machine is erased if you delete Andarium first." : {
+
     },
     "This works only while the virtual machine is stopped." : {
       "localizations" : {

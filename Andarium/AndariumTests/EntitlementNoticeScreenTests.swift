@@ -189,7 +189,7 @@ struct EntitlementNoticeScreenTests {
         (Installation.hosted, "The app running Andarium lacks this capability, so Android gets less memory.", true),
         (
             .altStorePAL,
-            "Android may get less memory or fail to start. Update or reinstall Andarium from AltStore PAL.", false
+            "Android may get less memory or fail to start. Update Andarium in AltStore PAL.", false
         ),
     ])
     func homesCardFollowsTheInstallation(installation: Installation, words: String, offers: Bool) async throws {

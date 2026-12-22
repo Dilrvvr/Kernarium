@@ -1335,6 +1335,9 @@
         }
       }
     },
+    "Andarium stopped on an error of its own while Android was running. Sending feedback helps fix it." : {
+      "comment" : "Home's card after Andarium itself crashed while Android was running, above its Send feedback button."
+    },
     "Andarium stopped unexpectedly" : {
       "comment" : "Title of Home's card after Andarium ended while Android was running, with no known cause.",
       "localizations" : {
@@ -1956,7 +1959,7 @@
         }
       }
     },
-    "Android may get less memory or fail to start. Update or reinstall Andarium from AltStore PAL." : {
+    "Android may get less memory or fail to start. Update Andarium in AltStore PAL." : {
 
     },
     "Android needs %@ free and has %@. Free some up in Android, or add storage with Resize." : {
@@ -6977,7 +6980,7 @@
         }
       }
     },
-    "The virtual machine couldn’t get enough memory to start. Update or reinstall Andarium from AltStore PAL." : {
+    "The virtual machine couldn’t get enough memory to start. Update Andarium in AltStore PAL, or install it again. Your virtual machine is erased if you delete Andarium first." : {
 
     },
     "the virtual machine kept restarting" : {

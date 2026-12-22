@@ -20,6 +20,15 @@ public enum StartCause: Equatable, Sendable {
     /// The release's root boot image is missing or damaged, which only a start
     /// with Root reads.
     case rootImage
+    /// The device ran out of memory while starting, other than for the guest's
+    /// own memory.
+    case outOfMemory
+    /// The virtual machine's setup for this boot failed.
+    case setupFailed
+    /// The engine does not take the setup this start asked for.
+    case unsupportedSetup
+    /// There was no display to start on.
+    case screenNotReady
     /// The run failed before Android booted and nothing says why.
     case unexplained
 }
@@ -38,6 +47,10 @@ public enum EndCard: Equatable, Sendable {
     case unpreparedFiles
     case noSpace
     case cameraMemory
+    case outOfMemory
+    case setupFailed
+    case unsupportedSetup
+    case screenNotReady
     /// A start with Root failed, and Root is paused for the next start.
     case rootPaused
     /// Android kept restarting.
@@ -70,6 +83,10 @@ public enum EndCard: Equatable, Sendable {
         case .unpreparedFiles: self = .unpreparedFiles
         case .cameraMemory: self = .cameraMemory
         case .rootImage: self = end.rootPaused ? .rootPaused : .couldNotStart
+        case .outOfMemory: self = end.rootPaused ? .rootPaused : .outOfMemory
+        case .setupFailed: self = end.rootPaused ? .rootPaused : .setupFailed
+        case .unsupportedSetup: self = end.rootPaused ? .rootPaused : .unsupportedSetup
+        case .screenNotReady: self = end.rootPaused ? .rootPaused : .screenNotReady
         case .unexplained, nil:
             if end.rootPaused {
                 self = .rootPaused

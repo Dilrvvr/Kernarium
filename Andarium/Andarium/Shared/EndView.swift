@@ -133,7 +133,7 @@ struct EndWords: Equatable {
             headline = couldNotStart
             advice = String(
                 localized:
-                    "This device couldn’t make enough memory room for the virtual machine. Closing other apps or reinstalling Andarium with its memory capabilities may help."
+                    "This device couldn’t make enough memory room for the virtual machine. Closing other apps or installing Andarium again with its memory capabilities may help. Your virtual machine is erased if you delete Andarium first."
             )
         case .memoryRefused(let refusedMiB):
             headline = couldNotStart
@@ -150,12 +150,14 @@ struct EndWords: Equatable {
         case .damagedApp:
             headline = couldNotStart
             advice = String(
-                localized: "This copy of Andarium couldn’t load what it needs. Reinstalling Andarium may help.")
+                localized:
+                    "This copy of Andarium couldn’t load what it needs. Installing Andarium again may help. Your virtual machine is erased if you delete Andarium first."
+            )
         case .unpreparedFiles:
             headline = couldNotStart
             advice = String(
                 localized:
-                    "Its files couldn’t be prepared. Close Andarium in the App Switcher and reopen it, then restore a snapshot or erase the virtual machine."
+                    "Its files couldn’t be prepared. Close Andarium in the App Switcher and open it again. If it happens again, restore a snapshot or erase the virtual machine."
             )
         case .noSpace:
             headline = String(localized: "Not enough free space")
@@ -169,6 +171,27 @@ struct EndWords: Equatable {
                 localized:
                     "Camera and the virtual machine need more graphics memory than this device allows. Close Andarium in the App Switcher, reopen it and turn off Camera in Capabilities or lower memory with Edit under Virtual machine."
             )
+        case .outOfMemory:
+            headline = couldNotStart
+            advice = String(
+                localized:
+                    "This device ran out of memory while starting. Close other apps, then close Andarium in the App Switcher and open it again."
+            )
+        case .setupFailed:
+            headline = couldNotStart
+            advice = String(
+                localized:
+                    "Android couldn’t get ready to start. Close Andarium in the App Switcher and open it again.")
+        case .unsupportedSetup:
+            headline = couldNotStart
+            advice = String(
+                localized:
+                    "This version of Andarium can’t run the virtual machine with its current setup. Update Andarium, or install it again. Your virtual machine is erased if you delete Andarium first."
+            )
+        case .screenNotReady:
+            headline = couldNotStart
+            advice = String(
+                localized: "The screen wasn’t ready in time. Close Andarium in the App Switcher and open it again.")
         case .rootPaused:
             headline = couldNotStart
             advice = String(

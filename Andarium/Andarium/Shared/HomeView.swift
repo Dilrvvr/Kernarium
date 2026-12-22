@@ -410,9 +410,16 @@ struct HomeView: View {
                     onClose: { withAnimation { model.notice = nil } }
                 )
             case .sessionEnded(let ended):
+                let asking = model.offersSendFeedback ? ended.textAskingForFeedback : nil
                 NoticeCard(
                     symbol: "exclamationmark.triangle.fill", color: .orange,
-                    title: ended.title, text: ended.text,
+                    title: ended.title, text: asking ?? ended.text,
+                    action: asking.map { _ in
+                        NoticeAction(
+                            label: String(localized: "Send feedback", table: "Feedback"),
+                            identifier: "home-crash-send-feedback",
+                            perform: { model.openSendFeedback() })
+                    },
                     onClose: { withAnimation { model.notice = nil } }
                 )
             }
@@ -444,6 +451,17 @@ struct HomeView: View {
                 .accessibilitySortPriority(-2)
             }
             StartButton()
+            // Why Start is off: the alert at launch says it once, this stays.
+            if model.carriesNoSystem {
+                Text(
+                    "Install Andarium again to start a virtual machine. Your virtual machine is erased if you delete Andarium first."
+                )
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("home-start-blocked")
+            }
         }
         .frame(maxWidth: wide ? 520 : .infinity)
         .padding(.horizontal, 16)

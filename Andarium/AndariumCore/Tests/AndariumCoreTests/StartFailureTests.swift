@@ -31,12 +31,22 @@ struct StartFailureTests {
         (.noSpace, .noSpace),
         (.unpreparedFiles, .unpreparedFiles),
         (.cameraMemory, .cameraMemory),
+        (.outOfMemory, .outOfMemory),
+        (.setupFailed, .setupFailed),
+        (.unsupportedSetup, .unsupportedSetup),
+        (.screenNotReady, .screenNotReady),
         (.unexplained, .couldNotStart),
     ])
     func eachCauseHasItsCard(cause: StartCause, card: EndCard) {
         #expect(Self.card(RunEnd(result: -1, cause: cause)) == card)
         // A start that ended before the runtime ran keeps the card of what it met.
         #expect(Self.card(RunEnd(result: -1, startFailure: "why", beforeRuntime: true, cause: cause)) == card)
+    }
+
+    /// A start with Root that paused it says so, whatever else it met.
+    @Test(arguments: [StartCause.outOfMemory, .setupFailed, .unsupportedSetup, .screenNotReady])
+    func aPausedRootComesBeforeTheWordsOfTheCause(cause: StartCause) {
+        #expect(Self.card(RunEnd(result: -4, cause: cause, rootPaused: true)) == .rootPaused)
     }
 
     @Test func aStartThatEndedBeforeTheRuntimeWithNoCauseCouldNotStart() {
@@ -110,7 +120,8 @@ struct StartFailureTests {
         #expect(!EndCard.noMemoryRoom(offersHowToFix: false).offersHowToFix(installation: .standalone))
         for card in [
             EndCard.memoryRefused(miB: 1), .memoryRefusedAtMinimum, .damagedApp, .unpreparedFiles, .noSpace,
-            .cameraMemory, .rootPaused, .restartLoop, .couldNotStart, .stoppedByUser, .stoppedUnexpectedly,
+            .cameraMemory, .outOfMemory, .setupFailed, .unsupportedSetup, .screenNotReady, .rootPaused, .restartLoop,
+            .couldNotStart, .stoppedByUser, .stoppedUnexpectedly,
         ] {
             #expect(!card.offersHowToFix(installation: .standalone), "\(card)")
         }
@@ -133,7 +144,7 @@ struct StartFailureTests {
         for notice in [iml, eva] {
             #expect(
                 notice.text(installation: .altStorePAL)
-                    == "Android may get less memory or fail to start. Update or reinstall Andarium from AltStore PAL.")
+                    == "Android may get less memory or fail to start. Update Andarium in AltStore PAL.")
             #expect(
                 notice.refusalText(refusedMiB: 2560, canLowerMemory: false, installation: .hosted)
                     == "The app running Andarium lacks this capability, so the virtual machine couldn’t start. See How to fix to install Andarium on its own or sign the host app with it."
@@ -145,7 +156,7 @@ struct StartFailureTests {
             for canLower in [false, true] {
                 #expect(
                     notice.refusalText(refusedMiB: 2560, canLowerMemory: canLower, installation: .altStorePAL)
-                        == "The virtual machine couldn’t get enough memory to start. Update or reinstall Andarium from AltStore PAL."
+                        == "The virtual machine couldn’t get enough memory to start. Update Andarium in AltStore PAL, or install it again. Your virtual machine is erased if you delete Andarium first."
                 )
             }
         }

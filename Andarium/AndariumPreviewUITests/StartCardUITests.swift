@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import XCTest
 
-/// The cards of a start that did not happen, K01 to K14, in the Simulator preview, light and dark: the words,
+/// The cards of a start that did not happen, K01 to K14 and P2 to P5, in the Simulator preview, light and dark: the words,
 /// the buttons and what they do, the order VoiceOver reads them in (which is the order they are laid out in),
 /// and a picture of each, kept with the result. `-screen` names a screen of `AppEntry`, `-entitlements` what the
 /// installation was signed without and `-installation` how Andarium was installed.
@@ -31,15 +31,15 @@ final class StartCardUITests: XCTestCase {
     private static let couldNotStart = "The virtual machine could not start"
     private static let again = "To start it again, close Andarium in the App Switcher and open it again."
     private static let noRoom =
-        "This device couldn’t make enough memory room for the virtual machine. Closing other apps or reinstalling Andarium with its memory capabilities may help."
-    private static let damaged = "This copy of Andarium couldn’t load what it needs. Reinstalling Andarium may help."
+        "This device couldn’t make enough memory room for the virtual machine. Closing other apps or installing Andarium again with its memory capabilities may help. Your virtual machine is erased if you delete Andarium first."
+    private static let damaged = "This copy of Andarium couldn’t load what it needs. Installing Andarium again may help. Your virtual machine is erased if you delete Andarium first."
 
     private static let pages: [Page] = [
         Page(card: "K02", screen: "failed-damaged-app", headline: couldNotStart, advice: damaged),
         Page(
             card: "K04", screen: "failed-files", headline: couldNotStart,
             advice:
-                "Its files couldn’t be prepared. Close Andarium in the App Switcher and reopen it, then restore a snapshot or erase the virtual machine."
+                "Its files couldn’t be prepared. Close Andarium in the App Switcher and open it again. If it happens again, restore a snapshot or erase the virtual machine."
         ),
         Page(
             card: "K06", screen: "failed-no-space", headline: "Not enough free space",
@@ -56,7 +56,7 @@ final class StartCardUITests: XCTestCase {
             card: "K08", screen: "failed-memory", arguments: ["-entitlements", "iml", "-installation", "pal"],
             headline: "Installed without Increased Memory Limit",
             advice:
-                "The virtual machine couldn’t get enough memory to start. Update or reinstall Andarium from AltStore PAL."
+                "The virtual machine couldn’t get enough memory to start. Update Andarium in AltStore PAL, or install it again. Your virtual machine is erased if you delete Andarium first."
         ),
         Page(
             card: "K09", screen: "failed-no-room", arguments: ["-entitlements", "none"], headline: couldNotStart,
@@ -86,6 +86,22 @@ final class StartCardUITests: XCTestCase {
         ),
         Page(card: "K14", screen: "failed-before-runtime", headline: couldNotStart, advice: again),
         Page(
+            card: "P2", screen: "failed-out-of-memory", headline: couldNotStart,
+            advice:
+                "This device ran out of memory while starting. Close other apps, then close Andarium in the App Switcher and open it again."
+        ),
+        Page(
+            card: "P3", screen: "failed-setup", headline: couldNotStart,
+            advice: "Android couldn’t get ready to start. Close Andarium in the App Switcher and open it again."),
+        Page(
+            card: "P4", screen: "failed-unsupported-setup", headline: couldNotStart,
+            advice:
+                "This version of Andarium can’t run the virtual machine with its current setup. Update Andarium, or install it again. Your virtual machine is erased if you delete Andarium first."
+        ),
+        Page(
+            card: "P5", screen: "failed-screen-not-ready", headline: couldNotStart,
+            advice: "The screen wasn’t ready in time. Close Andarium in the App Switcher and open it again."),
+        Page(
             card: "sideload", screen: "failed-memory", arguments: ["-entitlements", "iml"],
             headline: "Installed without Increased Memory Limit",
             advice: "See How to fix to install Andarium again with this capability.", howToFix: true),
@@ -94,7 +110,7 @@ final class StartCardUITests: XCTestCase {
     private static let dialogs: [Dialog] = [
         Dialog(
             card: "K01", screen: "home-no-system", title: "Andarium is incomplete",
-            message: "This copy of Andarium is missing files it needs to start. Reinstall Andarium to fix it.",
+            message: "This copy of Andarium is missing files it needs to start. Install Andarium again to fix it. Your virtual machine is erased if you delete Andarium first.",
             buttons: ["OK"]),
         Dialog(
             card: "K03", screen: "welcome-unreadable-settings", title: "Virtual machine settings can’t be read",
@@ -235,7 +251,7 @@ final class StartCardUITests: XCTestCase {
             ),
             (
                 "K08-home", "pal",
-                "Android may get less memory or fail to start. Update or reinstall Andarium from AltStore PAL.", false
+                "Android may get less memory or fail to start. Update Andarium in AltStore PAL.", false
             ),
         ]
         for appearance in Self.appearances {

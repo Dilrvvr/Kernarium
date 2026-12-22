@@ -62,6 +62,14 @@ struct StartFailureScreensTests {
     private static let stopped = "The virtual machine stopped unexpectedly"
     private static let couldNotStart = "The virtual machine could not start"
     private static let again = "To start it again, close Andarium in the App Switcher and open it again."
+    private static let outOfMemory =
+        "This device ran out of memory while starting. Close other apps, then close Andarium in the App Switcher and open it again."
+    private static let setupFailed =
+        "Android couldn’t get ready to start. Close Andarium in the App Switcher and open it again."
+    private static let unsupportedSetup =
+        "This version of Andarium can’t run the virtual machine with its current setup. Update Andarium, or install it again. Your virtual machine is erased if you delete Andarium first."
+    private static let screenNotReady =
+        "The screen wasn’t ready in time. Close Andarium in the App Switcher and open it again."
 
     // MARK: How the app was installed
 
@@ -78,16 +86,16 @@ struct StartFailureScreensTests {
     // MARK: A status the runtime returned
 
     /// The library's own statuses (C11 out of memory, C16 and C17 disk, release or GPU pool, C18 per-boot setup,
-    /// C19 engine or translated libraries) are a start that failed until Android booted and a guest that stopped
-    /// after it. The loader's status (C20) before the kernel ran is a damaged copy, and a kernel that returned
+    /// C19 engine or translated libraries) are a start that failed until Android booted, each with its own words
+    /// but C16 and C17, and a guest that stopped after it. The loader's status (C20) before the kernel ran is a damaged copy, and a kernel that returned
     /// (C21) or a signal is a guest that stopped. The report names the status in every row.
     @Test func theRuntimesStatusesSayWhetherAndroidEverStarted() {
-        let damaged = "This copy of Andarium couldn’t load what it needs. Reinstalling Andarium may help."
+        let damaged = "This copy of Andarium couldn’t load what it needs. Installing Andarium again may help. Your virtual machine is erased if you delete Andarium first."
         for (cause, status, boot, headline, advice): (String, Int32, BootMilestone, String, String) in [
-            ("C11", -2, .kernelRunning, Self.couldNotStart, Self.again),
+            ("C11", -2, .kernelRunning, Self.couldNotStart, Self.outOfMemory),
             ("C16/C17", -1, .starting, Self.couldNotStart, Self.again),
-            ("C19", -3, .starting, Self.couldNotStart, Self.again),
-            ("C18", -4, .androidStarting, Self.couldNotStart, Self.again),
+            ("C19", -3, .starting, Self.couldNotStart, Self.unsupportedSetup),
+            ("C18", -4, .androidStarting, Self.couldNotStart, Self.setupFailed),
             ("C11 later", -2, .ready, Self.stopped, Self.again),
             ("C20", 126, .starting, Self.couldNotStart, damaged),
             ("C20 later", 126, .ready, Self.stopped, Self.again),
@@ -127,13 +135,13 @@ struct StartFailureScreensTests {
                 result: -1, startFailure: MemoryRefusal.reason(memoryMiB: mib, ceilingMiB: 0),
                 memoryRefusedMiB: mib, beforeRuntime: true)
         }
-        let damaged = "This copy of Andarium couldn’t load what it needs. Reinstalling Andarium may help."
+        let damaged = "This copy of Andarium couldn’t load what it needs. Installing Andarium again may help. Your virtual machine is erased if you delete Andarium first."
         let files =
-            "Its files couldn’t be prepared. Close Andarium in the App Switcher and reopen it, then restore a snapshot or erase the virtual machine."
+            "Its files couldn’t be prepared. Close Andarium in the App Switcher and open it again. If it happens again, restore a snapshot or erase the virtual machine."
         let space =
             "Free up space in Settings › General › iPhone Storage, then close Andarium in the App Switcher and open it again."
         let noRoom =
-            "This device couldn’t make enough memory room for the virtual machine. Closing other apps or reinstalling Andarium with its memory capabilities may help."
+            "This device couldn’t make enough memory room for the virtual machine. Closing other apps or installing Andarium again with its memory capabilities may help. Your virtual machine is erased if you delete Andarium first."
         let atLeast =
             "This device couldn’t give it enough memory. Closing other apps, or reopening Andarium and choosing fewer processors or turning off Camera, may help."
         let camera =
@@ -191,10 +199,13 @@ struct StartFailureScreensTests {
             Row(
                 card: "K13", end: runtime(Int32(KERNARIUM_RUNTIME_RESULT_RESTART_LOOP)),
                 headline: "The virtual machine kept restarting", advice: loop),
-            Row(card: "K14", end: runtime(-4), headline: Self.couldNotStart, advice: Self.again),
+            Row(card: "K14", end: runtime(-1), headline: Self.couldNotStart, advice: Self.again),
+            Row(card: "C11", end: runtime(-2), headline: Self.couldNotStart, advice: Self.outOfMemory),
+            Row(card: "C18", end: runtime(-4), headline: Self.couldNotStart, advice: Self.setupFailed),
+            Row(card: "C19", end: runtime(-3), headline: Self.couldNotStart, advice: Self.unsupportedSetup),
             Row(
-                card: "K14 display", end: host("the display is not ready"), headline: Self.couldNotStart,
-                advice: Self.again),
+                card: "C14", end: host("the display is not ready", cause: .screenNotReady),
+                headline: Self.couldNotStart, advice: Self.screenNotReady),
             Row(
                 card: "sideload", end: refused(2560), headline: "Installed without Increased Memory Limit",
                 advice: "The virtual machine couldn’t get 2.5 GiB of memory.", howToFix: true, entitlements: unsigned),
@@ -203,7 +214,7 @@ struct StartFailureScreensTests {
                 advice: "inside this host app", howToFix: true, entitlements: unsigned, installation: .hosted),
             Row(
                 card: "K08", end: refused(2560), headline: "Installed without Increased Memory Limit",
-                advice: "Update or reinstall Andarium from AltStore PAL.", entitlements: unsigned,
+                advice: "Update Andarium in AltStore PAL, or install it again.", entitlements: unsigned,
                 installation: .altStorePAL),
         ]
         for row in rows {
@@ -244,7 +255,7 @@ struct StartFailureScreensTests {
                 "C13", "the disk could not be prepared: The file couldn’t be saved.", nil, .unpreparedFiles,
                 "Its files couldn’t be prepared."
             ),
-            ("C14", "the display is not ready", nil, nil, Self.again),
+            ("C14", "the display is not ready", nil, .screenNotReady, Self.screenNotReady),
             ("C15", "the runtime could not be loaded", nil, .damagedApp, "couldn’t load what it needs"),
             (
                 "C09", MemoryRefusal.reason(memoryMiB: 2560, ceilingMiB: 2048), 2560, nil,
@@ -283,6 +294,60 @@ struct StartFailureScreensTests {
         #expect(!model.runEnd.restartedInALoop)
         #expect(model.runEnd.beforeRuntime)
     }
+
+    // MARK: Home where a copy cannot start, and after Andarium crashed
+
+    /// A copy with no system says under its switched-off Start what to do; a copy with its system says nothing.
+    @Test(arguments: [true, false])
+    func homeSaysWhyStartIsOffForACopyWithNoSystem(carriesNoSystem: Bool) async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let (model, _) = model()
+        model.carriesNoSystem = carriesNoSystem
+        let controller = home(model, in: lease)
+        let start = await eventually { ScreenTree.button(labelled: "Start", in: controller.view) }
+        #expect(start != nil, "Home is up: is application accessibility on in this Simulator?")
+        #expect(start?.accessibilityTraits.contains(.notEnabled) == carriesNoSystem)
+        let why = element(
+            containing:
+                "Install Andarium again to start a virtual machine. Your virtual machine is erased if you delete Andarium first.",
+            in: controller.view)
+        #expect((why != nil) == carriesNoSystem)
+    }
+
+    #if FEEDBACK_MAIL
+    /// The card after Andarium's own crash asks for feedback where the build can send it, with a button that opens
+    /// the sheet, and only says what happened where it cannot.
+    @Test(arguments: [true, false])
+    func theCrashCardAsksForFeedbackWhereItCanBeSent(receiver: Bool) async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let (model, _) = model()
+        model.feedbackServices.address = { receiver ? "feedback@example.com" : nil }
+        var slot = "uml-session 9\nmemory at 1\n"
+        slot += String(repeating: " ", count: 255 - slot.utf8.count) + "\n"
+        let crashed = try #require(SessionRecord(text: slot + "state ended\nend host-fault\nstatus 11\npid 9\n"))
+        model.notice = .sessionEnded(try #require(crashed.notice(endedOutOfForeground: false)))
+        let controller = home(model, in: lease)
+        let what = "Andarium stopped on an error of its own while Android was running."
+        let card = await eventually { element(containing: what, in: controller.view) }
+        #expect(card != nil, "Home's card: is application accessibility on in this Simulator?")
+        #expect((element(containing: "Sending feedback helps fix it.", in: controller.view) != nil) == receiver)
+        // The card's words and its button are one element: from iOS 27 the button's words are in its label, and
+        // before that the button is a custom action of it.
+        let action = card.flatMap { ScreenTree.actionNamed("Send feedback", of: $0) }
+        let label = element(containing: "Send feedback", in: controller.view)
+        #expect((action != nil || label != nil) == receiver)
+        if receiver {
+            if let action {
+                #expect(action.actionHandler?(action) == true)
+            } else {
+                #expect(label?.accessibilityActivate() == true)
+            }
+            #expect(await eventually { model.feedbackSheetOpen ? true : nil } == true)
+        }
+    }
+    #endif
 
     // MARK: A chip without Metal 4
 

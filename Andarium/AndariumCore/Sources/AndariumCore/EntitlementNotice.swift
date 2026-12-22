@@ -46,7 +46,7 @@ extension EntitlementNotice {
         case .altStorePAL:
             String(
                 localized:
-                    "Android may get less memory or fail to start. Update or reinstall Andarium from AltStore PAL.",
+                    "Android may get less memory or fail to start. Update Andarium in AltStore PAL.",
                 bundle: .module)
         }
     }
@@ -118,7 +118,7 @@ extension EntitlementNotice {
         case .altStorePAL:
             String(
                 localized:
-                    "The virtual machine couldn’t get enough memory to start. Update or reinstall Andarium from AltStore PAL.",
+                    "The virtual machine couldn’t get enough memory to start. Update Andarium in AltStore PAL, or install it again. Your virtual machine is erased if you delete Andarium first.",
                 bundle: .module)
         }
     }

@@ -508,7 +508,7 @@ struct AppEntry {
 
     /// The text of the alert at launch for a copy with no system it can use.
     private static var missingFilesText: String {
-        String(localized: "This copy of Andarium is missing files it needs to start. Reinstall Andarium to fix it.")
+        String(localized: "This copy of Andarium is missing files it needs to start. Install Andarium again to fix it. Your virtual machine is erased if you delete Andarium first.")
     }
 
     /// The model of a UI test's launch of the hardware keyboard and mouse
