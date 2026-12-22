@@ -170,16 +170,19 @@ extension ClipboardHost {
     }
 
     /// The counts whose copy is not offered: the run's baseline, the one last offered and the one the host itself
-    /// wrote. Nil before the run's first look, which is for the count alone.
+    /// wrote. Nil until the run's first look is over, which is for the count alone.
     public var settledCounts: Set<Int>? {
-        guard offerBaseline != nil || Self.offersACopyFromBeforeTheRun else { return nil }
+        guard firstLookOver || Self.offersACopyFromBeforeTheRun else { return nil }
         return Set([offerBaseline, lastOffered, ownWriteCount].compactMap(\.self))
     }
 
-    /// The application looked at the pasteboard and found `count`: the run's first look gives the offer's baseline.
-    public func lookedAtPasteboard(count: Int) {
+    /// The application looked at the pasteboard. The `count` that the run's first look found is the offer's baseline.
+    /// Nil says that it cannot be one, because a copy may have been made while the look waited: the text that is there
+    /// is offered then, also when it is older than the run, since a copy that is never offered is the worse mistake.
+    public func lookedAtPasteboard(count: Int?) {
         turn {
-            guard capability, offerBaseline == nil, !Self.offersACopyFromBeforeTheRun else { return }
+            guard capability, !firstLookOver, !Self.offersACopyFromBeforeTheRun else { return }
+            firstLookOver = true
             offerBaseline = count
         }
     }

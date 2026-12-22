@@ -58,12 +58,18 @@ struct ClipboardHostOneWayTests {
         if !receives { #expect(kit.env.clears == 0) }
     }
 
-    @Test func aRunFromStartToRestartReadsNothingOfThePasteboard() {
+    /// A one-way run that is Live and has not looked at the pasteboard yet: `ClipboardRig.boot` looks.
+    private func beforeTheFirstLook() -> ClipboardKit {
         let kit = ClipboardKit(receivesAndroidCopies: false, up: false)
         kit.host.guestWillStart()
         kit.host.guestDidBoot()
         kit.rig.activate()
         kit.rig.connect()
+        return kit
+    }
+
+    @Test func aRunFromStartToRestartReadsNothingOfThePasteboard() {
+        let kit = beforeTheFirstLook()
         #expect(kit.host.controlAvailable)
         kit.host.willResignActive()
         kit.host.didBecomeActive()
@@ -86,6 +92,42 @@ struct ClipboardHostOneWayTests {
         #expect(kit.host.pasteOfferDue(count: first + 2, hasStrings: true))
         kit.host.lookedAtPasteboard(count: first + 3)
         #expect(kit.host.settledCounts == [first, first + 2], "a later look moves no baseline")
+    }
+
+    @Test func nothingIsOfferedBeforeTheFirstLookIsOver() {
+        let kit = beforeTheFirstLook()
+        #expect(kit.host.controlAvailable && kit.host.settledCounts == nil)
+        #expect(!kit.host.pasteOfferDue(count: 100, hasStrings: true))
+    }
+
+    /// The look waited, and a copy may have been made meanwhile: what is there is offered, once.
+    @Test func aFirstLookThatGivesNoBaselineSettlesNothing() {
+        let kit = beforeTheFirstLook()
+        kit.host.lookedAtPasteboard(count: nil)
+        #expect(kit.host.settledCounts == [])
+        kit.host.lookedAtPasteboard(count: 101)
+        #expect(kit.host.settledCounts == [], "a later look gives no baseline")
+        #expect(kit.host.pasteOfferDue(count: 101, hasStrings: true))
+        #expect(!kit.host.pasteOfferDue(count: 101, hasStrings: true))
+    }
+
+    /// From the start of a run to the text on Android's clipboard: the look is the application's, and the text comes
+    /// from the Paste control's providers.
+    @Test func aWholeOfferReadsNothingOfThePasteboard() {
+        let kit = beforeTheFirstLook()
+        kit.host.lookedAtPasteboard(count: 100)
+        kit.env.copyElsewhere("on the device")
+        kit.host.lookedAtPasteboard(count: 101)
+        #expect(kit.host.pasteOfferDue(count: 101, hasStrings: true))
+        #expect(kit.env.metadataReads == 0 && kit.env.contentReads == 0, "before the tap")
+        let tap = kit.host.pasteControlActivated()
+        #expect(kit.env.metadataReads == 0 && kit.env.contentReads == 0, "at the tap")
+        kit.host.pasteControlLoaded(tapNo: tap ?? 0, body: ClipboardFrame.Body(plain: "on the device"))
+        kit.rig.pump()
+        kit.rig.wait(600)
+        #expect(kit.env.confirmations == 1 && kit.guest.appliedSets.map(\.plain) == ["on the device"])
+        #expect(!kit.host.pasteOfferDue(count: 101, hasStrings: true))
+        #expect(kit.env.metadataReads == 0 && kit.env.contentReads == 0, "after it")
     }
 
     @Test(arguments: [false, true])

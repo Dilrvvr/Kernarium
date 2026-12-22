@@ -212,6 +212,8 @@ public final class ClipboardHost {
     var lastWriteTime: Int64?
     /// The count that the run's first look at the pasteboard found: the copy a run began with is not offered.
     var offerBaseline: Int?
+    /// That look is over, with a baseline or without one.
+    var firstLookOver = false
     /// The count of the copy last offered to the Paste control: a copy is offered once.
     var lastOffered: Int?
 

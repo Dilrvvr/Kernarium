@@ -98,15 +98,29 @@ final class SystemPasteboard: ClipboardPasteboard {
 
 /// What a look at the pasteboard for the offer found: metadata only.
 nonisolated struct PasteboardLook: Equatable, Sendable {
+    /// Nobody copies anything within this time of asking for a run's first look, wherever the copy is made.
+    static let promptness = Duration.seconds(1)
+
     var count: Int
     /// Whether it holds text; false without asking for a count that is settled (`ClipboardHost.settledCounts`).
     var hasStrings: Bool
+    /// The count came within `promptness` of being asked for.
+    var prompt: Bool
 
-    /// Asks the pasteboard: this waits for as long as the system's pasteboard service does not answer.
-    static func take(at pasteboard: any ClipboardPasteboard, settled: Set<Int>?) -> PasteboardLook {
+    /// Asks the pasteboard: this waits for as long as the system's pasteboard service does not answer. Nil when the
+    /// look is no longer `wanted` at its turn, and when the pasteboard changed between the count and the kind.
+    static func take(
+        at pasteboard: any ClipboardPasteboard, settled: Set<Int>?, asked: ContinuousClock.Instant,
+        wanted: () -> Bool
+    ) -> PasteboardLook? {
+        guard wanted() else { return nil }
         let count = pasteboard.changeCount
-        let open = settled.map { !$0.contains(count) } ?? false
-        return PasteboardLook(count: count, hasStrings: open && pasteboard.hasStrings)
+        let prompt = ContinuousClock.now - asked < promptness
+        guard let settled, !settled.contains(count), pasteboard.hasStrings else {
+            return PasteboardLook(count: count, hasStrings: false, prompt: prompt)
+        }
+        guard pasteboard.changeCount == count else { return nil }
+        return PasteboardLook(count: count, hasStrings: true, prompt: prompt)
     }
 }
 
@@ -172,12 +186,13 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
     private var offerUp = false
     private var stopped = false
     private let looks: LookRunner
-    private var looking = false
+    /// The look that has not ended, and whether it still counts (`voidLook`).
+    private var pendingLook: OSAllocatedUnfairLock<Bool>?
 
     /// Runs a look where it may wait, and says on the main thread what it found.
     typealias LookRunner =
         @MainActor (
-            _ look: @escaping @Sendable () -> PasteboardLook, _ found: @escaping @MainActor (PasteboardLook) -> Void
+            _ look: @escaping @Sendable () -> PasteboardLook?, _ found: @escaping @MainActor (PasteboardLook?) -> Void
         ) -> Void
 
     nonisolated private static let lookQueue = DispatchQueue(label: "andarium.pasteboard", qos: .userInitiated)
@@ -242,6 +257,7 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
         setGuestPaused(!pause.guestCanBeAsked)
     }
     func willResignActive() {
+        voidLook()
         stopOfferPoll()
         endOffer()
         run { host.willResignActive() }
@@ -256,6 +272,7 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
     /// The run is over for good: the connection and the timers go.
     func stop() {
         stopped = true
+        voidLook()
         timer?.cancel()
         timer = nil
         stopOfferPoll()
@@ -322,19 +339,31 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
 
     /// One look at a time: the poll comes back to a pasteboard whose last look has not ended.
     private func look() {
-        guard !looking, !stopped else { return }
-        looking = true
+        guard pendingLook == nil, !stopped else { return }
+        let counts = OSAllocatedUnfairLock(initialState: true)
+        pendingLook = counts
         let pasteboard = bridge.pasteboard
         let settled = host.settledCounts
-        looks({ PasteboardLook.take(at: pasteboard, settled: settled) }) { [weak self] in self?.found($0) }
+        let asked = ContinuousClock.now
+        looks({
+            PasteboardLook.take(at: pasteboard, settled: settled, asked: asked, wanted: { counts.withLock(\.self) })
+        }) { [weak self] in self?.found($0) }
     }
 
-    /// A look ended. It took its time, so what allowed the offer is asked again.
-    private func found(_ look: PasteboardLook) {
-        looking = false
+    /// What the look in progress finds says nothing any more: the application left the front, where the next copy is
+    /// made, the bridge itself wrote to the pasteboard, or the run is over. The next poll looks again.
+    private func voidLook() { pendingLook?.withLock { $0 = false } }
+
+    /// A look ended. It took its time, so what allowed the offer is asked again. A first look that is void or came
+    /// late gives the run no baseline: the copy it found may be the run's own.
+    private func found(_ result: PasteboardLook?) {
+        let look = pendingLook?.withLock(\.self) == true ? result : nil
+        pendingLook = nil
         guard !stopped else { return }
-        run { host.lookedAtPasteboard(count: look.count) }
-        guard mayOffer, run({ host.pasteOfferDue(count: look.count, hasStrings: look.hasStrings) }) else { return }
+        run { host.lookedAtPasteboard(count: look?.prompt == true ? look?.count : nil) }
+        guard let look, mayOffer, run({ host.pasteOfferDue(count: look.count, hasStrings: look.hasStrings) }) else {
+            return
+        }
         offerUp = true
         pasteOffered?()
     }
@@ -437,6 +466,7 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
         var pasteboardHasStrings: Bool { pasteboard.hasStrings }
         func readPasteboardText() -> ClipboardFrame.Body? { pasteboard.readText() }
         func writePasteboard(_ body: ClipboardFrame.Body, options: ClipboardWriteOptions) {
+            sync?.voidLook()
             pasteboard.write(body, options: options)
         }
         func clearPasteboard() { pasteboard.clear() }
