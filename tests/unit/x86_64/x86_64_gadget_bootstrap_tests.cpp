@@ -5590,7 +5590,7 @@ void execute_compat32_enter_frames()
 /* With the address-size prefix a repeated compare takes SI, DI and CX alone
  * and still tells REPE from REPNE: CX is stored back between elements without
  * losing the prefix. */
-void execute_compat32_address16_repeated_compares() {
+void execute_compat32_address16_repeated_strings() {
     using namespace uml::cpu::x86_64;
     struct Case {
         const char* what;
@@ -5600,12 +5600,15 @@ void execute_compat32_address16_repeated_compares() {
         std::uint32_t esi;
         std::uint32_t edi;
         std::uint32_t ecx;
+        std::uint8_t stored; // the byte at 0x5005 afterwards
     };
     const Case cases[] = {
-        {"REPE CMPSB", 0xf3, 0xa6, 0, 0x12344006, 0x56785006, 0x9abc000a},
-        {"REPE CMPSD", 0xf3, 0xa7, 0, 0x12344008, 0x56785008, 0x9abc000e},
-        {"REPE SCASB", 0xf3, 0xae, 0x41, 0x12344000, 0x56785006, 0x9abc000a},
-        {"REPNE SCASB", 0xf2, 0xae, 0, 0x12344000, 0x56785006, 0x9abc000a},
+        {"REPE CMPSB", 0xf3, 0xa6, 0, 0x12344006, 0x56785006, 0x9abc000a, 0x00},
+        {"REPE CMPSD", 0xf3, 0xa7, 0, 0x12344008, 0x56785008, 0x9abc000e, 0x00},
+        {"REPE SCASB", 0xf3, 0xae, 0x41, 0x12344000, 0x56785006, 0x9abc000a, 0x00},
+        {"REPNE SCASB", 0xf2, 0xae, 0, 0x12344000, 0x56785006, 0x9abc000a, 0x00},
+        {"REP MOVSB", 0xf3, 0xa4, 0, 0x12344010, 0x56785010, 0x9abc0000, 0xee},
+        {"REP STOSD", 0xf3, 0xab, 0x55555555, 0x12344000, 0x56785040, 0x9abc0000, 0x55},
     };
     for (const Case& one : cases) {
         TestMemory memory{0, 32768};
@@ -5625,6 +5628,8 @@ void execute_compat32_address16_repeated_compares() {
                 cpu.gpr(Register::rsi) == one.esi && cpu.gpr(Register::rdi) == one.edi &&
                 cpu.gpr(Register::rcx) == one.ecx,
             one.what);
+        std::array<std::byte, 1> stored{};
+        require(memory.read(0x5005, stored) && stored[0] == std::byte{one.stored}, one.what);
     }
 }
 
@@ -13527,7 +13532,7 @@ int main(int argc, char **argv)
 	execute_compat32_stack_and_int80();
 	execute_compat32_pushfd_popfd();
 	execute_compat32_enter_frames();
-    execute_compat32_address16_repeated_compares();
+    execute_compat32_address16_repeated_strings();
 	execute_compat32_legacy_segment_stack();
 	a_compat32_pop_through_fs_leaves_esp_for_the_exact_check();
 	execute_long64_interrupt_return_stack_switch();

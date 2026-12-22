@@ -69,31 +69,32 @@ gadget \operation\()_\width\()_m\form\()_locked
 	.else
 gadget \operation\()_\width\()_m\form
 	.endif
-	effective_address
 	.ifc \form,i
+	effective_address
 	ldr x26, [_stream], #8
 	and w26, w26, #(\width - 1)
 	.else
-	and x8, x23, #0xffff
+	/* A register bit offset selects the operand unit that holds the bit,
+	 * which joins the effective address: the address size truncates the sum,
+	 * and the segment's base adds to that. The address descriptor, next in
+	 * the stream, holds the offset register's place in its low half. */
+	ldr x8, [_stream]
+	and x8, x8, #0xffff
 	\load \host_register\()26, [_vcpu, x8]
 	.if \width == 16
 	sxth x9, w26
+	asr x9, x9, #4
+	lsl x15, x9, #1
 	.elseif \width == 32
 	sxtw x9, w26
+	asr x9, x9, #5
+	lsl x15, x9, #2
 	.else
-	mov x9, x26
+	asr x9, x26, #6
+	lsl x15, x9, #3
 	.endif
 	and w26, w26, #(\width - 1)
-	.if \width == 16
-	asr x9, x9, #4
-	add x7, x7, x9, lsl #1
-	.elseif \width == 32
-	asr x9, x9, #5
-	add x7, x7, x9, lsl #2
-	.else
-	asr x9, x9, #6
-	add x7, x7, x9, lsl #3
-	.endif
+	effective_address preadd=x15
 	.endif
 	mov x25, x7
 	.if \locked

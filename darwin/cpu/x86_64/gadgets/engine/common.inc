@@ -972,7 +972,9 @@ Lx86_lazy_ready\@:
  * Followed by the folded displacement/absolute address. Every CpuState
  * offset a descriptor names is below 1024, which the builder checks.
  */
-.macro effective_address segment_exit=Lx86_segment_check
+/* `preadd` names a register that joins the offset before the address size
+ * truncates it and the segment's base adds, as a bit string's unit does. */
+.macro effective_address segment_exit=Lx86_segment_check, preadd
 	ldp x23, x14, [_stream], #16
 	ubfx x9, x23, #16, #10
 	ubfx x11, x23, #26, #10
@@ -982,6 +984,9 @@ Lx86_lazy_ready\@:
 	lsl x13, x13, x12
 	add x7, x14, x10
 	add x7, x7, x13
+	.ifnb \preadd
+	add x7, x7, \preadd
+	.endif
 	/* A long-mode address with no segment override is finished here. The
 	 * builder proves that from the operand, because what remains costs a
 	 * load of the selected segment base through a computed address -- a form
