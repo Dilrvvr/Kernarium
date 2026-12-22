@@ -175,7 +175,11 @@ struct GuestDisplayView: UIViewControllerRepresentable {
         view.applyAccessibility(accessibility)
         context.coordinator.keyboardVisible = keyboardVisible
         view.setKeyboardFocus(softwareVisible: context.coordinator.softwareKeyboardWanted, hardwareFocus: hardwareFocus)
-        view.reportLayout()
+        // While the display is described to VoiceOver the guest's screen is up, and an update that leaves the size, the
+        // scale and the screen as they are, as one of the description alone does, is no new layout: Andarium ends a
+        // request for Face ID whose place may have changed. Without a description every update is reported: a start
+        // that was refused or has to wait is asked for again with the next layout (Kernarium's `EmulatorLauncher`).
+        if accessibility == nil || view.layoutChanged { view.reportLayout() }
     }
 
     static func dismantleUIViewController(
@@ -500,7 +504,24 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
     /// or has a size of its own (`fixedDisplaySize`).
     var followsHostSize: Bool { fixedDisplay == nil }
 
+    /// What the last layout reported was made from.
+    private struct ReportedLayout: Equatable {
+        let size: CGSize
+        let scale: GuestDisplayScale
+        let screen: ObjectIdentifier
+    }
+
+    private var reportedLayout: ReportedLayout?
+
+    private var currentLayout: ReportedLayout? {
+        window.map { ReportedLayout(size: bounds.size, scale: scale, screen: ObjectIdentifier($0.screen)) }
+    }
+
+    /// Whether the size, the scale or the screen is another than when a layout was last reported.
+    fileprivate var layoutChanged: Bool { currentLayout != reportedLayout }
+
     func reportLayout() {
+        reportedLayout = currentLayout
         guard let screen = window?.screen,
               // SwiftUI supplies safe-area-excluded point bounds, which the
               // scale turns into guest pixels, fractional native scales

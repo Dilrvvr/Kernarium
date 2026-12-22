@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+import GuestHostCore
+import SwiftUI
 import Testing
 import UIKit
 @testable import Andarium
@@ -213,6 +215,48 @@ struct GuestDisplayAccessibilityTests {
             (.zero, area),
         ]
         for (cards, part) in sides { #expect(GuestMetalView.largestPart(of: area, beside: cards) == part, "\(cards)") }
+    }
+
+    // MARK: The layout
+
+    /// A display in a window reports a layout as its size or scale changes, and none where only its words for
+    /// VoiceOver do. Without words, as before a run and in Kernarium, every update reports: a start may wait for it.
+    @Test func otherWordsForVoiceOverAreNoNewLayout() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        var reports = 0
+        var shown: GuestMetalView?
+        func display(
+            _ accessibility: GuestDisplayAccessibility?, _ scale: GuestDisplayScale = .points, height: CGFloat = 300
+        ) -> some View {
+            GuestDisplayView(scale: scale, accessibility: accessibility) { view, _ in
+                (shown, reports) = (view, reports + 1)
+            }
+            .frame(width: 300, height: height)
+        }
+        /// How many layouts are reported from `change` on until the display is at rest with `value`.
+        func reported(value: String?, _ change: () -> Void) async throws -> Int {
+            let before = reports
+            change()
+            #expect(
+                await ScreenTree.eventuallyTrue {
+                    (shown?.accessibilityElements?.first as? GuestDisplayElement)?.accessibilityValue == value
+                }, "the display does not say \(value ?? "nothing")")
+            try await Task.sleep(for: .milliseconds(300))
+            return reports - before
+        }
+        let host = UIHostingController(rootView: display(words))
+        #expect(try await reported(value: words.value) { lease.window.rootViewController = host } > 0)
+        var other = words
+        other.value = "Turning off Android\u{2019}s screen reader\u{2026}"
+        #expect(try await reported(value: other.value) { host.rootView = display(other) } == 0)
+        var touched = other
+        touched.directTouch = true
+        #expect(try await reported(value: other.value) { host.rootView = display(touched) } == 0)
+        #expect(try await reported(value: other.value) { host.rootView = display(touched, .native) } == 1)
+        #expect(try await reported(value: other.value) { host.rootView = display(touched, .native, height: 200) } > 0)
+        #expect(try await reported(value: nil) { host.rootView = display(nil, .native, height: 200) } == 1)
+        #expect(try await reported(value: nil) { host.rootView = display(nil, .native, height: 200) } == 1)
     }
 
     // MARK: Where VoiceOver's focus goes
