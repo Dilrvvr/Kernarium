@@ -136,8 +136,9 @@ team IDs.
   the display, or a direct-touch one with `allowsDirectInteraction` and
   `silentOnTouch` so gestures reach a guest screen reader, whose frame keeps
   clear of them; it may carry one VoiceOver action); Kernarium passes neither.
-  The application names those views' places in `covers`: iOS 26's public hit
-  test finds the display under SwiftUI's views too, so it cannot tell.
+  The application answers where those views are (`accessibilityCovers`, asked
+  each time VoiceOver wants to know): iOS 26's public hit test finds the display
+  under SwiftUI's views too, so it cannot tell.
 - **Game controllers.** `GuestGameControllers` connects iOS controllers to the
   guest HID relay. `GuestHapticsPlayer.swift` turns the core's haptic shapes
   into Core Haptics patterns for playback. The application supplies the run

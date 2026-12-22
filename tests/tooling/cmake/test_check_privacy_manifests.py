@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Check that the privacy manifest check finds each problem it lists.
+"""Check that the privacy manifest check finds each problem it lists, and
+that Andarium's own sources name no API its manifest leaves undeclared.
 
 Each case builds a small iOS framework with a real binary, so the check reads
-the symbols and the Objective-C selectors a build produces.
+the symbols and the Objective-C selectors a build produces. Andarium's
+manifest declares no system boot time, so the sources that go into its
+executable name neither `systemUptime` nor `mach_absolute_time`, comments
+aside.
 """
 
 from __future__ import annotations
+
+import re
 
 __import__("sys").dont_write_bytecode = True
 
@@ -19,6 +25,30 @@ import tempfile
 from pathlib import Path
 
 TIMEOUT_SECONDS = 120
+
+ROOT = Path(__file__).resolve().parents[3]
+
+# The directories of the code that goes into Andarium's executable.
+ANDARIUM_SOURCES = (
+    "Andarium/Andarium",
+    "Andarium/AndariumCore/Sources",
+    "GuestHost/Core/Sources",
+    "GuestHost/Sources",
+    "GuestHost/UI",
+)
+SOURCE_SUFFIXES = {".swift", ".h", ".hpp", ".c", ".cpp", ".m", ".mm"}
+# Files the audit must still be reading: the ones that measure intervals.
+AUDITED = (
+    "Andarium/Andarium/Live/LiveRuntime.swift",
+    "Andarium/AndariumCore/Sources/AndariumCore/Adb/InteractiveShell.swift",
+    "GuestHost/Core/Sources/GuestHostCore/MonotonicClock.swift",
+)
+BOOT_TIME_NAME = re.compile(r"\b(?:systemUptime|mach_absolute_time)\b")
+# A comment is not code. A string is kept, as Swift interpolates code into one,
+# and is matched so that `//` or `/*` inside it starts no comment.
+COMMENT_OR_STRING = re.compile(
+    r'"""(?:\\.|(?!""").)*"""|"(?:\\.|[^"\\\n])*"|//[^\n]*|/\*.*?\*/', re.DOTALL
+)
 
 CLEAN = "int fixture(int value) { return value + 1; }\n"
 STAT = (
@@ -115,12 +145,71 @@ def make_framework(root: Path, name: str, library: Path, plist: dict, privacy: d
     return framework
 
 
+def boot_time_names(sources: dict[str, str]) -> list[str]:
+    """Each place where these sources, a path mapped to its text, read the boot time."""
+
+    def blank(match: re.Match[str]) -> str:
+        text = match.group(0)
+        return text if text.startswith('"') else "\n" * text.count("\n")
+
+    return [
+        f"{path}:{number}: {name} needs a declared reason that Andarium's "
+        "PrivacyInfo.xcprivacy does not give; time intervals with MonotonicClock"
+        for path, text in sorted(sources.items())
+        for number, line in enumerate(COMMENT_OR_STRING.sub(blank, text).splitlines(), 1)
+        for name in BOOT_TIME_NAME.findall(line)
+    ]
+
+
+def andarium_sources(root: Path) -> dict[str, str]:
+    return {
+        path.relative_to(root).as_posix(): path.read_text(encoding="utf-8")
+        for directory in ANDARIUM_SOURCES
+        for path in sorted((root / directory).rglob("*"))
+        if path.suffix in SOURCE_SUFFIXES
+        and path.is_file()
+        and ".build" not in path.relative_to(root).parts
+    }
+
+
+def source_audit_failures(root: Path) -> list[str]:
+    failures = []
+    # The audit's own cases: each name in code, in a string's interpolation and
+    # in Objective-C is found, and a comment that mentions it is not.
+    for code in (
+        "let now = ProcessInfo.processInfo.systemUptime\n",
+        'print("uptime=\\(ProcessInfo.processInfo.systemUptime)")\n',
+        "double now = [[NSProcessInfo processInfo] systemUptime];\n",
+        "uint64_t now = mach_absolute_time();\n",
+        'let url = "https://example.org/*"; let now = mach_absolute_time()\n',
+    ):
+        if len(boot_time_names({"A.swift": code})) != 1:
+            failures.append(f"the source audit misses {code!r}")
+    comments = (
+        "// not `ProcessInfo.systemUptime`\n"
+        "/* mach_absolute_time\n   systemUptime */\n"
+        "let kept = 1  // mach_absolute_time\n"
+    )
+    if boot_time_names({"A.swift": comments}):
+        failures.append("the source audit reads comments as code")
+    found = boot_time_names({"A.swift": "/* one\ntwo */\nlet now = x.systemUptime\n"})
+    if len(found) != 1 or not found[0].startswith("A.swift:3: systemUptime"):
+        failures.append(f"the source audit names the wrong line: {found}")
+
+    sources = andarium_sources(root)
+    failures.extend(
+        f"the source audit no longer reads {name}" for name in AUDITED if name not in sources
+    )
+    failures.extend(boot_time_names(sources))
+    return failures
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--checker", type=Path, required=True)
     options = parser.parse_args()
 
-    failures: list[str] = []
+    failures: list[str] = source_audit_failures(ROOT)
 
     def check(path: Path, *, passes: bool, expect: str = "") -> None:
         result = run([sys.executable, "-B", str(options.checker), str(path)])
