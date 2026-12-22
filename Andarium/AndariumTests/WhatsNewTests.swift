@@ -238,16 +238,22 @@ struct WhatsNewTests {
         #expect(nineFixes.place == nil && nineFixes.requirement == nil)
     }
 
-    /// The notes are read from the bundle given, and from nothing else.
+    /// The notes are read from the bundle given, and from nothing else. The application reads them without an entry
+    /// whose condition it does not know.
     @Test func theNotesAreReadFromTheBundleGiven() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("andarium-whatsnew-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let note = #"[{"build": 14, "version": "1.0 (14)", "entries": [{"id": "a", "title": "A", "text": "T", "symbol": "star"}]}]"#
+        let note = """
+            [{"build": 14, "version": "1.0 (14)", "entries": [
+                {"id": "a", "title": "A", "text": "T", "symbol": "star"},
+                {"id": "b", "title": "B", "text": "T", "symbol": "star", "requirement": {"feature": "teleport"}}]}]
+            """
         try Data(note.utf8).write(to: directory.appendingPathComponent("WhatsNew.json"))
         let bundle = try #require(Bundle(url: directory))
         #expect(WhatsNewCatalog.load(from: bundle).map(\.build) == [14])
+        #expect(WhatsNewCatalog.load(from: bundle).flatMap(\.entries).map(\.id) == ["a"])
     }
 
     @Test func everyEntryHasWordsASymbolAndARequirementTheCodeKnows() {
@@ -258,8 +264,8 @@ struct WhatsNewTests {
                 #expect(UIImage(systemName: entry.symbol) != nil, "\(entry.id): \(entry.symbol)")
             }
         }
-        // A requirement the code does not know fails to decode, so the notes
-        // would not be here; these twelve entries are the ones that have any.
+        // A requirement the code does not know fails the strict decode of the
+        // bundled files above; these twelve entries are the ones that have any.
         let requirements = WhatsNewCatalog.load().flatMap(\.entries).compactMap { entry in
             entry.requirement.map { (entry.id, $0) }
         }

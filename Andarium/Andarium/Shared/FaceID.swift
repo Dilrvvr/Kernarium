@@ -183,6 +183,11 @@ extension AppModel {
     /// device has Face ID or Touch ID.
     var faceIDRowShown: Bool { guest != nil && faceID.offered && faceID.biometry != nil }
 
+    /// The switch is shown and this install can use it, which the notes about it ask (`WhatsNewFeature.faceID`):
+    /// its row does not say that the install cannot pair (`FaceIDAvailability.install`, Andarium inside
+    /// another app).
+    var offersFaceID: Bool { faceIDRowShown && faceID.availability != .install }
+
     /// The switch, as the person turns it. On asks first, in a sheet that says
     /// what it means; off asks too, because apps that used it may sign the
     /// person out.
