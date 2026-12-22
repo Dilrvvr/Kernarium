@@ -581,14 +581,17 @@ struct CardTouchTests {
         #expect(await ScreenTree.eventuallyTrue { covers.places.isEmpty }, "\(covers.places) stayed")
     }
 
-    /// The display is not updated because a card comes, changes its height or goes, or the message bar opens: an update
-    /// is work for every frame of a drag, and used to count as a new layout of Android's screen.
+    /// The display is not updated because a card comes, changes its height or goes, or, with Android's screen reader
+    /// off, the message bar opens: an update is work for every frame of a drag, and used to count as a new layout of
+    /// Android's screen.
     @Test func whatIsOverTheDisplayChangesNothingOfIt() async throws {
         @MainActor final class Seen { var changes = 0 }
         let seen = Seen()
         let run = try await Run()
         defer { run.lease.give() }
-        let display = try #require(await ScreenTree.eventually { run.display })
+        // At rest: a folding display is read after the window is laid out, and the keys then change their form.
+        _ = try #require(await run.frameAtRest(), "no display at rest")
+        let display = try #require(run.display)
         let described = GuestLayer.accessibility(of: run.model)
         withObservationTracking {
             _ = GuestLayer.accessibility(of: run.model)
