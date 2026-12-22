@@ -2101,8 +2101,8 @@ class WorkflowCases(unittest.TestCase):
     def test_style_workflow_and_unit_are_isolated(self):
         pattern = (
             "^style-(format-(cpp|swift|python|cmake|shell)|"
-            "lint-(swift|python|shell|markdown)|runner-(formatting|lint(-rekey|-sweep)?)-fixtures|"
-            "reformat-branch-fixture|workflow-isolation)$"
+            "lint-(swift|python|shell|markdown)|runner-formatting-fixtures-shard[1-3]|"
+            "runner-lint(-rekey|-sweep)?-fixtures|reformat-branch-fixture|workflow-isolation)$"
         )
         style = subprocess.check_output(
             [
@@ -2118,7 +2118,7 @@ class WorkflowCases(unittest.TestCase):
             cwd=ROOT,
             timeout=10,
         )
-        self.assertEqual(len(json.loads(style)["tests"]), 15)
+        self.assertEqual(len(json.loads(style)["tests"]), 17)
         presets = json.loads((ROOT / "CMakePresets.json").read_text())
         style_configures = [
             p["name"]
@@ -2136,6 +2136,16 @@ class WorkflowCases(unittest.TestCase):
             self.assertFalse(
                 any(test["name"].startswith("style-") for test in json.loads(listed)["tests"])
             )
+
+    # The unit build registers no style test, so the shard coverage test there
+    # never sees these shards.
+    def test_the_formatting_shards_run_every_formatting_case_once(self):
+        sys.path.insert(0, str(ROOT / "tests/tooling/cmake"))
+        import test_tooling_shard_coverage as coverage
+
+        tests = coverage.registered_tests("ctest", BUILD)
+        self.assertEqual(coverage.check_shard_groups(tests), [])
+        self.assertEqual(sum("--shard" in test.get("command", []) for test in tests), 3)
 
 
 # The lint cases run as three registered tests. Each case builds repositories of
@@ -2188,7 +2198,6 @@ if __name__ == "__main__":
     group, build_dir = sys.argv[1:]
     BUILD = Path(build_dir).resolve()
     groups = {
-        "runner-formatting-fixtures": (FormattingCases, EquivalenceCases),
         "reformat-branch-fixture": (BranchCases,),
         "workflow-isolation": (WorkflowCases,),
     }
