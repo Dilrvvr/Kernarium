@@ -172,12 +172,11 @@ told crease geometry.
 
 ## Build
 
-Packaging the Android runtime and staging the accepted release require no Linux
-runtime build:
+Packaging the Android runtime, which builds it from the commit
+([Kernarium README](../Kernarium/README.md)), and staging the accepted release
+require no Linux runtime build:
 
 ```sh
-cmake --preset kernarium-ios-device-android
-cmake --build --preset kernarium-ios-device-android
 Kernarium/scripts/package-ios-frameworks.sh --runtimes android
 Andarium/scripts/stage-system-image.py
 xcodebuild -project Andarium/Andarium.xcodeproj -scheme Andarium \
@@ -187,7 +186,11 @@ xcodebuild -project Andarium/Andarium.xcodeproj -scheme Andarium \
 Frameworks write to `.build/kernarium-xcframeworks` (shared with Kernarium).
 `UmlArm64Aot.xcframework` is packaged for Simulator runtimes from the accepted
 AOT artifact and for device runtimes when `accepted-aot.env` accepts it for
-archives (or via `-DUML_AOT_ARTIFACT=DIR` for measurement builds).
+archives (or via `--configure-arg -DUML_AOT_ARTIFACT=DIR` for measurement
+builds).
+A device build refuses frameworks that are not what the runtime inputs of the
+commit it builds make ([`scripts/check-packaged-runtime.py`](../scripts/check-packaged-runtime.py);
+the [Kernarium README](../Kernarium/README.md) describes the record and the override).
 `stage-system-image.py` verifies the accepted release manifest, layout and any
 Magisk `root/` files (`verify-magisk-boot.py`) into `.build/andarium-system`.
 Developer builds may stage an unsigned proof image (`--release DIR
@@ -250,6 +253,12 @@ guest is in front or paused (`kernarium_runtime_loader_set_audio_background`),
 closes the microphone and holds the GPU while the guest is away, and turns
 Android's background audio hardening off at each boot (`AudioHardeningOff`,
 which runs in every background setting).
+
+AltStore PAL reads the source `sideload/altstore-pal.json`, served from `main`.
+A version gets its entry, first in `versions`, after its alternative
+distribution package is released, every file unchanged, in the public
+`Kernarium-AltStore-PAL` repository; `assetURLs` names each file. A Kernarium
+release holds no package.
 
 On Release and AltStore install/archive actions, two gates run:
 
@@ -660,7 +669,9 @@ wait).
   use [GuestHost](../GuestHost/README.md); idle side keys fade to Settings'
   opacity unless accessibility settings keep them solid (`SideKeysFade`).
   VoiceOver switches the display to a direct-touch element while Android's
-  screen reader is active. While VoiceOver runs, Settings over a session has the
+  screen reader is active. A finger on a card is the card's in both states: the
+  direct-touch element keeps to the display on one side of the cards, so what is
+  beside a card gets no touches while it is up. While VoiceOver runs, Settings over a session has the
   full height only, so that the display behind takes none of its touches.
   Hardware keyboards (HID usages, `CapsLockReconciler`, `HardwareInputPolicy`)
   and iPad pointer/mouse (optional "Use the pointer as touch", pointer capture

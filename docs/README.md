@@ -40,6 +40,7 @@ investigation date.
 | arm64 JIT engine internals | [`../darwin/cpu/arm64/jit/README.md`](../darwin/cpu/arm64/jit/README.md) |
 | x86-64 gadget engine contracts | [`../darwin/cpu/x86_64/gadgets/README.md`](../darwin/cpu/x86_64/gadgets/README.md) |
 | x86-64 JIT contracts (macOS and the iOS device x86_64 runtime) | [`../darwin/cpu/x86_64/jit/README.md`](../darwin/cpu/x86_64/jit/README.md) |
+| Ear checks by automation: judge, comparator, calibration clips, step clock, B1 driver | [`../tools/ear-checks/README.md`](../tools/ear-checks/README.md) |
 | Source formatting and lint policy | [`../tools/style/README.md`](../tools/style/README.md) and [style workflow](testing.md#canonical-host-workflows) |
 | External dependencies | [`../dependencies/README.md`](../dependencies/README.md) |
 | Kernel families | [`../kernel/README.md`](../kernel/README.md) |

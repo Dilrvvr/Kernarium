@@ -486,6 +486,13 @@ def recorded_only(point: str, runs: list) -> list:
     return [f"recorded only: {', '.join(parts)}"] if parts else []
 
 
+def decided_look(looks: list) -> Look | None:
+    """The look that decides: a WORSE one holds whatever came before it, else
+    the first that is not UNDECIDED."""
+    worse = next((look for look in looks if look.verdict == "WORSE"), None)
+    return worse or next((look for look in looks if look.verdict != "UNDECIDED"), None)
+
+
 def paired_verdict(
     manifest, results, runs, counted: dict, counted_runs: list, cell: Cell
 ) -> str | None:
@@ -547,9 +554,7 @@ def paired_verdict(
         return None
 
     cell.scatter = scatter_of(cell.ratios[: cell.looks[-1].blocks])
-    decided = next((look for look in cell.looks if look.verdict == "WORSE"), None)
-    if decided is None:
-        decided = next((look for look in cell.looks if look.verdict != "UNDECIDED"), None)
+    decided = decided_look(cell.looks)
     if decided is not None:
         cell.decided = decided
         return decided.verdict

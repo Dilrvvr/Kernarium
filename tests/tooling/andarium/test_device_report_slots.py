@@ -2013,6 +2013,7 @@ RUNNERS = {
     "tests/perf/run_ios_device_workload.py": ("main",),
     "tests/perf/run_ios_device_android.py": ("execute",),
     "tests/perf/run_ios_device_discard_bench.py": ("main",),
+    "tests/perf/x86_phone_pairs_phone.py": ("install", "put_payload", "boot"),
     "tests/integration/gpu/run_ios_device_vk_cts.py": ("main",),
     "tests/integration/support/ios_jit_debugger.py": ("main",),
     "tests/integration/android/cts/cts_device.py": ("open_device", "start"),

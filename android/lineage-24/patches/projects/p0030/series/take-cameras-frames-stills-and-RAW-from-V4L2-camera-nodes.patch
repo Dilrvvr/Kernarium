@@ -94,6 +94,7 @@ preview collected after the JPEG no longer replaces the record that the results 
 picture that is not made brings none.
 
 Co-Authored-By: Claude <noreply@anthropic.com>
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
 ---
  devices/EmulatedCamera/hwl/Android.bp         |    8 +
  devices/EmulatedCamera/hwl/ConfigUtils.cpp    |    6 +
@@ -104,8 +105,8 @@ Co-Authored-By: Claude <noreply@anthropic.com>
  .../hwl/SensorCharacteristics.h               |    8 +-
  .../hwl/V4l2Characteristics.cpp               |  445 +++++++
  .../EmulatedCamera/hwl/V4l2Characteristics.h  |   37 +
- .../EmulatedCamera/hwl/V4l2FrameSource.cpp    | 1097 +++++++++++++++++
- devices/EmulatedCamera/hwl/V4l2FrameSource.h  |  198 +++
+ .../EmulatedCamera/hwl/V4l2FrameSource.cpp    | 1113 +++++++++++++++++
+ devices/EmulatedCamera/hwl/V4l2FrameSource.h  |  200 +++
  devices/EmulatedCamera/hwl/V4l2Stream.cpp     |  508 ++++++++
  devices/EmulatedCamera/hwl/V4l2Stream.h       |  197 +++
  devices/EmulatedCamera/hwl/V4l2Thumbnail.cpp  |  180 +++
@@ -116,7 +117,7 @@ Co-Authored-By: Claude <noreply@anthropic.com>
  .../hwl/configs/emu_camera_v4l2.json          |  592 +++++++++
  .../EmulatedCamera/hwl/utils/ExifUtils.cpp    |   44 +-
  devices/EmulatedCamera/hwl/utils/HWLUtils.cpp |   26 +
- 21 files changed, 4088 insertions(+), 33 deletions(-)
+ 21 files changed, 4106 insertions(+), 33 deletions(-)
  create mode 100644 devices/EmulatedCamera/hwl/V4l2Characteristics.cpp
  create mode 100644 devices/EmulatedCamera/hwl/V4l2Characteristics.h
  create mode 100644 devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
@@ -878,10 +879,10 @@ index 0000000000000000000000000000000000000000..413d37e1691516ce3b8346be27a98014
 +#endif  // HW_EMULATOR_CAMERA_V4L2_CHARACTERISTICS_H
 diff --git a/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp b/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..165620cc46886ea4fffe5f20630b2fb7b5af2d39
+index 0000000000000000000000000000000000000000..c90a2a1d04d428900a173d35c5118fd6d8e73efd
 --- /dev/null
 +++ b/devices/EmulatedCamera/hwl/V4l2FrameSource.cpp
-@@ -0,0 +1,1097 @@
+@@ -0,0 +1,1113 @@
 +/*
 + * Copyright (C) 2026 The Android Open Source Project
 + *
@@ -1430,6 +1431,7 @@ index 0000000000000000000000000000000000000000..165620cc46886ea4fffe5f20630b2fb7
 +      controls_written[buffer->camera_id] = true;
 +      camera.last_request = RequestOf(sensor_settings);
 +      camera.request_record.begin();
++      camera.request_values.begin();
 +      ControlPlanner* planner = camera.planner.get();
 +      // The camera cannot vary its rate: with AE on it runs at the top of the
 +      // requested range (frame_duration holds the middle of it). The rate is set before
@@ -1898,11 +1900,26 @@ index 0000000000000000000000000000000000000000..165620cc46886ea4fffe5f20630b2fb7
 +    return false;
 +  }
 +  const bool flash = (camera.nodes.desc.flags & (abi::feature::flash | abi::feature::torch)) != 0;
-+  const auto values = andarium::camera::result_of(
-+      camera.last_meta, camera.last_request, flash, camera.planner->af_engaged(),
-+      camera.planner->focus_locked(),
-+      camera.planner->ae_state_of(camera.last_request, camera.last_meta.ae_state,
-+                                  camera.last_meta.frame_duration_ns));
++  // Once a request: the AE and AF states step with each computation, and a JPEG's Exif data asks
++  // for them before the result does.
++  const auto& values = camera.request_values.of([&] {
++    const auto made = andarium::camera::result_of(
++        camera.last_meta, camera.last_request, flash, camera.planner->af_engaged(),
++        camera.planner->focus_locked(),
++        camera.planner->ae_state_of(camera.last_request, camera.last_meta),
++        camera.planner->af_state_of(camera.last_request, camera.last_meta));
++    // An application sees only the states: how its precapture and focus sequences ended.
++    if (const char* end = camera.planner->precapture_end()) {
++      ALOGI("%s: camera %u: precapture ended (%s) after %u results, exposure %llu ns ISO %u",
++            __FUNCTION__, camera_id, end, camera.planner->precapture_results(),
++            static_cast<unsigned long long>(camera.last_meta.exposure_ns), camera.last_meta.iso);
++    }
++    if (const char* end = camera.planner->focus_end()) {
++      ALOGI("%s: camera %u: focus state %u (%s) after %u results", __FUNCTION__, camera_id,
++            made.af_state, end, camera.planner->focus_results());
++    }
++    return made;
++  });
 +
 +  const uint8_t ae_state = static_cast<uint8_t>(values.ae_state);
 +  const uint8_t af_state = static_cast<uint8_t>(values.af_state);
@@ -1981,10 +1998,10 @@ index 0000000000000000000000000000000000000000..165620cc46886ea4fffe5f20630b2fb7
 +}  // namespace android
 diff --git a/devices/EmulatedCamera/hwl/V4l2FrameSource.h b/devices/EmulatedCamera/hwl/V4l2FrameSource.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..f28e5b4b60ed314c50d66028576d0cb9708428be
+index 0000000000000000000000000000000000000000..ef7d27b2dc78530a47a66aed0d02cc2740a2fe62
 --- /dev/null
 +++ b/devices/EmulatedCamera/hwl/V4l2FrameSource.h
-@@ -0,0 +1,198 @@
+@@ -0,0 +1,200 @@
 +/*
 + * Copyright (C) 2026 The Android Open Source Project
 + *
@@ -2125,6 +2142,8 @@ index 0000000000000000000000000000000000000000..f28e5b4b60ed314c50d66028576d0cb9
 +    // Which record the request's result and the Exif data of its JPEG state (RequestRecord): last_meta is the request's
 +    // record, whichever buffer brought it.
 +    andarium::camera::RequestRecord request_record;
++    // The values of the request's result, made once: the Exif data of each JPEG and the result ask for them (RequestValues).
++    andarium::camera::RequestValues request_values;
 +    // The CLOCK_BOOTTIME time of the first buffer of the request that completed.
 +    nsecs_t request_timestamp = 0;
 +    bool use_dmabuf = true;

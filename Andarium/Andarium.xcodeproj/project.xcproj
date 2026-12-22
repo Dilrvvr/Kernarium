@@ -205,6 +205,17 @@
           "script": "\"$SRCROOT/../Kernarium/scripts/embed-device-framework.sh\" --optional \"$SRCROOT/../.build/kernarium-xcframeworks/UmlArm64Aot.xcframework\"\n",
         }, {
           "kind": "script",
+          "name": "Check packaged runtime",
+          "run-on-every-build": true,
+          "shell": "/bin/sh",
+          "script": [
+            "[ \"$PLATFORM_NAME\" = iphoneos ] || exit 0",
+            "case \"$ACTION\" in build | install) ;; *) exit 0 ;; esac",
+            "/usr/bin/env python3 -B \"$SRCROOT/../scripts/check-packaged-runtime.py\" --app \"$TARGET_BUILD_DIR/$WRAPPER_NAME\" --action \"$ACTION\"",
+            "",
+          ],
+        }, {
+          "kind": "script",
           "name": "Check embedded artifacts",
           "run-on-every-build": true,
           "shell": "/bin/sh",
