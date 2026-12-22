@@ -480,6 +480,18 @@ struct KeyBarOverviewTests {
         #expect(GuestKey(rawValue: 580) == .overview)
     }
 
+    /// The bar presses that key, and Android takes it as Overview only by the key device's own layout,
+    /// which the system image installs.
+    @Test func androidsLayoutOfTheKeyDeviceMapsItToAppSwitch() throws {
+        var url = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { url.deleteLastPathComponent() }
+        url.append(path: "android/lineage-24/overlay/input/Vendor_1af4_Product_0002.kl")
+        let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n").map {
+            $0.split(whereSeparator: \.isWhitespace).map(String.init)
+        }
+        #expect(lines.contains(["key", String(GuestKey.overview.rawValue), "APP_SWITCH"]))
+    }
+
     @Test func theOtherKeysKeepTheirCodes() {
         #expect(GuestKey.power.rawValue == 116)
         #expect(GuestKey.volumeUp.rawValue == 115)

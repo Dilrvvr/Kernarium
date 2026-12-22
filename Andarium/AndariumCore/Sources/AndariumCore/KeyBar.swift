@@ -39,12 +39,6 @@ public enum KeyBar {
     /// screen off.
     public static let powerGap: CGFloat = 12
 
-    /// Whether Overview is sent as the key device's KEY_APPSELECT (`GuestKey.overview`) rather
-    /// than through the guest's shell. The key device advertises the key, and Android takes it
-    /// as APP_SWITCH only once the key device's layout in the system image carries
-    /// `key 580 APP_SWITCH`; until an accepted image does, Overview goes through the shell
-    /// (`input keyevent KEYCODE_APP_SWITCH`).
-    public static let overviewByKey = false
     /// Between two keys.
     public static let spacing: CGFloat = 4
     /// Between the bar's ends and the first and last key.
