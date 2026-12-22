@@ -7,13 +7,14 @@
  * changes nothing, and a fault between two elements leaves the registers at
  * the element that faulted; a bit string's unit, which FS's limit applies to;
  * the implicit and whole-vector stores through FS and SS; a gather's fault;
- * and the 16-bit near branches. */
+ * the stack forms; and the 16-bit near branches. */
 #include "cpu/execution_types.hpp"
 #include "cpu/x86_64/cpu_state.hpp"
 #include "cpu/x86_64/jit/fex_engine.hpp"
 #include "cpu/x86_64/segments.hpp"
 #include "platform/apple/host_features.hpp"
 
+#include "compat_stack_forms.hpp"
 #include "jit_flat_memory.hpp"
 
 #include <cstddef>
@@ -457,6 +458,32 @@ void images_through_a_64k_fs()
 				"fnstenv fs: across the top", "control word",
 				word, 0x0c7f);
 		});
+	run("mov fs: across the limit",
+		{0x64, 0x67, 0x8b, 0x06, 0xfd, 0xff}, false,
+		[](const Machine &) {});
+	run("fnstenv fs: a field past the limit",
+		{0x64, 0x67, 0xd9, 0x36, 0xfd, 0xff}, false,
+		[&](const Machine &machine) {
+			expect(byte(machine, 0xfffd) == 0xaa,
+				"fnstenv fs: a field past the limit",
+				"nothing stored", byte(machine, 0xfffd), 0xaa);
+		});
+	/* FXSAVE's image goes on byte by byte from 0. */
+	run("fxsave fs: across the top",
+		{0x64, 0x67, 0x0f, 0xae, 0x06, 0xf0, 0xff}, true,
+		[&](const Machine &machine) {
+			const std::string label = "fxsave fs: across the top";
+			const auto word = machine.get32(segment + 0xfff0);
+			expect((word & 0xffff) == 0x0c7f, label, "control word",
+				word, 0x0c7f);
+			expect(byte(machine, 0xfff5) == 0, label,
+				"reserved byte 5", byte(machine, 0xfff5), 0);
+			expect(machine.get32(segment + 8) == 0x1f80, label,
+				"MXCSR", machine.get32(segment + 8), 0x1f80);
+			expect(byte(machine, 0x10000) == 0xaa, label,
+				"nothing past the top", byte(machine, 0x10000),
+				0xaa);
+		});
 	run("fnsave fs: a field past the limit",
 		{0x64, 0x67, 0xdd, 0x36, 0xfd, 0xff}, false,
 		[&](const Machine &machine) {
@@ -817,6 +844,58 @@ void near_branch(std::initializer_list<std::uint8_t> program,
 	}
 }
 
+/* The stack forms, against what an Intel processor stored. */
+void stack_forms()
+{
+	namespace forms = uml::testing::compat_stack_forms;
+	uml::testing::FlatMemory memory;
+	auto *code = memory.add_region(forms::start & ~0xfffULL, 0x1000, true);
+	auto *data = memory.add_region(forms::data, 0x3000, false);
+	std::memcpy(code + (forms::start & 0xfff), forms::code.data(),
+		forms::code.size());
+	x86_64::jit::FexEngine engine{
+		uml::platform::apple::probed_host_capabilities(), {}};
+	std::uint64_t seen_mapping = 0;
+	std::uint64_t seen_code = 0;
+	if (!engine.consumed_sequences(generation,
+		x86_64::ExecutionMode::compat32, seen_mapping, seen_code))
+		engine.apply_changes(generation, x86_64::ExecutionMode::compat32,
+			{.mapping_sequence = 1, .code_sequence = 1}, false);
+	x86_64::CpuState cpu{};
+	cpu.execution_mode = x86_64::ExecutionMode::compat32;
+	/* As a Linux process has them: flat segments and IF set. */
+	cpu.segment_selectors = {0x2b, 0x23, 0x2b, 0x2b, 0, 0};
+	expect(!x86_64::enter_segments(cpu), "stack forms", "segment load");
+	cpu.rflags |= x86_64::rflags_interrupt;
+	cpu.rip = forms::start;
+	const uml::cpu::InterruptToken interrupt{};
+	/* A null DS at the end hands the run back, as any change of the
+	 * segment model does. */
+	uml::cpu::ExecutionResult result;
+	for (unsigned run = 0; run < 8U; ++run) {
+		result = engine.run(cpu, memory, {
+			.generation = generation,
+			.instruction_budget = 1000,
+			.execution_context = nullptr,
+			.interrupt = &interrupt,
+			.orders_stores = false,
+			.single_instruction = false,
+		}).execution;
+		if (result.reason != ExitReason::instruction_budget)
+			break;
+	}
+	expect(result.reason == ExitReason::system_call, "stack forms",
+		"reason", static_cast<std::uint64_t>(result.reason));
+	for (std::size_t i = 0; i < forms::expected.size(); ++i) {
+		std::uint64_t value;
+		std::memcpy(&value, data + (forms::results - forms::data) +
+			8 * i, sizeof value);
+		expect(value == forms::expected[i],
+			"stack forms, result " + std::to_string(i), "value",
+			value, forms::expected[i]);
+	}
+}
+
 void near_branches_take_ip()
 {
 	for (const bool segmented : {false, true}) {
@@ -834,6 +913,9 @@ void near_branches_take_ip()
 		/* A call to the RET at 0x1100, which returns to 4. */
 		near_branch({0x66, 0xe8, 0xfc, 0x10}, 0x06, start, segmented,
 			"call rel16 and ret" + tail);
+		/* call word [esp], to the `int 0x80` at 0x1000. */
+		near_branch({0x66, 0xff, 0x14, 0x24}, 0x1002, start - 2,
+			segmented, "call word [esp]" + tail);
 		near_branch({0x66, 0xc3}, 0x1002, start + 2, segmented,
 			"ret" + tail);
 		near_branch({0x66, 0xc2, 0x04, 0x00}, 0x1002, start + 6, segmented,
@@ -883,6 +965,7 @@ int main()
 	images_through_a_64k_fs();
 	stack_operands_through_ss();
 	gather_fault_through_a_high_fs();
+	stack_forms();
 	near_branches_take_ip();
 	std::printf("x86-64 JIT address size: %d checks, %d failed\n", cases, failures);
 	return failures == 0 ? 0 : 1;

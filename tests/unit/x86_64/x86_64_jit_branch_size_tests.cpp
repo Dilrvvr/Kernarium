@@ -46,7 +46,8 @@ struct Branch {
     /* A rel8 or rel32 field to fill in with the distance to the target. */
     std::size_t displacement;
     bool taken;
-    bool pushes;
+    /* How far the branch moves RSP. */
+    int stack;
 };
 
 /* Runs the branch, with `mov ecx, 2; int 0x80` behind it and `mov ecx, 1;
@@ -71,6 +72,8 @@ void run(const Branch& branch) {
     const std::uint8_t landing[] = {0xb9, 0x01, 0x00, 0x00, 0x00, 0xcd, 0x80};
     std::memcpy(code + (target - code_base), landing, sizeof landing);
     std::memcpy(code + (pointer_slot - code_base), &target, sizeof target);
+    /* What a RET pops. */
+    std::memcpy(stack + 0x800, &target, sizeof target);
 
     x86_64::jit::FexEngine engine{uml::platform::apple::probed_host_capabilities(), {}};
     uml::cpu::InterruptToken interrupt{};
@@ -104,9 +107,9 @@ void run(const Branch& branch) {
         "stopped elsewhere");
     std::uint64_t pushed = 0;
     std::memcpy(&pushed, stack + 0x800 - sizeof pushed, sizeof pushed);
-    expect(cpu.gpr(x86_64::Register::rsp) == stack_top - (branch.pushes ? sizeof pushed : 0),
-        branch.name, "moved RSP by another size");
-    if (branch.pushes)
+    expect(cpu.gpr(x86_64::Register::rsp) == stack_top + branch.stack, branch.name,
+        "moved RSP by another size");
+    if (branch.stack < 0)
         expect(pushed == code_base + after, branch.name, "pushed another return address");
 }
 
@@ -126,16 +129,18 @@ int main() {
     const std::vector<std::uint8_t> set{0x31, 0xd2};
     const std::vector<std::uint8_t> clear{0x83, 0xca, 0x01};
     const Branch branches[] = {
-        {"66 E9 JMP rel32", {}, {0x66, 0xe9, 0, 0, 0, 0}, 4, true, false},
-        {"66 E8 CALL rel32", {}, {0x66, 0xe8, 0, 0, 0, 0}, 4, true, true},
-        {"66 0F 84 JZ rel32, taken", set, {0x66, 0x0f, 0x84, 0, 0, 0, 0}, 4, true, false},
-        {"66 0F 84 JZ rel32, not taken", clear, {0x66, 0x0f, 0x84, 0, 0, 0, 0}, 4, false, false},
-        {"66 EB JMP rel8", {}, {0x66, 0xeb, 0}, 1, true, false},
-        {"66 74 JZ rel8, taken", set, {0x66, 0x74, 0}, 1, true, false},
-        {"66 FF /2 CALL rax", {}, {0x66, 0xff, 0xd0}, 0, true, true},
-        {"66 FF /2 CALL [rip]", {}, through_memory(0x15), 0, true, true},
-        {"66 FF /4 JMP rax", {}, {0x66, 0xff, 0xe0}, 0, true, false},
-        {"66 FF /4 JMP [rip]", {}, through_memory(0x25), 0, true, false},
+        {"66 E9 JMP rel32", {}, {0x66, 0xe9, 0, 0, 0, 0}, 4, true, 0},
+        {"66 E8 CALL rel32", {}, {0x66, 0xe8, 0, 0, 0, 0}, 4, true, -8},
+        {"66 0F 84 JZ rel32, taken", set, {0x66, 0x0f, 0x84, 0, 0, 0, 0}, 4, true, 0},
+        {"66 0F 84 JZ rel32, not taken", clear, {0x66, 0x0f, 0x84, 0, 0, 0, 0}, 4, false, 0},
+        {"66 EB JMP rel8", {}, {0x66, 0xeb, 0}, 1, true, 0},
+        {"66 74 JZ rel8, taken", set, {0x66, 0x74, 0}, 1, true, 0},
+        {"66 FF /2 CALL rax", {}, {0x66, 0xff, 0xd0}, 0, true, -8},
+        {"66 FF /2 CALL [rip]", {}, through_memory(0x15), 0, true, -8},
+        {"66 FF /4 JMP rax", {}, {0x66, 0xff, 0xe0}, 0, true, 0},
+        {"66 FF /4 JMP [rip]", {}, through_memory(0x25), 0, true, 0},
+        {"66 C3 RET", {}, {0x66, 0xc3}, 0, true, 8},
+        {"66 C2 RET imm16", {}, {0x66, 0xc2, 0x08, 0x00}, 0, true, 16},
     };
     for (const auto& branch : branches)
         run(branch);

@@ -19,6 +19,8 @@
 #include "require.hpp"
 #include "wait_until.hpp"
 #include "x86_64_code_change_history.hpp"
+#include "compat_stack_forms.hpp"
+#include "jit_flat_memory.hpp"
 
 #include <algorithm>
 #include <array>
@@ -3390,6 +3392,8 @@ void compat32_near_branches_take_ip()
 		{"call ax", {0x66, 0xff, 0xd0}, 0x5678, top - 2, 0x0003},
 		{"call word [m]", {0x66, 0xff, 0x15, 0x00, 0x20, 0x34, 0x12},
 			0x9abc, top - 2, 0x0007},
+		{"call word [esp]", {0x66, 0xff, 0x14, 0x24}, 0x5678, top - 2,
+			0x0004},
 		{"ret", {0x66, 0xc3}, 0x5678, top + 2, 0},
 		{"ret imm", {0x66, 0xc2, 0x04, 0x00}, 0x5678, top + 6, 0},
 		/* ZF and ECX are zero. A branch that is not taken goes on in all
@@ -3701,6 +3705,104 @@ void compat32_x87_environment_through_ss()
 			require((memory.dword(0x1200) & 0xffffU) == 0x0c7fU &&
 				memory.dword(0x200) == 0,
 				"FNSTENV did not store through SS");
+	}
+}
+
+/* 67h accesses at the limit of a 64 KiB FS: a field past it raises #GP,
+ * FNSAVE and FNSTENV run across the top, and FXSAVE goes on byte by byte. */
+void compat32_images_at_a_64k_fs()
+{
+	using namespace uml::cpu::x86_64;
+	constexpr std::uint64_t segment = 0x1000;
+	struct Case {
+		std::vector<std::uint8_t> code;
+		bool allowed;
+		/* Where the control word lands, for an allowed image. */
+		std::uint32_t control;
+	};
+	const std::vector<Case> cases{
+		{{0x64, 0x67, 0x8b, 0x06, 0xfd, 0xff}, false, 0},
+		{{0x64, 0x67, 0xd9, 0x36, 0xfd, 0xff}, false, 0},
+		{{0x64, 0x67, 0xdd, 0x36, 0xfd, 0xff}, false, 0},
+		{{0x64, 0x67, 0xd9, 0x36, 0xf0, 0xff}, true, 0xfff0},
+		{{0x64, 0x67, 0xdd, 0x36, 0xf0, 0xff}, true, 0xfff0},
+		{{0x64, 0x67, 0x0f, 0xae, 0x06, 0xf0, 0xff}, true, 0xfff0},
+	};
+	for (const auto &test : cases) {
+		TestMemory memory{0, 0x14000};
+		memory.fill(0, std::as_bytes(std::span{test.code}));
+		const std::vector<std::byte> filled(0x10100, std::byte{0xaa});
+		memory.fill(segment, std::span{filled});
+		CpuState cpu = x87_image_state();
+		cpu.tls_descriptors[0] = 0x0040'f300'1000'ffffULL;
+		require(!enter_segments(cpu), "the 64 KiB FS did not load");
+		cpu.fs_base = segment;
+		gadgets::Executor stepper;
+		stepper.prepare(memory, 1, 1, 1);
+		const uml::cpu::InterruptToken interrupt{};
+		const auto result = gadgets::segment_step(cpu, memory, stepper,
+			interrupt, 0, 1);
+		if (!test.allowed) {
+			require(result.event ==
+					uml::cpu::EngineEvent::general_protection &&
+				result.vector == 13 && cpu.rip == 0 &&
+				memory.byte(segment + 0xfffd) == 0xaa,
+				"a field past a 64 KiB FS did not raise #GP");
+			continue;
+		}
+		require(result.retired_instructions == 1,
+			"an image across a 64 KiB FS did not retire");
+		require((memory.dword(segment + test.control) & 0xffffU) ==
+				0x0c7fU &&
+			memory.byte(segment + 0x10000) == 0xaa,
+			"an image did not wrap inside a 64 KiB FS");
+		if (test.code[2] == 0x0f)
+			require(memory.byte(segment + 0xfff5) == 0 &&
+				memory.dword(segment + 8) == 0x1f80,
+				"FXSAVE did not wrap byte by byte");
+	}
+}
+
+/* The stack forms, against what an Intel processor stored. */
+void compat32_stack_forms()
+{
+	using namespace uml::cpu::x86_64;
+	namespace forms = uml::testing::compat_stack_forms;
+	uml::testing::FlatMemory memory;
+	auto *code = memory.add_region(forms::start & ~0xfffULL, 0x1000, true);
+	auto *data = memory.add_region(forms::data, 0x3000, false);
+	std::memcpy(code + (forms::start & 0xfff), forms::code.data(),
+		forms::code.size());
+	CpuState cpu{};
+	cpu.execution_mode = ExecutionMode::compat32;
+	cpu.segment_selectors = {0x2b, 0x23, 0x2b, 0x2b, 0, 0};
+	require(!enter_segments(cpu), "the flat segments did not load");
+	/* As a Linux process has it. */
+	cpu.rflags |= rflags_interrupt;
+	cpu.rip = forms::start;
+	gadgets::Executor executor;
+	executor.prepare(memory, 1, 1, 1);
+	bool finished = false;
+	for (unsigned step = 0; !finished && step < 64U; ++step) {
+		const auto selected = executor.select_program(
+			memory, cpu.rip, ExecutionMode::compat32);
+		require(selected.status == gadgets::BuildStatus::built &&
+			selected.program != nullptr,
+			"the stack forms did not build");
+		const auto result = gadgets::execute(
+			*selected.program, cpu, memory, executor, 1000);
+		finished = result.event == uml::cpu::EngineEvent::system_call;
+		require(finished ||
+			result.event == uml::cpu::EngineEvent::continued,
+			"the stack forms left unexpectedly");
+	}
+	require(finished, "the stack forms did not reach INT 80h");
+	for (std::size_t i = 0; i < forms::expected.size(); ++i) {
+		std::uint64_t value;
+		std::memcpy(&value, data + (forms::results - forms::data) +
+			8 * i, sizeof value);
+		require(value == forms::expected[i],
+			"a stack form left another value than Intel");
 	}
 }
 
@@ -14023,6 +14125,8 @@ int main(int argc, char **argv)
 	compat32_x87_images_wrap_between_fields();
 	compat32_x87_environment_through_ss();
 	execute_fxsave_clears_reserved_bytes();
+	compat32_images_at_a_64k_fs();
+	compat32_stack_forms();
 	compat32_16_bit_frames_check_two_bytes();
 	execute_compat32_test_greater_after_syscall();
 	execute_compat32_futex_result_validator();
