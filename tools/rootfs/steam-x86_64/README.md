@@ -251,7 +251,8 @@ time zone index is data the system accepts, and every locale of the
 languages is compiled. Each program the desktop's session and launchers run is
 an executable file, the Flathub remote is Flatpak's own definition with
 Flathub's address and key, and each font file has the glyphs of its script
-(its character map is read).
+(its character map is read). Each layer that the Vulkan Loader settings turn
+off is the one its manifest in the image names.
 
 - **Devices.** The system image is `ubd0` and the data disk `ubd1`.
 - **Storage.** The EROFS root stays read-only. The data disk is a raw GPT disk

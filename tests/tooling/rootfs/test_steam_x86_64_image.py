@@ -83,6 +83,13 @@ real_big_picture_visible = session_launcher.big_picture_visible
 real_popen = subprocess.Popen
 installer = load_tool("uml_vulkan_installer", "tools/rootfs/vulkan/install-runtime.py")
 AMD64, I386, AARCH64, BPF = 62, 3, 183, 247
+# Gamescope's WSI layer as its package names it, and the manifest its package installs.
+WSI_LAYER = "VK_LAYER_FROG_gamescope_wsi_x86_64"
+WSI_MANIFEST = "usr/share/vulkan/implicit_layer.d/VkLayer_FROG_gamescope_wsi.x86_64.json"
+
+
+def layer_manifest(name: str) -> str:
+    return json.dumps({"file_format_version": "1.0.0", "layer": {"name": name, "type": "GLOBAL"}})
 
 
 def write_elf(path: Path, machine: int) -> None:
@@ -398,6 +405,7 @@ def build_image(root: Path) -> None:
     image_notice.parent.mkdir(parents=True)
     shutil.copyfile(ROOT / "LICENSE", image_notice)
     write(root / "usr/share/vulkan/icd.d/virtio_icd.json", "{}\n")
+    write(root / WSI_MANIFEST, layer_manifest(WSI_LAYER))
     for path in OVERLAY.rglob("*"):
         if not path.is_file() or path.is_symlink():
             continue
@@ -1611,6 +1619,46 @@ class ImageAudit(unittest.TestCase):
         metadata.write_text(json.dumps(recorded))
         with self.assertRaisesRegex(RuntimeError, "vulkan-loader: missing or invalid licence"):
             self.audit()
+
+    def test_the_layer_the_loader_settings_turn_off_is_the_one_its_manifest_names(self) -> None:
+        manifest = self.root / WSI_MANIFEST
+        outside = self.directory / "manifest.json"
+        write(outside, layer_manifest(WSI_LAYER))
+
+        def link_out() -> None:
+            manifest.unlink()
+            manifest.symlink_to(outside)
+
+        for name, change, message in (
+            (
+                "renamed",
+                lambda: manifest.write_text(layer_manifest(WSI_LAYER + "2")),
+                "does not name",
+            ),
+            ("absent", manifest.unlink, "no manifest"),
+            ("a link out of the image", link_out, "no manifest"),
+            ("not JSON", lambda: manifest.write_text("{"), "not a layer manifest"),
+            ("no layer", lambda: manifest.write_text("{}"), "not a layer manifest"),
+        ):
+            with self.subTest(name):
+                change()
+                with self.assertRaisesRegex(RuntimeError, message):
+                    self.audit()
+                manifest.unlink(missing_ok=True)
+                write(manifest, layer_manifest(WSI_LAYER))
+        # A manifest may also list several layers.
+        manifest.write_text(
+            json.dumps({"layers": [{"name": "VK_LAYER_other"}, {"name": WSI_LAYER}]})
+        )
+        self.audit()
+
+    def test_loader_settings_that_turn_no_layer_off_are_refused(self) -> None:
+        settings = self.root / image.VULKAN_LOADER_SETTINGS
+        config = json.loads(settings.read_text())
+        config["settings_array"][0]["layers"] = [{"control": "unordered_layer_location"}]
+        settings.write_text(json.dumps(config))
+        with self.assertRaisesRegex(RuntimeError, "turn no layer off"):
+            image.check_layer_settings(self.root)
 
     def test_the_guest_graphics_runtime_is_required(self) -> None:
         (self.root / "usr/share/uml-vulkan/guest-runtime.json").unlink()
@@ -4124,6 +4172,10 @@ class SessionLauncher(unittest.TestCase):
     VULKAN_SETTINGS_FILE = OVERLAY / "etc/vulkan/loader_settings.d/vk_loader_settings.json"
     VULKAN_SETTINGS_TEXT = VULKAN_SETTINGS_FILE.read_text()
 
+    # The SHA-256 of each text the settings file has had, oldest first; the last is the tracked file's.
+    # A new text adds a line and keeps the earlier ones, which a person's folder may still hold.
+    VULKAN_SETTINGS_DIGESTS = ("f1d1475fd478ebb3fb5e2775f615f153246336eb4cc9f005bd536ce177bf120f",)
+
     def vulkan_settings(self) -> Path:
         source = self.directory / "image/vk_loader_settings.json"
         write(source, self.VULKAN_SETTINGS_TEXT)
@@ -4132,10 +4184,14 @@ class SessionLauncher(unittest.TestCase):
 
     def test_vulkan_loader_settings_disable_gamescope_wsi_for_steam_ui_only(self) -> None:
         config = json.loads(self.VULKAN_SETTINGS_TEXT)
-        self.assertNotIn("settings", config)
+        # No global "settings", which every other program would read.
+        self.assertEqual(sorted(config), ["file_format_version", "settings_array"])
+        # The loader ignores a whole file without the version.
+        self.assertEqual(config["file_format_version"], "1.0.1")
         entries = config["settings_array"]
         self.assertEqual(len(entries), 1)
         entry = entries[0]
+        self.assertEqual(sorted(entry), ["app_keys", "layers"])
         self.assertEqual(
             entry["app_keys"],
             [
@@ -4148,8 +4204,8 @@ class SessionLauncher(unittest.TestCase):
             entry["layers"],
             [
                 {
-                    "name": "VK_LAYER_FROG_gamescope_wsi_x86_64",
-                    "path": "/usr/share/vulkan/implicit_layer.d/VkLayer_FROG_gamescope_wsi.x86_64.json",
+                    "name": WSI_LAYER,
+                    "path": "/" + WSI_MANIFEST,
                     "treat_as_implicit_manifest": True,
                     "control": "off",
                 },
@@ -4188,6 +4244,88 @@ class SessionLauncher(unittest.TestCase):
         installed.symlink_to(self.directory / "theirs.json")
         self.assertFalse(session_launcher.install_vulkan_loader_settings(self.directory))
         self.assertTrue(installed.is_symlink())
+
+    def test_each_start_of_the_client_finds_the_vulkan_loader_settings_in_place(self) -> None:
+        installed = self.vulkan_settings()
+        self.signed_in()
+        found: list[bool] = []
+        start = session_launcher.start
+
+        def starting(argv, **options):
+            found.append(installed.is_file() and installed.read_text() == self.VULKAN_SETTINGS_TEXT)
+            installed.unlink(missing_ok=True)  # the next start must place it again
+            return start(argv, **options)
+
+        self.runs = [{"visible_after": 1, "polls": 4, "code": 42}, {"visible_after": 1}]
+        with mock.patch.object(session_launcher, "start", starting):
+            self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(found, [True, True])
+
+    @unittest.skipIf(os.geteuid() == 0, "root writes into a folder without write permission")
+    def test_a_vulkan_settings_folder_that_cannot_be_written_does_not_hold_the_client_back(
+        self,
+    ) -> None:
+        installed = self.vulkan_settings()
+        self.signed_in()
+        installed.parent.mkdir(parents=True)
+        installed.parent.chmod(0o555)
+        self.addCleanup(installed.parent.chmod, 0o755)
+        self.runs = [{"visible_after": 1}]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(len(self.commands), 1)
+        self.assertFalse(installed.exists())
+
+    def test_a_vulkan_settings_file_of_the_person_under_that_name_is_left_as_it_is(self) -> None:
+        installed = self.vulkan_settings()
+        installed.parent.mkdir(parents=True)
+        earlier = self.VULKAN_SETTINGS_TEXT.replace('"1.0.1"', '"1.0.0"')
+        digest = hashlib.sha256(earlier.encode()).hexdigest()
+        for name, make in (
+            ("a file of their own", lambda: installed.write_text("{}\n")),
+            (
+                "the shipped text, edited",
+                lambda: installed.write_text(earlier.replace("off", "on")),
+            ),
+            ("an earlier text, edited", lambda: installed.write_text(earlier + " ")),
+            ("a link", lambda: installed.symlink_to(self.directory / "theirs.json")),
+            ("a folder", lambda: installed.mkdir()),
+        ):
+            with (
+                self.subTest(name),
+                mock.patch.object(
+                    session_launcher, "EARLIER_VULKAN_LOADER_SETTINGS", frozenset({digest})
+                ),
+            ):
+                make()
+                before = tree_entry(installed)
+                self.assertFalse(session_launcher.install_vulkan_loader_settings(self.directory))
+                self.assertEqual(tree_entry(installed), before)
+                installed.rmdir() if before[0] == "dir" else installed.unlink()
+
+    def test_no_image_file_places_no_vulkan_settings(self) -> None:
+        installed = self.vulkan_settings()
+        session_launcher.VULKAN_LOADER_SETTINGS.unlink()
+        self.assertFalse(session_launcher.install_vulkan_loader_settings(self.directory))
+        self.assertFalse(installed.parent.exists())
+
+    def test_a_changed_vulkan_settings_file_lists_the_texts_it_replaces(self) -> None:
+        current = hashlib.sha256(self.VULKAN_SETTINGS_FILE.read_bytes()).hexdigest()
+        self.assertEqual(
+            self.VULKAN_SETTINGS_DIGESTS[-1],
+            current,
+            "the settings file changed: add its digest to VULKAN_SETTINGS_DIGESTS, keep the earlier"
+            " ones, and list the one it replaces in EARLIER_VULKAN_LOADER_SETTINGS"
+            " (kernarium-steam.py)",
+        )
+        replaced = frozenset(self.VULKAN_SETTINGS_DIGESTS[:-1])
+        self.assertLessEqual(
+            replaced - {current},
+            session_launcher.EARLIER_VULKAN_LOADER_SETTINGS,
+            "a copy of an earlier text in a person's folder would shadow the image's file",
+        )
+        self.assertLessEqual(session_launcher.EARLIER_VULKAN_LOADER_SETTINGS, replaced)
+        for digest in self.VULKAN_SETTINGS_DIGESTS:
+            self.assertRegex(digest, r"^[0-9a-f]{64}$")
 
     REGISTRY = (
         '"Registry"\n{\n\t"HKCU"\n\t{\n\t\t"Software"\n\t\t{\n\t\t\t"Valve"\n\t\t\t{\n\t\t\t\t"Steam"\n'

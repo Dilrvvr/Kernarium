@@ -109,6 +109,8 @@ VALVE_NAMES = frozenset({
 })
 USER_VAR = ("log", "cache", "tmp", "spool", "lib/systemd", "lib/private", "lib/dbus", "lib/polkit-1",
             "lib/NetworkManager", "lib/flatpak")
+# The overlay's settings that turn a Vulkan layer off for the programs of Steam's own UI.
+VULKAN_LOADER_SETTINGS = "etc/vulkan/loader_settings.d/vk_loader_settings.json"
 
 # The setuid and setgid files Arch's packages ship, with their modes: any other is refused.
 PRIVILEGED = {
@@ -545,9 +547,36 @@ def check_zones(root: Path) -> None:
             raise RuntimeError(f"the image has no time zone data for {zone}")
 
 
+def check_layer_settings(root: Path) -> None:
+    """Each layer that the image's Vulkan Loader settings turn off is named by its manifest in the image.
+
+    The loader matches a layer by its name: one that a package has renamed is loaded again, and nothing
+    says so.
+    """
+    settings = json.loads((root / VULKAN_LOADER_SETTINGS).read_text())
+    turned_off = [layer for entry in settings["settings_array"] for layer in entry["layers"]
+                  if layer.get("control") == "off"]
+    if not turned_off:
+        raise RuntimeError("the image's Vulkan Loader settings turn no layer off")
+    for layer in turned_off:
+        relative = layer["path"].lstrip("/")
+        manifest = (root / relative).resolve()
+        if not manifest.is_relative_to(root.resolve()) or not manifest.is_file():
+            raise RuntimeError(f"the image has no manifest of a layer its settings turn off: /{relative}")
+        try:
+            content = json.loads(manifest.read_text())
+            names = [item["name"] for item in content.get("layers") or [content["layer"]]]
+        except (ValueError, KeyError, TypeError, AttributeError) as error:
+            raise RuntimeError(f"the image's /{relative} is not a layer manifest") from error
+        if layer["name"] not in names:
+            raise RuntimeError(f"the image's /{relative} does not name the layer {layer['name']}, "
+                               "which the Vulkan Loader settings turn off")
+
+
 def check_contract(root: Path) -> None:
     """What the image's init, session and shutdown rely on is there."""
     check_overlay(root)
+    check_layer_settings(root)
     check_system_settings(root)
     repository = HERE.parents[2]
     for relative, label in ((licences.RELAY_NOTICE, "controller relay's Apache-2.0"),
