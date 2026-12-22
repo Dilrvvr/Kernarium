@@ -3,6 +3,7 @@
 #define ANDARIUM_MAIN_THREAD_WATCH_H
 
 #import <Foundation/Foundation.h>
+#import <mach-o/dyld_images.h>
 #import <mach/mach.h>
 #import <pthread.h>
 
@@ -50,6 +51,10 @@ enum {
 /// other, or in that one's folder, also when an earlier installation's.
 FOUNDATION_EXPORT bool andarium_main_thread_ours(const char* executable, const char* image);
 
+/// Copies the path at `address`, whole and with its end, or leaves `path` empty:
+/// the last name in a part of a path may be that of a folder.
+FOUNDATION_EXPORT void andarium_main_thread_path(uint64_t address, char* path, size_t size);
+
 /// A waiting thread's call stack from its program counter, link register and
 /// frame pointer: the count of `addresses`, which has room for
 /// `ANDARIUM_MAIN_THREAD_FRAMES`. Only frame records from `start` to `end`, the
@@ -66,6 +71,8 @@ typedef struct {
         void* _Nullable (*_Nonnull run)(void* _Nullable), void* _Nullable context);
     ssize_t (*_Nonnull write)(int file, const void* bytes, size_t size);
     int (*_Nonnull synchronize)(int file);
+    /// The list dyld keeps for debuggers; false while it changes it.
+    bool (*_Nonnull images)(struct dyld_all_image_infos* list);
 } AndariumMainThreadSystem;
 
 FOUNDATION_EXPORT AndariumMainThreadSystem andarium_main_thread_system(void);
@@ -75,7 +82,8 @@ FOUNDATION_EXPORT AndariumMainThreadSystem andarium_main_thread_system(void);
 /// application's code, to a file. A line names a loaded image and an offset
 /// into its code, or the name dyld knows for that place; no thread name,
 /// register, argument or memory content is ever written, and an address outside
-/// the code of every image is left out. No thread is ever stopped for it.
+/// the code of every image is left out, as all are when the images change while
+/// they are read. No thread is ever stopped for it.
 ///
 /// What the system refuses leaves the application without a record and nothing
 /// else: no memory, semaphore or thread, no place for the file, a full disk. A

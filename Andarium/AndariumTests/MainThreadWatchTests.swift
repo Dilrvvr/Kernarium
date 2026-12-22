@@ -14,6 +14,7 @@ nonisolated private enum Refusing {
     static let blocks = Atomic(0)
     static let bytesLeft = Atomic(0)
     static let interrupted = Atomic(true)
+    static let readings = Atomic(0)
 
     static func system(_ part: Part? = nil) -> AndariumMainThreadSystem {
         var system = andarium_main_thread_system()
@@ -45,6 +46,21 @@ nonisolated private enum Refusing {
             guard part > 0 else { return Refusing.fail(ENOSPC) }
             Refusing.bytesLeft.subtract(part, ordering: .relaxed)
             return Darwin.write(file, from, part)
+        }
+        return system
+    }
+
+    /// Its list of images is another one at each of the first `readings` that are made of it.
+    static func images(changing readings: Int) -> AndariumMainThreadSystem {
+        Refusing.readings.store(readings, ordering: .relaxed)
+        var system = system()
+        system.images = { list in
+            guard andarium_main_thread_system().images(list) else { return false }
+            let left = Refusing.readings.load(ordering: .relaxed)
+            guard left > 0 else { return true }
+            Refusing.readings.store(left - 1, ordering: .relaxed)
+            list.pointee.infoArrayChangeTimestamp = UInt64(left)
+            return true
         }
         return system
     }
@@ -178,7 +194,32 @@ nonisolated private enum Refusing {
         #expect(!ours("/usr/lib/var/A.app/B.dylib"), "the folder's name in a system library's path")
         for unknown in ["", "/A", "A.app/A"] {
             #expect(!andarium_main_thread_ours(unknown, image + "/var/A.app/A"), "no folder is known")
+            #expect(!andarium_main_thread_ours(executable + "/var/A.app/A", unknown))
         }
+    }
+
+    /// The end of a path is on a page that cannot be read, or beyond the room for it.
+    @Test func aPathIsReadWholeOrNotAtAll() throws {
+        let page = Int(getpagesize())
+        let pages = try #require(mmap(nil, 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0))
+        try #require(pages != MAP_FAILED)
+        defer { munmap(pages, 2 * page) }
+        let whole = "/var/A.app/A"
+        func path(at offset: Int, room: Int = 1024) -> String {
+            var path = [CChar](repeating: 1, count: room)
+            andarium_main_thread_path(UInt64(UInt(bitPattern: pages + offset)), &path, room)
+            return path.firstIndex(of: 0).map { String(decoding: path[..<$0].map(UInt8.init), as: UTF8.self) }
+                ?? "no end"
+        }
+        let size = whole.utf8.count + 1
+        strcpy(pages + page - 5, whole)
+        #expect(path(at: page - 5) == whole)
+        #expect(path(at: page - 5, room: size) == whole && path(at: page - 5, room: size - 1).isEmpty)
+        #expect(mprotect(pages + page, page, PROT_NONE) == 0)
+        #expect(path(at: page - 5).isEmpty)
+        strcpy(pages + page - size, whole)
+        #expect(path(at: page - size) == whole, "it ends with the page")
+        #expect(path(at: page).isEmpty)
     }
 
     private func file() -> URL {
@@ -273,6 +314,24 @@ nonisolated private enum Refusing {
             stack.allSatisfy { frame in
                 images.contains { frame.contains(" \($0)+0x") }
             })
+    }
+
+    /// The images change while they are read for the first stack, and once more for the second.
+    @Test func imagesThatChangeWhileTheyAreReadAreNotInTheRecord() async throws {
+        let url = file()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let watch = try watch(url, system: Refusing.images(changing: 7))
+        defer { watch.stop() }
+        try await inFront(watch)
+        waitForReport(watch, captures: 2)
+        let lines = try lines(of: url)
+        let second = try #require(lines.firstIndex { $0.hasPrefix("still ") })
+        let first = lines[1..<second]
+        #expect(first.first?.hasPrefix("freeze ") == true)
+        #expect(first.dropFirst().first == "the images changed while they were read")
+        #expect(first.dropFirst(2).map { $0.hasPrefix("thread 0 main ") } == [true], "\(first)")
+        #expect(lines[(second + 1)...].contains { $0.hasPrefix("image Andarium") }, "it is read again: \(lines)")
+        #expect(lines[second + 1].hasPrefix("thread 0 main ") && lines[second + 2].hasPrefix("  0 "))
     }
 
     /// A thread that runs is not stopped, so its record says no more than where it stood.
@@ -420,6 +479,37 @@ nonisolated private enum Refusing {
         return " \(image)+0x" + String(address - UnsafeRawPointer(try #require(info.dli_fbase)), radix: 16)
     }
 
+    /// The main thread waits here for one report, with `caller` in a frame record that `next` comes after.
+    private func waitForReport(
+        _ watch: AndariumMainThreadWatch, under caller: UnsafeRawPointer, next: UnsafeRawPointer? = nil
+    ) {
+        var told = semaphore_t()
+        #expect(semaphore_create(mach_task_self_, &told, SYNC_POLICY_FIFO, 0) == KERN_SUCCESS)
+        defer { semaphore_destroy(mach_task_self_, told) }
+        let semaphore = told
+        after(1, of: watch) { semaphore_signal(semaphore) }
+        andarium_test_wait_under_forged_frame(told, caller, next)
+        #expect(watch.captures == 1)
+    }
+
+    /// An image can have data between its instructions. This one has no name either, not that of a folder in the part
+    /// of its path that can be read.
+    @Test(arguments: [0, 1, 2]) func dataBetweenInstructionsIsNoCaller(place: Int) async throws {
+        let url = file()
+        defer { try? FileManager.default.removeItem(at: url) }
+        var system = andarium_main_thread_system()
+        system.images = { andarium_test_forged_images($0) }
+        let watch = try watch(url, system: system)
+        defer { watch.stop() }
+        try await inFront(watch)
+        waitForReport(watch, under: andarium_test_forged_place(Int32(place)))
+        let lines = try lines(of: url)
+        #expect(lines[1].hasPrefix("freeze ") && lines[2].hasPrefix("thread 0 main "))
+        let count = place == 1 ? 0 : 1
+        #expect(lines.count { $0.wholeMatch(of: #/  \d+ \+0x[0-9a-f]+/#) != nil } == count, "\(lines)")
+        #expect(lines.count { $0.wholeMatch(of: /image  0x[0-9a-f]+ [0-]+/) != nil } == count, "\(lines)")
+    }
+
     /// A record of the stack names as a caller what is none: a literal, or the middle of an instruction. In the second
     /// case the record after it is not in the stack, and names a function.
     @Test(arguments: [false, true]) func onlyCodeAndOnlyTheThreadsOwnRecordsAreWritten(leaves: Bool) async throws {
@@ -435,14 +525,8 @@ nonisolated private enum Refusing {
         defer { elsewhere.deallocate() }
         elsewhere[0] = 0
         elsewhere[1] = UInt(bitPattern: function)
-        var told = semaphore_t()
-        #expect(semaphore_create(mach_task_self_, &told, SYNC_POLICY_FIFO, 0) == KERN_SUCCESS)
-        defer { semaphore_destroy(mach_task_self_, told) }
-        let semaphore = told
-        after(1, of: watch) { semaphore_signal(semaphore) }
         let middle = UnsafeRawPointer(function) + 1
-        andarium_test_wait_under_forged_frame(told, leaves ? middle : literal, leaves ? elsewhere : nil)
-        #expect(watch.captures == 1)
+        waitForReport(watch, under: leaves ? middle : literal, next: leaves ? elsewhere : nil)
         let lines = try lines(of: url)
         let main = try #require(lines.firstIndex { $0.hasPrefix("thread 0 main ") })
         let stack = lines[(main + 1)...].prefix { $0.hasPrefix("  ") }

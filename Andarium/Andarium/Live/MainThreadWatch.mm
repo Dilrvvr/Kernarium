@@ -52,25 +52,6 @@ bool readMemory(uint64_t address, void* into, size_t size) {
         got == size;
 }
 
-// The end of the string is not known, so no read crosses into a page that the
-// string may not reach.
-void readString(uint64_t address, char* into, size_t size) {
-    size_t used = 0;
-    while (used + 1 < size) {
-        const size_t room =
-            static_cast<size_t>(vm_page_size - ((address + used) & (vm_page_size - 1)));
-        const size_t part = std::min(room, size - 1 - used);
-        if (!readMemory(address + used, into + used, part)) {
-            break;
-        }
-        if (memchr(into + used, 0, part) != nullptr) {
-            return;
-        }
-        used += part;
-    }
-    into[used] = 0;
-}
-
 // Microseconds the thread ran, and what it does now. False when it is not
 // known, as of a thread that is over.
 bool processorTime(thread_t thread, uint64_t& spent, int& runState) {
@@ -163,12 +144,20 @@ void readStack(thread_t thread, ThreadStack& stack) {
     stack.count = std::min<size_t>(stack.count, 2);
 }
 
+struct Range {
+    uint64_t start;
+    uint64_t end;
+};
+
 struct Image {
     uint64_t start;
-    // Its instructions: the rest of the segment they are in is data.
-    uint64_t code;
-    uint64_t end;
+    // Its instructions, one section each: what is between them is data. The
+    // system's libraries have up to five; an address in one beyond the room is
+    // left out.
+    std::array<Range, 8> code;
+    size_t codeCount;
     uint8_t uuid[16];
+    // Empty when its path could not be read.
     char name[56];
     bool ours;
     bool written;
@@ -350,25 +339,17 @@ struct Watch {
             dyld_all_image_infos before;
             dyld_all_image_infos after;
             room->imageCount = 0;
-            if (readImageList(before)) {
+            if (system.images(&before)) {
                 readImagesOf(before);
-                if (readImageList(after) &&
+                if (system.images(&after) &&
                     after.infoArrayChangeTimestamp == before.infoArrayChangeTimestamp) {
                     return true;
                 }
             }
         }
+        // What was read last may be of an image that is gone.
+        room->imageCount = 0;
         return false;
-    }
-
-    // Dyld has no list to show while it changes it.
-    static bool readImageList(dyld_all_image_infos& all) {
-        task_dyld_info_data_t info;
-        mach_msg_type_number_t size = TASK_DYLD_INFO_COUNT;
-        return task_info(mach_task_self(), TASK_DYLD_INFO, reinterpret_cast<task_info_t>(&info),
-                   &size) == KERN_SUCCESS &&
-            readMemory(info.all_image_info_addr, &all, offsetof(dyld_all_image_infos, dyldPath)) &&
-            all.infoArray != nullptr;
     }
 
     void readImagesOf(const dyld_all_image_infos& all) {
@@ -411,10 +392,10 @@ struct Watch {
                 }
                 at += command.cmdsize;
             }
-            if (image.end == 0) {
+            if (image.codeCount == 0) {
                 continue;
             }
-            readString(
+            andarium_main_thread_path(
                 reinterpret_cast<uint64_t>(entry.imageFilePath), room->path, sizeof(room->path));
             const char* slash = strrchr(room->path, '/');
             strlcpy(image.name, slash == nullptr ? room->path : slash + 1, sizeof(image.name));
@@ -429,7 +410,7 @@ struct Watch {
     }
 
     static void readCode(Image& image, const segment_command_64& segment, const uint8_t* sections) {
-        for (uint32_t index = 0; index < segment.nsects &&
+        for (uint32_t index = 0; index < segment.nsects && image.codeCount < image.code.size() &&
             (index + 1) * sizeof(section_64) <= segment.cmdsize - sizeof(segment);
             ++index) {
             section_64 section;
@@ -438,8 +419,7 @@ struct Watch {
                 continue;
             }
             const uint64_t from = image.start + (section.addr - segment.vmaddr);
-            image.code = image.end == 0 ? from : std::min(image.code, from);
-            image.end = std::max(image.end, from + section.size);
+            image.code[image.codeCount++] = {from, from + section.size};
         }
     }
 
@@ -453,8 +433,10 @@ struct Watch {
             return nullptr;
         }
         --found;
-        return address >= found->code && address < found->end && (address & 3) == 0 ? found
-                                                                                    : nullptr;
+        const auto code = found->code.begin();
+        const bool inside = std::any_of(code, code + found->codeCount,
+            [&](const Range& range) { return address >= range.start && address < range.end; });
+        return inside && (address & 3) == 0 ? found : nullptr;
     }
 
     void captureThreads(bool others) {
@@ -685,7 +667,32 @@ AndariumMainThreadSystem andarium_main_thread_system(void) {
     system.thread = pthread_create;
     system.write = write;
     system.synchronize = fsync;
+    system.images = [](dyld_all_image_infos* list) {
+        task_dyld_info_data_t info;
+        mach_msg_type_number_t size = TASK_DYLD_INFO_COUNT;
+        return task_info(mach_task_self(), TASK_DYLD_INFO, reinterpret_cast<task_info_t>(&info),
+                   &size) == KERN_SUCCESS &&
+            readMemory(info.all_image_info_addr, list, offsetof(dyld_all_image_infos, dyldPath)) &&
+            list->infoArray != nullptr;
+    };
     return system;
+}
+
+void andarium_main_thread_path(uint64_t address, char* path, size_t size) {
+    // The end is not known, so no read crosses into a page that the path may not reach.
+    for (size_t used = 0; used < size;) {
+        const size_t room =
+            static_cast<size_t>(vm_page_size - ((address + used) & (vm_page_size - 1)));
+        const size_t part = std::min(room, size - used);
+        if (!readMemory(address + used, path + used, part)) {
+            break;
+        }
+        if (memchr(path + used, 0, part) != nullptr) {
+            return;
+        }
+        used += part;
+    }
+    path[0] = 0;
 }
 
 bool andarium_main_thread_ours(const char* executable, const char* image) {
