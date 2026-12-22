@@ -32,21 +32,25 @@ provider's: getProcess returns null, never throws, when no zygote can
 start, and Process.startWebView turns that into the start failure that
 the activity manager already handles. A zygote whose process died is
 replaced. The wait for a new zygote's socket ends when its process is
-gone or after a bound, and a renderer whose zygote is not running starts
-off the process start thread.
+gone or after a bound. A renderer whose zygote is not running, and every
+32-bit renderer, starts off the process start thread; a 32-bit one is
+never started under the activity manager's lock, since its zygote may
+have to be started and then waits for the 32-bit relro file, whose
+process that thread and that lock start.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
 ---
  core/java/android/os/Process.java             |   9 +-
  core/java/android/os/ZygoteProcess.java       |  34 ++
  core/java/android/webkit/WebViewZygote.java   | 316 ++++++++++++++++--
  .../com/android/server/am/ActiveServices.java |   6 +-
  .../com/android/server/am/HostingRecord.java  |  18 +-
- .../com/android/server/am/ProcessList.java    |  36 ++
+ .../com/android/server/am/ProcessList.java    |  49 ++-
  .../com/android/server/am/ServiceRecord.java  |   3 +
  .../com/android/server/webkit/SystemImpl.java |   8 +-
  .../webkit/WebViewUpdateServiceImpl2.java     |  28 ++
- 9 files changed, 416 insertions(+), 42 deletions(-)
+ 9 files changed, 428 insertions(+), 43 deletions(-)
 
 diff --git a/core/java/android/os/Process.java b/core/java/android/os/Process.java
 index 00dd71b722675356b923decfeb2db3085fab03b3..2cdabc68b29db49f0b36b097024f8d9577b00e9d 100644
@@ -591,7 +595,7 @@ index 76cfe0fa13ea6a3f3ff77355340952d064354ac3..51fc50f4e9ebb4af907d916a174bb127
  
      /**
 diff --git a/services/core/java/com/android/server/am/ProcessList.java b/services/core/java/com/android/server/am/ProcessList.java
-index d8e2cfaae0671d20740f11da8698eace47e925d4..7e467d6a6a70c6c4a1dee8ace737f370fbe3477c 100644
+index d8e2cfaae0671d20740f11da8698eace47e925d4..12d810ed0fc7e782dc716aeb4f2a1c6f2fe21e36 100644
 --- a/services/core/java/com/android/server/am/ProcessList.java
 +++ b/services/core/java/com/android/server/am/ProcessList.java
 @@ -126,6 +126,7 @@ import android.graphics.Point;
@@ -633,24 +637,44 @@ index d8e2cfaae0671d20740f11da8698eace47e925d4..7e467d6a6a70c6c4a1dee8ace737f370
  
              String instructionSet = null;
              if (app.info.primaryCpuAbi != null) {
-@@ -2236,6 +2254,13 @@ public final class ProcessList extends ProcessListInternal
+@@ -2174,7 +2192,11 @@ public final class ProcessList extends ProcessListInternal
+                 || Zygote.getWrapProperty(app.processName) != null);
+         mPendingStarts.put(startSeq, app);
+ 
+-        if (mService.mConstants.FLAG_PROCESS_START_ASYNC) {
++        // The zygote of a 32-bit WebView renderer is started by the renderer's start and then
++        // waits for the 32-bit relro file, whose process is started under this lock: that start
++        // is never made under it, whatever the setting says.
++        if (mService.mConstants.FLAG_PROCESS_START_ASYNC
++                || isWebviewRenderer32(hostingRecord, requiredAbi)) {
+             if (DEBUG_PROCESSES) Slog.i(TAG_PROCESSES,
+                     "Posting procStart msg for " + app.toShortString());
+             mService.mProcStartHandler.post(() -> handleProcessStart(
+@@ -2236,6 +2258,16 @@ public final class ProcessList extends ProcessListInternal
          final ProcessRecord predecessor = app.mPredecessor;
          if (predecessor != null && predecessor.getDyingPid() > 0) {
              handleProcessStartWithPredecessor(predecessor, startRunnable);
-+        } else if (app.getHostingRecord().usesWebviewZygote()
-+                && !WebViewZygote.isRunning(requiredAbi)) {
++        } else if (isWebviewRenderer32(app.getHostingRecord(), requiredAbi)
++                || app.getHostingRecord().usesWebviewZygote()
++                        && !WebViewZygote.isRunning(requiredAbi)) {
 +            // The start of a renderer whose WebView zygote does not run yet waits for that zygote
 +            // to start and preload, which takes seconds (the first renderer of a 32-bit
 +            // application on a device with a 64-bit WebView does it): it must not hold up the
-+            // start of every other process on this thread.
++            // start of every other process on this thread. A 32-bit zygote that ran a moment ago
++            // may be gone by the time the renderer starts, and the wait for the relro file of the
++            // one started in its place is for a process that this thread starts.
 +            AsyncTask.THREAD_POOL_EXECUTOR.execute(startRunnable);
          } else {
              // Kick off the process start for real.
              startRunnable.run();
-@@ -2717,6 +2742,17 @@ public final class ProcessList extends ProcessListInternal
+@@ -2717,6 +2749,21 @@ public final class ProcessList extends ProcessListInternal
          }
      }
  
++    private static boolean isWebviewRenderer32(HostingRecord hostingRecord, String abi) {
++        return hostingRecord.usesWebviewZygote() && !VMRuntime.is64BitAbi(abi);
++    }
++
 +    /**
 +     * The ABI that the processes of a package run as when nothing overrides it: the one that
 +     * startProcessLocked takes from its ApplicationInfo.
