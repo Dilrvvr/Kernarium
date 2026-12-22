@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 01:58:52 +0900
+Subject: [PATCH] x86: ignore 0x66 on a near branch in 64-bit mode
+
+A near CALL, JMP or Jcc with the operand-size prefix in 64-bit mode read
+a 2-byte displacement, so the rest of the instruction ran as other code,
+and an indirect CALL or JMP took a 16-bit target. An Intel processor
+ignores the prefix there: the displacement stays 32 bits and the target
+and the stack slot 64 bits.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ FEXCore/Source/Interface/Core/Frontend.cpp | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/FEXCore/Source/Interface/Core/Frontend.cpp b/FEXCore/Source/Interface/Core/Frontend.cpp
+index 58f40099b8170957da9039d341195ae29037fc53..3fc7df8f8a8977b0e4098fe5224e51041d775e24 100644
+--- a/FEXCore/Source/Interface/Core/Frontend.cpp
++++ b/FEXCore/Source/Interface/Core/Frontend.cpp
+@@ -454,7 +454,13 @@ Decoder::DecodedBlockStatus Decoder::NormalOp(const FEXCore::X86Tables::X86InstI
+   const bool HasWideningDisplacement =
+     (FEXCore::X86Tables::DecodeFlags::GetOpAddr(DecodeInst->Flags, 0) & FEXCore::X86Tables::DecodeFlags::FLAG_WIDENING_SIZE_LAST) != 0 ||
+     (Options.w && BlockInfo.Is64BitMode);
++  // 64-bit mode ignores the operand-size prefix on a near branch, as an Intel
++  // processor does: its displacement and its target keep their full width.
++  // Far transfers and IRET read the prefix themselves.
++  const bool IsNearBranch64 = BlockInfo.Is64BitMode && (Info->Flags & InstFlags::FLAGS_SETS_RIP) != 0 &&
++                              InstFlags::GetSizeDstFlags(Info->Flags) == InstFlags::SIZE_64BITDEF;
+   const bool HasNarrowingDisplacement =
++    !IsNearBranch64 &&
+     (FEXCore::X86Tables::DecodeFlags::GetOpAddr(DecodeInst->Flags, 0) & FEXCore::X86Tables::DecodeFlags::FLAG_OPERAND_SIZE_LAST) != 0;
+ 
+   const bool HasXMMFlags = (Info->Flags & InstFlags::FLAGS_XMM_FLAGS) != 0;
