@@ -1259,6 +1259,206 @@ void aRegionThatMovesAtEveryOtherFrameDoesNotKeepTheLockSearching()
     require(searching < 15 && lockedFrames > 165 && last == 200, "the results reach LOCKED while the region moves");
 }
 
+// The writes camera_capture.mm makes of an automatic exposure for the settings the guest wrote, and the preview's frames at
+// 30 a second.
+struct Metering {
+    ExposureTracker tracker;
+    CameraSettings held;
+    bool applied {};
+    std::uint64_t now {start};
+
+    void apply(const CameraSettings& wanted)
+    {
+        const bool mode = exposureModeChanged(held, wanted, applied, false);
+        const bool bias = exposureBiasChanged(held, wanted, applied, false);
+        if ((mode || bias) && tracker.beginsSettling(held, wanted, applied, false, now)) {
+            tracker.begin(wanted.exposureMode, now);
+            tracker.reached(tracker.call(), now + 100 * millisecond);
+        }
+        held = wanted;
+        applied = true;
+    }
+
+    void meter(float x)
+    {
+        CameraSettings wanted = held;
+        wanted.aeRegion = CameraRegion {x, 0.4f, 0.2f, 0.2f, 500};
+        apply(wanted);
+    }
+
+    bool converged(bool adjusting = false)
+    {
+        const auto shown = tracker.resolveFrame(frame(now, {10'000'000, 100}, automatic, adjusting));
+        now += 33 * millisecond;
+        return shown.ae == CameraControlState::converged;
+    }
+
+    // How long the frames from here search, in milliseconds of frames.
+    unsigned searchedFor()
+    {
+        unsigned taken = 0;
+        while (taken < 5000 && !converged()) taken += 33;
+        return taken;
+    }
+
+    // A camera whose exposure has been at rest at `x` for a while.
+    explicit Metering(float x = 0.1f)
+    {
+        meter(x);
+        for (unsigned count = 0; count < 60; ++count) (void)converged();
+    }
+};
+
+// The time of one wait for a region: 100 ms until the device applies it, 200 ms passed over, 100 ms at rest.
+constexpr unsigned oneWait = 429;
+
+enum class Moves { jitter, jumps, drift };
+
+struct Streamed {
+    unsigned first {};    // milliseconds of frames searched before the first CONVERGED of the stream
+    unsigned longest {};  // the longest run of searching frames, in milliseconds
+    unsigned waits {};    // the runs of searching frames
+};
+
+// Eight seconds of region writes, `interval` apart: a jitter of 2 % about one spot, jumps of 30 % between two, or a drift of
+// 1 % a write (out and back).
+Streamed stream(std::uint64_t interval, Moves moves)
+{
+    Metering metering;
+    Streamed seen;
+    std::uint64_t next = metering.now;
+    const std::uint64_t end = metering.now + 8 * second;
+    unsigned writes = 0, run = 0;
+    bool converged = false;
+    while (metering.now < end) {
+        if (metering.now >= next) {
+            ++writes;
+            const unsigned step = writes % 120;
+            metering.meter(moves == Moves::jitter  ? (writes % 2 ? 0.12f : 0.08f)
+                           : moves == Moves::jumps ? (writes % 2 ? 0.4f : 0.1f)
+                                                   : 0.1f + 0.01f * float(step <= 60 ? step : 120 - step));
+            next += interval;
+        }
+        if (metering.converged()) {
+            converged = true;
+            run = 0;
+        } else {
+            if (run == 0) ++seen.waits;
+            run += 33;
+            seen.longest = std::max(seen.longest, run);
+            if (!converged) seen.first += 33;
+        }
+    }
+    require(converged, "the stream is seen CONVERGED");
+    return seen;
+}
+
+// An application that follows a face or a subject writes its region many times a second. The exposure state is not held for
+// as long as it goes on: a jitter begins no wait, and larger moves or a drift begin one of the usual length, at most once a
+// second.
+void regionsThatGoOnMovingDoNotKeepTheExposureSearching()
+{
+    for (const std::uint64_t interval : {400 * millisecond, 200 * millisecond, 66 * millisecond, 33 * millisecond}) {
+        const Streamed jitter = stream(interval, Moves::jitter);
+        require(jitter.waits == 0, "a jitter of 2 % is CONVERGED from the first frame to the last");
+        const Streamed jumps = stream(interval, Moves::jumps);
+        require(jumps.first == oneWait && jumps.longest == oneWait, "jumps: CONVERGED after one wait, and no wait is longer");
+        require(jumps.waits >= 4 && jumps.waits <= 8, "jumps: at most one wait a second");
+        // A drift leaves the region of the last wait by more than 5 % at its sixth write, the first of them at 2.4 s.
+        const Streamed drift = stream(interval, Moves::drift);
+        require(drift.first <= oneWait && drift.longest == oneWait, "a drift is noticed, with the usual wait");
+        require(drift.waits >= 2 && drift.waits <= 8, "and again as it goes on, at most once a second");
+    }
+}
+
+// Tap to focus is a region written on its own, after a pause: it waits as it did. One on nearly the same spot waits for
+// nothing, and a device that says it adjusts is searching whatever was written.
+void aTapWaitsAsBefore()
+{
+    Metering metering;
+    metering.meter(0.6f);
+    require(metering.searchedFor() == oneWait, "a tap");
+    for (unsigned count = 0; count < 30; ++count) (void)metering.converged();
+    metering.meter(0.63f);
+    require(metering.searchedFor() == 0, "3 % from the last");
+    // A tap during a jitter, which began no wait, so none is near.
+    for (unsigned count = 0; count < 60; ++count) {
+        metering.meter(count % 2 ? 0.62f : 0.61f);
+        require(metering.converged(), "a jitter");
+    }
+    metering.meter(0.1f);
+    require(metering.searchedFor() == oneWait, "a tap while a jitter goes on");
+    for (unsigned count = 0; count < 30; ++count) (void)metering.converged();
+    metering.meter(0.11f);
+    for (unsigned count = 0; count < 5; ++count)
+        require(!metering.converged(true), "the device adjusts for it: searching");
+    require(metering.searchedFor() == 0, "and CONVERGED when it stops, as after any adjustment of its own");
+}
+
+// When a region written alone begins a wait, at its limits, and every other write of the exposure, which does.
+void onlyARegionWrittenAloneMayBeginNoWait()
+{
+    const auto at = [](float x, float y, float width, float height) {
+        CameraSettings settings;
+        settings.aeRegion = CameraRegion {x, y, width, height, 500};
+        return settings;
+    };
+    const CameraSettings there = at(0.3f, 0.3f, 0.2f, 0.2f);
+    const auto begins = [&](const CameraSettings& wanted) {
+        ExposureTracker tracker;
+        require(tracker.beginsSettling(CameraSettings {}, there, false, false, start), "the first write");
+        return tracker.beginsSettling(there, wanted, true, false, start + 5 * second);
+    };
+    require(!begins(at(0.34f, 0.3f, 0.2f, 0.2f)) && begins(at(0.36f, 0.3f, 0.2f, 0.2f)) && begins(at(0.24f, 0.3f, 0.2f, 0.2f)), "across");
+    require(!begins(at(0.3f, 0.34f, 0.2f, 0.2f)) && begins(at(0.3f, 0.36f, 0.2f, 0.2f)), "down");
+    require(!begins(at(0.28f, 0.3f, 0.24f, 0.2f)) && begins(at(0.27f, 0.3f, 0.26f, 0.2f)), "wider about the same centre");
+    require(!begins(at(0.3f, 0.28f, 0.2f, 0.24f)) && begins(at(0.3f, 0.27f, 0.2f, 0.26f)), "taller about the same centre");
+    CameraSettings weighed = there;
+    weighed.aeRegion->weight = 900;
+    require(!begins(weighed), "the weight is nothing to the device");
+    require(begins(CameraSettings {}), "the region cleared");
+
+    // Moves that go on: less than 600 ms apart, and then at most one wait a second.
+    const CameraSettings far = at(0.7f, 0.7f, 0.2f, 0.2f);
+    ExposureTracker tracker;
+    require(tracker.beginsSettling(CameraSettings {}, there, false, false, start), "the first");
+    std::uint64_t when = start + 5 * second;
+    require(tracker.beginsSettling(there, far, true, false, when), "a move of its own");
+    require(!tracker.beginsSettling(far, there, true, false, when + 599 * millisecond), "one that follows at once goes on with it");
+    const CameraSettings third = at(0.1f, 0.1f, 0.2f, 0.2f);
+    require(tracker.beginsSettling(there, third, true, false, when + 1199 * millisecond), "600 ms after the last: a move of its own");
+    when += 1199 * millisecond;
+    require(!tracker.beginsSettling(third, far, true, false, when + 500 * millisecond), "going on");
+    require(!tracker.beginsSettling(far, there, true, false, when + 999 * millisecond), "within the second");
+    require(tracker.beginsSettling(there, far, true, false, when + second), "the second has run");
+
+    // A move of 2 % within a stream, or alone, is no wait; with anything else of the exposure it is one.
+    const CameraSettings near = at(0.32f, 0.3f, 0.2f, 0.2f);
+    require(!begins(near), "alone");
+    const auto with = [&](auto&& change) {
+        CameraSettings wanted = near;
+        change(wanted);
+        return begins(wanted);
+    };
+    require(with([](CameraSettings& wanted) { wanted.exposureBiasStops = 1.0f; }), "with a bias");
+    require(with([](CameraSettings& wanted) { wanted.exposureMode = locked; }), "with a lock");
+    require(with([](CameraSettings& wanted) { wanted.iso = 200; }), "with a sensitivity");
+    require(with([](CameraSettings& wanted) { wanted.exposureNanoseconds = 1000; }), "with a time");
+    ExposureTracker other;
+    require(other.beginsSettling(CameraSettings {}, there, false, false, start), "the first");
+    require(other.beginsSettling(there, near, true, true, start + second), "a write of everything again");
+    require(other.beginsSettling(near, there, false, false, start + 2 * second), "one to a camera written nothing");
+    CameraSettings manualThere = there, manualNear = near;
+    manualThere.exposureMode = manualNear.exposureMode = manual;
+    require(other.beginsSettling(manualThere, manualNear, true, false, start + 3 * second), "a manual exposure");
+    CameraSettings lockedThere = there;
+    lockedThere.exposureMode = locked;
+    require(other.beginsSettling(lockedThere, near, true, false, start + 4 * second), "the unlock");
+    require(!other.beginsSettling(near, there, true, false, start + 6 * second), "and a near one after it");
+    other.reset();
+    require(other.beginsSettling(there, near, true, false, start + 7 * second), "nothing of the region outlives the open");
+}
+
 // What the bias moves from is the newest frame strictly before the sync time, whether the frames come before the device's
 // answer, after it, or some of them on each side of it.
 void framesBeforeTheBiasAnswerAreTheExposureItMovesFrom()
@@ -2096,6 +2296,9 @@ int main()
     aReadingThatIsNoneIsNeverAtRestAndNoBoundWraps();
     anAutomaticExposureWrittenAfterAnotherIsNotAtRestAtOnce();
     theTimeAfterAConfigurationCountsFromTheFirstFrame();
+    regionsThatGoOnMovingDoNotKeepTheExposureSearching();
+    aTapWaitsAsBefore();
+    onlyARegionWrittenAloneMayBeginNoWait();
     theTimeAfterAnOpenCountsFromTheFirstFrameThatIsShown();
     aHeldFrameIsNoExposureABiasMovesFrom();
     aSwitchedTorchIsPassedOver();

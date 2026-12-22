@@ -1355,6 +1355,9 @@ public:
         // settings kept here hold it, and the write of the mode that unlocks carries it.
         const bool modeChanges = exposureModeChanged(running.settings, settings, running.applied, force);
         const bool biasChanges = exposureBiasChanged(running.settings, settings, running.applied, force);
+        // A region that moves by little, or among moves that go on, is written with no new wait (beginsSettling).
+        const bool settles = (modeChanges || biasChanges) &&
+                             entry.exposureTracker->beginsSettling(running.settings, settings, running.applied, force, settleNow());
         if (modeChanges || biasChanges) each([&] {
             // A change of the exposure takes effect some frames later, and the frames before it show the old setting:
             // they are not reported converged (exposure_control.hpp). The device says where a bias or a manual exposure
@@ -1377,7 +1380,9 @@ public:
             const auto expect = [&](std::optional<ExposureReading> asked, double moves, auto&& call) {
                 // The target begins with its first call, and the stops a bias moves the exposure by are known before the
                 // call is made: no frame meets a target that waits for nothing, or the call without them.
-                const ExposureTracker::Ticket ticket = begun ? tracker->call(moves) : tracker->beginCall(kind, settleNow(), asked, moves);
+                // No ticket is zero: an answer to it counts for nothing.
+                const ExposureTracker::Ticket ticket = !settles ? ExposureTracker::Ticket {}
+                    : begun ? tracker->call(moves) : tracker->beginCall(kind, settleNow(), asked, moves);
                 begun = true;
                 @try {
                     call(ticket);

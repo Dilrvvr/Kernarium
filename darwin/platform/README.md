@@ -135,7 +135,11 @@ Simulator, and `camera_authorization.hpp` handles system permission.
   the time the device applies it), nor in the first 200 ms of delivered frames
   after the camera is opened, its streams are configured anew (a change of the
   rate alone is none) or its torch is switched, and a lock that a bias moves is
-  waited for longer, since a phone ramps over seconds. A frame
+  waited for longer, since a phone ramps over seconds. A metering region
+  written alone starts that wait afresh only where it has moved by more than
+  5 % of the frame from the region of the last wait, and at most once a second
+  while moves go on without a pause, so that an application that follows a
+  subject is not left searching; the device is told every region. A frame
   duration that cuts a manual exposure short releases the time asked. The
   tracker lives exactly as long as the camera's input is in the session, and
   an admission that adds the input writes the applied settings again
