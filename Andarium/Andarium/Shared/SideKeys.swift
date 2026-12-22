@@ -222,10 +222,14 @@ struct SideKeysOverlay: View {
                         }
                     }
                 }
+                // VoiceOver's focus stays in the open keys; their escape gesture closes them.
+                .accessibilityElement(children: .contain)
                 .accessibilityAction(.escape) {
                     setOpen(false)
                     focus = .closed
                 }
+                .accessibilityAddTraits(voiceOver || model?.voiceOverIsOn == true ? .isModal : [])
+                .takesTouchesFromAndroid()
                 .position(x: group.midX, y: group.midY)
             } else {
                 ClosedKeys(
@@ -264,6 +268,7 @@ struct SideKeysOverlay: View {
                     .accessibilityFocused($focus, equals: .closed)
                     .accessibilityAction { setOpen(true) }
                     .accessibilityActions { closedKeysActions(in: size) }
+                    .takesTouchesFromAndroid()
                     .position(x: closed.midX, y: closed.midY)
                     .gesture(dragKeys(size: size))
                     .onTapGesture { setOpen(true) }

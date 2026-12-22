@@ -36,11 +36,11 @@ struct GuestDisplayAccessibility: Equatable {
     /// element does not take it as it appears or as the cover goes, and the
     /// end of this is not such a moment.
     var focusKept = false
-    /// Where the application's cards over the display are, in the window's
-    /// coordinates. VoiceOver takes a touch anywhere in a direct-touch
-    /// element's frame without asking what is over it, so that element keeps
-    /// to the largest part of the display on one side of the cards.
-    var cards: CGRect?
+    /// What of the window over the display takes its touches itself, in the
+    /// window's coordinates. VoiceOver takes a touch anywhere in a
+    /// direct-touch element's frame without asking what is over it, so that
+    /// element keeps to a part of the display that none of these reach.
+    var covers: [CGRect] = []
 }
 
 struct GuestDisplayView: UIViewControllerRepresentable {
@@ -581,12 +581,14 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
         focusWasAllowed = mayPost
     }
 
-    /// The element covers the display, but for the cards while it is a
-    /// direct-touch element (`GuestDisplayAccessibility.cards`).
+    /// The element covers the display, but for what takes its own touches
+    /// while it is a direct-touch element (`GuestDisplayAccessibility.covers`).
     private func placeDisplayElement() {
         var frame = bounds
-        if let accessibility = appliedAccessibility, accessibility.directTouch, let cards = accessibility.cards {
-            frame = Self.largestPart(of: bounds, beside: convert(cards, from: nil))
+        if let accessibility = appliedAccessibility, accessibility.directTouch {
+            for cover in accessibility.covers {
+                frame = Self.largestPart(of: frame, beside: convert(cover, from: nil))
+            }
         }
         displayElement?.accessibilityFrameInContainerSpace = frame
     }

@@ -299,8 +299,8 @@ private extension View {
 
 /// What VoiceOver's focus notice (`UIAccessibility.elementFocusedNotification`) says of where it landed.
 enum KeyBarFocus {
-    /// Whether `element` is Android's screen, by its name: the display itself, or the direct-touch
-    /// element it holds while Android's screen reader is on.
+    /// Whether `element` is Android's screen, by its name: the one element the display holds, plain or, while
+    /// Android's screen reader is on, direct-touch.
     static func isDisplay(_ element: Any?) -> Bool {
         (element as? NSObject)?.accessibilityLabel == ScreenReaderWords.displayLabel
     }

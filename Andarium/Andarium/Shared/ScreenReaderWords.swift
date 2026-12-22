@@ -80,9 +80,10 @@ nonisolated enum ScreenReaderWords {
     static var canRead: String {
         String(localized: "An Android screen reader can.", comment: "Second sentence of the card that offers a screen reader of Android, after \"VoiceOver can't read Android's screen.\": it says that a screen reader of the Android system can read it, TalkBack or another one.")
     }
-    /// How to come back to VoiceOver: the side keys take VoiceOver's touches
-    /// even over a direct-touch display. Where they are on an edge it is named,
-    /// since a person finds them by sweeping the border.
+    /// How to come back to VoiceOver: the side keys take VoiceOver's touches, since
+    /// the display's direct-touch element leaves them out (`AppModel.touchCovers`).
+    /// Where they are on an edge it is named, since a person finds them by
+    /// sweeping the border.
     static func wayBack(_ edge: KeysEdge?) -> String {
         switch edge {
         case .right: String(localized: "To come back to VoiceOver, touch the side keys on the right edge.")

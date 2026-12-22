@@ -661,10 +661,13 @@ wait).
   use [GuestHost](../GuestHost/README.md); idle side keys fade to Settings'
   opacity unless accessibility settings keep them solid (`SideKeysFade`).
   VoiceOver switches the display to a direct-touch element while Android's
-  screen reader is active. A finger on a card is the card's in both states: the
-  direct-touch element keeps to the display on one side of the cards, so what is
-  beside a card gets no touches while it is up. While VoiceOver runs, Settings over a session has the
-  full height only, so that the display behind takes none of its touches.
+  screen reader is active. VoiceOver takes every touch in that element's frame,
+  so the frame keeps out of what takes its own: the cards, the text message bar
+  with its keyboard and a folding display's side keys each take their share of
+  the screen, and a sheet, an alert or a screen over the run takes all of it
+  (`AppModel.touchCovers`). What is beside a card gets no touches while it is up.
+  VoiceOver's focus stays in the open side keys. While VoiceOver runs, Settings
+  over a session has the full height only.
   Hardware keyboards (HID usages, `CapsLockReconciler`, `HardwareInputPolicy`)
   and iPad pointer/mouse (optional "Use the pointer as touch", pointer capture
   via Game Controller) plug dynamically once booted. Resolution offers 1.0, 0.5
