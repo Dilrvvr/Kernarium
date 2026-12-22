@@ -655,15 +655,14 @@ UML_X86_DEFINE_LOCKED_BIT_OPERATION_SELECTOR(btc)
 
 /* Where a register bit offset's operand unit has to join the address inside
  * address generation, which only the `_unit` forms do (bits.inc): under a
- * narrower address size than the mode's, and through FS or GS in
- * compatibility mode, whose limit that generation checks. The forms without
- * either prefix add the unit after it. */
+ * narrower address size than the mode's, and in compatibility mode, whose
+ * linear addresses wrap at 4 GiB and whose FS and GS limits that generation
+ * checks. The long mode forms add the unit after it. */
 [[nodiscard]] bool bit_unit_joins_address(
 	const StreamWords &stream, const MemoryOperand &memory) noexcept
 {
 	return narrowed_address(stream, memory) ||
-		(stream.mode() == ExecutionMode::compat32 &&
-			memory.segment != Segment::none);
+		stream.mode() == ExecutionMode::compat32;
 }
 
 [[nodiscard]] std::uintptr_t unit_bit_entry(Operation operation,
@@ -4948,6 +4947,14 @@ struct FlagState final {
 	return true;
 }
 
+/* The 16-bit stack forms that long mode shares have twins that wrap the
+ * stack pointer at 4 GiB for compatibility mode. */
+[[nodiscard]] NativeEntry word_stack_entry(
+	ExecutionMode mode, NativeEntry compat, NativeEntry wide) noexcept
+{
+	return mode == ExecutionMode::compat32 ? compat : wide;
+}
+
 /* PUSH of a segment register; a POP to one is the segment model's. */
 [[nodiscard]] bool append_segment_stack(
 	StreamWords &stream, const Gadget &gadget) noexcept
@@ -4960,7 +4967,9 @@ struct FlagState final {
 			width != OperandWidth::qword))
 		return false;
 	const NativeEntry entry = width == OperandWidth::word ?
-		native::uml_x86_64_gadget_push_16_r :
+		(stream.mode() == ExecutionMode::compat32 ?
+			native::uml_x86_64_gadget_push_16_r_compat :
+			native::uml_x86_64_gadget_push_16_r) :
 		width == OperandWidth::dword ?
 			native::uml_x86_64_gadget_push_segment_32 :
 			native::uml_x86_64_gadget_push_segment_64;
@@ -4976,7 +4985,9 @@ struct FlagState final {
 	const auto &instruction = gadget.instruction;
 	NativeEntry entry{};
 	if (instruction.destination.width == OperandWidth::word)
-		entry = native::uml_x86_64_gadget_enter_16;
+		entry = stream.mode() == ExecutionMode::compat32 ?
+			native::uml_x86_64_gadget_enter_16_compat :
+			native::uml_x86_64_gadget_enter_16;
 	else if (instruction.destination.width == OperandWidth::dword)
 		entry = native::uml_x86_64_gadget_enter_32;
 	else if (instruction.destination.width == OperandWidth::qword)
@@ -6859,7 +6870,9 @@ UML_X86_BAKED_CARRY_TABLES(decrement)
 		if (instruction.source.kind == OperandKind::memory) {
 			const auto encoded = encode_memory(gadget, instruction.source, 0);
 			const auto entry = instruction.source.width == OperandWidth::word ?
-				entry_address(native::uml_x86_64_gadget_push_16_m) :
+				entry_address(word_stack_entry(mode,
+					native::uml_x86_64_gadget_push_16_m_compat,
+					native::uml_x86_64_gadget_push_16_m)) :
 				instruction.source.width == OperandWidth::dword ?
 				entry_address(native::uml_x86_64_gadget_push_32_m) :
 				instruction.source.width == OperandWidth::qword ?
@@ -6876,8 +6889,12 @@ UML_X86_BAKED_CARRY_TABLES(decrement)
 		std::uintptr_t entry{};
 		if (instruction.source.width == OperandWidth::word)
 			entry = entry_address(immediate ?
-				native::uml_x86_64_gadget_push_16_i :
-				native::uml_x86_64_gadget_push_16_r);
+				word_stack_entry(mode,
+					native::uml_x86_64_gadget_push_16_i_compat,
+					native::uml_x86_64_gadget_push_16_i) :
+				word_stack_entry(mode,
+					native::uml_x86_64_gadget_push_16_r_compat,
+					native::uml_x86_64_gadget_push_16_r));
 		else if (instruction.source.width == OperandWidth::dword)
 			entry = entry_address(immediate ?
 				native::uml_x86_64_gadget_push_32_i :
@@ -6901,7 +6918,9 @@ UML_X86_BAKED_CARRY_TABLES(decrement)
 			const auto encoded = encode_memory(
 				gadget, instruction.destination, 0);
 			const auto entry = instruction.destination.width == OperandWidth::word ?
-				entry_address(native::uml_x86_64_gadget_pop_16_m) :
+				entry_address(word_stack_entry(mode,
+					native::uml_x86_64_gadget_pop_16_m_compat,
+					native::uml_x86_64_gadget_pop_16_m)) :
 				instruction.destination.width == OperandWidth::dword ?
 				entry_address(native::uml_x86_64_gadget_pop_32_m) :
 				instruction.destination.width == OperandWidth::qword ?
@@ -6916,7 +6935,9 @@ UML_X86_BAKED_CARRY_TABLES(decrement)
 			return false;
 		std::uintptr_t entry{};
 		if (instruction.destination.width == OperandWidth::word)
-			entry = entry_address(native::uml_x86_64_gadget_pop_16_r);
+			entry = entry_address(word_stack_entry(mode,
+				native::uml_x86_64_gadget_pop_16_r_compat,
+				native::uml_x86_64_gadget_pop_16_r));
 		else if (instruction.destination.width == OperandWidth::dword)
 			entry = entry_address(native::uml_x86_64_gadget_pop_32_r);
 		else if (instruction.destination.width == OperandWidth::qword)
@@ -6952,7 +6973,9 @@ UML_X86_BAKED_CARRY_TABLES(decrement)
 	}
 	case Operation::push_flags: {
 		const auto entry = instruction.source.width == OperandWidth::word ?
-			entry_address(native::uml_x86_64_gadget_push_flags_16) :
+			entry_address(word_stack_entry(mode,
+				native::uml_x86_64_gadget_push_flags_16_compat,
+				native::uml_x86_64_gadget_push_flags_16)) :
 			instruction.source.width == OperandWidth::dword ?
 			entry_address(native::uml_x86_64_gadget_push_flags_32) :
 			instruction.source.width == OperandWidth::qword ?
@@ -6965,7 +6988,9 @@ UML_X86_BAKED_CARRY_TABLES(decrement)
 	}
 	case Operation::pop_flags: {
 		const auto entry = instruction.destination.width == OperandWidth::word ?
-			entry_address(native::uml_x86_64_gadget_pop_flags_16) :
+			entry_address(word_stack_entry(mode,
+				native::uml_x86_64_gadget_pop_flags_16_compat,
+				native::uml_x86_64_gadget_pop_flags_16)) :
 			instruction.destination.width == OperandWidth::dword ?
 			entry_address(native::uml_x86_64_gadget_pop_flags_32) :
 			instruction.destination.width == OperandWidth::qword ?
@@ -6979,7 +7004,9 @@ UML_X86_BAKED_CARRY_TABLES(decrement)
 	}
 	case Operation::leave: {
 		const auto entry = instruction.destination.width == OperandWidth::word ?
-			entry_address(native::uml_x86_64_gadget_leave_16) :
+			entry_address(word_stack_entry(mode,
+				native::uml_x86_64_gadget_leave_16_compat,
+				native::uml_x86_64_gadget_leave_16)) :
 			instruction.destination.width == OperandWidth::dword ?
 			entry_address(native::uml_x86_64_gadget_leave_32) :
 			instruction.destination.width == OperandWidth::qword ?

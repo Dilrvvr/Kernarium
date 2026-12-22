@@ -65,6 +65,9 @@ public:
 	 * with a base just below 4 GiB, an address below the base is the one that
 	 * many bytes past the top. */
 	void set_wrap32(bool wrap) noexcept { wrap32_ = wrap; }
+	/* Refuse any address at or across 4 GiB, as a 32-bit address space
+	 * does: each half of an access that wraps has to arrive wrapped. */
+	void set_strict32(bool strict) noexcept { strict32_ = strict; }
 
 	void load(std::uint64_t address,
 		std::initializer_list<std::uint8_t> bytes) noexcept
@@ -88,6 +91,8 @@ public:
 	[[nodiscard]] bool read(std::uint64_t address,
 		std::span<std::byte> destination) override
 	{
+		if (past_4_gib(address, destination.size(), uml::memory::MemoryAccess::read))
+			return false;
 		address = fold(address);
 		if (address < base_ || address - base_ > bytes_.size() ||
 			destination.size() > bytes_.size() - (address - base_)) {
@@ -128,6 +133,8 @@ public:
 	[[nodiscard]] bool write(std::uint64_t address,
 		std::span<const std::byte> source) override
 	{
+		if (past_4_gib(address, source.size(), uml::memory::MemoryAccess::write))
+			return false;
 		address = fold(address);
 		if (address < base_ || address - base_ > bytes_.size() ||
 			source.size() > bytes_.size() - (address - base_)) {
@@ -145,7 +152,7 @@ public:
 		std::size_t size, uml::memory::MemoryAccess access) override
 	{
 		atomic_pointers_.fetch_add(1, std::memory_order_relaxed);
-		if (!atomic_pointer_available_)
+		if (!atomic_pointer_available_ || past_4_gib(address, size, access))
 			return nullptr;
 		address = fold(address);
 		if (address < base_ || address - base_ > bytes_.size() ||
@@ -314,6 +321,17 @@ public:
 	[[nodiscard]] std::size_t invalidations() const noexcept { return invalidations_; }
 
 private:
+	[[nodiscard]] bool past_4_gib(std::uint64_t address, std::size_t size,
+		uml::memory::MemoryAccess access) noexcept
+	{
+		constexpr std::uint64_t end = std::uint64_t{1} << 32U;
+		if (!strict32_ || (address < end && size <= end - address))
+			return false;
+		fault_ = {address, access};
+		faulted_ = true;
+		return true;
+	}
+
 	[[nodiscard]] std::uint64_t fold(std::uint64_t address) const noexcept
 	{
 		return wrap32_ && address < base_ ? address + (std::uint64_t{1} << 32)
@@ -335,6 +353,7 @@ private:
 
 	std::uint64_t base_{};
 	bool wrap32_{};
+	bool strict32_{};
 	std::vector<std::byte> bytes_;
 	uml::memory::MemoryFault fault_{};
 	bool faulted_{};
@@ -3875,13 +3894,21 @@ void compat32_stack_forms()
 	executor.prepare(memory, 1, 1, 1);
 	bool finished = false;
 	for (unsigned step = 0; !finished && step < 64U; ++step) {
-		const auto selected = executor.select_program(
-			memory, cpu.rip, ExecutionMode::compat32);
-		require(selected.status == gadgets::BuildStatus::built &&
-			selected.program != nullptr,
-			"the stack forms did not build");
-		const auto result = gadgets::execute(
-			*selected.program, cpu, memory, executor, 1000);
+		gadgets::ExecuteResult result{};
+		/* The program ends with a null DS, which the runtime steps. */
+		if (!cpu.flat_segments) {
+			const uml::cpu::InterruptToken interrupt{};
+			result = gadgets::segment_step(cpu, memory, executor,
+				interrupt, 0, 1);
+		} else {
+			const auto selected = executor.select_program(
+				memory, cpu.rip, ExecutionMode::compat32);
+			require(selected.status == gadgets::BuildStatus::built &&
+				selected.program != nullptr,
+				"the stack forms did not build");
+			result = gadgets::execute(
+				*selected.program, cpu, memory, executor, 1000);
+		}
 		finished = result.event == uml::cpu::EngineEvent::system_call;
 		require(finished ||
 			result.event == uml::cpu::EngineEvent::continued,
@@ -5993,6 +6020,451 @@ void plant_tlb_entry(uml::cpu::x86_64::gadgets::Executor &executor,
 		.write_page = page,
 		.write_data_minus_address = delta,
 	};
+}
+
+/* The stack's 16-bit forms and IRET in compatibility mode wrap ESP at 4 GiB,
+ * whatever 64-bit code left above bit 31 of RSP and RBP. An entry planted
+ * for the page of an address left unwrapped sends such an access to a buffer
+ * of its own, which stays as it was. */
+void compat32_stack_forms_wrap_at_4_gib()
+{
+	using namespace uml::cpu::x86_64;
+	constexpr std::uint64_t code = 0x2000;
+	constexpr std::uint64_t upper = std::uint64_t{1} << 32U;
+	/* ESP is 0 for a push, 0x100 for a pop. */
+	constexpr std::uint64_t push_rsp = 2U * upper;
+	constexpr std::uint64_t pop_rsp = upper | 0x100U;
+	constexpr std::uint64_t below_zero = 2U * upper - 0x1000U;
+	using Bytes = std::vector<std::uint8_t>;
+	struct Form final {
+		const char *name;
+		Bytes code;
+		std::uint64_t rsp;
+		std::uint64_t rbp;
+		std::uint64_t rsp_after;
+		std::vector<std::uint64_t> unwrapped;
+		std::vector<std::pair<std::uint64_t, Bytes>> data;
+		bool (*check)(const CpuState &, const TestMemory &);
+	};
+	/* The word the pops read, a flags image that arms no trap, and the
+	 * word at [EBX]. */
+	const std::vector<std::pair<std::uint64_t, Bytes>> words{
+		{0x100, {0x47, 0x08, 0, 0}}, {0x200, {0xef, 0xbe, 0, 0}}};
+	const auto pushed = [](const TestMemory &memory) {
+		return memory.dword(0xffff'fffcULL) >> 16U;
+	};
+	static const auto read_pushed = +pushed;
+	const Form forms[] = {
+		{"pushw ax", {0x66, 0x50}, push_rsp, 0, 0xffff'fffeU,
+			{below_zero}, words,
+			[](const CpuState &, const TestMemory &memory) {
+				return read_pushed(memory) == 0x1234U;
+			}},
+		{"pushw imm", {0x66, 0x68, 0x78, 0x56}, push_rsp, 0, 0xffff'fffeU,
+			{below_zero}, words,
+			[](const CpuState &, const TestMemory &memory) {
+				return read_pushed(memory) == 0x5678U;
+			}},
+		{"pushw [ebx]", {0x66, 0xff, 0x33}, push_rsp, 0, 0xffff'fffeU,
+			{below_zero}, words,
+			[](const CpuState &, const TestMemory &memory) {
+				return read_pushed(memory) == 0xbeefU;
+			}},
+		{"pushfw", {0x66, 0x9c}, push_rsp, 0, 0xffff'fffeU,
+			{below_zero}, words,
+			[](const CpuState &, const TestMemory &memory) {
+				return read_pushed(memory) == 0x0246U;
+			}},
+		{"pushw es", {0x66, 0x06}, push_rsp, 0, 0xffff'fffeU,
+			{below_zero}, words,
+			[](const CpuState &, const TestMemory &memory) {
+				return read_pushed(memory) == 0x002bU;
+			}},
+		{"enterw 0,0", {0x66, 0xc8, 0x00, 0x00, 0x00}, push_rsp,
+			0xabcd'5678U, 0xffff'fffeU, {below_zero}, words,
+			[](const CpuState &cpu, const TestMemory &memory) {
+				return read_pushed(memory) == 0x5678U &&
+					(cpu.gpr(Register::rbp) & 0xffffU) == 0xfffeU;
+			}},
+		{"popw cx", {0x66, 0x59}, pop_rsp, 0, 0x102U, {upper}, words,
+			[](const CpuState &cpu, const TestMemory &) {
+				return (cpu.gpr(Register::rcx) & 0xffffU) == 0x0847U;
+			}},
+		{"popw [ebx]", {0x66, 0x8f, 0x03}, pop_rsp, 0, 0x102U, {upper},
+			words,
+			[](const CpuState &, const TestMemory &memory) {
+				return (memory.dword(0x200) & 0xffffU) == 0x0847U;
+			}},
+		{"popfw", {0x66, 0x9d}, pop_rsp, 0, 0x102U, {upper}, words,
+			[](const CpuState &cpu, const TestMemory &) {
+				return (cpu.rflags & 0x8d5U) == 0x845U;
+			}},
+		{"leavew", {0x66, 0xc9}, push_rsp, upper | 0x100U, 0x102U, {upper},
+			words,
+			[](const CpuState &cpu, const TestMemory &) {
+				return (cpu.gpr(Register::rbp) & 0xffffU) == 0x0847U;
+			}},
+		{"iretl", {0xcf}, pop_rsp, 0, 0x10cU, {upper},
+			{{0x100, {0x01, 0x20, 0, 0, 0x23, 0, 0, 0, 0x46, 0x02, 0, 0}}},
+			[](const CpuState &cpu, const TestMemory &) {
+				return cpu.rip == 0x2001U;
+			}},
+		{"iretw", {0x66, 0xcf}, pop_rsp, 0, 0x106U, {upper},
+			{{0x100, {0x02, 0x20, 0x23, 0, 0x46, 0x02}}},
+			[](const CpuState &cpu, const TestMemory &) {
+				return cpu.rip == 0x2002U;
+			}},
+		{"iretl across 4 GiB", {0xcf}, upper | 0xffff'fff8U, 0, 4U,
+			{below_zero, 2U * upper},
+			{{0xffff'fff8U, {0x01, 0x20, 0, 0, 0x23, 0, 0, 0}},
+				{0, {0x46, 0x02, 0, 0}}},
+			[](const CpuState &cpu, const TestMemory &) {
+				return cpu.rip == 0x2001U;
+			}},
+	};
+	for (const auto &form : forms) {
+		TestMemory memory{0xffff'f000ULL};
+		memory.set_wrap32(true);
+		for (const auto &[address, bytes] : form.data)
+			memory.fill(address, std::as_bytes(std::span{bytes}));
+		auto program = form.code;
+		program.insert(program.end(), {0xcd, 0x80}); // int 80h
+		memory.fill(code, std::as_bytes(std::span{program}));
+		const auto built = require_built(
+			gadgets::build(memory, code, ExecutionMode::compat32),
+			std::string{form.name} + " did not build");
+		gadgets::Executor executor;
+		executor.prepare(memory);
+		std::vector<std::byte> other(4096, std::byte{0x5a});
+		for (const auto page : form.unwrapped)
+			plant_tlb_entry(executor, page, other);
+		CpuState cpu{};
+		cpu.execution_mode = ExecutionMode::compat32;
+		cpu.segment_selectors = {0x2b, 0x23, 0x2b, 0x2b, 0, 0};
+		cpu.rip = code;
+		cpu.rflags = 0x246;
+		cpu.gpr(Register::rax) = 0x1234;
+		cpu.gpr(Register::rbx) = 0x200;
+		cpu.gpr(Register::rsp) = form.rsp;
+		cpu.gpr(Register::rbp) = form.rbp;
+		/* ENTER and IRET leave the engine once they retire. */
+		const std::string_view name{form.name};
+		const bool leaves = name.starts_with("enter") ||
+			name.starts_with("iret");
+		const auto result = gadgets::execute(built.program, cpu, memory,
+			executor, leaves ? 1 : 2);
+		uml::cpu::x86_64::materialize_flags(cpu);
+		require(result.retired_instructions == (leaves ? 1U : 2U),
+			std::string{form.name} + " did not run");
+		require(cpu.gpr(Register::rsp) == form.rsp_after,
+			std::string{form.name} + " moved ESP wrongly");
+		require(form.check(cpu, memory),
+			std::string{form.name} + " reached another address");
+		require(std::ranges::all_of(other, [](std::byte value) {
+				return value == std::byte{0x5a};
+			}), std::string{form.name} + " stored past 4 GiB");
+	}
+}
+
+/* A register bit offset's unit joins the address before it wraps: it carries
+ * past 4 GiB and borrows below zero in a compatibility-mode program. */
+void compat32_bit_offsets_wrap_at_4_gib()
+{
+	using namespace uml::cpu::x86_64;
+	constexpr std::uint64_t code = 0x2000;
+	constexpr std::uint64_t upper = std::uint64_t{1} << 32U;
+	struct Form final {
+		const char *name;
+		std::vector<std::uint8_t> code;
+		std::uint8_t changed;
+	};
+	const Form forms[] = {
+		{"bt", {0x0f, 0xa3, 0x03}, 0x01},
+		{"bts", {0x0f, 0xab, 0x03}, 0x01},
+		{"btr", {0x0f, 0xb3, 0x03}, 0x00},
+		{"btc", {0x0f, 0xbb, 0x03}, 0x00},
+		{"lock btc", {0xf0, 0x0f, 0xbb, 0x03}, 0x00},
+		{"btsw", {0x66, 0x0f, 0xab, 0x03}, 0x01},
+	};
+	struct Offset final {
+		std::uint32_t base;
+		std::uint32_t bit;
+		/* The byte holding the bit and the address left unwrapped. */
+		std::uint64_t address;
+		std::uint64_t unwrapped;
+	};
+	const Offset offsets[] = {
+		{4, static_cast<std::uint32_t>(-64), 0xffff'fffcU,
+			~std::uint64_t{3}},
+		{0xffff'f800U, 0x7ff0U, 0x7fe, upper},
+		{0xf800'0000U, 0x4000'0000U, 0, upper},
+	};
+	for (const auto &form : forms) {
+		for (const auto &offset : offsets) {
+			/* A 16-bit form reads only AX. */
+			if (form.code.front() == 0x66 && offset.bit > 0xffffU &&
+				offset.bit < 0x8000'0000U)
+				continue;
+			TestMemory memory{0xffff'f000ULL};
+			memory.set_wrap32(true);
+			auto program = form.code;
+			program.insert(program.end(), {0xcd, 0x80}); // int 80h
+			memory.fill(code, std::as_bytes(std::span{program}));
+			memory.load(offset.address, {0x01});
+			const auto built = require_built(
+				gadgets::build(memory, code, ExecutionMode::compat32),
+				std::string{form.name} + " did not build");
+			gadgets::Executor executor;
+			executor.prepare(memory);
+			std::vector<std::byte> other(4096, std::byte{0});
+			plant_tlb_entry(executor, offset.unwrapped & ~std::uint64_t{4095},
+				other);
+			CpuState cpu{};
+			cpu.execution_mode = ExecutionMode::compat32;
+			cpu.rip = code;
+			cpu.gpr(Register::rbx) = offset.base;
+			cpu.gpr(Register::rax) = offset.bit;
+			const auto result = gadgets::execute(built.program, cpu, memory,
+				executor, 2);
+			uml::cpu::x86_64::materialize_flags(cpu);
+			const auto where = std::string{form.name} + " at base " +
+				std::to_string(offset.base);
+			require(result.retired_instructions == 2,
+				where + " did not run");
+			require((cpu.rflags & 1U) == 1U,
+				where + " read another bit");
+			require(memory.byte(offset.address) == form.changed &&
+					std::ranges::all_of(other, [](std::byte value) {
+						return value == std::byte{0};
+					}),
+				where + " reached another address");
+		}
+	}
+}
+
+/* An access that crosses 4 GiB goes on from address zero. This memory refuses
+ * any address past 4 GiB, so each half reaches it wrapped. */
+void compat32_accesses_across_4_gib_wrap()
+{
+	using namespace uml::cpu::x86_64;
+	constexpr std::uint64_t code = 0x2000;
+	struct Form final {
+		const char *name;
+		std::vector<std::uint8_t> code;
+		std::uint32_t ebx;
+		std::uint32_t esp;
+		/* The bytes from 0xfffffff0 on, past 4 GiB from zero, after a run
+		 * that started them at 0x40, 0x41 and so on. */
+		std::vector<std::pair<std::uint32_t, std::uint8_t>> stored;
+		std::uint32_t eax_after;
+	};
+	const std::uint32_t eax = 0x4433'2211U;
+	const Form forms[] = {
+		{"mov [ebx],eax", {0x89, 0x03}, 0xffff'fffeU, 0,
+			{{0xffff'fffeU, 0x11}, {0xffff'ffffU, 0x22}, {0, 0x33}, {1, 0x44}},
+			eax},
+		{"mov eax,[ebx]", {0x8b, 0x03}, 0xffff'fffeU, 0, {}, 0x5150'4f4eU},
+		{"add [ebx],eax", {0x01, 0x03}, 0xffff'fffeU, 0,
+			{{0xffff'fffeU, 0x5f}, {0xffff'ffffU, 0x71}, {0, 0x83},
+				{1, 0x95}},
+			eax},
+		{"lock add [ebx],eax", {0xf0, 0x01, 0x03}, 0xffff'fffeU, 0,
+			{{0xffff'fffeU, 0x5f}, {0xffff'ffffU, 0x71}, {0, 0x83},
+				{1, 0x95}},
+			eax},
+		{"push eax", {0x50}, 0, 2,
+			{{0xffff'fffeU, 0x11}, {0xffff'ffffU, 0x22}, {0, 0x33}, {1, 0x44}},
+			eax},
+		{"pushw ax", {0x66, 0x50}, 0, 1,
+			{{0xffff'ffffU, 0x11}, {0, 0x22}}, eax},
+		{"pop eax", {0x58}, 0, 0xffff'fffeU, {}, 0x5150'4f4eU},
+		{"movdqu [ebx],xmm0", {0xf3, 0x0f, 0x7f, 0x03}, 0xffff'fff8U, 0,
+			{{0xffff'fff8U, 0x80}, {0xffff'ffffU, 0x87}, {0, 0x88},
+				{7, 0x8f}},
+			eax},
+		{"movdqu xmm0,[ebx]", {0xf3, 0x0f, 0x6f, 0x03}, 0xffff'fff8U, 0, {},
+			eax},
+		{"rep movsb", {0xf3, 0xa4}, 0, 0,
+			{{2, 0x4e}, {3, 0x4f}, {4, 0x50}, {5, 0x51}}, eax},
+		{"vmaskmovps [ebx],xmm1,xmm0", {0xc4, 0xe2, 0x71, 0x2e, 0x03},
+			0xffff'fffcU, 0,
+			{{0xffff'fffcU, 0x80}, {0, 0x84}, {11, 0x8f}}, eax},
+	};
+	for (const auto &form : forms) {
+		TestMemory memory{0xffff'f000ULL};
+		memory.set_wrap32(true);
+		memory.set_strict32(true);
+		for (unsigned index = 0; index < 32U; ++index)
+			memory.load(static_cast<std::uint32_t>(0xffff'fff0U + index),
+				{static_cast<std::uint8_t>(0x40U + index)});
+		auto program = form.code;
+		program.insert(program.end(), {0xcd, 0x80}); // int 80h
+		memory.fill(code, std::as_bytes(std::span{program}));
+		const auto built = require_built(
+			gadgets::build(memory, code, ExecutionMode::compat32),
+			std::string{form.name} + " did not build");
+		CpuState cpu{};
+		cpu.execution_mode = ExecutionMode::compat32;
+		cpu.rip = code;
+		cpu.gpr(Register::rax) = eax;
+		cpu.gpr(Register::rbx) = form.ebx;
+		cpu.gpr(Register::rsp) = form.esp;
+		cpu.gpr(Register::rcx) = 4;
+		cpu.gpr(Register::rsi) = 0xffff'fffeU;
+		cpu.gpr(Register::rdi) = 2;
+		for (unsigned index = 0; index < 16U; ++index) {
+			cpu.vectors[0][index] = static_cast<std::byte>(0x80U + index);
+			cpu.vectors[1][index] = static_cast<std::byte>(0x80U);
+		}
+		const auto result = gadgets::execute(built.program, cpu, memory, 8);
+		require(result.event == uml::cpu::EngineEvent::system_call,
+			std::string{form.name} + " did not run");
+		require((cpu.gpr(Register::rax) & 0xffffffffU) == form.eax_after,
+			std::string{form.name} + " loaded other bytes");
+		for (const auto &[address, value] : form.stored)
+			require(memory.byte(address) == value,
+				std::string{form.name} + " stored elsewhere");
+		if (form.code.size() == 4U && form.code[2] == 0x6f)
+			for (unsigned index = 0; index < 16U; ++index)
+				require(cpu.vectors[0][index] ==
+						static_cast<std::byte>(0x48U + index),
+					std::string{form.name} + " loaded other bytes");
+	}
+}
+
+/* The second entry sums in 32 bits, misses and faults as the gadget it leads
+ * into does, and leaves the flags alone. */
+void compat32_second_entries_wrap_miss_and_fault()
+{
+	using namespace uml::cpu::x86_64;
+	constexpr std::uint64_t code = 0x2000;
+	constexpr std::uint64_t upper = std::uint64_t{1} << 32U;
+	/* cmp ecx,ecx or stc; mov eax,[ebx+8]; sete or setc dl */
+	for (const bool carry : {false, true}) {
+		TestMemory memory{0xffff'f000ULL};
+		memory.set_wrap32(true);
+		std::vector<std::uint8_t> program = carry ?
+			std::vector<std::uint8_t>{0xf9, 0x8b, 0x43, 0x08, 0x0f, 0x92,
+				0xc2} :
+			std::vector<std::uint8_t>{0x39, 0xc9, 0x8b, 0x43, 0x08, 0x0f,
+				0x94, 0xc2};
+		program.insert(program.end(), {0xcd, 0x80}); // int 80h
+		memory.fill(code, std::as_bytes(std::span{program}));
+		memory.load(4, {0x44, 0x33, 0x22, 0x11});
+		const auto built = require_built(
+			gadgets::build(memory, code, ExecutionMode::compat32),
+			"a miss after flags did not build");
+		gadgets::Executor executor;
+		executor.prepare(memory);
+		std::vector<std::byte> other(4096, std::byte{0});
+		plant_tlb_entry(executor, upper, other);
+		CpuState cpu{};
+		cpu.execution_mode = ExecutionMode::compat32;
+		cpu.rip = code;
+		cpu.gpr(Register::rbx) = 0xffff'fffcU;
+		const auto result = gadgets::execute(built.program, cpu, memory,
+			executor, 8);
+		require(result.event == uml::cpu::EngineEvent::system_call &&
+				cpu.gpr(Register::rax) == 0x1122'3344U &&
+				(cpu.gpr(Register::rdx) & 0xffU) == 1U,
+			"a second entry's miss lost the address or the flags");
+	}
+	for (const auto &[base, fault] : {
+			std::pair<std::uint32_t, std::uint64_t>{0x8000, 0x8008},
+			/* TestMemory names the start of a refused access. */
+			std::pair<std::uint32_t, std::uint64_t>{0x2ff6, 0x2ffe}}) {
+		TestMemory memory{0, 0x3000};
+		memory.load(code, {0x8b, 0x43, 0x08, 0xcd, 0x80});
+		const auto built = require_built(
+			gadgets::build(memory, code, ExecutionMode::compat32),
+			"a faulting load did not build");
+		CpuState cpu{};
+		cpu.execution_mode = ExecutionMode::compat32;
+		cpu.rip = code;
+		cpu.gpr(Register::rbx) = base;
+		const auto result = gadgets::execute(built.program, cpu, memory, 8);
+		require(result.event == uml::cpu::EngineEvent::memory_fault &&
+				result.retired_instructions == 0 && cpu.rip == code &&
+				result.fault.address == fault,
+			"a second entry's load faulted elsewhere");
+	}
+}
+
+/* A 32-bit PUSH into its own block leaves after itself, as a 64-bit one. */
+void compat32_push_into_its_block_leaves_after_itself()
+{
+	using namespace uml::cpu::x86_64;
+	constexpr std::uint64_t code = 0x1100;
+	TestMemory memory;
+	memory.load(code, {
+		0x50,                         // push eax
+		0x90, 0x90, 0x90, 0x90, 0x90, // nop x5
+		0xcd, 0x80,                   // int 80h
+	});
+	memory.set_executable_page(code);
+	const auto built = require_built(
+		gadgets::build(memory, code, ExecutionMode::compat32),
+		"the self-overwriting push did not build");
+	CpuState cpu{};
+	cpu.execution_mode = ExecutionMode::compat32;
+	cpu.rip = code;
+	cpu.gpr(Register::rax) = 0x9090'9090U;
+	cpu.gpr(Register::rsp) = code + 5U;
+	gadgets::Executor executor;
+	executor.prepare(memory, 1, 1, 1);
+	const auto result = gadgets::execute(built.program, cpu, memory,
+		executor, 16);
+	require(result.event == uml::cpu::EngineEvent::continued &&
+			result.retired_instructions == 1 && cpu.rip == code + 1U &&
+			memory.dword(code + 1U) == 0x9090'9090U &&
+			memory.invalidations() == 1,
+		"a push into its own block did not leave after itself");
+}
+
+/* A 32-bit program's stream is for flat segments, whose accesses it gives no
+ * base: `execute` refuses it once DS has one, and takes it again when the
+ * segments are flat. */
+void compat32_programs_run_for_flat_segments_only()
+{
+	using namespace uml::cpu::x86_64;
+	constexpr std::uint32_t code = 0x10000;
+	constexpr std::uint32_t base = 0x1000;
+	TestMemory memory{code, 0x4000};
+	memory.load(code, {0x8b, 0x43, 0x08, 0xcd, 0x80}); // mov eax,[ebx+8]
+	memory.load(code + 0x1000 + 8, {0x11, 0x22, 0x33, 0x44});
+	memory.load(code + 0x2000 + 8, {0x66, 0x77, 0x88, 0x99});
+	gadgets::Executor executor;
+	executor.prepare(memory, 1, 1, 1);
+	const auto selected = executor.select_program(
+		memory, code, ExecutionMode::compat32);
+	require(selected.program != nullptr, "a 32-bit load did not build");
+	CpuState cpu{};
+	cpu.execution_mode = ExecutionMode::compat32;
+	cpu.tls_descriptors[1] = 0x00cf'f300'1000'ffffULL;
+	const auto load = [&](std::uint16_t data) {
+		cpu.segment_selectors = {0x2b, 0x23, data, data, 0, 0};
+		require(!enter_segments(cpu), "the segments did not load");
+		cpu.rip = code;
+		cpu.gpr(Register::rbx) = code + 0x1000U;
+		cpu.gpr(Register::rax) = 0;
+		return gadgets::execute(*selected.program, cpu, memory, executor, 2);
+	};
+	require(load(0x2b).retired_instructions == 2 &&
+			cpu.gpr(Register::rax) == 0x4433'2211U,
+		"a flat load did not run");
+	const auto refused = load(0x6b);
+	require(refused.event == uml::cpu::EngineEvent::fatal &&
+			refused.retired_instructions == 0 && cpu.rip == code &&
+			cpu.gpr(Register::rax) == 0,
+		"a flat program ran over a based segment");
+	const uml::cpu::InterruptToken interrupt{};
+	require(gadgets::segment_step(cpu, memory, executor, interrupt, 0, 1)
+				.retired_instructions == 1 &&
+			cpu.gpr(Register::rax) == 0x9988'7766U && base == 0x1000U,
+		"the segment step left the base out");
+	require(load(0x2b).retired_instructions == 2 &&
+			cpu.gpr(Register::rax) == 0x4433'2211U,
+		"the flat program did not run again");
 }
 
 /* Baked, segment-override and element-masked loads and stores of the page
@@ -14537,6 +15009,12 @@ int main(int argc, char **argv)
 	compat32_accesses_take_their_32_bit_entries();
 	compat32_second_entries_sit_before_their_gadgets();
 	compat32_segment_bases_stay_off_the_32_bit_entries();
+	compat32_stack_forms_wrap_at_4_gib();
+	compat32_bit_offsets_wrap_at_4_gib();
+	compat32_accesses_across_4_gib_wrap();
+	compat32_second_entries_wrap_miss_and_fault();
+	compat32_push_into_its_block_leaves_after_itself();
+	compat32_programs_run_for_flat_segments_only();
 	execute_byte_sign_masks();
 	execute_call_and_return();
 	decode_compat32_defaults();
