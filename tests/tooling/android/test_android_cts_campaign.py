@@ -3296,25 +3296,167 @@ touch {state}/asked
         self.assertIsNotNone(process.poll())
 
     def test_a_network_relay_whose_child_listens_is_not_the_tunnels(self):
-        # The relay's child holds the port, as a launcher's would, and ends by
-        # itself: the tunnel does not own the port, and a guest is not given a
-        # port another process holds.
+        # Keep the listening socket reserved from allocation until the child
+        # inherits it, control the initial preflight so the reserved socket is
+        # not rejected as already in use, and control the tunnel's clock so
+        # main's Tunnel raises "did not listen" deterministically after an
+        # observed ownership rejection.
+        ready = self.state / "relay-child.ready"
         listen = (
-            "import socket, sys, time; "
-            's = socket.create_server(("127.0.0.1", int(sys.argv[1]))); '
-            "time.sleep(3)"
+            "import pathlib, socket, sys, time; "
+            "s = socket.socket(fileno=int(sys.argv[1])); "
+            'pathlib.Path(sys.argv[2]).write_text("ready"); '
+            "time.sleep(300)"
         )
-        self.script(
-            "relay",
-            f'{shlex.quote(sys.executable)} -c {shlex.quote(listen)} "$2" &\nwait',
+        self.script("relay", "exec sleep 300")
+        sock: socket.socket | None = None
+        while sock is None:
+            candidate = socket.create_server(("127.0.0.1", 0))
+            if candidate.getsockname()[1] < 65000:
+                sock = candidate
+            else:
+                candidate.close()
+        port = sock.getsockname()[1]
+        spawned: dict[str, subprocess.Popen[bytes]] = {}
+        observed: list[tuple[bool, bool, int | None]] = []
+        now = [0.0]
+        fake_time = types.SimpleNamespace(
+            monotonic=lambda: now[0],
+            sleep=lambda seconds: now.__setitem__(0, now[0] + seconds),
         )
-        patcher = unittest.mock.patch.object(cts_device.Tunnel, "LISTEN_SECONDS", 0.5, create=True)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        with self.assertRaises(cts_guest.GuestError) as raised:
-            with self.relay_tunnel(self.state / "relay", free_port()):
-                pass
-        self.assertIn("network relay did not listen", str(raised.exception))
+        real_monotonic = time.monotonic
+        real_sleep = time.sleep
+        real_start = ios_device.DeviceLog.start
+        real_open = cts_device.Tunnel.open
+        real_owns = cts_device.Tunnel.owns
+        preflight_done = [False]
+
+        def controlled_open(check_port):
+            if not preflight_done[0]:
+                preflight_done[0] = True
+                return False
+            return real_open(check_port)
+
+        def close_reserved_socket() -> None:
+            nonlocal sock
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+                sock = None
+
+        def start_with_listener(log_self, command, *, env=None):
+            relay_proc = real_start(log_self, command, env=env)
+            spawned["relay"] = relay_proc
+            assert sock is not None
+            child_fd = sock.fileno()
+            child = subprocess.Popen(
+                [sys.executable, "-c", listen, str(child_fd), str(ready)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                pass_fds=(child_fd,),
+            )
+            spawned["child"] = child
+            close_reserved_socket()
+            wait_deadline = real_monotonic() + 5.0
+            while not ready.exists():
+                if child.poll() is not None:
+                    raise AssertionError(f"listener child exited early with {child.returncode}")
+                if real_monotonic() >= wait_deadline:
+                    raise AssertionError("listener child did not report ready")
+                real_sleep(0.01)
+            return relay_proc
+
+        def spy_owns(tunnel_self):
+            owned = real_owns(tunnel_self)
+            child = spawned.get("child")
+            relay_pid = tunnel_self.process.pid if tunnel_self.process is not None else None
+            child_alive = child is not None and child.poll() is None
+            observed.append((owned, child_alive, relay_pid))
+            if owned is False and child_alive:
+                # Advance past LISTEN_SECONDS so main's Tunnel refuses
+                # deterministically on the next deadline check.
+                now[0] = float(cts_device.Tunnel.LISTEN_SECONDS)
+            return owned
+
+        try:
+            with (
+                unittest.mock.patch.object(ios_device.DeviceLog, "start", start_with_listener),
+                unittest.mock.patch.object(
+                    cts_device.Tunnel, "open", staticmethod(controlled_open)
+                ),
+                unittest.mock.patch.object(cts_device.Tunnel, "owns", spy_owns),
+                unittest.mock.patch.object(cts_device, "time", fake_time),
+            ):
+                with self.assertRaises(cts_guest.GuestError) as raised:
+                    with self.relay_tunnel(self.state / "relay", port):
+                        pass
+            self.assertIn("network relay did not listen", str(raised.exception))
+            self.assertTrue(
+                any(owned is False and child_alive for owned, child_alive, _ in observed),
+                f"expected an observed ownership rejection while child listened, got {observed}",
+            )
+            child = spawned["child"]
+            self.assertIsNone(child.poll(), "listener child ended before test cleanup")
+            self.assertNotEqual(child.pid, spawned["relay"].pid)
+        finally:
+            close_reserved_socket()
+            for key in ("child", "relay"):
+                proc = spawned.get(key)
+                if proc is None:
+                    continue
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=5)
+                elif proc.returncode is None:
+                    proc.wait(timeout=5)
+
+    def test_device_log_start_failure_terminates_and_reaps_the_process(self):
+        spawned: list[subprocess.Popen[bytes]] = []
+        real_popen = subprocess.Popen
+
+        def capture_popen(*args, **kwargs):
+            proc = real_popen(*args, **kwargs)
+            spawned.append(proc)
+            return proc
+
+        output = io.BytesIO()
+        capture = ios_device.DeviceLog(output, re.compile(r"never"))
+        try:
+            with (
+                unittest.mock.patch.object(subprocess, "Popen", capture_popen),
+                unittest.mock.patch.object(
+                    threading.Thread,
+                    "start",
+                    side_effect=RuntimeError("can't start new thread"),
+                ),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "can't start new thread"):
+                    capture.start([sys.executable, "-c", "import time; time.sleep(300)"])
+            self.assertEqual(len(spawned), 1)
+            proc = spawned[0]
+            self.assertIsNone(capture.reader)
+            self.assertIsNotNone(proc.poll(), "process stayed alive after reader start failure")
+            assert proc.stdout is not None
+            self.assertTrue(proc.stdout.closed, "stdout pipe stayed open after setup failure")
+            capture.finish()
+        finally:
+            for proc in spawned:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=5)
+                if proc.stdout is not None and not proc.stdout.closed:
+                    proc.stdout.close()
 
     def test_a_network_relay_that_ended_is_named_as_one(self):
         self.script("relay", "exit 3")
