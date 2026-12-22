@@ -330,7 +330,7 @@ struct TurnedGapTests {
                 let shown = try await Hosted(model, turn: turn, rightToLeft: rightToLeft, in: lease)
                 defer { shown.end() }
                 // The Face ID card stands beside Android's prompt, not in the middle
-                // (`TurnedHudPlacement.besidePromptWidth`): look along the middle of its button.
+                // (`TurnedHudPlacement.besidePrompt`): look along the middle of its button.
                 let across = piece == .faceID ? try #require(shown.frame(of: piece.controls(model)[0])).midY : nil
                 let first = try #require(shown.firstLit(across: across), "\(turn), \(piece): nothing is drawn")
                 let expected = TurnedHudPlacement.sidewaysFirstPiece + shown.topInset

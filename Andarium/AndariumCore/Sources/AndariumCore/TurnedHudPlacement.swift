@@ -17,13 +17,21 @@ public enum TurnedHudPlacement {
     /// The least width of a card that stands beside Android's prompt; a narrower one stays where it is.
     public static let leastBesidePrompt: CGFloat = 200
 
-    /// The width of a card that keeps clear of Android's own prompt, a full-height panel over the right two
-    /// thirds of a display that is wider than it is tall: nil where the display is not, or leaves no room.
-    /// `area` is the person's safe area, and the card starts `ClosedKeysPlacement.neighbourInset` from its side.
-    public static func besidePromptWidth(area: CGSize) -> CGFloat? {
-        guard area.width > area.height else { return nil }
+    /// Where a card keeps clear of Android's own prompt. Android turned sideways shows it as a full-height panel
+    /// over two thirds of the display: the person's right ones with the device turned counter-clockwise, the left
+    /// ones turned clockwise. Upright and upside down the prompt is at no side and a card stays in the middle: nil.
+    /// `area` is the person's safe area, the card starts `ClosedKeysPlacement.neighbourInset` from its side, and
+    /// nil also where that leaves no room. The sides are the person's own, in every text direction, as the
+    /// prompt's are.
+    public static func besidePrompt(turn: AndroidTurn, area: CGSize) -> BesidePrompt? {
+        let side: BesidePrompt.Side
+        switch turn {
+        case .left: side = .left
+        case .right: side = .right
+        case .upright, .upsideDown: return nil
+        }
         let width = area.width / 3 - ClosedKeysPlacement.neighbourInset
-        return width >= leastBesidePrompt ? width : nil
+        return width >= leastBesidePrompt ? BesidePrompt(width: width, side: side) : nil
     }
 
     /// The capsule's distance below the person's top edge (the safe area's), for a frame that hangs `lift` above it.
@@ -39,5 +47,21 @@ public enum TurnedHudPlacement {
         return statsShowing
             ? capsuleTop(turn: turn) + HudPlacement.capsuleHeight + HudPlacement.noticeGap
             : min(HudPlacement.noticeTopAlone, sidewaysFirstPiece)
+    }
+}
+
+/// A card's place beside Android's prompt (`TurnedHudPlacement.besidePrompt`).
+public struct BesidePrompt: Equatable, Sendable {
+    /// A side of the person's screen.
+    public enum Side: Equatable, Sendable {
+        case left, right
+    }
+
+    public var width: CGFloat
+    public var side: Side
+
+    public init(width: CGFloat, side: Side) {
+        self.width = width
+        self.side = side
     }
 }

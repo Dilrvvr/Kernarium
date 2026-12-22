@@ -6,8 +6,8 @@ import Testing
 import UIKit
 @testable import Andarium
 
-/// Where the card of Android's sensor stands: centred on a display taller than it is wide, and at the leading side of
-/// the top, clear of Android's prompt on the other two thirds, on a wider one, however Android is turned.
+/// Where the card of Android's sensor stands: in the middle of an upright or upside-down display, and while Android is
+/// turned sideways at the side of the person's screen that Android's prompt leaves free, whichever way words run.
 @MainActor
 struct FaceIDCardPlaceTests {
     @MainActor private final class Seen {
@@ -60,21 +60,40 @@ struct FaceIDCardPlaceTests {
         #expect(fits, "the card at \(seen.cards) of \(seen.area)")
     }
 
-    @Test(arguments: [false, true], [false, true])
-    func onAWideDisplayItStandsInTheLeadingThird(failure: Bool, rightToLeft: Bool) async throws {
-        try await check(size: CGSize(width: 874, height: 402), rightToLeft: rightToLeft, failure: failure) {
-            card, area in
-            let fromLeading = rightToLeft ? area.maxX - card.maxX : card.minX - area.minX
-            return fromLeading >= ClosedKeysPlacement.neighbourInset - 1
-                && fromLeading + card.width <= area.width / 3 + 1
+    /// The distance of the card from the person's left and right sides of a turned display, along the glass: the
+    /// person's left is the glass's top with the device turned counter-clockwise, its bottom turned clockwise.
+    private static func fromPersonsSides(_ card: CGRect, in area: CGRect, turn: AndroidTurn) -> (CGFloat, CGFloat) {
+        let top = card.minY - area.minY
+        let bottom = area.maxY - card.maxY
+        return turn == .left ? (top, bottom) : (bottom, top)
+    }
+
+    /// Android's prompt is over the right two thirds of the person's screen with the device turned counter-clockwise
+    /// and over the left two thirds turned clockwise: the card is in the third it leaves.
+    @Test(arguments: [(AndroidTurn.left, false), (.left, true), (.right, false), (.right, true)], [false, true])
+    func whileAndroidIsSidewaysItStandsAtTheSideItsPromptLeavesFree(
+        _ turned: (turn: AndroidTurn, rightToLeft: Bool), failure: Bool
+    ) async throws {
+        let turn = turned.turn
+        try await check(
+            size: CGSize(width: 402, height: 700), turn: turn, rightToLeft: turned.rightToLeft, failure: failure
+        ) { card, area in
+            let (fromLeft, fromRight) = Self.fromPersonsSides(card, in: area, turn: turn)
+            // The person's width lies along the display's height.
+            let free = turn == .left ? fromLeft : fromRight
+            return free >= ClosedKeysPlacement.neighbourInset - 1 && free + card.height <= area.height / 3 + 1
         }
     }
 
-    @Test(arguments: [AndroidTurn.left, .right])
-    func whileAndroidIsSidewaysItStandsInTheLeadingThirdOfAndroidsScreen(_ turn: AndroidTurn) async throws {
-        try await check(size: CGSize(width: 402, height: 700), turn: turn, failure: false) { card, area in
-            // The person's width lies along the display's height.
-            card.height <= area.height / 3 && min(card.maxY - area.minY, area.maxY - card.minY) <= area.height / 3 + 1
+    /// Android's prompt is at the foot of a display it shows upright or upside down, a wide one too.
+    @Test(arguments: [AndroidTurn.upright, .upsideDown], [false, true])
+    func uprightItStaysInTheMiddleOfAWideDisplay(_ turn: AndroidTurn, rightToLeft: Bool) async throws {
+        for failure in [false, true] {
+            try await check(
+                size: CGSize(width: 874, height: 402), turn: turn, rightToLeft: rightToLeft, failure: failure
+            ) { card, area in
+                abs(card.midX - area.midX) < 1
+            }
         }
     }
 

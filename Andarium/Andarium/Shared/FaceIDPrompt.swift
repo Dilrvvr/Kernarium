@@ -7,12 +7,19 @@ import SwiftUI
 /// was when a scan cannot be answered. iOS's own sheet comes only from the
 /// person's tap on it (or ⌘Return, or a game controller's Home button): a
 /// request of Android's never raises it. The control sits at the top, away
-/// from Android's PIN pad and its prompt sheet at the bottom, or, where the
-/// display is wider than it is tall, at the leading side of the top, beside
-/// Android's prompt there. It goes when Android stops asking.
+/// from Android's PIN pad and its prompt sheet at the bottom, or, while
+/// Android is turned sideways, at the side of the top that Android's prompt
+/// there leaves free (`TurnedHudPlacement.besidePrompt`). It goes when Android
+/// stops asking.
 struct FaceIDPromptSlot: View {
     @Environment(AppModel.self) private var model
     @Environment(\.faceIDBesidePrompt) private var besidePrompt
+    @Environment(\.layoutDirection) private var layoutDirection
+
+    /// The side the card keeps to beside Android's prompt, which is the person's own whichever way the words run.
+    private var besideAlignment: Alignment {
+        (besidePrompt?.side == .left) == (layoutDirection == .leftToRight) ? .leading : .trailing
+    }
 
     /// Whether the slot draws anything in the notices' column, for it to make room.
     static func showing(_ model: AppModel) -> Bool {
@@ -22,38 +29,38 @@ struct FaceIDPromptSlot: View {
     var body: some View {
         if let failure = model.faceID.failure {
             FaceIDNotice(failure: failure)
-                .frame(maxWidth: besidePrompt == nil ? nil : .infinity, alignment: .leading)
+                .frame(maxWidth: besidePrompt == nil ? nil : .infinity, alignment: besideAlignment)
                 .transition(.move(edge: .top).combined(with: .opacity))
         } else if let request = model.faceID.request {
             // Another request is another control: a press that began on the one that went does not reach it. A
             // later try of the same request (after a miss) is the same control.
             FaceIDBanner(request: request)
                 .id(request.id)
-                .frame(maxWidth: besidePrompt == nil ? nil : .infinity, alignment: .leading)
+                .frame(maxWidth: besidePrompt == nil ? nil : .infinity, alignment: besideAlignment)
                 .transition(.move(edge: .top).combined(with: .opacity))
         }
     }
 }
 
-/// The card's place and size: centred and at most `NoticeBacking.cardWidth` wide, or `besidePrompt` wide at the
-/// leading side. A card too narrow for one row stacks its parts.
+/// The card's size: at most `NoticeBacking.cardWidth` wide in the middle, or `besidePrompt`'s width at its side. A
+/// card too narrow for one row stacks its parts.
 private struct FaceIDCardFrame: ViewModifier {
-    let besidePrompt: CGFloat?
+    let besidePrompt: BesidePrompt?
 
-    static func stacked(_ besidePrompt: CGFloat?) -> Bool { besidePrompt.map { $0 < 360 } ?? false }
+    static func stacked(_ besidePrompt: BesidePrompt?) -> Bool { besidePrompt.map { $0.width < 360 } ?? false }
 
     func body(content: Content) -> some View {
         content
             .noticeBacking()
-            .frame(maxWidth: besidePrompt ?? NoticeBacking.cardWidth)
+            .frame(maxWidth: besidePrompt?.width ?? NoticeBacking.cardWidth)
             .padding(.horizontal, besidePrompt == nil ? 24 : ClosedKeysPlacement.neighbourInset)
             .accessibilityElement(children: .contain)
     }
 }
 
 extension EnvironmentValues {
-    /// The width of the card while it stands beside Android's prompt (`TurnedHudPlacement.besidePromptWidth`).
-    @Entry var faceIDBesidePrompt: CGFloat?
+    /// The card's place while it stands beside Android's prompt (`TurnedHudPlacement.besidePrompt`).
+    @Entry var faceIDBesidePrompt: BesidePrompt?
 }
 
 // MARK: The keys that answer too

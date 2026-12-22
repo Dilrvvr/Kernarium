@@ -627,9 +627,10 @@ wait).
   or reader card) in the key window of an active scene. A scan Android asks
   again by itself within `BiometricHost.quietMilliseconds` of a close is kept
   unshown until the person presses Power, and what it asks after a touch on
-  its picture is shown. On a display wider than it is tall the control stands
-  in the leading third, clear of Android's prompt
-  (`TurnedHudPlacement.besidePromptWidth`). The pairing secret is an item of
+  its picture is shown. While Android is turned sideways the control stands
+  in the third of the screen its prompt leaves free, at the person's left turned
+  counter-clockwise and right turned clockwise
+  (`TurnedHudPlacement.besidePrompt`). The pairing secret is an item of
   this device's Keychain
   (`KeychainPairingSecrets`, not synchronised, never replaced while
   unreadable) with a per-machine generation file (`PairingGenerations`)
