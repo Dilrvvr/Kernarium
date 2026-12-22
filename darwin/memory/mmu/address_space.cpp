@@ -1248,17 +1248,21 @@ public:
 			std::memcpy(reinterpret_cast<void *>(
 					    (word & FillIndex::address_mask) + in_page),
 				buffer, length);
-			if ((word & FillIndex::guest_code_page) != 0 &&
-			    (!kernel_write || kernel_code_write_publishes())) {
-				if (const auto mapping = decode_page(
-					    *reference.state, page, word))
-					MappedBacking::invalidate_code_page(
-						mapping->backing->code_page_handle(
-							mapping->offset));
-				::uml::memory::publish_code_change(
-					*reference.state, page, page_size);
-			}
 		}
+		const bool code_write =
+			(word & FillIndex::guest_code_page) != 0 &&
+			(!kernel_write || kernel_code_write_publishes());
+		if (code_write) {
+			if (const auto mapping = decode_page(
+				    *reference.state, page, word))
+				MappedBacking::invalidate_code_page(
+					mapping->backing->code_page_handle(
+						mapping->offset));
+		}
+		/* Whether this page has heard of the write already, as a holder
+		 * of the frame or with every generation. */
+		bool told = false;
+		bool unresolved = false;
 #if DARWIN_UML_X86_64_GUEST
 		/* The bytes are in the shared backing at the write, so the
 		 * publication follows them: at every holder of the frame, whichever
@@ -1279,18 +1283,29 @@ public:
 				user_backing == alias_backing.get() &&
 				user_offset == alias_frame;
 			if (user_backing != nullptr && !same_frame)
-				FrameAccounting::publish_kernel_write(*user_backing,
-					user_offset, in_page, length);
+				told |= FrameAccounting::publish_kernel_write(
+					*user_backing, user_offset, in_page, length,
+					reference.state, page);
 			if (alias_backing) {
-				FrameAccounting::publish_kernel_write(*alias_backing,
-					alias_frame, alias_offset & (page_size - 1), length);
+				told |= FrameAccounting::publish_kernel_write(
+					*alias_backing, alias_frame,
+					alias_offset & (page_size - 1), length,
+					reference.state, page);
 			} else {
 				/* The buffer names no frame, whether or not the user word
 				 * does: every generation reads every translation again. */
 				FrameAccounting::note_unresolved_kernel_write();
-				lock.unlock();
-				publish_all_generations();
+				unresolved = true;
 			}
+		}
+#endif
+		if (code_write && !told && !unresolved)
+			::uml::memory::publish_code_change(
+				*reference.state, page, page_size);
+#if DARWIN_UML_X86_64_GUEST
+		if (unresolved) {
+			lock.unlock();
+			publish_all_generations();
 		}
 #endif
 		return 0;

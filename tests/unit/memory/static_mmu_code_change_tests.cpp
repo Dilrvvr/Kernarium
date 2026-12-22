@@ -1017,6 +1017,50 @@ void test_a_kernel_write_publishes_once_x86_code_may_run()
 	require(moved());
 
 #if DARWIN_UML_X86_64_GUEST
+	/* A page that holds the frame for a translator hears of the write as its
+	 * holder, once, by the bytes written. */
+	void *const context =
+		darwin_uml_static_vm_execution_context_create(generation);
+	require(context != nullptr);
+	const auto through_alias = [&](std::uint32_t value) {
+		std::memcpy(static_cast<unsigned char *>(alias) + 8, &value,
+			sizeof value);
+		const auto before = darwin_uml_static_vm_execution_context_sequences(
+			context).code_changes;
+		require(darwin_uml_static_vm_copy_kernel_write(base + 8,
+			static_cast<unsigned char *>(alias) + 8, sizeof value) == 0);
+		return darwin_uml_static_vm_execution_context_sequences(
+			context).code_changes - before;
+	};
+	const auto hold = [&](unsigned long address) {
+		std::array<darwin_uml_static_frame_location, 4> owed{};
+		darwin_uml_static_frame_hold held{};
+		const int result = darwin_uml_static_vm_hold_code_frame(nullptr,
+			generation, address, owed.data(), owed.size(), &held);
+		require(result == DARWIN_UML_STATIC_FRAME_SETTLED ||
+			result == DARWIN_UML_STATIC_FRAME_OWED);
+	};
+	map(generation, base + page, backing, 0, 1, rwx, 1);
+	seen.consume();
+	/* Held at another address only: that one hears of it there, and the
+	 * page written still does. */
+	hold(base + page);
+	require(through_alias(0xd503'201fU) == 2);
+	seen.consume();
+	require(seen.code.size() == 2 && seen.code[0].address == base + page + 8 &&
+		seen.code[0].length == 4 && seen.code[1].address == base &&
+		seen.code[1].length == page);
+	hold(base);
+	require(through_alias(0xd503'3fdfU) == 2);
+	seen.consume();
+	require(seen.code.size() == 2);
+	for (const auto &range : seen.code)
+		require(range.length == 4 && (range.address == base + 8 ||
+			range.address == base + page + 8));
+	unmap(generation, base + page, 1);
+	seen.consume();
+	darwin_uml_static_vm_execution_context_destroy(context);
+
 	/* A buffer that is no alias the host knows names no frame, whether or
 	 * not the page's own word is present: every translation is read
 	 * again. */
