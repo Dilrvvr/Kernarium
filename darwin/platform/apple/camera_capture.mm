@@ -549,9 +549,6 @@ std::vector<Entry> discover()
         entry.discovered.stated = std::uint16_t(entry.mounting.stated);
         entry.discovered.turn = std::uint16_t(entry.mounting.connectionTurn);
         entry.discovered.presentationTurn = std::uint16_t(entry.mounting.presentationTurn);
-        // A camera whose stills are turned half around (turnedStillOf) needs the hardware encoder's capabilities at its
-        // first still: discovery starts now, off this thread.
-        if (entry.mounting.presentationTurn == 180) prepareVideoEncodeCapabilities();
         entry.discovered.earlier = entry.mounting.emulatesEarlierFront;
 #if TARGET_OS_IOS
         // Only a zoom camera's factor is scaled (see zoomRatioScale): every range holds 1.0.
@@ -692,6 +689,11 @@ std::vector<Entry> discover()
     std::stable_sort(entries.begin(), entries.end(),
                      [&](const Entry& a, const Entry& b) { return rank(a.info) < rank(b.info); });
     logFormatTables(entries);
+#if TARGET_OS_IOS
+    // The host encodes a still that it turns or scales (encodedStillOf), and the first such still needs the hardware
+    // encoder's capabilities: their discovery starts now, on its own thread, so that neither a still nor an open waits.
+    if (!entries.empty()) prepareVideoEncodeCapabilities();
+#endif
     return entries;
 }
 
