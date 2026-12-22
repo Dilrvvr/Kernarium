@@ -882,6 +882,30 @@ void near_branch(std::initializer_list<std::uint8_t> program,
 	}
 }
 
+/* The address-size prefix is for addresses: an immediate keeps the operand
+ * size's width, and the stack pointer SS's. */
+void pushed_immediates_keep_their_width()
+{
+	/* push -1; push 0x12345678; push word 0x9abc, each with 67h */
+	Machine machine{{0x67, 0x6a, 0xff,
+		0x67, 0x68, 0x78, 0x56, 0x34, 0x12,
+		0x66, 0x67, 0x68, 0xbc, 0x9a}, whole};
+	auto cpu = state_of({0, 0, 0, 0});
+	cpu.gpr(Register::rsp) = 0x10800;
+	const auto result = machine.run(cpu);
+	const std::string label = "push imm with 67h";
+	expect(result.reason == ExitReason::system_call, label, "reason",
+		static_cast<std::uint64_t>(result.reason));
+	expect(cpu.gpr(Register::rsp) == 0x107f6, label, "ESP",
+		cpu.gpr(Register::rsp), 0x107f6);
+	expect(machine.get32(0x107fc) == 0xffffffffU, label, "imm8",
+		machine.get32(0x107fc), 0xffffffffU);
+	expect(machine.get32(0x107f8) == 0x12345678U, label, "imm32",
+		machine.get32(0x107f8), 0x12345678U);
+	expect((machine.get32(0x107f6) & 0xffffU) == 0x9abcU, label, "imm16",
+		machine.get32(0x107f6) & 0xffffU, 0x9abcU);
+}
+
 /* The stack forms, against what an Intel processor stored. */
 void stack_forms()
 {
@@ -1002,6 +1026,7 @@ int main()
 	x87_images_wrap_between_fields();
 	images_through_a_64k_fs();
 	stack_operands_through_ss();
+	pushed_immediates_keep_their_width();
 	gathers_through_ss();
 	gather_fault_through_a_high_fs();
 	stack_forms();

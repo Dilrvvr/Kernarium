@@ -261,10 +261,10 @@ index 34bd20c2bd1a2d5ec8e236e9fcf1273d10e68d45..3759b389e39e49a7daf4b02d67772416
    std::chrono::time_point<std::chrono::system_clock> LastPeriod {};
    constexpr static std::chrono::seconds SamplePeriod {1};
 diff --git a/FEXCore/include/FEXCore/Core/Context.h b/FEXCore/include/FEXCore/Core/Context.h
-index dd770e242e383057a56f17be85bf60a7da1d3e48..5956720367037006db4be96c4fa20798e15023cf 100644
+index fee879c3dccdaa1325481ab3b7af7987d90b011e..c929de5ac62a7c481d8d5576f967ed3e3d046a01 100644
 --- a/FEXCore/include/FEXCore/Core/Context.h
 +++ b/FEXCore/include/FEXCore/Core/Context.h
-@@ -117,6 +117,13 @@ public:
+@@ -120,6 +120,13 @@ public:
     */
    FEX_DEFAULT_VISIBILITY virtual void SetEmbedderCodeBufferBytes(size_t Bytes) = 0;
  

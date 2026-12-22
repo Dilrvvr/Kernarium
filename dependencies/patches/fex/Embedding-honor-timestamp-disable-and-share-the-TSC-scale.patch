@@ -100,7 +100,7 @@ index e0511966671169cf1f8f083e0b8234cc8928ef4f..8e0bd9397a741539e6c4f8dcf80c1024
    return {
      .CounterLow = CounterLow,
 diff --git a/FEXCore/include/FEXCore/Core/Context.h b/FEXCore/include/FEXCore/Core/Context.h
-index 5956720367037006db4be96c4fa20798e15023cf..e6b2b266dfd1fb7876696bf53c89bc792792753b 100644
+index c929de5ac62a7c481d8d5576f967ed3e3d046a01..38b54b7b3897577a1e2aa398184ee3554bbeeef2 100644
 --- a/FEXCore/include/FEXCore/Core/Context.h
 +++ b/FEXCore/include/FEXCore/Core/Context.h
 @@ -80,6 +80,9 @@ public:
