@@ -34,6 +34,28 @@ def illegal_instructions(text: str) -> list[str]:
     return [line.strip()[:300] for line in text.splitlines() if SIGILL.search(line)]
 
 
+def signals_of(path: Path) -> list[str]:
+    """The illegal instructions in the text of a file that may be cut off or not
+    be what it says it is: each with what surrounds it, whatever the lines are."""
+    try:
+        text = path.read_bytes().decode("utf-8", "replace")
+    except OSError:
+        return []
+    return [
+        " ".join(text[max(found.start() - 100, 0) : found.end() + 100].split())
+        for found in SIGILL.finditer(text)
+    ]
+
+
+class BrokenReport(ValueError):
+    """A report that breaks off; `modules` holds what it showed before, none of
+    them finished."""
+
+    def __init__(self, modules: list[dict[str, Any]]) -> None:
+        super().__init__("the report breaks off")
+        self.modules = modules
+
+
 def report_attributes(path: Path) -> dict[str, str]:
     """The attributes of a report's root, among them when tradefed started the
     run (`start`, in ms) and its command line (`command_line_args`)."""
@@ -50,8 +72,27 @@ def parse_report(path: Path) -> list[dict[str, Any]]:
     illegal-instruction lines of its failures. None finished when the summary
     does not count as done exactly the modules the report says are."""
     modules: list[dict[str, Any]] = []
+    try:
+        summary = read_modules(path, modules)
+    except SyntaxError:
+        for module in modules:
+            module["done"] = False
+            module["reason"] = "the report breaks off"
+        raise BrokenReport(modules) from None
+    counted = (str(sum(m["done"] for m in modules)), str(len(modules)))
+    if summary != counted:
+        for module in modules:
+            module["done"] = False
+            module["reason"] = module["reason"] or "the report's summary does not match its modules"
+    return modules
+
+
+def read_modules(path: Path, modules: list[dict[str, Any]]) -> tuple[str | None, str | None] | None:
+    """Fills `modules` from a report as far as it reads, and returns what its
+    summary counts."""
     current: dict[str, Any] | None = None
     summary = None
+    case = ""
     with open(path, "rb") as file:
         for event, element in xml.etree.ElementTree.iterparse(file, events=("start", "end")):
             if event == "start" and element.tag == "Summary":
@@ -73,28 +114,26 @@ def parse_report(path: Path) -> list[dict[str, Any]]:
                 message = element.get("message") or ""
                 current["reason"] = shortened(message)
                 current["sigill"] += illegal_instructions(message)
-            elif event == "end" and element.tag == "TestCase" and current is not None:
+            elif event == "start" and element.tag == "TestCase":
                 case = element.get("name", "")
-                for test in element.iter("Test"):
-                    name = f"{case}#{test.get('name', '')}"
-                    outcome = OUTCOMES.get(test.get("result", ""), NOT_RUN)
+            # Test by test, so that a report that breaks off keeps every test
+            # before the break.
+            elif event == "end" and element.tag == "Test" and current is not None:
+                name = f"{case}#{element.get('name', '')}"
+                outcome = OUTCOMES.get(element.get("result", ""), NOT_RUN)
+                # A test reported twice that failed once has failed.
+                if current["tests"].get(name) != FAIL:
                     current["tests"][name] = outcome
-                    if outcome == FAIL:
-                        failure = test.find("Failure")
-                        message = "" if failure is None else failure.get("message") or ""
-                        trace = "" if failure is None else failure.findtext("StackTrace") or ""
-                        current["messages"][name] = shortened(message)
-                        current["sigill"] += [
-                            f"{name}: {line}"
-                            for line in illegal_instructions(f"{message}\n{trace}")
-                        ]
+                if outcome == FAIL:
+                    failure = element.find("Failure")
+                    message = "" if failure is None else failure.get("message") or ""
+                    trace = "" if failure is None else failure.findtext("StackTrace") or ""
+                    current["messages"][name] = shortened(message)
+                    current["sigill"] += [
+                        f"{name}: {line}" for line in illegal_instructions(f"{message}\n{trace}")
+                    ]
                 element.clear()
-    counted = (str(sum(m["done"] for m in modules)), str(len(modules)))
-    if summary != counted:
-        for module in modules:
-            module["done"] = False
-            module["reason"] = module["reason"] or "the report's summary does not match its modules"
-    return modules
+    return summary
 
 
 def shortened(message: str) -> str:

@@ -564,6 +564,10 @@ class Results(unittest.TestCase):
         self.assertFalse(found[0]["done"])
         self.assertEqual(cts_results.not_run(found[0]), ["c.C#d"])
 
+    def test_a_test_reported_twice_that_failed_once_has_failed(self):
+        xml = xml_report(xml_module("M", [("c#a", "fail", "x", ""), ("c#a", "pass")], total=1))
+        self.assertEqual(parsed(xml)[0]["tests"], {"c#a": "F"})
+
     def test_illegal_instruction_signatures(self):
         for line in (
             "Fatal signal 4 (SIGILL), code 1",
@@ -798,7 +802,8 @@ class Rows(unittest.TestCase):
                     memory="1G",
                 )
                 runner.write_json(
-                    root / name / "campaign.json", {"identity": identity, "jobs": jobs}
+                    root / name / "campaign.json",
+                    {"schema": runner.SCHEMA, "identity": identity, "jobs": jobs},
                 )
                 for job_id, record in records.items():
                     runner.write_json(
@@ -987,6 +992,19 @@ class Verdict(unittest.TestCase):
             jobs, records = settle(self.modules, outcomes, other)
             self.assertEqual(verdict(self.modules, jobs, records, other)["verdict"], "FAIL", other)
 
+    def test_a_failure_outside_the_requested_modules_keeps_the_verdict_open(self):
+        modules = (module("M"),)
+        jobs, records = settle(modules, {"M": {"c#a": {}}})
+        self.assertEqual(verdict(modules, jobs, records)["verdict"], "PASS")
+        first = records[jobs[0]["id"]]
+        first["modules"].append(report("RestoreDefaultNetwork", {"c#x": "F"}))
+        result = verdict(modules, jobs, records)
+        self.assertEqual((result["verdict"], result["by_place"]["mac"]), ("INCOMPLETE",) * 2)
+        self.assertEqual([item["test"] for item in result["outside"]], ["c#x"])
+        self.assertIn("## Failures outside the requested modules", cts_verdict.render(result))
+        known = {(ARM64, "RestoreDefaultNetwork", "c#x"): "looked at"}
+        self.assertEqual(verdict(modules, jobs, records, known)["verdict"], "PASS")
+
     def test_a_known_failure_that_passes_is_reported_for_removal(self):
         known = {(ARM64, "M", "c#a"): "why", (ARM64, "M", "c#gone"): "why"}
         jobs, records = settle(self.modules, self.passing(), known)
@@ -1092,6 +1110,64 @@ class Resume(unittest.TestCase):
                 self.campaign(directory, emulator_sha256="another")
             report_text = (pathlib.Path(directory) / "report.md").read_text()
             self.assertIn("INCOMPLETE", report_text)
+
+    def test_a_folder_of_older_evidence_is_neither_resumed_nor_merged(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.campaign(directory)
+            stored = pathlib.Path(directory) / "campaign.json"
+            state = json.loads(stored.read_text())
+            state["schema"] = 1
+            stored.write_text(json.dumps(state))
+            for use in (self.campaign, self.merged):
+                with self.assertRaisesRegex(runner.CampaignError, "version 1 .* new --output"):
+                    use(directory)
+
+    def test_a_folder_is_not_resumed_or_merged_with_another_choice_of_tests(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.campaign(directory)
+            plain = self.modules
+            self.modules = (plain[0], module("N", group="other", filters=("c#a",)))
+            for use in (self.campaign, self.merged):
+                with self.assertRaisesRegex(runner.CampaignError, "choice of tests for N"):
+                    use(directory)
+
+    def test_one_process_at_a_time_holds_a_campaign_folder(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = pathlib.Path(directory).resolve()
+            holder = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-c",
+                    "import fcntl, sys, time\n"
+                    "lock = open(sys.argv[1], 'a')\n"
+                    "fcntl.flock(lock, fcntl.LOCK_EX)\n"
+                    "print(flush=True)\n"
+                    "time.sleep(30)\n",
+                    str(folder / "campaign.lock"),
+                ],
+                stdout=subprocess.PIPE,
+            )
+            self.addCleanup(holder.communicate)
+            self.addCleanup(holder.kill)
+            holder.stdout.readline()
+            options = types.SimpleNamespace(release=None, output=folder, report=True)
+            with unittest.mock.patch.object(runner.boot_android, "release_path"):
+                with unittest.mock.patch.object(
+                    runner, "chosen_modules", return_value=self.modules
+                ):
+                    with unittest.mock.patch.object(
+                        runner, "identity_of", return_value=self.identity()
+                    ):
+                        with self.assertRaisesRegex(runner.CampaignError, "another campaign"):
+                            runner.run_campaign(options, None, {})
+                        self.assertFalse((folder / "campaign.json").exists())
+                        holder.kill()
+                        holder.wait(10)
+                        self.assertEqual(runner.run_campaign(options, None, {}), 3)
+            with runner.held(folder):
+                with self.assertRaisesRegex(runner.CampaignError, "another campaign"):
+                    self.merged(directory, output=folder)
+            self.assertEqual(self.merged(directory, output=folder)[0], 3)
 
     def test_a_folder_is_not_resumed_with_another_memory_of_a_row(self):
         plain = self.modules
@@ -1306,7 +1382,8 @@ if meet:
     deadline = time.monotonic() + 10
     while len(list(state.glob("wrote-*"))) < meet and time.monotonic() < deadline:
         time.sleep(0.02)
-print(f"Viewable report: {folder}/test_result.html")
+if not (state / "quiet").is_file():
+    print(f"Viewable report: {folder}/test_result.html")
 """
 
 
@@ -1440,13 +1517,16 @@ exit 0""",
 class Host(StandIns):
     """The worker and its guest on a Mac."""
 
-    def worker(self, modules=None):
+    def worker(self, modules=None, folder="campaign"):
         modules = modules or (module("M"),)
         identity = {key: "x" for key in runner.SAME_RUN}
         identity.update(platform="macos", aot=False, modules=[m.key for m in modules])
         identity.update(set="release", restricted=False, suite="S")
-        campaign = runner.Campaign(self.state / "campaign", identity, modules, {})
-        campaign.stop = Quick()
+        campaign = runner.Campaign(self.state / folder, identity, modules, {})
+        stop = Quick()
+        if campaign.stop.is_set():
+            stop.set()
+        campaign.stop = stop
         options = types.SimpleNamespace(
             cts=self.state / "cts", media=None, java_home=self.state, session_minutes=60
         )
@@ -1524,13 +1604,12 @@ class Host(StandIns):
     def test_a_report_that_is_not_the_run_s_own_is_a_tooling_failure(self):
         cases = (
             ("line", "cts --module Other -s 127.0.0.1:1", "another command line"),
-            ("start", "1000", "did not begin in this run"),
-            ("root", str(self.state / "shared"), "not in this guest's results folder"),
+            ("root", str(self.state / "shared"), "not in this launch's results folder"),
         )
         for name, value, why in cases:
             with self.subTest(name):
                 self.write(name, value)
-                worker = self.worker()
+                worker = self.worker(folder=name + "-campaign")
                 found = worker.attempt(worker.campaign.claim())
                 (self.state / name).unlink()
                 worker.stop_guest()
@@ -1546,6 +1625,186 @@ class Host(StandIns):
         found = self.attempt()
         self.assertEqual(found["status"], "runner-error")
         self.assertTrue(found["sigill"])
+
+    def extra_report(self, name, xml, announce=True):
+        """A second report the stand-in tradefed leaves in its results folder."""
+        (self.state / f"{name}.xml").write_text(xml)
+        folder = f'"$CTS_ROOT/android-cts/results/{name}"'
+        lines = [f"mkdir -p {folder}", f"cp {self.state}/{name}.xml {folder}/test_result.xml"]
+        if announce:
+            lines.append(
+                f'echo "Viewable report: $CTS_ROOT/android-cts/results/{name}/test_result.html"'
+            )
+        self.write("hook", "\n".join(lines) + "\n")
+
+    @staticmethod
+    def foreign_xml(xml):
+        return xml.replace("<Result>", '<Result command_line_args="cts --module Other">')
+
+    def test_an_attempt_is_on_disk_before_anything_of_it_starts(self):
+        self.write("hook", f"cp {self.state}/campaign/results/main-001-M.json {self.state}/seen\n")
+        worker = self.worker()
+        job = worker.campaign.claim()
+        booted = []
+        start = cts_guest.Guest.start
+
+        def started(guest, stop):
+            stored = json.loads(worker.campaign.result_path(job["id"]).read_text())
+            booted.append(stored["running"]["session"])
+            return start(guest, stop)
+
+        self.patch(cts_guest.Guest, "start", started)
+        found = worker.attempt(job)
+        seen = json.loads((self.state / "seen").read_text())["running"]
+        self.assertEqual(seen["folder"], "runs/main-001-M/attempt-1")
+        self.assertIn("127.0.0.1:1", seen["line"])
+        self.assertEqual(booted, [seen["session"]])
+        worker.campaign.finish(job, found)
+        stored = json.loads(worker.campaign.result_path(job["id"]).read_text())
+        self.assertNotIn("running", stored)
+
+    def test_a_cut_off_attempt_s_signal_counts_before_anything_runs(self):
+        self.write(
+            "report.xml",
+            xml_report(xml_module("M", [("c#a", "fail", "Fatal signal 4 (SIGILL)", "")])),
+        )
+        worker = self.worker()
+        worker.attempt(worker.campaign.claim())
+        worker.stop_guest()
+        # The runner died here: nothing was finished.
+        again = self.worker().campaign
+        self.assertTrue(again.stop.is_set())
+        self.assertIsNone(again.claim())
+        result = again.evaluate()
+        self.assertEqual((result["verdict"], bool(result["sigill"])), ("FAIL", True))
+        # Tradefed had finished its report, so what it says is counted.
+        self.assertEqual(
+            (result["modules"][0]["fail"], result["modules"][0]["complete"]), (1, True)
+        )
+
+    def test_a_cut_off_attempt_s_failure_outlives_a_clean_retry(self):
+        self.write("report.xml", xml_report(xml_module("M", [("c#a", "fail", "x", "")])))
+        worker = self.worker()
+        worker.attempt(worker.campaign.claim())
+        worker.stop_guest()
+        self.write("report.xml", xml_report(xml_module("M", [("c#a", "pass")])))
+        again = self.worker()
+        job = again.campaign.claim()
+        found = again.attempt(job)
+        again.campaign.finish(job, found)
+        runs = again.campaign.directory / "runs" / job["id"]
+        self.assertEqual(sorted(p.name for p in runs.iterdir()), ["attempt-1", "attempt-2"])
+        self.assertEqual(found["modules"][0]["tests"], {"c#a": "P"})
+        self.assertEqual([j["kind"] for j in again.campaign.jobs], ["main", "solo"])
+        self.assertEqual(len(again.campaign.evaluate()["pending"]), 1)
+
+    def test_a_signal_a_guest_showed_before_the_cut_is_found(self):
+        campaign = self.worker().campaign
+        job = campaign.claim()
+        session = campaign.directory / "sessions/w1-1-0"
+        session.mkdir(parents=True)
+        (session / "guest.log").write_text("Fatal signal 4 (SIGILL)\n")
+        campaign.mark(job["id"], session=session.name)
+        again = self.worker().campaign
+        self.assertTrue(again.stop.is_set())
+        self.assertEqual(again.evaluate()["verdict"], "FAIL")
+
+    def test_a_tradefed_still_running_stops_the_resume(self):
+        def stand_in(*words):
+            process = subprocess.Popen(
+                ["/bin/sh", "-c", "sleep 30; true", *words], start_new_session=True
+            )
+            self.addCleanup(process.wait, 10)
+            self.addCleanup(process.kill)
+            return process
+
+        for name, words, known in (
+            ("group", ("commandAndExit",), True),
+            ("java", (f"-DCTS_ROOT={self.state}/java/tradefed/w1/cts-root",), False),
+        ):
+            with self.subTest(name):
+                campaign = self.worker(folder=name).campaign
+                job = campaign.claim()
+                process = stand_in(*words)
+                campaign.mark(job["id"], session="s", **({"pid": process.pid} if known else {}))
+                with self.assertRaisesRegex(runner.CampaignError, f"still runs .*{process.pid}"):
+                    self.worker(folder=name)
+                os.killpg(process.pid, 9)
+                process.wait(10)
+                self.assertFalse(self.worker(folder=name).campaign.stop.is_set())
+
+    def test_a_job_whose_worker_failed_stays_recorded(self):
+        worker = self.worker()
+
+        def attempt(job):
+            worker.campaign.mark(job["id"], session="s")
+            raise RuntimeError("a defect")
+
+        self.patch(worker, "attempt", attempt)
+        with self.assertRaises(RuntimeError):
+            worker.run()
+        stored = json.loads((worker.campaign.directory / "results/main-001-M.json").read_text())
+        self.assertIn("running", stored)
+        # Another attempt would write over the record: the job waits for a resume.
+        self.assertIsNone(worker.campaign.claim())
+
+    def test_no_report_takes_a_signal_or_a_failure_with_it(self):
+        clean = xml_report(xml_module("M", [("c#a", "pass")]))
+        failed = xml_report(xml_module("M", [("c#a", "fail", "Fatal signal 4 (SIGILL)", "")]))
+        other = self.foreign_xml(failed)
+        cases = (
+            # The run's own report, what else it left, why, its failure and signal.
+            ("foreign beside own", failed, clean, "another command line", True, True),
+            ("foreign beside clean", clean, other, "another command line", False, True),
+            ("cut after a failure", clean, failed[:-24], "cannot be read", True, True),
+            ("not a report", clean, "Illegal instruction", "cannot be read", False, True),
+            ("named and missing", clean, None, "the log names it and it is missing", False, False),
+        )
+        for name, own, extra, why, failure, signal_seen in cases:
+            with self.subTest(name):
+                self.write("report.xml", own)
+                if extra is None:
+                    self.write(
+                        "hook",
+                        'echo "Viewable report: $CTS_ROOT/android-cts/results/gone/test_result.html"\n',
+                    )
+                else:
+                    self.extra_report("2000", extra)
+                worker = self.worker(folder=name)
+                found = worker.attempt(worker.campaign.claim())
+                worker.stop_guest()
+                log = (worker.campaign.directory / "campaign.log").read_text()
+                self.assertEqual(found["status"], "runner-error", log)
+                self.assertIn(why, log)
+                self.assertEqual(bool(cts_results.failures(found["modules"])), failure)
+                self.assertEqual(bool(found["sigill"]), signal_seen)
+
+    def test_a_linked_report_is_not_counted(self):
+        (self.state / "linked.xml").write_text(xml_report(xml_module("M", [("c#a", "pass")])))
+        self.write(
+            "hook",
+            f'mkdir -p "$CTS_ROOT/android-cts/results/l"\n'
+            f'ln -s {self.state}/linked.xml "$CTS_ROOT/android-cts/results/l/test_result.xml"\n',
+        )
+        found = self.attempt()
+        self.assertEqual(found["status"], "runner-error")
+        self.assertIn("it is a link", (self.state / "campaign/campaign.log").read_text())
+
+    def test_reports_are_found_where_the_launch_left_them_whatever_the_clock(self):
+        # The campaign's path holds a space and the report says it began long
+        # ago; tradefed announces it, then does not.
+        self.write("start", "1000")
+        for folder, quiet in (("a campaign", False), ("another campaign", True)):
+            with self.subTest(folder):
+                if quiet:
+                    self.write("quiet")
+                worker = self.worker(folder=folder)
+                found = worker.attempt(worker.campaign.claim())
+                worker.stop_guest()
+                log = (worker.campaign.directory / "campaign.log").read_text()
+                self.assertEqual(found["status"], "ok", log)
+                self.assertEqual(found["modules"][0]["tests"], {"c#a": "P"})
+                self.assertIn("began before", log)
 
     def test_a_tradefed_that_ends_with_an_error_finishes_nothing(self):
         self.write("status", "1")

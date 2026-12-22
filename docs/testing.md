@@ -637,10 +637,16 @@ test device. A release is qualified with every row of the list except the
 `unverified` ones, which have never run to a verdict.
 
 - The release boots with its ahead-of-time component, as a product runs it.
-- Each guest runs tradefed below a folder of its own. A report counts only when
-  it lies there, records the job's own command line and began after the job's
-  tradefed was started; otherwise the attempt is a tooling error that counts
-  nothing but a guest `SIGILL`.
+- One process holds a campaign folder at a time. Every launch of tradefed is
+  recorded before it starts and has a log and results folder of its own: a
+  resume first counts the failures and guest `SIGILL` of a launch that was cut
+  off, and stops while its tradefed still runs. A report counts only when it
+  lies in its launch's results folder and records the job's own command line. A
+  report that does not, cannot be read or is missing makes the attempt a
+  tooling error; a guest `SIGILL` in any of them is recorded. A folder of an
+  older evidence version is neither resumed nor merged.
+- A failure in a module its job was not run for is listed and keeps the
+  campaign INCOMPLETE until someone has looked at it.
 - A module runs only in its place. `--place device:camera` runs the device rows
   on one connected test device, a fresh test guest at a time on the installed
   Andarium build, under the device lease and at thermal state nominal, which

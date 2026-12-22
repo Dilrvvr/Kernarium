@@ -5,10 +5,11 @@ directory it runs from, its arguments, and the watch over it.
 tradefed writes its results and logs below the directory that holds the suite,
 in folders it names by the second it started, so each guest of a campaign runs it
 from a directory of its own whose `android-cts` links to the package's read-only
-parts (`testcases` through `link_testcases`). A report is a job's only when it
-lies in that guest's results folder, records the job's own command line and began
-after its tradefed was started (`foreign`). Its `adb` refuses `kill-server`: the
-run uses the shared adb server. Its `aapt` and `aapt2` are aapt_badging.py.
+parts (`testcases` through `link_testcases`), and each launch gets `results` and
+`logs` folders of its own below the attempt (`own_folders`). A job's reports are
+the ones in its launch's results folder that record its command line
+(`collect`). Its `adb` refuses `kill-server`: the run uses the shared adb server.
+Its `aapt` and `aapt2` are aapt_badging.py.
 """
 
 from __future__ import annotations
@@ -42,7 +43,7 @@ REAP_SECONDS = 30
 # A tradefed that ended by itself but reported an error: what it wrote stands,
 # and none of its modules counts as finished.
 UNCLEAN = "unclean"
-REPORT = re.compile(r"Viewable report: (\S+)/test_result\.html")
+REPORT = re.compile(r"Viewable report: (.+)/test_result\.html")
 
 
 def script(path: Path, text: str) -> None:
@@ -77,16 +78,6 @@ def link_testcases(source: Path, target: Path) -> None:
                 pending.append(entry)
             else:
                 (own / entry.name).symlink_to(entry)
-
-
-class ForeignReport(Exception):
-    """A tradefed log names a report that is not this run's own: the job is a
-    tooling failure and counts none of it. `sigill` holds the guest illegal
-    instructions such reports show."""
-
-    def __init__(self, reasons: str, sigill: list[str]) -> None:
-        super().__init__(reasons)
-        self.sigill = sigill
 
 
 def install_tools(directory: Path, adb: str) -> Path:
@@ -145,6 +136,18 @@ def environment(
         "DISABLE_CLEARCUT": "1",
         "LANG": os.environ.get("LANG", "en_US.UTF-8"),
     }
+
+
+def own_folders(suite_root: Path, attempt: Path) -> None:
+    """The results and logs folders of one launch, below its attempt, which the
+    suite root of its guest leads to from here on."""
+    for name in ("results", "logs"):
+        own = attempt / name
+        own.mkdir()
+        link = suite_root / "android-cts" / name
+        if link.is_symlink():
+            link.unlink()
+        link.symlink_to(own)
 
 
 def selection(job: cts_plan.Job) -> list[str]:
@@ -279,50 +282,98 @@ def kill_tree(process: subprocess.Popen[bytes]) -> None:
         pass
 
 
-def reports(log: str) -> list[Path]:
-    """The result directories a tradefed log names, each once."""
-    return list(dict.fromkeys(Path(match).resolve() for match in REPORT.findall(log)))
-
-
-def foreign(folder: Path, report: Path, results: Path, line: Sequence[str], since: float) -> str:
-    """Why `report`, taken from `folder`, is not the one written below `results`
-    by the tradefed started at `since` with `line`, or ""."""
-    if folder.parent != results.resolve():
-        return "it is not in this guest's results folder"
-    told = cts_results.report_attributes(report)
-    # tradefed quotes a word that holds a space; the words themselves must agree.
-    if told.get("command_line_args", "").replace('"', "") != " ".join(line).replace('"', ""):
-        return "it records another command line"
-    start = told.get("start", "")
-    if not start.isdigit() or int(start) < int(1000 * since):
-        return "it did not begin in this run"
-    return ""
+def living(campaign: Path, groups: Sequence[int]) -> list[int]:
+    """The processes of earlier launches in `campaign` that still run: tradefed
+    in the process group of one (`groups` holds their first pids), and any whose
+    suite root is below the campaign."""
+    listing = subprocess.run(
+        ["ps", "-axww", "-o", "pid=,pgid=,command="],
+        capture_output=True,
+        text=True,
+        errors="replace",
+        timeout=30,
+        check=True,
+    ).stdout
+    root = f"-DCTS_ROOT={campaign}/tradefed/"
+    found = []
+    for line in listing.splitlines():
+        fields = line.split(None, 2)
+        if len(fields) < 3:
+            continue
+        pid, group, command = fields
+        if (int(group) in groups and "commandAndExit" in command) or root in command:
+            found.append(int(pid))
+    return found
 
 
 def collect(
-    log_path: Path, attempt: Path, *, results: Path, line: Sequence[str], since: float
-) -> list[dict[str, Any]]:
-    """The modules of every report the run wrote, their XML copied into the
-    attempt's directory. ForeignReport when the log names a report that is not
-    this run's."""
+    attempt: Path, *, suite_root: Path, line: Sequence[str], since: float
+) -> tuple[list[dict[str, Any]], list[str], list[str], list[str]]:
+    """What the reports of the launch in `attempt` hold: the modules that count,
+    every guest illegal instruction any report shows, why the launch is a tooling
+    error, and what is only worth saying. The reports are those in the launch's
+    own results folder and those its log names; one that lies elsewhere, is a
+    link, is missing, cannot be read whole or records another command line than
+    `line` is an error. `since`, when the launch began, is only compared with
+    what a report says of itself: clocks step."""
     modules: list[dict[str, Any]] = []
-    reasons: list[str] = []
     sigill: list[str] = []
-    for number, directory in enumerate(reports(log_path.read_text(errors="replace")), 1):
-        source = directory / "test_result.xml"
-        if not source.is_file():
+    problems: list[str] = []
+    remarks: list[str] = []
+    own = attempt / "results"
+    # folder -> why its report does not count, "" when it may.
+    folders: dict[Path, str] = {}
+    for folder in sorted(own.iterdir()) if own.is_dir() else ():
+        source = folder / "test_result.xml"
+        # tradefed's own `latest` is a second name of a folder seen here.
+        if (source.exists() or source.is_symlink()) and not (
+            folder.is_symlink() and folder.name == "latest"
+        ):
+            linked = folder.is_symlink() or source.is_symlink()
+            folders[folder] = "it is a link" if linked else ""
+    log = attempt / "tradefed.log"
+    text = log.read_text(errors="replace") if log.is_file() else ""
+    for name in dict.fromkeys(REPORT.findall(text)):
+        named = Path(name)
+        inside = named.parent in (suite_root / "android-cts/results", own)
+        folder = own / named.name if inside else named
+        if folder in folders:
             continue
-        copy = attempt / f"test_result-{number}.xml"
-        shutil.copyfile(source, copy)
-        found = cts_results.parse_report(copy)
-        if why := foreign(directory, copy, results, line, since):
-            reasons.append(f"report {directory.name}: {why}")
-            sigill += [f"{m['module']} {text}" for m in found for text in m["sigill"]]
+        elsewhere = "it is not in this launch's results folder"
+        if inside:
+            problems.append(f"report {named.name}: the log names it and it is missing")
+        elif (folder / "test_result.xml").is_file():
+            folders[folder] = elsewhere
         else:
-            modules += found
-    if reasons:
-        raise ForeignReport("; ".join(reasons), sigill)
-    return modules
+            problems.append(f"report {named.name}: {elsewhere}")
+    for number, (folder, why) in enumerate(folders.items(), 1):
+        source, copy = folder / "test_result.xml", attempt / f"test_result-{number}.xml"
+        try:
+            shutil.copyfile(source, copy)
+            found = cts_results.parse_report(copy)
+            told = cts_results.report_attributes(copy)
+        except (OSError, ValueError, SyntaxError) as error:
+            problems.append(f"report {folder.name}: it cannot be read")
+            # What can still be seen in it: signals, and, unless it is another
+            # run's or a link, the failures before the point it breaks off.
+            sigill += cts_results.signals_of(source)
+            if not why and isinstance(error, cts_results.BrokenReport):
+                modules += error.modules
+            continue
+        sigill += [f"{m['module']} {item}" for m in found for item in m["sigill"]]
+        # tradefed quotes a word that holds a space; the words themselves must agree.
+        if not why and told.get("command_line_args", "").replace('"', "") != " ".join(line).replace(
+            '"', ""
+        ):
+            why = "it records another command line"
+        if why:
+            problems.append(f"report {folder.name}: {why}")
+            continue
+        start = told.get("start", "")
+        if not start.isdigit() or int(start) < int(1000 * since):
+            remarks.append(f"report {folder.name}: by its own time it began before this launch")
+        modules += found
+    return modules, sigill, problems, remarks
 
 
 def run(
@@ -339,13 +390,16 @@ def run(
     note: Callable[[str], None],
     abort: Callable[[], bool] = lambda: False,
     ready: Callable[[], bool] = lambda: True,
+    started: Callable[[int], None] = lambda pid: None,
     poll: float = 5.0,
 ) -> str:
     """Runs a job's tradefed and returns how it ended: "ok" (it ended by itself),
     UNCLEAN (by itself, with an error), "guest-lost", "timeout" or "interrupted".
     It is interrupted, and tradefed killed, once `stop` is set or `abort` says so.
     When `ready` says no, tradefed is not started and the guest is lost.
-    Its log is `attempt`/tradefed.log."""
+    Its log is `attempt`/tradefed.log, its results and logs folders are below
+    `attempt` too, and `started` is given its pid, which names its process
+    group."""
     log_path = attempt / "tradefed.log"
     deadline = time.monotonic() + 60 * cts_plan.invocation_minutes(job) + OVERRUN_SECONDS
     ending = None
@@ -354,6 +408,7 @@ def run(
     with open(log_path, "wb") as log:
         if not ready():
             return "guest-lost"
+        own_folders(Path(env["CTS_ROOT"]), attempt)
         argv = command(cts, job, serial, media)
         note(f"{job['id']}: {shlex.join(argv)}")
         process = subprocess.Popen(
@@ -366,6 +421,7 @@ def run(
             start_new_session=True,
         )
         try:
+            started(process.pid)
             while process.poll() is None:
                 if stop.wait(poll) or abort():
                     ending = "interrupted"

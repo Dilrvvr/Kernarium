@@ -5,8 +5,9 @@ campaign folders (shards), and its report.
 A campaign fails on any guest illegal instruction, and on any failure that the
 known-failure list does not excuse and that fails again when the test is run
 alone, twice. It is incomplete while a module row has not finished or has a job
-that ended in an error, a failure has not passed or failed alone, or a
-follow-up job is due; only a campaign that is neither passes. A known failure
+that ended in an error, a failure has not passed or failed alone, a follow-up
+job is due, or a job showed a failure in a module it was not run for (until
+someone has looked at it); only a campaign that is neither passes. A known failure
 that passes is reported so that its entry can be removed.
 """
 
@@ -177,6 +178,8 @@ def evaluate(
     failures: dict[tuple[str, str, str, str], dict[str, Any]] = {}
     sigill: list[str] = []
     sigill_places: set[str] = set()
+    # (place, ABI, tradefed module name, test) -> a failure of no module row
+    outside: dict[tuple[str, str, str, str], dict[str, str]] = {}
     due = 0
     states = {"confirmed": 2, "pending": 1, "flaky": 0}
     for platform, jobs, records in folders:
@@ -208,6 +211,10 @@ def evaluate(
             if record and record.get("sigill"):
                 sigill += [f"{job['id']}: {line}" for line in record["sigill"]]
                 sigill_places.add(job["where"])
+            for item in cts_plan.unasked(job, record) if record else ():
+                name = (item["abi"], item["module"], item["test"])
+                if name not in known:
+                    outside.setdefault((job["where"], *name), {**item, "job": job["id"]})
 
     expected, fixed, flaky_known, unseen = [], [], [], []
     for (abi, module, test), reason in sorted(known.items()):
@@ -262,6 +269,8 @@ def evaluate(
         reasons.append(f"{len(not_run)} module row(s) NOT RUN: {'; '.join([*why, *refused])}")
     if by_state["pending"]:
         reasons.append(f"{len(by_state['pending'])} failure(s) not settled by running alone")
+    if outside:
+        reasons.append(f"{len(outside)} failure(s) outside the requested modules")
     if due:
         reasons.append(f"{due} follow-up job(s) due")
     why = sorted(set(unerased_why))
@@ -286,6 +295,7 @@ def evaluate(
         elif (
             keys & (absent | set(incomplete))
             or any(item["row"] in keys for item in by_state["pending"])
+            or any(where == place for where, *_ in outside)
             or (unerased and place != "mac")
         ):
             by_place[place] = INCOMPLETE
@@ -299,6 +309,7 @@ def evaluate(
         "confirmed": by_state["confirmed"],
         "pending": by_state["pending"],
         "flaky": by_state["flaky"],
+        "outside": [item for _, item in sorted(outside.items())],
         "sigill": sigill,
         "incomplete": incomplete,
         "unerased": list(unerased),
@@ -359,6 +370,11 @@ def render(result: Mapping[str, Any]) -> str:
                 test_line(item) + f" (without AOT: {item['without_aot']})",
                 f"  {item['message']}",
             ]
+        lines.append("")
+    if result["outside"]:
+        lines += ["## Failures outside the requested modules (open until someone looks)", ""]
+        for item in result["outside"]:
+            lines += [test_line(item) + f" (job {item['job']})", f"  {item['message']}"]
         lines.append("")
     for title, key in (
         ("Not settled by running alone", "pending"),
