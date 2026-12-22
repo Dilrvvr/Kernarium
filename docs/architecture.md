@@ -499,8 +499,12 @@ the record as `host-fault` before the signal is re-raised, a restart loop the
 guard stopped as `restart-loop`, and a returned kernel keeps its status and the
 loader's reason. Quoted console
 output strips installation identifiers (`androidboot.serialno`, `adb_key`,
-`timezone`, MAC addresses). State checkpoints finish on their own file before
-the runtime reuses its descriptor for the next session. Fixed slots carry
+`timezone`, MAC addresses). An image guest's console and panic text name the
+programs it runs, so its record quotes neither, nor a library's words: a host
+fault keeps its signal and register values, the loader's reason is a fixed
+one, and the state says why a boot that asked for the JIT runs on gadgets.
+State checkpoints finish on their own file before the runtime reuses its
+descriptor for the next session. Fixed slots carry
 periodic memory/run-figures checkpoints, storage settle counts, camera
 presentation/still failures,
 numeric-only user-network counters ([`../darwin/README.md`](../darwin/README.md)),

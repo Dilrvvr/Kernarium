@@ -174,6 +174,26 @@ def row_memory(jobs: Sequence[Job]) -> dict[str, str]:
     }
 
 
+def unasked(job: Job, record: Mapping[str, Any]) -> list[dict[str, str]]:
+    """The failures a job's record holds in a module, or an ABI, the job was not
+    run for: no module row counts them."""
+    asked = {unit["module"] for unit in job["units"]}
+    seen = [*record.get("observed", ()), *cts_results.failures(record["modules"])]
+    return [
+        item for item in seen if base_name(item["module"]) not in asked or item["abi"] != job["abi"]
+    ]
+
+
+def row_filters(jobs: Sequence[Job]) -> dict[str, list[str]]:
+    """Module row -> the tests its planned job asks for."""
+    return {
+        unit["key"]: list(unit["filters"])
+        for job in jobs
+        if job["kind"] == "main"
+        for unit in job["units"]
+    }
+
+
 def unit_of(job: Job, module: str) -> dict[str, Any] | None:
     return next((u for u in job["units"] if u["module"] == base_name(module)), None)
 

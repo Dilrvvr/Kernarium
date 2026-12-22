@@ -2,6 +2,7 @@
 #include "camera_device.hpp"
 
 #include "camera_controls.hpp"
+#include "exposure_control.hpp"
 #include "guest_buffers.hpp"
 #include "jpeg_gap.hpp"
 #include "nv12_transform.hpp"
@@ -63,7 +64,7 @@ constexpr std::uint64_t sessionRetryNanoseconds = 1'000'000'000;
 /* How long a capture that is only starting waits for its first picture before the guest gets black stand-ins for it
  * (`quietStart`): the platform's first frame comes within a few hundred milliseconds, and a stand-in that comes before it
  * is a picture the guest's camera layer takes for a frame (a photo of it is black, and a real one that follows it is
- * older than it). */
+ * older than it). A manual exposure adds the platform's wait for it, up to the start's limit (`quietEndOf`). */
 constexpr std::uint64_t startQuietNanoseconds = 1'500'000'000;
 /* A lost camera's first failed video buffer waits this long for the guest to have read the camera's interrupted record
  * (`lossRecordDelivered`); the buffers fail after it whether the guest has read it or not. */
@@ -232,6 +233,8 @@ public:
         /* Until when, on the device's clock, a start that nothing interrupted owes the guest no stand-in picture
          * (`quietStart`); zero where it owes them at once (a camera that came back from being down). */
         std::uint64_t quietUntil {};
+        /* When the capture that is starting was asked of the platform. */
+        std::uint64_t videoStartedAt {};
         /* The stamp, on the device's clock, of the last picture or stand-in the guest was given for the camera: the next
          * is never earlier (`stampOf`). */
         std::uint64_t lastStamp {};
@@ -449,7 +452,7 @@ public:
     }
 
     /* A capture that is only starting, with nothing else keeping its pictures black, gives the guest no stand-in until its
-     * first real picture comes or `startQuietNanoseconds` have passed: the black frames of the wait are the guest's first
+     * first real picture comes or the wait for it (`quietUntil`) has passed: the black frames of the wait are the guest's first
      * pictures otherwise, and the real ones that follow are older than they are. */
     [[nodiscard]] bool quietStart(const Runtime& runtime) const
     {
@@ -770,7 +773,10 @@ public:
             // The settings first: the platform programs the stabilization the guest asks for on the new video connection
             // before the capture can deliver a frame, so the first picture has the crop the rest will have. (Applied after
             // the start, the picture would change its crop under a guest that already shows it.)
-            if (!rateOnly) applySettings(runtime, true);
+            if (!rateOnly) {
+                runtime.videoStartedAt = now();
+                applySettings(runtime, true);
+            }
             ok = session->startVideo(runtime.description.platformIndex, width, height, rate);
         }
         if (ok) {
@@ -793,8 +799,7 @@ public:
             // starts (`quietStart`); a camera that was down, or whose last start failed, gives its stand-ins at once.
             runtime.resuming = true;
             runtime.quietUntil = !runtime.told && !wasFailedBefore && runtime.interruption == Interruption::none && !runtime.lost
-                ? now() + startQuietNanoseconds : 0;
-            applySettings(runtime, true);
+                ? quietEndOf(runtime, rate, now()) : 0;
             // A capture that failed is not told to be back until it delivers
             // (pump): a start that fails again and again would otherwise tell
             // the guest at every try.
@@ -802,6 +807,23 @@ public:
         } else {
             markDown(runtime, VIRTIO_VIDEO_EVENT_CAMERA_INTERRUPTED);
         }
+    }
+
+    /* Until when a start that the platform has at `from` (the start itself, or a manual exposure written during it) owes the
+     * guest no stand-in picture: the quiet time and, for a
+     * manual exposure, as long as the platform may hold its frames back for it (the platform's exposure_control.hpp), and
+     * never past the start's limit (`ExposureTracker::startLimit`) from the time the capture was asked for, less the
+     * interval of the timer that gives the stand-ins. */
+    [[nodiscard]] static std::uint64_t quietEndOf(const Runtime& runtime, std::uint32_t rate, std::uint64_t from) noexcept
+    {
+        const auto settings = runtime.controls.settings(runtime.values);
+        const std::uint64_t exposure =
+            settings.exposureMode == uml::platform::CameraExposureMode::manual ? settings.exposureNanoseconds : 0;
+        const std::uint64_t interval = 1'000'000'000ull / std::max(rate, 1u);
+        const std::uint64_t wait =
+            settings.exposureMode == uml::platform::CameraExposureMode::manual ? uml::platform::ExposureTracker::waitBound(exposure, interval) : 0;
+        return std::min(from + startQuietNanoseconds + wait,
+                        runtime.videoStartedAt + uml::platform::ExposureTracker::startLimit(exposure) - interval);
     }
 
     [[nodiscard]] static std::uint32_t rateOf(const Stream& stream) noexcept
@@ -1423,14 +1445,22 @@ public:
         admit(*found, runtime);
     }
 
+    /* Whether the host may get a crop of the size asked for a still of this camera, which it then scales up and encodes: a
+     * video runs and its picture is to be stabilized. */
+    [[nodiscard]] static bool stillIsScaled(const Runtime& runtime) noexcept
+    {
+        return runtime.videoRunning && runtime.controls.settings(runtime.values).stabilization;
+    }
+
     /* Whether the first still of this lens also teaches its colour data: it has
      * RAW stills, the store has none of its colour data yet, the capture is at
      * unit zoom and it has not been tried three times. The capture then asks for
      * a RAW with the JPEG, whatever the layout lists. */
     [[nodiscard]] bool teachesColour(const Runtime& runtime) const
     {
+        // Not with a scaled still: the Bayer still it would ask for is not scaled, and the capture would fail.
         return runtime.description.info.rawStills && !runtime.description.calibration && runtime.calibrationAttempts < 3 &&
-            std::fabs(runtime.controls.settings(runtime.values).zoomRatio - 1.0f) < 1e-3f;
+            std::fabs(runtime.controls.settings(runtime.values).zoomRatio - 1.0f) < 1e-3f && !stillIsScaled(runtime);
     }
 
     /* What a group's capture holds while it is with the host
@@ -1454,11 +1484,15 @@ public:
             const auto& size = runtime.description.info.rawStillSize;
             rawPixels = size.width != 0 ? std::uint64_t(size.width) * size.height : limits.maximumStillPixels;
         }
-        // The still of a camera whose pictures the host presents half around is turned and encoded by the host, which holds
-        // its encoder's buffers besides.
-        const std::uint32_t turned = runtime.description.info.presentationTurn == 180 ? host->turnedStillWorkingBytesPerPixel() : 0;
-        return (jpeg ? jpegCaptureBytes(jpegPixels, options.use.stillWorkingBytesPerPixel + turned) : 0) +
-            (raw ? rawCaptureBytes(rawPixels) : 0);
+        // A still the host turns half around, or scales, is encoded by the host, which holds its encoder's buffers besides.
+        // A capture with a RAW is neither: the platform refuses to turn it and leaves it unscaled.
+        const bool encodes = !raw && (runtime.description.info.presentationTurn == 180 || stillIsScaled(runtime));
+        const std::uint32_t encoder = encodes ? host->turnedStillWorkingBytesPerPixel() : 0;
+        const std::uint32_t working = options.use.stillWorkingBytesPerPixel + encoder;
+        const std::uint64_t file = !jpeg ? 0
+            : encoder != 0 ? encodedJpegCaptureBytes(jpegPixels, working)
+                           : jpegCaptureBytes(jpegPixels, working);
+        return file + (raw ? rawCaptureBytes(rawPixels) : 0);
     }
 
     /* What the captures with the platform cost together. */
@@ -2158,6 +2192,9 @@ public:
         if (!blocked()) {
             if (settings.torch && !session) ensureSession();
             applySettings(runtime, false);
+            // A manual exposure set before the first frame is waited for too: no stand-in comes ahead of it.
+            if (runtime.resuming && now() < runtime.quietUntil)
+                runtime.quietUntil = std::max(runtime.quietUntil, quietEndOf(runtime, runtime.runRate, now()));
             if (!settings.torch) releaseSessionIfIdle();
         }
         if (wasBlack != blackMode(runtime)) updateBlackTimers(runtime);

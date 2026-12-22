@@ -66,8 +66,7 @@ int main()
     require(!camera->hostModel().empty());
     // The system's camera states the working storage its photo pipeline holds, which the reserve counts.
     require(camera->stillWorkingBytesPerPixel() == systemCameraStillWorkingBytesPerPixel, "the system camera's working storage");
-    require(camera->turnedStillWorkingBytesPerPixel() == systemCameraTurnedStillWorkingBytesPerPixel,
-            "and the encoder's, for a still it turns half around");
+    require(camera->turnedStillWorkingBytesPerPixel() == 0, "and no encoder's: a Mac's camera takes every still as the system's own file");
     std::set<std::string> identifiers;
     for (const auto& info : cameras) {
         require(!info.identifier.empty() && identifiers.insert(info.identifier).second);

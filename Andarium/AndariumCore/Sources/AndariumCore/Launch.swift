@@ -137,8 +137,8 @@ extension DisplayOptions {
 
 /// The Linux key codes Andarium sends the guest for its side keys. Android's
 /// generic key layout maps each to the Android key of the same meaning; Overview's
-/// code, KEY_APPSELECT, needs a line of the key device's own layout (see
-/// `KeyBar.overviewByKey`).
+/// code, KEY_APPSELECT, is Overview by a line of the key device's own layout in the
+/// system image (`android/lineage-24/overlay/input`).
 public enum GuestKey: RawRepresentable, CaseIterable, Sendable {
     case power, volumeUp, volumeDown, back, home, overview
 
