@@ -79,6 +79,21 @@ public enum KeyBar {
         return cut
     }
 
+    /// What the open text message bar takes of the window from the keys under it: its own frame `bar`, all
+    /// that lies below its space, which ends at `bottom` (on top of a docked keyboard, where one is up), and
+    /// an undocked keyboard where it is. All in the window's coordinates.
+    public static func textBarCovers(bar: CGRect, bottom: CGFloat, keyboard: CGRect?) -> [CGRect] {
+        let reach: CGFloat = 100_000
+        let below = CGRect(x: -reach, y: bottom, width: 2 * reach, height: reach)
+        return [bar, below] + (keyboard.map { [$0] } ?? [])
+    }
+
+    /// Whether a key at `frame` is out of sight, its centre under one of `covers`. Such a key leaves the
+    /// accessibility tree.
+    public static func isCovered(_ frame: CGRect, by covers: [CGRect]) -> Bool {
+        covers.contains { $0.contains(CGPoint(x: frame.midX, y: frame.midY)) }
+    }
+
     /// The keys' frames in `bar`, left to right as `keys(recovery:)` lists them: the
     /// same width each, `spacing` apart, with `powerGap` between Power and its
     /// neighbour.

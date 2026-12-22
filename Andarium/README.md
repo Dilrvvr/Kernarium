@@ -694,7 +694,9 @@ wait).
   device's volume key, a step for each stretch of the slide, and Android shows
   its own volume panel (`KeyBarSlide`). Android drops the keys that come as
   its panel does, so the slide shows the panel first and sends its steps once
-  Android takes them (`KeyBarSlidePacer`). Overview reaches Android through the
+  Android takes them (`KeyBarSlidePacer`). The bar does not rise with the iOS
+  keyboard, and a key under the keyboard or the text message bar leaves the
+  accessibility tree (`KeyBar.isCovered`). Overview reaches Android through the
   shell until the system image maps `KEY_APPSELECT` (`KeyBar.overviewByKey`).
   When the bar first shows after a boot, one shell exchange records the attempt
   in a setting of Android's own and then switches Android to gesture navigation.

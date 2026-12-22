@@ -30,6 +30,7 @@ struct SideKeysBar: View {
         KeyBarLayout(recovery: recovery) {
             ForEach(KeyBar.keys(recovery: recovery), id: \.self) { key in
                 keyView(key)
+                    .modifier(HiddenWhileCovered(covers: model?.session.textBarCovers ?? []))
             }
         }
         .frame(height: KeyBar.keyHeight(pad: pad))
@@ -115,6 +116,19 @@ struct SideKeysBar: View {
     /// The key device's volume key, which Android answers with its own volume panel.
     private func pressVolume(up: Bool) {
         if up { actions.volumeUp() } else { actions.volumeDown() }
+    }
+}
+
+/// Takes a key out of the accessibility tree while it is covered (`KeyBar.isCovered`): the bar keeps its
+/// place under the text message bar and the iOS keyboard, where VoiceOver cannot act on it.
+private struct HiddenWhileCovered: ViewModifier {
+    let covers: [CGRect]
+    @State private var frame = CGRect.zero
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
+            .accessibilityHidden(KeyBar.isCovered(frame, by: covers))
     }
 }
 

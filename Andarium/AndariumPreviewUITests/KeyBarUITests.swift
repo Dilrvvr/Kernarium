@@ -388,21 +388,28 @@ final class KeyBarUITests: XCTestCase {
         XCTAssertEqual(level(volume), 60, "a slide moved Volume while VoiceOver runs")
     }
 
-    // MARK: The keyboard
+    // MARK: The text message bar and the keyboard
 
     @MainActor
-    func testTheBarStaysWhereItIsWhileTheKeyboardIsUp() throws {
+    func testTheKeysAreOutOfTheTreeWhileTheMessageBarAndItsKeyboardCoverThem() throws {
         let app = launch("sms-bar-typing")
-        guard app.keyboards.firstMatch.waitForExistence(timeout: 20) else {
+        let close = any("text-message-close", in: app)
+        XCTAssertTrue(close.waitForExistence(timeout: 20), "no message bar")
+        // An iPhone's message bar covers every key by itself; an iPad's leaves those beside it to the keyboard.
+        if !app.keyboards.firstMatch.waitForExistence(timeout: 20), pad {
             throw XCTSkip("the Simulator shows no software keyboard (a hardware keyboard is connected)")
         }
-        XCTAssertTrue(any("key-bar", in: app).waitForExistence(timeout: 20), "no key bar")
-        let window = app.windows.firstMatch.frame
-        let power = try XCTUnwrap(entry("key-bar-power", in: tree(app)))
-        // Riding the keyboard they would sit at its top, a third of the screen higher; they stay at the foot, above
-        // the home indicator's band alone.
-        XCTAssertGreaterThan(
-            power.frame.maxY, window.maxY - 60, "the keys rose with the keyboard to \(power.frame.maxY)")
+        for name in Self.order {
+            XCTAssertTrue(
+                any("key-bar-\(name)", in: app).waitForNonExistence(timeout: 10), "\(name) is in the tree while covered")
+        }
+        close.tap()
+        let power = any("key-bar-power", in: app)
+        XCTAssertTrue(power.waitForExistence(timeout: 10), "the keys did not come back")
+        let tree = tree(app)
+        for name in Self.order { XCTAssertNotNil(entry("key-bar-\(name)", in: tree), "no \(name) key") }
+        // The bar kept its place: at the foot, above the home indicator's band alone.
+        XCTAssertGreaterThan(power.frame.maxY, app.windows.firstMatch.frame.maxY - 60)
     }
 
     // MARK: iPad on its side

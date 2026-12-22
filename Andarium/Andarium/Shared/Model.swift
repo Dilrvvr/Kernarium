@@ -146,6 +146,9 @@ final class SessionState {
     /// VoiceOver's focus is on the Volume key, by its own notice of where it landed or by an adjustment
     /// made there: a level read as it landed is said only meanwhile.
     @ObservationIgnored var keyBarFocusOnVolume = false
+    /// What of the window the open text message bar and its keyboard cover (`KeyBar.textBarCovers`); the
+    /// key bar's keys under it are out of the accessibility tree.
+    var textBarCovers: [CGRect] = []
 
     /// The address the preview shows, from the range reserved for examples.
     static let previewAddress = "198.51.100.23"

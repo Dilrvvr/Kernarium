@@ -426,6 +426,54 @@ struct KeyBarRunTests {
     }
 }
 
+struct KeyBarCoverTests {
+    /// The keys of Android's bar that `covers` leave in the accessibility tree, in a window of `width`
+    /// whose safe area ends at 898.
+    private func left(width: CGFloat, pad: Bool = false, covers: [CGRect]) -> [KeyBar.Key] {
+        let bar = KeyBar.frame(safeArea: CGRect(x: 0, y: 59, width: width, height: 839), pad: pad)
+        return KeyBar.keyFrames(in: bar, recovery: false)
+            .filter { !KeyBar.isCovered($0.frame, by: covers) }.map(\.key)
+    }
+
+    private let six = KeyBar.keys(recovery: false)
+
+    @Test func withTheMessageBarClosedEveryKeyStays() {
+        #expect(left(width: 430, covers: []) == six)
+    }
+
+    @Test func aDockedKeyboardTakesEveryKey() {
+        // The message bar sits on the keyboard, whose top is where the bar's space ends.
+        let covers = KeyBar.textBarCovers(
+            bar: CGRect(x: 10, y: 431, width: 410, height: 192), bottom: 629, keyboard: nil)
+        #expect(left(width: 430, covers: covers) == [])
+        // On an iPad too, whose outer keys are beside the message bar.
+        let wide = KeyBar.textBarCovers(bar: CGRect(x: 137, y: 320, width: 560, height: 180), bottom: 506, keyboard: nil)
+        #expect(left(width: 834, pad: true, covers: wide) == [])
+    }
+
+    @Test func theMessageBarAloneTakesTheKeysUnderIt() {
+        let narrow = KeyBar.textBarCovers(
+            bar: CGRect(x: 10, y: 700, width: 410, height: 192), bottom: 898, keyboard: nil)
+        #expect(left(width: 430, covers: narrow) == [])
+        // An iPad's bar is narrower than the window: the keys beside it stay.
+        let wide = KeyBar.textBarCovers(bar: CGRect(x: 137, y: 712, width: 560, height: 180), bottom: 898, keyboard: nil)
+        #expect(left(width: 834, pad: true, covers: wide) == [.back, .power])
+    }
+
+    @Test func anUndockedKeyboardTakesTheKeysItIsOver() {
+        let covers = KeyBar.textBarCovers(
+            bar: CGRect(x: 137, y: 300, width: 560, height: 180), bottom: 898,
+            keyboard: CGRect(x: 0, y: 600, width: 320, height: 298))
+        #expect(left(width: 834, pad: true, covers: covers) == [.overview, .volume, .settings, .power])
+    }
+
+    @Test func aKeyCountsAsCoveredByItsMiddle() {
+        let key = CGRect(x: 100, y: 830, width: 60, height: 56)
+        #expect(KeyBar.isCovered(key, by: [CGRect(x: 0, y: 857, width: 400, height: 100)]))
+        #expect(!KeyBar.isCovered(key, by: [CGRect(x: 0, y: 859, width: 400, height: 100)]))
+    }
+}
+
 struct KeyBarOverviewTests {
     @Test func overviewIsLinuxsAppSelectKey() {
         #expect(GuestKey.overview.rawValue == 580)
