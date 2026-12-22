@@ -262,7 +262,7 @@ struct SideKeysOverlay: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityAction(.escape) { closeUnderVoiceOver() }
                 .accessibilityAddTraits(modal ? .isModal : [])
-                .takesTouchesFromAndroid(.sideKeys)
+                .takesTouchesFromAndroid()
                 .position(x: group.midX, y: group.midY)
             } else {
                 ClosedKeys(
@@ -301,7 +301,7 @@ struct SideKeysOverlay: View {
                     .accessibilityFocused($focus, equals: .closed)
                     .accessibilityAction { setOpen(true) }
                     .accessibilityActions { closedKeysActions(in: size) }
-                    .takesTouchesFromAndroid(.sideKeys)
+                    .takesTouchesFromAndroid()
                     .position(x: closed.midX, y: closed.midY)
                     .gesture(dragKeys(size: size))
                     .onTapGesture { setOpen(true) }

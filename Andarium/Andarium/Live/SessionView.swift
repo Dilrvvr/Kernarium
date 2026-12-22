@@ -17,7 +17,7 @@ struct SessionView: View {
             .overlay(alignment: .bottom) { TextMessageBarOverlay() }
             // The cards, the keys and the bar over Android's picture take their own touches also while Android's
             // screen reader takes the picture's (`AppModel.touchCovers`).
-            .environment(\.touchCovers, model.touchCoverViews)
+            .collectsTouchCovers(in: model.touchCoverViews)
             .statusBarHidden(true)
             // The system honours the bottom edge's deferral only while the
             // home indicator is visible: with it hidden, one swipe goes Home.

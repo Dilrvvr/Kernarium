@@ -7,59 +7,41 @@ import UIKit
 /// would find Android's screen under a finger on them, and give their touches to Android while its screen reader is on
 /// (`AppModel.touchCovers`).
 ///
-/// A view is in the list while it is on screen (`View.takesTouchesFromAndroid`), and is asked where it is each time
-/// somebody wants to know. It reports no move of its own: SwiftUI drops a view's third change within one frame, of a
-/// preference as of `onGeometryChange` and `onChange`, and a place lost that way stays wrong until the view moves
-/// again. Nor is anything drawn or laid out anew because a card or the side keys move.
+/// Each view is asked where it is when somebody wants to know, and reports no move: SwiftUI drops a view's third change
+/// within one frame, of `onPreferenceChange` as of `onGeometryChange` and `onChange`, and a place lost that way stays
+/// wrong until the view moves again. Nor is anything drawn or laid out anew because a card or the side keys move.
 @MainActor
 final class TouchCovers {
-    /// The order the places are given in, whichever view came first.
-    enum Kind: Int {
-        case card, sideKeys, messageBar
-    }
-
-    private var views: [(id: UUID, kind: Kind, places: @MainActor () -> [CGRect])] = []
+    /// The views on screen, as the tree has them (`View.collectsTouchCovers`).
+    fileprivate(set) var views: [TouchCover] = []
 
     /// Where the views are now, in the window's coordinates.
     var places: [CGRect] { views.flatMap { $0.places() } }
+}
 
-    func add(_ id: UUID, _ kind: Kind, places: @escaping @MainActor () -> [CGRect]) {
-        remove(id)
-        let index = views.firstIndex { $0.kind.rawValue > kind.rawValue } ?? views.endIndex
-        views.insert((id, kind, places), at: index)
-    }
+/// One of the views: what it takes of the window at the moment it is asked.
+struct TouchCover {
+    let places: @MainActor () -> [CGRect]
+}
 
-    func remove(_ id: UUID) {
-        views.removeAll { $0.id == id }
+/// Which views there are. The tree's own value is read, and never `onPreferenceChange`. (`onAppear` and `onDisappear`
+/// would not do: with cards and Android's turns changing at once they left the Face ID card out while it was up.)
+struct TouchCoverKey: PreferenceKey {
+    static let defaultValue: [TouchCover] = []
+
+    static func reduce(value: inout [TouchCover], nextValue: () -> [TouchCover]) {
+        value += nextValue()
     }
 }
 
-extension EnvironmentValues {
-    /// Where the views over Android's picture say that they take their own touches; nil for views that are over none.
-    @Entry var touchCovers: TouchCovers?
-}
+/// Keeps the list the tree has in `covers`, which no view observes.
+private struct TouchCoverCollector: View {
+    let views: [TouchCover]
+    let covers: TouchCovers
 
-private struct TakesTouchesFromAndroid: ViewModifier {
-    let kind: TouchCovers.Kind
-    let covered: @MainActor (CGRect) -> [CGRect]
-    @Environment(\.touchCovers) private var covers
-    @State private var id = UUID()
-
-    func body(content: Content) -> some View {
-        content.background {
-            GeometryReader { proxy in
-                // The proxy answers with the view's place at the moment it is asked, also long after this ran.
-                Color.clear
-                    .onAppear { [covers, id, kind, covered] in
-                        covers?.add(id, kind) {
-                            // Empty for a view that is gone.
-                            let frame = proxy.frame(in: .global)
-                            return frame.isEmpty ? [] : covered(frame)
-                        }
-                    }
-                    .onDisappear { [covers, id] in covers?.remove(id) }
-            }
-        }
+    var body: some View {
+        covers.views = views
+        return Color.clear.allowsHitTesting(false)
     }
 }
 
@@ -178,11 +160,23 @@ extension View {
 
     /// A finger on the view finds the view, not Android's screen, and Android's screen reader leaves it out
     /// (`TouchCovers`). `covered` says what the view takes, of its own frame in the window, where that is more than the
-    /// frame; it is called whenever the places are asked for, as long as the view is on screen.
-    func takesTouchesFromAndroid(
-        _ kind: TouchCovers.Kind = .card, covered: @escaping @MainActor (CGRect) -> [CGRect] = { [$0] }
-    ) -> some View {
-        modifier(TakesTouchesFromAndroid(kind: kind, covered: covered))
+    /// frame; it is called whenever the places are asked for.
+    func takesTouchesFromAndroid(covered: @escaping @MainActor (CGRect) -> [CGRect] = { [$0] }) -> some View {
+        background {
+            GeometryReader { proxy in
+                // The proxy answers with the view's place at the moment it is asked, and with none once the view is gone.
+                let cover = TouchCover {
+                    let frame = proxy.frame(in: .global)
+                    return frame.isEmpty ? [] : covered(frame)
+                }
+                Color.clear.preference(key: TouchCoverKey.self, value: [cover])
+            }
+        }
+    }
+
+    /// Keeps the views in this one that take their own touches in `covers`.
+    func collectsTouchCovers(in covers: TouchCovers) -> some View {
+        backgroundPreferenceValue(TouchCoverKey.self) { TouchCoverCollector(views: $0, covers: covers) }
     }
 
     /// The same backing in another shape (the capsule of a short notice, which lets touches through, and the cards
@@ -276,7 +270,7 @@ struct NoticeColumn<Content: View>: View {
                     .padding(room)
             }
             // The scroll view takes every touch in it, so its frame stands for those of the cards it holds.
-            .environment(\.touchCovers, nil)
+            .transformPreference(TouchCoverKey.self) { $0 = [] }
             .takesTouchesFromAndroid()
             .scrollBounceBehavior(.basedOnSize)
             .frame(maxWidth: Self.scrollWidth)

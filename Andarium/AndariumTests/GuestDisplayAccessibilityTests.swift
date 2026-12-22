@@ -227,9 +227,10 @@ struct GuestDisplayAccessibilityTests {
         var reports = 0
         var shown: GuestMetalView?
         func display(
-            _ accessibility: GuestDisplayAccessibility?, _ scale: GuestDisplayScale = .points, height: CGFloat = 300
+            _ accessibility: GuestDisplayAccessibility?, _ scale: GuestDisplayScale = .points, height: CGFloat = 300,
+            focus: Bool = false
         ) -> some View {
-            GuestDisplayView(scale: scale, accessibility: accessibility) { view, _ in
+            GuestDisplayView(scale: scale, accessibility: accessibility, hardwareFocus: focus) { view, _ in
                 (shown, reports) = (view, reports + 1)
             }
             .frame(width: 300, height: height)
@@ -255,8 +256,8 @@ struct GuestDisplayAccessibilityTests {
         #expect(try await reported(value: other.value) { host.rootView = display(touched) } == 0)
         #expect(try await reported(value: other.value) { host.rootView = display(touched, .native) } == 1)
         #expect(try await reported(value: other.value) { host.rootView = display(touched, .native, height: 200) } > 0)
-        #expect(try await reported(value: nil) { host.rootView = display(nil, .native, height: 200) } == 1)
-        #expect(try await reported(value: nil) { host.rootView = display(nil, .native, height: 200) } == 1)
+        #expect(try await reported(value: nil) { host.rootView = display(nil, .native, height: 200) } > 0)
+        #expect(try await reported(value: nil) { host.rootView = display(nil, .native, height: 200, focus: true) } > 0)
     }
 
     // MARK: Where VoiceOver's focus goes

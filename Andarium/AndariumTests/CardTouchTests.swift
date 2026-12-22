@@ -465,7 +465,7 @@ struct CardTouchTests {
                 power: {}, powerHold: {}, volumeUp: {}, volumeDown: {}, back: {}, home: {}, settings: {})
         )
         .frame(width: 390, height: 700)
-        .environment(\.touchCovers, covers)
+        .collectsTouchCovers(in: covers)
         let controller = ScreenTree.host(keys, model: run.model, in: run.lease)
         let frame = try #require(
             await ScreenTree.eventually { covers.places.count == 1 ? covers.places.first : nil },
@@ -501,7 +501,7 @@ struct CardTouchTests {
             }
         }
         .frame(width: 390, height: height)
-        .environment(\.touchCovers, covers)
+        .collectsTouchCovers(in: covers)
         lease.window.rootViewController = UIHostingController(rootView: column)
         #expect(
             await ScreenTree.eventually { covers.places.count == frames ? true : nil } == true,
@@ -510,6 +510,36 @@ struct CardTouchTests {
             // The room the cards' shadow needs is above and below the scroll view's own frame.
             #expect(abs(scroll.height - (height + 2 * NoticeBacking.shadowRoom)) < 1, "\(scroll)")
         }
+    }
+
+    /// A card that gave way to another request while the notices' column scrolled is there when the column is plain
+    /// again, as Android's turns make it, and none is left over.
+    @Test(arguments: [0, 20, 400]) func aColumnThatChangesItsFormKeepsItsCards(pause: Int) async throws {
+        let covers = TouchCovers()
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        func column(height: CGFloat, request: Int) -> some View {
+            NoticeColumn {
+                VStack(spacing: 8) {
+                    ForEach(0..<4, id: \.self) { number in
+                        Color.blue.frame(height: 90).frame(maxWidth: NoticeBacking.cardWidth).noticeBacking()
+                            .id(number == 0 ? request : -number)
+                    }
+                }
+            }
+            .frame(width: 390, height: height)
+            .collectsTouchCovers(in: covers)
+        }
+        let host = UIHostingController(rootView: column(height: 700, request: 1))
+        lease.window.rootViewController = host
+        #expect(await ScreenTree.eventuallyTrue { covers.places.count == 4 }, "at first \(covers.places)")
+        for (height, request) in [(200, 1), (200, 2), (700, 2), (200, 3), (700, 4)] as [(CGFloat, Int)] {
+            host.rootView = column(height: height, request: request)
+            if pause > 0 { try await Task.sleep(for: .milliseconds(pause)) }
+        }
+        #expect(await ScreenTree.eventuallyTrue { covers.places.count == 4 }, "\(covers.places)")
+        host.rootView = column(height: 200, request: 4)
+        #expect(await ScreenTree.eventuallyTrue { covers.places.count == 1 }, "\(covers.places)")
     }
 
     /// Steps down one after the other, all in the update of the first one.
@@ -541,7 +571,7 @@ struct CardTouchTests {
         defer { lease.give() }
         let (start, go) = AsyncStream.makeStream(of: Void.self)
         lease.window.rootViewController = UIHostingController(
-            rootView: Steps(start: start).environment(\.touchCovers, covers))
+            rootView: Steps(start: start).collectsTouchCovers(in: covers))
         let first = try #require(await ScreenTree.eventually { covers.places.first }, "the view is not there")
         go.yield()
         let rest = first.offsetBy(dx: 0, dy: CGFloat(Steps.last) * Steps.height)

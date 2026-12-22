@@ -46,7 +46,7 @@ struct FaceIDCardPlaceTests {
         defer { lease.give() }
         let seen = Seen()
         let hud = SessionHud(stats: { EmptyView() })
-            .environment(\.touchCovers, seen.covers)
+            .collectsTouchCovers(in: seen.covers)
             .frame(width: size.width, height: size.height)
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { seen.area = $0 }
             .environment(\.androidTurn, turn)
