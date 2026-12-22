@@ -667,7 +667,8 @@ wait).
   the screen, and a sheet, an alert or a screen over the run takes all of it
   (`AppModel.touchCovers`). What is beside a card gets no touches while it is up.
   VoiceOver's focus stays in the open side keys. While VoiceOver runs, Settings
-  over a session has the full height only.
+  over a session has the full height only, and the screen reader's switch
+  follows the apps and file sections.
   Hardware keyboards (HID usages, `CapsLockReconciler`, `HardwareInputPolicy`)
   and iPad pointer/mouse (optional "Use the pointer as touch", pointer capture
   via Game Controller) plug dynamically once booted. Resolution offers 1.0, 0.5
