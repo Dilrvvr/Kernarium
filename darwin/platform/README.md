@@ -114,14 +114,20 @@ Simulator, and `camera_authorization.hpp` handles system permission.
   One tracker (`exposure_control.hpp`) states the exposure of the frames and
   the photos: frames before a changed exposure applies are searching at any
   age, a manual exposure is the one asked from the frame it applies at, a lock
-  holds the exposure it settled at until the next write, and a photo is read
+  holds the exposure it settled at until the next write (one that comes with
+  a bias settles only once the readings have moved by it from the newest
+  frame before the device's sync time; a region alone under a lock is no
+  write), and a photo is read
   from the write it was captured under (its own where a newer write is not
-  yet answered); a write that is not answered ends its wait after a bound that
-  grows with the exposure and the frame duration, and states what the device
-  holds. A frame duration that cuts a manual exposure short releases the time
-  asked. The tracker lives exactly as long as the camera's input is in the
-  session, and an admission that adds the input writes the applied settings
-  again (`settingsWrittenAgain`). The torch is lit at the
+  yet answered, or where it was taken before the lock latched and states
+  another exposure); a write that is not answered ends its wait after a bound
+  that grows with the exposure and the frame duration, and states what the
+  device holds. The same bound ends a device's flag that it is adjusting its
+  exposure or white balance, where its readings stay at rest. A frame
+  duration that cuts a manual exposure short releases the time asked. The
+  tracker lives exactly as long as the camera's input is in the session, and
+  an admission that adds the input writes the applied settings again
+  (`settingsWrittenAgain`). The torch is lit at the
   brightest level the system allows and is reported fired while it is active.
 - **Interruptions and recovery.** System interruptions deliver events without
   stopping the session; system pressure caps frame rates (20 fps serious, 15 fps
