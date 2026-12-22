@@ -360,7 +360,11 @@ reports a continuous focus mode as passive scanning or focused, never as an
 active scan, and as locked (at once in video mode) only while its trigger holds
 one; the torch is out when an open ends (the camera HAL's contract), and the quick
 setting's torch stays on only while no application has the flash camera open.
-A precapture sequence ends when the host's exposure
+After a focus trigger in auto or macro mode it reports a scan until the host has
+rested after one, or has none to make, or a bound has passed, since the host says
+it rests before it starts a scan; a continuous mode's trigger locks the lens, so
+only a scan already under way is waited for. Either holds its locked state until a
+cancel or a change of mode. A precapture sequence ends when the host's exposure
 is settled or its readings stop changing, after half a second at most, since
 applications wait for it before they take a picture.
 A request that changes a manual exposure holds its buffers, for at most a

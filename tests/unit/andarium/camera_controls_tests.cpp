@@ -1202,6 +1202,204 @@ void check_focus_lock_follows_the_trigger()
 }
 
 // A fake host's focus states, one result each, as V4l2FrameSource::FrameResult asks the planner.
+struct AfRun {
+    ControlPlanner planner;
+    States states;
+    explicit AfRun(const Limits& limits = lens_limits()) : planner(limits) {}
+
+    std::uint32_t next(std::uint8_t mode, std::uint32_t host, std::uint8_t trigger = av::af_trigger_idle,
+                       std::uint64_t frame_ns = 33'333'333)
+    {
+        abi::Meta meta{};
+        meta.af_state = host;
+        meta.frame_duration_ns = frame_ns;
+        Request request;
+        request.af_mode = mode;
+        request.af_trigger = trigger;
+        const auto state = result_of(meta, request, true, planner.af_engaged(), planner.focus_locked(), std::nullopt,
+                                     planner.af_state_of(request, meta)).af_state;
+        states.push_back(state);
+        return state;
+    }
+    // A trigger and then an idle result for each of the host's states, the first of which is the trigger's.
+    States triggered(std::uint8_t mode, const std::vector<std::uint32_t>& hosts, std::uint64_t frame_ns = 33'333'333)
+    {
+        states.clear();
+        for (std::size_t index = 0; index < hosts.size(); ++index)
+            next(mode, hosts[index], index == 0 ? av::af_trigger_start : av::af_trigger_idle, frame_ns);
+        return states;
+    }
+    // The results from a trigger until the sequence ends (the trigger's own counted), the host saying `host` at each.
+    unsigned results_to_lock(std::uint8_t mode, std::uint32_t host, std::uint64_t frame_ns, unsigned give_up = 200)
+    {
+        states.clear();
+        for (unsigned index = 0; index < give_up; ++index) {
+            const auto state = next(mode, host, index == 0 ? av::af_trigger_start : av::af_trigger_idle, frame_ns);
+            if (state == av::af_state_focused_locked || state == av::af_state_not_focused_locked) return index + 1;
+        }
+        return 0;
+    }
+};
+
+// CTS's rule for the results from a trigger's own on (RobustnessTest#verifyAfSequence): the scanning modes say ACTIVE_SCAN
+// until a locked state, CONTINUOUS_PICTURE PASSIVE_SCAN until one, CONTINUOUS_VIDEO a locked one at once, and nothing but a
+// locked state follows one.
+bool focus_sequence_is_legal(std::uint8_t mode, const States& states)
+{
+    const auto locked = [](std::uint32_t state) {
+        return state == av::af_state_focused_locked || state == av::af_state_not_focused_locked;
+    };
+    bool complete = false;
+    for (const auto state : states) {
+        if (complete) {
+            if (!locked(state)) return false;
+            continue;
+        }
+        const auto scan = mode == av::af_continuous_picture ? av::af_state_passive_scan : av::af_state_active_scan;
+        if (!locked(state) && (mode == av::af_continuous_video || state != scan)) return false;
+        complete = locked(state);
+    }
+    return true;
+}
+
+void check_the_focus_waits_for_the_hosts_scan()
+{
+    constexpr auto inactive = av::af_state_inactive, passive_scan = av::af_state_passive_scan,
+                   passive_focused = av::af_state_passive_focused, active_scan = av::af_state_active_scan,
+                   focused = av::af_state_focused_locked, unfocused = av::af_state_not_focused_locked,
+                   passive_unfocused = av::af_state_passive_unfocused;
+    constexpr auto start = av::af_trigger_start, cancel = av::af_trigger_cancel;
+    constexpr auto automatic = av::af_auto, picture = av::af_continuous_picture, video = av::af_continuous_video;
+
+    for (const auto mode : {av::af_auto, av::af_macro}) {
+        // The host rests for the frames it took before the scan began, scans, and locks.
+        AfRun run;
+        require(run.triggered(mode, {focused, focused, active_scan, focused, focused}) ==
+                    States({active_scan, active_scan, active_scan, active_scan, focused}) && focus_sequence_is_legal(mode, run.states),
+                "locked, locked, scanning, locked: a scan is under way until the host has locked after it");
+        require(run.next(mode, active_scan) == focused && run.next(mode, focused) == focused, "and the lock is held");
+
+        AfRun first;
+        require(first.triggered(mode, {active_scan, active_scan, focused, focused}) ==
+                    States({active_scan, active_scan, active_scan, focused}) && focus_sequence_is_legal(mode, first.states),
+                "scanning first: two rests in a row end it");
+        AfRun at_trigger;
+        require(at_trigger.triggered(mode, {active_scan, focused, focused}) == States({active_scan, active_scan, focused}),
+                "a scan under way at the trigger is one the host has said");
+    }
+
+    // A sharp scene: the host never scans. The lock is told after the frames in flight, not after the bound.
+    AfRun sharp;
+    require(sharp.results_to_lock(automatic, focused, 33'333'333) == ControlPlanner::af_no_scan_results + 1,
+            "no scan: the host's rest is believed after the results in flight");
+    require(sharp.states.back() == focused && focus_sequence_is_legal(automatic, sharp.states), "and is a focused lock");
+    AfRun slow_sharp;
+    require(slow_sharp.results_to_lock(automatic, focused, 200'000'000) == ControlPlanner::af_no_scan_results + 1,
+            "the same at a slow rate (1.2 s of frames: under the bound)");
+
+    // A host that does not rest: the bound ends it, unfocused, at 1.5 s of frames or 90 results.
+    AfRun endless;
+    require(endless.results_to_lock(automatic, active_scan, 100'000'000) == 16, "15 results of 100 ms after the trigger's");
+    require(endless.states.back() == unfocused && focus_sequence_is_legal(automatic, endless.states), "unfocused");
+    require(endless.next(automatic, focused) == unfocused && endless.next(automatic, active_scan) == unfocused,
+            "and held, whatever the host does next");
+    AfRun endless_fast;
+    require(endless_fast.results_to_lock(automatic, active_scan, 4'000'000) == ControlPlanner::af_results_limit + 1,
+            "at a high rate the number of the results ends it");
+    AfRun endless_unknown;
+    require(endless_unknown.results_to_lock(automatic, active_scan, 0) == 46, "an unknown time is a thirtieth of a second");
+
+    // A flag that comes and goes: only two rests in a row end the scan. A failed scan is unfocused.
+    AfRun flicker;
+    require(flicker.triggered(automatic, {active_scan, focused, active_scan, focused, active_scan, focused, focused}) ==
+                States({active_scan, active_scan, active_scan, active_scan, active_scan, active_scan, focused}),
+            "one rest between scans is not the end");
+    AfRun failed;
+    require(failed.triggered(automatic, {active_scan, active_scan, unfocused, unfocused}) ==
+                States({active_scan, active_scan, active_scan, unfocused}), "a scan that found nothing");
+    AfRun restarted;
+    require(restarted.triggered(automatic, {focused, inactive, inactive, inactive, inactive, inactive, inactive, focused}) ==
+                States({active_scan, active_scan, active_scan, active_scan, active_scan, active_scan, active_scan, focused}),
+            "a host with no state is no rest, and ends no wait");
+
+    // The lock is held until a cancel or a change of mode; in the scanning modes a new trigger starts a new scan.
+    AfRun held;
+    held.triggered(automatic, {active_scan, focused, focused});
+    require(held.next(automatic, focused, start) == active_scan, "a new trigger scans again");
+    require(held.next(automatic, active_scan) == active_scan && held.next(automatic, focused) == active_scan &&
+                held.next(automatic, focused) == focused,
+            "with a wait of its own");
+    require(held.next(automatic, focused, cancel) == inactive && held.next(automatic, focused) == inactive,
+            "a cancel ends it, and no lock follows");
+    held.triggered(automatic, {active_scan, focused, focused});
+    require(held.next(av::af_macro, focused) == inactive, "a change of mode ends it");
+    held.triggered(automatic, {active_scan, focused, focused});
+    require(held.next(av::af_off, focused) == inactive && held.next(automatic, focused) == inactive, "and so does AF off and on");
+    held.triggered(automatic, {active_scan, focused, focused});
+    held.planner.reset();
+    require(held.next(automatic, focused) == inactive, "a reset forgets it");
+
+    // CONTINUOUS_PICTURE: the trigger locks the lens, and a host at rest has its answer at once, whatever the frames in flight
+    // still say (focused at the trigger, one more scan frame before the lock: the order the failing tests met).
+    AfRun still;
+    require(still.next(picture, passive_focused) == passive_focused && still.next(picture, passive_scan) == passive_scan,
+            "before a trigger, the host's state as passive focus");
+    require(still.triggered(picture, {passive_focused, passive_focused, passive_scan, focused, focused}) ==
+                States({focused, focused, focused, focused, focused}) && focus_sequence_is_legal(picture, still.states),
+            "no lock is followed by a scan");
+    require(still.next(picture, passive_scan, start) == focused && still.next(picture, active_scan) == focused,
+            "a trigger while locked does nothing, and the lock is held");
+    require(still.next(picture, focused, cancel) == passive_focused && still.next(picture, passive_unfocused) == passive_unfocused,
+            "a cancel ends it, and the host's state is passive focus again");
+    AfRun still_sharp;
+    require(still_sharp.results_to_lock(picture, passive_focused, 33'333'333) == 1 && still_sharp.states.back() == focused,
+            "a sharp scene does not wait");
+    AfRun still_blurred;
+    require(still_blurred.results_to_lock(picture, passive_unfocused, 33'333'333) == 1 && still_blurred.states.back() == unfocused,
+            "nor does a lens the host holds unfocused");
+    AfRun under_way;
+    require(under_way.triggered(picture, {passive_scan, focused, focused, passive_scan}) ==
+                States({passive_scan, passive_scan, focused, focused}) && focus_sequence_is_legal(picture, under_way.states),
+            "a scan under way at the trigger is waited for");
+    AfRun again;
+    again.triggered(picture, {active_scan});
+    require(again.next(picture, active_scan, start) == passive_scan && again.next(picture, focused) == passive_scan &&
+                again.next(picture, focused) == focused,
+            "a trigger while it scans does not start it over");
+    AfRun endless_picture;
+    require(endless_picture.results_to_lock(picture, passive_scan, 100'000'000) == 16 &&
+                endless_picture.states.back() == unfocused && focus_sequence_is_legal(picture, endless_picture.states),
+            "a scan that does not end is ended by the bound");
+    AfRun silent;
+    require(silent.results_to_lock(picture, inactive, 0) == 46 && silent.states.back() == unfocused,
+            "a host with no state is waited for, up to the bound");
+
+    // CONTINUOUS_VIDEO locks at once, on the state of the triggering result, and holds it.
+    for (const auto host : {passive_focused, focused}) {
+        AfRun run;
+        require(run.triggered(video, {host, passive_scan, passive_unfocused}) == States({focused, focused, focused}) &&
+                    focus_sequence_is_legal(video, run.states),
+                "video: found at the trigger, held");
+        require(run.next(video, focused, cancel) == passive_focused, "and released by a cancel");
+    }
+    for (const auto host : {inactive, passive_scan, active_scan, passive_unfocused, unfocused}) {
+        AfRun run;
+        require(run.triggered(video, {host, passive_focused, focused}) == States({unfocused, unfocused, unfocused}) &&
+                    focus_sequence_is_legal(video, run.states),
+                "video: not found at the trigger, held as that");
+    }
+
+    // A camera that does not focus has no state and waits for nothing, and neither has a mode that does not focus.
+    auto fixed_limits = lens_limits();
+    fixed_limits.flags &= ~abi::feature::autofocus;
+    AfRun fixed(fixed_limits);
+    require(fixed.triggered(automatic, {inactive, inactive}) == States({inactive, inactive}) &&
+                fixed.triggered(picture, {inactive, inactive}) == States({inactive, inactive}),
+            "fixed focus: INACTIVE at once");
+    AfRun off;
+    require(off.next(av::af_off, focused, start) == inactive && off.next(5, focused, start) == inactive, "AF off and EDOF have none");
+}
+
 void check_exif()
 {
     std::vector<std::uint8_t> jpeg(80'000, 0xAA);
@@ -1805,6 +2003,7 @@ int main()
     check_the_ae_mode_decides_the_flash();
     check_a_trigger_of_a_continuous_mode_locks_as_android_says();
     check_focus_lock_follows_the_trigger();
+    check_the_focus_waits_for_the_hosts_scan();
     check_the_ae_states_follow_the_table();
     check_the_precapture_ends_when_the_exposure_stops();
     check_regions();

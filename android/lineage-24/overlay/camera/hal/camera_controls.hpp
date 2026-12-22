@@ -398,6 +398,8 @@ public:
         last_ae_lock_.reset();
         last_ae_region_.reset();
         last_af_mode_.reset();
+        af_phase_ = AfPhase::idle;
+        last_result_af_mode_.reset();
     }
 
     // A scan the request asked for (AF mode auto or macro, a trigger) is under way
@@ -521,6 +523,31 @@ public:
     static constexpr unsigned precapture_results_limit = 90;
     // The time of a frame whose duration is not known: 30 a second.
     static constexpr std::uint64_t precapture_default_frame_ns = 33'333'334;
+    // A focus sequence: the results at rest in a row that end a scan the host has said, the results after a trigger before a
+    // host that says no scan is believed to have none to make (the frames in flight, as ExposureHold passes over), and the
+    // end of the wait for a host that does not rest.
+    static constexpr unsigned af_confirming_results = 2;
+    static constexpr unsigned af_no_scan_results = 6;
+    static constexpr std::uint64_t af_limit_ns = 1'500'000'000;
+    static constexpr unsigned af_results_limit = 90;
+
+    // The AF state a request's result reports for the host's own, the results taken in order:
+    //  - A trigger (START) starts a sequence, which ends in FOCUSED_LOCKED or NOT_FOCUSED_LOCKED and holds that until a
+    //    cancel or a change of mode. In the scanning modes a new trigger starts a new one; in the continuous modes a lock stays.
+    //  - In the scanning modes the host's lens scans some frames after a trigger, and says it rests until it does, so a state
+    //    read at the trigger can be followed by a scan: until the host has said it scans and then has rested
+    //    (`af_confirming_results` in a row), the results say ACTIVE_SCAN. A host that says nothing but rest has no scan to make
+    //    (a sharp scene): after `af_no_scan_results` results its rest is the answer.
+    //  - In the continuous modes the trigger writes the lock of the lens, so no scan is still to come: a host at rest at the
+    //    trigger (and CONTINUOUS_VIDEO in any state, for which Android's table has no scan) has its answer at once, and a scan
+    //    under way is waited for, as PASSIVE_SCAN.
+    //  - A host that does not come to rest ends a sequence after `af_limit_ns` of frames, or at a high rate `af_results_limit`
+    //    results, unfocused.
+    //  - With no sequence, the scanning modes are INACTIVE and the continuous modes say the host's state as passive focus
+    //    (continuous_af_state).
+    //  - A camera without autofocus, and a mode that does not focus, have no state: INACTIVE.
+    [[nodiscard]] std::uint32_t af_state_of(const Request& request, const abi::Meta& meta) noexcept;
+
     // A trigger of a continuous AF mode has locked the focus, and no cancel or mode change has released it: the only
     // time a continuous mode reports a locked state.
     [[nodiscard]] bool focus_locked() const noexcept { return focus_locked_; }
@@ -609,6 +636,14 @@ private:
     std::optional<std::uint8_t> last_af_mode_;
     bool focus_locked_ = false;
     bool af_engaged_ = false;
+    enum class AfPhase : std::uint8_t { idle, scanning, held };
+    AfPhase af_phase_ = AfPhase::idle;                  // the sequence a trigger started, as the results state it
+    std::optional<std::uint8_t> last_result_af_mode_;   // the AF mode of the last result
+    std::uint32_t af_held_ = 0;                         // the locked state a held sequence says
+    bool af_scanned_ = false;                           // the host has said it scans since the trigger
+    unsigned af_rest_run_ = 0;                          // the results in a row, to the newest, at rest
+    std::uint64_t af_ns_ = 0;
+    unsigned af_results_ = 0;
     bool precapture_ = false;
     std::uint64_t precapture_ns_ = 0;
     unsigned precapture_results_ = 0;
@@ -820,16 +855,65 @@ struct ResultValues {
     }
 }
 
+inline std::uint32_t ControlPlanner::af_state_of(const Request& request, const abi::Meta& meta) noexcept
+{
+    using namespace android_value;
+    const bool video = request.af_mode == af_continuous_video;
+    const bool continuous = video || request.af_mode == af_continuous_picture;
+    const bool scanning_mode = request.af_mode == af_auto || request.af_mode == af_macro;
+    if (last_result_af_mode_ && *last_result_af_mode_ != request.af_mode) af_phase_ = AfPhase::idle;
+    last_result_af_mode_ = request.af_mode;
+    if ((limits_.flags & abi::feature::autofocus) == 0 || (!continuous && !scanning_mode)) return af_state_inactive;
+
+    const std::uint32_t host = meta.af_state;
+    const bool scanning = host == af_state_passive_scan || host == af_state_active_scan;
+    const bool focused = host == af_state_passive_focused || host == af_state_focused_locked;
+    const bool unfocused = host == af_state_passive_unfocused || host == af_state_not_focused_locked;
+    const std::uint32_t verdict = focused ? af_state_focused_locked : af_state_not_focused_locked;
+    const std::uint32_t scan = continuous ? af_state_passive_scan : af_state_active_scan;
+
+    if (request.af_trigger == af_trigger_cancel) {
+        af_phase_ = AfPhase::idle;
+    } else if (request.af_trigger == af_trigger_start && (scanning_mode || af_phase_ == AfPhase::idle)) {
+        if (video || (continuous && (focused || unfocused))) {
+            af_phase_ = AfPhase::held;
+            return af_held_ = verdict;
+        }
+        af_phase_ = AfPhase::scanning;
+        af_scanned_ = scanning;
+        af_rest_run_ = 0;
+        af_ns_ = 0;
+        af_results_ = 0;
+        return scan;
+    }
+
+    if (af_phase_ == AfPhase::held) return af_held_;
+    if (af_phase_ == AfPhase::idle)
+        return continuous ? continuous_af_state(host, false, video) : af_state_inactive;
+
+    af_ns_ += meta.frame_duration_ns != 0 ? meta.frame_duration_ns : precapture_default_frame_ns;
+    ++af_results_;
+    if (scanning) af_scanned_ = true;
+    af_rest_run_ = focused || unfocused ? af_rest_run_ + 1 : 0;
+    const bool ended = af_scanned_ ? af_rest_run_ >= af_confirming_results
+                                   : af_rest_run_ > 0 && af_results_ >= af_no_scan_results;
+    if (!ended && af_ns_ < af_limit_ns && af_results_ < af_results_limit) return scan;
+    af_phase_ = AfPhase::held;
+    return af_held_ = verdict;
+}
+
 // The AE state is the one supplied (ControlPlanner::ae_state_of, which follows a precapture sequence and the table of Android's
 // states), or, with none, the host's own, PRECAPTURE for the exposure that a precapture trigger arrives with (not one that holds
 // a lock the host has made). An AE mode that is off has none. AF reports
 // inactive when focus is off; in the scanning modes (auto, macro) it is inactive
 // until a trigger and after a cancel or a change of mode (`af_engaged`), ACTIVE_SCAN
 // for the request that triggers, and the host's state after that; in the continuous
-// modes it is the host's state as continuous_af_state() puts it.
+// modes it is the host's state as continuous_af_state() puts it. The AF state supplied (ControlPlanner::af_state_of, which
+// holds the lock of a trigger) replaces all of that.
 inline ResultValues result_of(const abi::Meta& meta, const Request& request, bool flash_available,
                               bool af_engaged, bool focus_locked,
-                              std::optional<std::uint32_t> ae_state = std::nullopt) noexcept
+                              std::optional<std::uint32_t> ae_state = std::nullopt,
+                              std::optional<std::uint32_t> af_state = std::nullopt) noexcept
 {
     ResultValues result;
     const bool triggered = request.ae_precapture_trigger == android_value::ae_trigger_start &&
@@ -848,6 +932,7 @@ inline ResultValues result_of(const abi::Meta& meta, const Request& request, boo
         // A continuous mode (video or picture): no scan of it is an ACTIVE_SCAN, and a lock is the HAL's.
         result.af_state = continuous_af_state(meta.af_state, focus_locked, request.af_mode == android_value::af_continuous_video);
     }
+    if (af_state) result.af_state = *af_state;
     result.awb_state = request.awb_mode == android_value::awb_off ? android_value::awb_state_inactive : meta.awb_state;
     result.exposure_ns = std::int64_t(meta.exposure_ns);
     // A frame is never shorter than its exposure (the host reports the rate's interval, which a long manual exposure
