@@ -383,7 +383,7 @@ void testTheReserveFollowsTheUse()
             reachesTheCeiling = reachesTheCeiling || reserve == ceiling;
         }
     }
-    require(figures == std::set<std::uint64_t> {99, 124, 171, 197}, "the four figures are all there are");
+    require(figures == std::set<std::uint64_t> {147, 171, 173, 197}, "the four figures are all there are");
     require(reachesTheCeiling, "the ceiling is a use's own figure");
     require(!layoutDimensionsNamed("").has_value() && !layoutDimensionsNamed("bf-small-nothing").has_value());
 }

@@ -1473,7 +1473,8 @@ public:
             rawPixels = size.width != 0 ? std::uint64_t(size.width) * size.height : limits.maximumStillPixels;
         }
         // A still the host turns half around, or scales, is encoded by the host, which holds its encoder's buffers besides.
-        const bool encodes = runtime.description.info.presentationTurn == 180 || stillIsScaled(runtime);
+        // A capture with a RAW is neither: the platform refuses to turn it and leaves it unscaled.
+        const bool encodes = !raw && (runtime.description.info.presentationTurn == 180 || stillIsScaled(runtime));
         const std::uint32_t encoder = encodes ? host->turnedStillWorkingBytesPerPixel() : 0;
         return (jpeg ? jpegCaptureBytes(jpegPixels, options.use.stillWorkingBytesPerPixel + encoder) : 0) +
             (raw ? rawCaptureBytes(rawPixels) : 0);

@@ -847,14 +847,28 @@ void testHostMemoryReserve()
     require(CameraUse {}.streams == concurrentCameras && CameraUse {}.rawStill, "the default use is the fullest");
     require(cameraHostMemory(CameraTier::small, {2, true, system}).total() == small.total(), "which is the ceiling");
     require(cameraHostMemory(CameraTier::small, {1, true, system}).total() == small.total() - 4'423'680ull * 6, "one stream fewer");
-    require(cameraHostMemory(CameraTier::small, {2, false, system}).total() == small.total() - 76'200'000ull, "no RAW still");
-    require(cameraHostMemoryReserveMiB(CameraTier::small, {1, false, 0}) == 75 && cameraHostMemoryReserveMiB(CameraTier::small, {1, true, 0}) == 147 &&
-                cameraHostMemoryReserveMiB(CameraTier::small, {2, false, 0}) == 100 && cameraHostMemoryReserveMiB(CameraTier::small, {2, true, 0}) == 173,
+    // Without a RAW still the fullest capture is the photo the source encodes itself.
+    require(cameraHostMemory(CameraTier::small, {2, false, system}).total() == small.total() - 76'200'000ull + pixels * turned,
+            "no RAW still");
+    require(cameraHostMemory(CameraTier::small, {2, false, system, 0}).total() == small.total() - 76'200'000ull,
+            "and a source that encodes none holds nothing for it");
+    require(stillAdmissionBytes(limitsOf(CameraTier::small), {2, false, system}) == jpegCaptureBytes(pixels, system + turned),
+            "which the budget admits");
+    require(cameraHostMemoryReserveMiB(CameraTier::small, {1, false, 0, 0}) == 75 && cameraHostMemoryReserveMiB(CameraTier::small, {1, true, 0, 0}) == 147 &&
+                cameraHostMemoryReserveMiB(CameraTier::small, {2, false, 0, 0}) == 100 &&
+                cameraHostMemoryReserveMiB(CameraTier::small, {2, true, 0, 0}) == 173,
             "the four figures of the small tier, for a source that holds nothing more");
-    require(cameraHostMemoryReserveMiB(CameraTier::small, {1, false, system}) == 99 && cameraHostMemoryReserveMiB(CameraTier::small, {1, true, system}) == 171 &&
-                cameraHostMemoryReserveMiB(CameraTier::small, {2, false, system}) == 124 && cameraHostMemoryReserveMiB(CameraTier::small, {2, true, system}) == 197,
-            "and for the system camera's");
-    require(cameraHostMemoryReserveMiB(CameraTier::small, {1, false, 11}) == 208,
+    require(cameraHostMemoryReserveMiB(CameraTier::small, {1, false, system, 0}) == 99 &&
+                cameraHostMemoryReserveMiB(CameraTier::small, {1, true, system, 0}) == 171 &&
+                cameraHostMemoryReserveMiB(CameraTier::small, {2, false, system, 0}) == 124 &&
+                cameraHostMemoryReserveMiB(CameraTier::small, {2, true, system, 0}) == 197,
+            "and for the system camera's where the host encodes no still");
+    require(cameraHostMemoryReserveMiB(CameraTier::small, {1, false, system}) == 147 &&
+                cameraHostMemoryReserveMiB(CameraTier::small, {1, true, system}) == 171 &&
+                cameraHostMemoryReserveMiB(CameraTier::small, {2, false, system}) == 173 &&
+                cameraHostMemoryReserveMiB(CameraTier::small, {2, true, system}) == 197,
+            "and where it encodes them, which only a layout without a RAW still pays for");
+    require(cameraHostMemoryReserveMiB(CameraTier::small, {1, false, 11, 0}) == 208,
             "a source that holds 11 bytes a pixel while it makes a JPEG (the synthetic camera) holds more than the ceiling of one that does not");
     // The tier every host gets is the small one, whatever its budget, and so is the reserve it holds.
     require(cameraHostMemoryReserveMiB(cameraTierForBudget(534ull << 20)) == 197);

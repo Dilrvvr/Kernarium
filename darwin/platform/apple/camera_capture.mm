@@ -3336,7 +3336,12 @@ public:
     std::unique_ptr<Nv12Transformer> makeFrameTransformer() const override { return makeAcceleratedNv12Transformer(); }
 
     std::uint32_t stillWorkingBytesPerPixel() const noexcept override { return systemCameraStillWorkingBytesPerPixel; }
+#if TARGET_OS_IOS
     std::uint32_t turnedStillWorkingBytesPerPixel() const noexcept override { return systemCameraTurnedStillWorkingBytesPerPixel; }
+#else
+    // A Mac's camera turns no still and stabilizes no video, so the host encodes none.
+    std::uint32_t turnedStillWorkingBytesPerPixel() const noexcept override { return 0; }
+#endif
 
     std::unique_ptr<CameraSession> openSession(CameraSessionDelegate& delegate) override
     {

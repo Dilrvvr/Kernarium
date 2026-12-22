@@ -3631,6 +3631,69 @@ void stillStream(Rig& rig, std::uint32_t stream, std::uint32_t camera, std::uint
     }
 }
 
+// While a video is stabilized the host scales a photo up and encodes it, which the capture is charged for; a photo with a
+// RAW is not scaled and is not charged. The smallest tier's budget holds the largest of either, without RAW too.
+void testTheLargestStillsDuringAStabilizedVideoAreAdmitted()
+{
+    const uml::platform::CameraStillSize twelve {4032, 3024};
+    auto store = std::make_shared<CalibrationStore>();
+    RigOptions options;
+    options.store = store;
+    options.workingBytes = uml::platform::systemCameraStillWorkingBytesPerPixel;
+    options.turnedWorkingBytes = uml::platform::systemCameraTurnedStillWorkingBytesPerPixel;
+    options.rawStillSize = twelve;
+    {
+        Rig learner(options);
+        stillStream(learner, 1, 0, 1008, 756, 1);
+        learner.queue(1, 1);
+        learner.camera->pump(0, 0);
+        learner.step();
+        // The synthetic lens's colour data says its RAW is small; this lens's RAW is 12 MP.
+        const auto info = learner.camera->cameras()[0];
+        auto data = store->load(learner.camera->hostModel(), CalibrationStore::lensKey(info));
+        require(data.has_value(), "the lens is learned");
+        data->rawWidth = twelve.width;
+        data->rawHeight = twelve.height;
+        store->save(learner.camera->hostModel(), CalibrationStore::lensKey(info), *data);
+    }
+    const auto recording = [](Rig& rig) {
+        videoStream(rig, 1, 0, 640, 480, 2);
+        rig.queue(1, 1);
+        require(rig.camera->videoRunning(0), "a video runs, stabilized as the guest asks by default");
+        stillStream(rig, 2, 0, 4032, 3024, 1);
+    };
+    {
+        Rig rig(options);
+        recording(rig);
+        rig.create(3, 0, stillKind);
+        require(Rig::type(rig.setParams(3, VIRTIO_VIDEO_FORMAT_CAMERA_RAW16_RGGB, twelve.width, twelve.height)) ==
+                    VIRTIO_VIDEO_RESP_OK_NODATA,
+                "a 12 MP RAW");
+        rig.bump = 16 * page;  // The buffers alias: the test reads none of the pictures.
+        rig.attach(3, 1, rig.params(3).plane_formats[0].plane_size);
+        const auto raw = rig.queue(3, 1, 9, VIRTIO_VIDEO_CAMERA_QUEUE_F_GROUP_MORE);
+        const auto jpeg = rig.queue(2, 1, 9);
+        require(rig.camera->stillsTaken() == 1 && !rig.done(raw) && !rig.done(jpeg), "RAW and JPEG at 12 MP reach the platform");
+    }
+    {
+        auto costly = options;
+        costly.turnedWorkingBytes = 1000;
+        Rig rig(costly);
+        recording(rig);
+        const auto jpeg = rig.queue(2, 1);
+        require(rig.camera->stillsTaken() == 0 && rig.done(jpeg) && (rig.result(jpeg).base.flags & errorFlag),
+                "the scaled photo is charged for its encoder");
+    }
+    {
+        auto noRaw = options;
+        noRaw.use = {1, false};
+        Rig rig(noRaw);
+        recording(rig);
+        (void)rig.queue(2, 1);
+        require(rig.camera->stillsTaken() == 1, "a layout without RAW holds the largest scaled photo");
+    }
+}
+
 // The guest's camera layer answers the application's departure by closing the video stream that was lost and opening
 // another, while the application is still away. The platform session that opens for it is held, interrupted, until the
 // application is back: one close for the departure and one opening, dark frames that say why meanwhile, a still that fails
@@ -4049,7 +4112,7 @@ void testATurnedStillHoldsTheEncodersBuffersBesideItsFile()
     // and the encoder's four bytes a pixel add 12.2 MB to a turned one.
     const auto run = [](bool presented, std::uint32_t turnedBytes) {
         RigOptions options;
-        options.use = {1, false, 0};
+        options.use = {1, false, 0, 0};
         options.workingBytes = 0;
         options.turnedWorkingBytes = turnedBytes;
         options.frontPresentedAt90 = presented;
@@ -4070,7 +4133,7 @@ void testAStillOfAStabilizedVideoIsEncodedByTheHost()
     // As for a turned still: one 2016x1512 JPEG capture is 9.1 MB, and the encoder's four bytes a pixel add 12.2 MB.
     const auto held = [](bool running, bool stabilized) {
         RigOptions options;
-        options.use = {1, false, 0};
+        options.use = {1, false, 0, 0};
         options.workingBytes = 0;
         options.turnedWorkingBytes = 4;
         Rig rig(options);
@@ -4117,7 +4180,7 @@ void testAStillOfAStabilizedVideoIsEncodedByTheHost()
 void testACaptureBeyondTheWholeBudgetIsRefusedBeforeItStarts()
 {
     RigOptions options;
-    options.use = {2, false, 0};
+    options.use = {2, false, 0, 0};
     options.workingBytes = 0;
     Rig rig(options);
     // A 12 MP JPEG, and the colour data the first still of an uncalibrated lens also asks for: more than a JPEG of that size.
@@ -4462,7 +4525,7 @@ void testAStillThatFailsSaysWhy()
     // A capture that is refused before it reaches the platform says so.
     {
         RigOptions options;
-        options.use = {2, false, 0};
+        options.use = {2, false, 0, 0};
         options.workingBytes = 0;
         Rig rig(options);
         stillStream(rig, 1, 0, 4032, 3024, 1);
@@ -5042,6 +5105,7 @@ int main()
     testTheDeviceRunsOnlyTheCamerasItsUseAllows();
     testASwitchWithTheTorchOnHoldsOneCamerasFrames();
     testStillsAreAdmittedByTheBytesTheyCost();
+    testTheLargestStillsDuringAStabilizedVideoAreAdmitted();
     testAnOversizedStillFailsItsCapture();
     testAFileWithinTheGuestsBufferIsTaken();
     testARefusedChangeLeavesTheCaptureChargedUntilItStops();

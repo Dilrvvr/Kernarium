@@ -268,6 +268,7 @@ ComposedCameras composeCameras(const uml::platform::Camera& host, const Calibrat
         return camera.info.rawStills && (camera.raw() || !camera.calibration);
     });
     composed.use.stillWorkingBytesPerPixel = host.stillWorkingBytesPerPixel();
+    composed.use.encodedStillWorkingBytesPerPixel = host.turnedStillWorkingBytesPerPixel();
     return composed;
 }
 
@@ -280,7 +281,8 @@ ComposedCameras composeCamerasWithin(const uml::platform::Camera& host, const Ca
     if (!reserved.cameras) return none;
     const auto fits = [&](const CameraUse& use) {
         return use.streams <= reserved.use.streams && (!use.rawStill || reserved.use.rawStill) &&
-            use.stillWorkingBytesPerPixel <= reserved.use.stillWorkingBytesPerPixel;
+            use.stillWorkingBytesPerPixel <= reserved.use.stillWorkingBytesPerPixel &&
+            use.encodedStillWorkingBytesPerPixel <= reserved.use.encodedStillWorkingBytesPerPixel;
     };
     auto composed = composeCameras(host, calibration, options);
     if (!layoutHasCameras(composed.layout) || fits(composed.use)) return composed;

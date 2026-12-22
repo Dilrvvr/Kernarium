@@ -5,6 +5,7 @@
 #include "../../platform/frame_bytes.hpp"
 #include "jpeg_gap.hpp"
 
+#include <algorithm>
 #include <cstdint>
 
 namespace uml::camera {
@@ -98,11 +99,16 @@ inline constexpr CameraTier largestOfferedTier = CameraTier::small;
  *  - `stillWorkingBytesPerPixel`: the working storage, beyond the model's, the
  *    platform camera's source holds for each pixel of a JPEG still
  *    (`uml::platform::Camera::stillWorkingBytesPerPixel`); the default is the
- *    system camera's, so the ceiling holds it. */
+ *    system camera's, so the ceiling holds it;
+ *  - `encodedStillWorkingBytesPerPixel`: the working storage besides that while
+ *    the source encodes a JPEG still itself, turned or scaled
+ *    (`uml::platform::Camera::turnedStillWorkingBytesPerPixel`); the default is
+ *    the system camera's. */
 struct CameraUse {
     std::uint32_t streams {concurrentCameras};
     bool rawStill {true};
     std::uint32_t stillWorkingBytesPerPixel {uml::platform::systemCameraStillWorkingBytesPerPixel};
+    std::uint32_t encodedStillWorkingBytesPerPixel {uml::platform::systemCameraTurnedStillWorkingBytesPerPixel};
 
     friend bool operator==(const CameraUse&, const CameraUse&) = default;
 };
@@ -148,12 +154,16 @@ struct CameraUse {
 }
 
 /* The most the captures the device holds at once may cost: the fullest capture
- * the use allows, a JPEG with a RAW where RAW is possible. The first capture is
- * always admitted; a later one waits until it fits. */
+ * the use allows, a JPEG with a RAW where RAW is possible or a JPEG the source
+ * encodes itself, which never comes with a RAW. So the first capture is always
+ * admitted; a later one waits until it fits. */
 [[nodiscard]] constexpr std::uint64_t stillAdmissionBytes(const CameraTierLimits& limits, const CameraUse& use) noexcept
 {
-    return jpegCaptureBytes(limits.maximumStillPixels, use.stillWorkingBytesPerPixel) +
+    const std::uint64_t taken = jpegCaptureBytes(limits.maximumStillPixels, use.stillWorkingBytesPerPixel) +
         (use.rawStill ? rawCaptureBytes(limits.maximumStillPixels) : 0);
+    const std::uint64_t encoded =
+        jpegCaptureBytes(limits.maximumStillPixels, use.stillWorkingBytesPerPixel + use.encodedStillWorkingBytesPerPixel);
+    return std::max(taken, encoded);
 }
 
 /* The host-side memory a live session of a tier can hold at its worst, in
