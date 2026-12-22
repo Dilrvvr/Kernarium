@@ -397,9 +397,8 @@ final class AppModel {
     @ObservationIgnored var turnPresenter = AndroidTurnPresenter()
     /// The turn the views draw, as the presenter has it; written only where it changes.
     var shownAndroidTurn = AndroidTurn.upright
-    /// Where the cards and keys over Android's picture are, in the window's coordinates, as the session's views give
-    /// them (`TouchCoverKey`).
-    var touchCoverFrames: [CGRect] = []
+    /// The session's cards, keys and message bar over Android's picture, which are asked where they are.
+    let touchCoverViews = TouchCovers()
     /// The guest follows the device's orientation, as iOS reports it: the device
     /// is an iPhone, whose interface stays portrait while the guest turns with
     /// the device, or the launch states it (a Mac test). Where the interface
@@ -1404,15 +1403,16 @@ final class AppModel {
             || legacyInstallQuestion != nil || shareSheetUp || askingToTurnOffHeatLimit || busy != nil
             || spacePause != nil || session.reader.card != nil
     }
-    /// What of the window takes its own touches over Android's picture, for VoiceOver's display to leave to it
-    /// (`GuestDisplayAccessibility.covers`): everything under a screen, sheet or alert, else the
-    /// cards, the keys over the picture and the text message bar with its keyboard.
+    /// What of the window takes its own touches over Android's picture now, for VoiceOver's display to leave to it
+    /// (`GuestDisplayView.accessibilityCovers`): everything under a screen, sheet or alert, else the
+    /// cards, the keys over the picture and the text message bar with its keyboard. To be asked when it is needed: a
+    /// view whose body reads it hears of no card that moves.
     var touchCovers: [CGRect] {
         guard !guestPictureUnderModal else {
             let reach: CGFloat = 100_000
             return [CGRect(x: -reach, y: -reach, width: 2 * reach, height: 2 * reach)]
         }
-        return touchCoverFrames + session.openTextBarCovers
+        return touchCoverViews.places
     }
     /// An Android application captured the pointer and the guest should have
     /// the pointer lock; the scene's root asks iOS for it.

@@ -9,6 +9,8 @@ extension EnvironmentValues {
     @Entry var androidTurn: AndroidTurn = .upright
     /// The room a turned layer has for its content, as the person sees it (`TurnedLayer`).
     @Entry var turnedRoom: CGSize = .zero
+    /// Whether the pieces of a turned layer without a box of its own are read after the keys (`TurnedLayer.boxed`).
+    @Entry var turnedPiecesFollowKeys = false
 }
 
 extension EdgeInsets {
@@ -72,6 +74,11 @@ struct TurnedLayer<Content: View>: View {
     /// The content takes the person's safe area as padding.
     var insetted = true
     var instant = false
+    /// Whether VoiceOver has the layer as one box around its pieces. iOS 26 answers a finger anywhere in a box with the
+    /// box, though nothing of the layer is there: where the screen under the layer takes touches between and beside the
+    /// pieces, each piece is a box of its own beside that screen's views, and its place in the order is its
+    /// `turnedSlot`'s alone.
+    var boxed = true
     /// Each half of a turn's fade, in seconds: 0.3 s in all.
     var halfFade = 0.15
     @ViewBuilder let content: () -> Content
@@ -95,37 +102,24 @@ struct TurnedLayer<Content: View>: View {
                 keysOnGlass.map { shown.keysLieAlongPersonBottom(on: $0) } == true ? TurnedHudPlacement.keysAtFoot : 0
             // Places are the reader's own: its origin is the safe area's top corner on the leading side, and its
             // horizontal axis runs from there (toward the left in a right-to-left layout).
-            ZStack(alignment: alignment) {
-                // The layer's box for VoiceOver is the whole layer while Android is upright, which reads its pieces after
-                // the keys, and its pieces' own while Android is turned: the layer is read before the display then, and
-                // iOS 26 answers a finger anywhere in the box with the box, so a large one would hide Android's screen
-                // beside a card.
-                Color.clear
-                    .frame(maxWidth: shown == .upright ? nil : 0, maxHeight: shown == .upright ? nil : 0)
-                content()
-            }
-            // VoiceOver reads the layer before the keys, as the notices are before them on an upright phone. The
-            // tree orders the layer's pieces by their ranks (`TurnedSlot`, `TurnedReadingRank`) only where they are
-            // above the layer's own priority, and a priority on a view that is no element of its own is every
-            // element's under it.
-            .accessibilityElement(children: .contain)
-            .accessibilitySortPriority(shown == .upright ? 0 : 1)
-            .environment(\.androidTurn, shown)
-            .environment(
-                \.turnedRoom,
-                CGSize(
-                    width: max(person.width - insets.leading - insets.trailing, 0),
-                    height: max(person.height - insets.top - insets.bottom - footClearance, 0))
-            )
-            .padding(.top, insets.top)
-            .padding(.leading, insets.leading)
-            .padding(.trailing, insets.trailing)
-            .padding(.bottom, insets.bottom + footClearance)
-            .frame(width: person.width, height: person.height, alignment: alignment)
-            .rotationEffect(shown.angle(in: layoutDirection))
-            .position(x: glass.width / 2 - geo.safeAreaInsets.leading, y: glass.height / 2 - geo.safeAreaInsets.top)
+            content()
+                .environment(\.androidTurn, shown)
+                .environment(
+                    \.turnedRoom,
+                    CGSize(
+                        width: max(person.width - insets.leading - insets.trailing, 0),
+                        height: max(person.height - insets.top - insets.bottom - footClearance, 0))
+                )
+                .padding(.top, insets.top)
+                .padding(.leading, insets.leading)
+                .padding(.trailing, insets.trailing)
+                .padding(.bottom, insets.bottom + footClearance)
+                .frame(width: person.width, height: person.height, alignment: alignment)
+                .rotationEffect(shown.angle(in: layoutDirection))
+                .position(x: glass.width / 2 - geo.safeAreaInsets.leading, y: glass.height / 2 - geo.safeAreaInsets.top)
         }
         .opacity(visible ? 1 : 0)
+        .modifier(TurnedLayerReading(boxed: boxed, turned: shown != .upright))
         .task(id: turn) { await follow(turn) }
     }
 
@@ -156,6 +150,25 @@ struct TurnedLayer<Content: View>: View {
     }
 }
 
+/// The turned layer's place in VoiceOver's order: before the keys while Android is turned.
+private struct TurnedLayerReading: ViewModifier {
+    let boxed: Bool
+    let turned: Bool
+
+    func body(content: Content) -> some View {
+        if boxed {
+            // The tree orders the layer's pieces by their ranks (`TurnedSlot`, `TurnedReadingRank`) only where they are
+            // above the layer's own priority, and a priority on a view that is no element of its own is every
+            // element's under it.
+            content
+                .accessibilityElement(children: .contain)
+                .accessibilitySortPriority(turned ? 1 : 0)
+        } else {
+            content.environment(\.turnedPiecesFollowKeys, !turned)
+        }
+    }
+}
+
 /// The ranks of a card's parts in VoiceOver's order: the title, the line, the card's first button, its other
 /// buttons, the close. The accessibility tree follows glass positions, which a turned card reverses, and a close in a
 /// card's corner reads before its words; the ranks give the order the person reads in, whichever way Android is turned.
@@ -180,6 +193,12 @@ enum TurnedSlot: Int, CaseIterable {
 
     /// Above the layer's own priority and below every rank of `TurnedReadingRank`.
     var rank: Double { Double(Self.allCases.count - rawValue + 1) }
+
+    /// The same order after the display and the keys, whose priority is 0.
+    var rankAfterKeys: Double { rank / 100 - 1 }
+
+    /// The message bar's rank while Android is turned: the bar lies over the pieces, so a finger must find it first.
+    static var barOverPieces: Double { Double(allCases.count + 2) }
 }
 
 extension View {
@@ -189,7 +208,16 @@ extension View {
     /// A card or the capsule in its place of the column: VoiceOver reads the pieces in the person's order from the
     /// top while Android is turned, where the glass's positions would put the lower or the further ones first. Put it
     /// on the card's container, last.
-    func turnedSlot(_ slot: TurnedSlot) -> some View { turnedReadingOrder(slot.rank) }
+    func turnedSlot(_ slot: TurnedSlot) -> some View { modifier(TurnedSlotReading(slot: slot)) }
+}
+
+private struct TurnedSlotReading: ViewModifier {
+    let slot: TurnedSlot
+    @Environment(\.turnedPiecesFollowKeys) private var followsKeys
+
+    func body(content: Content) -> some View {
+        content.turnedReadingOrder(followsKeys ? slot.rankAfterKeys : slot.rank)
+    }
 }
 
 /// A key's symbol, turned with Android while the key stays where it is: a turn of the person's hand does not move
