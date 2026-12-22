@@ -57,12 +57,12 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  11 files changed, 183 insertions(+), 55 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Context/Context.h b/FEXCore/Source/Interface/Context/Context.h
-index 74a157666bf3ee2d43c5db5c3886b5077f8cb19f..df4bec8be6e6ad71858ae5899b7b4818facfc70c 100644
+index c374cdddd691f4fb31327ee9891456fbce981721..3085fe0e501b329df9f0940bd125f8fff6bfbe9c 100644
 --- a/FEXCore/Source/Interface/Context/Context.h
 +++ b/FEXCore/Source/Interface/Context/Context.h
-@@ -187,6 +187,9 @@ public:
-   void SetEmbedderSegmented(bool Segmented) override {
-     EmbedderSegmented = Segmented;
+@@ -190,6 +190,9 @@ public:
+   void SetEmbedderSegmentChecks(uint32_t Mask) override {
+     EmbedderSegmentChecks = Mask;
    }
 +  void SetEmbedderCodeBufferBytes(size_t Bytes) override {
 +    SetFixedSize(Bytes);
@@ -70,7 +70,7 @@ index 74a157666bf3ee2d43c5db5c3886b5077f8cb19f..df4bec8be6e6ad71858ae5899b7b4818
    void ExecuteEmbedded(FEXCore::Core::InternalThreadState* Thread, bool SingleInst, uint32_t SingleInstFPMode) override;
  
    void ExecuteThread(FEXCore::Core::InternalThreadState* Thread) override;
-@@ -589,6 +592,8 @@ private:
+@@ -595,6 +598,8 @@ private:
  
    bool MonoDetected = false;
    std::atomic<uint64_t> MonoBackpatcherBlock;
@@ -484,12 +484,12 @@ index be7de210bcdf7b5542e072959fa0141da423f8fc..c28fcd3d911315fad55f90d67876453e
    fextl::shared_ptr<CodeBuffer> AllocateNew(size_t Size);
  
 diff --git a/FEXCore/include/FEXCore/Core/Context.h b/FEXCore/include/FEXCore/Core/Context.h
-index 4926d177802683fbaa9189e0382dba6c4f07a291..76557d56ba6e8a14e55968d0efb4a1e4de26188f 100644
+index 270ccdb1507c4dabe8ac412e0588403ad27c3904..fee879c3dccdaa1325481ab3b7af7987d90b011e 100644
 --- a/FEXCore/include/FEXCore/Core/Context.h
 +++ b/FEXCore/include/FEXCore/Core/Context.h
-@@ -100,6 +100,15 @@ public:
+@@ -111,6 +111,15 @@ public:
     */
-   FEX_DEFAULT_VISIBILITY virtual void SetEmbedderSegmented(bool Segmented) = 0;
+   FEX_DEFAULT_VISIBILITY virtual void SetEmbedderSegmentChecks(uint32_t Mask) = 0;
  
 +  /**
 +   * @brief Gives every code buffer of an embedded context this many bytes, a

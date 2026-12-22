@@ -100,6 +100,35 @@ def write_elf(path: Path, machine: int) -> None:
     path.write_bytes(data)
 
 
+def write_elf32(path: Path, *needed: str, runpath: str | None = None) -> None:
+    """An i386 ELF whose dynamic section names `needed` and, if given, `runpath`."""
+    strings, offsets = b"\0", []
+    for name in (*needed, *((runpath,) if runpath else ())):
+        offsets.append(len(strings))
+        strings += name.encode() + b"\0"
+    entries = [(1, offset) for offset in offsets[: len(needed)]]
+    if runpath:
+        entries.append((29, offsets[-1]))
+    base, program_at = 0x10000, 52
+    dynamic_at = program_at + 2 * 32
+    dynamic_size = 8 * (len(entries) + 2)
+    strtab_at = dynamic_at + dynamic_size
+    total = strtab_at + len(strings)
+    header = bytearray(52)
+    header[:6] = b"\x7fELF\x01\x01"
+    header[16:20] = struct.pack("<HH", 3, I386)
+    struct.pack_into("<I", header, 28, program_at)
+    struct.pack_into("<HH", header, 42, 32, 2)
+    load = struct.pack("<8I", 1, 0, base, base, total, total, 5, 0x1000)
+    dynamic = struct.pack(
+        "<8I", 2, dynamic_at, base + dynamic_at, base + dynamic_at, dynamic_size, dynamic_size, 6, 4
+    )
+    entries += [(5, base + strtab_at), (0, 0)]
+    body = b"".join(struct.pack("<iI", tag, value) for tag, value in entries)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(bytes(header) + load + dynamic + body + strings)
+
+
 def write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
@@ -286,6 +315,28 @@ def write_package(
     return directory
 
 
+def pinned_files(root: Path) -> dict[str, tuple[str, str]]:
+    """What the pinned packages of a fixture tree carry: each file and link its package database names, as the
+    tree now holds it. A test of the comparison takes this before it changes the tree."""
+    try:
+        packages = licences.installed_database(root)
+    except ValueError:
+        return {}  # The audit refuses the database itself.
+    files = {}
+    resolve = image.resolver(root)
+    for package in packages:
+        for listed in package.files:
+            relative = resolve(listed)
+            if relative is None:
+                continue
+            path = root / relative
+            if path.is_symlink():
+                files[relative] = ("link", os.readlink(path))
+            elif path.is_file():
+                files[relative] = ("file", hashlib.sha256(path.read_bytes()).hexdigest())
+    return files
+
+
 def add_listed(root: Path, *relatives: str) -> None:
     """Make the fixture package own more paths (its `files` ends with its %FILES% section)."""
     with (root / "var/lib/pacman/local/fixture-1-1/files").open("a") as listing:
@@ -383,6 +434,57 @@ def restore_tree(root: Path, snapshot: dict[str, tuple]) -> None:
             if snapshot.get(relative) != after.get(relative)
         )
         raise AssertionError(f"the shared tree was not restored: {differing[:5]}")
+
+
+def runtime_record(architecture: str) -> dict:
+    """The record of a runtime built from the pinned sources, without its files: the i386 one builds no loader."""
+    rows = lockfile.graphics_rows()
+    record: dict = {"architecture": {"debian": architecture}}
+    for section, component in lockfile.runtime_sections(record):
+        row = rows[component]
+        record[section] = {
+            key: row[key]
+            for key in ("repository", "release_ref", "release_object", "base_commit", "base_tree")
+        }
+        record[section]["patched_tree"] = (
+            lockfile.series_tree(row["series"]) if row["series"] != "-" else row["base_tree"]
+        )
+        record[section]["release"] = row["release_ref"]
+    for section, *_, identifier in licences.graphics_components(record):
+        record[section]["licence"] = licences.notice_record(b"fixture notice", identifier)
+    return record
+
+
+# What the image's own i386 Mesa installs of the names the image must carry below /usr/lib32; the lib32-
+# packages bring the rest.
+I386_MESA = ("libgallium-26.so", "libGLX_mesa.so.0", "libEGL_mesa.so.0", "libvulkan_virtio.so")
+
+
+def build_lib32(root: Path) -> None:
+    """The 32-bit libraries and their loader: the lib32- packages, and the i386 Mesa with its record."""
+    packaged, installed = ["usr/lib/ld-linux.so.2"], []
+    for pattern in image.required_lib32():
+        name = pattern.replace("*", "26")
+        relative = f"usr/lib32/{name}"
+        needed = () if name in ("ld-linux.so.2", "libc.so.6") else ("libc.so.6",)
+        if name == "libGLX_mesa.so.0":
+            needed += ("libgallium-26.so",)
+        write_elf32(root / relative, *needed)
+        if name in I386_MESA:
+            digest = hashlib.sha256((root / relative).read_bytes()).hexdigest()
+            installed.append({"path": f"/{relative}", "sha256": digest})
+        else:
+            packaged.append(relative)
+    (root / "usr/lib/ld-linux.so.2").symlink_to("../lib32/ld-linux.so.2")
+    write(root / "etc/ld.so.conf.d/lib32-glibc.conf", "/usr/lib32\n")
+    packaged.append("etc/ld.so.conf.d/lib32-glibc.conf")
+    listed = "".join(f"/usr/lib32/{name}\0" for name in image.required_lib32() if "*" not in name)
+    write(root / "etc/ld.so.cache", "glibc-ld.so.cache1.1\0" + listed)
+    write_package(root, "lib32-fixture", "1-1", packaged)
+    write(
+        root / "usr/share/uml-vulkan/guest-runtime-i386.json",
+        json.dumps({**runtime_record("i386"), "installed_files": installed, "symlinks": {}}),
+    )
 
 
 def build_image(root: Path) -> None:
@@ -508,26 +610,11 @@ def build_image(root: Path) -> None:
         write(root / image.HOME_PATHS[1] / name, f"# {name}\n")
     library = root / "usr/lib/libvulkan.so.1.4.0"
     write_elf(library, AMD64)
-    rows = lockfile.graphics_rows()
-    sections = {}
-    for section, component in lockfile.RUNTIME_SECTIONS:
-        row = rows[component]
-        sections[section] = {
-            key: row[key]
-            for key in ("repository", "release_ref", "release_object", "base_commit", "base_tree")
-        }
-        sections[section]["patched_tree"] = (
-            lockfile.series_tree(row["series"]) if row["series"] != "-" else row["base_tree"]
-        )
-        sections[section]["release"] = row["release_ref"]
-    for section, _, _, _, _, identifier in licences.GRAPHICS:
-        sections[section]["licence"] = licences.notice_record(b"fixture notice", identifier)
     write(
         root / "usr/share/uml-vulkan/guest-runtime.json",
         json.dumps(
             {
-                **sections,
-                "architecture": {"debian": "amd64"},
+                **runtime_record("amd64"),
                 "installed_files": [
                     {
                         "path": "/usr/lib/libvulkan.so.1.4.0",
@@ -538,6 +625,7 @@ def build_image(root: Path) -> None:
             }
         ),
     )
+    build_lib32(root)
 
 
 def fake_owners(case: unittest.TestCase) -> dict[str, tuple[int, int]]:
@@ -592,13 +680,17 @@ class ImageAudit(unittest.TestCase):
         self.owners = fake_owners(self)
         self.modes = fake_modes(self)
 
-    def audit(self):
-        return image.inventory(self.root)
+    def audit(self, files=None):
+        return image.inventory(self.root, pinned_files(self.root) if files is None else files)
 
     def test_complete_image_is_accepted(self) -> None:
         entries = self.audit()
         self.assertTrue(entries)
-        self.assertTrue(all(row[2] == "AMD64" for row in entries))
+        for relative, _, machine in entries:
+            self.assertEqual(
+                machine, "I386" if relative.startswith("usr/lib32/") else "AMD64", relative
+            )
+        self.assertIn("I386", [machine for _, _, machine in entries])
         self.assertEqual(image.valve_files(self.root), [])
 
     def test_the_image_holds_no_file_of_valves(self) -> None:
@@ -633,13 +725,318 @@ class ImageAudit(unittest.TestCase):
             ):
                 self.audit()
 
-    def test_a_32_bit_binary_is_refused_anywhere(self) -> None:
-        for relative in ("usr/lib32/libc.so.6", "usr/share/stray/libsteam.so"):
+    def add_lib32(self, name: str, *needed: str, runpath: str | None = None) -> str:
+        """An i386 library of the fixture's lib32- package below /usr/lib32."""
+        relative = f"usr/lib32/{name}"
+        write_elf32(self.root / relative, *needed, runpath=runpath)
+        self.list_lib32(relative)
+        return relative
+
+    def list_lib32(self, relative: str) -> None:
+        """Make the fixture's lib32- package own one more path."""
+        listing = self.root / "var/lib/pacman/local/lib32-fixture-1-1/files"
+        listing.write_text(listing.read_text() + relative + "\n")
+
+    def test_a_32_bit_binary_outside_usr_lib32_is_refused(self) -> None:
+        for relative in ("usr/lib/libfoo.so.1", "usr/share/stray/libsteam.so", "usr/bin/tool-32"):
             with self.subTest(relative=relative):
-                write_elf(self.root / relative, I386)
-                with self.assertRaisesRegex(RuntimeError, "i386 ELF payload"):
+                write_elf32(self.root / relative)
+                add_listed(self.root, relative)
+                with self.assertRaisesRegex(RuntimeError, "a 32-bit ELF outside /usr/lib32"):
                     self.audit()
                 (self.root / relative).unlink()
+
+    def test_only_i386_code_is_32_bit_and_only_in_the_32_bit_class(self) -> None:
+        for machine, elf_class in ((AMD64, b"\x01"), (I386, b"\x02")):
+            with self.subTest(machine=machine, elf_class=elf_class):
+                path = self.root / "usr/lib32/libodd.so"
+                write_elf(path, machine)
+                data = bytearray(path.read_bytes())
+                data[4:5] = elf_class
+                path.write_bytes(data)
+                with self.assertRaisesRegex(RuntimeError, "invalid ELF payload"):
+                    self.audit()
+                path.unlink()
+
+    def test_a_64_bit_binary_below_usr_lib32_is_refused(self) -> None:
+        relative = "usr/lib32/libwide.so.1"
+        write_elf(self.root / relative, AMD64)
+        add_listed(self.root, relative)
+        with self.assertRaisesRegex(RuntimeError, "a 64-bit ELF below /usr/lib32"):
+            self.audit()
+
+    def test_a_32_bit_file_that_no_lib32_package_or_record_names_is_refused(self) -> None:
+        relative = "usr/lib32/libstray.so.1"
+        write_elf32(self.root / relative)
+        with self.assertRaisesRegex(RuntimeError, "neither a lib32- package nor"):
+            self.audit()
+        # A package whose name is not lib32- may not bring 32-bit code either.
+        add_listed(self.root, relative)
+        with self.assertRaisesRegex(RuntimeError, "neither a lib32- package nor"):
+            self.audit()
+
+    def test_a_32_bit_file_needs_every_library_below_usr_lib32(self) -> None:
+        relative = self.add_lib32("libneedy.so.1", "libc.so.6", "libmissing.so.1")
+        message = f"{relative} needs libmissing.so.1, which /usr/lib32 lacks"
+        with self.assertRaisesRegex(RuntimeError, message):
+            self.audit()
+        # A 64-bit library of that name is none for a 32-bit file, not even on its search path.
+        write_elf(self.root / "usr/lib/libmissing.so.1", AMD64)
+        add_listed(self.root, "usr/lib/libmissing.so.1")
+        write_elf32(self.root / relative, "libmissing.so.1", runpath="/usr/lib")
+        with self.assertRaisesRegex(RuntimeError, message):
+            self.audit()
+        # Nor is a link that leaves /usr/lib32 for it.
+        (self.root / "usr/lib32/libmissing.so.1").symlink_to("../lib/libmissing.so.1")
+        with self.assertRaisesRegex(RuntimeError, message):
+            self.audit()
+        (self.root / "usr/lib32/libmissing.so.1").unlink()
+        self.add_lib32("libmissing.so.1")
+        self.audit()
+
+    def test_a_32_bit_file_finds_its_libraries_through_its_own_search_path(self) -> None:
+        self.add_lib32("gconv/libsibling.so")
+        module = self.add_lib32("gconv/module.so", "libsibling.so", runpath="$ORIGIN")
+        self.audit()
+        write_elf32(self.root / module, "libsibling.so", runpath="${ORIGIN}/../gconv:/nowhere")
+        self.audit()
+        write_elf32(self.root / module, "libsibling.so")
+        with self.assertRaisesRegex(RuntimeError, "module.so needs libsibling.so"):
+            self.audit()
+
+    def test_every_required_32_bit_library_must_be_there(self) -> None:
+        metadata = self.root / licences.RUNTIME_I386
+        recorded = json.loads(metadata.read_text())
+        for pattern in image.required_lib32():
+            with self.subTest(pattern=pattern):
+                name = f"/usr/lib32/{pattern.replace('*', '26')}"
+                path = self.root / name.lstrip("/")
+                original = path.read_bytes()
+                path.unlink()
+                kept = [entry for entry in recorded["installed_files"] if entry["path"] != name]
+                metadata.write_text(json.dumps({**recorded, "installed_files": kept}))
+                # Where another file needs it, the audit says so first.
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    re.escape(f"absent or foreign: /usr/lib32/{pattern}") + "|needs ",
+                ):
+                    self.audit()
+                path.write_bytes(original)
+                metadata.write_text(json.dumps(recorded))
+        self.audit()
+
+    def test_the_required_32_bit_libraries_are_the_c_library_the_loaders_and_the_images_mesa(
+        self,
+    ) -> None:
+        self.assertLessEqual(
+            {
+                "ld-linux.so.2",
+                "libc.so.6",
+                "libstdc++.so.6",
+                "libGL.so.1",
+                "libEGL.so.1",
+                "libvulkan.so.1",
+                "libgallium-*.so",
+                "libGLX_mesa.so.0",
+                "libEGL_mesa.so.0",
+                "libvulkan_virtio.so",
+            },
+            set(image.required_lib32()),
+        )
+
+    def test_the_path_a_32_bit_program_names_for_its_loader_leads_below_usr_lib32(self) -> None:
+        link = self.root / "usr/lib/ld-linux.so.2"
+        for name, target in (
+            ("absent", None),
+            ("dangling", "../lib32/ld-nowhere.so.2"),
+            ("to a 64-bit file", "libc.so.6"),
+            ("to another 32-bit library", "../lib32/libc.so.6"),
+        ):
+            with self.subTest(name):
+                link.unlink(missing_ok=True)
+                if target:
+                    link.symlink_to(target)
+                with self.assertRaisesRegex(RuntimeError, "the 32-bit loader /usr/lib32/ld-linux"):
+                    self.audit()
+        link.unlink()
+        link.symlink_to("/usr/lib32/ld-linux.so.2")
+        self.audit()
+
+    def packaged_library(self) -> str:
+        """A 32-bit library of the fixture's lib32- package that no other file needs."""
+        return self.add_lib32("gconv/module.so")
+
+    def test_a_missing_file_of_a_pinned_package_is_refused(self) -> None:
+        module = self.packaged_library()
+        write(self.root / "usr/share/fixture/data", "data\n")
+        add_listed(self.root, "usr/share/fixture/data")
+        files = pinned_files(self.root)
+        self.audit(files)
+        for relative in (module, "usr/share/fixture/data"):
+            with self.subTest(relative=relative):
+                path = self.root / relative
+                content = path.read_bytes()
+                path.unlink()
+                with self.assertRaisesRegex(
+                    RuntimeError, f"pinned packages is missing: /{relative}"
+                ):
+                    self.audit(files)
+                path.write_bytes(content)
+        self.audit(files)
+
+    def test_a_replaced_file_of_a_pinned_package_is_refused(self) -> None:
+        self.add_lib32("libother.so.1")
+        (self.root / "usr/lib32/libother.so").symlink_to("libother.so.1")
+        self.list_lib32("usr/lib32/libother.so")
+        files = pinned_files(self.root)
+        self.audit(files)
+        library = self.root / "usr/lib32/libGL.so.1"
+        content = library.read_bytes()
+        # Another 32-bit library whose needs the image meets: only its bytes tell it apart.
+        library.write_bytes(content + b"other")
+        with self.assertRaisesRegex(
+            RuntimeError, "differs from its pinned package: /usr/lib32/libGL.so.1"
+        ):
+            self.audit(files)
+        library.write_bytes(content)
+        link = self.root / "usr/lib32/libother.so"
+        link.unlink()
+        link.symlink_to("libGL.so.1")
+        with self.assertRaisesRegex(
+            RuntimeError, "differs from its pinned package: /usr/lib32/libother.so"
+        ):
+            self.audit(files)
+        link.unlink()
+        write_elf32(link)
+        with self.assertRaisesRegex(
+            RuntimeError, "differs from its pinned package: /usr/lib32/libother.so"
+        ):
+            self.audit(files)
+
+    def test_a_file_the_pinned_packages_do_not_carry_is_refused_where_a_database_names_it(
+        self,
+    ) -> None:
+        files = pinned_files(self.root)
+        for relative in ("usr/lib32/gconv/extra.so", "usr/lib/extra.so", "usr/share/fixture/extra"):
+            with self.subTest(relative=relative):
+                if relative.startswith("usr/lib32/"):
+                    write_elf32(self.root / relative)
+                    self.list_lib32(relative)
+                else:
+                    write(self.root / relative, "extra\n")
+                    add_listed(self.root, relative)
+                with self.assertRaisesRegex(
+                    RuntimeError, "database names files the pinned packages do not carry"
+                ):
+                    self.audit(files)
+                (self.root / relative).unlink()
+        self.audit(files)
+
+    def test_usr_lib32_holds_only_the_packages_and_the_runtimes_files_and_what_is_generated(
+        self,
+    ) -> None:
+        files = pinned_files(self.root)
+        write(self.root / "usr/lib32/gconv/gconv-modules.cache", "cache\n")
+        self.audit(files)
+        for relative in ("usr/lib32/unlisted.conf", "usr/lib32/gconv/unlisted"):
+            with self.subTest(relative=relative):
+                write(self.root / relative, "x\n")
+                with self.assertRaisesRegex(
+                    RuntimeError, "neither the pinned packages nor the i386 runtime"
+                ):
+                    self.audit(files)
+                (self.root / relative).unlink()
+        # A link there is a file of its own too.
+        (self.root / "usr/lib32/alias.so").symlink_to("libc.so.6")
+        with self.assertRaisesRegex(
+            RuntimeError, "neither the pinned packages nor the i386 runtime"
+        ):
+            self.audit(files)
+
+    def test_what_the_overlay_a_runtime_and_the_installation_put_in_a_packages_place_is_theirs(
+        self,
+    ) -> None:
+        overlay = "etc/xdg/autostart/gmenudbusmenuproxy.desktop"
+        record = json.loads((self.root / licences.RUNTIME_I386).read_text())
+        runtime = record["installed_files"][0]["path"].lstrip("/")
+        files = pinned_files(self.root)
+        for relative in (overlay, runtime, "etc/passwd", "etc/group"):
+            with self.subTest(relative=relative):
+                self.assertTrue((self.root / relative).is_file(), relative)
+                self.audit({**files, relative: ("file", "00" * 32)})
+        with self.assertRaisesRegex(RuntimeError, "differs from its pinned package"):
+            self.audit({**files, "usr/lib32/libc.so.6": ("file", "00" * 32)})
+
+    def test_the_linker_knows_the_32_bit_libraries(self) -> None:
+        self.audit()
+        configuration = self.root / "etc/ld.so.conf.d/lib32-glibc.conf"
+        cache = self.root / "etc/ld.so.cache"
+        listed = cache.read_bytes()
+        cases = {
+            "no entry for the directory": lambda: configuration.unlink(),
+            "another directory": lambda: write(configuration, "/usr/lib32/other\n"),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                change()
+                with self.assertRaisesRegex(RuntimeError, "configuration does not name /usr/lib32"):
+                    self.audit()
+                write(configuration, "/usr/lib32\n")
+        for name, content in (
+            ("no cache", None),
+            ("a cache without the C library", listed.replace(b"/usr/lib32/libc.so.6\0", b"")),
+            ("a cache of the 64-bit ones alone", listed.replace(b"/usr/lib32/", b"/usr/lib/")),
+        ):
+            with self.subTest(name):
+                cache.unlink(missing_ok=True)
+                if content is not None:
+                    cache.write_bytes(content)
+                with self.assertRaisesRegex(
+                    RuntimeError, "cache does not list libraries below /usr/lib32"
+                ):
+                    self.audit()
+        cache.write_bytes(listed)
+        self.audit()
+
+    def test_the_i386_runtime_is_required_and_is_held_to_its_record(self) -> None:
+        metadata = self.root / licences.RUNTIME_I386
+        good = json.loads(metadata.read_text())
+        cases = {
+            "another file": (
+                lambda r: r["installed_files"][0].update(sha256="00" * 32),
+                "Vulkan runtime differs",
+            ),
+            "another architecture": (
+                lambda r: r["architecture"].update(debian="amd64"),
+                "not built from the pinned sources|another architecture",
+            ),
+            "another Mesa": (
+                lambda r: r["mesa"].update(base_commit="0" * 40),
+                "not built from the pinned sources",
+            ),
+            "no protocol": (lambda r: r.pop("protocol"), "not built from the pinned sources"),
+            "another notice": (
+                lambda r: r["mesa"].update(licence=licences.notice_record(b"other", "MIT")),
+                "the i386 runtime's notice differs",
+            ),
+            "a record that names no file": (
+                lambda r: r.update(installed_files=[]),
+                "neither a lib32- package nor",
+            ),
+        }
+        for name, (change, message) in cases.items():
+            with self.subTest(name):
+                recorded = json.loads(json.dumps(good))
+                change(recorded)
+                metadata.write_text(json.dumps(recorded))
+                with self.assertRaisesRegex(RuntimeError, message):
+                    self.audit()
+        metadata.unlink()
+        with self.assertRaisesRegex(
+            RuntimeError,
+            "graphics runtime is not installed: /usr/share/uml-vulkan/guest-runtime-i386",
+        ):
+            self.audit()
 
     def test_foreign_architecture_is_rejected(self) -> None:
         write_elf(self.root / "usr/bin/foreign", AARCH64)
@@ -1506,6 +1903,8 @@ class ImageAudit(unittest.TestCase):
         local = self.root / "var/lib/pacman/local"
         entry = local / "fixture-1-1"
         original = {name: (entry / name).read_text() for name in ("desc", "files")}
+        saved = self.directory / "database"
+        shutil.copytree(local, saved, symlinks=True)
         cases = {
             "a files list that is a link": (
                 lambda: ((entry / "files").unlink(), (entry / "files").symlink_to("desc")),
@@ -1550,9 +1949,7 @@ class ImageAudit(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, message):
                     self.audit()
                 shutil.rmtree(local)
-                write_package(self.root, "fixture", "1-1", [])
-                write(entry / "desc", original["desc"])
-                write(entry / "files", original["files"])
+                shutil.copytree(saved, local, symlinks=True)
         self.audit()
 
     def test_the_vulkan_runtimes_recorded_files_are_accounted_for_by_that_record(self) -> None:
@@ -1848,6 +2245,8 @@ class SealedAudit(unittest.TestCase):
                         "verify-image.py",
                         "--root",
                         str(root),
+                        "--inputs",
+                        str(self.directory / "inputs"),
                         "--output",
                         str(self.output),
                         *partial,
@@ -1863,8 +2262,15 @@ class SealedAudit(unittest.TestCase):
         build_image(root)
         receipt = self.directory / "audit.json"
         output = self.directory / "out.tsv"
+        inputs = self.directory / "inputs"
+        asked: list[Path] = []
         with (
             mock.patch.object(image, "entry_ids", lambda *_: (0, 0)),
+            mock.patch.object(
+                image.package_files,
+                "expected",
+                lambda given: (asked.append(given), pinned_files(root))[1],
+            ),
             mock.patch.object(
                 sys,
                 "argv",
@@ -1872,6 +2278,8 @@ class SealedAudit(unittest.TestCase):
                     "verify-image.py",
                     "--root",
                     str(root),
+                    "--inputs",
+                    str(inputs),
                     "--output",
                     str(output),
                     "--sealed-image",
@@ -1887,6 +2295,7 @@ class SealedAudit(unittest.TestCase):
             mock.patch("builtins.print"),
         ):
             image.main()
+        self.assertEqual(asked, [inputs])
         recorded = json.loads(receipt.read_text())
         self.assertEqual(
             recorded["inventory"]["sha256"], hashlib.sha256(output.read_bytes()).hexdigest()
@@ -5514,8 +5923,8 @@ class Lock(unittest.TestCase):
     def test_the_lock_names_the_arch_day_the_keyring_and_the_host_packages(self) -> None:
         self.assertEqual(tuple(self.lock), lockfile.LOCK_KEYS)
         self.assertEqual(self.lock["schema"], lockfile.LOCK_SCHEMA)
-        self.assertEqual(lockfile.LOCK_SCHEMA, 6)
-        self.assertEqual(list(self.lock["arch_repositories"]), ["core", "extra"])
+        self.assertEqual(lockfile.LOCK_SCHEMA, 7)
+        self.assertEqual(list(self.lock["arch_repositories"]), ["core", "extra", "multilib"])
         self.assertEqual(sorted(self.lock["arch_keyring"]), sorted(lockfile.KEYRING_KEYS))
         self.assertEqual(self.lock["arch_keyring"]["package"], "archlinux-keyring")
         self.assertEqual(len(set(self.lock["arch_keyring"]["master_keys"])), 5)
@@ -5545,7 +5954,7 @@ class Lock(unittest.TestCase):
         with self.assertRaises(ValueError):
             lockfile.host_package_url({"debian_snapshot": "latest"}, entry)
         with self.assertRaises(ValueError):
-            lockfile.arch_repository_url(lock, "multilib")
+            lockfile.arch_repository_url(lock, "testing")
         with self.assertRaises(ValueError):
             lockfile.arch_repository_url({"arch_snapshot": "2026-12-15"}, "core")
 
@@ -5579,7 +5988,7 @@ class Lock(unittest.TestCase):
         self.refused({**self.lock, "debian_inrelease_sha256": {}}, "keys differ")
 
     def test_a_lock_of_another_schema_is_refused(self) -> None:
-        for schema in (5, 7, 0, "6", None):
+        for schema in (6, 8, 0, "7", None):
             with self.subTest(schema=schema):
                 self.refused(self.changed(schema=schema), "describes another product")
 
@@ -5592,11 +6001,16 @@ class Lock(unittest.TestCase):
 
     def test_the_lock_names_exactly_the_pinned_lists_with_sha256_digests(self) -> None:
         lists = self.lock["arch_repositories"]
+
+        def without(name: str) -> dict:
+            return {key: value for key, value in lists.items() if key != name}
+
         for name, change in {
-            "no extra": {"core": lists["core"]},
-            "no core": {"extra": lists["extra"]},
-            "multilib": {**lists, "multilib": lists["core"]},
-            "another name": {"core": lists["core"], "testing": lists["extra"]},
+            "no extra": without("extra"),
+            "no core": without("core"),
+            "no multilib": without("multilib"),
+            "testing": {**lists, "testing": lists["core"]},
+            "another name": {**without("multilib"), "testing": lists["multilib"]},
             "none": {},
         }.items():
             with self.subTest(name):
@@ -5604,7 +6018,7 @@ class Lock(unittest.TestCase):
                     self.changed(arch_repositories=change),
                     "must name exactly the pinned repositories",
                 )
-        for name in ("core", "extra"):
+        for name in lockfile.ARCH_REPOSITORIES:
             for bad in ("a" * 63, "A" * 64, "a" * 65, "", None, 5, ["a" * 64]):
                 with self.subTest(name=name, bad=bad):
                     self.refused(
@@ -6283,6 +6697,7 @@ class VerifyInputs(ArchiveCase):
         required = [
             "arch/core.db",
             "arch/extra.db",
+            "arch/multilib.db",
             "packages.tsv",
             self.wayland,
             *inputs.ROOT_FILES,
@@ -6307,7 +6722,7 @@ class VerifyInputs(ArchiveCase):
         self.verify()
 
     def test_a_cached_list_that_differs_from_the_lock_is_refused_before_it_is_read(self) -> None:
-        for repository in ("core", "extra"):
+        for repository in lockfile.ARCH_REPOSITORIES:
             with self.subTest(repository=repository):
                 path = self.root / f"arch/{repository}.db"
                 original = path.read_bytes()
@@ -6406,6 +6821,7 @@ class VerifyInputs(ArchiveCase):
         for file, message in (
             ("arch/core.db", "receipt differs from its pin: .*core.db"),
             ("arch/extra.db", "receipt differs from its pin: .*extra.db"),
+            ("arch/multilib.db", "receipt differs from its pin: .*multilib.db"),
             (self.file_of("glibc"), "receipt differs from its pin: .*glibc"),
             (self.file_of("bash", ".sig"), "receipt differs from its pin: .*bash"),
             ("host/libalpm15_15.0.0-1+b1_amd64.deb", "receipt differs from its pin: .*libalpm15"),
@@ -6456,7 +6872,7 @@ class VerifyInputs(ArchiveCase):
 
 
 class ListPackages(ArchiveCase):
-    """`prepare-inputs.py --list-packages` fetches the two lists and nothing else."""
+    """`prepare-inputs.py --list-packages` fetches the pinned lists and nothing else."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -6470,7 +6886,7 @@ class ListPackages(ArchiveCase):
     def list_packages(self) -> None:
         self.prepare("--list-packages", str(self.tsv))
 
-    def test_only_the_two_lists_are_requested_and_the_package_list_is_written(self) -> None:
+    def test_only_the_pinned_lists_are_requested_and_the_package_list_is_written(self) -> None:
         self.list_packages()
         self.assertEqual(self.requested(), self.archive.list_urls())
         self.assertEqual(self.package_requests(), [])
@@ -6481,7 +6897,7 @@ class ListPackages(ArchiveCase):
                 for path in self.root.rglob("*")
                 if path.is_file()
             ),
-            [".prepare.lock", "arch/core.db", "arch/extra.db"],
+            [".prepare.lock", "arch/core.db", "arch/extra.db", "arch/multilib.db"],
         )
         for name in ("inputs.json", "base.pkgs", "builder.pkgs", "first.pkgs", "packages.tsv"):
             self.assertFalse((self.root / name).exists(), name)
@@ -6631,7 +7047,7 @@ class ListPackages(ArchiveCase):
     def test_a_list_that_differs_from_the_lock_is_refused_before_any_package_is_fetched(
         self,
     ) -> None:
-        for repository in ("core", "extra"):
+        for repository in lockfile.ARCH_REPOSITORIES:
             with self.subTest(repository=repository):
                 shutil.rmtree(self.root, ignore_errors=True)
                 self.archive.requested.clear()
@@ -6720,8 +7136,7 @@ class PrepareFlow(ArchiveCase):
         expected = {
             "packages.tsv",
             self.wayland,
-            "arch/core.db",
-            "arch/extra.db",
+            *(f"arch/{name}.db" for name in lockfile.ARCH_REPOSITORIES),
             *inputs.ROOT_FILES,
             *(
                 self.file_of(name, suffix)
@@ -6754,6 +7169,7 @@ class PrepareFlow(ArchiveCase):
             self.wayland_url,
             f"{repos}/core/os/x86_64/core.db",
             f"{repos}/extra/os/x86_64/extra.db",
+            f"{repos}/multilib/os/x86_64/multilib.db",
             # The epoch of bash's version is the colon of its file name, which the archive's URL spells %3A.
             f"{repos}/core/os/x86_64/bash-1%3A5.3-2-x86_64.pkg.tar.zst",
             f"{repos}/core/os/x86_64/bash-1%3A5.3-2-x86_64.pkg.tar.zst.sig",
@@ -6796,7 +7212,9 @@ class PrepareFlow(ArchiveCase):
         for text, before in seen:
             self.assertEqual(text, written)
             self.assertTrue(set(self.archive.list_urls()) <= before)
-        self.assertEqual(self.requested()[:2], self.archive.list_urls())
+        self.assertEqual(
+            self.requested()[: len(self.archive.list_urls())], self.archive.list_urls()
+        )
 
     def test_nothing_is_requested_or_fetched_before_the_lists_and_the_package_table(self) -> None:
         self.prepare()
@@ -6806,7 +7224,8 @@ class PrepareFlow(ArchiveCase):
             before_table, [("request", url, False) for url in self.archive.list_urls()]
         )
         self.assertEqual(
-            [url for kind, url, _ in self.trace[:2] if kind == "request"], self.archive.list_urls()
+            [url for kind, url, _ in self.trace[: len(before_table)] if kind == "request"],
+            self.archive.list_urls(),
         )
         after_table = self.trace[len(before_table) :]
         self.assertTrue(all(written for _, _, written in after_table))
@@ -6983,6 +7402,7 @@ class PrepareFlow(ArchiveCase):
             build["env"]["ARCH_MASTER_KEYS"], " ".join(self.lock["arch_keyring"]["master_keys"])
         )
         self.assertEqual(len(build["env"]["ARCH_MASTER_KEYS"].split()), 5)
+        self.assertEqual(build["env"]["ARCH_NOT_UNPACKED"], " ".join(lockfile.NOT_UNPACKED))
         self.assertEqual(build["env"]["PATH"], os.environ["PATH"])
         self.assertTrue(build["holds_lock"], "the root builder keeps the cache lock")
 
@@ -7149,6 +7569,7 @@ class PrepareFlow(ArchiveCase):
             self.wayland,
             "arch/core.db",
             "arch/extra.db",
+            "arch/multilib.db",
             self.file_of("glibc"),
             self.file_of("systemd", ".sig"),
             self.file_of("archlinux-keyring"),
@@ -7532,15 +7953,22 @@ class Omitted(unittest.TestCase):
         write(self.list, (header or self.HEADER) + "".join(row + "\n" for row in rows))
         return omitted.read(self.list)
 
-    def test_the_tracked_list_is_read_and_names_the_four_packages_with_their_plug_ins(self) -> None:
+    def test_the_tracked_list_is_read_and_names_the_packages_left_out_with_their_plug_ins(
+        self,
+    ) -> None:
         entries = omitted.read()
+        names = omitted.package_names(entries)
         self.assertEqual(
-            omitted.package_names(entries),
+            [name for name in names if not name.startswith("lib32-")],
             ["kdsoap-ws-discovery-client", "libfdk-aac", "ripgrep", "ripgrep-all"],
         )
+        # What a list names stays: only what a named 32-bit package pulls in and nothing needs leaves.
+        self.assertFalse(set(names) & set(lockfile.image_packages()))
+        self.assertIn("lib32-mesa", names)
         by_kind = {kind: [e.name for e in entries if e.kind == kind] for kind in omitted.KINDS}
         self.assertIn("usr/lib/qt6/plugins/kf6/kio/smb.so", by_kind["file"])
         self.assertIn("usr/lib/spa-0.2/bluez5/libspa-codec-bluez5-aac.so", by_kind["file"])
+        self.assertIn("usr/lib32/libdrm_intel.so.1", by_kind["file"])
         self.assertEqual(by_kind["library"], ["libKDSoapWSDiscoveryClient.so.0", "libfdk-aac.so.2"])
         self.assertTrue(all(entry.reason for entry in entries))
 
@@ -7744,21 +8172,21 @@ class Omitted(unittest.TestCase):
         build_image(self.root)
         fake_owners(self)
         fake_modes(self)
-        image.inventory(self.root)
+        image.inventory(self.root, pinned_files(self.root))
         write_package(self.root, "stray", "1-1", ["usr/lib/stray.so"])
         write_needing(self.root / "usr/lib/stray.so", "libfdk-aac.so.2")
         with self.assertRaisesRegex(
             RuntimeError, "stray.so needs libfdk-aac.so.2, which libfdk-aac provided"
         ):
-            image.inventory(self.root)
+            image.inventory(self.root, pinned_files(self.root))
         write_needing(self.root / "usr/lib/stray.so", "libKDSoapWSDiscoveryClient.so.0")
         with self.assertRaisesRegex(RuntimeError, "needs libKDSoapWSDiscoveryClient.so.0"):
-            image.inventory(self.root)
+            image.inventory(self.root, pinned_files(self.root))
         write_needing(self.root / "usr/lib/stray.so", "libc.so.6")
-        image.inventory(self.root)
+        image.inventory(self.root, pinned_files(self.root))
         write_package(self.root, "ripgrep-all", "0.10.10-3", ["usr/bin/rga"])
         with self.assertRaisesRegex(RuntimeError, "ripgrep-all is installed"):
-            image.inventory(self.root)
+            image.inventory(self.root, pinned_files(self.root))
 
     def test_the_licence_inventory_refuses_a_package_inventory_that_names_an_omitted_package(
         self,
@@ -7809,6 +8237,11 @@ class Licences(unittest.TestCase):
             ),
         )
         write(self.sources / "mesa/docs/license.rst", "Mesa notice\n")
+        write(self.sources / "mesa/licenses/MIT", "MIT text\n")
+        write(
+            self.sources / "mesa/licenses/exceptions/Linux-Syscall-Note",
+            "note without a final newline",
+        )
         write(self.sources / "Vulkan-Loader/LICENSE.txt", "Loader notice\n")
         write(self.root / licences.IMAGE_NOTICE, "GNU General Public License\n")
         write(self.root / licences.RELAY_NOTICE, "Apache License\n")
@@ -7858,6 +8291,29 @@ class Licences(unittest.TestCase):
     @staticmethod
     def exceptions(*names: str) -> str:
         return "".join(f"== SPDX exception text {name} ==\n{name} text\n" for name in names)
+
+    def test_the_i386_receipt_has_no_vulkan_loader_and_mesa_alone_to_give_a_notice(self) -> None:
+        receipt = self.root / "i386.receipt.json"
+        mesa = json.loads(self.receipt.read_text())["mesa"]
+        write(receipt, json.dumps({"architecture": {"debian": "i386"}, "mesa": mesa}))
+        licences.add_graphics_notices(receipt, self.sources)
+        recorded = json.loads(receipt.read_text())
+        self.assertNotIn("vulkan_loader", recorded)
+        self.assertEqual([row[0] for row in licences.graphics_rows(recorded, self.pins)], ["mesa"])
+        # Only an i386 record may be without the loader: any other one still needs its notice and its pin.
+        for architecture in ({"debian": "amd64"}, None):
+            with self.subTest(architecture=architecture):
+                other = {"mesa": recorded["mesa"]}
+                if architecture:
+                    other["architecture"] = architecture
+                with self.assertRaisesRegex(ValueError, "vulkan-loader: version differs"):
+                    licences.graphics_rows(other, self.pins)
+        self.assertEqual(lockfile.graphics_identity_errors(runtime_record("i386")), [])
+        whole = runtime_record("amd64")
+        del whole["vulkan_loader"]
+        self.assertEqual(
+            lockfile.graphics_identity_errors(whole), ["the runtime records no vulkan_loader"]
+        )
 
     def test_licences_come_from_the_declared_terms_of_an_arch_notice(self) -> None:
         holder, spdx, exceptions = self.HOLDER, self.spdx, self.exceptions
@@ -8683,13 +9139,14 @@ class Licences(unittest.TestCase):
         self.assertEqual(rows[1], ("gap", "2-1", "any", "", hashlib.sha256(gap).hexdigest()))
         self.assertEqual(rows[2][:4], ("licenses", "20240101-1", "x86_64", ""))
         self.assertEqual(notices[rows[1][-1]], gap)
+        mesa = json.loads(self.receipt.read_text())["mesa"]["licence"]["text"].encode()
         self.assertIn(
             (
                 "mesa",
                 self.pins["mesa"]["release_ref"],
                 "-",
                 "MIT",
-                hashlib.sha256(b"Mesa notice\n").hexdigest(),
+                hashlib.sha256(mesa).hexdigest(),
             ),
             rows,
         )
@@ -9279,17 +9736,84 @@ class Licences(unittest.TestCase):
         )
         self.assertFalse((self.root / "candidate-manifest.json").exists())
 
-    def test_notice_and_version_cannot_be_forged_in_the_receipt(self) -> None:
-        for _, pin, _, directory, notice, _ in licences.GRAPHICS:
+    def pin_sources(self, *extra: str) -> None:
+        """Make each component's notice files, and `extra` paths of Mesa's, the tree its pin names."""
+        for _, pin, name, directory, notice, _ in licences.GRAPHICS:
             repository = self.sources / directory
+            paths = [
+                notice,
+                *([licences.LICENCE_TEXTS[name]] if name in licences.LICENCE_TEXTS else []),
+                *(extra if name == "mesa" else []),
+            ]
             subprocess.run(["git", "init", "-q", str(repository)], check=True, timeout=10)
             subprocess.run(
-                ["git", "-C", str(repository), "add", "--", notice], check=True, timeout=10
+                ["git", "-C", str(repository), "add", "--", *paths], check=True, timeout=10
             )
             tree = subprocess.check_output(
                 ["git", "-C", str(repository), "write-tree"], text=True, timeout=10
             )
             self.pins[pin]["base_commit"] = tree.strip()
+
+    def test_the_mesa_notice_is_its_page_and_every_licence_text_of_its_tree(self) -> None:
+        licences.add_graphics_notices(self.receipt, self.sources)
+        recorded = json.loads(self.receipt.read_text())
+        self.assertEqual(
+            recorded["mesa"]["licence"]["text"],
+            "== source file docs/license.rst ==\nMesa notice\n"
+            "== source file licenses/MIT ==\nMIT text\n"
+            "== source file licenses/exceptions/Linux-Syscall-Note ==\nnote without a final newline\n",
+        )
+        self.assertEqual(recorded["vulkan_loader"]["licence"]["text"], "Loader notice\n")
+
+    def test_a_mesa_checkout_without_its_licence_texts_gives_no_notice(self) -> None:
+        texts = self.sources / "mesa/licenses"
+        for name, change, reason in (
+            ("none", lambda: shutil.rmtree(texts), "missing source licence texts"),
+            (
+                "empty",
+                lambda: (shutil.rmtree(texts), texts.mkdir()),
+                "missing source licence texts",
+            ),
+            (
+                "a link",
+                lambda: (texts / "GPL").symlink_to("MIT"),
+                "a licence text is no file: licenses/GPL",
+            ),
+        ):
+            with self.subTest(name):
+                change()
+                with self.assertRaisesRegex(ValueError, reason):
+                    licences.add_graphics_notices(self.receipt, self.sources)
+                (texts / "GPL").unlink(missing_ok=True)
+                write(texts / "MIT", "MIT text\n")
+
+    def test_the_licence_texts_of_the_notice_are_those_of_the_pinned_tree(self) -> None:
+        self.pin_sources()
+        with mock.patch.object(licences.steam_inputs, "graphics_rows", return_value=self.pins):
+            licences.add_graphics_notices(self.receipt, self.sources)
+            # Read from the pinned objects, so that a changed checkout does not matter here.
+            write(self.sources / "mesa/licenses/MIT", "changed\n")
+            licences.verify_graphics_notices(self.receipt, self.sources)
+            # A checkout with another text, or one more, gives a notice that the pinned tree does not.
+            for name, path in (("changed", "licenses/MIT"), ("added", "licenses/BSD")):
+                with self.subTest(name):
+                    write(self.sources / "mesa" / path, "changed\n")
+                    licences.add_graphics_notices(self.receipt, self.sources)
+                    with self.assertRaisesRegex(
+                        ValueError, "notice differs from the pinned source"
+                    ):
+                        licences.verify_graphics_notices(self.receipt, self.sources)
+        (self.sources / "mesa/licenses/BSD").unlink()
+        (self.sources / "mesa/licenses/GPL").symlink_to("MIT")
+        self.pin_sources()
+        (self.sources / "mesa/licenses/GPL").unlink()
+        with mock.patch.object(licences.steam_inputs, "graphics_rows", return_value=self.pins):
+            licences.add_graphics_notices(self.receipt, self.sources)
+            with self.assertRaisesRegex(ValueError, "a licence text is no file: licenses/GPL"):
+                licences.verify_graphics_notices(self.receipt, self.sources)
+
+    def test_notice_and_version_cannot_be_forged_in_the_receipt(self) -> None:
+        self.pin_sources()
         licences.add_graphics_notices(self.receipt, self.sources)
         with mock.patch.object(licences.steam_inputs, "graphics_rows", return_value=self.pins):
             licences.verify_graphics_notices(self.receipt, self.sources)

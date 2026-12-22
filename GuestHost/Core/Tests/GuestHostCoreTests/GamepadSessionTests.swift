@@ -335,6 +335,20 @@ struct GamepadSessionTests {
         rig.guest.send(.event(slot: slot, event: .start))
     }
 
+    @Test func aControllersDeviceIsReadyOnceTheGuestHasMadeItAndUntilItGoes() {
+        let rig = greeted()
+        let pad = edgePad(1)
+        #expect(!rig.session.isReady(id: 1))
+        rig.session.connect(pad, state: .neutral)
+        #expect(rig.guest.nextFrame() == createFrame(pad, slot: 0))
+        #expect(!rig.session.isReady(id: 1))
+        makeAnswered(rig)
+        #expect(rig.guest.nextFrame() != nil)
+        #expect(rig.session.isReady(id: 1))
+        rig.session.disconnect(id: 1)
+        #expect(!rig.session.isReady(id: 1))
+    }
+
     @Test func aTapMadeWhileTheDeviceIsBeingMadeIsSentInOrderOnceItIsReady() {
         let rig = greeted()
         let pad = edgePad(1)

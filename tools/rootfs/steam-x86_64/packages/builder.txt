@@ -22,3 +22,12 @@ python-ply
 python-pycparser
 python-lxml
 python-setuptools
+# The i386 half of the guest graphics runtime is compiled with gcc -m32: the
+# 32-bit C library and compiler libraries, and the link libraries the image's
+# lib32 list does not already name (multilib). The builder root then also holds
+# Arch's 32-bit Mesa, which libglvnd depends on; nothing links against it.
+lib32-glibc
+lib32-gcc-libs
+lib32-libxcb
+lib32-libxrandr
+lib32-zlib

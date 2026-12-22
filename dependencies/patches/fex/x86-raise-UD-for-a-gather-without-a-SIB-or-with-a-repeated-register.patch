@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 23:22:07 +0900
+Subject: [PATCH] x86: raise #UD for a gather without a SIB or with a repeated
+ register
+
+A vector index is named by a SIB byte, so a gather needs a memory
+operand with one, which 16-bit addressing never has, and its
+destination, index and mask are three different registers. The
+processor raises #UD for every other form. The decoder accepted them
+and the dispatcher read an index that was never decoded, so a guest
+could end the host process with one.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ FEXCore/Source/Interface/Core/Frontend.cpp | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/FEXCore/Source/Interface/Core/Frontend.cpp b/FEXCore/Source/Interface/Core/Frontend.cpp
+index df31a4815bc2fc29593778573ab21e926ac8e786..3349f13ad29544c819b2fddb2f59807323f55126 100644
+--- a/FEXCore/Source/Interface/Core/Frontend.cpp
++++ b/FEXCore/Source/Interface/Core/Frontend.cpp
+@@ -630,6 +630,14 @@ Decoder::DecodedBlockStatus Decoder::NormalOp(const FEXCore::X86Tables::X86InstI
+       return false;
+     }
+ 
++    // A vector index is named by a SIB byte. A gather without one, which
++    // 16-bit addressing never has, is #UD, and the dispatcher reads the
++    // index without checking for it.
++    if ((Info->Flags & FEXCore::X86Tables::InstFlags::FLAGS_VEX_VSIB) != 0 &&
++        (ModRM.mod == 0b11 || ModRM.rm != 0b100 || Has16BitAddressing)) {
++      return false;
++    }
++
+     // Decode the GPR source first
+     GPR.Type = DecodedOperand::OpType::GPR;
+     GPR.Data.GPR.HighBits = (GPR8Bit && ModRM.reg >= 0b100 && !HasREX);
+@@ -705,6 +713,16 @@ Decoder::DecodedBlockStatus Decoder::NormalOp(const FEXCore::X86Tables::X86InstI
+     CurrentDest->Data.GPR.GPR = MapVEXToReg(Options.vvvv, HasXMMDst);
+   }
+ 
++  if ((Info->Flags & FEXCore::X86Tables::InstFlags::FLAGS_VEX_VSIB) != 0) {
++    // A gather's destination, index and mask are three different registers.
++    const auto Destination = DecodeInst->Dest.Data.GPR.GPR;
++    const auto Index = DecodeInst->Src[0].Data.SIB.Index;
++    const auto Mask = DecodeInst->Src[1].Data.GPR.GPR;
++    if (Destination == Index || Destination == Mask || Index == Mask) {
++      return DecodedBlockStatus::INVALID_INST;
++    }
++  }
++
+   if (Bytes <= 8 && Bytes > 0) {
+     auto [Literal, IsRelocation] = ReadData(Bytes);
+     if (IsRelocation) {

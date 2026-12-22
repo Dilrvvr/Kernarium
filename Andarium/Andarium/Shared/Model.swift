@@ -99,6 +99,9 @@ final class SessionState {
     /// The side keys are open. The session owns it because a touch on the
     /// guest's display, which is another view, closes them.
     var sideKeysOpen = false
+    /// How often VoiceOver was asked to go to Android's screen, which the display follows as this rises
+    /// (`GuestDisplayAccessibility.focusRequests`).
+    var displayFocusRequests = 0
     /// The side the closed side keys are on, as they last chose it. They
     /// report it as they appear and move, in whatever form the keys are at the
     /// moment, so that a change of form that ends where it began leaves it.
@@ -1398,7 +1401,7 @@ final class AppModel {
     }
     /// A screen, sheet, alert or question of the application's own is over the whole of Android's picture. The text
     /// message bar is over a part of it (`SessionState.openTextBarCovers`).
-    private var guestPictureUnderModal: Bool {
+    var guestPictureUnderModal: Bool {
         #if FEEDBACK_MAIL
         if feedbackSheetOpen || feedbackFromBoot { return true }
         #endif

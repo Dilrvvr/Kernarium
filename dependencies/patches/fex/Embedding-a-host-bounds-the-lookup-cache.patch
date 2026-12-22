@@ -28,7 +28,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  4 files changed, 65 insertions(+), 25 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Context/Context.h b/FEXCore/Source/Interface/Context/Context.h
-index df4bec8be6e6ad71858ae5899b7b4818facfc70c..77faf75a28ff075c6e4e68b0e678c79974f4a848 100644
+index 3085fe0e501b329df9f0940bd125f8fff6bfbe9c..3af9282c281614431d1ca5f1c4b16e983c4d1b80 100644
 --- a/FEXCore/Source/Interface/Context/Context.h
 +++ b/FEXCore/Source/Interface/Context/Context.h
 @@ -21,6 +21,7 @@
@@ -39,7 +39,7 @@ index df4bec8be6e6ad71858ae5899b7b4818facfc70c..77faf75a28ff075c6e4e68b0e678c799
  #include <cstddef>
  #include <cstdint>
  #include <mutex>
-@@ -190,6 +191,10 @@ public:
+@@ -193,6 +194,10 @@ public:
    void SetEmbedderCodeBufferBytes(size_t Bytes) override {
      SetFixedSize(Bytes);
    }
@@ -50,7 +50,7 @@ index df4bec8be6e6ad71858ae5899b7b4818facfc70c..77faf75a28ff075c6e4e68b0e678c799
    void ExecuteEmbedded(FEXCore::Core::InternalThreadState* Thread, bool SingleInst, uint32_t SingleInstFPMode) override;
  
    void ExecuteThread(FEXCore::Core::InternalThreadState* Thread) override;
-@@ -402,6 +407,9 @@ public:
+@@ -405,6 +410,9 @@ public:
      uint64_t VirtualMemSize {1ULL << 36};
      uint64_t TSCScale = 0;
  
@@ -261,10 +261,10 @@ index 34bd20c2bd1a2d5ec8e236e9fcf1273d10e68d45..3759b389e39e49a7daf4b02d67772416
    std::chrono::time_point<std::chrono::system_clock> LastPeriod {};
    constexpr static std::chrono::seconds SamplePeriod {1};
 diff --git a/FEXCore/include/FEXCore/Core/Context.h b/FEXCore/include/FEXCore/Core/Context.h
-index 76557d56ba6e8a14e55968d0efb4a1e4de26188f..e44fea5826dedd24fcd1c3dbb269d1302bf9c67a 100644
+index fee879c3dccdaa1325481ab3b7af7987d90b011e..c929de5ac62a7c481d8d5576f967ed3e3d046a01 100644
 --- a/FEXCore/include/FEXCore/Core/Context.h
 +++ b/FEXCore/include/FEXCore/Core/Context.h
-@@ -109,6 +109,13 @@ public:
+@@ -120,6 +120,13 @@ public:
     */
    FEX_DEFAULT_VISIBILITY virtual void SetEmbedderCodeBufferBytes(size_t Bytes) = 0;
  

@@ -203,6 +203,89 @@ class RuntimeBuild(unittest.TestCase):
         self.assertEqual(stage[stage.index("--layout") + 1], "arch")
         self.assertEqual(stage[stage.index("--architecture") + 1], "amd64")
 
+    def test_i386_is_a_cross_build_of_mesa_alone(self) -> None:
+        self.options.architecture = "i386"
+        self.options.layout = "arch"
+        self.build()
+        self.assertEqual(sorted(self.prepared), ["mesa", "venus-protocol", "vulkan-headers"])
+        profile = self.sealer.architecture_profile("i386", "arch")
+        work = self.options.work_root.resolve()
+        mesa = next(c for c in self.commands if c[:3] == ["meson", "setup", str(self.mesa_build())])
+        cross = work / self.sealer.MESON_CROSS_FILE_NAME
+        self.assertIn(f"--cross-file={cross}", mesa)
+        self.assertEqual(cross.read_text(encoding="utf-8"), profile["cross_file"])
+        self.assertIn("--libdir=lib32", mesa)
+        self.assertIn("-Dspirv-tools=disabled", mesa)
+        self.assertEqual(mesa.count(f"--cross-file={cross}"), 1)
+        self.assertFalse([c for c in self.commands if "-DUPDATE_DEPS=OFF" in c or c[0] == "env"])
+        # The protocol and Wayland builds are native: they make headers and XML, not i386 code.
+        for command in self.commands:
+            if command is not mesa:
+                self.assertFalse(
+                    [arg for arg in command if arg.startswith("--cross-file")], command
+                )
+        stage = self.commands[-1]
+        self.assertEqual(stage[stage.index("--architecture") + 1], "i386")
+        self.assertEqual(stage[stage.index("--layout") + 1], "arch")
+
+    def test_an_amd64_build_names_no_cross_file(self) -> None:
+        self.options.layout = "arch"
+        self.build()
+        self.assertFalse(
+            [arg for command in self.commands for arg in command if arg.startswith("--cross-file")]
+        )
+        self.assertFalse((self.options.work_root / self.sealer.MESON_CROSS_FILE_NAME).exists())
+
+    def test_i386_is_built_only_beside_amd64_in_an_arch_root(self) -> None:
+        self.options.architecture = "i386"
+        with self.assertRaisesRegex(RuntimeError, "beside amd64 in an Arch root"):
+            self.build()
+        self.assertFalse(self.options.work_root.exists())
+        self.assertEqual(self.commands, [])
+
+    def test_i386_is_chosen_on_the_command_line(self) -> None:
+        required = [
+            "--sources",
+            "/s",
+            "--work-root",
+            "/w",
+            "--runtime-root",
+            "/r",
+            "--receipt",
+            "/c",
+            "--closure-root",
+            "/z",
+        ]
+        self.assertEqual(
+            runtime_build.parse_arguments([*required, "--architecture", "i386"]).architecture,
+            "i386",
+        )
+
+    def test_the_graphics_build_script_builds_both_word_sizes_from_one_source_of_patches(
+        self,
+    ) -> None:
+        script = (ROOT / "tools/rootfs/steam-x86_64/build-graphics.sh").read_text()
+        body = script.split("build_runtime()", 1)[1].split("\n}\n", 1)[0]
+        # One function, so one metadata root: the sources, series and verifiers cannot differ between them.
+        self.assertIn("--metadata-root /opt/uml/tools/rootfs/vulkan", body)
+        self.assertIn("--sources /graphics/in", body)
+        self.assertEqual(
+            [line for line in script.splitlines() if line.startswith("build_runtime ")],
+            ["build_runtime amd64 ''", "build_runtime i386 -i386"],
+        )
+        self.assertNotIn("sources.tsv", body)
+        # Each runtime is published with its own receipt, which is measured, bound and verified like the other.
+        for suffix in ("", "-i386"):
+            receipt = f'"$stage/runtime{suffix}.receipt.json"'
+            self.assertIn(f'"$builder/graphics/runtime{suffix}" "$stage/runtime{suffix}"', script)
+            steps = [
+                script.index(f"{step} {receipt}")
+                for step in ("--measure-graphics", "--bind", "--verify-graphics")
+            ]
+            self.assertEqual(steps, sorted(steps), suffix)
+            self.assertLess(steps[-1], script.index('producer_publish "$stage" "$output"'))
+        self.assertIn('"$builder/graphics/work-i386/sources"', script)
+
     def test_a_layout_is_chosen_on_the_command_line(self) -> None:
         required = [
             "--sources",

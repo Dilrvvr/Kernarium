@@ -1,30 +1,34 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
 Date: Wed, 16 Dec 2026 02:10:10 +0900
-Subject: [PATCH] mesa: submit a fence and a context release without waiting
+Subject: [PATCH] mesa: submit a fence without waiting
 
 A fence that another context may wait on was submitted with a
-synchronous flush, and so was releasing a context. Both waited for the
-driver thread to run everything the context had queued, including a draw
-that builds a pipeline for a second or more, and whoever called them
-stood behind it.
+synchronous flush. It waited for the driver thread to run everything the
+context had queued, including a draw that builds a pipeline for a second
+or more, and whoever called it stood behind it.
 
-Queue the flush behind the context's work instead, as glFlush does. A
+Queue the flush behind the context's work instead, as glFlush does. The
 fence reports ready once the driver thread has submitted it. Images
-shared outside the share group keep the synchronous flush; an image
-that aliases the host's own memory is not one.
+shared outside the share group keep the synchronous flush; an image that
+aliases the host's own memory is not one.
+
+Releasing a context still flushes it synchronously. A driver thread
+works on the objects a context binds, unbinds and deletes, and an owner
+of several contexts on one thread relies on the old context's driver
+thread being idle before the next context changes a shared object.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
 ---
  src/gallium/frontends/dri/dri2.c        |  1 +
  src/gallium/frontends/dri/dri_screen.c  |  1 +
  src/gallium/frontends/dri/dri_screen.h  |  1 +
  src/gallium/frontends/wgl/stw_image.c   |  1 +
  src/gallium/include/frontend/api.h      |  6 ++++++
- src/mesa/main/context.c                 |  8 +++++++-
  src/mesa/main/syncobj.c                 | 12 ++++++++++--
  src/mesa/state_tracker/st_cb_eglimage.c |  7 ++++++-
- 8 files changed, 33 insertions(+), 4 deletions(-)
+ 7 files changed, 26 insertions(+), 3 deletions(-)
 
 diff --git a/src/gallium/frontends/dri/dri2.c b/src/gallium/frontends/dri/dri2.c
 index 43797caf3144c2342dbfb493c67da663af78b7c7..684a54e53a94e115f5729f394e9c8fabb6751a5c 100644
@@ -89,25 +93,6 @@ index d5899520b02c12063d2f9ba15bc327ac5a7dcadc..2a99f6c7b9650a4d53f5a3e80c7c1b19
  };
  
  /**
-diff --git a/src/mesa/main/context.c b/src/mesa/main/context.c
-index e7596e202eec5a7d962287f31f76e127fd02b60b..df30758fcc37e2586adc40f1d5652c9093ed82f5 100644
---- a/src/mesa/main/context.c
-+++ b/src/mesa/main/context.c
-@@ -1368,7 +1368,13 @@ _mesa_make_current( struct gl_context *newCtx,
-        GL_CONTEXT_RELEASE_BEHAVIOR_FLUSH) {
-       FLUSH_VERTICES(curCtx, 0, 0);
-       if (curCtx->st){
--         st_glFlush(curCtx, 0);
-+         /* Releasing the context flushes it, but the flush need not wait for the
-+          * driver: its work is queued in order behind what the context already
-+          * has, exactly as glFlush does (see _mesa_flush).
-+          */
-+         st_glFlush(curCtx, curCtx->Shared &&
-+                    curCtx->Shared->HasExternallySharedImages ?
-+                    0 : PIPE_FLUSH_ASYNC);
-       }
-    }
- 
 diff --git a/src/mesa/main/syncobj.c b/src/mesa/main/syncobj.c
 index b7a8df8930d6d663760042b25e292630a8f5a4c1..1f6113cebe422b58bf81a199951ebb44decca5eb 100644
 --- a/src/mesa/main/syncobj.c
