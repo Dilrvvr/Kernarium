@@ -126,7 +126,8 @@ Simulator, and `camera_authorization.hpp` handles system permission.
   another exposure); a write that is not answered ends its wait after a bound
   that grows with the exposure and the frame duration, and states what the
   device holds. The first frames of a video that starts are held back while a
-  manual exposure is not in them, to the same bound; frames of a running video
+  manual exposure is not in them, to the same bound and never so long that the
+  stand-ins come first; frames of a running video
   and of a start with no manual exposure are not held, and the device layer's
   wait for a first picture covers the hold. The same bound ends a device's flag
   that it is adjusting its exposure or white balance, where its readings stay at

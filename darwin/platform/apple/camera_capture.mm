@@ -2805,7 +2805,7 @@ private:
 #if TARGET_OS_IOS
         // The frames of a video that starts are held back while a manual exposure is not in them (exposure_control.hpp):
         // armed before the commit, for a running session delivers from it.
-        if (plan.addVideo) entry.exposureTracker->videoStarts();
+        if (plan.addVideo) entry.exposureTracker->videoStarts(settleNow());
 #endif
         const Admission result = admit(plan, steps);
 #if TARGET_OS_IOS

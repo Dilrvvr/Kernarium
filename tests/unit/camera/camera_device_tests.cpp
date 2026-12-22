@@ -2213,6 +2213,49 @@ void testACaptureThatOnlyStartsGivesNoStandInPicture()
     require(manual.waitFor([&] { return manual.done(d); }) && manual.result(d).base.flags == (blackFlag | resumingFlag),
             "black and resuming once that wait has passed too");
 
+    // The wait never reaches past the start's limit: three seconds, and for an exposure of a second or more its frame's time on
+    // top, less the interval of the stand-ins' timer.
+    constexpr std::uint64_t frameTime = 1'000'000'000 / 30;
+    for (const auto& [exposure, limit] : {std::pair<std::int64_t, std::uint64_t> {500'000'000, 3'000'000'000},
+                                          std::pair<std::int64_t, std::uint64_t> {1'000'000'000, 4'000'000'000}}) {
+        Rig slow;
+        videoStream(slow, 1, 0, 640, 480, 4);
+        slow.setOk(1, {{UML_V4L2_CID_EXPOSURE_AUTO, UML_V4L2_EXPOSURE_MANUAL, {}},
+                       {VIRTIO_VIDEO_CAMERA_CID_EXPOSURE_NS, exposure, {}}});
+        const auto buffer = slow.queue(1, 1);
+        slow.camera->advanceClock(limit - frameTime - 10'000'000);
+        letTheTimersTick(slow);
+        require(!slow.done(buffer), "nothing before the limit");
+        slow.camera->advanceClock(20'000'000);
+        require(slow.waitFor([&] { return slow.done(buffer); }) && slow.result(buffer).base.flags == (blackFlag | resumingFlag),
+                "black from the limit on");
+    }
+    // A manual exposure set before the first frame of an automatic start is waited for too; a lock or the automatic mode set
+    // afterwards takes nothing of that wait back.
+    Rig changed;
+    videoStream(changed, 1, 0, 640, 480, 4);
+    const auto e = changed.queue(1, 1);
+    changed.camera->advanceClock(startQuiet - 300'000'000);
+    changed.setOk(1, {{UML_V4L2_CID_EXPOSURE_AUTO, UML_V4L2_EXPOSURE_MANUAL, {}},
+                      {VIRTIO_VIDEO_CAMERA_CID_EXPOSURE_NS, 100'000'000, {}}});
+    changed.setOk(1, {{UML_V4L2_CID_EXPOSURE_AUTO, UML_V4L2_EXPOSURE_AUTO, {}}});
+    changed.camera->advanceClock(400'000'000);
+    letTheTimersTick(changed);
+    require(!changed.done(e), "no stand-in while the exposure may be waited for");
+    changed.camera->advanceClock(1'200'000'000);
+    require(changed.waitFor([&] { return changed.done(e); }), "and black once that wait has passed");
+    // Once the stand-ins have begun, a write does not quiet them again.
+    Rig begun;
+    videoStream(begun, 1, 0, 640, 480, 4);
+    const auto f = begun.queue(1, 1);
+    begun.passStartQuiet();
+    require(begun.waitFor([&] { return begun.done(f); }), "black");
+    begun.setOk(1, {{UML_V4L2_CID_EXPOSURE_AUTO, UML_V4L2_EXPOSURE_MANUAL, {}},
+                    {VIRTIO_VIDEO_CAMERA_CID_EXPOSURE_NS, 100'000'000, {}}});
+    const auto g = begun.queue(1, 2);
+    require(begun.waitFor([&] { return begun.done(g); }) && begun.result(g).base.flags == (blackFlag | resumingFlag),
+            "the stand-ins go on");
+
     // A camera that was down is not given the wait: its stand-ins come at once.
     Rig down;
     videoStream(down, 1, 0, 640, 480, 4);

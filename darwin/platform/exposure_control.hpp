@@ -358,7 +358,8 @@ struct ExposureDecision {
 // that began one, and, where the moves go on without a pause, at most once in `regionRestartNanoseconds`. The device is
 // told every region, and says where it adjusts for one.
 // The first frames of a video that starts are held back while the manual exposure the newest write asks for is not in
-// them, to the wait's bound from the first one held (videoStarts); the first frame shown ends it.
+// them, to the wait's bound from the first one held, and never so long that the guest, which gives black pictures from the
+// start's limit (startLimit), waits past it for a frame that has come (videoStarts); the first frame shown ends it.
 // A write is answered by the ticket the call gave: an answer that no call waits for (a second one, one for a target
 // given up, one from before a reset) counts for nothing. Frames and the handlers are on different threads. A handler that
 // never comes (a device that went away) lets go of the wait after a bound, and a target written after that starts afresh.
@@ -367,6 +368,10 @@ public:
     static constexpr std::uint64_t boundNanoseconds = 1'000'000'000;
     static constexpr std::uint64_t slowestNanoseconds = 2'000'000'000;
     static constexpr std::uint64_t passOverNanoseconds = 200'000'000;
+    // A video that starts leaves the guest without a picture for at most this long (startLimit), and a held frame is shown
+    // this much ahead of it: what a frame takes from its capture to the guest.
+    static constexpr std::uint64_t startFramelessNanoseconds = 3'000'000'000;
+    static constexpr std::uint64_t startDeliveryNanoseconds = 100'000'000;
     // A region written alone this long after the one before is a move of its own (a tap); one sooner is of moves that go
     // on. Those begin a wait at most this often: longer than the wait itself (about 400 ms), so that they see it end.
     static constexpr std::uint64_t regionPauseNanoseconds = 600'000'000;
@@ -383,11 +388,19 @@ public:
     static constexpr std::size_t samplesKept = 64;
     using Ticket = std::uint64_t;
 
+    // The longest a video that starts with a manual exposure of `exposureNanoseconds` (zero: none) leaves the guest without
+    // a picture: the limit, and for an exposure of a second or more its own frame's time, to two seconds, on top.
+    [[nodiscard]] static constexpr std::uint64_t startLimit(std::uint64_t exposureNanoseconds) noexcept
+    {
+        return startFramelessNanoseconds + (exposureNanoseconds >= boundNanoseconds ? std::min(exposureNanoseconds, slowestNanoseconds) : 0);
+    }
+
     // A video output has been added: the frames it delivers are held back while a manual exposure is not in them.
-    void videoStarts()
+    void videoStarts(std::uint64_t nowNanoseconds)
     {
         std::lock_guard lock(mutex_);
         starting_ = true;
+        startedAt_ = nowNanoseconds;
         heldSince_.reset();
         searchedAt_.reset();
     }
@@ -707,13 +720,17 @@ private:
     }
 
     // Whether a frame of a video that starts is held back: a manual exposure is awaited, within the wait from the first
-    // frame held. The first frame that is shown ends the start: no frame of a video that runs is held.
+    // frame held and while the frame after next would still come within the start's limit. The first frame that is shown
+    // ends the start: no frame of a video that runs is held.
     bool holdAtStart(const ExposureFrameInput& in) noexcept
     {
         if (!starting_) return false;
         if (const std::optional<ExposureReading> awaited = manualAwaited(in)) {
             if (!heldSince_) heldSince_ = in.nowNanoseconds;
-            if (in.nowNanoseconds < *heldSince_ + waitBound(awaited->nanoseconds, in.frameDurationNanoseconds)) return true;
+            const std::uint64_t interval = std::max(in.frameDurationNanoseconds, in.attachment.nanoseconds);
+            if (in.nowNanoseconds < *heldSince_ + waitBound(awaited->nanoseconds, in.frameDurationNanoseconds) &&
+                in.nowNanoseconds + 2 * interval + startDeliveryNanoseconds < startedAt_ + startLimit(awaited->nanoseconds))
+                return true;
         }
         starting_ = false;
         return false;
@@ -849,7 +866,8 @@ private:
     std::optional<Seen> lastSettled_;  // the latest frame stated converged or locked
     AdjustmentRun adjusting_;          // the device's flag that it adjusts its exposure, for a frame no target waits on
     bool starting_ {};                 // a video output has delivered no frame that was shown
-    std::optional<std::uint64_t> heldSince_;  // the clock at the first frame held
+    std::optional<std::uint64_t> heldSince_;
+    std::uint64_t startedAt_ {};  // the clock at the first frame held
     bool opened_ {};                   // configured since the reset: no frame of `passOverNanoseconds` from the first
     std::optional<std::uint64_t> openedAt_;  // delivered after it, the one of this time, is at rest
     std::optional<MeteringStart> meteringStart_;

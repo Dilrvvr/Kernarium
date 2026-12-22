@@ -1495,7 +1495,7 @@ void aPhotoSearchesWhileThePreviewDoes()
     const std::uint64_t last = still.now - 33 * millisecond;
     require(photo(still.tracker, last + second) == CameraControlState::searching, "the preview's word holds a second");
     require(photo(still.tracker, last + second + 1) == CameraControlState::converged, "a preview that stopped says nothing");
-    still.tracker.videoStarts();
+    still.tracker.videoStarts(start);
     require(photo(still.tracker, still.now) == CameraControlState::converged, "nor does the one before a new video");
     (void)still.converged();
     still.tracker.reset();
@@ -1503,7 +1503,7 @@ void aPhotoSearchesWhileThePreviewDoes()
     // A held frame is not the preview's word, and a manual exposure's photo is converged whatever the preview does.
     ExposureTracker tracker;
     const auto held = write(tracker, manual, start, reading);
-    tracker.videoStarts();
+    tracker.videoStarts(start);
     require(tracker.resolveFrame(frame(start, reading, automatic)).held, "held, unanswered");
     require(photo(tracker, start) == CameraControlState::converged, "nothing was shown");
     tracker.reached(held, start);
@@ -1987,7 +1987,7 @@ void theTimeAfterAnOpenCountsFromTheFirstFrameThatIsShown()
     ExposureTracker tracker;
     const auto held = write(tracker, manual, start, asked);
     tracker.reached(held, start + 100 * millisecond);
-    tracker.videoStarts();
+    tracker.videoStarts(start);
     tracker.configured(start);
     for (std::uint64_t at = start + 120 * millisecond; at < start + 300 * millisecond; at += 33 * millisecond)
         require(tracker.resolveFrame(frame(at, live, automatic)).held, "the manual exposure is not in the frames yet");
@@ -2021,7 +2021,7 @@ void aHeldFrameIsNoExposureABiasMovesFrom()
     ExposureTracker tracker;
     const auto held = write(tracker, manual, start, asked);
     tracker.reached(held, start);
-    tracker.videoStarts();
+    tracker.videoStarts(start);
     // The manual exposure is not in this frame: it is held.
     require(tracker.resolveFrame(frame(start + 10 * millisecond, before, manual)).held, "held");
     const auto lock = tracker.beginCall(locked, start + 20 * millisecond, std::nullopt, -1.0);
@@ -2128,7 +2128,7 @@ void theFramesOfAStartAreHeldUntilTheManualExposureIsInThem()
 {
     ExposureTracker tracker;
     const auto ticket = write(tracker, manual, start - 100 * millisecond, askedAtStart);
-    tracker.videoStarts();
+    tracker.videoStarts(start);
     // The device says it holds the manual mode at once, its frames still carry the automatic exposure: held.
     const ExposureReading automatic_ {33'333'333, 5000};
     for (unsigned index = 0; index < 4; ++index)
@@ -2157,7 +2157,7 @@ void theHoldOfAStartEndsAtTheWaitsBound()
     require(bound == second + 2 * 33'333'333ull, "the bound of a 28 ms exposure at 30 a second");
     ExposureTracker silent;
     (void)write(silent, manual, start - 100 * millisecond, askedAtStart);
-    silent.videoStarts();
+    silent.videoStarts(start);
     // The handler never comes: the frames are held from the first one, which is not the time the video was armed.
     const std::uint64_t first = start + second;
     require(silent.resolveFrame(frame(first, {33'333'333, 5000}, manual)).held, "held");
@@ -2169,34 +2169,66 @@ void theHoldOfAStartEndsAtTheWaitsBound()
     ExposureTracker slow;
     const auto answered = write(slow, manual, start, ExposureReading {1'000'000'000, 100});
     slow.reached(answered, start);
-    slow.videoStarts();
+    slow.videoStarts(start);
     require(slow.resolveFrame(frame(start, {33'333'333, 100}, manual)).held, "held");
     require(slow.resolveFrame(frame(start + 3 * second - 1, {33'333'333, 100}, manual)).held, "for a second and two exposures");
     require(!slow.resolveFrame(frame(start + 3 * second, {33'333'333, 100}, manual)).held, "and no longer");
 }
 
+// The guest gives black pictures from the start's limit: a held frame is shown once the frame after next would come past
+// it, whatever is left of the wait.
+void aStartHoldsNoFrameIntoTheGuestsBlackPictures()
+{
+    constexpr std::uint64_t frameTime = 33'333'333, limit = ExposureTracker::startFramelessNanoseconds;
+    constexpr std::uint64_t delivery = ExposureTracker::startDeliveryNanoseconds;
+    require(limit == 3 * second, "three seconds");
+    require(ExposureTracker::startLimit(0) == limit && ExposureTracker::startLimit(second - 1) == limit &&
+                ExposureTracker::startLimit(second) == limit + second && ExposureTracker::startLimit(5 * second) == limit + 2 * second,
+            "an exposure of a second or more has its frame's time on top, to two seconds");
+    const ExposureReading automatic_ {frameTime, 5000};
+    // A session slow to start, or frames far apart: the wait from the first one held would still hold them.
+    const auto releases = [&](ExposureReading asked, ExposureReading shown, std::uint64_t first, std::uint64_t duration,
+                              std::uint64_t at, std::string_view what) {
+        ExposureTracker tracker;
+        (void)write(tracker, manual, start, asked);
+        tracker.videoStarts(start);
+        require(tracker.resolveFrame(frame(first, shown, manual, false, duration)).held &&
+                    tracker.resolveFrame(frame(at - 1, shown, manual, false, duration)).held &&
+                    !tracker.resolveFrame(frame(at, shown, manual, false, duration)).held,
+                what);
+    };
+    releases({500'000'000, 100}, automatic_, start + 1500 * millisecond, frameTime, start + limit - 2 * frameTime - delivery,
+             "0.5 s at 30 a second");
+    releases({second, 100}, automatic_, start + 2 * second, frameTime, start + limit + second - 2 * frameTime - delivery,
+             "a second's exposure has a second more");
+    releases({28'000'000, 204}, {second, 100}, start + 100 * millisecond, second, start + limit - 2 * second - delivery, "one frame a second");
+    // The frames' own exposure counts where it is longer than the duration the device states.
+    releases({28'000'000, 204}, {900'000'000, 100}, start + 100 * millisecond, frameTime, start + limit - 2 * 900'000'000ull - delivery,
+             "frames of nine tenths of a second");
+}
+
 void aStartWithNoManualExposureHoldsNothing()
 {
     ExposureTracker nothing;
-    nothing.videoStarts();
+    nothing.videoStarts(start);
     require(!nothing.resolveFrame(frame(start, {33'333'333, 5000}, automatic)).held, "nothing was written");
     for (const CameraExposureMode kind : {automatic, locked}) {
         ExposureTracker tracker;
         (void)write(tracker, kind, start);
-        tracker.videoStarts();
+        tracker.videoStarts(start);
         require(!tracker.resolveFrame(frame(start, {33'333'333, 5000}, kind)).held, "an automatic or locked start is not held");
     }
     // A write the device refused wrote nothing to wait for.
     ExposureTracker refused;
     const auto call = write(refused, manual, start, askedAtStart);
     refused.reached(call, 0);
-    refused.videoStarts();
+    refused.videoStarts(start);
     require(!refused.resolveFrame(frame(start, {33'333'333, 5000}, automatic)).held, "a refused write");
     // A manual exposure in the frames already, of a video started again, is not waited for.
     ExposureTracker settled;
     const auto exposure = write(settled, manual, start, askedAtStart);
     settled.reached(exposure, start);
-    settled.videoStarts();
+    settled.videoStarts(start);
     require(!settled.resolveFrame(frame(start + second, askedAtStart, manual)).held, "it is in");
     // Without a video that starts nothing is held: a size or rate change, a recovery, a capture already running.
     ExposureTracker running;
@@ -2210,7 +2242,7 @@ void aStartWaitsForEveryPartOfTheManualExposure()
     ExposureTracker tracker;
     const auto old = write(tracker, manual, start, ExposureReading {10'000'000, 100});
     tracker.reached(old, start);
-    tracker.videoStarts();
+    tracker.videoStarts(start);
     (void)write(tracker, manual, start + millisecond, askedAtStart);
     require(tracker.resolveFrame(frame(start + 2 * millisecond, {10'000'000, 100}, manual)).held, "the newest write is waited for");
 
@@ -2218,7 +2250,7 @@ void aStartWaitsForEveryPartOfTheManualExposure()
     ExposureTracker reverted;
     const auto answered = write(reverted, manual, start, askedAtStart);
     reverted.reached(answered, start);
-    reverted.videoStarts();
+    reverted.videoStarts(start);
     require(reverted.resolveFrame(frame(start, askedAtStart, automatic)).held, "the device holds another mode");
     require(!reverted.resolveFrame(frame(start + millisecond, askedAtStart, manual)).held, "until it holds the manual one");
 
@@ -2227,14 +2259,14 @@ void aStartWaitsForEveryPartOfTheManualExposure()
         ExposureTracker part;
         const auto call = write(part, manual, start, askedAtStart);
         part.reached(call, start);
-        part.videoStarts();
+        part.videoStarts(start);
         require(part.resolveFrame(frame(start, wrong, manual)).held, "a part that is not the one asked");
     }
     ExposureTracker capped;
     const auto long_ = write(capped, manual, start, ExposureReading {100'000'000, 204});
     capped.reached(long_, start);
     capped.frameDurationCapped(66'666'666);
-    capped.videoStarts();
+    capped.videoStarts(start);
     require(!capped.resolveFrame(frame(start, {66'666'666, 204}, manual)).held, "the time the device shortened is not compared");
 
     // A write of two calls, of which one is answered, is not in yet, whatever the frame reads.
@@ -2242,7 +2274,7 @@ void aStartWaitsForEveryPartOfTheManualExposure()
     const auto one = write(halfway, manual, start, askedAtStart);
     const auto other = halfway.call();
     halfway.reached(one, start);
-    halfway.videoStarts();
+    halfway.videoStarts(start);
     require(halfway.resolveFrame(frame(start + millisecond, askedAtStart, manual)).held, "a call not answered yet");
     halfway.reached(other, start);
     require(!halfway.resolveFrame(frame(start + 2 * millisecond, askedAtStart, manual)).held, "until it is");
@@ -2251,7 +2283,7 @@ void aStartWaitsForEveryPartOfTheManualExposure()
     ExposureTracker untimed;
     const auto known = write(untimed, manual, start, askedAtStart);
     untimed.reached(known, start);
-    untimed.videoStarts();
+    untimed.videoStarts(start);
     ExposureFrameInput no = frame(start + millisecond, askedAtStart, manual);
     no.captureNanoseconds = std::nullopt;
     require(untimed.resolveFrame(no).held, "a frame with no time");
@@ -2259,7 +2291,7 @@ void aStartWaitsForEveryPartOfTheManualExposure()
     // The end of the open ends the hold.
     ExposureTracker ended;
     (void)write(ended, manual, start, askedAtStart);
-    ended.videoStarts();
+    ended.videoStarts(start);
     require(ended.resolveFrame(frame(start, {33'333'333, 5000}, manual)).held, "held");
     ended.reset();
     (void)write(ended, manual, start, askedAtStart);
@@ -2268,11 +2300,11 @@ void aStartWaitsForEveryPartOfTheManualExposure()
     // A second start holds again, with its own bound.
     ExposureTracker again;
     (void)write(again, manual, start, askedAtStart);
-    again.videoStarts();
+    again.videoStarts(start);
     const std::uint64_t bound = ExposureTracker::waitBound(askedAtStart.nanoseconds, 33'333'333);
     require(again.resolveFrame(frame(start, {33'333'333, 5000}, manual)).held, "held");
     require(!again.resolveFrame(frame(start + bound, {33'333'333, 5000}, manual)).held, "given up");
-    again.videoStarts();
+    again.videoStarts(start + 3 * second);
     require(again.resolveFrame(frame(start + 3 * second, {33'333'333, 5000}, manual)).held, "a new start waits anew");
     require(again.resolveFrame(frame(start + 3 * second + bound - 1, {33'333'333, 5000}, manual)).held, "for the whole bound");
 }
@@ -2360,6 +2392,7 @@ int main()
     aTargetBeginsWithItsCall();
     theFramesOfAStartAreHeldUntilTheManualExposureIsInThem();
     theHoldOfAStartEndsAtTheWaitsBound();
+    aStartHoldsNoFrameIntoTheGuestsBlackPictures();
     aStartWithNoManualExposureHoldsNothing();
     aStartWaitsForEveryPartOfTheManualExposure();
     return 0;
