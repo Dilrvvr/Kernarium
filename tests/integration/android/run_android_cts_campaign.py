@@ -11,9 +11,12 @@ on a fresh instance with the ahead-of-time component a product runs it with, and
 tradefed runs one job per guest. On the device (--device, --device-app) one test
 guest at a time runs on the installed Andarium build, under the device lease and
 the device's thermal budget (cts/cts_device.py); a row the device cannot take is
-NOT RUN, with the reason. A failure that cts/known-failures.tsv does not excuse
-runs alone twice before it counts, and any guest illegal instruction stops the
-campaign (cts/cts_verdict.py).
+NOT RUN, with the reason. Before each job that needs a live camera the device
+worker measures what every lens sees (cts/cts_scene.py): a dark or covered lens
+at the first of these looks ends the run before any camera test, unless
+--allow-dark-scene, and the report names every later one. A failure that
+cts/known-failures.tsv does not excuse runs alone twice before it counts, and
+any guest illegal instruction stops the campaign (cts/cts_verdict.py).
 
 --output is the campaign folder. It holds every job and result: the same
 command resumes a campaign that stopped, and refuses one whose release,
@@ -77,6 +80,7 @@ import cts_guest  # noqa: E402
 import cts_list  # noqa: E402
 import cts_plan  # noqa: E402
 import cts_results  # noqa: E402
+import cts_scene  # noqa: E402
 import cts_tradefed  # noqa: E402
 import cts_verdict  # noqa: E402
 import slot_ports  # noqa: E402
@@ -355,6 +359,13 @@ class Campaign:
                 entry["attempts"], entry["final"] = [], None
                 write_json(self.result_path(name), entry)
 
+    def add_scene(self, identifier: str, scene: dict[str, Any]) -> None:
+        """What the cameras saw as a job's tests were about to start."""
+        with self.lock:
+            entry = self.results.setdefault(identifier, {"attempts": [], "final": None})
+            entry.setdefault("scenes", []).append(scene)
+            write_json(self.result_path(identifier), entry)
+
     def attempts(self, identifier: str) -> int:
         return len(self.results.get(identifier, {}).get("attempts", ()))
 
@@ -443,6 +454,7 @@ class Campaign:
             self.known,
             cts_device.unerased(self.directory / GUESTS_FILE),
             cts_device.unerased_why(self.directory / GUESTS_FILE),
+            cts_verdict.scenes_of(self.jobs, self.results),
         )
 
     def write_report(self) -> dict[str, Any]:
@@ -545,6 +557,11 @@ class Worker(threading.Thread):
         """How the job's tradefed ended, as this worker judges it."""
         return status
 
+    def before_tests(self, guest: cts_guest.Guest, job: cts_plan.Job) -> dict[str, Any] | None:
+        """What a worker asks of the job's guest before its tradefed: the attempt
+        that ends the job there, None to go on."""
+        return None
+
     def guest_for(self, job: cts_plan.Job) -> cts_guest.Guest:
         guest = self.guest
         limit = 60 * self.options.session_minutes
@@ -594,6 +611,8 @@ class Worker(threading.Thread):
                     self.campaign.stop.set()
             return {"status": status, "modules": [], "sigill": sigill, "error": why}
         self.campaign.boot_failures = 0
+        if (ending := self.before_tests(guest, job)) is not None:
+            return ending
         self.used += 1
         # A folder no earlier launch used, whatever became of that one.
         runs = self.campaign.directory / "runs" / job["id"]
@@ -719,9 +738,13 @@ class DeviceWorker(Worker):
         options: argparse.Namespace,
         tools: tuple[pathlib.Path, pathlib.Path],
         control: cts_device.DeviceControl,
+        probe: pathlib.Path,
     ) -> None:
         super().__init__(campaign, 1, spec, options, tools)  # type: ignore[arg-type]
         self.control, self.unavailable = control, ""
+        # The application that shows what the cameras see; whether this run has
+        # looked at a scene it started camera tests on; and why it did not start.
+        self.probe, self.looked, self.refused_scene = probe, False, ""
         # The status the device tools share for the reason the device refused.
         self.status: int | None = None
         self.guests_file = campaign.directory / GUESTS_FILE
@@ -760,6 +783,34 @@ class DeviceWorker(Worker):
 
     def fits(self, guest: cts_guest.Guest, job: cts_plan.Job) -> bool:
         return getattr(guest, "camera", None) == job["camera"]
+
+    def before_tests(self, guest: cts_guest.Guest, job: cts_plan.Job) -> dict[str, Any] | None:
+        """The scene before a job with a live camera. The run's first look that
+        finds a lens dark, or no picture to judge, ends the campaign before any
+        camera test; --allow-dark-scene goes on, and every result says so."""
+        if job["camera"] != "on":
+            return None
+        allowed = self.options.allow_dark_scene
+        lenses, failed = [], ""
+        try:
+            lenses = cts_scene.measure(guest, self.probe, self.campaign.stop)
+        except (cts_guest.GuestError, OSError, subprocess.SubprocessError) as error:
+            failed = f"the scene was not looked at: {self.describe(error)}"
+        ending = {"status": "interrupted", "modules": [], "sigill": list(guest.sigill[:50])}
+        if self.campaign.stop.is_set():
+            return ending
+        seen = failed or cts_scene.describe(lenses)
+        self.campaign.note(f"{self.name}: camera scene before {job['id']}: {seen}")
+        if failed and not allowed:
+            return {**ending, "status": "runner-error", "error": failed}
+        if not self.looked and not allowed and (why := cts_scene.refusal(lenses)):
+            self.refused_scene = why
+            self.campaign.note(f"{self.name}: {why}")
+            self.campaign.stop.set()
+            return ending
+        self.looked = True
+        self.campaign.add_scene(job["id"], {"lenses": lenses, "allowed": allowed})
+        return None
 
     def new_guest(self, directory: pathlib.Path, job: cts_plan.Job) -> cts_guest.Guest:
         if self.unavailable:
@@ -967,6 +1018,12 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
         "--device-iproxy: run as `PROGRAM DEVICE PORT`, it listens on 127.0.0.1:PORT itself "
         "and carries the guest's adb to the device over the network",
     )
+    device.add_argument(
+        "--allow-dark-scene",
+        action="store_true",
+        help="start the camera tests although a lens is dark, covered or gives no picture; every "
+        "camera result of the run says that this was given",
+    )
     device.add_argument("--device-cpus", type=int, default=6, help="vCPUs of the test guest")
     device.add_argument(
         "--device-memory-mib", type=int, default=1536, help="memory of the test guest"
@@ -1156,6 +1213,7 @@ def merge(options: argparse.Namespace, suite: cts_list.Suite, known: cts_list.Kn
     ran: dict[str, str] = {}
     unerased: list[str] = []
     unerased_why: list[str] = []
+    scenes: list[dict[str, Any]] = []
     for directory in options.merge:
         state = json.loads((directory / "campaign.json").read_text())
         check_version(state, directory.name)
@@ -1165,11 +1223,15 @@ def merge(options: argparse.Namespace, suite: cts_list.Suite, known: cts_list.Kn
             differs = [k for k in SAME_VERDICT if identity[k] != identities[0][k]]
             if differs:
                 raise CampaignError(f"{directory.name} differs in {', '.join(differs)}")
-        records = {}
+        entries = {}
         for job in state["jobs"]:
             path = directory / "results" / f"{job['id']}.json"
-            if path.is_file() and (record := cts_plan.record_of(json.loads(path.read_text()))):
-                records[job["id"]] = record
+            if path.is_file():
+                entries[job["id"]] = json.loads(path.read_text())
+        records = {
+            name: record for name, entry in entries.items() if (record := cts_plan.record_of(entry))
+        }
+        scenes += cts_verdict.scenes_of(state["jobs"], entries)
         unerased += cts_device.unerased(directory / GUESTS_FILE)
         unerased_why += cts_device.unerased_why(directory / GUESTS_FILE)
         # A row counts once: two folders' halves of it must not make one whole.
@@ -1191,7 +1253,7 @@ def merge(options: argparse.Namespace, suite: cts_list.Suite, known: cts_list.Kn
         "set": options.set,
         "restricted": bool(options.module or options.place),
     }
-    verdict = cts_verdict.evaluate(modules, folders, known, unerased, unerased_why)
+    verdict = cts_verdict.evaluate(modules, folders, known, unerased, unerased_why, scenes)
     with held(options.output):
         result = write_verdict(options.output, verdict, [first, *identities[1:]])
     print(f"{result['verdict']}: {options.output / 'report.md'}")
@@ -1240,9 +1302,12 @@ def device_worker(
         guest_seconds=60 * options.device_guest_minutes,
         reports=options,
     )
-    return DeviceWorker(
-        campaign, spec, options, tools, cts_device.DeviceControl(spec, campaign.note)
-    )
+    try:
+        probe = cts_scene.build_probe(campaign.directory / "tools", options.java_home)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise CampaignError(f"cannot build the camera probe: {error}") from error
+    control = cts_device.DeviceControl(spec, campaign.note)
+    return DeviceWorker(campaign, spec, options, tools, control, probe)
 
 
 def end_status(result: dict[str, Any], workers: Sequence[Worker]) -> int:
@@ -1348,6 +1413,9 @@ def run_folder(
         time.sleep(1)
     result = campaign.write_report()
     campaign.note(f"{result['verdict']}: {'; '.join(result['reasons']) or 'no failure'}")
+    for worker in workers:
+        if isinstance(worker, DeviceWorker) and worker.refused_scene:
+            raise CampaignError(worker.refused_scene)
     return end_status(result, workers)
 
 
