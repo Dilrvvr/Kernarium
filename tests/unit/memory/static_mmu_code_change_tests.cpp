@@ -1760,7 +1760,8 @@ void test_a_publication_within_a_publication_loses_the_history()
 		require(since(seen) == -1);
 	require(since(4) == 0);
 	/* The thread takes the turn again, and the history stays lost. */
-	require(!uml::memory::publishing_code_change);
+	require(!uml::memory::publishing_code_change.load(
+		std::memory_order_relaxed));
 	uml::memory::publish_code_changes(changes, *ring, {&first, 1});
 	require(changes.load() == 5 && since(4) == -1);
 	/* The turn was given up: another thread gets it. */

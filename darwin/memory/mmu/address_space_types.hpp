@@ -231,8 +231,9 @@ private:
 	std::atomic_bool history_lost_{};
 };
 
-/* Set while this thread publishes a code change. */
-inline thread_local bool publishing_code_change{};
+/* Set while this thread publishes a code change. Atomic, so that a signal
+ * handler on the thread may read it. */
+inline thread_local std::atomic_bool publishing_code_change{};
 
 struct GenerationState final {
 #if DARWIN_UML_X86_64_GUEST
@@ -412,11 +413,12 @@ class CodeChangePublication final {
 public:
 	CodeChangePublication(
 		std::atomic_uint64_t &changes, CodeChangeRing &ring) noexcept
-		: changes_{changes}, ring_{ring}, within_{publishing_code_change}
+		: changes_{changes}, ring_{ring},
+		  within_{publishing_code_change.load(std::memory_order_relaxed)}
 	{
 		if (within_)
 			return;
-		publishing_code_change = true;
+		publishing_code_change.store(true, std::memory_order_relaxed);
 		/* A handler on this thread sees the flag before the turn is taken. */
 		std::atomic_signal_fence(std::memory_order_seq_cst);
 		ring_.lock_writers();
@@ -433,7 +435,7 @@ public:
 			return;
 		ring_.unlock_writers();
 		std::atomic_signal_fence(std::memory_order_seq_cst);
-		publishing_code_change = false;
+		publishing_code_change.store(false, std::memory_order_relaxed);
 	}
 
 	CodeChangePublication(const CodeChangePublication &) = delete;
