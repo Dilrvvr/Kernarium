@@ -101,7 +101,7 @@ struct GuestLayer: View {
     /// How the display reads for VoiceOver, from the model: the state of the
     /// screen reader as its value, a hint that says what touching does and
     /// how to come back, and direct touch exactly while the screen reader is
-    /// on.
+    /// on, beside the cards.
     static func accessibility(of model: AppModel) -> GuestDisplayAccessibility? {
         guard case .running = model.phase else { return nil }
         let reader = model.session.reader
@@ -110,7 +110,8 @@ struct GuestLayer: View {
             value: model.offersScreenReader && !reader.displayWaitsForRead ? ScreenReaderWords.displayValue(reader) : nil,
             hint: model.offersScreenReader ? ScreenReaderWords.displayHint(reader, edge: model.session.keysEdge) : nil,
             directTouch: reader.isOn,
-            takesFocus: reader.isOn && model.displayUncovered, focusKept: reader.focusKeptOnKeyBar)
+            takesFocus: reader.isOn && model.displayUncovered, focusKept: reader.focusKeptOnKeyBar,
+            cards: reader.isOn && model.noticesShowing ? model.cardsFrame : nil)
     }
 
     private var showsGuest: Bool { model.phase.showsGuestDisplay }

@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Unit]
+Description=The host's battery readings
+
+[Socket]
+ListenStream=vsock::5559
+Service=upower.service
+
+[Install]
+WantedBy=sockets.target
