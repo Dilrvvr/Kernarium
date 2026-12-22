@@ -1151,6 +1151,8 @@ class InputListTests(unittest.TestCase):
             "kernel/common/gpu/virtio_gpu_uml.h",
             "kernel/common/video/virtio_video.h",
             "tools/arm64-tests/sme_encoding_table.py",
+            "kernel/common/artifacts/KernelArtifact.cmake",
+            "tools/rootfs/boot-ramdisk/BootBase.cmake",
             "tools/rootfs/boot-ramdisk/init",
             "tools/rootfs/boot-ramdisk/accepted-x86_64.env",
             "android/lineage-24/metadata/accepted-aot.env",
