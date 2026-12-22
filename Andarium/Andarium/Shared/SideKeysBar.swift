@@ -75,7 +75,7 @@ struct SideKeysBar: View {
         if key == .volume {
             BarVolumeKey(
                 face: BarFace(key: key), volume: volume, slides: withoutVoiceOver,
-                shell: { model?.keyBarShell },
+                plays: actions.androidPlays, shell: { model?.keyBarShell },
                 adjust: {
                     keyPresses += 1; adjust(up: $0)
                 },
@@ -226,13 +226,16 @@ private struct BarKey: View {
 /// Volume: one adjustable key. With VoiceOver a swipe up is louder and a swipe down softer,
 /// through the Volume channel (`KeyBarVolume`), which says the level back; without it (`slides`)
 /// a slide up or down on the key presses the key device's volume key, one step for a short
-/// flick and one more for each further stretch of the slide (`KeyBarSlide`), at a pace Android
-/// takes (`KeyBarSlidePacer`), and Android shows its own volume panel. A tap would go one way
-/// only, and the slide is the same gesture as the swipe, so one key has one way to be used.
+/// flick and one more for each further stretch of the slide (`KeyBarSlide`), at once while
+/// something plays and else at a pace Android takes (`KeyBarSlidePacer`), and Android shows its
+/// own volume panel. A tap would go one way only, and the slide is the same gesture as the swipe,
+/// so one key has one way to be used.
 private struct BarVolumeKey: View {
     let face: BarFace
     let volume: KeyBarVolume?
     let slides: Bool
+    /// Whether something plays in Android now, asked as a slide counts a step.
+    let plays: () -> Bool
     /// The guest's shell, asked for Android's touch and hold delay as a slide begins.
     let shell: () -> (any GuestShell)?
     let adjust: (_ up: Bool) -> Void
@@ -271,8 +274,9 @@ private struct BarVolumeKey: View {
             .onChanged { value in
                 let up = turn.towardPersonTop(dx: value.translation.width, dy: value.translation.height)
                 let steps = touch.steps(for: up, from: value.startLocation)
+                guard steps != 0 else { return }
                 for _ in 0..<abs(steps) { counted() }
-                pacer.take(steps, from: value.startLocation, shell: shell()) { press($0) }
+                pacer.take(steps, from: value.startLocation, plays: plays(), shell: shell()) { press($0) }
             }
             .onEnded { _ in touch = KeyBarSlide() }
     }

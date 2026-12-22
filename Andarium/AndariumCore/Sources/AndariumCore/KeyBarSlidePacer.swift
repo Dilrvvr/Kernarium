@@ -5,13 +5,14 @@ import Foundation
 /// Sends the volume keys of a slide on the Volume key (`KeyBarSlide` counts them) at a pace Android takes, so
 /// that Android ends at the level the slide counted to.
 ///
-/// While nothing plays, Android drops a volume key that comes with its volume panel hidden (the key only shows
-/// the panel) and every key of the long press timeout that follows: 500 ms, or what a person set as Android's
-/// touch and hold delay (`VolumeController.suppressAdjustment` in AOSP's `AudioService`). A slide cannot see
-/// whether the panel is up, so it shows it with two keys, one each way, which Android drops both or takes both,
-/// and sends the counted steps once that time is over. While the same touch goes on and the panel is still up,
-/// further steps go at once. Keys go one by one, `spacing` apart: the guest's input buffer holds only 16 presses,
-/// and a long slide counts more.
+/// While something plays, Android takes every volume key, and a slide's steps go as they are counted
+/// (`somethingPlays`). While nothing does, it drops a volume key that comes with its volume panel hidden (the key
+/// only shows the panel) and every key of the long press timeout that follows: 500 ms, or what a person set as
+/// Android's touch and hold delay (`VolumeController.suppressAdjustment` in AOSP's `AudioService`). A slide
+/// cannot see whether the panel is up, so it then shows it with two keys, one each way, which Android drops both
+/// or takes both, and sends the counted steps once that time is over. While the same touch goes on and the panel
+/// is still up, further steps go at once. Owed keys go one by one, `spacing` apart: the guest's input buffer holds
+/// only 16 presses, and a long slide counts more.
 ///
 /// Both keys stand for nothing only away from the ends of the scale: at the end a slide goes toward, the first
 /// is without effect and the second counts, which the steps that follow make good. A slide that goes back to
@@ -48,6 +49,15 @@ public final class KeyBarSlidePacer {
         return min(.milliseconds(milliseconds), longestPress)
     }
 
+    /// Whether something plays, as Android's rule asks, as far as the host can tell: the guest's sound output
+    /// runs (`outputRuns`), and it is audible, or a media session says it plays, as a player at volume 0 is not
+    /// heard. Android's output stands by about 3 s after its last sound, so this says yes that long after a player
+    /// stops, and while a sound that is no media plays: a slide then loses the keys of its first long press
+    /// timeout, as keys sent at once do.
+    public static func somethingPlays(outputRuns: Bool, outputSilent: Bool, sessionPlays: Bool) -> Bool {
+        outputRuns && (!outputSilent || sessionPlays)
+    }
+
     private let sleep: KeyBarVolume.Sleep
     private let now: @MainActor () -> ContinuousClock.Instant
     private(set) var timeout = KeyBarSlidePacer.longPress
@@ -68,18 +78,22 @@ public final class KeyBarSlidePacer {
         self.now = now
     }
 
-    /// `steps` (positive louder) that the touch which began at `start` has just counted, sent through `press`.
-    /// `shell` is asked for Android's timeout as the panel is shown; without one the default stands.
-    public func take(_ steps: Int, from start: CGPoint, shell: (any GuestShell)?, press: @escaping Press) {
+    /// `steps` (positive louder) that the touch which began at `start` has just counted, sent through `press`:
+    /// at once while something `plays` (`somethingPlays`), else paced. `shell` is asked for Android's timeout as
+    /// the panel is shown; without one the default stands.
+    public func take(
+        _ steps: Int, from start: CGPoint, plays: Bool, shell: (any GuestShell)?, press: @escaping Press
+    ) {
         guard steps != 0 else { return }
         self.press = press
-        if waiting != nil, !isLate {
+        if plays {
+            sendAtOnce(steps, from: start)
+        } else if waiting != nil, !isLate {
             owed += steps
             touch = start
         } else if waiting == nil, touch == start, let lastKey, now() - lastKey < Self.panelStays {
             owed = steps
-            sendNext()
-            if owed != 0 { waiting = Task { [weak self] in await self?.sendRest() } }
+            sendOwed()
         } else {
             showPanel(for: start, steps: steps, shell: shell)
         }
@@ -99,6 +113,24 @@ public final class KeyBarSlidePacer {
     private var isLate: Bool {
         guard let waitingSince else { return false }
         return now() - waitingSince > timeout + Self.margin + Self.lateness
+    }
+
+    /// While something plays Android drops no key: nothing is waited for, and the panel needs no keys of its own.
+    /// Steps that still waited go with these.
+    private func sendAtOnce(_ steps: Int, from start: CGPoint) {
+        touch = start
+        if waitingSince != nil {
+            owed = (isLate ? 0 : owed) + steps
+            waiting?.cancel()
+            waiting = nil
+            waitingSince = nil
+            sendOwed()
+        } else if waiting != nil {
+            // Owed keys are going one by one: these follow them.
+            owed += steps
+        } else {
+            for _ in 0..<abs(steps) { key(up: steps > 0) }
+        }
     }
 
     private func showPanel(for start: CGPoint, steps: Int, shell: (any GuestShell)?) {
@@ -134,6 +166,12 @@ public final class KeyBarSlidePacer {
         waitingSince = nil
         sendNext()
         await sendRest()
+    }
+
+    /// The first owed key at once, the others after it.
+    private func sendOwed() {
+        sendNext()
+        if owed != 0 { waiting = Task { [weak self] in await self?.sendRest() } }
     }
 
     private func sendRest() async {

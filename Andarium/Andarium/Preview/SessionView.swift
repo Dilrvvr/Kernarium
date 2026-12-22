@@ -26,6 +26,9 @@ struct SessionView: View {
     /// (`KeyBarSlidePacer`): a key that finds the panel hidden only shows it, and so does every key of
     /// the half second that follows.
     private let dropsVolumeKeys = UserDefaults.standard.bool(forKey: "keyBarVolumeDrops")
+    /// `-keyBarAndroidPlays YES`: the app is told that something plays in Android (the mock's keys drop as above
+    /// all the same, so a slide shows by its level which way it sent its steps).
+    private let somethingPlays = UserDefaults.standard.bool(forKey: "keyBarAndroidPlays")
     @State private var volumeKeysDroppedUntil: ContinuousClock.Instant?
     @State private var recovery = RecoveryState()
     @State private var prepared = false
@@ -61,7 +64,8 @@ struct SessionView: View {
             volumeUp: { pressVolume(up: true) }, volumeDown: { pressVolume(up: false) },
             back: pressBack, home: pressHome,
             settings: { settings = true },
-            overview: {}
+            overview: {},
+            androidPlays: { somethingPlays }
         )
     }
 

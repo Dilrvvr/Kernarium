@@ -140,10 +140,11 @@ struct KeyBarSlidePacerTests {
             pacer = KeyBarSlidePacer(sleep: { try await time.sleep($0) }, now: { time.now })
         }
 
+        /// The pacer is told what plays as Android knows it, unless `plays` says otherwise.
         @MainActor
-        func take(_ steps: Int, from start: CGPoint) {
+        func take(_ steps: Int, from start: CGPoint, plays: Bool? = nil) {
             let android = android
-            pacer.take(steps, from: start, shell: shell) { android.key(up: $0) }
+            pacer.take(steps, from: start, plays: plays ?? android.playing, shell: shell) { android.key(up: $0) }
         }
 
         struct InVain: Error {}
@@ -307,13 +308,122 @@ struct KeyBarSlidePacerTests {
         #expect(rig.android.level == 11)
     }
 
-    @Test func whileSomethingPlaysTheTwoKeysCancel() async throws {
+    @Test func whileSomethingPlaysTheStepsGoAtOnce() async throws {
         let rig = Rig()
         rig.android.playing = true
-        rig.take(-2, from: here)
-        #expect(rig.android.level == 9)
+        var slide = KeyBarSlide()
+        for travel in [CGFloat(4), 12, 30, 46, 62, 80] {
+            rig.take(slide.steps(for: travel, from: here), from: here)
+            rig.time.move(by: .milliseconds(12))
+        }
+        // Every counted step, as it is counted: no keys of the panel's own, nothing waited for and no setting read.
+        #expect(rig.android.keys == [true, true, true, true, true])
+        #expect(rig.android.level == 14)
+        #expect(rig.pacer.waiting == nil)
+        try await rig.idle()
+        #expect(rig.time.sleeping == 0 && rig.shell.commands.isEmpty)
+        rig.take(-3, from: there)
+        #expect(rig.android.keys.suffix(3) == [false, false, false])
+        #expect(rig.android.level == 11)
+    }
+
+    @Test func somethingThatStartsToPlayWhileTheStepsWaitTakesThemAtOnce() async throws {
+        let rig = Rig()
+        rig.take(3, from: here)
+        try await rig.wait { rig.time.sleeping > 0 }
+        #expect(rig.android.keys == [true, false])
+        rig.time.move(by: .milliseconds(100))
+        rig.android.playing = true
+        rig.take(1, from: here)
+        // The first of them at once, and none of them waits out Android's timeout.
+        #expect(rig.android.level == 10)
+        for _ in 0..<3 {
+            try await rig.wait { rig.time.span == KeyBarSlidePacer.spacing }
+            try await rig.next()
+        }
+        #expect(rig.android.level == 13)
+        #expect(rig.pacer.waiting == nil)
+        // The wait that was given up sends nothing later.
+        rig.time.move(by: .seconds(1))
+        try await rig.idle()
+        #expect(rig.android.keys.count == 6)
+    }
+
+    @Test func stepsThatPlayFindBeingSentAreFollowedByTheirs() async throws {
+        let rig = Rig()
+        rig.take(3, from: here)
+        try await rig.wait { rig.time.sleeping > 0 }
+        rig.time.move(by: .milliseconds(650))
+        try await rig.wait { rig.time.sleeping > 0 }
+        rig.take(2, from: here, plays: true)
+        #expect(rig.android.level == 10)
+        for _ in 0..<4 { try await rig.next() }
+        #expect(rig.pacer.waiting == nil)
+        #expect(rig.android.level == 14)
+    }
+
+    @Test func somethingThatStopsToPlayDuringASlideLeavesThePanelUp() async throws {
+        let rig = Rig()
+        rig.android.playing = true
+        rig.take(2, from: here)
+        rig.time.move(by: .milliseconds(100))
+        rig.android.playing = false
+        rig.take(2, from: here)
+        // The keys that went showed the panel: these go at once, with none of their own.
+        #expect(rig.android.level == 12)
+        try await rig.wait { rig.time.sleeping > 0 }
+        try await rig.next()
+        #expect(rig.android.keys == [true, true, true, true])
+        #expect(rig.android.level == 13)
+    }
+
+    @Test func aSlideOfANewTouchAfterWhatPlayedStoppedShowsThePanel() async throws {
+        let rig = Rig()
+        rig.android.playing = true
+        rig.take(2, from: here)
+        rig.time.move(by: .seconds(4))
+        rig.android.playing = false
+        rig.take(2, from: there)
+        #expect(rig.android.keys.suffix(2) == [true, false])
         try await rig.pass(.seconds(1))
-        #expect(rig.android.level == 7)
+        #expect(rig.android.level == 13)
+    }
+
+    /// The host says something plays for the seconds after a player stopped, in which Android drops keys again.
+    @Test func aWrongWordOfSomethingPlayingLosesTheKeysSentAtOnce() {
+        let rig = Rig()
+        rig.take(5, from: here, plays: true)
+        #expect(rig.android.keys.count == 5)
+        #expect(rig.android.level == 9)
+    }
+
+    @Test func stepsThatAreLateStayBehindWhenSomethingPlays() async throws {
+        let rig = Rig()
+        rig.take(5, from: here)
+        try await rig.wait { rig.time.sleeping > 0 }
+        rig.time.moveWithoutWaking(by: .seconds(30))
+        rig.android.playing = true
+        rig.take(1, from: there)
+        #expect(rig.android.keys == [true, false, true])
+        // Nothing of the late steps is owed.
+        #expect(rig.pacer.waiting == nil)
+    }
+
+    @Test func somethingPlaysWhereTheOutputRunsAndIsHeardOrASessionPlays() {
+        for runs in [false, true] {
+            for silent in [false, true] {
+                for session in [false, true] {
+                    let plays = KeyBarSlidePacer.somethingPlays(
+                        outputRuns: runs, outputSilent: silent, sessionPlays: session)
+                    #expect(plays == (runs && (!silent || session)), "\(runs) \(silent) \(session)")
+                }
+            }
+        }
+        // An output that stopped is none, whatever the session says, and a silent one needs the session.
+        #expect(!KeyBarSlidePacer.somethingPlays(outputRuns: false, outputSilent: false, sessionPlays: true))
+        #expect(!KeyBarSlidePacer.somethingPlays(outputRuns: true, outputSilent: true, sessionPlays: false))
+        #expect(KeyBarSlidePacer.somethingPlays(outputRuns: true, outputSilent: true, sessionPlays: true))
+        #expect(KeyBarSlidePacer.somethingPlays(outputRuns: true, outputSilent: false, sessionPlays: false))
     }
 
     @Test(arguments: [(15, 2, 15), (0, -2, 0)])
@@ -372,7 +482,7 @@ struct KeyBarSlidePacerTests {
     @Test func withNoShellTheDefaultStands() async throws {
         let rig = Rig()
         let android = rig.android
-        rig.pacer.take(4, from: here, shell: nil) { android.key(up: $0) }
+        rig.pacer.take(4, from: here, plays: false, shell: nil) { android.key(up: $0) }
         try await rig.pass(.milliseconds(650))
         #expect(rig.android.level == 13)
     }

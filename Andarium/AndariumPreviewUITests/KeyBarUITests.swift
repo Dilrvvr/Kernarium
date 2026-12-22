@@ -378,6 +378,27 @@ final class KeyBarUITests: XCTestCase {
     }
 
     @MainActor
+    func testWhileSomethingPlaysASlidesStepsGoAsTheyAreCounted() {
+        // The app is told that something plays while the preview's Android drops keys all the same: steps that are
+        // sent as they are counted are lost, where the paced way would bring all five.
+        let app = launch(extra: [
+            "-keyBarVoiceOverFlips", "2", "-keyBarVolumeDrops", "YES", "-keyBarAndroidPlays", "YES",
+        ])
+        let volume = any("key-bar-volume", in: app)
+        XCTAssertTrue(volume.waitForExistence(timeout: 20), "no Volume key")
+        waitForLevel(volume, { $0 == 60 }, "the preview's Android starts at 9 of 15")
+        sleep(4)
+        slide(volume, from: 0.9, to: -0.5)
+        var seen: Set<Int> = []
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline {
+            if let level = panelLevel(in: app) { seen.insert(level) }
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        XCTAssertEqual(seen, [9], "the steps waited for the panel")
+    }
+
+    @MainActor
     func testWithVoiceOverASlideOnVolumeDoesNothing() {
         let app = launch()
         let volume = any("key-bar-volume", in: app)

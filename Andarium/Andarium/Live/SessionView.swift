@@ -87,7 +87,8 @@ struct SessionView: View {
             back: { runtime?.press(.back) },
             home: { runtime?.press(.home) },
             settings: { model.sessionSettingsOpen = true },
-            overview: { runtime?.press(.overview) }
+            overview: { runtime?.press(.overview) },
+            androidPlays: { runtime?.androidPlays ?? false }
         )
     }
 }
