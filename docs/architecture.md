@@ -309,11 +309,12 @@ generations on overflow or unnamed frames). x86 engines use
 The x86-only product publishes mapping changes to translated code when the
 departing frame may have a code holder. Map replacement, unmap and loss of
 execute still advance the backing stamp and retire cached address translations.
-Code histories use host pages made resident by publication. Writers of one
-history take turns and count a change after writing its record, so a reader
-never finds a counted change it cannot read. The x86 JIT runtime keeps a
-deeper history for its replay buffer, and marks changed pages for a vCPU
-that has fallen further behind than it reaches.
+Code histories use host pages made resident by publication. The x86 JIT
+runtime keeps a deeper history for its replay buffer and marks changed pages
+for a vCPU that has fallen further behind than it reaches. There the writers
+of one history take turns and count a change after writing its record, so a
+reader never finds a counted change it cannot read; other builds publish
+without waiting.
 
 ### Ahead-of-time code
 
