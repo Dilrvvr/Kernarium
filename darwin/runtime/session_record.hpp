@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include "cpu/jit_memory_status.hpp"
 #include "guest_statistics.hpp"
 #include "platform/camera_presentation.hpp"
 #include "platform/camera_still_failure.hpp"
@@ -417,6 +418,22 @@ enum class BootRamdisk : std::uint8_t {
  * into. A boot whose ramdisk was never set, and a guest that does not
  * report its boot, say none. Any thread. */
 void set_session_boot_ramdisk(BootRamdisk ramdisk) noexcept;
+
+/* Whether the state carries text that the guest or a library wrote. Off, a
+ * state holds neither the kernel's output nor the text of its panic, a panic
+ * names its thread with a fixed word, a host fault keeps only its signal and
+ * register values (checked as numbers, since the output they are read from is
+ * shared with the console), and the loader's reason for a kernel it refused
+ * is replaced by a fixed one. The state still says how the session ended. A
+ * host turns it off for a guest whose console names the programs it runs. On
+ * until it is set. Set it before each run; any thread. */
+void set_session_console_quoted(bool quoted) noexcept;
+
+/* What the host's request for the JIT ended with for the boot that begins:
+ * any status but ready says that the boot runs on gadgets instead, and why
+ * (the state's "jit-fallback" line). Ready, the default, says nothing: also a
+ * boot that did not ask for the JIT. Set it before each run; any thread. */
+void set_session_jit_fallback(uml::cpu::JitMemoryStatus status) noexcept;
 
 /* The loader's reason for a kernel that did not run ("UML ELF: ..."), kept
  * for the end of the run that refused it: the loader, which returns a bare
