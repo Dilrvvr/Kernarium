@@ -61,21 +61,25 @@ uname)
 	;;
 sudo)
 	[ "${1:-}" = -n ] && shift
+	[ $# -gt 0 ] || { echo "sudo needs a command" >&2; exit 1; }
+	command -v "$1" >/dev/null 2>&1 || { echo "sudo: $1: command not found" >&2; exit 1; }
 	exec "$@"
 	;;
 unshare)
 	[ "${1:-}" = --net ] || { echo "unshare without a new network namespace" >&2; exit 1; }
 	shift
+	[ $# -gt 0 ] || { echo "unshare needs a command" >&2; exit 1; }
+	command -v "$1" >/dev/null 2>&1 || { echo "unshare: $1: command not found" >&2; exit 1; }
 	export FAKE_OFFLINE=1
 	exec "$@"
 	;;
 mv)
-	[ "${1:-} ${2:-} ${3:-}" = "-T -n --" ] || { echo "mv must not replace" >&2; exit 1; }
+	[ "${1:-} ${2:-} ${3:-}" = "-T -n --" ] && [ $# -eq 5 ] || { echo "mv must not replace" >&2; exit 1; }
 	[ -e "$5" ] || [ -L "$5" ] || /bin/mv "$4" "$5"
 	;;
-mount) : > "$marks/${last//\//_}" ;;
-umount) /bin/rm -f "$marks/${last//\//_}" ;;
-mountpoint) [ -e "$marks/${last//\//_}" ] ;;
+mount) [ $# -gt 0 ] || { echo "mount needs a target" >&2; exit 1; }; : > "$marks/${last//\//_}" ;;
+umount) [ $# -gt 0 ] || { echo "umount needs a target" >&2; exit 1; }; /bin/rm -f "$marks/${last//\//_}" ;;
+mountpoint) [ $# -gt 0 ] || { echo "mountpoint needs a target" >&2; exit 1; }; [ -e "$marks/${last//\//_}" ] ;;
 *) echo "unexpected tool $tool" >&2; exit 1 ;;
 esac
 """
@@ -413,6 +417,46 @@ class ProducerFlowTests(ProducerCase):
         self.assertIn("refusing to replace", result.stderr)
         self.assertEqual(p.output.read_text(), "earlier")
         self.assertEqual(p.calls(), [])
+
+    def test_the_plain_fakes_refuse_malformed_calls(self) -> None:
+        fakes = self.producer.fakes
+        (self.producer.path / "from").write_text("payload")
+        (self.producer.path / "old").write_text("keep")
+        for line in (
+            "sudo",
+            "sudo -n",
+            "sudo missing-tool",
+            "unshare --net",
+            "unshare --net missing-tool",
+            "mount",
+            "umount",
+            "mountpoint",
+            "mv -n -- from old",
+            "mv -T -n -- from old extra",
+        ):
+            with self.subTest(call=line):
+                parts = line.split()
+                result = subprocess.run(
+                    [str(fakes / parts[0]), *parts[1:]],
+                    cwd=self.producer.path,
+                    capture_output=True,
+                    text=True,
+                    stdin=subprocess.DEVNULL,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode, 1, f"{line}: {result.stdout}{result.stderr}")
+        for line, expected in (("sudo -n true", 0), ("sudo -n false", 1)):
+            with self.subTest(call=line):
+                parts = line.split()
+                result = subprocess.run(
+                    [str(fakes / parts[0]), *parts[1:]],
+                    cwd=self.producer.path,
+                    capture_output=True,
+                    text=True,
+                    stdin=subprocess.DEVNULL,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode, expected, result.stderr)
 
 
 class ProducerPinTests(unittest.TestCase):

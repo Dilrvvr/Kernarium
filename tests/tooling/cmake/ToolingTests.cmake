@@ -296,6 +296,18 @@ uml_add_tooling_shards(
     TIMEOUT 90
 )
 
+# Every registered sharded test covers its discovered tests exactly once, with
+# consistent counts and consecutive indices.
+uml_add_tooling_test(
+    NAME tooling-shard-coverage
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/cmake/test_tooling_shard_coverage.py
+        --ctest ${CMAKE_CTEST_COMMAND}
+        --build-dir ${CMAKE_BINARY_DIR}
+    LABELS audit
+    TIMEOUT 120
+)
+
 # The licensing rule is by location (LICENSES/README.md): every source file
 # carries an SPDX header with an identifier allowed where it lives, none uses a
 # deprecated identifier, and LICENSE and LICENSES/ hold the text of every
