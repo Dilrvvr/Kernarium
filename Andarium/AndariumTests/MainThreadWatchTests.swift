@@ -339,6 +339,19 @@ nonisolated private enum Refusing {
             try await Task.sleep(for: .milliseconds(1))
         }
         try await memoryIsBack(blocks)
+        // By the second check while the main thread waits, a question is out that it has not heard.
+        var last: AndariumMainThreadWatch? = try watch(url, system: Refusing.system())
+        try await inFront(#require(last))
+        let checks = last?.checks ?? 0
+        for _ in 0..<500 where (last?.checks ?? 0) < checks + 2 { Thread.sleep(forTimeInterval: 0.01) }
+        last?.stop()
+        last = nil
+        for _ in 0..<500 where Refusing.blocks.load(ordering: .relaxed) > blocks + 1 {
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        Thread.sleep(forTimeInterval: 0.05)
+        #expect(Refusing.blocks.load(ordering: .relaxed) == blocks + 1, "the question holds what it answers in")
+        try await memoryIsBack(blocks)
     }
 
     @Test func aFreezeInAFullRecordTakesThePlaceOfTheOnesBefore() async throws {
@@ -481,11 +494,10 @@ nonisolated private enum Refusing {
         }
     }
 
-    /// The disk fills up in the middle of a stack.
-    @Test func aFullDiskLeavesWholeLinesAndIsTheEndOfTheRecord() async throws {
+    /// The disk fills up in the middle of a stack, at one of the two sizes in the middle of a line.
+    @Test(arguments: [333, 334]) func aFullDiskLeavesWholeLinesAndIsTheEndOfTheRecord(room: Int) async throws {
         let url = file()
         defer { try? FileManager.default.removeItem(at: url) }
-        let room = 333
         let watch = try watch(url, system: Refusing.disk(room))
         defer { watch.stop() }
         try await inFront(watch)
