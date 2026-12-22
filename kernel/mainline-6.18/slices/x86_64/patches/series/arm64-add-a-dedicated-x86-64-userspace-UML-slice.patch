@@ -14,6 +14,11 @@ through the gadget syscall adapters and construct native x86-64 signal
 and XSAVE frames. Add the slice-scoped MAP_32BIT and MAP_ABOVE4G flags
 plus low-window and above-4-GiB unmapped-area allocation.
 
+A 32-bit call gets the low half of each argument register, which keeps
+its whole value for the task, a tracer and seccomp, as on Linux x86. A
+number set with PTRACE_SET_SYSCALL_INFO is also what a seccomp rollback
+leaves in RAX.
+
 Select UML_DARWIN_MM_SHARED: the slice's tasks run under the host's
 x86-64 JIT, the one reader of the mm-shared dispatch flag.
 
@@ -23,6 +28,7 @@ adapters remain rejected.
 
 Signed-off-by: Yi Xie <imxieyi@users.noreply.github.com>
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
 ---
  arch/arm64/um/Kconfig                 |  25 +-
  arch/arm64/um/Makefile                |  19 +-
@@ -30,26 +36,26 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  arch/arm64/um/asm/mman.h              |   5 +
  arch/arm64/um/asm/processor.h         |  13 +-
  arch/arm64/um/asm/ptrace.h            |  41 +-
- arch/arm64/um/asm/syscall.h           |  40 +-
+ arch/arm64/um/asm/syscall.h           |  53 +-
  arch/arm64/um/asm/unistd.h            |  33 ++
  arch/arm64/um/asm/user.h              |  29 +-
  arch/arm64/um/mmap.c                  | 123 +++-
  arch/arm64/um/ptrace.c                | 410 ++++---------
- arch/arm64/um/shared/sysdep/ptrace.h  | 219 ++++---
+ arch/arm64/um/shared/sysdep/ptrace.h  | 214 ++++---
  arch/arm64/um/signal.c                | 628 ++++++++++++++------
  arch/arm64/um/tls.c                   |  10 +-
- arch/arm64/um/x86_64_syscalls.c       | 806 ++++++++++++++++++++++++++
+ arch/arm64/um/x86_64_syscalls.c       | 807 ++++++++++++++++++++++++++
  arch/arm64/um/x86_syscall_tables.c    |  32 +
- arch/um/include/asm/syscall-generic.h |   2 +-
+ arch/um/include/asm/syscall-generic.h |   5 +-
  arch/um/kernel/exec.c                 |   5 +
- arch/um/kernel/skas/syscall.c         |  19 +
+ arch/um/kernel/skas/syscall.c         |  37 +-
  arch/um/kernel/trap.c                 |   3 +
  arch/um/os-Darwin/skas/process.c      | 109 +++-
  fs/eventpoll.c                        |   2 +-
  fs/open.c                             |   4 +-
  include/linux/eventpoll.h             |  24 +
  include/linux/fs.h                    |   2 +
- 25 files changed, 1981 insertions(+), 792 deletions(-)
+ 25 files changed, 2006 insertions(+), 797 deletions(-)
  create mode 100644 arch/arm64/um/asm/unistd.h
  create mode 100644 arch/arm64/um/x86_64_syscalls.c
  create mode 100644 arch/arm64/um/x86_syscall_tables.c
@@ -479,10 +485,10 @@ index 68f9293d262b686cf11b2d4a006c2f894f541773..b132ad664ae559e1adf5bf0f63d65c7b
 -
  #endif
 diff --git a/arch/arm64/um/asm/syscall.h b/arch/arm64/um/asm/syscall.h
-index 87c04e32a52fbe1213d88a72d7a7edabdda3a723..4b693f9c17a44cf36913cf91ca080661b5efe504 100644
+index 87c04e32a52fbe1213d88a72d7a7edabdda3a723..b2af8482eb60021a2c51d00608176cdfcc17f870 100644
 --- a/arch/arm64/um/asm/syscall.h
 +++ b/arch/arm64/um/asm/syscall.h
-@@ -10,32 +10,32 @@ typedef asmlinkage long (*sys_call_ptr_t)(unsigned long, unsigned long,
+@@ -10,32 +10,45 @@ typedef asmlinkage long (*sys_call_ptr_t)(unsigned long, unsigned long,
  
  extern const sys_call_ptr_t sys_call_table[];
  
@@ -513,6 +519,19 @@ index 87c04e32a52fbe1213d88a72d7a7edabdda3a723..4b693f9c17a44cf36913cf91ca080661
 -#endif
 +	(UPT_X86_64_COMPAT_SYSCALL(r) ? __NR_sched_yield : 24)
 +#define UML_SYSCALL_OUT_OF_TABLE(r, nr) (-ENOSYS)
++
++/*
++ * A 32-bit call gets the low half of each argument register, as on Linux x86.
++ * The register keeps its whole value, which the task, its tracer and seccomp
++ * see.
++ */
++static inline unsigned long
++uml_syscall_arg(const struct uml_pt_regs *r, unsigned long value)
++{
++	return UPT_X86_64_COMPAT_SYSCALL(r) ? (u32)value : value;
++}
++
++#define UML_SYSCALL_ARG(r, value) uml_syscall_arg(r, value)
  
  static inline int syscall_get_arch(struct task_struct *task)
  {
@@ -1252,7 +1271,7 @@ index 2c0e09327bd05ec154dcc37b68062b4875ec0904..9b5193e03c41bc20f551bb236f9d96f7
 +	return &uml_x86_64_view;
  }
 diff --git a/arch/arm64/um/shared/sysdep/ptrace.h b/arch/arm64/um/shared/sysdep/ptrace.h
-index 962e0799006f9cd6472aef27483a0f000df068a3..4c2b1f5b3f7a4a1324ded4909d0ed190ef82a628 100644
+index 962e0799006f9cd6472aef27483a0f000df068a3..04e2fecb1c4fa74bb31a4909df942b67bf01ce20 100644
 --- a/arch/arm64/um/shared/sysdep/ptrace.h
 +++ b/arch/arm64/um/shared/sysdep/ptrace.h
 @@ -22,45 +22,25 @@
@@ -1330,7 +1349,7 @@ index 962e0799006f9cd6472aef27483a0f000df068a3..4c2b1f5b3f7a4a1324ded4909d0ed190
  	 */
  	unsigned long tpidrro;
  	/* Generic PAuth key, inherited with the task register prefix. */
-@@ -93,64 +74,128 @@ struct uml_pt_regs {
+@@ -93,64 +74,125 @@ struct uml_pt_regs {
  	unsigned long fp[];
  };
  
@@ -1441,11 +1460,6 @@ index 962e0799006f9cd6472aef27483a0f000df068a3..4c2b1f5b3f7a4a1324ded4909d0ed190
 - * AArch32 task's pc (armv8_deprecated.c): it is not one the kernel emulates
 - * here, so the task gets SIGILL; it was emulated and the pc is past it; or
 - * it raised a signal itself and left the pc at the instruction.
-- */
--#define UML_ARM64_A32_UNDEFINED 0
--#define UML_ARM64_A32_RETIRED 1
--#define UML_ARM64_A32_SIGNALLED 2
--extern int uml_arm64_aarch32_emulate(struct uml_pt_regs *regs);
 +#define UPT_SYSCALL_ARCH_NR(regs) upt_syscall_arch_nr(regs)
 +
 +static inline unsigned long *
@@ -1474,16 +1488,8 @@ index 962e0799006f9cd6472aef27483a0f000df068a3..4c2b1f5b3f7a4a1324ded4909d0ed190
 +
 +static inline void upt_save_original_syscall(struct uml_pt_regs *regs)
 +{
-+	unsigned int argument;
-+
-+	if (upt_x86_64_compat_syscall(regs)) {
-+		UPT_X86_64(regs, UML_X86_64_RAX) =
-+			(unsigned int)UPT_X86_64(regs, UML_X86_64_RAX);
-+		for (argument = 0; argument < 6; argument++)
-+			*upt_syscall_argument(regs, argument) =
-+				(unsigned int)*upt_syscall_argument(regs, argument);
-+	}
-+	regs->orig_x0 = UPT_X86_64(regs, UML_X86_64_RAX);
++	/* A 32-bit call's number is the low half of RAX, as Linux's orig_ax. */
++	regs->orig_x0 = upt_syscall_arch_nr(regs);
 +}
 +
 +#define UPT_SAVE_ORIGINAL_SYSCALL(regs) upt_save_original_syscall(regs)
@@ -1494,6 +1500,15 @@ index 962e0799006f9cd6472aef27483a0f000df068a3..4c2b1f5b3f7a4a1324ded4909d0ed190
 +}
 +
 +#define UPT_SYSCALL_ROLLBACK(regs) upt_syscall_rollback(regs)
++
++/* A number set by PTRACE_SET_SYSCALL_INFO is what a rollback leaves in RAX, as
++ * x86 Linux's syscall_set_nr() writes orig_ax.
+  */
+-#define UML_ARM64_A32_UNDEFINED 0
+-#define UML_ARM64_A32_RETIRED 1
+-#define UML_ARM64_A32_SIGNALLED 2
+-extern int uml_arm64_aarch32_emulate(struct uml_pt_regs *regs);
++#define UPT_SYSCALL_SET_ORIGINAL(regs, nr) ((regs)->orig_x0 = (long)(nr))
 +
 +#define EMPTY_UML_PT_REGS { }
 +#define UPT_SYSCALL_NR(regs) ((regs)->syscall)
@@ -2243,10 +2258,10 @@ index 067f7d4b40e61f4b91382dd604c999a96ffefd13..cfbf7f47ac4cd06b5ec5c20b664c59ff
  
 diff --git a/arch/arm64/um/x86_64_syscalls.c b/arch/arm64/um/x86_64_syscalls.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..080245ce771a548546b79b6139a60b036d418907
+index 0000000000000000000000000000000000000000..b6ca0deceb0be89d1cbc56dfc8d3a9b864510b86
 --- /dev/null
 +++ b/arch/arm64/um/x86_64_syscalls.c
-@@ -0,0 +1,806 @@
+@@ -0,0 +1,807 @@
 +// SPDX-License-Identifier: GPL-2.0
 +
 +#include <linux/errno.h>
@@ -2995,8 +3010,8 @@ index 0000000000000000000000000000000000000000..080245ce771a548546b79b6139a60b03
 +
 +long uml_x86_64_arch_prctl(struct uml_pt_regs *regs)
 +{
-+	unsigned long operation = UPT_SYSCALL_ARG1(regs);
-+	unsigned long address = UPT_SYSCALL_ARG2(regs);
++	unsigned long operation = UML_SYSCALL_ARG(regs, UPT_SYSCALL_ARG1(regs));
++	unsigned long address = UML_SYSCALL_ARG(regs, UPT_SYSCALL_ARG2(regs));
 +
 +	switch (operation) {
 +	case UML_ARCH_SET_FS:
@@ -3049,7 +3064,8 @@ index 0000000000000000000000000000000000000000..080245ce771a548546b79b6139a60b03
 +
 +	if (result)
 +		return result;
-+	name = (struct new_utsname __user *)UPT_SYSCALL_ARG1(regs);
++	name = (struct new_utsname __user *)
++		UML_SYSCALL_ARG(regs, UPT_SYSCALL_ARG1(regs));
 +	return copy_to_user(name->machine, machine, sizeof(machine)) ?
 +		-EFAULT : 0;
 +}
@@ -3092,10 +3108,20 @@ index 0000000000000000000000000000000000000000..eee25b1ba9e6fc18f88a0f1312f76d25
 +#undef __SYSCALL
 +#undef __SYSCALL_NORETURN
 diff --git a/arch/um/include/asm/syscall-generic.h b/arch/um/include/asm/syscall-generic.h
-index bdc58cc1bded808980bea44f8f0eec6619cf5d4f..bfbb6178818d74edd57d3a4c11349182a52fb20e 100644
+index bdc58cc1bded808980bea44f8f0eec6619cf5d4f..c00107535dac3379a4abdf00f12f111d102a74bf 100644
 --- a/arch/um/include/asm/syscall-generic.h
 +++ b/arch/um/include/asm/syscall-generic.h
-@@ -71,7 +71,7 @@ static inline void syscall_get_arguments(struct task_struct *task,
+@@ -38,6 +38,9 @@ static inline int syscall_get_nr(struct task_struct *task, struct pt_regs *regs)
+ static inline void syscall_set_nr(struct task_struct *task, struct pt_regs *regs, int nr)
+ {
+ 	PT_REGS_SYSCALL_NR(regs) = nr;
++#ifdef UPT_SYSCALL_SET_ORIGINAL
++	UPT_SYSCALL_SET_ORIGINAL(&regs->regs, nr);
++#endif
+ }
+ 
+ static inline void syscall_rollback(struct task_struct *task,
+@@ -71,7 +74,7 @@ static inline void syscall_get_arguments(struct task_struct *task,
  					 struct pt_regs *regs,
  					 unsigned long *args)
  {
@@ -3122,10 +3148,31 @@ index a8358f6c2dd8c635b2dde04aa2be1a2cf03a508b..fff132a5e0c76dcba8ee67229f0c047a
  	       sizeof(current_pt_regs()->regs.compat_tls));
  	current_pt_regs()->regs.tpidrro = 0;
 diff --git a/arch/um/kernel/skas/syscall.c b/arch/um/kernel/skas/syscall.c
-index f6e3d7280fd6476bd4f9c4f6c97652ca8b058fad..a3f6798dfc469e038e4f01fa301a3159371106bb 100644
+index f6e3d7280fd6476bd4f9c4f6c97652ca8b058fad..1d6fae652eac7ea62935479e644194ab229833c8 100644
 --- a/arch/um/kernel/skas/syscall.c
 +++ b/arch/um/kernel/skas/syscall.c
-@@ -65,6 +65,7 @@ void handle_syscall(struct uml_pt_regs *r)
+@@ -26,6 +26,9 @@
+  * Each takes the task's struct uml_pt_regs.
+  *
+  * The number itself comes from UPT_SYSCALL_ARCH_NR().
++ *
++ * A port whose calls do not all take whole argument registers also defines
++ * UML_SYSCALL_ARG(r, value): what the call gets of an argument register.
+  */
+ #ifndef UML_SYSCALL_TABLE
+ #define UML_SYSCALL_TABLE(r) sys_call_table
+@@ -34,6 +37,10 @@
+ #define UML_SYSCALL_OUT_OF_TABLE(r, nr) (-ENOSYS)
+ #endif
+ 
++#ifndef UML_SYSCALL_ARG
++#define UML_SYSCALL_ARG(r, value) ((void)(r), (value))
++#endif
++
+ #ifndef UPT_SYSCALL_ARCH_NR
+ #define UPT_SYSCALL_ARCH_NR(regs) PT_SYSCALL_NR((regs)->gp)
+ #endif
+@@ -65,6 +72,7 @@ void handle_syscall(struct uml_pt_regs *r)
  {
  	struct pt_regs *regs = container_of(r, struct pt_regs, regs);
  	int syscall;
@@ -3133,7 +3180,7 @@ index f6e3d7280fd6476bd4f9c4f6c97652ca8b058fad..a3f6798dfc469e038e4f01fa301a3159
  
  	/* Initialize the syscall number and default return value. */
  	UPT_SYSCALL_NR(r) = UPT_SYSCALL_ARCH_NR(r);
-@@ -79,6 +80,21 @@ void handle_syscall(struct uml_pt_regs *r)
+@@ -79,6 +87,21 @@ void handle_syscall(struct uml_pt_regs *r)
  		goto out;
  
  	syscall = UPT_SYSCALL_NR(r);
@@ -3155,12 +3202,23 @@ index f6e3d7280fd6476bd4f9c4f6c97652ca8b058fad..a3f6798dfc469e038e4f01fa301a3159
  
  	/*
  	 * If no time passes, then sched_yield may not actually yield, causing
-@@ -104,6 +120,9 @@ void handle_syscall(struct uml_pt_regs *r)
- 					UPT_SYSCALL_ARG4(&regs->regs),
- 					UPT_SYSCALL_ARG5(&regs->regs),
- 					UPT_SYSCALL_ARG6(&regs->regs));
-+		if ((!compat && UPT_SYSCALL_NR(r) == 63) ||
-+		    (compat && UPT_SYSCALL_NR(r) == 122))
+@@ -98,12 +121,14 @@ void handle_syscall(struct uml_pt_regs *r)
+ 		unsigned long ret;
+ 		const sys_call_ptr_t *table = UML_SYSCALL_TABLE(r);
+ 
+-		ret = (*table[syscall])(UPT_SYSCALL_ARG1(&regs->regs),
+-					UPT_SYSCALL_ARG2(&regs->regs),
+-					UPT_SYSCALL_ARG3(&regs->regs),
+-					UPT_SYSCALL_ARG4(&regs->regs),
+-					UPT_SYSCALL_ARG5(&regs->regs),
+-					UPT_SYSCALL_ARG6(&regs->regs));
++		ret = (*table[syscall])(UML_SYSCALL_ARG(r, UPT_SYSCALL_ARG1(r)),
++					UML_SYSCALL_ARG(r, UPT_SYSCALL_ARG2(r)),
++					UML_SYSCALL_ARG(r, UPT_SYSCALL_ARG3(r)),
++					UML_SYSCALL_ARG(r, UPT_SYSCALL_ARG4(r)),
++					UML_SYSCALL_ARG(r, UPT_SYSCALL_ARG5(r)),
++					UML_SYSCALL_ARG(r, UPT_SYSCALL_ARG6(r)));
++		if ((!compat && syscall == 63) || (compat && syscall == 122))
 +			ret = uml_x86_64_fixup_uname(r, ret);
  
  		PT_REGS_SET_SYSCALL_RETURN(regs, ret);
