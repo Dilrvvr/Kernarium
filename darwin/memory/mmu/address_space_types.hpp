@@ -89,6 +89,17 @@ public:
 	void lock_writers() noexcept { os_unfair_lock_lock(&writers_); }
 	void unlock_writers() noexcept { os_unfair_lock_unlock(&writers_); }
 
+	/* From here on the history tells no reader what changed: each one the
+	 * count has moved past retires everything. Before the count moves. */
+	void lose_history() noexcept
+	{
+		history_lost_.store(true, std::memory_order_release);
+	}
+	[[nodiscard]] bool history_lost() const noexcept
+	{
+		return history_lost_.load(std::memory_order_acquire);
+	}
+
 	/* Commit object lifetimes only in the Apple host page being written,
 	 * which the writer of the moment does. A reader finds no record in a
 	 * page that no writer has reached. */
@@ -123,7 +134,7 @@ public:
 	 * of every change it counts; a later one only marks more. */
 	[[nodiscard]] bool marks_answer(std::uint64_t sequence) const noexcept
 	{
-		return page_marks != 0 && sequence >= marks_floor &&
+		return page_marks != 0 && sequence >= marks_floor && !history_lost() &&
 			all_marked_.load(std::memory_order_relaxed) <= sequence;
 	}
 
@@ -198,7 +209,11 @@ private:
 	os_unfair_lock writers_ = OS_UNFAIR_LOCK_INIT;
 	/* The sequence of the last change that could have touched any page. */
 	std::atomic_uint64_t all_marked_{};
+	std::atomic_bool history_lost_{};
 };
+
+/* Set while this thread publishes a code change. */
+inline thread_local bool publishing_code_change{};
 
 struct GenerationState final {
 #if DARWIN_UML_X86_64_GUEST
@@ -293,7 +308,7 @@ static_assert((CodeChangeRing::capacity & (CodeChangeRing::capacity - 1U)) == 0,
  * move the count, past all of its sequences at once, and give the turn up.
  *
  * A reader reads the count with acquire order and then the records up to it.
- * The store of the count releases this writer's records, and the turn's
+ * The move of the count releases this writer's records, and the turn's
  * release and acquire put those of every earlier writer before them, so each
  * sequence the reader saw counted has a sealed record: no reader takes a
  * change still being written for one the history has lost. A publication that
@@ -307,9 +322,13 @@ static_assert((CodeChangeRing::capacity & (CodeChangeRing::capacity - 1U)) == 0,
  * sequence itself. A sequence published without a record keeps another
  * stamp, which sends its readers to the page marks or to retiring everything.
  *
- * No writer can be re-entered. The kernel does not preempt its own code, and
- * nothing it runs in an interrupt publishes a change (its interrupts can land
- * on a writer's thread), so a thread never asks for a turn it holds. */
+ * Nothing asks for a turn it holds: the kernel does not preempt its own code,
+ * and nothing it runs in an interrupt, which can land on a writer's thread,
+ * publishes a change. That is a rule of another code base, and the lock ends
+ * the process that breaks it, so a publication that finds its thread already
+ * publishing takes no turn: it writes nothing, loses the history and counts
+ * its changes. The count only ever moves by additions, so a writer whose turn
+ * it interrupted cannot move it back. */
 inline constexpr std::uint64_t code_change_claimed = ~std::uint64_t{0};
 
 /* Claim, fill and seal are the steps of one record, in that order, by the
@@ -343,49 +362,68 @@ class CodeChangePublication final {
 public:
 	CodeChangePublication(
 		std::atomic_uint64_t &changes, CodeChangeRing &ring) noexcept
-		: changes_{changes}, ring_{ring}
+		: changes_{changes}, ring_{ring}, within_{publishing_code_change}
 	{
+		if (within_)
+			return;
+		publishing_code_change = true;
+		/* A handler on this thread sees the flag before the turn is taken. */
+		std::atomic_signal_fence(std::memory_order_seq_cst);
 		ring_.lock_writers();
-		/* Only the writer with the turn moves the count. */
+		/* Only the writer with the turn writes records. */
 		last_ = changes_.load(std::memory_order_relaxed);
 	}
 
 	~CodeChangePublication()
 	{
-		changes_.store(last_, std::memory_order_release);
+		if (within_)
+			ring_.lose_history();
+		changes_.fetch_add(added_, std::memory_order_release);
+		if (within_)
+			return;
 		ring_.unlock_writers();
+		std::atomic_signal_fence(std::memory_order_seq_cst);
+		publishing_code_change = false;
 	}
 
 	CodeChangePublication(const CodeChangePublication &) = delete;
 	CodeChangePublication &operator=(const CodeChangePublication &) = delete;
 
-	/* The sequence the next change takes. */
+	/* The sequence the next change takes, of a writer with the turn. */
 	[[nodiscard]] std::uint64_t next_sequence() const noexcept
 	{
-		return last_ + 1;
+		return last_ + added_ + 1;
 	}
 
 	/* One change, with the record its readers replay. */
 	void add(const CodeChangeRange &range) noexcept
 	{
-		++last_;
-		claim_code_change(ring_, last_);
-		fill_code_change(ring_, last_, range);
-		seal_code_change(ring_, last_);
-		ring_.mark(range.address, range.length, last_);
+		const auto sequence = next_sequence();
+		++added_;
+		if (within_)
+			return;
+		claim_code_change(ring_, sequence);
+		fill_code_change(ring_, sequence, range);
+		seal_code_change(ring_, sequence);
+		ring_.mark(range.address, range.length, sequence);
 	}
 
 	/* One change with no record, only its pages marked: a batch too wide
 	 * to replay. */
 	void add_unrecorded(const CodeChangeRange &range) noexcept
 	{
-		ring_.mark(range.address, range.length, ++last_);
+		const auto sequence = next_sequence();
+		++added_;
+		if (!within_)
+			ring_.mark(range.address, range.length, sequence);
 	}
 
 private:
 	std::atomic_uint64_t &changes_;
 	CodeChangeRing &ring_;
+	const bool within_;
 	std::uint64_t last_{};
+	std::uint64_t added_{};
 };
 
 inline void publish_code_changes(std::atomic_uint64_t &changes,
@@ -446,7 +484,7 @@ inline void publish_code_change(GenerationState &state,
 	if (sequence >= current)
 		return 0;
 	if (current - sequence > capacity ||
-	    current - sequence > CodeChangeRing::capacity)
+	    current - sequence > CodeChangeRing::capacity || ring.history_lost())
 		return -1;
 	std::size_t count = 0;
 	for (auto wanted = sequence + 1; wanted <= current; ++wanted) {

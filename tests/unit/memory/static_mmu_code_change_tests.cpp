@@ -1487,6 +1487,52 @@ void test_page_marks_never_lose_a_change()
 }
 #endif
 
+/* A publication on a thread that is already publishing cannot wait for its
+ * own turn: it counts its change without one, and from then on the ring tells
+ * no reader what changed. */
+void test_a_publication_within_a_publication_loses_the_history()
+{
+	std::atomic_uint64_t changes{1};
+	auto ring = std::make_unique<uml::memory::CodeChangeRing>();
+	const uml::memory::CodeChangeRange first{0x1000'0000, page};
+	const uml::memory::CodeChangeRange inner{0x2000'0000, page};
+	std::array<uml::memory::CodeChangeRange, 8> told{};
+	const auto since = [&](std::uint64_t sequence) {
+		return uml::memory::code_changes_since(changes, *ring, sequence,
+			told.data(), told.size(), nullptr);
+	};
+	{
+		uml::memory::CodeChangePublication publication{changes, *ring};
+		publication.add(first);
+		/* As a handler on this thread would, on the same ring. */
+		uml::memory::publish_code_changes(changes, *ring, {&inner, 1});
+		require(changes.load() == 2);
+		require(since(1) == -1, "a reader was told ranges past a lost one");
+		publication.add(first);
+	}
+	/* The interrupted turn's changes are counted after it, not instead. */
+	require(changes.load() == 4);
+	for (std::uint64_t seen = 1; seen < 4; ++seen)
+		require(since(seen) == -1);
+	require(since(4) == 0);
+	/* The thread takes the turn again, and the history stays lost. */
+	require(!uml::memory::publishing_code_change);
+	uml::memory::publish_code_changes(changes, *ring, {&first, 1});
+	require(changes.load() == 5 && since(4) == -1);
+	/* The turn was given up: another thread gets it. */
+	std::thread{[&] {
+		uml::memory::publish_code_changes(changes, *ring, {&first, 1});
+	}}.join();
+	require(changes.load() == 6);
+#if DARWIN_UML_X86_64_GUEST
+	std::uint8_t changed{};
+	const std::uint64_t asked = first.address;
+	require(uml::memory::code_pages_changed_since(changes, *ring,
+		uml::memory::CodeChangeRing::capacity, &asked, 1, &changed) == -1,
+		"marks answered for a history that was lost");
+#endif
+}
+
 /* Publications are read back in order across the end of the ring, and a
  * record never written is claimed from its zero. */
 void test_publications_are_read_back_across_the_ring()
@@ -1645,6 +1691,7 @@ int main()
 	test_an_unrecorded_change_is_marked();
 	test_page_marks_never_lose_a_change();
 #endif
+	test_a_publication_within_a_publication_loses_the_history();
 	test_publications_are_read_back_across_the_ring();
 	test_a_batch_wider_than_the_ring_keeps_its_last_lap();
 	test_publishers_and_a_reader_lapping_the_ring_accept_only_sealed_pairs();
