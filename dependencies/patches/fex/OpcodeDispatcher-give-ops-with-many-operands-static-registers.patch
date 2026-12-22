@@ -4,46 +4,24 @@ Date: Wed, 23 Dec 2026 01:06:46 +0900
 Subject: [PATCH] OpcodeDispatcher: give ops with many operands static
  registers
 
-CPUID, CMPXCHG8B and CMPXCHG16B, and a repeated MOVS or STOS make an IR
-op with five to seven GPR operands. Write the cached guest registers back
-first when embedded, so that the operands holding guest registers are the
-static registers themselves and take none of the allocator's.
+CMPXCHG8B and CMPXCHG16B make an IR op with five to seven GPR operands.
+Write the cached guest registers back first when embedded, so that the
+operands holding guest registers are the static registers themselves and
+take none of the allocator's. CPUID and a repeated MOVS or STOS need
+nothing: embedded code drops its static registers at every instruction,
+so theirs are static already.
 
-Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+Co-Authored-By: Claude Code <noreply@anthropic.com>
 ---
- FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp | 4 ++++
+ FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp | 1 +
  FEXCore/Source/Interface/Core/OpcodeDispatcher.h   | 9 +++++++++
- 2 files changed, 13 insertions(+)
+ 2 files changed, 10 insertions(+)
 
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index c85e95b0550024a35425e37a75b01254df5b7bf0..906b3e1683bb250e464bc2924dd18e9a1317a813 100644
+index c85e95b0550024a35425e37a75b01254df5b7bf0..a9b56c28e40e1d7ad6b947889535088ef5f68770 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-@@ -1568,6 +1568,7 @@ void OpDispatchBuilder::MOVOffsetOp(OpcodeArgs) {
- }
- 
- void OpDispatchBuilder::CPUIDOp(OpcodeArgs) {
-+  EmbedderStaticOperands();
-   Ref Src = LoadGPRRegister(X86State::REG_RAX);
-   Ref Leaf = LoadGPRRegister(X86State::REG_RCX);
- 
-@@ -3643,6 +3644,7 @@ void OpDispatchBuilder::STOSOp(OpcodeArgs) {
-     // FEX doesn't support partial faulting REP instructions.
-     // Converting this to a `MemSet` IR op optimizes this quite significantly in our codegen.
-     // If FEX is to gain support for faulting REP instructions, then this implementation needs to change significantly.
-+    EmbedderStaticOperands();
-     Ref Src = LoadGPRRegister(X86State::REG_RAX, Size);
-     Ref Dest = LoadGPRRegister(X86State::REG_RDI);
- 
-@@ -3668,6 +3670,7 @@ void OpDispatchBuilder::MOVSOp(OpcodeArgs) {
-   const auto Size = OpSizeFromSrc(Op);
- 
-   if (Op->Flags & (FEXCore::X86Tables::DecodeFlags::FLAG_REP_PREFIX | FEXCore::X86Tables::DecodeFlags::FLAG_REPNE_PREFIX)) {
-+    EmbedderStaticOperands();
-     auto SrcAddr = LoadGPRRegister(X86State::REG_RSI);
-     auto DstAddr = LoadGPRRegister(X86State::REG_RDI);
-     auto Counter = LoadGPRRegister(X86State::REG_RCX);
-@@ -4541,6 +4544,7 @@ void OpDispatchBuilder::CMPXCHGPairOp(OpcodeArgs) {
+@@ -4541,6 +4541,7 @@ void OpDispatchBuilder::CMPXCHGPairOp(OpcodeArgs) {
  
    // Load the full 64-bit registers, all the users ignore the upper 32-bits for
    // 32-bit only cmpxchg. This saves some zero extension.

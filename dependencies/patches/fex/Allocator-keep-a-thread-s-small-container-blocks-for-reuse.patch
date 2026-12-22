@@ -11,7 +11,10 @@ the calling thread and gives them back to it. A thread keeps at most
 about 60 KiB, and frees the lists when it ends. Other allocations are as
 before.
 
-Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+With ENABLE_FEX_ALLOCATOR the lists sit in front of rpmalloc's own
+thread cache; only a build without it was measured.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
 ---
  FEXCore/Source/Utils/AllocatorHooks.cpp       | 65 +++++++++++++++++++
  .../include/FEXCore/Utils/AllocatorHooks.h    |  5 ++

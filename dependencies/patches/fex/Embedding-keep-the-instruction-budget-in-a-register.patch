@@ -5,20 +5,24 @@ Subject: [PATCH] Embedding: keep the instruction budget in a register
 
 Each block entry loaded, decremented and stored the budget. Keep it in
 x24, which leaves the allocator five GPRs for 64-bit code and thirteen
-for 32-bit code. The state spill stores it and the fill loads it, so every
-call into the host sees it and the string helper's charge is picked up.
-An exit that refuses a block gives back what the entry took.
+for 32-bit code. The state spill stores it and the fill loads it, so
+every call into the host sees it and the string helper's charge is
+picked up. An exit that refuses a block gives back what the entry took.
 
-Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+The widest op of 64-bit code needs four allocated GPRs, so taking
+another register from the allocator needs those ops looked at again.
+ARM64EC keeps AF in x24 and never embeds.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
 ---
- .../Core/ArchHelpers/Arm64Emitter.cpp         | 30 +++++++++++++++++++
- .../Interface/Core/ArchHelpers/Arm64Emitter.h |  5 ++++
- .../Interface/Core/JIT/EmbedderMemory.cpp     | 20 +++++++------
+ .../Core/ArchHelpers/Arm64Emitter.cpp         | 34 +++++++++++++++++++
+ .../Interface/Core/ArchHelpers/Arm64Emitter.h |  5 +++
+ .../Interface/Core/JIT/EmbedderMemory.cpp     | 20 ++++++-----
  FEXCore/Source/Interface/Core/JIT/JITClass.h  |  2 ++
- 4 files changed, 48 insertions(+), 9 deletions(-)
+ 4 files changed, 52 insertions(+), 9 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp b/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp
-index cccdd3ab238d28babb07fbd2060dd75924939e15..21b503c376fda04f5563c9a26146831bc05826f9 100644
+index cccdd3ab238d28babb07fbd2060dd75924939e15..2ab733e008a71fce0add3d84b002f9c6f0d4911b 100644
 --- a/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp
 +++ b/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp
 @@ -79,12 +79,20 @@ namespace x64 {
@@ -72,23 +76,27 @@ index cccdd3ab238d28babb07fbd2060dd75924939e15..21b503c376fda04f5563c9a26146831b
  }
  
  FEXCore::X86State::X86Reg Arm64Emitter::GetX86RegRelationToARMReg(ARMEmitter::Register Reg) {
-@@ -729,6 +753,9 @@ void Arm64Emitter::SpillStaticRegs(ARMEmitter::Register TmpReg, SpillStaticRegOp
+@@ -729,6 +753,11 @@ void Arm64Emitter::SpillStaticRegs(ARMEmitter::Register TmpReg, SpillStaticRegOp
    Options.GPRSpillMask &= ~PFAFSpillMask;
  
    str(REG_CALLRET_SP, STATE.R(), offsetof(FEXCore::Core::CpuStateFrame, State.callret_sp));
++#ifndef ARCHITECTURE_arm64ec
 +  if (EmitterCTX->Embedded) {
 +    str(REG_EMBEDDER_BUDGET, STATE.R(), offsetof(FEXCore::Core::CpuStateFrame, Embedder.Budget));
 +  }
++#endif
  
    for (size_t i = 0; i < StaticRegisters.size(); i += 2) {
      auto Reg1 = StaticRegisters[i];
-@@ -826,6 +853,9 @@ void Arm64Emitter::FillStaticRegs(FillStaticRegOptions Options) {
+@@ -826,6 +855,11 @@ void Arm64Emitter::FillStaticRegs(FillStaticRegOptions Options) {
  #endif
  
    ldr(REG_CALLRET_SP, STATE.R(), offsetof(FEXCore::Core::CpuStateFrame, State.callret_sp));
++#ifndef ARCHITECTURE_arm64ec
 +  if (EmitterCTX->Embedded) {
 +    ldr(REG_EMBEDDER_BUDGET, STATE.R(), offsetof(FEXCore::Core::CpuStateFrame, Embedder.Budget));
 +  }
++#endif
  
    if (Options.NZCV) {
      // Regardless of what GPRs/FPRs we're filling, we need to fill NZCV since it

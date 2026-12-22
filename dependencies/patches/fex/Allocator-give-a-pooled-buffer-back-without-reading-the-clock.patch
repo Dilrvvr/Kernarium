@@ -6,13 +6,16 @@ Subject: [PATCH] Allocator: give a pooled buffer back without reading the
 
 Every translation gives back and reclaims the decoder, IR and code
 buffers, and each of those read the steady clock two or three times. The
-disown now only marks the buffer used, and the pool dates the mark when it
-next looks for buffers to take back. A buffer is taken back after it has
-been idle for the same duration, measured from the look that last saw it
-used. The retirement period of the client wrapper reads the clock once in
-64 uses.
+disown now only marks the buffer used, and the pool dates the mark when
+it next looks for buffers to take back. A buffer is taken back after it
+has been idle for the same duration, measured from the look that last
+saw it used. The retirement period of the client wrapper reads the clock
+once in 64 uses.
 
-Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+A buffer is therefore taken back up to one look later than before, and
+threads that compile at once may hold a second one for that long.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
 ---
  .../FEXCore/Utils/ThreadPoolAllocator.h       | 22 +++++++++++++++----
  1 file changed, 18 insertions(+), 4 deletions(-)

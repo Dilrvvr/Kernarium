@@ -11,14 +11,43 @@ it as an argument. The address comes from the PC: ADR where it reaches,
 else the ADR's own address less the distance, never the long ADR, which
 is relative to the page of the buffer the unit is written in.
 
-Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+The stored address is cleared when the dispatcher returns and with the
+code cache, so that no query reads it for a unit that is gone.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
 ---
+ FEXCore/Source/Interface/Core/Core.cpp        |  6 +++
  .../Interface/Core/JIT/EmbedderMemory.cpp     | 38 +++++++++++++++++--
  FEXCore/Source/Interface/Core/JIT/JIT.cpp     | 10 +++--
  FEXCore/Source/Interface/Core/JIT/JITClass.h  |  6 ++-
  .../Source/Interface/Core/JIT/MemoryOps.cpp   |  1 +
- 4 files changed, 47 insertions(+), 8 deletions(-)
+ FEXCore/include/FEXCore/Core/Context.h        |  5 +++
+ 6 files changed, 58 insertions(+), 8 deletions(-)
 
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index 8ae662b12893b611ebdb2631bf4bcf841f969fcd..3dcd27502fe75e5ce425bb68ba3578983131fd8c 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -400,6 +400,8 @@ void ContextImpl::ExecuteEmbedded(FEXCore::Core::InternalThreadState* Thread, bo
+   EmbedderSingleInstFPMode = SingleInstFPMode;
+   Dispatcher->ExecuteDispatch(Thread->CurrentFrame, SingleInst);
+   EmbedderSingleInstFPMode = 0;
++  // No unit runs now, and the one the frame names may be gone by the next query.
++  Thread->CurrentFrame->State.InlineJITBlockHeader = 0;
+ }
+ 
+ void ContextImpl::ExecuteThread(FEXCore::Core::InternalThreadState* Thread) {
+@@ -557,6 +559,10 @@ void ContextImpl::ClearCodeCache(FEXCore::Core::InternalThreadState* Thread, boo
+     // that tracks which pages hold code has dropped that page with the code.
+     Thread->FrontendDecoder->ResetExecutableRangeCache();
+   }
++  // The unit the frame names is dropped with the rest.
++  if (Embedded) {
++    Thread->CurrentFrame->State.InlineJITBlockHeader = 0;
++  }
+   Allocator::VirtualDontNeed(Thread->CallRetStackBase, FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE);
+ }
+ 
 diff --git a/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp b/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
 index 56ef370d47176629d08aad20207ba4a4a4200f68..0af5ea4d073b40fd50fcc01f7de343bf5dfe333f 100644
 --- a/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
@@ -153,3 +182,19 @@ index 1c77486411d15c5c5149c8e05da068d5fcfd8527..02978af18db365131758ec477706ba9a
  
    // As the TLB-miss path: the state spill keeps only the low halves of the
    // PF and AF registers, which may hold any value inside an op.
+diff --git a/FEXCore/include/FEXCore/Core/Context.h b/FEXCore/include/FEXCore/Core/Context.h
+index bd50786dcd1f52867f7b394ca8d9f195ef36bf52..600739672b6bb1f705f7d2b87e47dacfcc79ce12 100644
+--- a/FEXCore/include/FEXCore/Core/Context.h
++++ b/FEXCore/include/FEXCore/Core/Context.h
+@@ -130,6 +130,11 @@ public:
+    * @param SingleInst compiles the first block as one instruction, uncached
+    * @param SingleInstFPMode the Core::EMBEDDER_FP_MODE_* bits that one
+    * instruction is translated for, or zero for the context's own
++   *
++   * An embedded unit names itself only on its way into the host, so
++   * IsAddressInCurrentBlock, IsCurrentBlockSingleInst, GetGuestBlockEntry and
++   * RestoreRIPFromHostPC answer about it only from a call that it made. No unit
++   * is named once this returns.
+    */
+   FEX_DEFAULT_VISIBILITY virtual void ExecuteEmbedded(FEXCore::Core::InternalThreadState* Thread, bool SingleInst,
+                                                       uint32_t SingleInstFPMode) = 0;
