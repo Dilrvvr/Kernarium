@@ -226,6 +226,12 @@ Lx86_fill_done\@:
 	.endif
 .endm
 
+.macro string_store_count_16 scratch
+	ldr \scratch, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 1 * 8)]
+	bfi \scratch, x24, #0, #16
+	str \scratch, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 1 * 8)]
+.endm
+
 /* A compare leaves its operands in x11 and x12 and their difference in x13,
  * and in w19 whether they were equal, for the repeat condition. RFLAGS takes
  * them only when the instruction finishes (`Lx86_string_finish`): x86 keeps
@@ -320,9 +326,17 @@ Lx86_string_store_count_64\@:
 	str x24, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 1 * 8)]
 	b Lx86_string_count_stored\@
 Lx86_string_store_count_16\@:
-	ldr x8, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 1 * 8)]
-	bfi x8, x24, #0, #16
-	str x8, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 1 * 8)]
+	/* A compare and a scan keep their repeat prefix in x8 for the
+	 * condition below. */
+	.ifc \operation,compare
+	string_store_count_16 x9
+	.else
+	.ifc \operation,scan
+	string_store_count_16 x9
+	.else
+	string_store_count_16 x8
+	.endif
+	.endif
 Lx86_string_count_stored\@:
 	cbz x24, Lx86_string_finish\@
 	.ifc \operation,compare
@@ -604,6 +618,7 @@ string_family scan
 .purgem string_width
 .purgem string_gadget
 .purgem string_compare_flags
+.purgem string_store_count_16
 .purgem string_update_pointer
 .purgem string_store
 .purgem string_load

@@ -1485,8 +1485,9 @@ private:
 				vector_general_protection : result.vector;
 			return 1;
 		}
-		if (result.instruction_budget_exhausted)
-			break;
+		/* The limit is the loop's: an instruction the engine runs on its
+		 * own, as after a segment check, reports its budget of one as
+		 * spent. */
 	}
 #endif
 	print_result("instruction_limit", retired, cpu.rip,

@@ -74,6 +74,7 @@ extend-exclude = [
     "tools/rootfs/steam-x86_64/licences.py",
     "tools/rootfs/steam-x86_64/omitted.py",
     "tools/rootfs/steam-x86_64/overlay/**",
+    "tools/rootfs/steam-x86_64/package_files.py",
     "tools/rootfs/steam-x86_64/packages/**",
     "tools/rootfs/steam-x86_64/prepare-inputs.py",
     "tools/rootfs/steam-x86_64/provenance.py",

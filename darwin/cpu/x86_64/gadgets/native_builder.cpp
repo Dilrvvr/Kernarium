@@ -31,12 +31,20 @@ using NativeEntry = void (*)();
 /* A direct CALL's opcode and 32-bit displacement. */
 constexpr unsigned direct_call_length = 5;
 
+/* A 16-bit near branch (decoder.cpp). */
+[[nodiscard]] constexpr bool near_branch_16(
+	const Instruction &instruction) noexcept
+{
+	return instruction.destination.width == OperandWidth::word;
+}
+
 [[nodiscard]] constexpr std::uint64_t relative_target(
 	const Gadget &gadget, ExecutionMode mode) noexcept
 {
-	return normalize_instruction_pointer(mode,
+	const auto target = normalize_instruction_pointer(mode,
 		next_instruction_pointer(gadget, mode) +
 		gadget.instruction.source.immediate);
+	return near_branch_16(gadget.instruction) ? target & 0xffffU : target;
 }
 
 [[nodiscard]] std::uintptr_t entry_address(NativeEntry entry) noexcept
@@ -73,6 +81,8 @@ public:
 	}
 
 	void push_back(std::uintptr_t word) { words_->push_back(word); }
+
+	[[nodiscard]] ExecutionMode mode() const noexcept { return mode_; }
 
 	/* Whether the stream is a block's own, from which the runtime recovers
 	 * an instruction by a stream word it left with. */
@@ -630,6 +640,56 @@ UML_X86_DEFINE_LOCKED_BIT_OPERATION_SELECTOR(btc)
 	case Operation::bit_complement: return select_btc(width, form);
 	default: return 0;
 	}
+}
+
+/* Whether the address size is narrower than the mode's own: 16-bit
+ * addressing in compatibility mode, 32-bit addressing in long mode. An
+ * operand in two parts then wraps between them, short of the mode's linear
+ * address space. */
+[[nodiscard]] bool narrowed_address(
+	const StreamWords &stream, const MemoryOperand &memory) noexcept
+{
+	return memory.address_16 || (memory.address_32 &&
+		stream.mode() == ExecutionMode::long64);
+}
+
+/* Where a register bit offset's operand unit has to join the address inside
+ * address generation, which only the `_unit` forms do (bits.inc): under a
+ * narrower address size than the mode's, and through FS or GS in
+ * compatibility mode, whose limit that generation checks. The forms without
+ * either prefix add the unit after it. */
+[[nodiscard]] bool bit_unit_joins_address(
+	const StreamWords &stream, const MemoryOperand &memory) noexcept
+{
+	return narrowed_address(stream, memory) ||
+		(stream.mode() == ExecutionMode::compat32 &&
+			memory.segment != Segment::none);
+}
+
+[[nodiscard]] std::uintptr_t unit_bit_entry(Operation operation,
+	OperandWidth width, bool locked) noexcept
+{
+#define UML_X86_UNIT_BIT(name, suffix) \
+	(width == OperandWidth::word ? entry_address( \
+		 native::uml_x86_64_gadget_##name##_16_mr##suffix##_unit) : \
+	 width == OperandWidth::dword ? entry_address( \
+		 native::uml_x86_64_gadget_##name##_32_mr##suffix##_unit) : \
+	 width == OperandWidth::qword ? entry_address( \
+		 native::uml_x86_64_gadget_##name##_64_mr##suffix##_unit) : 0)
+	switch (operation) {
+	case Operation::bit_test: return UML_X86_UNIT_BIT(bt, );
+	case Operation::bit_set:
+		return locked ? UML_X86_UNIT_BIT(bts, _locked) :
+			UML_X86_UNIT_BIT(bts, );
+	case Operation::bit_reset:
+		return locked ? UML_X86_UNIT_BIT(btr, _locked) :
+			UML_X86_UNIT_BIT(btr, );
+	case Operation::bit_complement:
+		return locked ? UML_X86_UNIT_BIT(btc, _locked) :
+			UML_X86_UNIT_BIT(btc, );
+	default: return 0;
+	}
+#undef UML_X86_UNIT_BIT
 }
 
 #define UML_X86_DEFINE_BIT_COUNT_SELECTOR(operation) \
@@ -1372,10 +1432,14 @@ template<typename Entry>
 			ShiftForm::memory_register) :
 		(immediate ? ShiftForm::register_immediate :
 			ShiftForm::register_register);
-	const auto entry = bit_operation_entry(instruction.operation,
+	auto entry = bit_operation_entry(instruction.operation,
 		instruction.destination.width, form, instruction.locked);
 	if (entry == 0)
 		return false;
+	if (form == ShiftForm::memory_register &&
+		bit_unit_joins_address(stream, instruction.destination.memory))
+		entry = unit_bit_entry(instruction.operation,
+			instruction.destination.width, instruction.locked);
 	if (!memory) {
 		const auto destination = register_offset(instruction.destination);
 		if (!destination)
@@ -2159,7 +2223,9 @@ template<typename Entry>
 	if (instruction.source.width == OperandWidth::qword)
 		entry = native::uml_x86_64_gadget_vector_mask_store_64;
 	else if (instruction.source.width == OperandWidth::xmm)
-		entry = native::uml_x86_64_gadget_vector_mask_store_128;
+		entry = narrowed_address(stream, instruction.destination.memory) ?
+			native::uml_x86_64_gadget_vector_mask_store_128_narrow :
+			native::uml_x86_64_gadget_vector_mask_store_128;
 	else
 		return false;
 	const auto encoded = encode_memory(
@@ -3763,6 +3829,22 @@ inline void note_vector_result(const Instruction &instruction,
 	return append_vector_map2_half(stream, gadget);
 }
 
+[[nodiscard]] NativeEntry narrow_vector_gather_entry(
+	std::uint8_t group) noexcept
+{
+	switch (group & 7U) {
+	case 0: return native::uml_x86_64_gadget_vector_gather_d4_i4_r16_narrow;
+	case 1: return native::uml_x86_64_gadget_vector_gather_d8_i4_r16_narrow;
+	case 2: return native::uml_x86_64_gadget_vector_gather_d4_i8_r16_narrow;
+	case 3: return native::uml_x86_64_gadget_vector_gather_d8_i8_r16_narrow;
+	case 4: return native::uml_x86_64_gadget_vector_gather_d4_i4_r32_narrow;
+	case 5: return native::uml_x86_64_gadget_vector_gather_d8_i4_r32_narrow;
+	case 6: return native::uml_x86_64_gadget_vector_gather_d4_i8_r32_narrow;
+	case 7: return native::uml_x86_64_gadget_vector_gather_d8_i8_r32_narrow;
+	default: return nullptr;
+	}
+}
+
 [[nodiscard]] NativeEntry vector_gather_entry(std::uint8_t group) noexcept
 {
 	switch (group & 7U) {
@@ -3796,8 +3878,15 @@ inline void note_vector_result(const Instruction &instruction,
 	const auto index = static_cast<std::uint16_t>(
 		offsetof(CpuState, vectors) + addressing.memory.index *
 		sizeof(CpuState::vectors[0]));
-	append_memory_words(stream, entry_address(vector_gather_entry(
-		instruction.vector_group)), *encoded, gadget);
+	/* A segment base joins an element's address after the address size
+	 * truncates it, which only long mode tells apart. */
+	const bool narrow = stream.mode() == ExecutionMode::long64 &&
+		addressing.memory.address_32 &&
+		addressing.memory.segment != Segment::none;
+	append_memory_words(stream, entry_address(narrow ?
+		narrow_vector_gather_entry(instruction.vector_group) :
+		vector_gather_entry(instruction.vector_group)), *encoded,
+		gadget);
 	stream.push_back(pack_offsets(*mask, index));
 	return true;
 }
@@ -5001,14 +5090,45 @@ struct FlagState final {
 	const auto encoded = encode_memory(gadget, instruction.destination, 0);
 	if (!encoded)
 		return false;
+	const bool narrow = narrowed_address(
+		stream, instruction.destination.memory);
 	NativeEntry entry{};
 	switch (instruction.vector_group) {
-	case 1: entry = native::uml_x86_64_gadget_extended_state_fxrstor; break;
-	case 5: entry = native::uml_x86_64_gadget_extended_state_xrstor; break;
+	case 1:
+		entry = narrow ? native::uml_x86_64_gadget_extended_state_fxrstor_narrow
+			       : native::uml_x86_64_gadget_extended_state_fxrstor;
+		break;
+	case 5:
+		entry = narrow ? native::uml_x86_64_gadget_extended_state_xrstor_narrow
+			       : native::uml_x86_64_gadget_extended_state_xrstor;
+		break;
 	default: return false;
 	}
 	append_memory_words(stream, entry_address(entry), *encoded, gadget);
 	return true;
+}
+
+/* FLDENV, FRSTOR, FNSTENV and FNSAVE; `full` is the image with the eight
+ * registers, `compact` the 16-bit operand size's. */
+[[nodiscard]] NativeEntry x87_environment_entry(
+	bool restore, bool full, bool compact, bool narrow) noexcept
+{
+#define UML_X86_X87_ENVIRONMENT(direction, image) \
+	(narrow ? \
+		native::uml_x86_64_gadget_x87_environment_##direction##_##image##_narrow : \
+		native::uml_x86_64_gadget_x87_environment_##direction##_##image)
+	if (restore && full)
+		return compact ? UML_X86_X87_ENVIRONMENT(restore, state94) :
+			UML_X86_X87_ENVIRONMENT(restore, state108);
+	if (restore)
+		return compact ? UML_X86_X87_ENVIRONMENT(restore, env14) :
+			UML_X86_X87_ENVIRONMENT(restore, env28);
+	if (full)
+		return compact ? UML_X86_X87_ENVIRONMENT(save, state94) :
+			UML_X86_X87_ENVIRONMENT(save, state108);
+	return compact ? UML_X86_X87_ENVIRONMENT(save, env14) :
+		UML_X86_X87_ENVIRONMENT(save, env28);
+#undef UML_X86_X87_ENVIRONMENT
 }
 
 [[nodiscard]] bool append_x87(
@@ -5035,25 +5155,9 @@ struct FlagState final {
 			entry = native::uml_x86_64_gadget_x87_store_status;
 		} else if ((opcode == 0xd9 || opcode == 0xdd) &&
 			(group == 4 || group == 6)) {
-			const bool compact = instruction.vector_prefix != 0;
-			const bool full = opcode == 0xdd;
-			const bool restore = group == 4;
-			if (restore && full)
-				entry = compact ?
-					native::uml_x86_64_gadget_x87_environment_restore_state94 :
-					native::uml_x86_64_gadget_x87_environment_restore_state108;
-			else if (restore)
-				entry = compact ?
-					native::uml_x86_64_gadget_x87_environment_restore_env14 :
-					native::uml_x86_64_gadget_x87_environment_restore_env28;
-			else if (full)
-				entry = compact ?
-					native::uml_x86_64_gadget_x87_environment_save_state94 :
-					native::uml_x86_64_gadget_x87_environment_save_state108;
-			else
-				entry = compact ?
-					native::uml_x86_64_gadget_x87_environment_save_env14 :
-					native::uml_x86_64_gadget_x87_environment_save_env28;
+			entry = x87_environment_entry(group == 4, opcode == 0xdd,
+				instruction.vector_prefix != 0,
+				narrowed_address(stream, instruction.source.memory));
 		} else if (opcode == 0xd9 && group == 0) {
 			entry = native::uml_x86_64_gadget_x87_load_f32;
 		} else if (opcode == 0xdb && group == 0) {
@@ -6658,6 +6762,9 @@ UML_X86_BAKED_CARRY_TABLES(decrement)
 			if (!encoded)
 				return false;
 			append_memory_words(stream, entry_address(
+				near_branch_16(instruction) ?
+					(site ? native::uml_x86_64_gadget_jump_indirect_16_m_cached :
+						native::uml_x86_64_gadget_jump_indirect_16_m) :
 				mode == ExecutionMode::compat32 ?
 					(site ? native::uml_x86_64_gadget_jump_indirect_32_m_cached :
 						native::uml_x86_64_gadget_jump_indirect_32_m) :
@@ -6672,6 +6779,9 @@ UML_X86_BAKED_CARRY_TABLES(decrement)
 		if (!source)
 			return false;
 		stream.push_back(entry_address(
+			near_branch_16(instruction) ?
+				(site ? native::uml_x86_64_gadget_jump_indirect_16_r_cached :
+					native::uml_x86_64_gadget_jump_indirect_16_r) :
 			mode == ExecutionMode::compat32 ?
 				(site ? native::uml_x86_64_gadget_jump_indirect_32_r_cached :
 					native::uml_x86_64_gadget_jump_indirect_32_r) :
@@ -6836,9 +6946,15 @@ UML_X86_BAKED_CARRY_TABLES(decrement)
 		/* A CALL of the five bytes the opcode and its displacement make has
 		 * its address in the return address it pushes, five bytes before it.
 		 * One with a prefix before that carries the word that locates it. */
-		const bool bare = instruction.length == direct_call_length;
+		const bool narrow = near_branch_16(instruction);
+		const bool bare = !narrow &&
+			instruction.length == direct_call_length;
 		const bool compat = mode == ExecutionMode::compat32;
-		stream.push_back(entry_address(compat ?
+		stream.push_back(entry_address(narrow ?
+			(linked ?
+				native::uml_x86_64_gadget_call_16_positioned_linked :
+				native::uml_x86_64_gadget_call_16_positioned) :
+		compat ?
 			(linked ? (bare ? native::uml_x86_64_gadget_call_32_linked :
 					native::uml_x86_64_gadget_call_32_positioned_linked) :
 				(bare ? native::uml_x86_64_gadget_call_32 :
@@ -6863,6 +6979,9 @@ UML_X86_BAKED_CARRY_TABLES(decrement)
 				return false;
 			const auto next = next_instruction_pointer(gadget, mode);
 			append_memory_words(stream, entry_address(
+				near_branch_16(instruction) ?
+					(site ? native::uml_x86_64_gadget_call_indirect_16_m_cached :
+						native::uml_x86_64_gadget_call_indirect_16_m) :
 				mode == ExecutionMode::compat32 ?
 					(site ? native::uml_x86_64_gadget_call_indirect_32_m_cached :
 						native::uml_x86_64_gadget_call_indirect_32_m) :
@@ -6879,6 +6998,9 @@ UML_X86_BAKED_CARRY_TABLES(decrement)
 			return false;
 		const auto next = next_instruction_pointer(gadget, mode);
 		stream.push_back(entry_address(
+			near_branch_16(instruction) ?
+				(site ? native::uml_x86_64_gadget_call_indirect_16_r_cached :
+					native::uml_x86_64_gadget_call_indirect_16_r) :
 			mode == ExecutionMode::compat32 ?
 				(site ? native::uml_x86_64_gadget_call_indirect_32_r_cached :
 					native::uml_x86_64_gadget_call_indirect_32_r) :
@@ -6892,7 +7014,10 @@ UML_X86_BAKED_CARRY_TABLES(decrement)
 	}
 	case Operation::ret: {
 		const bool linked = links.resolve != nullptr;
-		stream.push_back(entry_address(mode == ExecutionMode::compat32 ?
+		stream.push_back(entry_address(near_branch_16(instruction) ?
+			(linked ? native::uml_x86_64_gadget_return_16_cached :
+				native::uml_x86_64_gadget_return_16) :
+		mode == ExecutionMode::compat32 ?
 			(linked ? native::uml_x86_64_gadget_return_32_cached :
 				native::uml_x86_64_gadget_return_32) :
 			(linked ? native::uml_x86_64_gadget_return_cached :

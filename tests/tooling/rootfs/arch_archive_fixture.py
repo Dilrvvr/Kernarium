@@ -52,11 +52,13 @@ PACKAGES = (
     Fake("cmake", "4.1-1", "extra", ("glibc",)),
     # In the lists, and in no closure: a package the roots never install.
     Fake("unused", "1-1", "extra"),
+    Fake("lib32-unused", "1-1", "multilib"),
 )
 LISTS = {
     "base": ("bash", "systemd"),
     "desktop": (),
     "fonts": (),
+    "lib32": (),
     "builder": ("cmake",),
     "first": ("systemd",),
 }

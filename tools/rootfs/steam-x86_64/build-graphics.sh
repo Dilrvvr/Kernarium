@@ -1,7 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Build the x86-64 guest Vulkan runtime inside the prepared builder root, from
-# the fetched, pinned sources, and publish it with its receipt.
+# Build the guest Vulkan runtime inside the prepared builder root, for x86-64
+# and beside it for i386, from the same fetched, pinned sources, and publish
+# each with its receipt.
 set -euo pipefail
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 repository=$(CDPATH= cd -- "$here/../../.." && pwd)
@@ -68,23 +69,38 @@ done
 (CDPATH= cd -- "$repository" && tar -cf - tools/rootfs/vulkan scripts/patch_series.py \
 	tests/integration/gpu/opengl_cts_plan.py dependencies/patches/mesa \
 	dependencies/patches/virglrenderer) | sudo -n tar -xf - -C "$builder/opt/uml"
-"$here/run-in-root.sh" "$builder" env "${identity[@]}" python3 -B /opt/uml/tools/rootfs/vulkan/build-runtime.py \
-	--architecture amd64 --layout arch --sources /graphics/in --work-root /graphics/work \
-	--metadata-root /opt/uml/tools/rootfs/vulkan --outer-root /opt/uml \
-	--closure-root /graphics/closure --runtime-root /graphics/runtime \
-	--receipt /graphics/runtime.receipt.json
+# Both runtimes take their sources and series from the one metadata root. The i386
+# one goes into its own work root, runtime and receipt; it builds no Vulkan loader
+# (the image takes Arch's) and installs nothing outside usr/lib32.
+build_runtime()
+{
+	"$here/run-in-root.sh" "$builder" env "${identity[@]}" python3 -B /opt/uml/tools/rootfs/vulkan/build-runtime.py \
+		--architecture "$1" --layout arch --sources /graphics/in --work-root "/graphics/work$2" \
+		--metadata-root /opt/uml/tools/rootfs/vulkan --outer-root /opt/uml \
+		--closure-root /graphics/closure --runtime-root "/graphics/runtime$2" \
+		--receipt "/graphics/runtime$2.receipt.json"
+}
+build_runtime amd64 ''
+build_runtime i386 -i386
 producer_stage "$(dirname "$output")" "$(basename "$output")"
 stage=$staging_dir
 sudo -n cp -a "$builder/graphics/runtime" "$stage/runtime"
 sudo -n cp "$builder/graphics/runtime.receipt.json" "$stage/runtime.receipt.json"
+sudo -n cp -a "$builder/graphics/runtime-i386" "$stage/runtime-i386"
+sudo -n cp "$builder/graphics/runtime-i386.receipt.json" "$stage/runtime-i386.receipt.json"
 sudo -n python3 -B "$here/licences.py" --measure-graphics "$stage/runtime.receipt.json" \
 	"$builder/graphics/work/sources"
+sudo -n python3 -B "$here/licences.py" --measure-graphics "$stage/runtime-i386.receipt.json" \
+	"$builder/graphics/work-i386/sources"
 sudo -n python3 -B "$here/graphics_inputs.py" --bind "$stage/runtime.receipt.json" \
 	--identity "$work_dir/prepared-roots.json"
+sudo -n python3 -B "$here/graphics_inputs.py" --bind "$stage/runtime-i386.receipt.json" \
+	--identity "$work_dir/prepared-roots.json"
 python3 -B "$here/licences.py" --verify-graphics "$stage/runtime.receipt.json" "$inputs/graphics-sources"
+python3 -B "$here/licences.py" --verify-graphics "$stage/runtime-i386.receipt.json" "$inputs/graphics-sources"
 sudo -n chown -R "$(id -u):$(id -g)" "$stage"
 chmod -R u+rwX "$stage"
 producer_publish "$stage" "$output"
 producer_finish
 sudo -n rm -rf -- "$builder"
-printf '%s\n' "Built the x86-64 guest graphics runtime: $output"
+printf '%s\n' "Built the x86-64 and i386 guest graphics runtimes: $output"

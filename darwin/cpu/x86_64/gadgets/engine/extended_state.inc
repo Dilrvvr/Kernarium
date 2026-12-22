@@ -6,7 +6,17 @@
 .set Lx86_extended_ymm_high, 576
 .set Lx86_extended_size, 832
 
-.macro extended_state_load size
+/* The bulk load's last arguments for an image under a narrowed address size:
+ * x27 holds its offset, and the descriptor in x23 says which size. */
+.macro narrow_image_bounds offset
+	mov x4, \offset
+	mov x5, #0x10000
+	tbnz x23, #53, Lx86_narrow_bounds\@
+	mov x5, #0x100000000
+Lx86_narrow_bounds\@:
+.endm
+
+.macro extended_state_load size, narrow=0
 	x86_marks_guest_memory
 	sub sp, sp, #Lx86_extended_size
 	mov x19, sp
@@ -14,7 +24,12 @@
 	mov x1, x25
 	mov x2, x19
 	mov w3, #\size
+	.if \narrow
+	narrow_image_bounds x27
+	helper_call uml_x86_64_gadget_bulk_load_wrapped
+	.else
 	helper_call uml_x86_64_gadget_bulk_load
+	.endif
 	cbnz w0, Lx86_extended_load_done\@
 	add sp, sp, #Lx86_extended_size
 	b Lx86_memory_fault
@@ -31,7 +46,7 @@ Lx86_extended_load_done\@:
 	add w26, w26, #Lx86_extended_ymm_high
 .endm
 
-.macro extended_state_load_extent
+.macro extended_state_load_extent narrow=0
 	x86_marks_guest_memory
 	extended_state_extent
 	sub sp, sp, #Lx86_extended_size
@@ -40,7 +55,12 @@ Lx86_extended_load_done\@:
 	mov x1, x25
 	mov x2, x19
 	mov w3, w26
+	.if \narrow
+	narrow_image_bounds x27
+	helper_call uml_x86_64_gadget_bulk_load_wrapped
+	.else
 	helper_call uml_x86_64_gadget_bulk_load
+	.endif
 	cbnz w0, Lx86_extended_load_done\@
 	add sp, sp, #Lx86_extended_size
 	b Lx86_memory_fault
@@ -211,11 +231,18 @@ Lx86_extended_restore_avx_done\@:
 	b.ne Lx86_extended_misaligned
 .endm
 
-gadget extended_state_fxrstor
+/* The `_narrow` forms, for the narrowed address sizes, are in
+ * narrow_address.inc. */
+.macro extended_state_restore_gadgets narrow=0, suffix
+gadget extended_state_fxrstor\suffix
+	.if \narrow
+	effective_address offset=x27
+	.else
 	effective_address
+	.endif
 	extended_state_aligned 15
 	mov x25, x7
-	extended_state_load Lx86_extended_legacy_size
+	extended_state_load Lx86_extended_legacy_size, \narrow
 	mov x24, #7
 	mov x25, #7
 	extended_state_check_mxcsr
@@ -225,12 +252,16 @@ gadget extended_state_fxrstor
 	add sp, sp, #Lx86_extended_size
 	retire_unless_any_unchecked
 
-gadget extended_state_xrstor
+gadget extended_state_xrstor\suffix
+	.if \narrow
+	effective_address offset=x27
+	.else
 	effective_address
+	.endif
 	extended_state_aligned 63
 	mov x25, x7
 	extended_state_requested
-	extended_state_load_extent
+	extended_state_load_extent \narrow
 	ldr x25, [x19, #Lx86_extended_header]
 	and x25, x25, #7
 	extended_state_check_mxcsr
@@ -240,6 +271,9 @@ gadget extended_state_xrstor
 	extended_state_restore_avx
 	add sp, sp, #Lx86_extended_size
 	retire_unless_any_unchecked
+.endm
+
+extended_state_restore_gadgets
 
 /* The image is loaded and nothing has changed: free it and fault. */
 Lx86_extended_restore_invalid:
@@ -249,13 +283,4 @@ Lx86_extended_restore_invalid:
 Lx86_extended_misaligned:
 	b Lx86_general_protection
 
-.purgem extended_state_aligned
-.purgem extended_state_restore_avx
-.purgem extended_state_restore_sse
-.purgem extended_state_restore_mxcsr
-.purgem extended_state_check_mxcsr
-.purgem extended_state_restore_x87
-.purgem extended_state_requested
-.purgem extended_state_load
-.purgem extended_state_load_extent
-.purgem extended_state_extent
+/* narrow_address.inc takes the macros from here. */
