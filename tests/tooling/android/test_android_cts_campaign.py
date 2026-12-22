@@ -1696,7 +1696,10 @@ class Host(StandIns):
         self.assertEqual(sorted(p.name for p in runs.iterdir()), ["attempt-1", "attempt-2"])
         self.assertEqual(found["modules"][0]["tests"], {"c#a": "P"})
         self.assertEqual([j["kind"] for j in again.campaign.jobs], ["main", "solo"])
-        self.assertEqual(len(again.campaign.evaluate()["pending"]), 1)
+        result = again.campaign.evaluate()
+        self.assertEqual(len(result["pending"]), 1)
+        # The row counts it failed, as one of a campaign that ran through would.
+        self.assertEqual((result["modules"][0]["pass"], result["modules"][0]["fail"]), (0, 1))
 
     def test_a_signal_a_guest_showed_before_the_cut_is_found(self):
         campaign = self.worker().campaign

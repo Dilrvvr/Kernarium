@@ -168,6 +168,8 @@ class Union:
     def __init__(self) -> None:
         self.tests: dict[str, str] = {}
         self.failed: dict[str, str] = {}
+        # Those an attempt that is not counted saw fail.
+        self.observed: set[str] = set()
         self.total = 0
         # Whether a job's report has said the module finished, and why one that
         # did not say so said it did not.
@@ -191,6 +193,7 @@ class Union:
     def note_failure(self, name: str, message: str) -> None:
         """A failure an attempt saw: it stays one, and says nothing of what ran."""
         self.failed.setdefault(name, message)
+        self.observed.add(name)
         self.reason = self.reason or "no report of it is counted"
 
     def merge(self, other: Union) -> None:
@@ -198,12 +201,22 @@ class Union:
             if RANK[outcome] >= RANK[self.tests.get(name, NOT_RUN)]:
                 self.tests[name] = outcome
         self.failed.update(other.failed)
+        self.observed |= other.observed
         self.total = max(self.total, other.total)
         self.finished = self.finished or other.finished
         self.reason = other.reason or self.reason
 
     def count(self, outcome: str) -> int:
         return sum(1 for value in self.tests.values() if value == outcome)
+
+    def tally(self, outcome: str) -> int:
+        """`count` as a report states it: a test an attempt saw fail and a later
+        one ran has failed, so a campaign that was cut off counts as one that
+        ran through."""
+        return sum(
+            (FAIL if name in self.observed and value != NOT_RUN else value) == outcome
+            for name, value in self.tests.items()
+        )
 
     @property
     def complete(self) -> bool:

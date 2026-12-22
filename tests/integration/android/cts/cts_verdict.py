@@ -113,7 +113,7 @@ class Row:
         )
 
     def count(self, value: str) -> int:
-        return sum(union.count(value) for union in self.unions.values())
+        return sum(union.tally(value) for union in self.unions.values())
 
     def summary(self) -> dict[str, Any]:
         held = any(union.tests for union in self.unions.values())
