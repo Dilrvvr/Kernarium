@@ -960,6 +960,62 @@ struct GamepadSessionTests {
         #expect(waitForCalls(rig, 2))
     }
 
+    // MARK: The built-in controller
+
+    private func handheld(haptics: GamepadHaptics = .none) -> GamepadController {
+        GamepadController(
+            id: 1, family: .steamHandheld, name: "Handheld", haptics: haptics, keepsEdgesWhileCreating: true)
+    }
+
+    private func command(_ rig: Rig, _ data: [UInt8], id: UInt32, type: UInt8 = GamepadReportType.feature) -> GamepadHostFrame? {
+        rig.guest.send(.setReport(slot: 0, reportType: type, number: 0, id: id, data: data))
+        let reply = rig.guest.nextFrame()
+        // What the command asked has been done when the queue is through with it.
+        rig.session.settle()
+        return reply
+    }
+
+    /// The rumble command with the two speeds, little endian.
+    private func motors(left: UInt16, right: UInt16) -> [UInt8] {
+        [0, 0xeb, 9, 1, 1, 0, UInt8(left & 0xff), UInt8(left >> 8), UInt8(right & 0xff), UInt8(right >> 8), 0, 0]
+    }
+
+    @Test func theBuiltInControllersCommandsAreAnsweredAndABadOneWithAnError() {
+        let rig = greeted()
+        ready(rig, handheld())
+        #expect(command(rig, [0, 0x87, 3, 7, 7, 0], id: 1) == .setReportReply(slot: 0, id: 1, error: 0))
+        // A payload longer than what was sent, and an output report.
+        #expect(command(rig, [0, 0x87, 9], id: 2) == .setReportReply(slot: 0, id: 2, error: GamepadErrno.invalid))
+        #expect(
+            command(rig, [0, 0x87, 0], id: 3, type: GamepadReportType.output)
+                == .setReportReply(slot: 0, id: 3, error: GamepadErrno.invalid))
+        // Nothing to read.
+        rig.guest.send(.getReport(slot: 0, reportType: GamepadReportType.feature, number: 0, id: 4))
+        #expect(rig.guest.nextFrame() == .getReportReply(slot: 0, id: 4, error: GamepadErrno.invalid, data: []))
+    }
+
+    @Test func theBuiltInControllersRumblePlaysTheMotorsInFrontAndNowhereWithoutMotors() {
+        let rig = greeted()
+        ready(rig, handheld(haptics: .handles))
+        #expect(command(rig, motors(left: 0xffff, right: 0), id: 1) == .setReportReply(slot: 0, id: 1, error: 0))
+        #expect(rig.player.calls == [tone(0, .leftHandle, sequence: 1, intensity: 1, sharpness: 0.2)])
+        #expect(command(rig, motors(left: 0, right: 0), id: 2) == .setReportReply(slot: 0, id: 2, error: 0))
+        #expect(rig.player.calls.last == .stop(.controller(slot: 0, locality: .leftHandle)))
+        // Not in front: answered, and nothing plays.
+        rig.session.update(running: true, booted: true, foreground: false)
+        _ = rig.guest.nextFrame()
+        rig.player.clear()
+        #expect(command(rig, motors(left: 0xffff, right: 0xffff), id: 3) == .setReportReply(slot: 0, id: 3, error: 0))
+        #expect(rig.player.calls.isEmpty)
+    }
+
+    @Test func theBuiltInControllerWithNoMotorsDropsTheRumble() {
+        let rig = greeted()
+        ready(rig, handheld())
+        #expect(command(rig, motors(left: 0xffff, right: 0xffff), id: 1) == .setReportReply(slot: 0, id: 1, error: 0))
+        #expect(rig.player.calls.isEmpty)
+    }
+
     @Test func aControllerThatDisconnectsHasItsEnginesForgotten() {
         let rig = greeted()
         ready(rig, dualSense(1))

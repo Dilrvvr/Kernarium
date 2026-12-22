@@ -33,6 +33,9 @@ public struct GamepadButtons: OptionSet, Hashable, Sendable {
     public static let rightThumbstick = GamepadButtons(rawValue: 1 << 12)
     /// iOS's Share button on an Xbox controller, which Android reads as Record.
     public static let record = GamepadButtons(rawValue: 1 << 13)
+    /// A handheld's Quick Access button (three dots), which only its built-in
+    /// controller has.
+    public static let quickAccess = GamepadButtons(rawValue: 1 << 14)
 
     /// Every button a standard controller has except Record.
     public static let standard: GamepadButtons = [

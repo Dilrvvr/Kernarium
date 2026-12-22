@@ -145,6 +145,9 @@ team IDs.
   `Data, Variable` zero bits so SDL's HIDAPI parser accepts the descriptor
   and matches real hardware), digital L2/R2 on slots 9 and 10, Consumer
   Record (`0x0c:0x00b2`) in byte 16, and Output Report 3 for rumble.
+  `SteamHandheldProfile` is the built-in controller of a SteamOS handheld
+  (`28de:12f0`): only a program that reads its hidraw node sees it, as Steam
+  does. No controller iOS connects is one.
 - **Hosting controller.** `GuestHostingController` backs the guest display in
   black and applies the application's pointer lock and edge deferral to its
   scene. The application owns orientation and when those preferences apply.
