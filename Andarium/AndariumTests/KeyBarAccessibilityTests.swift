@@ -89,11 +89,11 @@ struct KeyBarAccessibilityTests {
         // A message bar that is closed covers nothing, whatever it left behind.
         model.session.textBarCovers = [window]
         #expect(await ScreenTree.eventuallyTrue { published(in: controller.view).isEmpty })
-        #expect(model.touchCovers == [window])
+        #expect(model.session.openTextBarCovers == [window])
         _ = model.session.textMessage.close()
         #expect(await ScreenTree.eventuallyTrue { published(in: controller.view) == all })
         #expect(model.session.textBarCovers == [window])
-        #expect(model.touchCovers.isEmpty)
+        #expect(model.session.openTextBarCovers.isEmpty)
     }
 
     @Test func theOpenMessageBarTakesTheKeysUnderItOutOfTheTree() async throws {

@@ -1185,9 +1185,9 @@ final class LiveRuntime: RuntimeDriver {
         // it while its own automatic time zone is on.
         let timeZone = GuestTimeZone.current()
         bootTimeZone = timeZone
-        // The language a new Android's Setup Wizard starts in: the first of the system's languages Android has, for a
-        // guest that has not finished its first start only (`GuestLanguage.forStart`). The guest takes it only
-        // while it has never run Android and holds no language of its own, and nothing of it shows on screen.
+        // The language a new Android's Setup Wizard starts in: the first of the person's preferred languages Android
+        // has, for a guest that has not finished its first start only (`GuestLanguage.forStart`). The guest takes it
+        // only while it has never run Android and holds no language of its own, and nothing of it shows on screen.
         let language = GuestLanguage.forStart(
             kind: run.kind, mode: run.mode, firstBootPending: storage.firstBootPending(), safeBoot: safeBoot)
         let sessionRecordPath = sessionRecord?.path
@@ -2756,11 +2756,11 @@ final class LiveRuntime: RuntimeDriver {
     }
 
     private func reportThermalState(_ phase: ConsoleReport.ThermalPhase) {
-        // systemUptime is a required-reason API (system boot time) that
-        // Config/PrivacyInfo.xcprivacy does not declare.
+        // `uptime=` counts awake seconds from the process's first reading of
+        // the clock, not from boot: a reader may only subtract two of them.
         print(ConsoleReport.thermal(
             phase: phase, state: ProcessInfo.processInfo.thermalState,
-            uptime: ProcessInfo.processInfo.systemUptime, heatLimitOn: model?.heatLimitOn ?? true
+            uptime: MonotonicClock.suspendingSeconds(), heatLimitOn: model?.heatLimitOn ?? true
         ))
     }
 
