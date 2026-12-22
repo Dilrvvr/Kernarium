@@ -33,7 +33,7 @@ pushes its selector, and Embedder.SegmentBases and SegmentPresent go.
  FEXCore/Source/Interface/Context/Context.h    |   7 +
  FEXCore/Source/Interface/Core/Core.cpp        |   5 +
  FEXCore/Source/Interface/Core/Frontend.cpp    |  14 +
- .../Interface/Core/OpcodeDispatcher.cpp       | 241 +++++++++++++-----
+ .../Interface/Core/OpcodeDispatcher.cpp       | 246 +++++++++++++-----
  .../Source/Interface/Core/OpcodeDispatcher.h  |  13 +-
  .../OpcodeDispatcher/SecondaryGroupTables.h   |   8 +
  .../Core/OpcodeDispatcher/SecondaryTables.h   |   3 +
@@ -43,7 +43,7 @@ pushes its selector, and Embedder.SegmentBases and SegmentPresent go.
  .../Interface/Core/X86Tables/X86Tables.h      |   2 +
  FEXCore/include/FEXCore/Core/Context.h        |   9 +
  FEXCore/include/FEXCore/Core/CoreState.h      |  32 ++-
- 13 files changed, 286 insertions(+), 92 deletions(-)
+ 13 files changed, 291 insertions(+), 92 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Context/Context.h b/FEXCore/Source/Interface/Context/Context.h
 index da4d44936eb5e05040cd9f19296ea3003f43decd..74a157666bf3ee2d43c5db5c3886b5077f8cb19f 100644
@@ -119,7 +119,7 @@ index 962752889a6b81e781dc3becf1bfb77e374be2a9..666987ceb1048659b65d46e7dd6be2ad
        // AVX not enabled.
        return DecodedBlockStatus::INVALID_INST;
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index 8ca203532ca342dfe50059ab134500006fe2b3fd..54f8a1eee4aab9f9305c5248e9cfb40eb67333b6 100644
+index 8ca203532ca342dfe50059ab134500006fe2b3fd..1a9877bca275805a0ea90d42637e0766aceb7c9d 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 @@ -166,6 +166,10 @@ RSP
@@ -346,7 +346,7 @@ index 8ca203532ca342dfe50059ab134500006fe2b3fd..54f8a1eee4aab9f9305c5248e9cfb40e
  }
  
  void OpDispatchBuilder::INTOp(OpcodeArgs) {
-@@ -5668,6 +5648,137 @@ void OpDispatchBuilder::BreakpointOp(OpcodeArgs, uint32_t BP) {
+@@ -5668,6 +5648,142 @@ void OpDispatchBuilder::BreakpointOp(OpcodeArgs, uint32_t BP) {
    BlockSetRIP = true;
  }
  
@@ -406,8 +406,8 @@ index 8ca203532ca342dfe50059ab134500006fe2b3fd..54f8a1eee4aab9f9305c5248e9cfb40e
 +    }
 +  }
 +  // What the check of one offset cannot cover: a string instruction's or
-+  // XLAT's implicit operand, a masked store's, a gather's elements, and the
-+  // images of more than the check's slack.
++  // XLAT's implicit operand, a masked store's, a gather's elements, a bit
++  // string's unit, and the images of more than the check's slack.
 +  const bool Implicit = Fn == &OpDispatchBuilder::MOVSOp || Fn == &OpDispatchBuilder::CMPSOp || Fn == &OpDispatchBuilder::STOSOp ||
 +                        Fn == &OpDispatchBuilder::LODSOp || Fn == &OpDispatchBuilder::SCASOp || Fn == &OpDispatchBuilder::XLATOp ||
 +                        Fn == &OpDispatchBuilder::MASKMOVOp || Fn == &OpDispatchBuilder::AVX128_MASKMOV ||
@@ -416,13 +416,18 @@ index 8ca203532ca342dfe50059ab134500006fe2b3fd..54f8a1eee4aab9f9305c5248e9cfb40e
 +                                Fn == &OpDispatchBuilder::XSaveOp || Fn == &OpDispatchBuilder::LoadFenceOrXRSTOR ||
 +                                Fn == &OpDispatchBuilder::MemFenceOrXSAVEOPT || Fn == &OpDispatchBuilder::X87FNSAVE ||
 +                                Fn == &OpDispatchBuilder::X87FRSTOR);
++  // A register bit offset moves a bit string's access away from the operand.
++  const bool BitString = Fn == &OpDispatchBuilder::Bind<&OpDispatchBuilder::BTOp, 0, BTAction::BTNone> ||
++                         Fn == &OpDispatchBuilder::Bind<&OpDispatchBuilder::BTOp, 0, BTAction::BTSet> ||
++                         Fn == &OpDispatchBuilder::Bind<&OpDispatchBuilder::BTOp, 0, BTAction::BTClear> ||
++                         Fn == &OpDispatchBuilder::Bind<&OpDispatchBuilder::BTOp, 0, BTAction::BTComplement>;
 +  bool Guard {};
 +  if (CS) {
 +    // CS is the flat code segment, which every read passes and every write
 +    // faults: only an operand the instruction may write needs the host.
 +    Guard = Memory == &Op->Dest || Implicit || Large;
 +  } else {
-+    Guard = Implicit || Large;
++    Guard = Implicit || Large || (Memory && BitString);
 +  }
 +  const auto GPRSize = GetGPROpSize();
 +  if (Guard) {
