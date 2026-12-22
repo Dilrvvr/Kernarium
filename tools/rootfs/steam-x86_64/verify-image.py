@@ -795,8 +795,10 @@ def check_lib32(root: Path, observed: dict[str, str], recorded: dict) -> None:
         matches = [path.relative_to(root).as_posix() for path in (root / LIB32).glob(pattern)]
         if not any(observed.get(leads_to(root, match)) == ELF_MACHINES[3] for match in matches):
             raise RuntimeError(f"a required 32-bit library is absent or foreign: /{LIB32}/{pattern}")
-    if not (root / LOADER32).is_symlink() or observed.get(leads_to(root, LOADER32)) != ELF_MACHINES[3]:
-        raise RuntimeError(f"/{LOADER32} must be a link to the 32-bit loader below /{LIB32}")
+    loader = leads_to(root, f"{LIB32}/ld-linux.so.2")
+    if (not (root / LOADER32).is_symlink() or leads_to(root, LOADER32) != loader
+            or observed.get(loader) != ELF_MACHINES[3]):
+        raise RuntimeError(f"/{LOADER32} must be a link to the 32-bit loader /{LIB32}/ld-linux.so.2")
 
 
 def check_runtime(root: Path, relative: str, architecture: str) -> dict:

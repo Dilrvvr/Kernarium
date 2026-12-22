@@ -820,12 +820,13 @@ class ImageAudit(unittest.TestCase):
             ("absent", None),
             ("dangling", "../lib32/ld-nowhere.so.2"),
             ("to a 64-bit file", "libc.so.6"),
+            ("to another 32-bit library", "../lib32/libc.so.6"),
         ):
             with self.subTest(name):
                 link.unlink(missing_ok=True)
                 if target:
                     link.symlink_to(target)
-                with self.assertRaisesRegex(RuntimeError, "the 32-bit loader below"):
+                with self.assertRaisesRegex(RuntimeError, "the 32-bit loader /usr/lib32/ld-linux"):
                     self.audit()
         link.unlink()
         link.symlink_to("/usr/lib32/ld-linux.so.2")
