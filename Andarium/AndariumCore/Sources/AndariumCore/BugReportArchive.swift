@@ -176,7 +176,7 @@ public enum BugReportArchive {
 /// Every part is bounded: a session record to `SessionRecord.maximumBytes`, a
 /// report of the stalls to a few dozen events per session, a MetricKit report
 /// to `maximumMetricKitBytes` and the reports to `MetricKitReports`' limit, a
-/// file of the guest's to `GuestProcFiles.maximumBytes`.
+/// record of the main thread to `maximumMainThreadBytes`, a file of the guest's to `GuestProcFiles.maximumBytes`.
 public enum BugReportAttachments {
     public static let sessionRecord = "session.txt"
     public static let previousSessionRecord = "previous-session.txt"
@@ -187,6 +187,10 @@ public enum BugReportAttachments {
     /// (`StartRecord`), kept beside their records.
     public static let startRecord = "start.txt"
     public static let previousStartRecord = "previous-start.txt"
+    /// The application's record of a main thread that stopped answering, and
+    /// the last one of an earlier process that holds a freeze.
+    public static let mainThreadRecord = "main-thread.txt"
+    public static let previousMainThreadRecord = "previous-main-thread.txt"
     public static let metricKitDirectory = "metrickit"
     public static let stallReport = "andarium/stalls.txt"
     public static let networkReport = "andarium/network.txt"
@@ -194,6 +198,8 @@ public enum BugReportAttachments {
     public static let graphicsReport = "andarium/graphics.txt"
     /// The most of one MetricKit report that is kept, copied or read.
     public static let maximumMetricKitBytes = 1 << 20
+    /// The most of one record of the main thread that is copied.
+    public static let maximumMainThreadBytes = 256 * 1024
 
     /// `includingEarlierRun` is the caller's word that `earlier-run.txt` is
     /// this process's own: a launch drops or files an older process's
@@ -253,6 +259,18 @@ public enum BugReportAttachments {
         }
         if let report = cameraStills(previous: previous, current: latest) {
             entries.append(.init(name: cameraReport, data: Data(DiagnosticRedaction.redact(report, containers: containers).utf8)))
+        }
+        for (file, name) in [
+            (previousMainThreadRecord, "andarium/main-thread-previous.txt"),
+            (mainThreadRecord, "andarium/main-thread.txt"),
+        ] {
+            guard let text = BoundedFile.text(diagnostics.appendingPathComponent(file), limit: maximumMainThreadBytes)
+            else { continue }
+            entries.append(
+                .init(
+                    name: name,
+                    data: BoundedFile.capped(
+                        DiagnosticRedaction.redact(text, containers: containers), to: maximumMainThreadBytes)))
         }
         entries.append(contentsOf: guest)
         let metrics = (metricKit ?? diagnostics).appendingPathComponent(metricKitDirectory)

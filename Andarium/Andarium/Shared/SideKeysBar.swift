@@ -30,7 +30,7 @@ struct SideKeysBar: View {
         KeyBarLayout(recovery: recovery) {
             ForEach(KeyBar.keys(recovery: recovery), id: \.self) { key in
                 keyView(key)
-                    .modifier(HiddenWhileCovered(covers: model?.session.textBarCovers ?? []))
+                    .modifier(HiddenWhileCovered(covers: model?.session.openTextBarCovers ?? []))
             }
         }
         .frame(height: KeyBar.keyHeight(pad: pad))

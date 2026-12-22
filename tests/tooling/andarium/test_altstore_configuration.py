@@ -200,7 +200,9 @@ def command_line_settings(update_host: str = "") -> list[str]:
 
 
 @functools.cache
-def settings(target: str, configuration: str, update_host: str = "") -> dict[str, str]:
+def settings(
+    target: str, configuration: str, update_host: str = "", stated: tuple[str, ...] = ()
+) -> dict[str, str]:
     command = [
         "xcodebuild",
         "-project",
@@ -211,6 +213,7 @@ def settings(target: str, configuration: str, update_host: str = "") -> dict[str
         configuration,
         "-showBuildSettings",
         *command_line_settings(update_host),
+        *stated,
     ]
     done = subprocess.run(
         command, check=True, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180
@@ -553,6 +556,25 @@ class AltStoreConfiguration(unittest.TestCase):
                 found = conditions(settings(target, configuration))
                 for condition in ALTSTORE_CONDITIONS:
                     self.assertNotIn(condition, found)
+
+    def test_one_setting_decides_who_carries_the_main_threads_record(self) -> None:
+        def carried(configuration: str, *stated: str) -> bool:
+            found = settings("Andarium", configuration, stated=stated)
+            answers = {
+                "MAIN_THREAD_WATCH" in found.get(name, "").split()
+                for name in ("SWIFT_ACTIVE_COMPILATION_CONDITIONS", "GCC_PREPROCESSOR_DEFINITIONS")
+            }
+            self.assertEqual(len(answers), 1, "Swift and Objective-C++ differ")
+            return answers.pop()
+
+        for configuration in ("Release", "AltStore"):
+            for value in ("", "MAIN_THREAD_WATCH"):
+                with self.subTest(configuration=configuration, value=value):
+                    stated = f"MAIN_THREAD_WATCH_CONDITION={value}"
+                    self.assertEqual(carried(configuration, stated), value != "")
+            with self.subTest(configuration=configuration):
+                self.assertTrue(carried(configuration), "Release.xcconfig has the value")
+        self.assertFalse(carried("Debug"))
 
     def test_the_icon_is_duskember_in_altstore_and_duskjade_everywhere_else(self) -> None:
         for target, configuration, icon, other in (

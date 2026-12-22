@@ -23,19 +23,26 @@ final class FakeDevicePasteboard: ClipboardPasteboard {
     private(set) var writes: [Write] = []
     private(set) var clears = 0
 
-    var changeCount: Int {
-        metadataReads += 1
-        return count
+    // The rig's looks run on the main thread (`SyncRig.inline`), so these are always read there.
+    nonisolated var changeCount: Int {
+        MainActor.assumeIsolated {
+            metadataReads += 1
+            return count
+        }
     }
 
-    var numberOfItems: Int {
-        metadataReads += 1
-        return text == nil ? 0 : 1
+    nonisolated var numberOfItems: Int {
+        MainActor.assumeIsolated {
+            metadataReads += 1
+            return text == nil ? 0 : 1
+        }
     }
 
-    var hasStrings: Bool {
-        metadataReads += 1
-        return text != nil
+    nonisolated var hasStrings: Bool {
+        MainActor.assumeIsolated {
+            metadataReads += 1
+            return text != nil
+        }
     }
 
     func readText() -> ClipboardFrame.Body? {
@@ -117,6 +124,9 @@ final class SyncRig {
     let clock = SyncClock()
     var delivered: [DeliveredKey] = []
     private(set) var sync: ClipboardSync!
+    /// A pasteboard in place of the fake one, and where its looks run.
+    private let other: (any ClipboardPasteboard)?
+    private let looks: ClipboardSync.LookRunner
     private(set) var codecFailures = 0
     private(set) var failures = 0
     private(set) var confirmations = 0
@@ -125,8 +135,16 @@ final class SyncRig {
     private(set) var offerEnds = 0
     var canOffer = true
 
-    init(capability: Bool = true, forward: ((UInt32, Bool) -> Void)? = nil) {
-        sync = makeSync(capability: capability, forward: forward)
+    /// Looks at the pasteboard at once, for a test that asks right after.
+    static let inline: ClipboardSync.LookRunner = { look, found in found(look()) }
+
+    init(
+        capability: Bool = true, receivesAndroidCopies: Bool = true, pasteboard: (any ClipboardPasteboard)? = nil,
+        looks: @escaping ClipboardSync.LookRunner = SyncRig.inline, forward: ((UInt32, Bool) -> Void)? = nil
+    ) {
+        other = pasteboard
+        self.looks = looks
+        sync = makeSync(capability: capability, receivesAndroidCopies: receivesAndroidCopies, forward: forward)
     }
 
     /// A sync of this rig's parts: the run's own makes it when the runtime starts.
@@ -137,7 +155,8 @@ final class SyncRig {
         let port = port
         let link = link
         let made = ClipboardSync(
-            capability: capability, receivesAndroidCopies: receivesAndroidCopies, pasteboard: pasteboard,
+            capability: capability, receivesAndroidCopies: receivesAndroidCopies,
+            pasteboard: other ?? pasteboard, looks: looks,
             deliver: { [weak self] usage, pressed in
                 self?.delivered.append(DeliveredKey(usage: usage, pressed: pressed))
                 forward?(usage, pressed)

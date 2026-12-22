@@ -83,9 +83,9 @@ nonisolated struct SendFeedbackInformation: Equatable, Sendable {
             "Language: \(language)",
         ]
         if let machine = virtualMachine {
-            var line = "Virtual machine: \(Formats.vcpus(machine.vcpus)), \(Formats.size(mib: machine.memoryMiB)) memory"
+            var line = "Virtual machine: \(Formats.vcpus(machine.vcpus)), \(Formats.size(mib: machine.memoryMiB, in: nil)) memory"
             line += ", display \(machine.display)"
-            if let graphics = machine.graphicsMiB { line += ", graphics memory about \(Formats.size(mib: graphics))" }
+            if let graphics = machine.graphicsMiB { line += ", graphics memory about \(Formats.size(mib: graphics, in: nil))" }
             lines.append(line)
         } else {
             lines.append("Virtual machine: not created")
@@ -97,7 +97,7 @@ nonisolated struct SendFeedbackInformation: Equatable, Sendable {
             if boot.restarts > 0 { line += ", restarted \(boot.restarts) time\(boot.restarts == 1 ? "" : "s")" }
             lines.append(line)
         }
-        lines.append("Free space: \(Formats.size(bytes: freeSpaceBytes))")
+        lines.append("Free space: \(Formats.size(bytes: freeSpaceBytes, in: nil))")
         lines.append(memoryEntitlements.reportLine)
         lines.append("Thermal state: \(thermalState)")
         lines.append("Frame rate limit when hot: \(HeatLimitWords.state(isOn: heatLimitOn))")

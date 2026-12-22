@@ -169,18 +169,31 @@ extension ClipboardHost {
         }
     }
 
-    /// Whether a copy on this device is to be offered to the person now (O1): the Paste control is available, the
-    /// pasteboard's count is not the run's baseline (H0a), not the count last offered and not the one the host
-    /// itself wrote, and the pasteboard holds text. Only the count and `hasStrings` are read, never the content.
-    /// A true answer marks the count as offered; the application asks on activation, when the link opens and while
-    /// it is in front.
-    public func pasteOfferDue() -> Bool {
+    /// The counts whose copy is not offered: the run's baseline, the one last offered and the one the host itself
+    /// wrote. Nil until the run's first look is over, which is for the count alone.
+    public var settledCounts: Set<Int>? {
+        guard firstLookOver || Self.offersACopyFromBeforeTheRun else { return nil }
+        return Set([offerBaseline, lastOffered, ownWriteCount].compactMap(\.self))
+    }
+
+    /// The application looked at the pasteboard. The `count` that the run's first look found is the offer's baseline.
+    /// Nil says that it cannot be one, because a copy may have been made while the look waited: the text that is there
+    /// is offered then, also when it is older than the run, since a copy that is never offered is the worse mistake.
+    public func lookedAtPasteboard(count: Int?) {
         turn {
-            guard controlAvailable else { return false }
-            let c = count()
-            guard c != offerBaseline, c != lastOffered, c != ownWriteCount, env.pasteboardHasStrings else {
-                return false
-            }
+            guard capability, !firstLookOver, !Self.offersACopyFromBeforeTheRun else { return }
+            firstLookOver = true
+            offerBaseline = count
+        }
+    }
+
+    /// Whether a copy on this device is to be offered to the person now (O1), by what a look at the pasteboard
+    /// found: the Paste control is available, `count` is not settled and the pasteboard holds text. The look is the
+    /// application's, because it may take as long as the system's pasteboard service does; it reads the count and
+    /// `hasStrings`, never the content. A true answer marks the count as offered.
+    public func pasteOfferDue(count c: Int, hasStrings: Bool) -> Bool {
+        turn {
+            guard controlAvailable, hasStrings, settledCounts?.contains(c) == false else { return false }
             lastOffered = c
             trace("O1", Int64(c))
             return true

@@ -159,6 +159,31 @@ struct GuestDisplayAccessibilityTests {
         #expect(plain.accessibilityFrameInContainerSpace == view.bounds)
     }
 
+    /// What the application says takes its own touches is found under a finger there and never the display, whether
+    /// Android's screen reader is on or off: on iOS 26 the window's hit test says "display" under SwiftUI's views too.
+    @Test(arguments: [false, true])
+    func aFingerOnACardFindsNoDisplay(readerOn: Bool) throws {
+        let view = display(width: 400, height: 300)
+        view.frame.origin = CGPoint(x: 0, y: 60)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 400, height: 500))
+        window.addSubview(view)
+        window.isHidden = false
+        defer { window.isHidden = true }
+        var covered = words
+        covered.directTouch = readerOn
+        covered.covers = [CGRect(x: 50, y: 80, width: 300, height: 60)]
+        view.applyAccessibility(covered)
+        let element = try #require(view.accessibilityElements?.first as? UIAccessibilityElement)
+        func found(_ x: CGFloat, _ y: CGFloat) -> AnyObject? {
+            view.accessibilityHitTest(window.convert(CGPoint(x: x, y: y), to: view), event: nil) as AnyObject?
+        }
+        #expect(found(200, 81) == nil && found(200, 139) == nil, "the display is found on the card")
+        #expect(found(200, 78) === element && found(200, 142) === element, "the display is not found beside the card")
+        covered.covers = []
+        view.applyAccessibility(covered)
+        #expect(found(200, 100) === element, "the display is not found where the card was")
+    }
+
     /// Each thing over the display takes its share: a card at the top, the message bar at the bottom and the side keys
     /// on one edge leave the rest, and a screen or sheet over all of it leaves nothing.
     @Test func everyCoverKeepsTheElementOut() throws {
