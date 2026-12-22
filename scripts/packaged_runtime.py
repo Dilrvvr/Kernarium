@@ -26,7 +26,7 @@ name:
   the application's embedded copy must still have;
 - ``commit``: the commit that was built;
 - ``external``: digests of the ignored inputs the build read (the accepted
-  kernel, the dependency prefixes, the AOT artifact);
+  kernel and boot base, the dependency prefixes, the AOT artifact);
 - ``configure``: the names of the CMake values the run was given of its own
   (``--configure-arg``), which an archive refuses;
 - ``arguments``: how it was packaged, for the command that packages it again.
@@ -81,10 +81,33 @@ class Input(NamedTuple):
 INPUTS = (
     Input("darwin", None, "every engine, device, memory and platform source the runtimes link"),
     Input("Kernarium/Runtime", None, "the runtime framework's own sources and Info.plist"),
+    Input(
+        "tools/rootfs/boot-ramdisk/init",
+        frozenset({LINUX, X86_64}),
+        "the /init a Linux runtime embeds",
+    ),
+    Input(
+        "tools/rootfs/boot-ramdisk/BootBase.cmake",
+        frozenset({LINUX, X86_64}),
+        "how a Linux runtime selects its boot base",
+    ),
+    Input(
+        "tools/rootfs/boot-ramdisk/accepted-aarch64.env",
+        frozenset({LINUX}),
+        "the boot base the arm64 Linux runtime embeds",
+    ),
+    Input(
+        "tools/rootfs/boot-ramdisk/accepted-x86_64.env",
+        frozenset({X86_64}),
+        "the boot base the x86-64 runtime embeds",
+    ),
     Input("CMakeLists.txt", None, "how every runtime tree is configured"),
     Input("CMakePresets.json", None, "the presets that name the runtime trees"),
     Input("cmake", None, "the CMake modules the runtime trees include"),
-    Input(":(glob)kernel/common/abi/*.h", None, "the host/kernel bridge the runtime compiles"),
+    Input("kernel/CMakeLists.txt", None, "which accepted kernel a runtime tree takes"),
+    Input("kernel/common/artifacts/KernelArtifact.cmake", None, "how that kernel is imported"),
+    Input(":(glob)kernel/common/*/*.h", None, "the bridge and device headers the runtime compiles"),
+    Input("tools/arm64-tests/sme_encoding_table.py", None, "reads the streaming tables' encodings"),
     Input("kernel/common/abi/identity.env", None, "the identity of that bridge"),
     Input(
         "kernel/mainline-6.18/artifacts/accepted-4k.env",
@@ -95,6 +118,21 @@ INPUTS = (
         "kernel/mainline-6.18/artifacts/accepted-android-4k.env",
         frozenset({ANDROID}),
         "the accepted Android kernel the Android runtime embeds",
+    ),
+    Input(
+        "kernel/common/config/darwin-uml.fragment",
+        frozenset({ANDROID}),
+        "the kernel stack size the AOT runtime is compiled with",
+    ),
+    Input(
+        "android/lineage-24/metadata/accepted-aot.env",
+        frozenset({ANDROID}),
+        "which AOT artifact the Android runtime's translated code is",
+    ),
+    Input(
+        "android/lineage-24/metadata/accepted-release.env",
+        frozenset({ANDROID}),
+        "the Android release that artifact was made from",
     ),
     Input(
         "kernel/mainline-6.18/slices/x86_64/artifacts",

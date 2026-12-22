@@ -5,7 +5,7 @@
 Kernarium/scripts/package-ios-frameworks.sh runs this when its --sdk names the
 device. The commit is resolved once. Its files are cloned into a run folder of
 their own below .build, the ignored inputs the build needs (the dependency
-prefixes, the accepted kernels, the Android release) are linked in, and the
+prefixes, the accepted kernels and boot bases, the Android release) are linked in, and the
 commit's own copy of the script configures and builds the runtimes there, in
 folders that did not exist before, and packages them. What a package holds is
 then what the commit makes: no build tree that an earlier build left, and no
@@ -35,7 +35,7 @@ import packaged_runtime as record  # noqa: E402
 
 # The ignored folders below .build that a runtime build reads, linked into the
 # clone as a checkout links them.
-LINKED = ("dependencies", "kernel", "android")
+LINKED = ("dependencies", "kernel", "android", "rootfs")
 RUN_PREFIX = "kernarium-package-run."
 FAMILIES = {
     "all": (record.LINUX, record.ANDROID, record.GPU),

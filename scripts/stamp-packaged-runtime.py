@@ -32,6 +32,7 @@ AOT_RELEASE = "android/lineage-24/metadata/accepted-release.env"
 EXTERNAL = {
     record.LINUX: (
         ("kernel", "UML_MAINLINE_618_KERNEL_ARTIFACT_DIR"),
+        ("boot-base", "UML_BOOT_BASE_ARCHIVE"),
         ("network-prefix", "UML_IOS_NETWORK_DEPENDENCY_PREFIX"),
     ),
     record.ANDROID: (
@@ -40,6 +41,7 @@ EXTERNAL = {
     ),
     record.X86_64: (
         ("kernel", "UML_MAINLINE_618_KERNEL_ARTIFACT_DIR"),
+        ("boot-base", "UML_BOOT_BASE_ARCHIVE"),
         ("network-prefix", "UML_IOS_NETWORK_DEPENDENCY_PREFIX"),
         ("x86-prefix", "UML_IOS_X86_DEPENDENCY_PREFIX"),
     ),

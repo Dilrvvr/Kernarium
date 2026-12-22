@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -70,13 +71,25 @@ OTHER_INPUTS = (
     "dependencies/manifest.tsv",
     "dependencies/patches/mesa/series.tsv",
     "Kernarium/scripts/package-ios-frameworks.sh",
+    "kernel/CMakeLists.txt",
+    "kernel/common/gpu/virtio_gpu_uml.h",
+    "tools/arm64-tests/sme_encoding_table.py",
 )
 # The inputs of one family: the accepted kernel a runtime embeds, and what only FEXCore needs.
 FAMILY_INPUTS = {
-    record.LINUX: ("kernel/mainline-6.18/artifacts/accepted-4k.env",),
-    record.ANDROID: ("kernel/mainline-6.18/artifacts/accepted-android-4k.env",),
+    record.LINUX: (
+        "kernel/mainline-6.18/artifacts/accepted-4k.env",
+        "tools/rootfs/boot-ramdisk/accepted-aarch64.env",
+    ),
+    record.ANDROID: (
+        "kernel/mainline-6.18/artifacts/accepted-android-4k.env",
+        "kernel/common/config/darwin-uml.fragment",
+        "android/lineage-24/metadata/accepted-aot.env",
+        "android/lineage-24/metadata/accepted-release.env",
+    ),
     record.X86_64: (
         "kernel/mainline-6.18/slices/x86_64/artifacts/accepted-4k.env",
+        "tools/rootfs/boot-ramdisk/accepted-x86_64.env",
         "dependencies/patches/fex/series.tsv",
         "dependencies/softfloat/softfloat.c",
     ),
@@ -103,6 +116,7 @@ X86_64_JIT = (
 TREE_INPUTS = {
     record.LINUX: (
         ("UML_MAINLINE_618_KERNEL_ARTIFACT_DIR", "linux-kernel"),
+        ("UML_BOOT_BASE_ARCHIVE", "linux-boot-base"),
         ("UML_IOS_NETWORK_DEPENDENCY_PREFIX", "network"),
     ),
     record.ANDROID: (
@@ -111,14 +125,15 @@ TREE_INPUTS = {
     ),
     record.X86_64: (
         ("UML_MAINLINE_618_KERNEL_ARTIFACT_DIR", "x86-kernel"),
+        ("UML_BOOT_BASE_ARCHIVE", "x86-boot-base"),
         ("UML_IOS_NETWORK_DEPENDENCY_PREFIX", "network"),
         ("UML_IOS_X86_DEPENDENCY_PREFIX", "x86"),
     ),
 }
 EXTERNAL_KEYS = {
-    record.LINUX: {"gpu-prefix", "kernel", "network-prefix"},
+    record.LINUX: {"gpu-prefix", "kernel", "boot-base", "network-prefix"},
     record.ANDROID: {"gpu-prefix", "kernel", "network-prefix"},
-    record.X86_64: {"gpu-prefix", "kernel", "network-prefix", "x86-prefix"},
+    record.X86_64: {"gpu-prefix", "kernel", "boot-base", "network-prefix", "x86-prefix"},
     record.GPU: {"gpu-prefix"},
 }
 
@@ -207,7 +222,8 @@ class RuntimeFixture:
         self.ignored = root / "ignored"
         self.trees = root / "trees"
         self.generation = 0
-        for name in ("gpu", "linux-kernel", "android-kernel", "x86-kernel", "network", "x86"):
+        folders = ["gpu", "linux-kernel", "android-kernel", "x86-kernel", "network", "x86"]
+        for name in (*folders, "linux-boot-base", "x86-boot-base"):
             write(self.ignored, f"{name}/content", f"{name}\n")
         for family in TREE_INPUTS:
             self.configure(family)
@@ -467,11 +483,13 @@ class StampTests(RuntimeCase):
         self.fixture.configure(record.ANDROID)
         release = "android/lineage-24/metadata/accepted-release.env"
         write(self.fixture.repo, release, "LINEAGE24_ACCEPTED_DIRECTORY_NAME='release'\n")
+        commit(self.fixture.repo, "name the release")
         write(self.fixture.repo, ".build/android/aot/release/artifact.json", "{}\n")
         self.fixture.packaged_and_embedded(names)
         installed = record.path_digest(self.fixture.repo / ".build/android/aot/release")
         self.assertEqual(self.fixture.stamp_of("UmlArm64Aot")["external"]["aot"], installed)
         write(self.fixture.repo, release, "# names none\n")
+        commit(self.fixture.repo, "name none")
         result = self.fixture.package(names)
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("names no release directory", result.stderr)
@@ -1130,9 +1148,34 @@ class InputListTests(unittest.TestCase):
             "kernel/mainline-6.18/artifacts/accepted-4k.env",
             "dependencies/patches/fex/series.tsv",
             record.PACKAGING_SCRIPT,
+            "kernel/common/gpu/virtio_gpu_uml.h",
+            "kernel/common/video/virtio_video.h",
+            "tools/arm64-tests/sme_encoding_table.py",
+            "tools/rootfs/boot-ramdisk/init",
+            "tools/rootfs/boot-ramdisk/accepted-x86_64.env",
+            "android/lineage-24/metadata/accepted-aot.env",
+            "android/lineage-24/metadata/accepted-release.env",
         ):
             with self.subTest(relative):
                 self.assertIn(relative, names)
+
+    def test_every_folder_of_ignored_inputs_the_builds_read_is_linked_into_the_run(self) -> None:
+        # What a clone of the commit does not hold, it gets by these links.
+        location = importlib.util.spec_from_file_location("package_from_commit", FRONT)
+        front = importlib.util.module_from_spec(location)
+        location.loader.exec_module(front)
+        folder = re.compile(r"(?:PROJECT_SOURCE_DIR|source_dir)\}/\.build/([a-z]+)\b")
+        read = set()
+        # The CMake files a runtime tree includes.
+        below = ("Kernarium/Runtime/", "cmake/", "darwin/", "kernel/", "dependencies/cmake/")
+        for name in self.tracked(":(glob)**/CMakeLists.txt") + self.tracked(":(glob)**/*.cmake"):
+            if name.startswith(below) or name in (
+                "CMakeLists.txt",
+                "tools/rootfs/boot-ramdisk/BootBase.cmake",
+            ):
+                read.update(folder.findall((REPOSITORY / name).read_text()))
+        self.assertLessEqual({"dependencies", "kernel", "android", "rootfs"}, read)
+        self.assertLessEqual(read, set(front.LINKED))
 
     def test_a_kernel_descriptor_belongs_to_the_runtime_that_embeds_it(self) -> None:
         for family, relatives in FAMILY_INPUTS.items():
@@ -1155,7 +1198,15 @@ class InputListTests(unittest.TestCase):
         names = set()
         for item in record.INPUTS:
             names.update(name for name in self.tracked(item.path) if record.counts(name))
+        # What the runtimes themselves embed or are generated from.
+        embedded = (
+            "tools/rootfs/boot-ramdisk/",
+            "tools/arm64-tests/sme_encoding_table.py",
+            "android/lineage-24/metadata/accepted-",
+        )
         for name in names:
+            if name.startswith(embedded):
+                continue
             for prefix in ("android/", "tools/", "Andarium/", "docs/", "tests/", "Deckarium/"):
                 self.assertFalse(name.startswith(prefix), name)
 
@@ -1558,7 +1609,7 @@ class PackagingRecordTests(packaging.PackagingFixtureCase):
         output, result = self.package_again("builds", hooks=hooks)
         self.assertEqual(result.returncode, 0, result.stderr)
         logged = self.builds()[before:]
-        configured = logged.index(f"configure --preset {self.PRESET}")
+        configured = logged.index(f"configure --preset {self.PRESET} -DUML_AOT_MODE=ON")
         self.assertLess(configured, logged.index(f"--build --preset {self.PRESET}"))
         self.assertIn(f"--build --preset {self.PRESET}", created.read_text().splitlines())
         folder = Path(where.read_text().strip())

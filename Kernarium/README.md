@@ -53,7 +53,8 @@ resolves `HEAD` once, clones it into a folder of the run's own under `.build/`,
 configures and builds the device runtimes there, publishes the frameworks and
 removes the folder, so every device package is a full compile of its runtimes.
 From the checkout it takes only the ignored inputs it links into that folder
-(`.build/dependencies`, `.build/kernel`, `.build/android`), never a build tree.
+(`.build/dependencies`, `.build/kernel`, `.build/android`, `.build/rootfs`),
+never a build tree.
 It refuses runtime inputs with uncommitted changes and names them;
 `--ignore-uncommitted` packages the commit without them.
 `--configure-arg -DNAME=VALUE` configures the device runtimes with a value of
