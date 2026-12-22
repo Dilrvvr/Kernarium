@@ -1033,7 +1033,7 @@ class ProbeServer:
 
     MODES = ("redirect", "page", "expected")
 
-    def __init__(self) -> None:
+    def __init__(self, *, poll_interval: float = 0.5) -> None:
         self.mode = "expected"
         self.seen: list[tuple[float, str, int]] = []
         self.lock = threading.Lock()
@@ -1077,10 +1077,10 @@ class ProbeServer:
         self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.httpd.daemon_threads = True
         self.port = self.httpd.server_address[1]
-        # shutdown() waits for the serving loop's next look at its flag, which is half the poll interval on
-        # average: the default 0.5 s made every close of a server cost that long.
+        # Keep the standard library default for real runs; tooling tests pass a
+        # shorter interval so closing dozens of servers does not wait 0.5 s each.
         self.thread = threading.Thread(
-            target=lambda: self.httpd.serve_forever(poll_interval=0.02), daemon=True
+            target=lambda: self.httpd.serve_forever(poll_interval=poll_interval), daemon=True
         )
         self.thread.start()
 
