@@ -668,6 +668,10 @@ test device. A release is qualified with every row of the list except the
   a test guest is left on the device; when the device refused its erase the
   report says why, and the worker runs no later row. The device report options and the
   report-slot exit status are those of the other device runners.
+- Before each camera job the device worker measures what every lens sees and
+  keeps only the numbers. A dark or covered lens, or a main lens without a
+  picture, at the first look ends the run before any camera test
+  (`--allow-dark-scene` starts anyway), and the report names a later one.
 - A failure that `cts/known-failures.tsv` does not excuse runs alone twice; if it
   fails both times, the campaign fails. A failure any attempt saw is one,
   whatever a retry showed. A guest `SIGILL` fails the campaign at once.

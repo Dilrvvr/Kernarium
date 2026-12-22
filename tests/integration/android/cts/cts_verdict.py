@@ -19,6 +19,7 @@ from typing import Any
 import cts_list
 import cts_plan
 import cts_results
+import cts_scene
 
 PASS, FAIL, INCOMPLETE, NOT_RUN = "PASS", "FAIL", "INCOMPLETE", "NOT RUN"
 # The platform a campaign folder records, per place a module list names. A
@@ -169,10 +170,12 @@ def evaluate(
     known: cts_list.KnownFailures,
     unerased: Sequence[str] = (),
     unerased_why: Sequence[str] = (),
+    scenes: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """The verdict of the folders. `unerased` names the test guests their runs
     left on a device: the verdict does not pass before they are erased.
-    `unerased_why` says why the device would not erase them, when it said."""
+    `unerased_why` says why the device would not erase them, when it said, and
+    `scenes` what the cameras saw before the jobs (scenes_of)."""
     rows = [Row(module) for module in modules]
     # (module row, ABI, tradefed module name, test) -> its entry
     failures: dict[tuple[str, str, str, str], dict[str, Any]] = {}
@@ -311,6 +314,7 @@ def evaluate(
         "flaky": by_state["flaky"],
         "outside": [item for _, item in sorted(outside.items())],
         "sigill": sigill,
+        "scenes": list(scenes),
         "incomplete": incomplete,
         "unerased": list(unerased),
         "unerased_why": why,
@@ -332,6 +336,50 @@ def test_line(item: Mapping[str, str]) -> str:
     return line
 
 
+def scenes_of(
+    jobs: Sequence[Mapping[str, Any]], entries: Mapping[str, Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """What the cameras saw before the tests of each job of a folder, from its
+    result entry, one that has no final result included."""
+    found = []
+    for job in jobs:
+        rows = [unit["key"] for unit in job["units"]]
+        for scene in entries.get(job["id"], {}).get("scenes", ()):
+            dark = [lens["lens"] for lens in scene["lenses"] if lens["dark"]]
+            found.append({**scene, "job": job["id"], "rows": rows, "dark": dark})
+    return found
+
+
+def scene_summary(scenes: Sequence[Mapping[str, Any]]) -> str:
+    """What the looks at the camera scene came to, in one line."""
+    dark = [scene for scene in scenes if scene["dark"]]
+    words = [f"looked at {len(scenes)} time(s) before camera tests"]
+    if dark:
+        names = sorted({name for scene in dark for name in scene["dark"]})
+        words.append(f"DARK at {len(dark)}: {', '.join(names)}")
+    lenses = [lens for scene in scenes for lens in scene["lenses"]]
+    if blind := sorted({lens["lens"] for lens in lenses if lens["mean"] is None}):
+        words.append(f"no picture from {', '.join(blind)}")
+    if any(not scene["lenses"] for scene in scenes):
+        words.append("not every look was possible")
+    if any(scene["allowed"] for scene in scenes):
+        words.append("run with --allow-dark-scene")
+    return "; ".join(words)
+
+
+def scene_notes(scenes: Sequence[Mapping[str, Any]], row: str) -> list[str]:
+    """What the report says beside a module row whose tests ran on such a scene."""
+    notes = []
+    for scene in scenes:
+        if row not in scene["rows"]:
+            continue
+        if scene["dark"]:
+            notes.append(f"DARK SCENE before {scene['job']}: {', '.join(scene['dark'])}")
+        if scene["allowed"]:
+            notes.append("run with --allow-dark-scene")
+    return list(dict.fromkeys(notes))
+
+
 def render(result: Mapping[str, Any]) -> str:
     lines = [f"# Android CTS campaign: {result['verdict']}", ""]
     lines += [f"- modules on {place}: {value}" for place, value in result["by_place"].items()]
@@ -342,6 +390,9 @@ def render(result: Mapping[str, Any]) -> str:
         for row in result["modules"]
         if row["memory"]
     ]
+    scenes = result.get("scenes", [])
+    if scenes:
+        lines.append(f"- camera scene: {scene_summary(scenes)}")
     lines.append("")
     if result["reasons"]:
         lines += ["Why: " + "; ".join(result["reasons"]) + ".", ""]
@@ -386,6 +437,11 @@ def render(result: Mapping[str, Any]) -> str:
         if result[key]:
             lines += [f"## {title}", ""] + [test_line(item) for item in result[key]] + [""]
     lines += [f"Known failures still failing: {len(result['known_still_failing'])}.", ""]
+    if scenes:
+        lines += ["## Camera scene", ""]
+        lines += [
+            f"- {scene['job']}: {cts_scene.describe(scene['lenses'])}" for scene in scenes
+        ] + [""]
     lines += [
         "## Modules",
         "",
@@ -397,5 +453,6 @@ def render(result: Mapping[str, Any]) -> str:
             f"| {row['key']} | {row['pass']} | {row['fail']} | {row['assumption']} | {row['ignored']} "
             f"| {row['not_run']} | {row['total']} | {'yes' if row['complete'] else 'NO'} |"
         )
-        lines += [f"| | {note} | | | | | | |" for note in (*row["errors"], *row["unfinished"])]
+        notes = (*row["errors"], *row["unfinished"], *scene_notes(scenes, row["key"]))
+        lines += [f"| | {note} | | | | | | |" for note in notes]
     return "\n".join(lines) + "\n"

@@ -58,6 +58,7 @@ import cts_guest  # noqa: E402
 import cts_list  # noqa: E402
 import cts_plan  # noqa: E402
 import cts_results  # noqa: E402
+import cts_scene  # noqa: E402
 import cts_tradefed  # noqa: E402
 import cts_verdict  # noqa: E402
 import fake_automation_host as hosts  # noqa: E402
@@ -2133,14 +2134,184 @@ class ReadingDevice(StandInDevice):
         return super().tunnel(port, log)
 
 
+# The cameras of a made-up guest, as (id, facing, focal length), and what the
+# guest's reduction of a frame says of a lit and of a covered lens.
+BACK, FRONT = ("0", "Back", 3.948), ("1", "Front", 1.974)
+WIDE, TELE = ("3", "Back", 1.823), ("4", "Back", 9.703)
+LIT = "pixels=100 mean=125.00 black=0.0000"
+DARK = "pixels=100 mean=1.20 black=0.9900"
+
+
+def camera_dump(*cameras, count=None):
+    """The parts of `dumpsys media.camera` the look at a scene reads."""
+    visible = len(cameras) if count is None else count
+    lines = [f"Number of public camera devices visible to API1: {visible}", ""]
+    for identifier, facing, focal in cameras:
+        lines += [
+            f"== Camera HAL device device@1.1/internal/{identifier} (v1.4) static information: ==",
+            "  Resource cost: 100",
+            f"  Facing: {facing}",
+            "      android.lens.info.availableFocalLengths (90002): float[1]",
+            f"        [{focal:.8f} ]",
+        ]
+    lines.append("== Service global events: ==")
+    return "\n".join(lines) + "\n"
+
+
+def live_dump(identifier, iso=100, exposure_ns=8333333):
+    """What the dump adds while camera `identifier` is open."""
+    return (
+        f"Device {identifier} is open. Client instance dump:\n"
+        "Latest received frame:\n"
+        "      android.sensor.exposureTime (e0000): int64[1]\n"
+        f"        [{exposure_ns} ]\n"
+        "      android.sensor.sensitivity (e0002): int32[1]\n"
+        f"        [{iso} ]\n"
+    )
+
+
 def camera_module(name="Cam", *flags):
     return module(name, group=name, where="device:camera", flags=flags or ("camera",))
+
+
+class Scene(unittest.TestCase):
+    """What a look at the scene reads and judges, from made-up dumps and frames."""
+
+    def test_the_cameras_of_a_dump_are_named_by_side_and_focal_length(self):
+        dump = camera_dump(BACK, FRONT, WIDE, TELE)
+        count, cameras = cts_scene.parse_cameras(dump)
+        self.assertEqual((count, sorted(cameras)), (4, ["0", "1", "3", "4"]))
+        self.assertEqual(cameras["0"], ("back", 3.948))
+        self.assertEqual(
+            cts_scene.lens_names(cameras),
+            {"0": "back", "1": "front", "3": "back ultra wide", "4": "back tele"},
+        )
+        # A second camera of about the same focal length is named by its id.
+        self.assertEqual(
+            cts_scene.lens_names({"0": ("back", 4.0), "5": ("back", 4.2)})["5"], "back camera 5"
+        )
+        # Camera API 1 may offer fewer cameras than the service lists.
+        self.assertEqual(cts_scene.parse_cameras(camera_dump(BACK, FRONT, WIDE, count=2))[0], 2)
+        without = "\n".join(dump.splitlines()[2:])
+        self.assertEqual(cts_scene.parse_cameras(without)[0], 4)
+
+    def test_the_open_camera_and_its_exposure_are_read_from_the_latest_frame(self):
+        before = "      android.sensor.exposureTime (e0000): int64[1]\n        [99 ]\n"
+        after = "Latest request:\n" + before.replace("99", "98")
+        dump = before + camera_dump(BACK) + live_dump("3", 640, 16666666) + after
+        self.assertEqual(cts_scene.parse_live(dump), ("3", 640, 16666666))
+        self.assertEqual(cts_scene.parse_live(camera_dump(BACK)), ("", 0, 0))
+
+    def test_a_lens_is_dark_by_its_mean_or_by_its_share_of_black(self):
+        for mean, black, dark in (
+            (125.0, 0.0, False),
+            (23.9, 0.0, True),
+            (24.0, 0.0, False),
+            (4.31, 0.0, True),
+            (60.0, 0.81, True),
+            (60.0, 0.8, False),
+        ):
+            with self.subTest(mean=mean, black=black):
+                self.assertEqual(cts_scene.reading("back", mean, black, 0, 0)["dark"], dark)
+        self.assertFalse(cts_scene.reading("back", None, None, 0, 0)["dark"])
+
+    def lenses(self, *names, dark=(), blind=()):
+        return [
+            cts_scene.reading(name, None, None, 0, 0)
+            if name in blind
+            else cts_scene.reading(name, 1.0 if name in dark else 125.0, 0.0, 100, 8333333)
+            for name in names
+        ]
+
+    def test_the_refusal_names_the_dark_lenses_and_what_to_do(self):
+        all_four = ("back", "front", "back ultra wide", "back tele")
+        self.assertEqual(cts_scene.refusal(self.lenses(*all_four)), "")
+        for dark, subject, turn in (
+            (("back",), "the back lens sees", "its back sees"),
+            (("front",), "the front lens sees", "its front (the screen side) sees"),
+            (("back tele",), "the back tele lens sees", "its back sees"),
+            (
+                ("back", "back tele"),
+                "the back and back tele lenses see",
+                "its back sees",
+            ),
+            (
+                all_four,
+                "the back, front, back ultra wide and back tele lenses see",
+                "both its sides see",
+            ),
+        ):
+            with self.subTest(dark=dark):
+                self.assertEqual(
+                    cts_scene.refusal(self.lenses(*all_four, dark=dark)),
+                    f"no camera test ran because {subject} a dark or covered scene: turn the "
+                    f"device so that {turn} a lit room, take off what covers it, and run the same "
+                    "command again (--allow-dark-scene starts anyway)",
+                )
+
+    def test_a_main_lens_without_a_picture_stops_the_tests_and_a_tele_does_not(self):
+        names = ("back", "front", "back tele")
+        said = cts_scene.refusal(self.lenses(*names, blind=("back",)))
+        self.assertIn("because the back lens gave no picture", said)
+        said = cts_scene.refusal(self.lenses(*names, blind=("back", "front")))
+        self.assertIn("because the back and front lenses gave no picture", said)
+        self.assertEqual(cts_scene.refusal(self.lenses(*names, blind=("back tele",))), "")
+        self.assertIn("because the guest's camera list gave no picture", cts_scene.refusal([]))
+        # A dark lens is what is said, whatever else gave no picture.
+        said = cts_scene.refusal(self.lenses(*names, dark=("front",), blind=("back",)))
+        self.assertIn("the front lens sees a dark", said)
+
+    def test_the_numbers_of_a_look_are_listed_lens_by_lens(self):
+        lenses = [
+            cts_scene.reading("back", 125.4, 0.0, 100, 8333333),
+            cts_scene.reading("front", 0.0, 1.0, 0, 0),
+            cts_scene.reading("back tele", None, None, 0, 0),
+        ]
+        self.assertEqual(
+            cts_scene.describe(lenses),
+            "back: mean 125, 0% black, ISO 100, 8.3 ms; "
+            "front: mean 0, 100% black, no exposure reported DARK; back tele: no picture",
+        )
+        self.assertEqual(cts_scene.describe([]), "no camera was looked at")
+
+    def test_the_guest_reduces_the_luma_of_a_frame_to_three_numbers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            (root / "files").mkdir()
+            # 16x16 luma: the measured rows are the first and the ninth.
+            luma = bytes([0]) * 16 + bytes([255]) * 112 + bytes([100]) * 16 + bytes([255]) * 112
+            (root / "files/frame.nv21").write_bytes(luma + bytes([0]) * 128)
+            (root / "bin").mkdir()
+            (root / "bin/run-as").write_text('#!/bin/sh\nshift\nexec "$@"\n')
+            # The host's od has no width option; the guest's (toybox) has.
+            (root / "bin/od").write_text(
+                f"#!{sys.executable}\n"
+                "import sys\n"
+                "width = int(sys.argv[-1].removeprefix('-w'))\n"
+                "data = sys.stdin.buffer.read()\n"
+                "for at in range(0, len(data), width):\n"
+                "    print(' '.join(map(str, data[at : at + width])))\n"
+            )
+            for name in ("run-as", "od"):
+                (root / "bin" / name).chmod(0o755)
+            done = subprocess.run(
+                ["sh", "-c", cts_scene.measure_command(16, 16)],
+                cwd=root,
+                env={**os.environ, "PATH": f"{root / 'bin'}{os.pathsep}{os.environ['PATH']}"},
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+        self.assertEqual(done.stdout, "pixels=32 mean=50.00 black=0.5000\n")
+        self.assertEqual(cts_scene.MEASURED.search(done.stdout).groups(), ("32", "50.00", "0.5000"))
 
 
 class Device(StandIns):
     """The device worker with a stand-in device, lease and thermal command, and
     the stand-in adb and tradefed: what the campaign finds of each job, and
     that the lease is given back and the test guests are erased on every path."""
+
+    allow_dark_scene = False
 
     def setUp(self):
         super().setUp()
@@ -2204,9 +2375,28 @@ case "$1 $2" in
   "shell dumpsys dropbox --print") [ -f {state}/poweroff ] || cat {state}/dropbox 2>/dev/null ;;
   "logcat -b") case "$*" in *-d) [ -f {state}/poweroff ] || cat {state}/crash 2>/dev/null ;;
     *) : > {state}/crash ;; esac ;;
+  "install -g") [ -f {state}/install-fails ] && {{ echo "Failure [x]"; exit 1; }}; echo Success ;;
+  "shell am start -n org.example.cameraprobe/.Probe --ei camera "*)
+    echo "${{2##* }}" > {state}/probe-camera ;;
+  "shell run-as org.example.cameraprobe ls files")
+    [ -f {state}/no-frame ] && {{ echo info.txt; exit 0; }}
+    echo "frame.nv21 info.txt" ;;
+  "shell dumpsys media.camera") cat {state}/camera-dump
+    cat "{state}/live-$(cat {state}/probe-camera 2>/dev/null)" 2>/dev/null ;;
+  "shell run-as org.example.cameraprobe cat files/info.txt")
+    echo "orientation=90 facing=0 preview=640x480 format=17 camera=0" ;;
+  "shell run-as org.example.cameraprobe head -c "*)
+    cat "{state}/measure-$(cat {state}/probe-camera)" 2>/dev/null || echo "{LIT}" ;;
 esac
 exit 0""",
         )
+        # A lit scene: a back and a front camera, each open as the dump is asked.
+        self.write("camera-dump", camera_dump(BACK, FRONT))
+        self.write("live-0", live_dump("0"))
+        self.write("live-1", live_dump("1"))
+        self.patch(cts_scene, "SETTLE_SECONDS", 0)
+        self.patch(cts_scene, "POLL_SECONDS", 0.01)
+        self.patch(cts_scene, "FRAME_SECONDS", 0.2)
         self.write("report.xml", xml_report(xml_module("Cam", [("c#a", "pass")])))
         self.patch(cts_tradefed, "END_SECONDS", 0.2)
         self.patch(cts_guest, "POWER_OFF_SECONDS", 0.3)
@@ -2256,10 +2446,19 @@ exit 0""",
         campaign = runner.Campaign(self.state / "campaign", identity, modules, {})
         campaign.stop = stop or Quick()
         options = types.SimpleNamespace(
-            cts=self.state / "cts", media=None, java_home=self.state, session_minutes=60
+            cts=self.state / "cts",
+            media=None,
+            java_home=self.state,
+            session_minutes=60,
+            allow_dark_scene=self.allow_dark_scene,
         )
         worker = runner.DeviceWorker(
-            campaign, self.spec, options, (self.state / "shim", self.state / "cts"), self.device
+            campaign,
+            self.spec,
+            options,
+            (self.state / "shim", self.state / "cts"),
+            self.device,
+            self.state / "probe.apk",
         )
         self.addCleanup(worker.stop_guest)
         return worker
@@ -2936,6 +3135,11 @@ esac""",
                 cts_device.language_arguments(bad)
 
     def test_the_automation_command_is_an_option_of_the_device_run(self):
+        stub = unittest.mock.patch.object(
+            cts_scene, "build_probe", lambda directory, java: directory
+        )
+        stub.start()
+        self.addCleanup(stub.stop)
         full = ["--place", "device:camera", "--output", "x", "--device", "d"]
         full += ["--device-lease", "lease", "--device-thermal", "thermal"]
         full += ["--device-app", "A.app", "--device-iproxy", "sh"]
@@ -4108,6 +4312,220 @@ touch {state}/asked
         lease.release()
         self.assertEqual(self.lease_calls(), ["acquire", "release"])
 
+    # -- the scene in front of the lenses ----------------------------------
+
+    def adb_words(self):
+        return (self.state / "adb.calls").read_text()
+
+    def report(self, campaign):
+        campaign.write_report()
+        return (campaign.directory / "report.md").read_text()
+
+    def test_a_lit_scene_is_measured_on_every_lens_and_listed_in_the_report(self):
+        self.write("hook", f"touch {self.state}/tradefed-ran")
+        campaign = self.run_campaign()
+        self.assertTrue((self.state / "tradefed-ran").exists())
+        self.assertEqual(campaign.evaluate()["verdict"], "PASS")
+        report = self.report(campaign)
+        self.assertIn("- camera scene: looked at 1 time(s) before camera tests\n", report)
+        self.assertIn(
+            f"- {campaign.jobs[0]['id']}: back: mean 125, 0% black, ISO 100, 8.3 ms; "
+            "front: mean 125, 0% black, ISO 100, 8.3 ms",
+            report,
+        )
+        words = self.adb_words()
+        for index in (0, 1):
+            self.assertIn(f"--ei camera {index}", words)
+        # The probe leaves nothing behind, and no picture ever leaves the guest.
+        self.assertIn("uninstall org.example.cameraprobe", words)
+        lines = words.splitlines()
+        measured = max(at for at, line in enumerate(lines) if "head -c" in line)
+        self.assertIn(
+            "rm -f files/frame.nv21 files/frame.tmp files/info.txt", "\n".join(lines[measured:])
+        )
+        self.assertNotRegex(words, r"(?m)^-s \S+ (pull|exec-out)\b")
+        self.assert_given_back()
+
+    def test_a_dark_lens_ends_the_run_before_any_camera_test(self):
+        self.write("measure-0", DARK)
+        self.write("hook", f"touch {self.state}/tradefed-ran")
+        worker = self.worker()
+        worker.run()
+        campaign = worker.campaign
+        self.assertFalse((self.state / "tradefed-ran").exists())
+        self.assertTrue(campaign.stop.is_set())
+        self.assertEqual(
+            worker.refused_scene,
+            "no camera test ran because the back lens sees a dark or covered scene: turn the "
+            "device so that its back sees a lit room, take off what covers it, and run the same "
+            "command again (--allow-dark-scene starts anyway)",
+        )
+        # Nothing counts as an attempt: the next run starts the row afresh.
+        self.assertEqual(campaign.results.get(campaign.jobs[0]["id"], {}).get("final"), None)
+        self.assertEqual(campaign.results.get(campaign.jobs[0]["id"], {}).get("attempts", []), [])
+        self.assertEqual(campaign.evaluate()["verdict"], "INCOMPLETE")
+        self.assertIn(worker.refused_scene, (campaign.directory / "campaign.log").read_text())
+        self.assert_given_back()
+
+    def test_the_switch_runs_on_a_dark_scene_and_marks_every_camera_result(self):
+        self.write("measure-1", DARK)
+        self.allow_dark_scene = True
+        for name in ("Cam", "Api"):
+            self.write(f"{name}.xml", xml_report(xml_module(name, [("c#a", "pass")])))
+        self.write(
+            "hook",
+            f'case "$*" in *Api*) r=Api;; *) r=Cam;; esac; cp {self.state}/$r.xml {self.state}/report.xml\n',
+        )
+        campaign = self.run_campaign(camera_module("Cam"), camera_module("Api"))
+        self.assertEqual([self.final(campaign, n)["status"] for n in (0, 1)], ["ok", "ok"])
+        report = self.report(campaign)
+        self.assertIn("DARK at 2: front; run with --allow-dark-scene", report)
+        for job in campaign.jobs:
+            self.assertIn(f"| | DARK SCENE before {job['id']}: front |", report)
+        self.assertEqual(report.count("| | run with --allow-dark-scene |"), 2)
+
+    def test_a_scene_that_turns_dark_later_is_named_and_the_run_goes_on(self):
+        for name in ("Cam", "Api"):
+            self.write(f"{name}.xml", xml_report(xml_module(name, [("c#a", "pass")])))
+        # The scene goes dark while the first row's tests run.
+        self.write(
+            "hook",
+            f'case "$*" in *Api*) r=Api;; *) r=Cam; echo "{DARK}" > {self.state}/measure-0;; esac\n'
+            f"cp {self.state}/$r.xml {self.state}/report.xml\n",
+        )
+        campaign = self.run_campaign(camera_module("Cam"), camera_module("Api"))
+        self.assertEqual([self.final(campaign, n)["status"] for n in (0, 1)], ["ok", "ok"])
+        result = campaign.evaluate()
+        # A dark scene is no failure of its own.
+        self.assertEqual(result["verdict"], "PASS")
+        report = self.report(campaign)
+        later = next(j["id"] for j in campaign.jobs if "Api" in j["units"][0]["key"])
+        self.assertIn("looked at 2 time(s) before camera tests; DARK at 1: back\n", report)
+        self.assertIn(f"| | DARK SCENE before {later}: back |", report)
+        self.assertNotIn("--allow-dark-scene", report)
+        self.assertEqual(report.count("DARK SCENE before"), 1)
+
+    def test_a_row_with_the_camera_switched_off_is_not_looked_at(self):
+        self.write("measure-0", DARK)
+        campaign = self.run_campaign(camera_module("Cam", "camera-blocked"))
+        self.assertEqual(self.final(campaign)["status"], "ok")
+        self.assertNotIn("cameraprobe", self.adb_words())
+        self.assertNotIn("camera scene", self.report(campaign).lower())
+
+    def test_a_scene_that_cannot_be_looked_at_runs_no_camera_test(self):
+        self.write("install-fails")
+        self.write("hook", f"touch {self.state}/tradefed-ran")
+        campaign = self.run_campaign()
+        self.assertFalse((self.state / "tradefed-ran").exists())
+        final = self.final(campaign)
+        self.assertEqual(final["status"], "runner-error")
+        self.assertIn(
+            "the scene was not looked at: cannot install the camera probe", final["error"]
+        )
+        self.assertEqual(campaign.evaluate()["verdict"], "INCOMPLETE")
+        self.assert_given_back()
+
+    def test_the_switch_runs_although_the_scene_cannot_be_looked_at(self):
+        self.write("install-fails")
+        self.allow_dark_scene = True
+        campaign = self.run_campaign()
+        self.assertEqual(self.final(campaign)["status"], "ok")
+        report = self.report(campaign)
+        self.assertIn("not every look was possible; run with --allow-dark-scene", report)
+        self.assertIn(": no camera was looked at", report)
+
+    def test_a_lease_lost_during_the_look_leaves_the_row_not_run(self):
+        self.write("hook", f"touch {self.state}/tradefed-ran")
+        self.after("input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard", self.lose_lease)
+        campaign = self.run_campaign()
+        self.assertFalse((self.state / "tradefed-ran").exists())
+        # One attempt, not run for the lease: not a tooling error first.
+        attempts = campaign.results[campaign.jobs[0]["id"]]["attempts"]
+        self.assertEqual([attempt["status"] for attempt in attempts], ["not-run"])
+        self.assertIn("lease was lost", self.final(campaign)["error"])
+
+    def test_the_run_ends_with_the_refusal_after_its_report(self):
+        self.write("measure-0", DARK)
+        jdk = self.state / "jdk"
+        self.script("jdk/bin/java", "exit 0")
+        self.patch(runner, "check_suite", lambda cts, suite: None)
+        self.patch(runner.boot_android, "resolve_executable", lambda *a, **k: "adb")
+        self.patch(cts_tradefed, "install_tools", lambda directory, adb: self.state / "shim")
+        self.patch(runner.signal, "signal", lambda *a: None)
+        made = []
+
+        def device_worker(options, campaign, identity, adb, tools):
+            made.append(
+                runner.DeviceWorker(
+                    campaign, self.spec, options, tools, self.device, self.state / "probe.apk"
+                )
+            )
+            return made[0]
+
+        self.patch(runner, "device_worker", device_worker)
+        identity = {key: "x" for key in runner.SAME_RUN}
+        identity.update(platform="ios-device", aot=True, modules=["Cam"])
+        identity.update(set="release", restricted=False, suite="S")
+        options = types.SimpleNamespace(
+            report=False,
+            retry_errors=False,
+            cts=self.state / "cts",
+            java_home=jdk,
+            media=None,
+            adb="adb",
+            guest_wrapper="",
+            guests=1,
+            session_minutes=60,
+            allow_dark_scene=False,
+        )
+        output = self.state / "run"
+        with self.assertRaises(runner.CampaignError) as raised:
+            runner.run_folder(options, None, {}, self.state, (camera_module(),), identity, output)
+        self.assertEqual(str(raised.exception), made[0].refused_scene)
+        self.assertIn("the back lens sees", str(raised.exception))
+        self.assertIn("INCOMPLETE", (output / "report.md").read_text())
+
+    def test_a_merged_verdict_says_what_each_folder_saw(self):
+        self.write("measure-0", DARK)
+        self.allow_dark_scene = True
+        campaign = self.run_campaign()
+        options = types.SimpleNamespace(
+            merge=[campaign.directory],
+            output=campaign.directory / "merged",
+            set="release",
+            module=[],
+            place=None,
+        )
+        runner.merge(options, types.SimpleNamespace(modules=(camera_module(),)), {})
+        merged = json.loads((options.output / "result.json").read_text())
+        self.assertEqual(
+            [(scene["dark"], scene["allowed"]) for scene in merged["scenes"]], [(["back"], True)]
+        )
+        self.assertIn("DARK at 1: back", (options.output / "report.md").read_text())
+
+    def test_the_look_of_a_job_that_never_finished_is_still_reported(self):
+        self.allow_dark_scene = True
+        self.write("measure-0", DARK)
+        # The run is told to stop as the job's tradefed starts.
+        worker = self.worker()
+        self.write("hook", f"touch {self.state}/tradefed-ran; sleep 30")
+        threading.Thread(
+            target=lambda: (
+                self.wait_for(lambda: (self.state / "tradefed-ran").exists()),
+                worker.campaign.stop.set(),
+            ),
+            daemon=True,
+        ).start()
+        worker.run()
+        campaign = worker.campaign
+        self.assertEqual(campaign.results[campaign.jobs[0]["id"]].get("final"), None)
+        self.assertIn("DARK at 1: back", self.report(campaign))
+
+    def wait_for(self, done):
+        deadline = time.monotonic() + 20
+        while not done() and time.monotonic() < deadline:
+            time.sleep(0.05)
+
 
 class DeviceRun(unittest.TestCase):
     """What a device campaign is, apart from its worker: its options, the
@@ -4143,6 +4561,11 @@ class DeviceRun(unittest.TestCase):
         runner.parse_arguments([*base, "--report", "--device-app", "A.app"])
 
     def test_the_nominal_hold_option_only_raises_the_hold_of_a_run(self):
+        stub = unittest.mock.patch.object(
+            cts_scene, "build_probe", lambda directory, java: directory
+        )
+        stub.start()
+        self.addCleanup(stub.stop)
         full = ["--place", "device:camera", "--output", "x", "--device", "d"]
         full += ["--device-lease", "lease", "--device-thermal", "thermal"]
         full += ["--device-app", "A.app", "--device-iproxy", "sh"]
@@ -4166,6 +4589,11 @@ class DeviceRun(unittest.TestCase):
         self.assertEqual(field.default, 60 * floor)
 
     def test_the_relay_option_replaces_the_usb_tunnel_program(self):
+        stub = unittest.mock.patch.object(
+            cts_scene, "build_probe", lambda directory, java: directory
+        )
+        stub.start()
+        self.addCleanup(stub.stop)
         full = ["--place", "device:camera", "--output", "x", "--device", "d"]
         full += ["--device-lease", "lease", "--device-thermal", "thermal", "--device-app", "A.app"]
         self.assertEqual(runner.parse_arguments(full).device_relay, "")
