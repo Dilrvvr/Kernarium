@@ -3,6 +3,7 @@
 #include "require.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -197,6 +198,44 @@ void refusals()
     require(!transformNv12(empty, {0, 0, 8, 8}, 0, target.target()));
 }
 
+// BT.709's full-range samples become BT.601's of the same colour: compared with the conversion through R'G'B' in floating
+// point, over every chroma a few apart and lumas that include both ends.
+void bt709BecomesBt601()
+{
+    constexpr std::uint32_t side = 52;  // chroma 0 to 255, five apart
+    for (const int luma : {0, 17, 128, 235, 255}) {
+        Picture picture(side * 2, side * 2);
+        for (auto& v : picture.luma) v = std::uint8_t(luma);
+        for (std::uint32_t y = 0; y < side; ++y)
+            for (std::uint32_t x = 0; x < side; ++x) {
+                picture.chroma[std::size_t(y) * picture.width + x * 2] = std::uint8_t(x * 5);
+                picture.chroma[std::size_t(y) * picture.width + x * 2 + 1] = std::uint8_t(y * 5);
+            }
+        convertNv12Bt709ToBt601(picture.target());
+        for (std::uint32_t y = 0; y < side; ++y)
+            for (std::uint32_t x = 0; x < side; ++x) {
+                const double cb = int(x * 5) - 128, cr = int(y * 5) - 128;
+                const double red = luma + 1.5748 * cr, green = luma - 0.187324 * cb - 0.468124 * cr, blue = luma + 1.8556 * cb;
+                const double wantedLuma = 0.299 * red + 0.587 * green + 0.114 * blue;
+                const auto near = [](std::uint8_t got, double wanted) {
+                    return std::abs(double(got) - std::clamp(wanted, 0.0, 255.0)) <= 0.6;
+                };
+                for (const std::uint32_t row : {y * 2, y * 2 + 1})
+                    for (const std::uint32_t column : {x * 2, x * 2 + 1})
+                        require(near(picture.luma[std::size_t(row) * picture.width + column], wantedLuma), "the luma");
+                require(near(picture.chroma[std::size_t(y) * picture.width + x * 2], 128 + (blue - wantedLuma) / 1.772), "Cb");
+                require(near(picture.chroma[std::size_t(y) * picture.width + x * 2 + 1], 128 + (red - wantedLuma) / 1.402), "Cr");
+            }
+    }
+    Picture grey(4, 4);
+    for (std::size_t index = 0; index < grey.luma.size(); ++index) grey.luma[index] = std::uint8_t(index * 17);
+    for (auto& v : grey.chroma) v = 128;
+    const auto before = grey.luma;
+    convertNv12Bt709ToBt601(grey.target());
+    require(grey.luma == before, "a grey keeps its luma");
+    for (const auto v : grey.chroma) require(v == 128, "and its chroma");
+}
+
 void black()
 {
     Picture picture(6, 4);
@@ -217,6 +256,7 @@ int main()
     aPlaneTurnedHalfAroundIsTheTransformsHalfTurn();
     cropAndScale();
     refusals();
+    bt709BecomesBt601();
     black();
     return 0;
 }

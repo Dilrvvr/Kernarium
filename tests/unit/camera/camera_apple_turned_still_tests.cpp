@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// A still of a camera presented half around, on a pixel buffer standing in for the photo: the hardware encoder's JPEG is
-// the photo turned half around, a JFIF image of the photo's size with no colour profile (as the platform's own files had
-// none: a reader takes sRGB), and a photo that cannot be turned, or whose colours are not sRGB, is refused with a fixed
-// word. A host without a hardware JPEG encoder skips the encodes.
+// The stills the host encodes itself, on a pixel buffer standing in for the photo: of a camera presented half around, the
+// hardware encoder's JPEG is the photo turned half around, a JFIF image of the photo's size with no colour profile (as the
+// platform's own files had none: a reader takes sRGB); of a photo a stabilized video crops, it is the photo scaled to the
+// size asked, with a Display P3 profile where the photo is in that. A photo that cannot be encoded, or whose colours a file
+// cannot state, is refused with a fixed word. A host without a hardware JPEG encoder skips the encodes.
 #include "apple/turned_still.hpp"
 #include "discovery_settle.hpp"
 #include "hardware_lock.hpp"
@@ -154,6 +155,19 @@ Owned<CVPixelBufferRef> photoOf(std::size_t width, std::size_t height, OSType fo
         Owned<CFDataRef> icc(CGColorSpaceCopyICCData(space.get()));
         CVBufferSetAttachment(pixels, kCVImageBufferICCProfileKey, icc.get(), kCVAttachmentMode_ShouldPropagate);
     }
+    return buffer;
+}
+
+// photoOf with the upper half's ramp over the whole width, whatever it is: 16 at the left edge to 240 at the right.
+Owned<CVPixelBufferRef> scenePhotoOf(std::size_t width, std::size_t height, const Tags& tags)
+{
+    auto buffer = photoOf(width, height, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, tags);
+    require(CVPixelBufferLockBaseAddress(buffer.get(), 0) == kCVReturnSuccess);
+    auto* luma = static_cast<std::uint8_t*>(CVPixelBufferGetBaseAddressOfPlane(buffer.get(), 0));
+    const std::size_t stride = CVPixelBufferGetBytesPerRowOfPlane(buffer.get(), 0);
+    for (std::size_t y = 0; y < height / 2; ++y)
+        for (std::size_t x = 0; x < width; ++x) luma[y * stride + x] = std::uint8_t(16 + 224 * x / width);
+    CVPixelBufferUnlockBaseAddress(buffer.get(), 0);
     return buffer;
 }
 
@@ -410,8 +424,161 @@ void aPhotoThatCannotBeTurnedIsRefused()
     const auto partial = photoOf(kWidth, kHeight, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, half);
     require(turnedStillOf(partial.get(), 90, 0, false).failure == TurnedStillFailure::unknownColours, "so is one that states the primaries and no transfer");
     for (const auto failure : {TurnedStillFailure::noPixels, TurnedStillFailure::unsupportedFormat, TurnedStillFailure::notBt601,
-                               TurnedStillFailure::notSrgb, TurnedStillFailure::unknownColours, TurnedStillFailure::noEncoder, TurnedStillFailure::timedOut, TurnedStillFailure::failed})
+                               TurnedStillFailure::notSrgb, TurnedStillFailure::unknownColours, TurnedStillFailure::notScaled, TurnedStillFailure::noEncoder, TurnedStillFailure::timedOut, TurnedStillFailure::failed})
         require(!turnedStillFailureName(failure).empty() && turnedStillFailureName(failure) != "unknown");
+}
+
+// What a scaled scene shows: the ramp and the red half where they are in the picture, at its whole size.
+void requireScene(const std::vector<std::uint8_t>& jpeg, std::size_t width, std::size_t height, bool turned)
+{
+    const auto rgba = decode(jpeg, width, height);
+    const std::size_t ramp = turned ? height - height / 8 : height / 8;
+    for (const int percent : {10, 30, 48, 52, 70, 90}) {
+        const std::size_t x = width * std::size_t(percent) / 100;
+        const int shown = turned ? 100 - percent : percent;
+        const bool red = shown < 50;
+        // The lower half of the photo is a flat grey, in colour on its left.
+        const std::size_t flat = turned ? height / 4 : height - height / 4;
+        require(red ? redness(rgba, width, x, flat) > 40 : std::abs(redness(rgba, width, x, flat)) < 25, "the colour ends at the middle");
+        if (!red) require(std::abs(greyAt(rgba, width, x, ramp) - (16 + 224 * shown / 100)) < 6, "the ramp spans the picture");
+    }
+}
+
+StillEncoding scaledTo(std::uint32_t width, std::uint32_t height)
+{
+    StillEncoding how;
+    how.width = width;
+    how.height = height;
+    how.captureIsSrgb = true;
+    how.displayP3 = true;
+    how.convertBt709 = true;
+    return how;
+}
+
+bool isDisplayP3Profile(const std::pair<std::uint8_t, std::vector<std::uint8_t>>& segment)
+{
+    const Owned<CGColorSpaceRef> space(CGColorSpaceCreateWithName(kCGColorSpaceDisplayP3));
+    const Owned<CFDataRef> profile(CGColorSpaceCopyICCData(space.get()));
+    const std::size_t size = std::size_t(CFDataGetLength(profile.get()));
+    return segment.first == 0xe2 && segment.second.size() == 14 + size && std::memcmp(segment.second.data(), "ICC_PROFILE\0\1\1", 14) == 0 &&
+        std::memcmp(segment.second.data() + 14, CFDataGetBytePtr(profile.get()), size) == 0;
+}
+
+std::size_t profilesIn(const std::vector<std::uint8_t>& jpeg)
+{
+    std::size_t count = 0;
+    for (const auto& segment : segmentsOf(jpeg)) count += segment.first == 0xe2;
+    return count;
+}
+
+// A photo a stabilized video crops, as an iPhone gives it, is scaled to the size asked.
+void aCroppedPhotoIsScaledToTheSizeAsked()
+{
+    const auto photo = scenePhotoOf(3664, 2750, {});
+    const auto still = encodedStillOf(photo.get(), scaledTo(4032, 3024));
+    require(still.failure == TurnedStillFailure::none, "the crop is scaled and encoded");
+    requireScene(still.jpeg, 4032, 3024, false);
+    require(profilesIn(still.jpeg) == 0, "an sRGB photo states no profile");
+
+    // A turned camera's is scaled and turned.
+    auto how = scaledTo(2016, 1512);
+    how.turnHalf = true;
+    const auto smaller = scenePhotoOf(1832, 1374, {});
+    const auto turned = encodedStillOf(smaller.get(), how);
+    require(turned.failure == TurnedStillFailure::none, "the crop is scaled, turned and encoded");
+    requireScene(turned.jpeg, 2016, 1512, true);
+    // A photo of the size asked is taken as it is, turned or not.
+    const auto full = scenePhotoOf(1832, 1374, {});
+    const auto kept = encodedStillOf(full.get(), scaledTo(1832, 1374));
+    require(kept.failure == TurnedStillFailure::none, "the whole photo is encoded");
+    requireScene(kept.jpeg, 1832, 1374, false);
+
+    require(encodedStillOf(photo.get(), scaledTo(4031, 3024)).failure == TurnedStillFailure::unsupportedFormat, "an odd size is not made");
+    require(encodedStillOf(photo.get(), scaledTo(4032, 3023)).failure == TurnedStillFailure::unsupportedFormat, "nor an odd height");
+}
+
+// A photo in Display P3, which a back camera's capture is, keeps it: the file carries the profile.
+void aDisplayP3PhotoCarriesItsProfile()
+{
+    Tags p3;
+    p3.primaries = Primaries::p3;
+    p3.transfer = Transfer::srgb;
+    const auto photo = scenePhotoOf(kWidth, kHeight, p3);
+    const auto how = scaledTo(kWidth + 16, kHeight + 12);
+    const auto still = encodedStillOf(photo.get(), how);
+    require(still.failure == TurnedStillFailure::none, "a Display P3 photo is delivered");
+    const auto segments = segmentsOf(still.jpeg);
+    require(segments.size() >= 3 && segments[0].first == 0xe0 && isDisplayP3Profile(segments[1]), "the profile follows the JFIF segment");
+    require(profilesIn(still.jpeg) == 1, "once");
+    (void)decode(still.jpeg, kWidth + 16, kHeight + 12);
+
+    auto plain = how;
+    plain.displayP3 = false;
+    require(encodedStillOf(photo.get(), plain).failure == TurnedStillFailure::notSrgb, "a host that writes no profile refuses it");
+
+    const auto carries = [&](const char* what, const Tags& tags, bool captureSrgb, bool captureP3) {
+        const auto source = scenePhotoOf(kWidth, kHeight, tags);
+        auto asked = scaledTo(kWidth, kHeight);
+        asked.captureIsSrgb = captureSrgb;
+        asked.captureIsDisplayP3 = captureP3;
+        const auto result = encodedStillOf(source.get(), asked);
+        require(result.failure == TurnedStillFailure::none && profilesIn(result.jpeg) == 1, what);
+    };
+    const auto unknown = [&](const char* what, const Tags& tags, bool captureSrgb, bool captureP3) {
+        const auto source = scenePhotoOf(kWidth, kHeight, tags);
+        auto asked = scaledTo(kWidth, kHeight);
+        asked.captureIsSrgb = captureSrgb;
+        asked.captureIsDisplayP3 = captureP3;
+        require(encodedStillOf(source.get(), asked).failure == TurnedStillFailure::unknownColours, what);
+    };
+    Tags bare;
+    bare.primaries = Primaries::none;
+    carries("a photo that states no colours takes the capture's Display P3", bare, false, true);
+    unknown("and none where the capture is in neither", bare, false, false);
+    Tags half = p3;
+    half.transfer = Transfer::none;
+    carries("so does one that states the primaries alone", half, false, true);
+    unknown("which an sRGB capture does not complete", half, true, false);
+    Tags srgbHalf;
+    srgbHalf.transfer = Transfer::none;
+    unknown("nor a Display P3 capture sRGB's primaries", srgbHalf, false, true);
+    Tags object;
+    object.primaries = Primaries::none;
+    object.space = Space::p3;
+    carries("a Display P3 colour space object", object, false, false);
+    object.space = Space::coreVideoP3Matrix;
+    carries("and the one Core Video makes of those attachments", object, false, false);
+    Tags both = p3;
+    both.space = Space::srgb;
+    const auto contradicted = scenePhotoOf(kWidth, kHeight, both);
+    require(encodedStillOf(contradicted.get(), how).failure == TurnedStillFailure::notSrgb, "two colour spaces are a contradiction");
+
+    // The profile counts towards the file's bound.
+    const std::uint64_t exact = still.jpeg.size();
+    auto bounded = how;
+    bounded.maximumBytes = exact;
+    require(encodedStillOf(photo.get(), bounded).failure == TurnedStillFailure::none, "a file at the bound is delivered");
+    bounded.maximumBytes = exact - 1;
+    const auto over = encodedStillOf(photo.get(), bounded);
+    require(over.failure == TurnedStillFailure::failed && over.jpeg.empty(), "a file one byte over is not");
+    bounded.maximumBytes = 100;
+    require(encodedStillOf(photo.get(), bounded).failure == TurnedStillFailure::failed, "nor is one whose profile alone is over");
+}
+
+// A photo whose samples are BT.709's is converted to BT.601's, which is what a JPEG states.
+void aBt709PhotoKeepsItsColours()
+{
+    Tags tags;
+    tags.matrix601 = false;
+    tags.matrix709 = true;
+    const auto photo = scenePhotoOf(kWidth, kHeight, tags);
+    const auto still = encodedStillOf(photo.get(), scaledTo(kWidth, kHeight));
+    require(still.failure == TurnedStillFailure::none, "it is delivered");
+    const auto rgba = decode(still.jpeg, kWidth, kHeight);
+    // Y 128, Cb 90, Cr 200 in BT.709: 241, 101, 57. Read as BT.601 it would be 229, 90, 61.
+    const auto* pixel = &rgba[((kHeight - kHeight / 4) * kWidth + kWidth / 4) * 4];
+    require(std::abs(int(pixel[0]) - 241) < 6 && std::abs(int(pixel[1]) - 101) < 6 && std::abs(int(pixel[2]) - 57) < 6,
+            "the colour is the one the photo states");
 }
 
 } // namespace
@@ -427,5 +594,8 @@ int main()
     }
     aPhotoIsTurnedHalfAroundWithNoProfile();
     aFileOverTheBoundIsNotDelivered();
+    aCroppedPhotoIsScaledToTheSizeAsked();
+    aDisplayP3PhotoCarriesItsProfile();
+    aBt709PhotoKeepsItsColours();
     return 0;
 }

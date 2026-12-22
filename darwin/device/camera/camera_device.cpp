@@ -1437,10 +1437,18 @@ public:
      * RAW stills, the store has none of its colour data yet, the capture is at
      * unit zoom and it has not been tried three times. The capture then asks for
      * a RAW with the JPEG, whatever the layout lists. */
+    /* Whether the host may get a crop of the size asked for a still of this camera, which it then scales up and encodes: a
+     * video runs and its picture is to be stabilized. */
+    [[nodiscard]] static bool stillIsScaled(const Runtime& runtime) noexcept
+    {
+        return runtime.videoRunning && runtime.controls.settings(runtime.values).stabilization;
+    }
+
     [[nodiscard]] bool teachesColour(const Runtime& runtime) const
     {
+        // Not with a scaled still: the Bayer still it would ask for is not scaled, and the capture would fail.
         return runtime.description.info.rawStills && !runtime.description.calibration && runtime.calibrationAttempts < 3 &&
-            std::fabs(runtime.controls.settings(runtime.values).zoomRatio - 1.0f) < 1e-3f;
+            std::fabs(runtime.controls.settings(runtime.values).zoomRatio - 1.0f) < 1e-3f && !stillIsScaled(runtime);
     }
 
     /* What a group's capture holds while it is with the host
@@ -1464,10 +1472,10 @@ public:
             const auto& size = runtime.description.info.rawStillSize;
             rawPixels = size.width != 0 ? std::uint64_t(size.width) * size.height : limits.maximumStillPixels;
         }
-        // The still of a camera whose pictures the host presents half around is turned and encoded by the host, which holds
-        // its encoder's buffers besides.
-        const std::uint32_t turned = runtime.description.info.presentationTurn == 180 ? host->turnedStillWorkingBytesPerPixel() : 0;
-        return (jpeg ? jpegCaptureBytes(jpegPixels, options.use.stillWorkingBytesPerPixel + turned) : 0) +
+        // A still the host turns half around, or scales, is encoded by the host, which holds its encoder's buffers besides.
+        const bool encodes = runtime.description.info.presentationTurn == 180 || stillIsScaled(runtime);
+        const std::uint32_t encoder = encodes ? host->turnedStillWorkingBytesPerPixel() : 0;
+        return (jpeg ? jpegCaptureBytes(jpegPixels, options.use.stillWorkingBytesPerPixel + encoder) : 0) +
             (raw ? rawCaptureBytes(rawPixels) : 0);
     }
 

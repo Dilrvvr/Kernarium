@@ -4063,6 +4063,56 @@ void testATurnedStillHoldsTheEncodersBuffersBesideItsFile()
     require(run(false, 4) == 4, "a camera that is not turned is charged no more");
 }
 
+// While a video is stabilized the host may get a crop for a still, which it scales and encodes: the capture is charged for
+// the encoder's buffers, and it asks for no colour data, whose Bayer still would not be scaled.
+void testAStillOfAStabilizedVideoIsEncodedByTheHost()
+{
+    // As for a turned still: one 2016x1512 JPEG capture is 9.1 MB, and the encoder's four bytes a pixel add 12.2 MB.
+    const auto held = [](bool running, bool stabilized) {
+        RigOptions options;
+        options.use = {1, false, 0};
+        options.workingBytes = 0;
+        options.turnedWorkingBytes = 4;
+        Rig rig(options);
+        videoStream(rig, 1, 0, 640, 480, 2);
+        rig.setOk(1, {{UML_V4L2_CID_IMAGE_STABILIZATION, stabilized ? 1 : 0, {}}});
+        if (running) rig.queue(1, 1);
+        require(rig.camera->videoRunning(0) == running);
+        stillStream(rig, 2, 0, 2016, 1512, 4);
+        // At a zoom no photo asks for colour data, so a capture is its JPEG alone.
+        rig.setOk(2, {{VIRTIO_VIDEO_CAMERA_CID_ZOOM_Q16, 2 * 65536, {}}});
+        for (unsigned index = 1; index <= 4; ++index) (void)rig.queue(2, index, 100 + index);
+        return rig.camera->stillsTaken();
+    };
+    require(held(true, true) == 1, "a stabilized video's still is charged for the encoder's buffers");
+    require(held(true, false) == 4, "a video that is not stabilized is not");
+    require(held(false, true) == 4, "nor is a camera whose video does not run");
+
+    auto store = std::make_shared<CalibrationStore>();
+    RigOptions options;
+    options.store = store;
+    Rig rig(options);
+    const auto model = rig.camera->hostModel();
+    const auto key = CalibrationStore::lensKey(rig.camera->cameras()[0]);
+    videoStream(rig, 1, 0, 640, 480, 2);
+    rig.setOk(1, {{UML_V4L2_CID_IMAGE_STABILIZATION, 1, {}}});
+    rig.queue(1, 1);
+    rig.create(2, 0, stillKind);
+    require(Rig::type(rig.setParams(2, VIRTIO_VIDEO_FORMAT_CAMERA_JPEG, 1008, 756)) == VIRTIO_VIDEO_RESP_OK_NODATA, "a size");
+    const auto take = [&](std::uint32_t resource) {
+        rig.attach(2, resource, rig.params(2).plane_formats[0].plane_size);
+        const auto still = rig.queue(2, resource, 500 + resource);
+        rig.camera->pump(0, 0);
+        rig.step();
+        require(rig.done(still) && rig.result(still).base.flags == 0, "the photo is delivered");
+    };
+    take(1);
+    require(!store->load(model, key), "no colour data is asked for while the video is stabilized");
+    rig.setOk(1, {{UML_V4L2_CID_IMAGE_STABILIZATION, 0, {}}});
+    take(2);
+    require(store->load(model, key).has_value(), "and it is learned from the next photo that is not");
+}
+
 // A capture that costs more than the device admits at all is refused before it starts, and is not admitted as the first.
 void testACaptureBeyondTheWholeBudgetIsRefusedBeforeItStarts()
 {
@@ -5004,6 +5054,7 @@ int main()
     testAResultsPayloadIsFreedBeforeTheNextCaptureStarts();
     testStillsAreAdmittedInTheOrderTheyAsked();
     testATurnedStillHoldsTheEncodersBuffersBesideItsFile();
+    testAStillOfAStabilizedVideoIsEncodedByTheHost();
     testACaptureBeyondTheWholeBudgetIsRefusedBeforeItStarts();
     testBlackPicturesHoldNothingOfTheirOwn();
     testAStillThatFailsSaysWhy();

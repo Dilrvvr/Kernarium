@@ -750,7 +750,9 @@ using uml::platform::SessionState;
                   maximumBytes:(uint64_t)maximumBytes
                        wantRaw:(BOOL)wantRaw
                       turnHalf:(BOOL)turnHalf
-                captureIsSrgb:(BOOL)captureIsSrgb
+                        scales:(BOOL)scales
+                 captureIsSrgb:(BOOL)captureIsSrgb
+            captureIsDisplayP3:(BOOL)captureIsDisplayP3
                    jpegQuality:(unsigned)jpegQuality
                        attempt:(unsigned)attempt
                          state:(std::shared_ptr<SessionState>)state;
@@ -1569,6 +1571,10 @@ public:
             return false;
         }
         const bool turnsJpeg = turnsStill && request.jpegWidth != 0;
+        // A photo taken while a video is stabilized is a crop of the size asked for, so its pixels are taken and scaled up
+        // to it (encodedStillOf); a Bayer still is left as it is. A change of the stabilization between this and the
+        // capture is met by the size check: a crop of a file is made again, and pixels of the full size are not scaled.
+        bool scalesJpeg = request.jpegWidth != 0 && !request.raw && running.video && running.stabilization.mode != VideoStabilization::off;
         if (request.raw) {
 #if TARGET_OS_IOS
             OSType rawFormat = 0;
@@ -1588,14 +1594,18 @@ public:
             refuse(camera, Refusal::rawUnavailable, "macOS has no Bayer still");
             return false;
 #endif
-        } else if (turnsJpeg) {
+        } else if (turnsJpeg || scalesJpeg) {
             // The photo's pixels, full range 4:2:0: JFIF's own samples, which the encoder takes as they are.
             NSNumber* format = @(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange);
-            if (![output.availablePhotoPixelFormatTypes containsObject:format]) {
+            if ([output.availablePhotoPixelFormatTypes containsObject:format]) {
+                settings = [AVCapturePhotoSettings photoSettingsWithFormat:@{(id)kCVPixelBufferPixelFormatTypeKey: format}];
+            } else if (turnsJpeg) {
                 refuse(camera, Refusal::stillNotTurned, "the photo output makes no full-range 4:2:0 photo");
                 return false;
+            } else {
+                scalesJpeg = false;  // the platform's own file, of which a crop fails the capture
+                settings = [AVCapturePhotoSettings photoSettingsWithFormat:jpeg];
             }
-            settings = [AVCapturePhotoSettings photoSettingsWithFormat:@{(id)kCVPixelBufferPixelFormatTypeKey: format}];
         } else {
             settings = [AVCapturePhotoSettings photoSettingsWithFormat:jpeg];
         }
@@ -1625,11 +1635,13 @@ public:
             return false;
         }
         if (chosen) settings.maxPhotoDimensions = CMVideoDimensions {std::int32_t(chosen->width), std::int32_t(chosen->height)};
-        // What the photo's colours are when it states none: the device's sRGB, if it is held.
+        // What the photo's colours are when it states none: the device's, if it is held in sRGB or Display P3.
 #if TARGET_OS_IOS
         const BOOL captureIsSrgb = entry.device.activeColorSpace == AVCaptureColorSpace_sRGB;
+        const BOOL captureIsDisplayP3 = entry.device.activeColorSpace == AVCaptureColorSpace_P3_D65;
 #else
         const BOOL captureIsSrgb = NO;
+        const BOOL captureIsDisplayP3 = NO;
 #endif
         UMLPhotoDelegate* delegate = [[UMLPhotoDelegate alloc] initWithCamera:camera
                                                                          token:request.token
@@ -1638,7 +1650,9 @@ public:
                                                                   maximumBytes:request.maximumJpegBytes
                                                                        wantRaw:request.raw
                                                                       turnHalf:turnsJpeg
+                                                                        scales:scalesJpeg
                                                                  captureIsSrgb:captureIsSrgb
+                                                            captureIsDisplayP3:captureIsDisplayP3
                                                                    jpegQuality:request.jpegQuality
                                                                        attempt:attempt
                                                                          state:state_];
@@ -2105,8 +2119,8 @@ public:
         note(camera, [&](CameraPresentation& held) { held.exifOrientation = orientation; });
     }
 
-    // A photo that could not be turned half around and encoded (turnedStillOf): the still failed, and the reason is
-    // recorded as a refusal of the camera.
+    // A photo the host could not encode from its pixels (encodedStillOf): the still failed, and the reason is recorded as
+    // a refusal of the camera.
     void noteStillNotTurned(std::size_t camera, TurnedStillFailure failure)
     {
         refuse(camera, Refusal::stillNotTurned, std::string(turnedStillFailureName(failure)));
@@ -3422,11 +3436,14 @@ void noteCompensation(uml::platform::CameraStillFailure& failure, AVCapturePhoto
     // The largest file the host takes; zero for no bound.
     uint64_t _maximumBytes;
     BOOL _wantRaw;
-    // The photo is uncompressed and turned half around into the JPEG (turnedStillOf), at the guest's quality; why it was
+    // The photo is uncompressed and turned half around into the JPEG (encodedStillOf), at the guest's quality; why it was
     // not, if it was not.
     BOOL _turnHalf;
-    // The capture's colour space was the device's sRGB when the photo was asked for.
+    // Or it is uncompressed because a stabilized video crops it, and is scaled up to the size asked.
+    BOOL _scales;
+    // The capture's colour space was the device's sRGB or Display P3 when the photo was asked for.
     BOOL _captureIsSrgb;
+    BOOL _captureIsDisplayP3;
     unsigned _jpegQuality;
     uml::platform::TurnedStillFailure _turnFailure;
     // Which capture of the request this is (from one); a photo of another size makes the next.
@@ -3453,14 +3470,18 @@ void noteCompensation(uml::platform::CameraStillFailure& failure, AVCapturePhoto
                   maximumBytes:(uint64_t)maximumBytes
                        wantRaw:(BOOL)wantRaw
                       turnHalf:(BOOL)turnHalf
-                captureIsSrgb:(BOOL)captureIsSrgb
+                        scales:(BOOL)scales
+                 captureIsSrgb:(BOOL)captureIsSrgb
+            captureIsDisplayP3:(BOOL)captureIsDisplayP3
                    jpegQuality:(unsigned)jpegQuality
                        attempt:(unsigned)attempt
                          state:(std::shared_ptr<SessionState>)state
 {
     if ((self = [super init])) {
         _turnHalf = turnHalf;
+        _scales = scales;
         _captureIsSrgb = captureIsSrgb;
+        _captureIsDisplayP3 = captureIsDisplayP3;
         _jpegQuality = jpegQuality;
         _turnFailure = uml::platform::TurnedStillFailure::none;
         _attempt = attempt;
@@ -3491,8 +3512,8 @@ void noteCompensation(uml::platform::CameraStillFailure& failure, AVCapturePhoto
         return;
     }
     if (!_capturedAt) _capturedAt = uml::platform::nanosecondsOf(photo.timestamp);
-    if (_turnHalf) {
-        [self takeTurnedPhoto:photo];
+    if (_turnHalf || _scales) {
+        [self takeEncodedPhoto:photo];
         return;
     }
     NSData* data = photo.fileDataRepresentation;
@@ -3561,9 +3582,10 @@ void noteCompensation(uml::platform::CameraStillFailure& failure, AVCapturePhoto
     }
 }
 
-// The camera's pictures are presented half around, so the photo was asked for uncompressed: its pixels are turned and
-// encoded here, and its readings are those of its metadata (an uncompressed photo has no file to read them from).
-- (void)takeTurnedPhoto:(AVCapturePhoto*)photo
+// The photo was asked for uncompressed (the camera's pictures are presented half around, or a stabilized video crops it):
+// its pixels are turned or scaled and encoded here, and its readings are those of its metadata (an uncompressed photo has
+// no file to read them from).
+- (void)takeEncodedPhoto:(AVCapturePhoto*)photo
 {
 #if TARGET_OS_IOS
     const auto readings = uml::platform::photoReadingsOf((__bridge CFDictionaryRef)photo.metadata);
@@ -3573,15 +3595,28 @@ void noteCompensation(uml::platform::CameraStillFailure& failure, AVCapturePhoto
     if (readings.orientation && *readings.orientation >= 1 && *readings.orientation <= 8) _exifOrientation = uint8_t(*readings.orientation);
     // The same bound as a photo's own file (takeJpegFile), kept by the encoder: a file larger than the guest's buffer is
     // not copied out of it, and none of the host's copies of it is made.
-    auto turned = uml::platform::turnedStillOf(photo.pixelBuffer, _jpegQuality, _maximumBytes, _captureIsSrgb);
-    if (turned.failure != uml::platform::TurnedStillFailure::none) {
-        _turnFailure = turned.failure;
-        std::fprintf(stderr, "Camera: camera %zu: the photo could not be turned half around: %s\n", _camera,
-                     std::string(uml::platform::turnedStillFailureName(turned.failure)).c_str());
+    uml::platform::StillEncoding how;
+    how.jpegQuality = _jpegQuality;
+    how.maximumBytes = _maximumBytes;
+    how.turnHalf = _turnHalf;
+    how.captureIsSrgb = _captureIsSrgb;
+    if (_scales) {
+        // A scaled photo carries its colours as the platform's own file of the same capture does.
+        how.width = _jpegSize.width;
+        how.height = _jpegSize.height;
+        how.captureIsDisplayP3 = _captureIsDisplayP3;
+        how.displayP3 = true;
+        how.convertBt709 = true;
+    }
+    auto encoded = uml::platform::encodedStillOf(photo.pixelBuffer, how);
+    if (encoded.failure != uml::platform::TurnedStillFailure::none) {
+        _turnFailure = encoded.failure;
+        std::fprintf(stderr, "Camera: camera %zu: the photo could not be encoded: %s\n", _camera,
+                     std::string(uml::platform::turnedStillFailureName(encoded.failure)).c_str());
         noteStillFailure(_result.failure, uml::platform::CameraStillStage::missingData);
         return;
     }
-    _result.jpeg = std::move(turned.jpeg);
+    _result.jpeg = std::move(encoded.jpeg);
     _jpegReadings = readings;
 }
 
@@ -3608,7 +3643,7 @@ void noteCompensation(uml::platform::CameraStillFailure& failure, AVCapturePhoto
         const CMVideoDimensions resolved = resolvedSettings.photoDimensions;
         const uml::platform::CameraStillSize resolvedSize {std::uint32_t(std::max(0, int(resolved.width))),
                                                            std::uint32_t(std::max(0, int(resolved.height)))};
-        const auto outcome = uml::platform::stillSizeOutcome(resolvedSize, _jpegSize, _attempt);
+        const auto outcome = uml::platform::stillSizeOutcome(resolvedSize, _jpegSize, _attempt, _scales);
         if (outcome != uml::platform::StillSizeOutcome::deliver) {
             std::fprintf(stderr, "Camera: the photo resolved to %ux%u, not the %ux%u that was asked for (capture %u of %u)\n",
                          resolvedSize.width, resolvedSize.height, _jpegSize.width, _jpegSize.height, _attempt,

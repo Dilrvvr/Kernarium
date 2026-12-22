@@ -106,8 +106,11 @@ Simulator, and `camera_authorization.hpp` handles system permission.
   (`video_stabilization.hpp`), never automatic. Stills capture JPEG, Bayer
   (carrying DNG colour data via `dng_color.hpp`), or both, at exact requested
   anchor sizes (excluding 24 MP deferred proxies); failures report structured
-  reasons (`camera_still_failure.hpp`). Still exposure comes from Exif/DNG
-  (`still_exposure.hpp`), with missing or implausible values reported as zero.
+  reasons (`camera_still_failure.hpp`). While a video is stabilized the host
+  takes a JPEG still's pixels, which may be a crop, and scales and encodes them
+  to the size asked (`apple/turned_still.hpp`); Bayer stills are not scaled.
+  Still exposure comes from Exif/DNG (`still_exposure.hpp`), with missing or
+  implausible values reported as zero.
   Each setting is written to the device alone, so one the device refuses costs
   no other; a camera states the sensitivity and exposure range of its anchor
   format, and a manual exposure is brought within the running format's range.

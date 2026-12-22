@@ -326,6 +326,11 @@ enum class PhotoOutputPreparation : std::uint8_t {
 // alone has no processed photo), which is not a different size.
 [[nodiscard]] bool resolvedSizeIsRequested(CameraStillSize resolved, CameraStillSize requested) noexcept;
 
+// Whether a photo of `resolved` is the stabilization's crop of one of `requested`, which the host scales up to it: no
+// side larger, none under three quarters of it, and the same shape within one percent (a phone makes 3664x2750 of a
+// 4032x3024 photo while a video is stabilized; a capture before the output has taken up its size comes out at half).
+[[nodiscard]] bool stabilizationCropOf(CameraStillSize resolved, CameraStillSize requested) noexcept;
+
 // The photos a 48 MP sensor makes by binning, 12 MP (4032x3024): the default
 // pipeline serves them from the first capture. A photo output whose maximum is
 // larger needs the sensor's full-resolution mode, which the pipeline takes its
@@ -416,7 +421,8 @@ inline constexpr std::uint64_t ratioPinPollNanoseconds = 50'000'000;
 // capture that starts before the settle time has passed can still be served at
 // the size the output made before; it is made again, and the photo of another
 // size on the last attempt fails the capture (the guest is told at once, and
-// nothing of another size is passed on).
+// nothing of another size is passed on). `scaled`: the host asked for the pixels
+// and scales them, so a stabilization's crop of the size is delivered too.
 enum class StillSizeOutcome : std::uint8_t {
     deliver,
     retry,
@@ -425,7 +431,7 @@ enum class StillSizeOutcome : std::uint8_t {
 inline constexpr unsigned stillAttemptLimit = 2;
 
 // `attempt` counts from one: the capture that finished.
-[[nodiscard]] StillSizeOutcome stillSizeOutcome(CameraStillSize resolved, CameraStillSize requested, unsigned attempt) noexcept;
+[[nodiscard]] StillSizeOutcome stillSizeOutcome(CameraStillSize resolved, CameraStillSize requested, unsigned attempt, bool scaled = false) noexcept;
 
 // Takes a photo's JPEG file into `out` if one is wanted and the file is no
 // larger than `maximumBytes` (zero: no bound). A file that is refused is not
