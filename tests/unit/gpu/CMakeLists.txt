@@ -950,6 +950,19 @@ if(TARGET uml_gpu_service)
         TIMEOUT 180
     )
 
+    # What one context queued behind a compile is not lost to another that
+    # touches the same object without drawing with it: a resolve, a view, an
+    # export, an unbind, a buffer's replacement and a context's destruction.
+    uml_add_gpu_unit_test(
+        gpu-context-hazards
+        uml_gpu_host_gl_context_hazard_tests
+        host_gl_context_hazard_tests.cpp
+        LIBRARIES ${_uml_host_gl_libraries}
+        INCLUDES ${_uml_gpu_device_directory}
+        UNIT_DIRECTORY
+        TIMEOUT 240
+    )
+
     # The Metal texture a presenter that waits for about a frame is given is
     # one the GPU has finished writing: a picture that a context always draws
     # into is never shown torn, and the thread that asks is not held for a
@@ -1580,6 +1593,7 @@ if(TARGET uml_gpu_service)
         gpu-ten-bit-renderer-texture
         gpu-cross-context-readback
         gpu-cross-context-order
+        gpu-context-hazards
         gpu-depth-format-advertisement
         gpu-stencil-only-target
         gpu-line-loop-statistics

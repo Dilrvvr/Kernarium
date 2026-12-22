@@ -1,0 +1,869 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+// Two guest contexts that share textures and buffers, driven by one thread as
+// the renderer drives them. A context's calls run on a driver thread of its
+// own, and a switch of context need not wait for it: what the first context
+// queued behind a compile may still be to run when the second works on the
+// same object. The second context's driver thread then has to wait wherever it
+// touches what the first touched, and not only where it draws with it:
+//
+//  - the storage of a texture is replaced by the first image bind and by the
+//    first view of another format, so a bind, a view and an export name the
+//    storage the writer leaves behind;
+//  - a render pass that ends in a resolve begins batches before the resolve is
+//    known;
+//  - an unbind changes the object's bind counts and barrier state;
+//  - a buffer's storage is replaced under the bindings of the other context;
+//    and
+//  - a context that is destroyed lets go of everything it had bound.
+//
+// The contract under test is what each context reads, and that the process
+// lives. A row whose harm is a lost barrier or a freed view shows nothing in a
+// picture on this host; it drives the path a thread sanitizer watches.
+//
+// Arguments: a part of a row's name narrows the run to it, and a number runs
+// each row that many times.
+
+#include "host_gl_context_rig.hpp"
+#include "host_gl_metal_export.hpp"
+#include "host_gl_test_support.hpp"
+#include "require.hpp"
+#include "watchdog.hpp"
+
+#include <epoxy/egl.h>
+#include <epoxy/gl.h>
+
+#include <unistd.h>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <string_view>
+
+namespace {
+
+using namespace uml::gpu::testing::rig;
+using uml::gpu::testing::compileShader;
+using uml::gpu::testing::glContextParameters;
+using uml::gpu::testing::linkProgram;
+using uml::gpu::testing::skip;
+using uml::testing::require;
+
+constexpr GLsizei extent = 16;
+/* Attachments, buffers and slots of a row that lets go of several. */
+constexpr unsigned many = 8;
+/* A buffer holds 64 vec4, all of one colour. */
+constexpr unsigned bufferFloats = 256;
+/* How long after the second context's flush its next call comes: the first
+ * context's compile has then not ended. */
+constexpr unsigned afterAFlush = 20000;
+
+constexpr std::uint32_t red = 0xff0000ffU;
+constexpr std::uint32_t green = 0xff00ff00U;
+constexpr std::uint32_t blue = 0xffff0000U;
+using Colour = std::array<float, 4>;
+constexpr Colour redColour{1, 0, 0, 1};
+constexpr Colour greenColour{0, 1, 0, 1};
+constexpr Colour blueColour{0, 0, 1, 1};
+
+/* The ways a row binds a buffer. */
+enum class Slot : unsigned { vertex, uniform, storage, texel };
+/* The ways the first context writes a new content into a buffer. */
+enum class Write : unsigned { data, map, subData };
+
+constexpr const char* fullScreen = "#version 460 core\n"
+                                   "void main() {\n"
+                                   "   vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);\n"
+                                   "   gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
+                                   "}\n";
+
+[[nodiscard]] GLuint program(const std::string& vertex, const std::string& fragment) {
+    return linkProgram({
+        compileShader(GL_VERTEX_SHADER, vertex.c_str()),
+        compileShader(GL_FRAGMENT_SHADER, fragment.c_str()),
+    });
+}
+
+/* The program whose colour comes from `slots` buffers bound as `kind`. */
+[[nodiscard]] GLuint bufferProgram(Slot kind, unsigned slots) {
+    const std::string count = std::to_string(slots);
+    const std::string head = "#version 460 core\n";
+    std::string declare;
+    std::string sum = "vec4(0)";
+    for (unsigned slot = 0; slot < slots; ++slot) {
+        const std::string at = "[" + std::to_string(slot) + "]";
+        switch (kind) {
+        case Slot::vertex:
+            sum += " + a" + at;
+            break;
+        case Slot::uniform:
+        case Slot::storage:
+            sum += " + u" + at + ".c[0]";
+            break;
+        case Slot::texel:
+            sum += " + texelFetch(u" + at + ", 0)";
+            break;
+        }
+    }
+    switch (kind) {
+    case Slot::vertex:
+        return program(head + "layout(location = 0) in vec4 a[" + count +
+                "];\n"
+                "out vec4 v;\n"
+                "void main() {\n"
+                "   vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);\n"
+                "   gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
+                "   v = " +
+                sum + ";\n}\n",
+            head + "in vec4 v; out vec4 o; void main() { o = v; }\n");
+    case Slot::uniform:
+        declare = "layout(std140, binding = 0) uniform U { vec4 c[64]; } u[" + count + "];\n";
+        break;
+    case Slot::storage:
+        declare =
+            "layout(std430, binding = 0) readonly buffer S { vec4 c[64]; } u[" + count + "];\n";
+        break;
+    case Slot::texel:
+        declare = "layout(binding = 0) uniform samplerBuffer u[" + count + "];\n";
+        break;
+    }
+    return program(fullScreen, head + declare + "out vec4 o; void main() { o = " + sum + "; }\n");
+}
+
+/* The program that reads `slots` textures, sampled or as images. */
+[[nodiscard]] GLuint textureProgram(bool image, unsigned slots) {
+    const std::string head = "#version 460 core\n";
+    std::string body = head + "layout(";
+    body += image ? "rgba8, binding = 0) uniform readonly image2D u["
+                  : "binding = 0) uniform sampler2D u[";
+    body += std::to_string(slots) + "];\nout vec4 o; void main() { o = vec4(0)";
+    for (unsigned slot = 0; slot < slots; ++slot) {
+        const std::string at = "[" + std::to_string(slot) + "]";
+        body += image ? " + imageLoad(u" + at + ", ivec2(0))"
+                      : " + texelFetch(u" + at + ", ivec2(0), 0)";
+    }
+    return program(fullScreen, body + "; }\n");
+}
+
+/* The two contexts, the objects each of them has of its own, and the programs
+ * they share. */
+struct World {
+    Rig& rig;
+    std::unique_ptr<SlowDraw> slow{};
+    GLuint firstArray{};
+    GLuint firstTarget{};
+    GLuint secondArray{};
+    GLuint secondTarget{};
+    GLuint secondRead{};
+    GLuint secondMany{};
+    GLuint fill{};
+    GLint fillColour{};
+    GLuint plain{};
+    GLint plainColour{};
+    GLuint sample{};
+
+    void first() {
+        rig.useFirst();
+        glBindVertexArray(firstArray);
+        glViewport(0, 0, extent, extent);
+    }
+
+    void second() {
+        rig.useSecond();
+        glBindVertexArray(secondArray);
+        glViewport(0, 0, extent, extent);
+    }
+
+    /* The first context, which is current, gets a draw with a fragment shader
+     * that has never run: what it queues after that stays queued for the
+     * compile. */
+    void hold() {
+        slow->queue();
+        glBindVertexArray(firstArray);
+        glViewport(0, 0, extent, extent);
+    }
+};
+
+void attach(GLenum target, GLuint framebuffer, GLuint texture) {
+    glBindFramebuffer(target, framebuffer);
+    glFramebufferTexture2D(target, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+}
+
+/* The colour every pixel of the texture has, or 0xdeadbeef. */
+[[nodiscard]] std::uint32_t pixel(GLuint framebuffer, GLuint texture) {
+    std::array<std::uint32_t, extent * extent> pixels{};
+    pixels.fill(0x5a5a5a5aU);
+    attach(GL_READ_FRAMEBUFFER, framebuffer, texture);
+    glReadPixels(0, 0, extent, extent, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    for (const auto value : pixels) {
+        if (value != pixels[0])
+            return 0xdeadbeefU;
+    }
+    return pixels[0];
+}
+
+void expect(std::uint32_t got, std::uint32_t wanted, const char* what) {
+    if (got == wanted)
+        return;
+    std::fprintf(stderr, "got %08x, wanted %08x\n", got, wanted);
+    require(false, what);
+}
+
+/* A texture of the colour `rgba`; one with no content at all if `empty`. */
+[[nodiscard]] GLuint texture(std::uint32_t rgba, bool empty = false) {
+    GLuint name = 0;
+    glGenTextures(1, &name);
+    glActiveTexture(GL_TEXTURE15);
+    glBindTexture(GL_TEXTURE_2D, name);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, extent, extent);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    if (!empty)
+        glClearTexImage(name, 0, GL_RGBA, GL_UNSIGNED_BYTE, &rgba);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE0);
+    return name;
+}
+
+void drop(GLuint name) {
+    glDeleteTextures(1, &name);
+}
+
+/* The current context writes `colour` into the whole texture as a shader image,
+ * the first use of the texture as one. */
+void writeImage(World& world, GLuint name, const Colour& colour) {
+    glUseProgram(world.fill);
+    glUniform4fv(world.fillColour, 1, colour.data());
+    glBindImageTexture(0, name, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA8);
+    glDispatchCompute(1, 1, 1);
+    glMemoryBarrier(GL_ALL_BARRIER_BITS);
+    glBindImageTexture(0, 0, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA8);
+}
+
+void draw() {
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+}
+
+void drawColour(World& world, const Colour& colour) {
+    glUseProgram(world.plain);
+    glUniform4fv(world.plainColour, 1, colour.data());
+    draw();
+}
+
+/* A multisampled draw of the second context resolves into a texture the first
+ * context has just written as an image, through an r32ui view if `view`; the
+ * pass of the draw begins batches before the resolve if `longPass`. */
+void resolve(World& world, bool view, bool longPass) {
+    world.second();
+    const GLuint target = texture(blue);
+    GLuint samples = 0;
+    glGenTextures(1, &samples);
+    glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, samples);
+    glTexStorage2DMultisample(GL_TEXTURE_2D_MULTISAMPLE, 4, GL_RGBA8, extent, extent, GL_TRUE);
+    glFinish();
+
+    world.first();
+    GLuint alias = 0;
+    if (view) {
+        glGenTextures(1, &alias);
+        glTextureView(alias, GL_TEXTURE_2D, target, GL_R32UI, 0, 1, 0, 1);
+    }
+    world.hold();
+    if (view) {
+        const std::array<GLuint, 4> words{red, 0, 0, 0};
+        attach(GL_FRAMEBUFFER, world.firstTarget, alias);
+        glClearBufferuiv(GL_COLOR, 0, words.data());
+        attach(GL_FRAMEBUFFER, world.firstTarget, 0);
+    } else {
+        writeImage(world, target, redColour);
+    }
+
+    world.second();
+    glBindFramebuffer(GL_FRAMEBUFFER, world.secondTarget);
+    glFramebufferTexture2D(
+        GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D_MULTISAMPLE, samples, 0);
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    if (longPass) {
+        for (unsigned step = 0; step < 3000; ++step)
+            drawColour(world, {static_cast<float>(step) / 3000, 0, 1, 1});
+    }
+    drawColour(world, greenColour);
+    attach(GL_DRAW_FRAMEBUFFER, world.secondRead, target);
+    glBlitFramebuffer(0, 0, extent, extent, 0, 0, extent, extent, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glFlush();
+    expect(pixel(world.secondRead, target), green,
+        "a resolve went into storage that another context replaced");
+    drop(target);
+    drop(samples);
+    if (alias != 0) {
+        world.first();
+        drop(alias);
+    }
+}
+
+/* The second context samples a texture the first has just bound as an image
+ * and written. */
+void sampled(World& world) {
+    world.second();
+    const GLuint written = texture(blue);
+    const GLuint shown = texture(0);
+    glFinish();
+    world.first();
+    world.hold();
+    writeImage(world, written, redColour);
+    world.second();
+    attach(GL_FRAMEBUFFER, world.secondTarget, shown);
+    glUseProgram(world.sample);
+    glBindTexture(GL_TEXTURE_2D, written);
+    draw();
+    glBindTexture(GL_TEXTURE_2D, 0);
+    expect(pixel(world.secondRead, shown), red,
+        "a sampler view named storage that another context replaced");
+    drop(written);
+    drop(shown);
+}
+
+/* The second context asks for the Metal texture of a texture the first has
+ * just bound as an image and written. */
+void exported(World& world) {
+    world.second();
+    const GLuint written = texture(blue);
+    glFinish();
+    world.first();
+    world.hold();
+    writeImage(world, written, redColour);
+    world.second();
+    const auto before = exportMetalTexture(world.rig, written, 0);
+    require(before.offered && before.texture != nullptr, "no texture was exported");
+    world.first();
+    glFinish();
+    world.second();
+    const auto after = exportMetalTexture(world.rig, written, 0);
+    require(after.offered && after.texture == before.texture,
+        "an export named storage that another context replaced");
+    expect(pixel(world.secondRead, written), red, "the write was lost");
+    drop(written);
+}
+
+/* The second context takes a framebuffer's attachments off while the first
+ * writes them as images. */
+void attachmentsTakenOff(World& world) {
+    world.second();
+    std::array<GLuint, many> targets{};
+    std::array<GLenum, many> buffers{};
+    glBindFramebuffer(GL_FRAMEBUFFER, world.secondMany);
+    for (unsigned at = 0; at < many; ++at) {
+        targets[at] = texture(blue);
+        buffers[at] = GL_COLOR_ATTACHMENT0 + at;
+        glFramebufferTexture2D(GL_FRAMEBUFFER, buffers[at], GL_TEXTURE_2D, targets[at], 0);
+    }
+    const GLuint other = texture(0);
+    glDrawBuffers(many, buffers.data());
+    glClearColor(0, 1, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    drawColour(world, greenColour);
+    world.first();
+    world.hold();
+    for (const auto target : targets)
+        writeImage(world, target, redColour);
+    world.second();
+    for (unsigned at = 1; at < many; ++at) {
+        glFramebufferTexture2D(GL_FRAMEBUFFER, buffers[at], GL_TEXTURE_2D, 0, 0);
+    }
+    attach(GL_FRAMEBUFFER, world.secondMany, other);
+    glDrawBuffers(1, buffers.data());
+    draw();
+    glFlush();
+    for (const auto target : targets) {
+        expect(pixel(world.secondRead, target), red,
+            "the write of a texture that was taken off a framebuffer was lost");
+    }
+    for (const auto target : targets)
+        drop(target);
+    drop(other);
+}
+
+void put(GLuint buffer, const Colour& colour, Write how) {
+    std::array<float, bufferFloats> floats{};
+    for (std::size_t at = 0; at < floats.size(); ++at)
+        floats[at] = colour[at % 4];
+    glBindBuffer(GL_COPY_WRITE_BUFFER, buffer);
+    switch (how) {
+    case Write::data:
+        glBufferData(GL_COPY_WRITE_BUFFER, sizeof(floats), floats.data(), GL_DYNAMIC_DRAW);
+        break;
+    case Write::subData:
+        glBufferSubData(GL_COPY_WRITE_BUFFER, 0, sizeof(floats), floats.data());
+        break;
+    case Write::map: {
+        void* const map = glMapBufferRange(GL_COPY_WRITE_BUFFER, 0, sizeof(floats),
+            GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT);
+        require(map != nullptr, "a buffer could not be mapped");
+        std::memcpy(map, floats.data(), sizeof(floats));
+        glUnmapBuffer(GL_COPY_WRITE_BUFFER);
+        break;
+    }
+    }
+    glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+}
+
+/* Binds `buffer` to the slot, or takes the slot's binding away for buffer 0. A
+ * texel buffer goes through the texture `view`. */
+void bindSlot(Slot kind, unsigned slot, GLuint buffer, GLuint view) {
+    switch (kind) {
+    case Slot::vertex:
+        glBindBuffer(GL_ARRAY_BUFFER, buffer);
+        if (buffer != 0) {
+            glVertexAttribPointer(slot, 4, GL_FLOAT, GL_FALSE, 0, nullptr);
+            glEnableVertexAttribArray(slot);
+        } else {
+            glDisableVertexAttribArray(slot);
+        }
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        break;
+    case Slot::uniform:
+        glBindBufferBase(GL_UNIFORM_BUFFER, slot, buffer);
+        break;
+    case Slot::storage:
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, slot, buffer);
+        break;
+    case Slot::texel:
+        glActiveTexture(GL_TEXTURE0 + slot);
+        glBindTexture(GL_TEXTURE_BUFFER, buffer != 0 ? view : 0);
+        if (buffer != 0)
+            glTexBuffer(GL_TEXTURE_BUFFER, GL_RGBA32F, buffer);
+        glActiveTexture(GL_TEXTURE0);
+        break;
+    }
+}
+
+/* The buffers of a row and the textures each context reads them through, when
+ * they are texel buffers. */
+struct Buffers {
+    std::array<GLuint, many> names{};
+    std::array<GLuint, many> firstViews{};
+    std::array<GLuint, many> secondViews{};
+
+    explicit Buffers(const Colour& colour) {
+        glGenBuffers(many, names.data());
+        for (const auto name : names)
+            put(name, colour, Write::data);
+        glGenTextures(many, firstViews.data());
+        glGenTextures(many, secondViews.data());
+    }
+
+    ~Buffers() {
+        glDeleteBuffers(many, names.data());
+        glDeleteTextures(many, firstViews.data());
+        glDeleteTextures(many, secondViews.data());
+    }
+
+    Buffers(const Buffers&) = delete;
+    Buffers& operator=(const Buffers&) = delete;
+};
+
+/* Each context in turn replaces the buffers the other draws with, while the
+ * other's work is behind a compile or the other has them bound. */
+void replacedBuffers(World& world, Slot kind, Write how, bool rebind) {
+    const GLuint use = bufferProgram(kind, 1);
+    world.second();
+    Buffers buffers{blueColour};
+    const GLuint mine = texture(0);
+    const GLuint theirs = texture(0);
+    glUseProgram(use);
+    attach(GL_FRAMEBUFFER, world.secondTarget, theirs);
+    for (unsigned at = 0; at < many; ++at) {
+        bindSlot(kind, 0, buffers.names[at], buffers.secondViews[at]);
+        draw();
+    }
+    expect(pixel(world.secondRead, theirs), blue, "the second context's first draw");
+
+    world.first();
+    world.hold();
+    glUseProgram(use);
+    attach(GL_FRAMEBUFFER, world.firstTarget, mine);
+    for (unsigned at = 0; at < many; ++at) {
+        put(buffers.names[at], redColour, how);
+        bindSlot(kind, 0, buffers.names[at], buffers.firstViews[at]);
+        draw();
+    }
+
+    world.second();
+    attach(GL_FRAMEBUFFER, world.secondTarget, theirs);
+    draw();
+    for (unsigned at = 0; at < many; ++at) {
+        if (rebind)
+            bindSlot(kind, 0, buffers.names[at], buffers.secondViews[at]);
+        draw();
+    }
+    const auto seen = pixel(world.secondRead, theirs);
+    if (rebind)
+        expect(seen, red, "a draw did not see what the other context wrote");
+    else if (seen != blue)
+        expect(seen, red, "a draw saw neither content of the buffer");
+
+    world.first();
+    world.hold();
+    glUseProgram(use);
+    attach(GL_FRAMEBUFFER, world.firstTarget, mine);
+    for (unsigned at = 0; at < many; ++at) {
+        bindSlot(kind, 0, buffers.names[at], buffers.firstViews[at]);
+        draw();
+    }
+
+    world.second();
+    for (const auto name : buffers.names)
+        put(name, greenColour, how);
+    std::array<GLuint, 2U * many> others{};
+    glGenBuffers(others.size(), others.data());
+    for (const auto other : others)
+        put(other, blueColour, Write::data);
+    glUseProgram(use);
+    attach(GL_FRAMEBUFFER, world.secondTarget, theirs);
+    for (unsigned at = 0; at < many; ++at) {
+        bindSlot(kind, 0, buffers.names[at], buffers.secondViews[at]);
+        draw();
+    }
+    glFlush();
+
+    world.first();
+    expect(pixel(world.firstTarget, mine), red,
+        "a draw read a buffer that another context replaced after it");
+    glUseProgram(use);
+    attach(GL_FRAMEBUFFER, world.firstTarget, mine);
+    if (rebind)
+        bindSlot(kind, 0, buffers.names[many - 1], buffers.firstViews[many - 1]);
+    draw();
+    const auto last = pixel(world.firstTarget, mine);
+    if (rebind)
+        expect(last, green, "a draw did not see what the other context wrote");
+    else if (last != red)
+        expect(last, green, "a draw saw neither content of the buffer");
+    bindSlot(kind, 0, 0, 0);
+    world.second();
+    expect(pixel(world.secondRead, theirs), green, "the second context's last draw");
+    bindSlot(kind, 0, 0, 0);
+    glDeleteBuffers(others.size(), others.data());
+    drop(mine);
+    drop(theirs);
+    glDeleteProgram(use);
+}
+
+/* The second context takes a buffer's binding away while the first writes the
+ * buffer behind a compile. */
+void bufferUnbound(World& world, Slot kind) {
+    const GLuint use = bufferProgram(kind, 1);
+    world.second();
+    Buffers buffers{blueColour};
+    const GLuint mine = texture(0);
+    const GLuint theirs = texture(0);
+    glUseProgram(use);
+    attach(GL_FRAMEBUFFER, world.secondTarget, theirs);
+    bindSlot(kind, 0, buffers.names[0], buffers.secondViews[0]);
+    draw();
+    world.first();
+    world.hold();
+    glUseProgram(use);
+    attach(GL_FRAMEBUFFER, world.firstTarget, mine);
+    put(buffers.names[0], redColour, Write::data);
+    bindSlot(kind, 0, buffers.names[0], buffers.firstViews[0]);
+    draw();
+    world.second();
+    bindSlot(kind, 0, 0, 0);
+    glFlush();
+    ::usleep(afterAFlush);
+    bindSlot(kind, 0, buffers.names[1], buffers.secondViews[1]);
+    draw();
+    expect(pixel(world.secondRead, theirs), blue, "the second context's draw with another buffer");
+    world.first();
+    expect(pixel(world.firstTarget, mine), red, "the write of a buffer that was unbound was lost");
+    bindSlot(kind, 0, 0, 0);
+    world.second();
+    bindSlot(kind, 0, 0, 0);
+    drop(mine);
+    drop(theirs);
+    glDeleteProgram(use);
+}
+
+/* The second context takes a texture's sampler or image binding away while the
+ * first writes the texture as an image behind a compile. */
+void textureUnbound(World& world, bool image) {
+    world.second();
+    const GLuint written = texture(blue);
+    const GLuint shown = texture(0);
+    if (image) {
+        glUseProgram(world.fill);
+        glUniform4fv(world.fillColour, 1, blueColour.data());
+        glBindImageTexture(0, written, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA8);
+        glDispatchCompute(1, 1, 1);
+    } else {
+        attach(GL_FRAMEBUFFER, world.secondTarget, shown);
+        glUseProgram(world.sample);
+        glBindTexture(GL_TEXTURE_2D, written);
+        draw();
+    }
+    glFlush();
+    world.first();
+    world.hold();
+    writeImage(world, written, redColour);
+    world.second();
+    if (image) {
+        glBindImageTexture(0, 0, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA8);
+    } else {
+        glBindTexture(GL_TEXTURE_2D, 0);
+        attach(GL_FRAMEBUFFER, world.secondTarget, shown);
+        drawColour(world, greenColour);
+    }
+    glFlush();
+    expect(
+        pixel(world.secondRead, written), red, "the write of a texture that was unbound was lost");
+    drop(written);
+    drop(shown);
+}
+
+/* A third context that has a texture bound three ways is destroyed, not being
+ * current, while the first context's write of the texture is behind a compile.
+ * The third context goes with it. */
+void destroyed(World& world) {
+    world.second();
+    const GLuint written = texture(blue);
+    const GLuint shown = texture(0);
+    glFinish();
+    auto parameters = glContextParameters(4, 6);
+    parameters.shared = true;
+    void* const third = world.rig.provider().createContext(parameters);
+    require(third != nullptr, "no third context");
+    require(world.rig.provider().makeCurrent(third) == 0, "no third context");
+    GLuint array = 0;
+    GLuint framebuffer = 0;
+    glGenVertexArrays(1, &array);
+    glBindVertexArray(array);
+    glGenFramebuffers(1, &framebuffer);
+    glViewport(0, 0, extent, extent);
+    attach(GL_FRAMEBUFFER, framebuffer, shown);
+    glUseProgram(world.sample);
+    glBindTexture(GL_TEXTURE_2D, written);
+    draw();
+    attach(GL_FRAMEBUFFER, framebuffer, written);
+    drawColour(world, blueColour);
+    glBindImageTexture(0, written, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA8);
+    glFlush();
+    world.first();
+    world.hold();
+    writeImage(world, written, redColour);
+    world.second();
+    world.rig.provider().destroyContext(third);
+    expect(pixel(world.secondRead, written), red,
+        "the write of a texture that a destroyed context had bound was lost");
+    drop(written);
+    drop(shown);
+}
+
+/* The second context has eight bindings and lets go of them one at a time,
+ * each in a batch of its own, over the time in which the first context's
+ * compile ends and its writes run. */
+enum class Spread : unsigned { vertex, uniform, storage, texel, sampled, image };
+
+void spread(World& world, Spread what) {
+    const bool buffers = what < Spread::sampled;
+    const Slot kind = static_cast<Slot>(what);
+    const GLuint use =
+        buffers ? bufferProgram(kind, many) : textureProgram(what == Spread::image, many);
+    world.second();
+    Buffers bound{blueColour};
+    std::array<GLuint, many> targets{};
+    for (auto& target : targets)
+        target = texture(blue);
+    const GLuint shown = texture(0);
+    attach(GL_FRAMEBUFFER, world.secondTarget, shown);
+    glUseProgram(use);
+    for (unsigned at = 0; at < many; ++at) {
+        if (buffers) {
+            bindSlot(kind, at, bound.names[at], bound.secondViews[at]);
+        } else if (what == Spread::sampled) {
+            glActiveTexture(GL_TEXTURE0 + at);
+            glBindTexture(GL_TEXTURE_2D, targets[at]);
+        } else {
+            glBindImageTexture(at, targets[at], 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA8);
+        }
+    }
+    glActiveTexture(GL_TEXTURE0);
+    draw();
+    glFinish();
+
+    world.first();
+    world.hold();
+    for (unsigned at = 0; at < many; ++at) {
+        if (buffers) {
+            put(bound.names[at], redColour, Write::data);
+            bindSlot(kind, at, bound.names[at], bound.firstViews[at]);
+            glUseProgram(use);
+            attach(GL_FRAMEBUFFER, world.firstTarget, shown);
+            draw();
+        } else {
+            writeImage(world, targets[at], redColour);
+        }
+    }
+
+    world.second();
+    glUseProgram(world.plain);
+    for (unsigned at = 0; at < many; ++at) {
+        ::usleep(afterAFlush);
+        if (buffers) {
+            bindSlot(kind, at, 0, 0);
+        } else if (what == Spread::sampled) {
+            glActiveTexture(GL_TEXTURE0 + at);
+            glBindTexture(GL_TEXTURE_2D, 0);
+            glActiveTexture(GL_TEXTURE0);
+        } else {
+            glBindImageTexture(at, 0, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA8);
+        }
+        attach(GL_FRAMEBUFFER, world.secondTarget, shown);
+        draw();
+        glFlush();
+    }
+    if (buffers) {
+        world.first();
+        for (unsigned at = 0; at < many; ++at)
+            bindSlot(kind, at, 0, 0);
+        world.second();
+    } else {
+        for (const auto target : targets) {
+            expect(pixel(world.secondRead, target), red,
+                "the write of a texture that was unbound was lost");
+        }
+    }
+    for (const auto target : targets)
+        drop(target);
+    drop(shown);
+    glDeleteProgram(use);
+}
+
+struct Row {
+    const char* name;
+    void (*run)(World&);
+};
+
+constexpr Row rows[]{
+    {"a resolve into what another context wrote as an image",
+        [](World& world) { resolve(world, false, false); }},
+    {"a resolve into what another context drew through a view",
+        [](World& world) { resolve(world, true, false); }},
+    {"a resolve that ends a long pass, after an image write",
+        [](World& world) { resolve(world, false, true); }},
+    {"a resolve that ends a long pass, after a view draw",
+        [](World& world) { resolve(world, true, true); }},
+    {"a sampler view of what another context wrote as an image", sampled},
+    {"an export of what another context wrote as an image", exported},
+    {"attachments taken off while another context writes them", attachmentsTakenOff},
+    {"vertex buffers replaced under another context",
+        [](World& world) { replacedBuffers(world, Slot::vertex, Write::data, true); }},
+    {"vertex buffers replaced by mapping them under another context",
+        [](World& world) { replacedBuffers(world, Slot::vertex, Write::map, true); }},
+    {"vertex buffers overwritten under another context",
+        [](World& world) { replacedBuffers(world, Slot::vertex, Write::subData, true); }},
+    {"vertex buffers replaced under a context that keeps them bound",
+        [](World& world) { replacedBuffers(world, Slot::vertex, Write::data, false); }},
+    {"uniform buffers replaced under another context",
+        [](World& world) { replacedBuffers(world, Slot::uniform, Write::data, true); }},
+    {"storage buffers replaced under another context",
+        [](World& world) { replacedBuffers(world, Slot::storage, Write::data, true); }},
+    {"texel buffers replaced under another context",
+        [](World& world) { replacedBuffers(world, Slot::texel, Write::data, true); }},
+    {"a sampler view unbound while another context writes its texture",
+        [](World& world) { textureUnbound(world, false); }},
+    {"an image unbound while another context writes its texture",
+        [](World& world) { textureUnbound(world, true); }},
+    {"a uniform buffer unbound while another context writes it",
+        [](World& world) { bufferUnbound(world, Slot::uniform); }},
+    {"a storage buffer unbound while another context writes it",
+        [](World& world) { bufferUnbound(world, Slot::storage); }},
+    {"a vertex buffer unbound while another context writes it",
+        [](World& world) { bufferUnbound(world, Slot::vertex); }},
+    {"a texel buffer unbound while another context writes it",
+        [](World& world) { bufferUnbound(world, Slot::texel); }},
+    {"a context destroyed that has bound what another writes", destroyed},
+    {"vertex buffers unbound one by one", [](World& world) { spread(world, Spread::vertex); }},
+    {"uniform buffers unbound one by one", [](World& world) { spread(world, Spread::uniform); }},
+    {"storage buffers unbound one by one", [](World& world) { spread(world, Spread::storage); }},
+    {"texel buffers unbound one by one", [](World& world) { spread(world, Spread::texel); }},
+    {"sampler views unbound one by one", [](World& world) { spread(world, Spread::sampled); }},
+    {"images unbound one by one", [](World& world) { spread(world, Spread::image); }},
+};
+
+/* The programs and the objects of each context. */
+void prepare(World& world) {
+    world.rig.useFirst();
+    glGenVertexArrays(1, &world.firstArray);
+    glBindVertexArray(world.firstArray);
+    glGenFramebuffers(1, &world.firstTarget);
+    world.slow = std::make_unique<SlowDraw>(extent);
+    (void)warmedCompile(*world.slow);
+    world.fill = linkProgram({compileShader(GL_COMPUTE_SHADER,
+        "#version 460 core\n"
+        "layout(local_size_x = 16, local_size_y = 16) in;\n"
+        "layout(rgba8, binding = 0) uniform writeonly image2D picture;\n"
+        "uniform vec4 colour;\n"
+        "void main() {\n"
+        "   imageStore(picture, ivec2(gl_GlobalInvocationID.xy), colour);\n"
+        "}\n")});
+    world.fillColour = glGetUniformLocation(world.fill, "colour");
+    world.plain = program(fullScreen,
+        "#version 460 core\n"
+        "uniform vec4 colour;\n"
+        "out vec4 o;\n"
+        "void main() { o = colour; }\n");
+    world.plainColour = glGetUniformLocation(world.plain, "colour");
+    world.sample = textureProgram(false, 1);
+    glFinish();
+
+    world.rig.useSecond();
+    glGenVertexArrays(1, &world.secondArray);
+    glBindVertexArray(world.secondArray);
+    glGenFramebuffers(1, &world.secondTarget);
+    glGenFramebuffers(1, &world.secondRead);
+    glGenFramebuffers(1, &world.secondMany);
+    glFinish();
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    std::string only;
+    unsigned times = 3;
+    for (int at = 1; at < argc; ++at) {
+        char* end = nullptr;
+        const unsigned long number = std::strtoul(argv[at], &end, 10);
+        if (end != argv[at] && *end == '\0')
+            times = static_cast<unsigned>(number);
+        else
+            only = argv[at];
+    }
+    Rig rig;
+    if (!rig.ready())
+        return skip("no host GL contexts that share objects");
+    if (!exportOffered(rig))
+        return skip("no Metal texture export");
+    World world{rig};
+    prepare(world);
+    for (const auto& row : rows) {
+        if (!only.empty() && std::string_view{row.name}.find(only) == std::string_view::npos)
+            continue;
+        uml::testing::Watchdog watchdog{row.name, caseLimit};
+        for (unsigned time = 0; time < times; ++time) {
+            row.run(world);
+            world.first();
+            require(glGetError() == GL_NO_ERROR, "the first context's GL error");
+            world.second();
+            require(glGetError() == GL_NO_ERROR, "the second context's GL error");
+        }
+        std::fprintf(stderr, "context hazard: %s: ok\n", row.name);
+    }
+    return 0;
+}
