@@ -63,7 +63,8 @@
     { "catalog": "Localizable", "key": "Native", "reason": "Written as the English in French." },
     { "catalog": "Localizable", "key": "Camera", "reason": "Written as the English in Vietnamese." },
     { "catalog": "WhatsNew", "key": "Camera", "reason": "Written as the English in Vietnamese." },
-    { "catalog": "Feedback", "key": "Folder", "reason": "Written as the English in Polish." }
+    { "catalog": "Feedback", "key": "Folder", "reason": "Written as the English in Polish." },
+    { "catalog": "Localizable", "key": "Wi‑Fi", "reason": "Wi-Fi as iOS names it: every language but German writes it as English does." }
   ],
   "required": [
     { "catalog": "Localizable", "key": "Root", "term": "Root", "reason": "The label of the section, which every language keeps as Android's own words for it do." },
