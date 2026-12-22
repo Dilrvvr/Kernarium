@@ -2661,7 +2661,9 @@ std::size_t readyJitCacheBudget(
         reason = "the executable memory was prepared for other settings";
         break;
     }
-    std::printf(
+    /* On stderr, which a host keeps with its record of the run: the request
+     * alone says JIT. */
+    std::fprintf(stderr,
         "Kernarium: running on gadgets, not the JIT: %s\n", reason);
     return 0;
 }
