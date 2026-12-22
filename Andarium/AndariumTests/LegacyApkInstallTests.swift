@@ -831,7 +831,7 @@ struct LegacyApkInstallAlertTests {
         #expect(!hasNumber)
     }
 
-    @Test(arguments: ["ja", "zh-Hans", "zh-Hant", "es", "ar"])
+    @Test(arguments: ShippedLanguages.translated)
     func theWordsAreInEveryLanguageTheApplicationShips(language: String) {
         for key in [
             "Install this app anyway?", "Install anyway", "Cancel",

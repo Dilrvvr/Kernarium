@@ -361,7 +361,7 @@ struct JitHostedLookTests {
 /// keys the code asks for (an interpolated name is `%@` in the catalog), and a
 /// name is put where the phrase for the app that runs Andarium stood.
 struct JitHostedWordsTests {
-    private static let languages = ["ja", "zh-Hans", "zh-Hant", "es", "ar"]
+    private static let languages = ShippedLanguages.translated
 
     private func text(_ key: String.LocalizationValue, in language: String) -> String {
         String(

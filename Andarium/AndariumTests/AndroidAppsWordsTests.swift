@@ -12,7 +12,7 @@ import Testing
 /// run on. `tests/tooling/andarium` checks the catalogs' contents; these show
 /// the build carries them.
 struct AndroidAppsWordsTests {
-    private static let languages = ["ja", "zh-Hans", "zh-Hant", "es", "ar"]
+    private static let languages = ShippedLanguages.translated
 
     /// Every string the feature adds to the Localizable table, but the two
     /// that every language writes as English does.

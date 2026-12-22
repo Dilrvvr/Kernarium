@@ -11,7 +11,7 @@ import Testing
 /// application ships. `tests/tooling/andarium` checks the catalogs' contents;
 /// these show the build carries them.
 struct LocalizationTests {
-    private static let languages = ["ja", "zh-Hans", "zh-Hant", "es", "ar"]
+    private static let languages = ShippedLanguages.translated
     /// The languages whose words the owner approved cell by cell.
     private static let approvedLanguages = ["ja", "zh-Hans", "zh-Hant"]
 
@@ -30,7 +30,7 @@ struct LocalizationTests {
 
     @Test func theApplicationShipsEveryLanguage() {
         let shipped = Set(Bundle.main.localizations)
-        for language in ["en"] + Self.languages {
+        for language in ShippedLanguages.all {
             #expect(shipped.contains(language), "\(language) is not in \(shipped.sorted())")
         }
     }

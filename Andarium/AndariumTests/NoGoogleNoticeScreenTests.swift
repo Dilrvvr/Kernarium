@@ -211,7 +211,7 @@ struct NoGoogleNoticeScreenTests {
 
     /// The notice names Google in Latin letters and in no other way, in every language, and says why in the
     /// owner's words.
-    @Test(arguments: ["en", "ja", "zh-Hans", "zh-Hant", "es", "ar"])
+    @Test(arguments: ShippedLanguages.all)
     func theNoticeSaysItsWordsInEachLanguage(language: String) {
         func text(_ key: String.LocalizationValue, table: String? = nil) -> String {
             String(localized: LocalizedStringResource(key, table: table, locale: Locale(identifier: language), bundle: .main))
