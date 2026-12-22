@@ -87,12 +87,14 @@ uml_add_tooling_test(
 set_tests_properties(dependency-ios-x86-builder PROPERTIES SKIP_RETURN_CODE 77)
 
 # Each shard runs every COUNTth check of the script (--shard INDEX/COUNT).
-foreach(_shard RANGE 0 3)
+set(_ios_x86_prefix_verifier_shards 4)
+math(EXPR _ios_x86_prefix_verifier_last "${_ios_x86_prefix_verifier_shards} - 1")
+foreach(_shard RANGE ${_ios_x86_prefix_verifier_last})
     math(EXPR _number "${_shard} + 1")
     uml_add_tooling_test(
         NAME dependency-ios-x86-prefix-verifier-shard${_number}
         COMMAND ${PROJECT_SOURCE_DIR}/tests/tooling/dependencies/test_verify_ios_x86_prefix.sh
-            --shard ${_shard}/4
+            --shard ${_shard}/${_ios_x86_prefix_verifier_shards}
         LABELS dependency
         TIMEOUT 120
     )
