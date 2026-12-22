@@ -7,7 +7,8 @@ import Foundation
 /// reads its hidraw node sees it, as Steam does. The buttons, the state report
 /// and the commands are those of Valve's handheld controller as the Linux
 /// kernel's drivers/hid/hid-steam.c (GPL-2.0-or-later) reads and writes them;
-/// that driver is not the one that binds it.
+/// that driver is not the one that binds it. The identity and the descriptor
+/// are the device's as InputPlumber records them.
 ///
 /// **State report** (64 bytes, no report ID): 0..3 are 01 00 09 40, 4..7 a
 /// sequence number that each report increases, little endian, 8..14 the
@@ -102,7 +103,8 @@ public struct SteamHandheldProfile: GamepadProfile {
         }
         write(UInt16((state.leftTrigger * 32767).rounded()), to: &report, at: 44)
         write(UInt16((state.rightTrigger * 32767).rounded()), to: &report, at: 46)
-        for (axis, value) in [state.leftStick.x, state.leftStick.y, state.rightStick.x, state.rightStick.y].enumerated() {
+        for (axis, value) in [state.leftStick.x, state.leftStick.y, state.rightStick.x, state.rightStick.y].enumerated()
+        {
             write(UInt16(bitPattern: Int16((value * 32767).rounded())), to: &report, at: 48 + 2 * axis)
         }
         return report
