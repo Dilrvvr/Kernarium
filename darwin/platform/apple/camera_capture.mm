@@ -1357,7 +1357,7 @@ public:
         // settings kept here hold it, and the write of the mode that unlocks carries it.
         const bool modeChanges = exposureModeChanged(running.settings, settings, running.applied, force);
         const bool biasChanges = exposureBiasChanged(running.settings, settings, running.applied, force);
-        // A region that moves by little, or among moves that go on, is written with no new wait (beginsSettling).
+        // A region among moves that go on is written with no new wait (beginsSettling).
         const bool settles = (modeChanges || biasChanges) &&
                              entry.exposureTracker->beginsSettling(running.settings, settings, running.applied, force, settleNow());
         if (modeChanges || biasChanges) each([&] {

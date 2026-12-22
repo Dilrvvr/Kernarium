@@ -148,18 +148,6 @@ struct ExposureWrite {
     return applied && wanted.torch != held.torch;
 }
 
-// A metering region has moved by little from another where its centre and its sides are each within this fraction of the
-// frame of the other's (the weight is nothing to the device). A region and none are not near.
-[[nodiscard]] inline bool meteringRegionsNear(const std::optional<CameraRegion>& first, const std::optional<CameraRegion>& second) noexcept
-{
-    if (!first || !second) return !first && !second;
-    constexpr float little = 0.05f;
-    const auto near = [](float one, float other) { return std::abs(one - other) <= little; };
-    return near(first->x + first->width / 2, second->x + second->width / 2) &&
-           near(first->y + first->height / 2, second->y + second->height / 2) && near(first->width, second->width) &&
-           near(first->height, second->height);
-}
-
 // What a frame was exposed with: a time in nanoseconds and a sensitivity. Zero is a reading not given.
 struct ExposureReading {
     std::uint64_t nanoseconds {};
@@ -354,9 +342,9 @@ struct ExposureDecision {
 //   - A photo reads the target in force at its own capture time and changes nothing of it. A photo taken before the lock
 //     was latched states its own exposure unless that is the one the lock holds.
 // An application that follows a face writes the metering region many times a second, and a wait begun by each write would
-// never end (beginsSettling): a region written alone begins one only where it has moved from the region of the last write
-// that began one, and, where the moves go on without a pause, at most once in `regionRestartNanoseconds`. The device is
-// told every region, and says where it adjusts for one.
+// never end (beginsSettling): in a run of regions written alone, each less than `regionPauseNanoseconds` after the one
+// before, the third and later begin a wait only `regionRestartNanoseconds` after the last one began. The device is told
+// every region, and says where it adjusts for one.
 // The first frames of a video that starts are held back while the manual exposure the newest write asks for is not in
 // them, to the wait's bound from the first one held, and never so long that the guest, which gives black pictures from the
 // start's limit (startLimit), waits past it for a frame that has come (videoStarts); the first frame shown ends it.
@@ -372,8 +360,9 @@ public:
     // this much ahead of it: what a frame takes from its capture to the guest.
     static constexpr std::uint64_t startFramelessNanoseconds = 3'000'000'000;
     static constexpr std::uint64_t startDeliveryNanoseconds = 100'000'000;
-    // A region written alone this long after the one before is a move of its own (a tap); one sooner is of moves that go
-    // on. Those begin a wait at most this often: longer than the wait itself (about 400 ms), so that they see it end.
+    // A region written alone this long after the one before is a move of its own (a tap); one sooner is of the same run of
+    // moves. From the third of a run on they begin a wait at most this often: longer than the wait itself (about 400 ms),
+    // so that they see it end.
     static constexpr std::uint64_t regionPauseNanoseconds = 600'000'000;
     static constexpr std::uint64_t regionRestartNanoseconds = 1'000'000'000;
     // A lock that a bias moves: a phone's ramps over two or three stops took 1.9 to 2.65 s, and a latch before the end of
@@ -407,8 +396,9 @@ public:
 
     // Whether a write of the exposure that the backend is about to make (exposureModeChanged or exposureBiasChanged)
     // begins a target, whose settling is waited for. Every such write is asked about, once. False only for a metering
-    // region of an automatic exposure written alone that has moved by little (meteringRegionsNear), or again among moves
-    // that go on: the backend writes it to the device all the same, with no ticket to answer.
+    // region of an automatic exposure written alone, the third or later of a run of them, less than
+    // `regionRestartNanoseconds` after the last that began one: the backend writes it to the device all the same, with no
+    // ticket to answer. A write of anything else of the exposure ends the run.
     [[nodiscard]] bool beginsSettling(const CameraSettings& held, const CameraSettings& wanted, bool applied, bool force,
                                       std::uint64_t nowNanoseconds)
     {
@@ -417,14 +407,15 @@ public:
                                  wanted.exposureMode == held.exposureMode &&
                                  wanted.exposureNanoseconds == held.exposureNanoseconds && wanted.iso == held.iso &&
                                  wanted.exposureBiasStops == held.exposureBiasStops;
-        if (regionAlone && meteringStart_) {
-            const bool goesOn = regionMovedAt_ && nowNanoseconds - *regionMovedAt_ < regionPauseNanoseconds;
-            regionMovedAt_ = nowNanoseconds;
-            if (meteringRegionsNear(meteringStart_->region, wanted.aeRegion) ||
-                (goesOn && nowNanoseconds - meteringStart_->at < regionRestartNanoseconds))
-                return false;
+        if (!regionAlone) {
+            regionMoves_ = 0;
+            return true;
         }
-        meteringStart_ = MeteringStart {wanted.aeRegion, nowNanoseconds};
+        const bool goesOn = regionMoves_ != 0 && nowNanoseconds - regionMovedAt_ < regionPauseNanoseconds;
+        regionMoves_ = goesOn ? std::min(regionMoves_ + 1, 3u) : 1u;
+        regionMovedAt_ = nowNanoseconds;
+        if (regionMoves_ > 2 && nowNanoseconds - regionWaitAt_ < regionRestartNanoseconds) return false;
+        regionWaitAt_ = nowNanoseconds;
         return true;
     }
 
@@ -534,8 +525,7 @@ public:
         heldSince_.reset();
         opened_ = false;
         openedAt_.reset();
-        meteringStart_.reset();
-        regionMovedAt_.reset();
+        regionMoves_ = 0;
         searchedAt_.reset();
     }
 
@@ -612,12 +602,6 @@ private:
         ExposureReading attachment;    // what the frame's own attachment states (the device's reading for a part it does not)
         ExposureReading device;        // the device's reading, reconciled with the attachment
         bool agrees {};                // the device's reading agrees with the attachment
-    };
-
-    // The region of the last write that began a target, and when.
-    struct MeteringStart {
-        std::optional<CameraRegion> region;
-        std::uint64_t at {};
     };
 
     struct Target {
@@ -874,8 +858,9 @@ private:
     std::uint64_t startedAt_ {};  // the clock at the first frame held
     bool opened_ {};                   // configured since the reset: no frame of `passOverNanoseconds` from the first
     std::optional<std::uint64_t> openedAt_;  // delivered after it, the one of this time, is at rest
-    std::optional<MeteringStart> meteringStart_;
-    std::optional<std::uint64_t> regionMovedAt_;  // the last write of a region alone
+    unsigned regionMoves_ {};           // the regions written alone in the run that goes on, to three
+    std::uint64_t regionMovedAt_ {};    // the last of them
+    std::uint64_t regionWaitAt_ {};     // the last of them that began a target
     std::optional<std::uint64_t> searchedAt_;     // the clock at the last delivered frame, where it was searching
 };
 
