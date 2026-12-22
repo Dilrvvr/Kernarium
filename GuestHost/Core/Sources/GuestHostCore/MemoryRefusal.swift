@@ -16,11 +16,11 @@ public enum MemoryRefusal {
         guard ceilingMiB > 0 else {
             return "this device has no room for the virtual machine\u{2019}s memory"
         }
-        let size = Formats.size(mib: memoryMiB)
+        let size = Formats.size(mib: memoryMiB, in: nil)
         guard memoryMiB > ceilingMiB else {
             return "\(size) of memory is not a size the virtual machine can start with"
         }
         return "\(size) of memory is more than this device can give the virtual machine "
-            + "(at most \(Formats.size(mib: ceilingMiB)))"
+            + "(at most \(Formats.size(mib: ceilingMiB, in: nil)))"
     }
 }

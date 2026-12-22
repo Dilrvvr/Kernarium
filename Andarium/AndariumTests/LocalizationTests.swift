@@ -11,7 +11,7 @@ import Testing
 /// application ships. `tests/tooling/andarium` checks the catalogs' contents;
 /// these show the build carries them.
 struct LocalizationTests {
-    private static let languages = ["ja", "zh-Hans", "zh-Hant", "es", "ar"]
+    private static let languages = ShippedLanguages.translated
     /// The languages whose words the owner approved cell by cell.
     private static let approvedLanguages = ["ja", "zh-Hans", "zh-Hant"]
 
@@ -30,7 +30,7 @@ struct LocalizationTests {
 
     @Test func theApplicationShipsEveryLanguage() {
         let shipped = Set(Bundle.main.localizations)
-        for language in ["en"] + Self.languages {
+        for language in ShippedLanguages.all {
             #expect(shipped.contains(language), "\(language) is not in \(shipped.sorted())")
         }
     }
@@ -57,6 +57,8 @@ struct LocalizationTests {
         ]
         for word in words {
             let english = text(word, in: "en")
+            // Vietnamese says "Camera", as English does.
+            if language == "vi" && english == "Camera" { continue }
             #expect(text(word, in: language) != english, "\(language) shows \"\(english)\" in English")
         }
     }
@@ -85,6 +87,14 @@ struct LocalizationTests {
         }
     }
 
+    /// A percentage is written where and how the language writes it, not as a number with a sign joined in code.
+    @Test func aPercentageIsWrittenAsTheLanguageWritesIt() throws {
+        #expect(MeterWords.percent(45) == "45%")
+        let path = try #require(Bundle.main.path(forResource: "ar", ofType: "lproj"))
+        let arabic = try #require(Bundle(path: path))
+        #expect(MeterWords.percent(45, in: arabic) == "\u{200F}45%")
+    }
+
     /// Arabic has a form for each of six counts. The forms for zero, one and two say the number in words and
     /// have no digit; the others open with the number, so they lead with the right-to-left mark.
     @Test func aCountHasSixFormsInArabic() {
@@ -98,7 +108,7 @@ struct LocalizationTests {
     }
 
     /// The words for a screen reader that did not start, each naming TalkBack
-    /// and the button as the language titles it.
+    /// and the button as the language titles it, in the languages whose wording was approved here.
     private static let didNotStartWords = [
         "en": "The screen reader didn\u{2019}t start. Try Again turns on TalkBack instead.",
         "zh-Hans": "屏幕阅读器未能启动。使用\u{201C}重试\u{201D}会改为开启TalkBack。",
@@ -111,7 +121,8 @@ struct LocalizationTests {
     @Test(arguments: ["en"] + LocalizationTests.languages)
     func aScreenReaderThatDidNotStartIsToldInTheLanguage(language: String) throws {
         let said = text("The screen reader didn\u{2019}t start. Try Again turns on TalkBack instead.", in: language)
-        #expect(said == Self.didNotStartWords[language])
+        if let approved = Self.didNotStartWords[language] { #expect(said == approved) }
+        #expect(said != Self.didNotStartWords["en"] || language == "en", "\(language) says it in English")
         #expect(said.contains(text("Try Again", in: language)), "\(language) does not name its button: \(said)")
         #expect(ScreenReaderWords.didntStart == Self.didNotStartWords["en"])
     }
@@ -135,7 +146,9 @@ struct LocalizationTests {
     func theScreenReadersFailureIsJoinedAsTheLanguageJoinsSentences(language: String) throws {
         let path = try #require(Bundle.main.path(forResource: language, ofType: "lproj"), "\(language)")
         let strings = try #require(Bundle(path: path), "\(language)")
-        let reason = try #require(Self.didNotStartWords[language])
+        let reason =
+            Self.didNotStartWords[language]
+            ?? text("The screen reader didn\u{2019}t start. Try Again turns on TalkBack instead.", in: language)
         let space = ["ja", "zh-Hans", "zh-Hant"].contains(language) ? "" : " "
         let titles: [(Bool, String)] = [
             (true, "Android\u{2019}s screen reader didn\u{2019}t turn on."),
@@ -156,9 +169,10 @@ struct LocalizationTests {
     /// name and a unit. `Localization/english-only.json` lists them as identical
     /// (the check of `scripts/localization.py` refuses any other that is).
     private static let notesEveryLanguageKeeps: Set<String> = ["AOT", "JIT", "120 Hz", "Apple Pencil"]
-    /// The notes that only Japanese writes as English does: none in the notes
-    /// shipped now.
-    private static let notesJapaneseKeeps: Set<String> = []
+    /// The notes that a single language writes as English does.
+    private static let notesALanguageKeeps: [String: Set<String>] = [
+        "de": ["Snapshots"], "pt-BR": ["Snapshots"], "vi": ["Camera"],
+    ]
 
     /// A note in `language`, from the table of its file: `WhatsNew`, or `WhatsNewBackground` and
     /// `WhatsNewJIT` for the notes about the background modes and the JIT (a build without those leaves
@@ -183,19 +197,21 @@ struct LocalizationTests {
         try #require(!notes.isEmpty)
         for note in notes {
             let translated = noteWords(note, in: language)
-            let kept = Self.notesEveryLanguageKeeps.contains(note)
-                || (language == "ja" && Self.notesJapaneseKeeps.contains(note))
+            let kept =
+                Self.notesEveryLanguageKeeps.contains(note)
+                || Self.notesALanguageKeeps[language]?.contains(note) == true
             if kept {
-                // Arabic holds a number and its Latin unit together with a no-break space, which is the English's
-                // note otherwise.
-                let shown = language == "ar" ? translated.replacingOccurrences(of: "\u{00A0}", with: " ") : translated
+                // A language may hold a number and its Latin unit, or a name's two words, together with a no-break
+                // space, which is the English's note otherwise.
+                let shown = translated.replacingOccurrences(of: "\u{00A0}", with: " ")
                 #expect(shown == note, "\(language) shows \"\(translated)\" for \"\(note)\"")
             } else {
                 #expect(translated != note, "\(language) shows \"\(note)\" in English")
             }
         }
         // The terms are notes of the releases, so a list that outlives them is found.
-        #expect(Self.notesEveryLanguageKeeps.union(Self.notesJapaneseKeeps).isSubset(of: Set(notes)))
+        let listed = Self.notesALanguageKeeps.values.reduce(into: Self.notesEveryLanguageKeeps) { $0.formUnion($1) }
+        #expect(listed.isSubset(of: Set(notes)))
     }
 
     /// What is wrong with the permission texts of an Info.plist and one language's `InfoPlist.strings`: every

@@ -102,7 +102,8 @@ def problems_of(files: dict[str, str]) -> list[str]:
     def noted() -> None:
         copy = files["guard_copy"]
         if (
-            "if (likely(plane->mtl_handle != NULL))\n      return kk_cmd_range_is_memory(cmd, plane->addr, plane->layout.size_B);"
+            "if (likely(plane->mtl_handle != NULL))\n      return plane->addr == 0 ||\n"
+            "             kk_cmd_range_is_memory(cmd, plane->addr, plane->layout.size_B);"
             not in copy
         ):
             found.append(
@@ -306,7 +307,7 @@ PLACE_MUTANTS: list[tuple[str, str, str, str]] = [
     (
         "a copy does not note the memory of an image",
         "guard_copy",
-        "      return kk_cmd_range_is_memory(cmd, plane->addr, plane->layout.size_B);",
+        "      return plane->addr == 0 ||\n             kk_cmd_range_is_memory(cmd, plane->addr, plane->layout.size_B);",
         "      return true;",
     ),
     (

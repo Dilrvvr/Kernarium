@@ -149,6 +149,10 @@ public final class BiometricLinkRun {
 
     /// The person closed the control.
     public func personCancelled(shown: Int) { run { host.personCancelled(shown: shown) } }
+    /// The person did something in Android (`BiometricHost.personActed`).
+    public func personActed() { run { host.personActed() } }
+    /// The person asked Android again on purpose (`BiometricHost.personAsksAgain`).
+    public func personAsksAgain() { run { host.personAsksAgain() } }
 
     /// The control's tap: one check of iOS if the machine allows it, and how it ended.
     public func check(reason: String, shown: Int) async -> BiometricCheckEnd {

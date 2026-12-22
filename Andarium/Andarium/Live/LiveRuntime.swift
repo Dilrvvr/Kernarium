@@ -2786,7 +2786,7 @@ final class LiveRuntime: RuntimeDriver {
     private func pauseForSpace(freeBytes: UInt64) {
         guard pause.beginSpacePause() else { return }
         background.spacePauseChanged()
-        print("Andarium: the guest is pausing: \(Formats.size(bytes: freeBytes)) of the device's space is free")
+        print("Andarium: the guest is pausing: \(Formats.size(bytes: freeBytes, in: nil)) of the device's space is free")
         spaceAlertOpen = true
         motion.stop()
         updateGuestRotation()
@@ -2835,7 +2835,7 @@ final class LiveRuntime: RuntimeDriver {
         guard RunSpace.allowsResume(freeBytes: free) else { return false }
         await wakeGuest()
         guard !pause.isPausedForSpace else { return false }
-        print("Andarium: the guest resumes: \(Formats.size(bytes: free)) of the device's space is free")
+        print("Andarium: the guest resumes: \(Formats.size(bytes: free, in: nil)) of the device's space is free")
         background.spacePauseChanged()
         spaceAlertOpen = false
         updateGuestRotation()

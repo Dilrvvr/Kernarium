@@ -147,8 +147,11 @@ final class SessionState {
     /// made there: a level read as it landed is said only meanwhile.
     @ObservationIgnored var keyBarFocusOnVolume = false
     /// What of the window the open text message bar and its keyboard cover (`KeyBar.textBarCovers`); the
-    /// key bar's keys under it are out of the accessibility tree.
+    /// key bar's keys under it are out of the accessibility tree. A bar that closes in the moment it came up can leave
+    /// what it covered here, for iOS drops a view's second change within one frame: `openTextBarCovers` is asked.
     var textBarCovers: [CGRect] = []
+    /// What the text message bar covers now: nothing while it is closed.
+    var openTextBarCovers: [CGRect] { textMessage.isOpen ? textBarCovers : [] }
 
     /// The address the preview shows, from the range reserved for examples.
     static let previewAddress = "198.51.100.23"
@@ -394,9 +397,9 @@ final class AppModel {
     @ObservationIgnored var turnPresenter = AndroidTurnPresenter()
     /// The turn the views draw, as the presenter has it; written only where it changes.
     var shownAndroidTurn = AndroidTurn.upright
-    /// Where the cards over Android's picture are, in the window's coordinates, as `SessionNoticesOverlay` lays
-    /// them out; it means something only while one is up (`noticesShowing`).
-    var cardsFrame = CGRect.zero
+    /// Where the cards and keys over Android's picture are, in the window's coordinates, as the session's views give
+    /// them (`TouchCoverKey`).
+    var touchCoverFrames: [CGRect] = []
     /// The guest follows the device's orientation, as iOS reports it: the device
     /// is an iPhone, whose interface stays portrait while the guest turns with
     /// the device, or the launch states it (a Mac test). Where the interface
@@ -1390,6 +1393,26 @@ final class AppModel {
     /// and leave the keys to the guest.
     var guestPictureUncovered: Bool {
         guestHasKeys && busy == nil && spacePause == nil && session.reader.card == nil
+    }
+    /// A screen, sheet, alert or question of the application's own is over the whole of Android's picture. The text
+    /// message bar is over a part of it (`SessionState.openTextBarCovers`).
+    private var guestPictureUnderModal: Bool {
+        #if FEEDBACK_MAIL
+        if feedbackSheetOpen || feedbackFromBoot { return true }
+        #endif
+        return sessionSettingsOpen || sheet != nil || (alert != nil && !alertOfferWaits)
+            || legacyInstallQuestion != nil || shareSheetUp || askingToTurnOffHeatLimit || busy != nil
+            || spacePause != nil || session.reader.card != nil
+    }
+    /// What of the window takes its own touches over Android's picture, for VoiceOver's display to leave to it
+    /// (`GuestDisplayAccessibility.covers`): everything under a screen, sheet or alert, else the
+    /// cards, the keys over the picture and the text message bar with its keyboard.
+    var touchCovers: [CGRect] {
+        guard !guestPictureUnderModal else {
+            let reach: CGFloat = 100_000
+            return [CGRect(x: -reach, y: -reach, width: 2 * reach, height: 2 * reach)]
+        }
+        return touchCoverFrames + session.openTextBarCovers
     }
     /// An Android application captured the pointer and the guest should have
     /// the pointer lock; the scene's root asks iOS for it.

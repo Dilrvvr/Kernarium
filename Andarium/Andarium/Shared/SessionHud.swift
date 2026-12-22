@@ -29,21 +29,21 @@ private struct SessionHudContent<Stats: View, Notices: View>: View {
     @Environment(\.androidTurn) private var turn
     @ViewBuilder let stats: () -> Stats
     @ViewBuilder let notices: () -> Notices
+    @Environment(\.turnedRoom) private var room
 
+    /// No larger than the pieces, so that the turned layer's box for VoiceOver is not either (`TurnedLayer`).
     var body: some View {
-        Color.clear
-            .overlay(alignment: .top) {
-                if model.session.showStats {
-                    stats()
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                        .padding(.top, TurnedHudPlacement.capsuleTop(turn: turn, lift: model.hudLift(turn: turn)))
-                        .allowsHitTesting(false)
-                        .turnedSlot(.capsule)
-                }
+        ZStack(alignment: .top) {
+            if model.session.showStats {
+                stats()
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .padding(.top, TurnedHudPlacement.capsuleTop(turn: turn, lift: model.hudLift(turn: turn)))
+                    .allowsHitTesting(false)
+                    .turnedSlot(.capsule)
             }
-            .overlay(alignment: .top) {
-                notices()
-            }
+            notices()
+                .environment(\.faceIDBesidePrompt, TurnedHudPlacement.besidePrompt(turn: turn, area: room))
+        }
     }
 }
 

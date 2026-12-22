@@ -36,9 +36,7 @@ struct GraphicsNoticeBanner: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("graphics-notice")
         .turnedSlot(.graphics)
-        // It appears over the guest unasked; VoiceOver says so without
-        // moving from where the person is.
-        .onAppear { VoiceOver.announce("\(GraphicsNotice.title). \(GraphicsNotice.detail)") }
+        .announcedNotice("\(GraphicsNotice.title). \(GraphicsNotice.detail)")
     }
 }
 
@@ -90,12 +88,6 @@ struct SessionNoticesOverlay: View {
             NoticeColumn {
                 column(denial: denial, opening: opening, failure: failure)
             }
-        }
-        // Touches on the cards are theirs also while Android's screen reader takes the display's (`GuestLayer`).
-        .onGeometryChange(for: CGRect.self) {
-            $0.frame(in: .global)
-        } action: {
-            model.cardsFrame = $0
         }
         .padding(
             .top,

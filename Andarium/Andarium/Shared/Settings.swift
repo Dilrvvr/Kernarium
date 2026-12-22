@@ -14,8 +14,9 @@ import UniformTypeIdentifiers
 /// Android does when they leave (its own Background section). In Recovery it
 /// offers its own controls and log, the stats and adb. An operation on
 /// the guest dismisses Settings and shows the full-screen progress, and then how
-/// it ended. It opens at half height, or at the full height, and while
-/// VoiceOver runs it has the full height alone.
+/// it ended. It opens at half height, or at the full height. While VoiceOver
+/// runs it has the full height alone, and the screen reader's switch follows
+/// the first sections.
 struct SessionSettingsSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -89,6 +90,8 @@ struct SessionSettingsSheet: View {
                     if offersInstall { apps }
                     if offersRecoveryActions { recoveryControls }
                     if normalSession, model.capabilities.guestFiles, model.fileBrowser != nil { files }
+                    // While VoiceOver runs, the screen reader's switch is a few flicks into Settings.
+                    if voiceOver { screenReader(session) }
                     if model.capabilities.statistics { stats(session) }
                     sideKeys
                     // The thermal session runs in a normal run; Recovery has no HAL.
@@ -103,7 +106,7 @@ struct SessionSettingsSheet: View {
                     }
                     if normalSession, model.capabilities.bugReport { diagnostics }
                     if offersRecoveryLog { recoveryDiagnostics }
-                    if normalSession, model.capabilities.screenReader { accessibility(session) }
+                    if !voiceOver { screenReader(session) }
                     if normalSession { FaceIDSettingsSection() }
                     #if !NO_BACKGROUND_MODES
                     background
@@ -318,6 +321,11 @@ struct SessionSettingsSheet: View {
     #endif
 
     // MARK: Accessibility
+
+    @ViewBuilder
+    private func screenReader(_ session: SessionState) -> some View {
+        if normalSession, model.capabilities.screenReader { accessibility(session) }
+    }
 
     /// Android's screen reader, TalkBack or another, and Android's own
     /// Accessibility page. The switch follows what Android reports, read while

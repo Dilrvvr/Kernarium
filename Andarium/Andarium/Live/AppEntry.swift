@@ -414,6 +414,9 @@ struct AppEntry {
             in: recordsDirectory, containers: Self.containerPaths(), endedOutOfForeground: closedInBackground,
             metricKit: installDirectory)
         ExitReports.shared.start(keepingIn: installDirectory)
+        #if MAIN_THREAD_WATCH
+        MainThreadWatchLaunch.start(in: recordsDirectory)
+        #endif
         if carried != nil {
             // A harness launch of an isolated instance may state the free space.
             let watched = launch.instance == nil
