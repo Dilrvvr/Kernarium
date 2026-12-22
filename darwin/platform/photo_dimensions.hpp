@@ -747,7 +747,9 @@ enum class Admission : std::uint8_t { admitted, inputRefused, formatRefused, vid
 
 // A running stream changes size or rate: the durations first, then the video
 // output's size; a refusal puts the device's timing back as `snapshotTiming` took
-// it before `setDurations` ran (the device's own values, as for AdmitSteps).
+// it before `setDurations` ran (the device's own values, as for AdmitSteps). A
+// change that has a size is made inside one configuration of the session (`begin`,
+// `commit`); a rate alone is not, and the session's capture runs on.
 struct ResizeSteps {
     std::function<void()> begin;
     std::function<void()> commit;

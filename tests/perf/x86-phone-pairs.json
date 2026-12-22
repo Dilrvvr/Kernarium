@@ -1,0 +1,37 @@
+{
+  "programs": [
+    {
+      "name": "vaes",
+      "source": "tests/integration/x86_64/vaes_probe.cpp",
+      "args": ["bench", "AWVRMUUMRVWA", "14", "3000"]
+    },
+    {
+      "name": "vaes-pad48",
+      "source": "tests/integration/x86_64/vaes_probe.cpp",
+      "pad": 48,
+      "args": ["bench", "AWVRMUUMRVWA", "14", "3000"]
+    },
+    {
+      "name": "vpclmulqdq",
+      "source": "tests/integration/x86_64/vpclmulqdq_probe.cpp",
+      "args": ["bench", "XZYRMUUMRYZX", "14", "6000"]
+    },
+    {
+      "name": "vpclmulqdq-pad48",
+      "source": "tests/integration/x86_64/vpclmulqdq_probe.cpp",
+      "pad": 48,
+      "args": ["bench", "XZYRMUUMRYZX", "14", "6000"]
+    },
+    {
+      "name": "rdtscp",
+      "source": "tests/integration/x86_64/rdtscp_probe.cpp",
+      "args": ["bench", "RLCPPCLR", "14", "5000"]
+    },
+    {
+      "name": "rdtscp-pad48",
+      "source": "tests/integration/x86_64/rdtscp_probe.cpp",
+      "pad": 48,
+      "args": ["bench", "RLCPPCLR", "14", "5000"]
+    }
+  ]
+}
