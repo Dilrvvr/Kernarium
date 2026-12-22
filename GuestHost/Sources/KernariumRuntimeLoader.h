@@ -519,11 +519,11 @@ void kernarium_runtime_loader_set_camera_state_handler(
 int kernarium_runtime_loader_set_camera_rotation(uint32_t degrees);
 /* Receives the levels of the system's memory pressure and the host's response
  * (see kernarium_runtime_set_memory_pressure_callback_function), or none for a
- * nil handler. It may be set before a runtime is selected. Each report is
- * queued to the main queue as one block that holds the handler of its time, so
- * the number of reports waiting is not bounded while the main queue is busy, and
- * setting or clearing the handler does not cancel the ones already queued: they
- * reach the handler they were queued for. */
+ * nil handler. It may be set before a runtime is selected. Each report reaches
+ * the handler set when the main queue delivers it, so a handler hears reports
+ * that were made before it was set and were still waiting. At most 32 wait:
+ * when more arrive the oldest are dropped, so the handler hears them in order
+ * and the last one it hears is the latest. */
 void kernarium_runtime_loader_set_memory_pressure_handler(
     KernariumMemoryPressureHandler _Nullable handler);
 /* Receives what the guest's sound did (see

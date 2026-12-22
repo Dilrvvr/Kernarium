@@ -121,30 +121,37 @@ void deliveryTests()
         check(heard == expected, "the reports did not arrive in order, once each");
         check(onMainQueue, "a report reached the handler off the main queue");
 
-        /* One queued block per report, and clearing or replacing the handler
-         * does not cancel them: while the main queue is busy (here, this
-         * block), a thousand reports queue and all reach the handler they were
-         * made for. */
+        /* While the main queue is busy (here, this block), what waits is
+         * bounded: of 999 reports and one more, the handler that is set when
+         * the queue runs hears the newest 32, the latest one last. */
         __block int oldHeard = 0;
-        __block int newHeard = 0;
+        __block std::vector<int> newHeard;
         kernarium_runtime_loader_set_memory_pressure_handler(^(int, int) { ++oldHeard; });
-        constexpr int queued = 1000;
-        publishFromRuntimeThread(queued, uml::runtime::PressureLevel::warn);
-        kernarium_runtime_loader_set_memory_pressure_handler(nil);
-        kernarium_runtime_loader_set_memory_pressure_handler(^(int, int) { ++newHeard; });
-        check(oldHeard == 0, "a queued report ran while the main queue was busy");
+        publishFromRuntimeThread(999, uml::runtime::PressureLevel::warn);
+        publishFromRuntimeThread(1, uml::runtime::PressureLevel::critical);
+        kernarium_runtime_loader_set_memory_pressure_handler(^(int level, int) { newHeard.push_back(level); });
         dispatch_async(dispatch_get_main_queue(), ^{
-            check(oldHeard == queued, "a queued report was lost or doubled by the replacement");
-            check(newHeard == 0, "a report queued for the old handler reached the new one");
+            std::vector<int> expected(31, KERNARIUM_RUNTIME_MEMORY_PRESSURE_WARNING);
+            expected.push_back(KERNARIUM_RUNTIME_MEMORY_PRESSURE_CRITICAL);
+            check(oldHeard == 0, "a replaced handler heard a report");
+            check(newHeard == expected, "the newest 32 reports did not arrive in order");
             publishFromRuntimeThread(5, uml::runtime::PressureLevel::critical);
             dispatch_async(dispatch_get_main_queue(), ^{
-                check(newHeard == 5, "a report after the replacement missed the new handler");
-                check(oldHeard == queued, "a report after the replacement reached the old handler");
+                check(newHeard.size() == 37U, "a report after a burst was lost or doubled");
                 kernarium_runtime_loader_set_memory_pressure_handler(nil);
                 receiver.publish({uml::runtime::PressureLevel::critical, uml::runtime::PressureReaction::responding});
-                std::puts("loader memory pressure: delivery ok");
-                std::fflush(stdout);
-                std::_Exit(0);
+                /* A report the runtime was already making when the handler was
+                 * cleared is not kept for the next one. */
+                forwardMemoryPressure(nullptr, KERNARIUM_RUNTIME_MEMORY_PRESSURE_CRITICAL,
+                    KERNARIUM_RUNTIME_MEMORY_RESPONSE_NONE);
+                kernarium_runtime_loader_set_memory_pressure_handler(
+                    ^(int level, int) { newHeard.push_back(level); });
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    check(newHeard.size() == 37U, "a report made with no handler reached the next one");
+                    std::puts("loader memory pressure: delivery ok");
+                    std::fflush(stdout);
+                    std::_Exit(0);
+                });
             });
         });
     });
