@@ -3424,7 +3424,7 @@
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Fica em Configurações enquanto a máquina virtual está em execução"
+            "value" : "Fica em Ajustes enquanto a máquina virtual está em execução"
           }
         },
         "ru" : {
@@ -3442,7 +3442,7 @@
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Доступно в Налаштуваннях, поки віртуальна машина працює"
+            "value" : "Доступно в Параметрах, поки віртуальна машина працює"
           }
         },
         "vi" : {

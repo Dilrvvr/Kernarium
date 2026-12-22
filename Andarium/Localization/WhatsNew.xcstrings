@@ -850,7 +850,7 @@
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "O Android agora pode receber uma mensagem de texto escrita por você. Escolha Enviar mensagem de texto… em Configurações enquanto o Android está em execução, e ela chega como uma mensagem recebida."
+            "value" : "O Android agora pode receber uma mensagem de texto escrita por você. Escolha Enviar mensagem de texto… em Ajustes enquanto o Android está em execução, e ela chega como uma mensagem recebida."
           }
         },
         "ru" : {
@@ -868,7 +868,7 @@
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android тепер може отримати текстове повідомлення, яке ви напишете. Торкніть «Надіслати текстове повідомлення…» у Налаштуваннях, поки працює Android, і воно надійде як вхідне."
+            "value" : "Android тепер може отримати текстове повідомлення, яке ви напишете. Торкніть «Надіслати текстове повідомлення…» у Параметрах, поки працює Android, і воно надійде як вхідне."
           }
         },
         "vi" : {
@@ -2099,7 +2099,7 @@
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Envie um e-mail ao desenvolvedor pelo menu Informações em Início ou por Configurações enquanto a máquina virtual está em execução, com capturas de tela e um relatório de bug, se quiser."
+            "value" : "Envie um e-mail ao desenvolvedor pelo menu Informações em Início ou por Ajustes enquanto a máquina virtual está em execução, com capturas de tela e um relatório de bug, se quiser."
           }
         },
         "ru" : {
@@ -2117,7 +2117,7 @@
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Напишіть розробнику електронною поштою з меню «Інфо» на головній сторінці або з Налаштувань, поки працює віртуальна машина. За бажання додайте знімки екрана та звіт про помилку."
+            "value" : "Напишіть розробнику електронною поштою з меню «Інфо» на головній сторінці або з Параметрів, поки працює віртуальна машина. За бажання додайте знімки екрана та звіт про помилку."
           }
         },
         "vi" : {
@@ -4775,7 +4775,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Если приложение, созданное для версии Android до 4.0, завершается со сбоем, включите для него «Совместимость старых приложений». Тогда Android работает с ним примерно так, как это делали более ранние версии."
+            "value" : "Если приложение, созданное для версии Android до 4.0, завершается со сбоем, включите для него «Режим совместимости». Тогда Android работает с ним примерно так, как это делали более ранние версии."
           }
         },
         "tr" : {
@@ -5398,7 +5398,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Совместимость старых приложений"
+            "value" : "Режим совместимости"
           }
         },
         "tr" : {
@@ -7888,7 +7888,7 @@
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "As teclas laterais agora ficam mais transparentes em repouso, e Configurações define quanto"
+            "value" : "As teclas laterais agora ficam mais transparentes em repouso, e Ajustes define quanto"
           }
         },
         "ru" : {
@@ -7906,7 +7906,7 @@
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Бічні кнопки тепер тьмяніють, коли ними не користуються, а наскільки — можна вибрати в Налаштуваннях"
+            "value" : "Бічні кнопки тепер тьмяніють, коли ними не користуються, а наскільки — можна вибрати в Параметрах"
           }
         },
         "vi" : {
@@ -8689,7 +8689,7 @@
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Com o VoiceOver ativado, Configurações agora ocupa a tela inteira"
+            "value" : "Com o VoiceOver ativado, Ajustes agora ocupa a tela inteira"
           }
         },
         "ru" : {
@@ -8707,7 +8707,7 @@
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Коли VoiceOver увімкнено, Налаштування тепер займають увесь екран"
+            "value" : "Коли VoiceOver увімкнено, Параметри тепер займають увесь екран"
           }
         },
         "vi" : {

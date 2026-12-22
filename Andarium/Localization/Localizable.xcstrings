@@ -2445,7 +2445,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@, совместимость старых приложений"
+            "value" : "%@, режим совместимости"
           }
         },
         "tr" : {
@@ -13322,7 +13322,7 @@
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "O Android está em execução. As teclas na parte inferior da tela são Voltar, Início, Visão geral, Volume, Configurações e Liga/desliga."
+            "value" : "O Android está em execução. As teclas na parte inferior da tela são Voltar, Início, Visão geral, Volume, Ajustes e Liga/desliga."
           }
         },
         "ru" : {
@@ -13340,13 +13340,13 @@
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android працює. Кнопки внизу екрана: Назад, Головна, Огляд, Гучність, Налаштування та Живлення."
+            "value" : "Android працює. Кнопки внизу екрана: Назад, Головна, Огляд, Гучність, Параметри та Живлення."
           }
         },
         "vi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android đang chạy. Các phím ở cuối màn hình là Quay lại, Màn hình chính, Tổng quan, Âm lượng, Cài đặt và Nguồn."
+            "value" : "Android đang chạy. Các phím ở cuối màn hình là Quay lại, Trang chủ, Tổng quan, Âm lượng, Cài đặt và Nguồn."
           }
         },
         "zh-Hans" : {
@@ -13410,7 +13410,7 @@
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "O Android está em execução. As teclas laterais, na borda da tela, têm Voltar, Início e Configurações."
+            "value" : "O Android está em execução. As teclas laterais, na borda da tela, têm Voltar, Início e Ajustes."
           }
         },
         "ru" : {
@@ -13428,13 +13428,13 @@
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android працює. Серед бічних кнопок на краю екрана є Назад, Головна й Налаштування."
+            "value" : "Android працює. Серед бічних кнопок на краю екрана є Назад, Головна й Параметри."
           }
         },
         "vi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android đang chạy. Các phím cạnh ở mép màn hình có Quay lại, Màn hình chính và Cài đặt."
+            "value" : "Android đang chạy. Các phím cạnh ở mép màn hình có Quay lại, Trang chủ và Cài đặt."
           }
         },
         "zh-Hans" : {
@@ -31071,13 +31071,13 @@
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Se ele fechar inesperadamente, experimente Compatibilidade com apps antigos em Configurações."
+            "value" : "Se ele fechar inesperadamente, experimente Compatibilidade com apps antigos em Ajustes."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Если оно завершается со сбоем, попробуйте «Совместимость старых приложений» в настройках Andarium."
+            "value" : "Если оно завершается со сбоем, попробуйте «Режим совместимости» в настройках Andarium."
           }
         },
         "tr" : {
@@ -31089,7 +31089,7 @@
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Якщо вона аварійно закривається, спробуйте «Сумісність старих програм» у Налаштуваннях."
+            "value" : "Якщо вона аварійно закривається, спробуйте «Сумісність старих програм» у Параметрах."
           }
         },
         "vi" : {
@@ -32309,7 +32309,7 @@
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Instale apps em Configurações › Instalar APK."
+            "value" : "Instale apps em Ajustes › Instalar APK."
           }
         },
         "ru" : {
@@ -32327,7 +32327,7 @@
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Інсталюйте програми через Налаштування › Інсталювати APK."
+            "value" : "Інсталюйте програми через Параметри › Інсталювати APK."
           }
         },
         "vi" : {
@@ -33727,7 +33727,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "В следующий раз оно откроется без функции «Совместимость старых приложений»."
+            "value" : "В следующий раз оно откроется без функции «Режим совместимости»."
           }
         },
         "tr" : {
@@ -41763,7 +41763,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Не удалось изменить совместимость старых приложений"
+            "value" : "Не удалось изменить режим совместимости"
           }
         },
         "tr" : {
@@ -43432,7 +43432,7 @@
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mostra Liga/desliga, Para cima, Para baixo e Configurações"
+            "value" : "Mostra Liga/desliga, Para cima, Para baixo e Ajustes"
           }
         },
         "ru" : {
@@ -43450,7 +43450,7 @@
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Відкриває кнопки: Живлення, Вгору, Вниз і Налаштування"
+            "value" : "Відкриває кнопки: Живлення, Вгору, Вниз і Параметри"
           }
         },
         "vi" : {
@@ -43520,7 +43520,7 @@
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mostra Liga/desliga, volume, Voltar, Início e Configurações"
+            "value" : "Mostra Liga/desliga, volume, Voltar, Início e Ajustes"
           }
         },
         "ru" : {
@@ -43538,13 +43538,13 @@
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Відкриває кнопки: Живлення, гучність, Назад, Головна й Налаштування"
+            "value" : "Відкриває кнопки: Живлення, гучність, Назад, Головна й Параметри"
           }
         },
         "vi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mở Nguồn, âm lượng, Quay lại, Màn hình chính và Cài đặt"
+            "value" : "Mở Nguồn, âm lượng, Quay lại, Trang chủ và Cài đặt"
           }
         },
         "zh-Hans" : {
@@ -48295,7 +48295,7 @@
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "O Recovery está em execução. As teclas na parte inferior da tela são Para cima e Para baixo, que movem a seleção, Liga/desliga, que escolhe, e Configurações."
+            "value" : "O Recovery está em execução. As teclas na parte inferior da tela são Para cima e Para baixo, que movem a seleção, Liga/desliga, que escolhe, e Ajustes."
           }
         },
         "ru" : {
@@ -48313,7 +48313,7 @@
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Режим відновлення працює. Кнопки внизу екрана: Вгору і Вниз для переміщення, Живлення для вибору та Налаштування."
+            "value" : "Режим відновлення працює. Кнопки внизу екрана: Вгору і Вниз для переміщення, Живлення для вибору та Параметри."
           }
         },
         "vi" : {
@@ -48383,7 +48383,7 @@
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "O Recovery está em execução. As teclas laterais têm Para cima e Para baixo, que movem a seleção, Liga/desliga, que escolhe, e Configurações."
+            "value" : "O Recovery está em execução. As teclas laterais têm Para cima e Para baixo, que movem a seleção, Liga/desliga, que escolhe, e Ajustes."
           }
         },
         "ru" : {
@@ -48401,7 +48401,7 @@
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Режим відновлення працює. Бічні кнопки на краю екрана: Вгору і Вниз для переміщення, Живлення для вибору та Налаштування."
+            "value" : "Режим відновлення працює. Бічні кнопки на краю екрана: Вгору і Вниз для переміщення, Живлення для вибору та Параметри."
           }
         },
         "vi" : {
@@ -61357,7 +61357,7 @@
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Toque para ver Voltar, Início e Configurações. Mantenha Liga/desliga pressionado para abrir o menu liga/desliga. Arraste para mover."
+            "value" : "Toque para ver Voltar, Início e Ajustes. Mantenha Liga/desliga pressionado para abrir o menu liga/desliga. Arraste para mover."
           }
         },
         "ru" : {
@@ -61375,13 +61375,13 @@
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Торкніть, щоб відкрити кнопки Назад, Головна й Налаштування. Утримуйте кнопку Живлення, щоб відкрити її меню. Перетягніть, щоб перемістити."
+            "value" : "Торкніть, щоб відкрити кнопки Назад, Головна й Параметри. Утримуйте кнопку Живлення, щоб відкрити її меню. Перетягніть, щоб перемістити."
           }
         },
         "vi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Chạm để mở Quay lại, Màn hình chính và Cài đặt. Giữ Nguồn để mở trình đơn nguồn. Kéo để di chuyển."
+            "value" : "Chạm để mở Quay lại, Trang chủ và Cài đặt. Giữ Nguồn để mở trình đơn nguồn. Kéo để di chuyển."
           }
         },
         "zh-Hans" : {
@@ -69022,7 +69022,7 @@
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Este dispositivo esquenta mais, a bateria acaba mais rápido e o iOS pode fechar o Andarium. Você pode reativar o limite em Configurações › Desempenho."
+            "value" : "Este dispositivo esquenta mais, a bateria acaba mais rápido e o iOS pode fechar o Andarium. Você pode reativar o limite em Ajustes › Desempenho."
           }
         },
         "ru" : {
@@ -69040,7 +69040,7 @@
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Цей пристрій нагріватиметься сильніше, акумулятор розряджатиметься швидше, а iOS може закрити Andarium. Увімкнути обмеження знову можна тут: Налаштування › Продуктивність."
+            "value" : "Цей пристрій нагріватиметься сильніше, акумулятор розряджатиметься швидше, а iOS може закрити Andarium. Увімкнути обмеження знову можна тут: Параметри › Продуктивність."
           }
         },
         "vi" : {

@@ -6857,7 +6857,7 @@
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Abra Configurações pelas teclas na parte inferior da tela, depois Enviar feedback, e anexe um relatório de bug."
+            "value" : "Abra Ajustes pelas teclas na parte inferior da tela, depois Enviar feedback, e anexe um relatório de bug."
           }
         },
         "ru" : {
@@ -6875,7 +6875,7 @@
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Відкрийте Налаштування кнопкою внизу екрана, торкніть «Надіслати відгук» і додайте звіт про помилку."
+            "value" : "Відкрийте Параметри кнопкою внизу екрана, торкніть «Надіслати відгук» і додайте звіт про помилку."
           }
         },
         "vi" : {
@@ -9527,7 +9527,7 @@
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Toque nas teclas laterais, depois em Configurações › Enviar feedback, e anexe um relatório de bug."
+            "value" : "Toque nas teclas laterais, depois em Ajustes › Enviar feedback, e anexe um relatório de bug."
           }
         },
         "ru" : {
@@ -9545,7 +9545,7 @@
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Торкніть бічні кнопки на екрані, потім Налаштування › Надіслати відгук, і додайте звіт про помилку."
+            "value" : "Торкніть бічні кнопки на екрані, потім Параметри › Надіслати відгук, і додайте звіт про помилку."
           }
         },
         "vi" : {
