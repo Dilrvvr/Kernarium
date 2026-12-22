@@ -680,7 +680,9 @@ wait).
   takes its own touches: the cards, the text message bar with its keyboard and a
   folding display's side keys each take their share of the screen, and a sheet,
   an alert or a screen over the run takes all of it (`AppModel.touchCovers`; the
-  display is told, as iOS 26's hit test finds it under SwiftUI's views too).
+  display asks for it, as iOS 26's hit test finds it under SwiftUI's views too).
+  Each of these views is asked where it is at that moment (`TouchCovers`); none
+  reports that it moved, as SwiftUI drops a report when several come in a frame.
   VoiceOver switches the display to a direct-touch element while Android's
   screen reader is active and takes every touch in that element's frame, so the
   frame keeps out of all these. What is beside a card gets no touches while it is

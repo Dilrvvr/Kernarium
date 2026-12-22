@@ -36,13 +36,6 @@ struct GuestDisplayAccessibility: Equatable {
     /// element does not take it as it appears or as the cover goes, and the
     /// end of this is not such a moment.
     var focusKept = false
-    /// What of the window over the display takes its touches itself, in the
-    /// window's coordinates: a finger there finds no display
-    /// (`GuestMetalView.accessibilityHitTest`). VoiceOver takes a touch
-    /// anywhere in a direct-touch element's frame without asking what is over
-    /// it, so that element also keeps to a part of the display that none of
-    /// these reach.
-    var covers: [CGRect] = []
     /// The name of an action VoiceOver offers on the element, beside its own
     /// gestures; nil for none. `GuestDisplayView.accessibilityAction` runs it.
     var actionName: String?
@@ -61,6 +54,14 @@ struct GuestDisplayView: UIViewControllerRepresentable {
     /// What VoiceOver makes of the display; nil leaves it out of VoiceOver,
     /// as while another screen covers it.
     var accessibility: GuestDisplayAccessibility?
+    /// What of the window over the display takes its touches itself, in the
+    /// window's coordinates: a finger there finds no display
+    /// (`GuestMetalView.accessibilityHitTest`). VoiceOver takes a touch
+    /// anywhere in a direct-touch element's frame without asking what is over
+    /// it, so that element also keeps to a part of the display that none of
+    /// these reach. Asked each time VoiceOver wants to know, so what moves over
+    /// the display needs no update of it.
+    var accessibilityCovers: (@MainActor () -> [CGRect])?
     /// What VoiceOver's action on the display does
     /// (`GuestDisplayAccessibility.actionName`).
     var accessibilityAction: (@MainActor () -> Void)?
@@ -150,6 +151,7 @@ struct GuestDisplayView: UIViewControllerRepresentable {
         view.hardwareInput = hardwareInput
         view.stylus = stylus
         view.accessibilityActionHandler = accessibilityAction
+        view.accessibilityCovers = accessibilityCovers
         view.applyAccessibility(accessibility)
         let coordinator = context.coordinator
         coordinator.keyboardVisible = keyboardVisible
@@ -169,6 +171,7 @@ struct GuestDisplayView: UIViewControllerRepresentable {
         view.hardwareInput = hardwareInput
         view.stylus = stylus
         view.accessibilityActionHandler = accessibilityAction
+        view.accessibilityCovers = accessibilityCovers
         view.applyAccessibility(accessibility)
         context.coordinator.keyboardVisible = keyboardVisible
         view.setKeyboardFocus(softwareVisible: context.coordinator.softwareKeyboardWanted, hardwareFocus: hardwareFocus)
@@ -320,9 +323,17 @@ final class GuestDisplayViewController: UIViewController {
 
 
 /// The display's accessibility element: it covers the display and takes no
-/// activation.
+/// activation. Its frame is the display's to say each time it is read.
 final class GuestDisplayElement: UIAccessibilityElement {
     override func accessibilityActivate() -> Bool { true }
+
+    override var accessibilityFrameInContainerSpace: CGRect {
+        get {
+            (accessibilityContainer as? GuestMetalView)?.displayElementFrame
+                ?? super.accessibilityFrameInContainerSpace
+        }
+        set { super.accessibilityFrameInContainerSpace = newValue }
+    }
 }
 
 private extension Notification.Name {
@@ -341,6 +352,8 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
     ) -> Void)?
     /// What VoiceOver's action on the display's element does.
     var accessibilityActionHandler: (@MainActor () -> Void)?
+    /// What takes its own touches over the display (`GuestDisplayView.accessibilityCovers`).
+    var accessibilityCovers: (@MainActor () -> [CGRect])?
     var touchDidBegin: (@MainActor () -> Void)?
     var contactDidChange: (@MainActor (_ slot: Int, _ pressed: Bool) -> Void)?
     var scale = GuestDisplayScale.points
@@ -472,7 +485,6 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        placeDisplayElement()
         reportLayout()
         checkStylusMapping()
         pointerStyleDidChange()
@@ -586,7 +598,6 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
             }
         }
         displayElement = element
-        placeDisplayElement()
         accessibilityElements = [element]
         guard accessibility.directTouch else {
             focusWasAllowed = false
@@ -604,15 +615,10 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
     }
 
     /// The element covers the display, but for what takes its own touches
-    /// while it is a direct-touch element (`GuestDisplayAccessibility.covers`).
-    private func placeDisplayElement() {
-        var frame = bounds
-        if let accessibility = appliedAccessibility, accessibility.directTouch {
-            for cover in accessibility.covers {
-                frame = Self.largestPart(of: frame, beside: convert(cover, from: nil))
-            }
-        }
-        displayElement?.accessibilityFrameInContainerSpace = frame
+    /// while it is a direct-touch element (`GuestDisplayView.accessibilityCovers`).
+    fileprivate var displayElementFrame: CGRect {
+        guard appliedAccessibility?.directTouch == true, let accessibilityCovers else { return bounds }
+        return accessibilityCovers().reduce(bounds) { Self.largestPart(of: $0, beside: convert($1, from: nil)) }
     }
 
     /// The largest part of `area` above, below or on one side of `covered`.
@@ -636,7 +642,7 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
     override func accessibilityHitTest(_ point: CGPoint, event: UIEvent?) -> Any? {
         guard let window, let displayElement else { return super.accessibilityHitTest(point, event: event) }
         let place = convert(point, to: nil)
-        if appliedAccessibility?.covers.contains(where: { $0.contains(place) }) == true { return nil }
+        if accessibilityCovers?().contains(where: { $0.contains(place) }) == true { return nil }
         let touched = window.hitTest(place, with: nil)
         return touched?.isDescendant(of: self) == true ? displayElement : nil
     }

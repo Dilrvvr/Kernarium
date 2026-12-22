@@ -29,6 +29,14 @@ struct TextMessageBarOverlay: View {
             ZStack {
                 if model.session.textMessage.isOpen {
                     TextMessageBar(fieldFocused: $fieldFocused)
+                        .takesTouchesFromAndroid(.messageBar) { [weak model, keyboard = $keyboard] bar in
+                            // A bar that is closed takes none while it leaves.
+                            guard model?.session.textMessage.isOpen == true else { return [] }
+                            let keyboard = keyboard.wrappedValue
+                            return KeyBar.textBarCovers(
+                                bar: bar, spaceBottom: proxy.frame(in: .global).maxY,
+                                windowBottom: keyboard.bottom, keyboard: keyboard.frame)
+                        }
                         .onGeometryChange(for: CGRect.self) {
                             $0.frame(in: .global)
                         } action: {

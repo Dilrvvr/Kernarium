@@ -13,14 +13,11 @@ struct SessionView: View {
     var body: some View {
         @Bindable var model = model
         content
-            // The cards and keys over Android's picture take their own touches also while Android's screen reader
-            // takes the picture's (`AppModel.touchCovers`).
-            .onPreferenceChange(TouchCoverKey.self) { [model] frames in
-                MainActor.assumeIsolated { model.touchCoverFrames = frames }
-            }
-            .onDisappear { model.touchCoverFrames = [] }
             // The text message bar, over Android and above the keyboard.
             .overlay(alignment: .bottom) { TextMessageBarOverlay() }
+            // The cards, the keys and the bar over Android's picture take their own touches also while Android's
+            // screen reader takes the picture's (`AppModel.touchCovers`).
+            .environment(\.touchCovers, model.touchCoverViews)
             .statusBarHidden(true)
             // The system honours the bottom edge's deferral only while the
             // home indicator is visible: with it hidden, one swipe goes Home.
