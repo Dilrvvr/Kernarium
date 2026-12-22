@@ -23,6 +23,7 @@ namespace x86_64 = uml::cpu::x86_64;
 using uml::cpu::ExitReason;
 
 constexpr std::uint64_t code_base = 0x20000;
+constexpr std::uint64_t second_base = 0x30000;
 constexpr std::uint64_t stack_top = 0x8000;
 /* Every descriptor's base: an access at offset n reads linear 0x1000 + n. */
 constexpr std::uint64_t segment_base = 0x1000;
@@ -69,6 +70,7 @@ public:
         : engine_{uml::platform::apple::probed_host_capabilities(),
               {.maximum_spaces = maximum_spaces, .generation_live = &live}} {
         code_ = reinterpret_cast<std::uint8_t*>(memory_.add_region(code_base, 0x1000, true));
+        second_ = reinterpret_cast<std::uint8_t*>(memory_.add_region(second_base, 0x1000, true, true));
         data_ = reinterpret_cast<std::uint8_t*>(memory_.add_region(0, 0x10000, false));
     }
 
@@ -88,6 +90,11 @@ public:
         std::memcpy(code_ + at, bytes.begin(), bytes.size());
         code_[at + bytes.size()] = 0xcd;
         code_[at + bytes.size() + 1] = 0x80;
+    }
+
+    /* Places `bytes` at second_base, a page a store may reach. */
+    void place_second(std::initializer_list<std::uint8_t> bytes) {
+        std::memcpy(second_, bytes.begin(), bytes.size());
     }
 
     /* Runs the code at `at`. A refused access stops at `fault` bytes into it
@@ -119,6 +126,7 @@ public:
                 .orders_stores = false,
                 .single_instruction = false,
             });
+        eax_ = static_cast<std::uint32_t>(cpu.gpr(x86_64::Register::rax));
         if (fault < 0) {
             expect(result.execution.reason == ExitReason::system_call, name,
                 "did not run to the system call");
@@ -131,6 +139,9 @@ public:
             "stopped at another instruction");
     }
 
+    /* EAX where the last run stopped. */
+    [[nodiscard]] std::uint32_t eax() const { return eax_; }
+
     [[nodiscard]] std::uint32_t data(std::size_t offset) const {
         std::uint32_t value = 0;
         std::memcpy(&value, data_ + segment_base + offset, sizeof value);
@@ -141,7 +152,9 @@ private:
     uml::testing::FlatMemory memory_;
     x86_64::jit::FexEngine engine_;
     uml::cpu::InterruptToken interrupt_{};
+    std::uint32_t eax_{};
     std::uint8_t* code_{};
+    std::uint8_t* second_{};
     std::uint8_t* data_{};
 };
 
@@ -193,11 +206,29 @@ void test_two_processes() {
         "two processes", "evicted a space");
 }
 
+/* Code written under one set of checks and run under another, within one
+ * run(), which a load of GS does not leave. */
+void test_code_write_across_spaces() {
+    Machine machine;
+    /* mov eax, 1; ret */
+    machine.place_second({0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3});
+    machine.place(0x000,
+        {0xe8, 0xfb, 0xff, 0x00, 0x00,                   // call second
+            0xb9, 0x6b, 0x00, 0x00, 0x00, 0x8e, 0xe9,    // mov gs, 0x6b (limited)
+            0xc6, 0x05, 0x01, 0x00, 0x03, 0x00, 0x02,    // mov byte [second + 1], 2
+            0xb9, 0x63, 0x00, 0x00, 0x00, 0x8e, 0xe9,    // mov gs, 0x63 (flat)
+            0xe8, 0xe1, 0xff, 0x00, 0x00});              // call second
+    machine.run("code written across spaces", 0x000, {.second = page}, -1);
+    expect(machine.eax() == 2, "code written across spaces", "ran the code as it was");
+    expect(machine.engine().space_count() == 2, "code written across spaces", "did not change spaces");
+}
+
 } // namespace
 
 int main() {
     test_process_start();
     test_two_processes();
+    test_code_write_across_spaces();
 
     Machine machine;
     /* mov eax, gs:[moffs] and mov gs:[moffs], eax. */

@@ -2167,6 +2167,13 @@ void FexEngine::Impl::publish_code_write(Space &space, std::uint64_t address, st
 	 * publishes as it always did. */
 	std::uint64_t plain_begin = 0;
 	std::uint64_t plain_end = 0;
+	/* A load of FS or GS can move this run to a sibling space without a
+	 * hand-over, so the siblings' translations go with the writer's. */
+	const auto invalidate = [&](std::uint64_t at, std::uint64_t length) {
+		for (auto &held : spaces)
+			if (held->generation == space.generation && held->mode == space.mode)
+				held->invalidate_code(at, length);
+	};
 	for (auto page = address & guest_page_mask; page < address + size; page += guest_page_size) {
 		const auto begin = std::max(page, address);
 		const auto length = std::min<std::uint64_t>(page + guest_page_size, address + size) - begin;
@@ -2174,9 +2181,9 @@ void FexEngine::Impl::publish_code_write(Space &space, std::uint64_t address, st
 		::uml::memory::FramePublication done;
 		if (memory->publish_frame_store(begin, length, execution_context, own.data(), own.size(), done)) {
 			if (done.overflow)
-				space.invalidate_code(0, std::uint64_t{1} << 47);
+				invalidate(0, std::uint64_t{1} << 47);
 			for (std::size_t index = 0; index < done.own_count; ++index)
-				space.invalidate_code(own[index], length);
+				invalidate(own[index], length);
 			continue;
 		}
 		memory->invalidate_code(page, execution_context);
@@ -2185,7 +2192,7 @@ void FexEngine::Impl::publish_code_write(Space &space, std::uint64_t address, st
 		plain_end = page + guest_page_size;
 	}
 	if (plain_end != 0)
-		space.invalidate_code(plain_begin, plain_end - plain_begin);
+		invalidate(plain_begin, plain_end - plain_begin);
 }
 
 FexEngine::FexEngine(const ::uml::platform::HostCapabilities &host, FexEngineOptions options) noexcept
