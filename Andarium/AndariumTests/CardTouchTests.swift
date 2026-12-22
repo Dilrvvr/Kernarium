@@ -454,6 +454,7 @@ struct CardTouchTests {
         // The bar is up before its keyboard, which lifts it a moment later.
         let frame = try #require(await run.frameAtRest(), "the display's frame did not come to rest")
         #expect(frame.maxY <= send.accessibilityFrame.minY, "the display's \(frame) is under the bar")
+        #expect(frame.minY == whole.minY && frame.height > 100, "the display kept \(frame) of \(whole) above the bar")
         for prefix in ["text-message-close", "text-message-sender", "text-message-text", "text-message-send"] {
             let part = try #require(await run.element(starting: prefix))
             #expect(!frame.intersects(part.accessibilityFrame), "the display's \(frame) is under \(prefix)")

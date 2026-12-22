@@ -643,19 +643,35 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
     /// while it is a direct-touch element (`GuestDisplayView.accessibilityCovers`).
     fileprivate var displayElementFrame: CGRect {
         guard appliedAccessibility?.directTouch == true, let accessibilityCovers else { return bounds }
-        return accessibilityCovers().reduce(bounds) { Self.largestPart(of: $0, beside: convert($1, from: nil)) }
+        return Self.largestPart(of: bounds, beside: accessibilityCovers().map { convert($0, from: nil) })
     }
 
-    /// The largest part of `area` above, below or on one side of `covered`.
-    static func largestPart(of area: CGRect, beside covered: CGRect) -> CGRect {
-        let covered = area.intersection(covered)
+    /// The largest rectangle of `area` that nothing in `covered` is over. The covers count together: below the
+    /// message bar there can be more of the display than above it, and the keyboard is over all of that.
+    static func largestPart(of area: CGRect, beside covered: [CGRect]) -> CGRect {
+        let covered = covered.map { area.intersection($0) }.filter { !$0.isEmpty }
         guard !covered.isEmpty else { return area }
-        return [
-            CGRect(x: area.minX, y: covered.maxY, width: area.width, height: area.maxY - covered.maxY),
-            CGRect(x: area.minX, y: area.minY, width: area.width, height: covered.minY - area.minY),
-            CGRect(x: area.minX, y: area.minY, width: covered.minX - area.minX, height: area.height),
-            CGRect(x: covered.maxX, y: area.minY, width: area.maxX - covered.maxX, height: area.height),
-        ].max { $0.width * $0.height < $1.width * $1.height } ?? area
+        // Each side of a largest rectangle is on a side of the area or of a cover.
+        let xs = ([area.minX, area.maxX] + covered.flatMap { [$0.minX, $0.maxX] }).sorted()
+        let ys = ([area.minY, area.maxY] + covered.flatMap { [$0.minY, $0.maxY] }).sorted()
+        var largest = CGRect(origin: area.origin, size: .zero)
+        for (first, left) in xs.enumerated() {
+            for right in xs[first...] {
+                for (second, top) in ys.enumerated() {
+                    for bottom in ys[second...] {
+                        let part = CGRect(x: left, y: top, width: right - left, height: bottom - top)
+                        // The sides are compared as they are: the part's own far sides are sums, a bit off.
+                        let isOver = { (cover: CGRect) in
+                            cover.minX < right && cover.maxX > left && cover.minY < bottom && cover.maxY > top
+                        }
+                        if part.width * part.height > largest.width * largest.height, !covered.contains(where: isOver) {
+                            largest = part
+                        }
+                    }
+                }
+            }
+        }
+        return largest
     }
 
     /// VoiceOver reads the display only where a finger would touch it. Asked

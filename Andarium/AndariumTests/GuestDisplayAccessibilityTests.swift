@@ -214,7 +214,21 @@ struct GuestDisplayAccessibilityTests {
             (CGRect(x: 50, y: 400, width: 300, height: 60), area),
             (.zero, area),
         ]
-        for (cards, part) in sides { #expect(GuestMetalView.largestPart(of: area, beside: cards) == part, "\(cards)") }
+        for (cards, part) in sides {
+            #expect(GuestMetalView.largestPart(of: area, beside: [cards]) == part, "\(cards)")
+        }
+    }
+
+    /// Below the message bar there is more of this display than above it, and the keyboard is over all of that: the
+    /// element keeps what is above the bar.
+    @Test func theBarAndTheKeyboardUnderItLeaveWhatIsAboveThem() throws {
+        let view = display(width: 400, height: 600)
+        view.accessibilityCovers = {
+            [CGRect(x: 0, y: 200, width: 400, height: 150), CGRect(x: -1000, y: 350, width: 2400, height: 1000)]
+        }
+        view.applyAccessibility(direct())
+        let element = try #require(view.accessibilityElements?.first as? UIAccessibilityElement)
+        #expect(element.accessibilityFrameInContainerSpace == CGRect(x: 0, y: 0, width: 400, height: 200))
     }
 
     // MARK: The layout
