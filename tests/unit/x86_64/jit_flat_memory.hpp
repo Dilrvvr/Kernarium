@@ -39,6 +39,14 @@ public:
 		return bytes;
 	}
 
+	/* The region at `base` refuses stores from here on. */
+	void refuse_stores(std::uint64_t base) noexcept
+	{
+		for (auto &region : regions_)
+			if (region.base == base)
+				region.writable = false;
+	}
+
 	[[nodiscard]] bool read(std::uint64_t address,
 		std::span<std::byte> destination) override
 	{
