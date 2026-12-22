@@ -567,11 +567,14 @@ struct WelcomeView: View {
 
     var body: some View {
         // While the device is bent a half can be shorter than the column: it
-        // scrolls only then, unless there are profiles. With their capsule and
-        // a card the column can be taller than the smallest iPhone, so it
-        // scrolls there too, and keeps its place while it fits.
+        // scrolls only then, unless there are profiles or a notice card. With
+        // those the column can be taller than the smallest iPhone, more so in
+        // a language with longer words, so it scrolls there too, and keeps its
+        // place while it fits.
         column
-            .scrollsWhenTall(always: model.machines != nil)
+            .scrollsWhenTall(
+                always: model.machines != nil || model.entitlementNoticeShowing != nil || !model.host.runsGuestGraphics
+            )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .onCardHalf(.welcome)
     }
