@@ -16,6 +16,9 @@
 FOLLOW_X_HANDLE = $(DEVELOPER_X_HANDLE)
 FOLLOW_X_LOGO_SOURCE = local
 
+// The record of a main thread that stops answering (Andarium.xcconfig).
+MAIN_THREAD_WATCH_CONDITION = MAIN_THREAD_WATCH
+
 DEBUG_INFORMATION_FORMAT = dwarf-with-dsym
 ENABLE_NS_ASSERTIONS = NO
 SWIFT_COMPILATION_MODE = wholemodule

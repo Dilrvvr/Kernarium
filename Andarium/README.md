@@ -752,8 +752,8 @@ wait).
   `GraphicsWaitRecord` and `GuestProcFiles` attach bounded, identifier-masked
   records to bug reports, and so does `MainThreadWatch`: the call stacks, as
   addresses and names of code alone, of a main thread that stops answering for
-  three seconds while the app is in front. It stops no thread. Only a build
-  with `MAIN_THREAD_WATCH_CONDITION` (`Config/Andarium.xcconfig`) carries it.
+  three seconds while the app is in front. It stops no thread. Release and
+  AltStore carry it (`MAIN_THREAD_WATCH_CONDITION`, `Config/Release.xcconfig`).
 
 ## Android operations
 

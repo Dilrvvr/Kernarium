@@ -554,6 +554,15 @@ class AltStoreConfiguration(unittest.TestCase):
                 for condition in ALTSTORE_CONDITIONS:
                     self.assertNotIn(condition, found)
 
+    def test_release_and_altstore_carry_the_main_threads_record_and_debug_does_not(self) -> None:
+        for configuration, carried in (("Debug", False), ("Release", True), ("AltStore", True)):
+            with self.subTest(configuration=configuration):
+                found = settings("Andarium", configuration)
+                for name in ("SWIFT_ACTIVE_COMPILATION_CONDITIONS", "GCC_PREPROCESSOR_DEFINITIONS"):
+                    self.assertEqual(
+                        "MAIN_THREAD_WATCH" in found.get(name, "").split(), carried, name
+                    )
+
     def test_the_icon_is_duskember_in_altstore_and_duskjade_everywhere_else(self) -> None:
         for target, configuration, icon, other in (
             ("Andarium", "Debug", "DuskJade", "DuskEmber"),
