@@ -6,3 +6,4 @@ steam-gaming.service
 kernarium-steam-progress.path
 kernarium-system.path
 steam-shutdown.service
+kernarium-battery.socket

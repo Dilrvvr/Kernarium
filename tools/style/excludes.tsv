@@ -220,6 +220,7 @@ deferred	tools/rootfs/desktop/setup/phrog	byte-pinned by tools/rootfs/desktop/im
 deferred	tools/rootfs/desktop/setup/postmarketos	byte-pinned by tools/rootfs/desktop/images.json
 deferred	tools/rootfs/producer.sh	Deckarium image
 deferred	tools/rootfs/steam-x86_64/arch_repo.py	Deckarium image
+deferred	tools/rootfs/steam-x86_64/battery/	Deckarium image
 deferred	tools/rootfs/steam-x86_64/build-graphics.sh	Deckarium image
 deferred	tools/rootfs/steam-x86_64/build.sh	Deckarium image
 deferred	tools/rootfs/steam-x86_64/enabled-units.txt	Deckarium image
