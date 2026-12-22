@@ -388,6 +388,7 @@ public:
         std::lock_guard lock(mutex_);
         starting_ = true;
         heldSince_.reset();
+        searchedAt_.reset();
     }
 
     // Whether a write of the exposure that the backend is about to make (exposureModeChanged or exposureBiasChanged)
@@ -521,6 +522,7 @@ public:
         openedAt_.reset();
         meteringStart_.reset();
         regionMovedAt_.reset();
+        searchedAt_.reset();
     }
 
     // The exposure of a video frame, and whether it is converged, locked or still searching. Settles the target.
@@ -532,6 +534,7 @@ public:
         if (!held && opened_ && !openedAt_) openedAt_ = in.captureNanoseconds.value_or(in.nowNanoseconds);
         ExposureDecision decision = decideFrame(in);
         decision.held = held;
+        if (!held) searchedAt_ = decision.ae == CameraControlState::searching ? std::optional(in.nowNanoseconds) : std::nullopt;
         if (!held && in.captureNanoseconds && (decision.ae == CameraControlState::converged || decision.ae == CameraControlState::locked))
             lastSettled_ = Seen {reconcileExposure(in.attachment, in.device), exposureAgreesWithAttachment(in.device, in.attachment)};
         return decision;
@@ -542,7 +545,11 @@ public:
     [[nodiscard]] ExposureDecision resolvePhoto(const ExposureFrameInput& in) const
     {
         std::lock_guard lock(mutex_);
-        const CameraControlState idle = in.deviceAdjusting ? CameraControlState::searching : CameraControlState::converged;
+        // An automatic exposure the preview is searching for is searching in a photo too: the HAL ends a precapture on a
+        // still's CONVERGED as on a frame's. A preview that has delivered nothing lately says nothing.
+        const bool previewSearches = searchedAt_ && in.nowNanoseconds - *searchedAt_ <= boundNanoseconds;
+        const CameraControlState idle =
+            in.deviceAdjusting || previewSearches ? CameraControlState::searching : CameraControlState::converged;
         if (!in.captureNanoseconds) return decided(in, in.attachment, idle);
         // The target in force at the capture: the latest written by then whose change had applied, and no older one once a
         // newer one was written before the photo and is not known to have applied after it (it is unanswered, or answered
@@ -845,6 +852,7 @@ private:
     std::optional<std::uint64_t> openedAt_;  // delivered after it, the one of this time, is at rest
     std::optional<MeteringStart> meteringStart_;
     std::optional<std::uint64_t> regionMovedAt_;  // the last write of a region alone
+    std::optional<std::uint64_t> searchedAt_;     // the clock at the last delivered frame, where it was searching
     std::optional<std::uint64_t> heldSince_;  // the clock at the first frame held
 };
 

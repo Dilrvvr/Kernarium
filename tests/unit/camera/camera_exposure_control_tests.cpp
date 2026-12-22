@@ -1459,6 +1459,47 @@ void onlyARegionWrittenAloneMayBeginNoWait()
     require(other.beginsSettling(there, near, true, false, start + 7 * second), "nothing of the region outlives the open");
 }
 
+// A photo of an automatic exposure says SEARCHING while the preview does, and only then: the HAL ends a precapture on it.
+void aPhotoSearchesWhileThePreviewDoes()
+{
+    const ExposureReading reading {10'000'000, 100};
+    const auto photo = [&](const ExposureTracker& tracker, std::uint64_t now) {
+        return tracker.resolvePhoto(frame(now, reading, automatic)).ae;
+    };
+    Metering still;
+    require(photo(still.tracker, still.now) == CameraControlState::converged, "a preview at rest");
+    still.meter(0.6f);
+    require(!still.converged(), "searching");
+    require(photo(still.tracker, still.now) == CameraControlState::searching, "before the device applies the write");
+    for (unsigned count = 0; count < 8; ++count) (void)still.converged();
+    require(photo(still.tracker, still.now) == CameraControlState::searching, "applied, and not yet at rest");
+    (void)still.searchedFor();
+    require(photo(still.tracker, still.now) == CameraControlState::converged, "at rest again");
+    for (unsigned count = 0; count < 30; ++count) (void)still.converged();
+    still.meter(0.1f);
+    for (unsigned count = 0; count < 30; ++count) (void)still.converged();
+    still.meter(0.6f);
+    (void)still.converged();
+    const std::uint64_t last = still.now - 33 * millisecond;
+    require(photo(still.tracker, last + second) == CameraControlState::searching, "the preview's word holds a second");
+    require(photo(still.tracker, last + second + 1) == CameraControlState::converged, "a preview that stopped says nothing");
+    still.tracker.videoStarts();
+    require(photo(still.tracker, still.now) == CameraControlState::converged, "nor does the one before a new video");
+    (void)still.converged();
+    still.tracker.reset();
+    require(photo(still.tracker, still.now) == CameraControlState::converged, "nor one of an open that ended");
+    // A held frame is not the preview's word, and a manual exposure's photo is converged whatever the preview does.
+    ExposureTracker tracker;
+    const auto held = write(tracker, manual, start, reading);
+    tracker.videoStarts();
+    require(tracker.resolveFrame(frame(start, reading, automatic)).held, "held, unanswered");
+    require(photo(tracker, start) == CameraControlState::converged, "nothing was shown");
+    tracker.reached(held, start);
+    (void)tracker.resolveFrame(frame(start + 33 * millisecond, reading, manual));
+    const auto asked = tracker.resolvePhoto(frame(start + 66 * millisecond, reading, manual));
+    require(asked.ae == CameraControlState::converged, "manual");
+}
+
 // What the bias moves from is the newest frame strictly before the sync time, whether the frames come before the device's
 // answer, after it, or some of them on each side of it.
 void framesBeforeTheBiasAnswerAreTheExposureItMovesFrom()
@@ -2299,6 +2340,7 @@ int main()
     regionsThatGoOnMovingDoNotKeepTheExposureSearching();
     aTapWaitsAsBefore();
     onlyARegionWrittenAloneMayBeginNoWait();
+    aPhotoSearchesWhileThePreviewDoes();
     theTimeAfterAnOpenCountsFromTheFirstFrameThatIsShown();
     aHeldFrameIsNoExposureABiasMovesFrom();
     aSwitchedTorchIsPassedOver();

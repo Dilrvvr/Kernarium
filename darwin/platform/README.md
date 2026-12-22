@@ -139,7 +139,8 @@ Simulator, and `camera_authorization.hpp` handles system permission.
   written alone starts that wait afresh only where it has moved by more than
   5 % of the frame from the region of the last wait, and at most once a second
   while moves go on without a pause, so that an application that follows a
-  subject is not left searching; the device is told every region. A frame
+  subject is not left searching; the device is told every region. A photo of an
+  automatic exposure is searching while the preview is. A frame
   duration that cuts a manual exposure short releases the time asked. The
   tracker lives exactly as long as the camera's input is in the session, and
   an admission that adds the input writes the applied settings again
