@@ -13,13 +13,12 @@ not be ENOSYS.
 
 from __future__ import annotations
 
-# Standalone runners must not leave source-adjacent bytecode caches.
-__import__("sys").dont_write_bytecode = True
-
 import pathlib
 import re
 import sys
 
+# Standalone runners must not leave source-adjacent bytecode caches.
+sys.dont_write_bytecode = True
 
 REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
@@ -33,7 +32,6 @@ from probe_runner import (  # noqa: E402
     build_probes,
     parse_arguments,
 )
-
 
 PROBE = pathlib.Path(__file__).with_name("i386_abi_probe.cpp")
 PROBES = {"i386-abi-probe": ("i386", I386)}
