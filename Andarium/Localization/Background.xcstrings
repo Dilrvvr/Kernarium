@@ -34,6 +34,12 @@
             "value" : "Androidは小さなウインドウで実行を続けます。閉じると一時停止します。"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android działa dalej w małym oknie. Zamknij je, aby wstrzymać Androida."
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -109,6 +115,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "離れている間、Androidは一時停止します。"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Po wyjściu z aplikacji Android zostaje wstrzymany."
           }
         },
         "pt-BR" : {
@@ -188,6 +200,12 @@
             "value" : "Androidは小さなウインドウに表示されます"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android pozostaje w małym oknie"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -263,6 +281,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "バックグラウンド"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Działanie w tle"
           }
         },
         "pt-BR" : {
@@ -342,6 +366,12 @@
             "value" : "すべて一時停止"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wszystko zostaje wstrzymane"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -417,6 +447,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "メディアの再生を続ける"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Odtwarzaj dalej multimedia"
           }
         },
         "pt-BR" : {
@@ -496,6 +532,12 @@
             "value" : "音楽とポッドキャストは再生を続けます"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Muzyka i podcasty grają dalej"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -571,6 +613,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "離れたあとも音楽とポッドキャストは再生が続きます。ほかのアプリは一時停止します。"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Po wyjściu z aplikacji muzyka i podcasty grają dalej. Inne aplikacje zostają wstrzymane."
           }
         },
         "pt-BR" : {
@@ -650,6 +698,12 @@
             "value" : "Androidを一時停止"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wstrzymaj Androida"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -727,6 +781,12 @@
             "value" : "ピクチャ・イン・ピクチャ"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Obraz w obrazie"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -802,6 +862,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "離れたとき"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Po wyjściu z aplikacji"
           }
         },
         "pt-BR" : {

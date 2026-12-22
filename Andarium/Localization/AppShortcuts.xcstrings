@@ -57,6 +57,15 @@
             ]
           }
         },
+        "pl" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Otwórz ${target} w ${applicationName}",
+              "Otwórz aplikację na Androida w ${applicationName}"
+            ]
+          }
+        },
         "pt-BR" : {
           "stringSet" : {
             "state" : "translated",

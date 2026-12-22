@@ -34,6 +34,12 @@
             "value" : "120 Hz"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "120 Hz"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -109,6 +115,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andariumを離れると、カメラの録画が終了して保存されるようになりました"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nagrywanie wideo aparatem kończy się teraz po wyjściu z Andarium, a nagranie zostaje zachowane"
           }
         },
         "pt-BR" : {
@@ -188,6 +200,12 @@
             "value" : "Increased Memory Limit機能がないために起動できないとき、その旨と対処方法が表示されるようになりました"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gdy uruchomienie nie powiedzie się z powodu braku uprawnienia Increased Memory Limit, Andarium informuje teraz o tym i podpowiada, co zrobić"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -265,6 +283,12 @@
             "value" : "このデバイスのターミナルアプリから“ネットワーク経由のADB”に接続できるようになりました"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aplikacja terminala na tym urządzeniu może teraz łączyć się z ADB przez sieć"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -337,6 +361,12 @@
           }
         },
         "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AOT"
+          }
+        },
+        "pl" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "AOT"
@@ -419,6 +449,12 @@
             "value" : "ホーム画面に追加"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dodawanie do ekranu głównego"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -494,6 +530,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andariumがスペイン語にも対応しました"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium jest teraz dostępne także po hiszpańsku"
           }
         },
         "pt-BR" : {
@@ -573,6 +615,12 @@
             "value" : "TalkBackだけでなく、Androidが最後に使ったスクリーンリーダーにも対応しました"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium uwzględnia teraz czytnik ekranu ostatnio używany w Androidzie, a nie tylko TalkBack"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -650,6 +698,12 @@
             "value" : "AndariumがVoiceOverに対応しました。Androidの画面を読み上げるには、“アクセシビリティ”でAndroidのスクリーンリーダーであるTalkBackをオンにしてください。"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium działa teraz z VoiceOver. Aby słyszeć ekran Androida, włącz TalkBack, czytnik ekranu Androida, w sekcji Dostępność."
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -725,6 +779,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Androidで、書いたSMSを受信できるようになりました。Androidの実行中に“設定”で“SMSを送信…”を選ぶと、受信SMSとして届きます。"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android może teraz odebrać napisaną przez Ciebie wiadomość SMS. Gdy Android działa, wybierz w Ustawieniach opcję Wyślij SMS…, a wiadomość dotrze jako przychodzący SMS."
           }
         },
         "pt-BR" : {
@@ -805,6 +865,12 @@
             "value" : "Androidの読み上げに、このデバイスの音声を使えるようになりました。Androidのテキスト読み上げの設定で“iOS voices”を選んでください。"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android może teraz mówić głosami tego urządzenia. Wybierz „iOS voices” w ustawieniach zamiany tekstu na mowę w Androidzie."
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -880,6 +946,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Androidが初期状態で全画面に表示されるようになりました。範囲は“ホーム”の“画面表示”で選べます。"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android domyślnie wypełnia teraz cały ekran. Zajmowany obszar wybierzesz na ekranie startowym w sekcji Wyświetlacz."
           }
         },
         "pt-BR" : {
@@ -959,6 +1031,12 @@
             "value" : "Androidがフレームレートを下げるのは、デバイスが非常に高温になったときだけになりました。そのときも下げないようにするには、“パフォーマンス”の“高温時”を“フレームレートを制限しない”にしてください。"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android obniża teraz częstotliwość klatek tylko wtedy, gdy to urządzenie jest bardzo gorące. Aby zachować ją nawet wtedy, w sekcji Wydajność ustaw opcję Po nagrzaniu na Pełna częstotliwość klatek."
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1034,6 +1112,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Androidの起動を高速化しました"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android uruchamia się szybciej"
           }
         },
         "pt-BR" : {
@@ -1114,6 +1198,12 @@
             "value" : "Androidのセキュリティパッチレベルが2026年11月1日になりました。"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poziom poprawek zabezpieczeń Androida to teraz 1 listopada 2026."
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1191,6 +1281,12 @@
             "value" : "Androidのシステムライブラリが事前に変換されたコードで動作するようになり、Androidが速くなりました。"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Biblioteki systemowe Androida korzystają teraz z kodu przetłumaczonego z wyprzedzeniem, więc Android działa szybciej."
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1263,6 +1359,12 @@
           }
         },
         "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Pencil"
+          }
+        },
+        "pl" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Apple Pencil"
@@ -1346,6 +1448,12 @@
             "value" : "バージョン1.2と比べて、アプリが最大20%速く開くようになりました。"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aplikacje otwierają się nawet o 20% szybciej niż w wersji 1.2."
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1421,6 +1529,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Magiskで許可したアプリをrootで実行できるようになりました。“ホーム”で“rootアクセス”をオンにすると、次回の起動時に公式のMagiskアプリがインストールされます。"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aplikacje, którym na to pozwolisz w Magisk, mogą teraz działać z dostępem root. Włącz Dostęp root na ekranie startowym, a następne uruchomienie zainstaluje oficjalną aplikację Magisk."
           }
         },
         "pt-BR" : {
@@ -1500,6 +1614,12 @@
             "value" : "仮想マシンの内部ストレージを閲覧し、ファイルやフォルダを読み込んだり書き出したりできます。"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Przeglądaj pamięć wewnętrzną maszyny wirtualnej oraz importuj i eksportuj pliki i foldery."
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1575,6 +1695,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "カメラ"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aparat"
           }
         },
         "pt-BR" : {
@@ -1654,6 +1780,12 @@
             "value" : "クリップボード"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schowek"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1729,6 +1861,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "画面表示"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wyświetlacz"
           }
         },
         "pt-BR" : {
@@ -1808,6 +1946,12 @@
             "value" : "“ホーム”の“情報”メニュー、または仮想マシンの実行中に“設定”から、デベロッパにメールを送信できます。スクリーンショットやバグレポートも添付できます。"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Napisz e‑mail do dewelopera z menu Informacje na ekranie startowym lub z Ustawień, gdy maszyna wirtualna działa. Możesz dołączyć zrzuty ekranu i raport o błędzie."
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1883,6 +2027,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ファイルブラウザ"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Przeglądarka plików"
           }
         },
         "pt-BR" : {
@@ -1962,6 +2112,12 @@
             "value" : "PC用のプログラムを実行するアプリで3Dグラフィックスが起動しない問題を修正しました"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Naprawiono problem z uruchamianiem grafiki 3D w aplikacjach, które uruchamiają programy z komputerów PC"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2037,6 +2193,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "非常に大きなAPKをインストールするとAndariumが予期せず終了する問題を修正しました"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Naprawiono zamykanie się Andarium podczas instalowania bardzo dużego pliku APK"
           }
         },
         "pt-BR" : {
@@ -2116,6 +2278,12 @@
             "value" : "iOS 26の一部のデバイスでAndroidが起動しない問題を修正しました"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Naprawiono problem z uruchamianiem Androida na niektórych urządzeniach z iOS 26"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2191,6 +2359,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このデバイスが静止しているとAndroidの位置情報が途切れる問題を修正しました"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Naprawiono utratę położenia w Androidzie, gdy to urządzenie się nie porusza"
           }
         },
         "pt-BR" : {
@@ -2270,6 +2444,12 @@
             "value" : "ネットワーク接続が突然閉じられたときにクラッシュする問題を修正しました"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Naprawiono awarię po nagłym zamknięciu połączenia sieciowego"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2345,6 +2525,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "バックグラウンドからAndariumに戻るときにクラッシュする問題を修正しました"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Naprawiono awarię przy powrocie do Andarium z tła"
           }
         },
         "pt-BR" : {
@@ -2424,6 +2610,12 @@
             "value" : "ジャイロスコープの使用時にクラッシュする問題を修正しました"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Naprawiono awarię podczas używania żyroskopu"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2499,6 +2691,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andariumが閉じる直前に追加したアプリやファイルが失われることがある問題を修正しました"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Naprawiono sporadyczną utratę aplikacji i plików dodanych tuż przed zamknięciem Andarium"
           }
         },
         "pt-BR" : {
@@ -2578,6 +2776,12 @@
             "value" : "ネットワークが復旧したあと、しばらくアプリがサーバに接続できない問題を修正しました"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Naprawiono problem, przez który aplikacje przez pewien czas po powrocie sieci nie mogły połączyć się z serwerami"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2653,6 +2857,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "“APKをインストール”でインストールしたアプリがAndroidのホーム画面に表示されない問題を修正しました"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Naprawiono problem, przez który aplikacje zainstalowane opcją Zainstaluj APK nie pojawiały się na ekranie głównym Androida"
           }
         },
         "pt-BR" : {
@@ -2732,6 +2942,12 @@
             "value" : "このデバイスがWi-Fiからモバイルデータ通信に切り替わったあと、接続が止まったままになる問題を修正しました"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Naprawiono zawieszanie się połączeń po przejściu tego urządzenia z Wi‑Fi na dane komórkowe"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2807,6 +3023,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "一部の3Dゲームやアプリでクラッシュする問題を修正しました"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Naprawiono awarie w niektórych grach i aplikacjach 3D"
           }
         },
         "pt-BR" : {
@@ -2886,6 +3108,12 @@
             "value" : "前面カメラを使う一部のアプリで顔認証に失敗する問題を修正しました"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Naprawiono nieudane skanowanie twarzy w niektórych aplikacjach używających przedniego aparatu"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2961,6 +3189,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ネットワーク接続が切れたあとにCPU使用率が高くなり発熱する問題を修正しました"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Naprawiono duże użycie procesora i nagrzewanie się po zerwaniu połączenia sieciowego"
           }
         },
         "pt-BR" : {
@@ -3040,6 +3274,12 @@
             "value" : "3Dゲームやアプリでクラッシュするその他の問題を修正しました"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Naprawiono kolejne awarie w grach i aplikacjach 3D"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3115,6 +3355,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "一部の32ビットアプリが起動直後に終了する問題を修正しました"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Naprawiono zamykanie się niektórych aplikacji 32-bitowych zaraz po otwarciu"
           }
         },
         "pt-BR" : {
@@ -3194,6 +3440,12 @@
             "value" : "短い停止のあとに音声が再起動する問題を修正しました"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Naprawiono restartowanie się dźwięku po krótkim zacięciu"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3269,6 +3521,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "写真を撮ったあとにカメラのプレビューが止まる問題を修正しました"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Naprawiono zatrzymywanie się podglądu aparatu po zrobieniu zdjęcia"
           }
         },
         "pt-BR" : {
@@ -3348,6 +3606,12 @@
             "value" : "ビデオモードでカメラのプレビューが遅れる問題を修正しました"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Naprawiono opóźnienie podglądu aparatu w trybie wideo"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3423,6 +3687,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ビデオ録画の冒頭に音が入らない問題を修正しました"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Naprawiono brak dźwięku na początku nagrania wideo"
           }
         },
         "pt-BR" : {
@@ -3502,6 +3772,12 @@
             "value" : "多くのiPhoneで仮想マシンがクラッシュする問題を修正しました"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Naprawiono awarie maszyny wirtualnej na wielu iPhone’ach"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3577,6 +3853,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "RAMが4 GiBを超えると仮想マシンが起動しない問題を修正しました"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Naprawiono problem z uruchamianiem maszyny wirtualnej z ponad 4 GiB pamięci RAM"
           }
         },
         "pt-BR" : {
@@ -3656,6 +3938,12 @@
             "value" : "Andariumに戻ったときに仮想マシンのWi-Fiが一時的に切れる問題を修正しました"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Naprawiono chwilowe rozłączanie Wi‑Fi maszyny wirtualnej po powrocie do Andarium"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3731,6 +4019,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "仮想マシンのWi-Fiが切断されたあとに再接続されない問題を修正しました"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Naprawiono problem, przez który Wi‑Fi maszyny wirtualnej nie łączyło się ponownie po rozłączeniu"
           }
         },
         "pt-BR" : {
@@ -3810,6 +4104,12 @@
             "value" : "修正と改善"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poprawki i ulepszenia"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3885,6 +4185,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "高温時のフレームレート"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Częstotliwość klatek po nagrzaniu"
           }
         },
         "pt-BR" : {
@@ -3964,6 +4270,12 @@
             "value" : "触覚"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Haptyka"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4039,6 +4351,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Increased Memory Limit機能なしでAndariumがインストールされた場合、“ホーム”に警告が表示されるようになりました"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ekran startowy ostrzega teraz, gdy Andarium zainstalowano bez uprawnienia Increased Memory Limit"
           }
         },
         "pt-BR" : {
@@ -4118,6 +4436,12 @@
             "value" : "Android 4.0より前のバージョン向けに作られたアプリがクラッシュする場合は、そのアプリの“古いアプリの互換性”をオンにしてください。Androidがそのアプリを以前のバージョンに近い方法で実行します。"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jeśli aplikacja utworzona dla Androida w wersji starszej niż 4.0 ulega awarii, włącz dla niej opcję Zgodność starych aplikacji. Android uruchamia ją wtedy podobnie jak starsze wersje."
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4193,6 +4517,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "古いAndroid向けアプリのインストール"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Instalowanie starszych aplikacji na Androida"
           }
         },
         "pt-BR" : {
@@ -4272,6 +4602,12 @@
             "value" : "1台のデバイスで複数のAndroidを使えます。プロファイルごとに、アプリ、アカウント、ファイルは別々です。プロファイルの作成と選択は“ホーム”の“プロファイル”で行え、スナップショットもそこにあります。"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Korzystaj z kilku Androidów na jednym urządzeniu: każdy profil ma własne aplikacje, konta i pliki. Profile tworzysz i wybierasz na ekranie startowym w sekcji Profile, gdzie są też Twoje migawki."
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4347,6 +4683,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "キーボード、マウス、ゲームコントローラ"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Klawiatura, mysz i kontrolery"
           }
         },
         "pt-BR" : {
@@ -4426,6 +4768,12 @@
             "value" : "位置情報"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Położenie"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4501,6 +4849,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "その他の修正"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Więcej poprawek"
           }
         },
         "pt-BR" : {
@@ -4580,6 +4934,12 @@
             "value" : "メモリの増量"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Więcej pamięci"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4655,6 +5015,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "古いアプリの互換性"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zgodność starych aplikacji"
           }
         },
         "pt-BR" : {
@@ -4734,6 +5100,12 @@
             "value" : "“ホーム”で仮想マシンの画面の解像度を、画面のネイティブ解像度まで選べます。"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Na ekranie startowym wybierz rozdzielczość wyświetlacza maszyny wirtualnej, aż do natywnej rozdzielczości Twojego ekranu."
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4809,6 +5181,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ProMotion対応のiPhoneやiPadでは、バッテリー消費は増えますが、Androidを120 Hzで動作させて動きを滑らかにできます。初期状態ではオフで、“ホーム”の“画面表示”でオンにできます。"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Na iPhonie lub iPadzie z ProMotion Android może teraz działać z częstotliwością 120 Hz. Ruch jest płynniejszy, ale zużycie baterii większe. Opcja jest wyłączona, dopóki nie włączysz jej na ekranie startowym w sekcji Wyświetlacz."
           }
         },
         "pt-BR" : {
@@ -4888,6 +5266,12 @@
             "value" : "対応するデバイスでは、仮想マシンのRAMを4 GiBより大きくできるようになりました。"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Na urządzeniach, które na to pozwalają, maszyna wirtualna może teraz mieć ponad 4 GiB pamięci RAM."
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4963,6 +5347,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "iPadでは、Apple PencilがAndroidのスタイラスとして使えます。筆圧と傾きにも対応します。"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Na iPadzie Apple Pencil działa teraz w Androidzie jako rysik, z obsługą nacisku i nachylenia."
           }
         },
         "pt-BR" : {
@@ -5042,6 +5432,12 @@
             "value" : "iPadでは、仮想マシンの実行中も含めて、アプリ全体がデバイスの向きに合わせて回転するようになりました。"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Na iPadzie cała aplikacja obraca się teraz razem z urządzeniem, nawet gdy maszyna wirtualna działa."
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5119,6 +5515,12 @@
             "value" : "iOS 27のiPhoneとiPadでは、Androidアプリのアイコンをホーム画面に置いて、そこから、または“ショートカット”やSiriでアプリを開けます。"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Na iPhonie i iPadzie z iOS 27 umieść ikonę aplikacji na Androida na ekranie głównym i otwieraj tę aplikację stamtąd, z aplikacji Skróty lub przez Siri."
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5194,6 +5596,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "iPhoneでは、仮想マシンの振動がTaptic Engineで再生されるようになりました。“ホーム”の“デバイス機能”でオフにできます。"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Na iPhonie wibracje maszyny wirtualnej odtwarza teraz Taptic Engine. Możesz to wyłączyć na ekranie startowym w sekcji Funkcje."
           }
         },
         "pt-BR" : {
@@ -5274,6 +5682,12 @@
             "value" : "パフォーマンス"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wydajność"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5349,6 +5763,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ポート転送"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Przekierowanie portów"
           }
         },
         "pt-BR" : {
@@ -5428,6 +5848,12 @@
             "value" : "プロファイル"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Profile"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5503,6 +5929,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Androidで動作しているサーバに、このデバイスから、許可すればほかのデバイスからも接続できます。“デベロッパ”の“ポート転送”を選びます。"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Łącz się z serwerem działającym w Androidzie z tego urządzenia lub, jeśli na to pozwolisz, z innych urządzeń. Wybierz Przekierowanie portów w sekcji Deweloper."
           }
         },
         "pt-BR" : {
@@ -5582,6 +6014,12 @@
             "value" : "負荷が高いときのカクつきや音切れを減らしました"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mniej zacięć obrazu i przerw w dźwięku pod obciążeniem"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5657,6 +6095,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "解像度"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rozdzielczość"
           }
         },
         "pt-BR" : {
@@ -5736,6 +6180,12 @@
             "value" : "解像度と画面の範囲が“ホーム”の“画面表示”にまとまりました。ProMotion対応のiPhoneやiPadでは、120 Hzもここで設定できます。"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rozdzielczość i obszar ekranu są teraz razem na ekranie startowym w sekcji Wyświetlacz, podobnie jak 120 Hz na iPhonie lub iPadzie z ProMotion."
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5811,6 +6261,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "rootアクセス"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dostęp root"
           }
         },
         "pt-BR" : {
@@ -5890,6 +6346,12 @@
             "value" : "iPadでの回転"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Obracanie na iPadzie"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5967,6 +6429,12 @@
             "value" : "仮想マシンのデータを保存し、あとで“ホーム”から復元できます。"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zachowaj dane maszyny wirtualnej i przywróć je później z ekranu startowego."
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6042,6 +6510,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "画面の範囲"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Obszar ekranu"
           }
         },
         "pt-BR" : {
@@ -6122,6 +6596,12 @@
             "value" : "セキュリティパッチ"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poprawka zabezpieczeń"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6199,6 +6679,12 @@
             "value" : "フィードバックを送信"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wyślij opinię"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6274,6 +6760,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このデバイスでコピーしたテキストを、ワンタップでAndroidのクリップボードに送信できます。"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wysyłaj tekst skopiowany na tym urządzeniu do schowka Androida jednym stuknięciem."
           }
         },
         "pt-BR" : {
@@ -6354,6 +6846,12 @@
             "value" : "このデバイスの位置情報を仮想マシンと共有できます。初期状態ではオフで、“ホーム”の“デバイス機能”でオンにできます。"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Udostępniaj maszynie wirtualnej położenie tego urządzenia. Opcja jest wyłączona, dopóki nie włączysz jej na ekranie startowym w sekcji Funkcje."
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6429,6 +6927,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "スナップショット"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Migawki"
           }
         },
         "pt-BR" : {
@@ -6508,6 +7012,12 @@
             "value" : "安定性の向上"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poprawki stabilności"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6585,6 +7095,12 @@
             "value" : "SMS"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wiadomości SMS"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6660,6 +7176,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "書いたSMSの送信者名として、より多くの名前を使えるようになりました"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Napisane przez Ciebie wiadomości SMS mogą teraz mieć więcej różnych nazw nadawcy"
           }
         },
         "pt-BR" : {
@@ -6740,6 +7262,12 @@
             "value" : "テキスト読み上げ"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zamiana tekstu na mowę"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6815,6 +7343,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "未使用時はサイドキーが薄くなり、“設定”で度合いを調整できるようになりました"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nieużywane klawisze boczne teraz przygasają, a w Ustawieniach wybierzesz, jak bardzo"
           }
         },
         "pt-BR" : {
@@ -6894,6 +7428,12 @@
             "value" : "アップデートのお知らせ"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Komunikat o uaktualnieniu"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6969,6 +7509,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "“APKをインストール”で、はるかに古いバージョンのAndroid向けに作られたアプリをインストールできます。インストールの前に、正しく動作しない場合があることをAndariumがお知らせします。"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Użyj opcji Zainstaluj APK, aby zainstalować aplikację utworzoną dla znacznie starszej wersji Androida. Andarium najpierw ostrzega, że może ona nie działać prawidłowo."
           }
         },
         "pt-BR" : {
@@ -7048,6 +7594,12 @@
             "value" : "仮想マシンでハードウェアキーボードやゲームコントローラを使えます。iPadではマウスやトラックパッドも使えます。"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Używaj z maszyną wirtualną klawiatury sprzętowej i kontrolerów do gier, a na iPadzie także myszy lub gładzika."
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7123,6 +7675,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このデバイスのカメラを仮想マシンで使えます。初期状態ではオフで、“ホーム”の“デバイス機能”でオンにできます。"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Używaj aparatów tego urządzenia w maszynie wirtualnej. Opcja jest wyłączona, dopóki nie włączysz jej na ekranie startowym w sekcji Funkcje."
           }
         },
         "pt-BR" : {
@@ -7202,6 +7760,12 @@
             "value" : "VP9の動画がこのデバイスのハードウェアデコーダで再生されるようになりました"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wideo VP9 jest teraz odtwarzane przez dekoder sprzętowy tego urządzenia"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7277,6 +7841,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "VoiceOverとTalkBack"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VoiceOver i TalkBack"
           }
         },
         "pt-BR" : {
@@ -7356,6 +7926,12 @@
             "value" : "“位置情報”がオフのときにAndroidが位置情報を求めると、オンにするか確認する通知が表示されるようになりました"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gdy Android prosi o położenie, a opcja Położenie jest wyłączona, komunikat proponuje jej włączenie"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7431,6 +8007,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andariumの新しいバージョンが公開されると、“ホーム”でお知らせし、アップデート方法を表示します。確認は1日に1回で、“情報”でオフにできます。"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gdy pojawi się nowsza wersja Andarium, ekran startowy poinformuje o tym i pokaże, jak uaktualnić. Andarium sprawdza to raz dziennie, a wyłączysz to w Informacjach."
           }
         },
         "pt-BR" : {
@@ -7510,6 +8092,12 @@
             "value" : "VoiceOverがオンのとき、“設定”が画面全体に表示されるようになりました"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gdy VoiceOver jest włączony, Ustawienia wypełniają teraz cały ekran"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7585,6 +8173,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "rootがオンのとき、“ホーム”からセーフモードでAndroidを起動したり、Magiskアプリを再インストールしたりできるようになりました"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gdy dostęp root jest włączony, z ekranu startowego można uruchomić Androida w trybie awaryjnym i ponownie zainstalować aplikację Magisk"
           }
         },
         "pt-BR" : {

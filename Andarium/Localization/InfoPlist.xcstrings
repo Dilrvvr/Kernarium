@@ -39,6 +39,12 @@
             "value" : "Andarium"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium"
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -116,6 +122,12 @@
           }
         },
         "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium"
+          }
+        },
+        "pl" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium"
@@ -203,6 +215,12 @@
             "value" : "Andariumは、“カメラ”をオンにしたときだけカメラを使用し、仮想マシン内のアプリが使えるようにします。"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium używa aparatu tylko wtedy, gdy włączysz opcję Aparat, aby aplikacje w maszynie wirtualnej mogły z niego korzystać."
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -283,6 +301,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andariumは、AndroidでFace IDをオンにしたときだけFace IDを使用し、仮想マシン内のアプリが本人であることを確認できるようにします。"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium używa Face ID tylko wtedy, gdy włączysz Face ID w Androidzie, aby aplikacje w maszynie wirtualnej mogły sprawdzić, czy to Ty."
           }
         },
         "pt-BR" : {
@@ -367,6 +391,12 @@
             "value" : "Andarium内で動作するアプリが、ローカルネットワーク上のデバイスに接続するために使用します。インターネットへのアクセスには必要ありません。"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aplikacje działające w Andarium używają tego do łączenia się z urządzeniami w Twojej sieci lokalnej. Dostęp do Internetu tego nie wymaga."
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -449,6 +479,12 @@
             "value" : "Andariumは、“位置情報”をオンにしたときだけこのデバイスの位置情報を共有し、仮想マシン内のアプリが使えるようにします。"
           }
         },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium udostępnia położenie tego urządzenia tylko wtedy, gdy włączysz opcję Położenie, aby aplikacje w maszynie wirtualnej mogły z niego korzystać."
+          }
+        },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
@@ -529,6 +565,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andariumは、“マイク”をオンにしたときだけマイクから録音し、仮想マシン内のアプリが使えるようにします。"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium nagrywa dźwięk z mikrofonu tylko wtedy, gdy włączysz opcję Mikrofon, aby aplikacje w maszynie wirtualnej mogły z niego korzystać."
           }
         },
         "pt-BR" : {
