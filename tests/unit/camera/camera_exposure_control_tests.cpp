@@ -2150,6 +2150,29 @@ void theFramesOfAStartAreHeldUntilTheManualExposureIsInThem()
     require(!tracker.resolveFrame(frame(frameAt(10), askedAtStart, manual)).held, "nor one from before the new sync time");
 }
 
+// A frame that is held changes nothing that is kept: it is not the exposure that a later bias moves from.
+void aHeldFrameIsNoExposureToMoveFrom()
+{
+    ExposureTracker tracker;
+    const auto asked = write(tracker, manual, start - 200 * millisecond, askedAtStart);
+    tracker.reached(asked, start - 100 * millisecond);
+    tracker.videoStarts(start);
+    // The device holds the manual mode, and this frame still reads another exposure.
+    const ExposureReading other {33'333'333, 1250};
+    require(tracker.resolveFrame(frame(start + 33 * millisecond, other, manual)).held, "held");
+    // The guest locks with a bias before a frame has been shown: there is no delivered exposure to move from, so the
+    // readings at rest are the lock's.
+    tracker.begin(locked, start + 40 * millisecond);
+    const auto mode = tracker.call(), bias = tracker.call();
+    tracker.movesBy(-1.0);
+    tracker.reached(mode, start + 41 * millisecond);
+    tracker.reached(bias, start + 42 * millisecond);
+    ExposureDecision shown;
+    for (std::uint64_t at = start + 66 * millisecond; at < start + 300 * millisecond; at += 33 * millisecond)
+        shown = tracker.resolveFrame(frame(at, other, locked));
+    require(!shown.held && shown.ae == CameraControlState::locked, "the lock is latched without waiting for the readings to move");
+}
+
 void theHoldOfAStartEndsAtTheWaitsBound()
 {
     // waitBound: a second and two of the longer of the exposure and the frame duration, from the first frame held.
@@ -2391,6 +2414,7 @@ int main()
     anExposureIsWaitedForAgainAfterTheCameraIsConfigured();
     aTargetBeginsWithItsCall();
     theFramesOfAStartAreHeldUntilTheManualExposureIsInThem();
+    aHeldFrameIsNoExposureToMoveFrom();
     theHoldOfAStartEndsAtTheWaitsBound();
     aStartHoldsNoFrameIntoTheGuestsBlackPictures();
     aStartWithNoManualExposureHoldsNothing();

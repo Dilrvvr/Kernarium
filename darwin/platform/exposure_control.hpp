@@ -543,13 +543,17 @@ public:
     [[nodiscard]] ExposureDecision resolveFrame(const ExposureFrameInput& in)
     {
         std::lock_guard lock(mutex_);
-        const bool held = holdAtStart(in);
-        // A frame that is held back is not delivered: the time after an open counts from the first that is.
-        if (!held && opened_ && !openedAt_) openedAt_ = in.captureNanoseconds.value_or(in.nowNanoseconds);
+        // A frame that is held back is not delivered and changes nothing here: it settles nothing, it is no exposure to
+        // move from, and the time after an open counts from the first frame that is delivered.
+        if (holdAtStart(in)) {
+            ExposureDecision decision = decided(in, preserved(in), CameraControlState::searching);
+            decision.held = true;
+            return decision;
+        }
+        if (opened_ && !openedAt_) openedAt_ = in.captureNanoseconds.value_or(in.nowNanoseconds);
         ExposureDecision decision = decideFrame(in);
-        decision.held = held;
-        if (!held) searchedAt_ = decision.ae == CameraControlState::searching ? std::optional(in.nowNanoseconds) : std::nullopt;
-        if (!held && in.captureNanoseconds && (decision.ae == CameraControlState::converged || decision.ae == CameraControlState::locked))
+        searchedAt_ = decision.ae == CameraControlState::searching ? std::optional(in.nowNanoseconds) : std::nullopt;
+        if (in.captureNanoseconds && (decision.ae == CameraControlState::converged || decision.ae == CameraControlState::locked))
             lastSettled_ = Seen {reconcileExposure(in.attachment, in.device), exposureAgreesWithAttachment(in.device, in.attachment)};
         return decision;
     }

@@ -1839,8 +1839,6 @@ public:
     void deliverFrame(std::size_t camera, CMSampleBufferRef sample)
     {
         if (camera >= entries_.size()) return;
-        // The session runs in the foreground: a departure from now on is its own.
-        ranInForeground_->store(true, std::memory_order_relaxed);
         // What the capture made before the cameras were put back in their anchors does not get here
         // (RepairBoundary, applied by the output delegate before it calls this).
         const CMTime presentation = CMSampleBufferGetPresentationTimeStamp(sample);
@@ -1855,6 +1853,8 @@ public:
         const CameraExposure exposure = exposureOf(camera, sample, held);
         // A video that starts shows no frame without the manual exposure the guest set.
         if (held) return;
+        // A frame of the session that is shown, in the foreground: a departure from now on has video to lose.
+        ranInForeground_->store(true, std::memory_order_relaxed);
         if (CVPixelBufferLockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) return;
         CFRetain(sample);
         CameraFrame frame;
@@ -2054,8 +2054,10 @@ public:
         exposure.iso = decision.reading.iso;
         exposure.ae = decision.ae;
         exposure.frameDurationNanoseconds = decision.frameDurationNanoseconds;
-        exposure.awb = whiteBalanceStateOf(camera, exposure);
         held = decision.held;
+        // A frame that is held back is shown to nothing: the white balance is not watched on it either.
+        if (held) return exposure;
+        exposure.awb = whiteBalanceStateOf(camera, exposure);
 #else
         (void)held;
         exposure.exposureNanoseconds = attachment.nanoseconds;
