@@ -18,10 +18,10 @@ Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
  3 files changed, 24 insertions(+), 10 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index f87aff3590a90e083f21dd39687ecddf2bb45ce1..be6861da87043df78b12600084aa102ef69861d0 100644
+index 78d8a39deb32fc4437483f4f6f00d55658465884..b126ce703a0fbaa6d10e7dd18c213508a976c2f9 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-@@ -3380,7 +3380,7 @@ void OpDispatchBuilder::EnterOp(OpcodeArgs) {
+@@ -3381,7 +3381,7 @@ void OpDispatchBuilder::EnterOp(OpcodeArgs) {
  }
  
  void OpDispatchBuilder::SGDTOp(OpcodeArgs) {
@@ -30,7 +30,7 @@ index f87aff3590a90e083f21dd39687ecddf2bb45ce1..be6861da87043df78b12600084aa102e
  
    // Store an emulated value in the format of:
    // uint16_t Limit;
-@@ -3398,12 +3398,19 @@ void OpDispatchBuilder::SGDTOp(OpcodeArgs) {
+@@ -3399,12 +3399,19 @@ void OpDispatchBuilder::SGDTOp(OpcodeArgs) {
      GDTStoreSize = OpSize::i32Bit;
    }
  
@@ -52,7 +52,7 @@ index f87aff3590a90e083f21dd39687ecddf2bb45ce1..be6861da87043df78b12600084aa102e
  
    // See SGDTOp, matches Linux in reported values. Embedded, the values
    // Linux's UMIP emulation stores, as an x86 host with UMIP gives user
-@@ -3416,8 +3423,15 @@ void OpDispatchBuilder::SIDTOp(OpcodeArgs) {
+@@ -3417,8 +3424,15 @@ void OpDispatchBuilder::SIDTOp(OpcodeArgs) {
      IDTStoreSize = OpSize::i32Bit;
    }
  

@@ -3741,6 +3741,64 @@ void compat32_gathers_through_ss()
 	}
 }
 
+/* Every element a gather's mask enables is checked against its segment before
+ * any is loaded: #SS(0) through SS, #GP(0) otherwise. */
+void compat32_gathers_check_their_elements()
+{
+	using namespace uml::cpu::x86_64;
+	/* vpgatherdd xmm0, [ebp + xmm1], xmm2 and fs:[eax + xmm1] */
+	const std::vector<std::uint8_t> through_ebp{0xc4, 0xe2, 0x69, 0x90, 0x44, 0x0d, 0};
+	const std::vector<std::uint8_t> through_fs{0x64, 0xc4, 0xe2, 0x69, 0x90, 0x04, 0x08};
+	constexpr std::uint64_t page = 0x0040'f300'1000'0fffULL;
+	struct Case {
+		const std::vector<std::uint8_t> &code;
+		std::uint16_t fs;
+		bool stack;
+		std::uint32_t third_index;
+		bool third;
+		std::uint8_t vector;
+	};
+	for (const auto &test : {Case{through_ebp, 0x63, true, 0x1000, true, 12},
+		Case{through_ebp, 0x63, true, 8, true, 0},
+		Case{through_ebp, 0x63, true, 0x1000, false, 0},
+		Case{through_fs, 0x63, false, 0x1000, true, 13},
+		Case{through_fs, 0x63, false, 0x1000, false, 0},
+		Case{through_fs, 0, false, 8, true, 13}}) {
+		TestMemory memory{0, 0x4000};
+		memory.fill(0, std::as_bytes(std::span{test.code}));
+		CpuState cpu{};
+		cpu.execution_mode = ExecutionMode::compat32;
+		cpu.segment_selectors = {0x2b, 0x23,
+			static_cast<std::uint16_t>(test.stack ? 0x6b : 0x2b), 0x2b, test.fs, 0};
+		cpu.tls_descriptors[0] = page;
+		cpu.tls_descriptors[1] = page;
+		require(!enter_segments(cpu), "a segment did not load");
+		cpu.fs_base = 0x1000;
+		cpu.gpr(Register::rbp) = 0x200;
+		const std::uint32_t index[4] = {0, 4, test.third_index, 8};
+		std::memcpy(cpu.vectors[1].data(), index, sizeof index);
+		std::memset(cpu.vectors[2].data(), 0xff, 16);
+		if (!test.third)
+			std::memset(cpu.vectors[2].data() + 8, 0, 4);
+		gadgets::Executor stepper;
+		stepper.prepare(memory, 1, 1, 1);
+		const uml::cpu::InterruptToken interrupt{};
+		const auto result = gadgets::segment_step(cpu, memory, stepper,
+			interrupt, 0, 1);
+		if (test.vector == 0) {
+			require(result.retired_instructions == 1,
+				"a gather inside its segment did not retire");
+			continue;
+		}
+		require(result.retired_instructions == 0 && result.vector == test.vector &&
+			result.error == 0 && cpu.rip == 0,
+			"a gather past its segment did not fault");
+		require(std::to_integer<unsigned>(cpu.vectors[0][0]) == 0 &&
+			std::to_integer<unsigned>(cpu.vectors[2][0]) == 0xff,
+			"a refused gather changed its registers");
+	}
+}
+
 /* 67h accesses at the limit of a 64 KiB FS: a field past it raises #GP,
  * FNSAVE and FNSTENV run across the top, and FXSAVE goes on byte by byte. */
 void compat32_images_at_a_64k_fs()
@@ -14159,6 +14217,7 @@ int main(int argc, char **argv)
 	compat32_x87_environment_through_ss();
 	execute_fxsave_clears_reserved_bytes();
 	compat32_gathers_through_ss();
+	compat32_gathers_check_their_elements();
 	compat32_images_at_a_64k_fs();
 	compat32_stack_forms();
 	compat32_16_bit_frames_check_two_bytes();

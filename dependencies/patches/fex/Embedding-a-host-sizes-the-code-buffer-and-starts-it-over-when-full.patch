@@ -484,10 +484,10 @@ index be7de210bcdf7b5542e072959fa0141da423f8fc..c28fcd3d911315fad55f90d67876453e
    fextl::shared_ptr<CodeBuffer> AllocateNew(size_t Size);
  
 diff --git a/FEXCore/include/FEXCore/Core/Context.h b/FEXCore/include/FEXCore/Core/Context.h
-index 9f5a9e194634ea7fadd2fc7546304f4d3cae11e8..dd770e242e383057a56f17be85bf60a7da1d3e48 100644
+index 270ccdb1507c4dabe8ac412e0588403ad27c3904..fee879c3dccdaa1325481ab3b7af7987d90b011e 100644
 --- a/FEXCore/include/FEXCore/Core/Context.h
 +++ b/FEXCore/include/FEXCore/Core/Context.h
-@@ -108,6 +108,15 @@ public:
+@@ -111,6 +111,15 @@ public:
     */
    FEX_DEFAULT_VISIBILITY virtual void SetEmbedderSegmentChecks(uint32_t Mask) = 0;
  

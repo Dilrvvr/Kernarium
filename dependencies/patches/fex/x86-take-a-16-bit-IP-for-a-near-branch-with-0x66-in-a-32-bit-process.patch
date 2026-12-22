@@ -48,7 +48,7 @@ index 3349f13ad29544c819b2fddb2f59807323f55126..9f038e254fe780e2c01c8f24df8d4d0c
      Type = DataMaskType::BRANCH;
    }
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index be6861da87043df78b12600084aa102ef69861d0..4e849e21cbeac6db976d9a912e06f142a96a6d3e 100644
+index b126ce703a0fbaa6d10e7dd18c213508a976c2f9..a84991de9ab331fb0d1df7c6fedeeb34627e493f 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 @@ -139,9 +139,13 @@ void OpDispatchBuilder::SyscallCompatOp(OpcodeArgs) {
@@ -75,7 +75,7 @@ index be6861da87043df78b12600084aa102ef69861d0..4e849e21cbeac6db976d9a912e06f142
    BlockSetRIP = true;
  }
  
-@@ -594,6 +598,13 @@ void OpDispatchBuilder::CALLOp(OpcodeArgs) {
+@@ -595,6 +599,13 @@ void OpDispatchBuilder::CALLOp(OpcodeArgs) {
  
    const auto ConstantPC = GetRelocatedPC(Op);
  
@@ -89,7 +89,7 @@ index be6861da87043df78b12600084aa102ef69861d0..4e849e21cbeac6db976d9a912e06f142
    // Push the return address.
    Push(GPRSize, ConstantPC);
  
-@@ -623,6 +634,11 @@ void OpDispatchBuilder::CALLAbsoluteOp(OpcodeArgs) {
+@@ -624,6 +635,11 @@ void OpDispatchBuilder::CALLAbsoluteOp(OpcodeArgs) {
    auto ConstantPC = GetRelocatedPC(Op);
    Push(Size, ConstantPC);
  
@@ -101,7 +101,7 @@ index be6861da87043df78b12600084aa102ef69861d0..4e849e21cbeac6db976d9a912e06f142
    // Store the RIP
    const uint64_t NextRIP = Op->PC + Op->InstSize;
    ExitFunction(JMPPCOffset, BranchHint::Call, ConstantPC, [&]() {
-@@ -751,6 +767,15 @@ void OpDispatchBuilder::CMOVOp(OpcodeArgs) {
+@@ -752,6 +768,15 @@ void OpDispatchBuilder::CMOVOp(OpcodeArgs) {
    StoreResultGPR(Op, SrcCond);
  }
  
@@ -117,7 +117,7 @@ index be6861da87043df78b12600084aa102ef69861d0..4e849e21cbeac6db976d9a912e06f142
  void OpDispatchBuilder::CondJUMPOp(OpcodeArgs) {
    // Calculate flags early.
    CalculateDeferredFlags();
-@@ -775,7 +800,7 @@ void OpDispatchBuilder::CondJUMPOp(OpcodeArgs) {
+@@ -776,7 +801,7 @@ void OpDispatchBuilder::CondJUMPOp(OpcodeArgs) {
    }
  
    FlushRegisterCache();
@@ -126,7 +126,7 @@ index be6861da87043df78b12600084aa102ef69861d0..4e849e21cbeac6db976d9a912e06f142
    auto FalseBlock = JumpTargets.find(Op->PC + Op->InstSize);
  
    auto CurrentBlock = GetCurrentBlock();
-@@ -802,7 +827,7 @@ void OpDispatchBuilder::CondJUMPOp(OpcodeArgs) {
+@@ -803,7 +828,7 @@ void OpDispatchBuilder::CondJUMPOp(OpcodeArgs) {
        StartNewBlock();
  
        // Store the new RIP
@@ -135,7 +135,7 @@ index be6861da87043df78b12600084aa102ef69861d0..4e849e21cbeac6db976d9a912e06f142
      }
  
      // Failure to take branch
-@@ -834,7 +859,7 @@ void OpDispatchBuilder::CondJUMPRCXOp(OpcodeArgs) {
+@@ -835,7 +860,7 @@ void OpDispatchBuilder::CondJUMPRCXOp(OpcodeArgs) {
  
    Ref CondReg = LoadGPRRegister(X86State::REG_RCX, JcxGPRSize);
  
@@ -144,7 +144,7 @@ index be6861da87043df78b12600084aa102ef69861d0..4e849e21cbeac6db976d9a912e06f142
    auto FalseBlock = JumpTargets.find(Op->PC + Op->InstSize);
  
    auto CurrentBlock = GetCurrentBlock();
-@@ -853,7 +878,7 @@ void OpDispatchBuilder::CondJUMPRCXOp(OpcodeArgs) {
+@@ -854,7 +879,7 @@ void OpDispatchBuilder::CondJUMPRCXOp(OpcodeArgs) {
        StartNewBlock();
  
        // Store the new RIP
@@ -153,7 +153,7 @@ index be6861da87043df78b12600084aa102ef69861d0..4e849e21cbeac6db976d9a912e06f142
      }
  
      // Failure to take branch
-@@ -906,7 +931,7 @@ void OpDispatchBuilder::LoopOp(OpcodeArgs) {
+@@ -907,7 +932,7 @@ void OpDispatchBuilder::LoopOp(OpcodeArgs) {
    }
  
    CalculateDeferredFlags();
@@ -162,7 +162,7 @@ index be6861da87043df78b12600084aa102ef69861d0..4e849e21cbeac6db976d9a912e06f142
    auto FalseBlock = JumpTargets.find(Op->PC + Op->InstSize);
  
    {
-@@ -923,7 +948,7 @@ void OpDispatchBuilder::LoopOp(OpcodeArgs) {
+@@ -924,7 +949,7 @@ void OpDispatchBuilder::LoopOp(OpcodeArgs) {
        StartNewBlock();
  
        // Store the new RIP
@@ -171,7 +171,7 @@ index be6861da87043df78b12600084aa102ef69861d0..4e849e21cbeac6db976d9a912e06f142
      }
  
      // Failure to take branch
-@@ -951,6 +976,10 @@ void OpDispatchBuilder::JUMPOp(OpcodeArgs) {
+@@ -952,6 +977,10 @@ void OpDispatchBuilder::JUMPOp(OpcodeArgs) {
  
    // Jump instruction only uses up to 32-bit signed displacement
    int64_t TargetOffset = Op->Src[0].Literal();
@@ -182,7 +182,7 @@ index be6861da87043df78b12600084aa102ef69861d0..4e849e21cbeac6db976d9a912e06f142
    uint64_t InstRIP = Op->PC + Op->InstSize;
    uint64_t TargetRIP = InstRIP + TargetOffset;
  
-@@ -998,6 +1027,9 @@ void OpDispatchBuilder::JUMPAbsoluteOp(OpcodeArgs) {
+@@ -999,6 +1028,9 @@ void OpDispatchBuilder::JUMPAbsoluteOp(OpcodeArgs) {
    // This uses ModRM to determine its location
    // No way to use this effectively in multiblock
    auto RIPOffset = LoadSourceGPR(Op, Op->Src[0], Op->Flags);

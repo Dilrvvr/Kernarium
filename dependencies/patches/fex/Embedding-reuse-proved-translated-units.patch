@@ -728,7 +728,7 @@ index ebc570f5fc630aabbc6ab298ce05f3a2314cdd8b..56a894c87817431a5ae838ccb6fc4637
  
    // As the TLB-miss path: the state spill keeps only the low halves of the
 diff --git a/FEXCore/include/FEXCore/Core/Context.h b/FEXCore/include/FEXCore/Core/Context.h
-index e6b2b266dfd1fb7876696bf53c89bc792792753b..0d5d93e69cf963b85dc52f8f0853a67bb17fe18f 100644
+index 38b54b7b3897577a1e2aa398184ee3554bbeeef2..cce2572e593b32da2db393697b266c952c230a7a 100644
 --- a/FEXCore/include/FEXCore/Core/Context.h
 +++ b/FEXCore/include/FEXCore/Core/Context.h
 @@ -46,9 +46,14 @@ using CustomIREntrypointHandler = std::function<void(uintptr_t Entrypoint, IR::I
