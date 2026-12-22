@@ -2859,7 +2859,8 @@ private:
         // A format change reverts some settings of the device: put them back.
         if (settingsWrittenAgain(running.applied, activeBefore != anchor->format, settingsStale, plan.addInput || plan.addVideo))
             applyOnQueue(camera, running.settings, true);
-        entry.exposureTracker->configured(settleNow());
+        // A photo output added to a camera that runs leaves the exposure where it is: its first still waits for nothing.
+        if (plan.addInput || plan.addVideo || activeBefore != anchor->format) entry.exposureTracker->configured(settleNow());
         logJoin(camera);
         startSession();
         armRatioWatch(camera);

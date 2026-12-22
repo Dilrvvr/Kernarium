@@ -649,6 +649,8 @@ void aPhotoIsReadFromTheTargetItWasCapturedUnder()
     tracker.reached(ticket, start + 10 * millisecond);
     ExposureFrameInput in = frame(start + 50 * millisecond, {66'428'000, 100}, automatic);
     in.attachment = own;
+    require(tracker.resolvePhoto(in).ae == CameraControlState::searching, "the write is young, and no frame has settled it");
+    in.nowNanoseconds = start + 3 * second;
     auto shown = tracker.resolvePhoto(in);
     require(shown.reading.nanoseconds == 19'607'843 && shown.reading.iso == 500 && shown.ae == CameraControlState::converged, "an automatic photo states its own exposure, not the preview's");
     in.deviceAdjusting = true;
@@ -942,7 +944,7 @@ void aPhotoNeverTakesTheValuesOfAnOlderTargetOnceANewerOneWasWrittenBeforeIt()
     require(shown.ae == CameraControlState::converged && shown.reading.nanoseconds == 8'000'000 && shown.reading.iso == 100,
             "five seconds after a write that was never answered the photo is the photo's own, not the old lock's");
     shown = lockedPhoto(start + second + 10 * millisecond, {8'000'000, 100}, {8'000'000, 100}, automatic);
-    require(shown.ae == CameraControlState::converged && shown.reading.iso == 100, "and so is one just after the write");
+    require(shown.ae == CameraControlState::searching && shown.reading.iso == 100, "and so is one just after the write, which is searching");
     // A manual exposure whose answer comes after the photo is delivered: the photo's own, not the lock's.
     (void)write(tracker, manual, start + 7 * second, ExposureReading {65'000'000, 56});
     shown = lockedPhoto(start + 7 * second + 200 * millisecond, {66'666'666, 50}, {66'428'000, 56}, manual);
@@ -1488,6 +1490,7 @@ void aPhotoSearchesWhileThePreviewDoes()
     Metering still;
     require(photo(still.tracker, still.now) == CameraControlState::converged, "a preview at rest");
     still.meter(0.6f);
+    require(photo(still.tracker, still.now) == CameraControlState::searching, "a tap, and a photo before the next frame");
     require(!still.converged(), "searching");
     require(photo(still.tracker, still.now) == CameraControlState::searching, "before the device applies the write");
     for (unsigned count = 0; count < 8; ++count) (void)still.converged();
@@ -1496,17 +1499,25 @@ void aPhotoSearchesWhileThePreviewDoes()
     require(photo(still.tracker, still.now) == CameraControlState::converged, "at rest again");
     for (unsigned count = 0; count < 30; ++count) (void)still.converged();
     still.meter(0.1f);
-    for (unsigned count = 0; count < 30; ++count) (void)still.converged();
-    still.meter(0.6f);
-    (void)still.converged();
+    for (unsigned count = 0; count < 60; ++count) (void)still.converged();
+    (void)still.converged(true);
     const std::uint64_t last = still.now - 33 * millisecond;
     require(photo(still.tracker, last + second) == CameraControlState::searching, "the preview's word holds a second");
     require(photo(still.tracker, last + second + 1) == CameraControlState::converged, "a preview that stopped says nothing");
     still.tracker.videoStarts(start);
     require(photo(still.tracker, still.now) == CameraControlState::converged, "nor does the one before a new video");
-    (void)still.converged();
+    (void)still.converged(true);
     still.tracker.reset();
     require(photo(still.tracker, still.now) == CameraControlState::converged, "nor one of an open that ended");
+    // With no frame at all (a camera with no video), an automatic exposure that was written is searching for as long as a
+    // frame would wait for it.
+    ExposureTracker alone;
+    const auto written = write(alone, automatic, start, reading);
+    require(photo(alone, start) == CameraControlState::searching, "written, and no frame");
+    alone.reached(written, start + 100 * millisecond);
+    const std::uint64_t bound = ExposureTracker::waitBound(0, 33'333'333);
+    require(photo(alone, start + bound) == CameraControlState::searching, "to the wait's bound");
+    require(photo(alone, start + bound + 1) == CameraControlState::converged, "and no longer");
     // A held frame is not the preview's word, and a manual exposure's photo is converged whatever the preview does.
     ExposureTracker tracker;
     const auto held = write(tracker, manual, start, reading);

@@ -554,10 +554,15 @@ public:
     {
         std::lock_guard lock(mutex_);
         // An automatic exposure the preview is searching for is searching in a photo too: the HAL ends a precapture on a
-        // still's CONVERGED as on a frame's. A preview that has delivered nothing lately says nothing.
+        // still's CONVERGED as on a frame's. A preview that has delivered nothing lately says nothing. So is one written
+        // and settled by no frame yet, for as long as a frame would wait for it: a photo may come before the next frame,
+        // and a camera with no video delivers none.
         const bool previewSearches = searchedAt_ && in.nowNanoseconds - *searchedAt_ <= boundNanoseconds;
-        const CameraControlState idle =
-            in.deviceAdjusting || previewSearches ? CameraControlState::searching : CameraControlState::converged;
+        const bool unsettled = !targets_.empty() && targets_.back().kind == CameraExposureMode::continuousAuto &&
+                               !targets_.back().settled &&
+                               in.nowNanoseconds <= targets_.back().waitFrom + waitBound(0, in.frameDurationNanoseconds);
+        const CameraControlState idle = in.deviceAdjusting || previewSearches || unsettled ? CameraControlState::searching
+                                                                                           : CameraControlState::converged;
         if (!in.captureNanoseconds) return decided(in, in.attachment, idle);
         // The target in force at the capture: the latest written by then whose change had applied, and no older one once a
         // newer one was written before the photo and is not known to have applied after it (it is unanswered, or answered
