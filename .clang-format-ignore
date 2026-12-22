@@ -67,6 +67,7 @@ tests/unit/gpu/shaders/transform_feedback_passes_spirv.hpp
 tests/unit/gpu/shaders/typed_alias_spirv.hpp
 tests/unit/x86_64/corpus/source/**
 tests/unit/x86_64/masked_flags/source/**
+tools/rootfs/steam-x86_64/battery/**
 tools/rootfs/steam-x86_64/overlay/**
 tools/rootfs/steam-x86_64/packages/**
 tools/rootfs/steam-x86_64/relay/**

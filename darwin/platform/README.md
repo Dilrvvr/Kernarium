@@ -123,7 +123,13 @@ Simulator, and `camera_authorization.hpp` handles system permission.
   another exposure); a write that is not answered ends its wait after a bound
   that grows with the exposure and the frame duration, and states what the
   device holds. The same bound ends a device's flag that it is adjusting its
-  exposure or white balance, where its readings stay at rest. A frame
+  exposure or white balance, where its readings stay at rest: within a few
+  percent of the first of their run for 100 ms. An automatic exposure is not at
+  rest in the 200 ms after a write that follows another (from the time the
+  device applies it), nor in the first 200 ms of frames after the camera is
+  opened, its streams are configured anew (a change of the rate alone is none)
+  or its torch is switched, and a lock that a bias moves is waited for longer,
+  since a phone ramps over seconds. A frame
   duration that cuts a manual exposure short releases the time asked. The
   tracker lives exactly as long as the camera's input is in the session, and
   an admission that adds the input writes the applied settings again

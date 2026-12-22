@@ -172,12 +172,11 @@ told crease geometry.
 
 ## Build
 
-Packaging the Android runtime and staging the accepted release require no Linux
-runtime build:
+Packaging the Android runtime, which builds it from the commit
+([Kernarium README](../Kernarium/README.md)), and staging the accepted release
+require no Linux runtime build:
 
 ```sh
-cmake --preset kernarium-ios-device-android
-cmake --build --preset kernarium-ios-device-android
 Kernarium/scripts/package-ios-frameworks.sh --runtimes android
 Andarium/scripts/stage-system-image.py
 xcodebuild -project Andarium/Andarium.xcodeproj -scheme Andarium \
@@ -187,7 +186,11 @@ xcodebuild -project Andarium/Andarium.xcodeproj -scheme Andarium \
 Frameworks write to `.build/kernarium-xcframeworks` (shared with Kernarium).
 `UmlArm64Aot.xcframework` is packaged for Simulator runtimes from the accepted
 AOT artifact and for device runtimes when `accepted-aot.env` accepts it for
-archives (or via `-DUML_AOT_ARTIFACT=DIR` for measurement builds).
+archives (or via `--configure-arg -DUML_AOT_ARTIFACT=DIR` for measurement
+builds).
+A device build refuses frameworks that are not what the runtime inputs of the
+commit it builds make ([`scripts/check-packaged-runtime.py`](../scripts/check-packaged-runtime.py);
+the [Kernarium README](../Kernarium/README.md) describes the record and the override).
 `stage-system-image.py` verifies the accepted release manifest, layout and any
 Magisk `root/` files (`verify-magisk-boot.py`) into `.build/andarium-system`.
 Developer builds may stage an unsigned proof image (`--release DIR
@@ -445,7 +448,9 @@ controls are gated on runtime `Capabilities`.
   feature it is about in its `requirement`; Info's history and the ribbon leave
   out an entry about a feature the build lacks (`WhatsNewFeature.decidedByBuild`:
   the JIT, the update notice, and text to speech, which the Android release
-  carries as `SystemInfo.supportsHostSpeech`). The notes about the JIT and
+  carries as `SystemInfo.supportsHostSpeech`). A requirement the build does not
+  know fails the tests of the bundled notes, and in the application leaves out
+  its entry alone. The notes about the JIT and
   about the background modes are addition files, `Shared/WhatsNewJIT.json` and
   `Shared/WhatsNewBackground.json` (`WhatsNewAddition`), each with its own
   table, which the AltStore configuration leaves out; their entries join a

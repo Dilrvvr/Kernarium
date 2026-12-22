@@ -102,12 +102,15 @@ struct LiveMediaGateTests {
         var state: (stream: Int32, silence: Int32)?
         rig.runtime.media.audioState = { state }
         rig.runtime.pause.guestDidStart()
+        // As the session screen's keys ask it.
+        let keys = SessionView.actions(of: rig.model)
         let asked = { (stream: Int, silence: Int) -> Bool in
             state = (Int32(stream), Int32(silence))
+            #expect(keys.androidPlays() == rig.runtime.androidPlays)
             return rig.runtime.androidPlays
         }
         // No runtime to say: not known.
-        #expect(!rig.runtime.androidPlays)
+        #expect(!rig.runtime.androidPlays && !keys.androidPlays())
         #expect(asked(KERNARIUM_RUNTIME_AUDIO_EVENT_STARTED, KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND))
         #expect(!asked(KERNARIUM_RUNTIME_AUDIO_EVENT_STOPPED, KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND))
         #expect(!asked(KERNARIUM_RUNTIME_AUDIO_EVENT_RELEASED, KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND))

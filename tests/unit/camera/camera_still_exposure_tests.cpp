@@ -22,6 +22,9 @@ using uml::testing::require;
 
 namespace {
 
+// Readings 33 ms apart that make a run at rest (RestingRun: 100 ms of them).
+constexpr unsigned restFrames = 4;
+
 // An owned CoreFoundation object, released with the scope.
 template <class Ref>
 class Owned {
@@ -389,7 +392,7 @@ void anAutomaticPhotoAndALockedOneStateTheirOwnAndTheLocks()
             "and searching while the device is adjusting, with the photo's own exposure");
     tracker.begin(CameraExposureMode::locked, start + second);
     tracker.reached(tracker.call(), start + second + 10 * millisecond);
-    for (unsigned count = 0; count < ExposureTracker::stableFrames; ++count) {
+    for (unsigned count = 0; count < restFrames; ++count) {
         ExposureFrameInput in;
         in.captureNanoseconds = start + second + (20 + 33 * count) * millisecond;
         in.nowNanoseconds = *in.captureNanoseconds;

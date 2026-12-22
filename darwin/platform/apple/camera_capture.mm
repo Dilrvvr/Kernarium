@@ -1373,14 +1373,10 @@ public:
                 ? CameraExposureMode::continuousAuto : settings.exposureMode;
             bool begun = false;
             const auto expect = [&](std::optional<ExposureReading> asked, double moves, auto&& call) {
-                if (!begun) {
-                    begun = true;
-                    tracker->begin(kind, settleNow(), asked);
-                }
-                // The stops a bias moves the exposure by are known before the call is made, so that no frame meets the call
-                // without them.
-                if (moves != 0.0) tracker->movesBy(moves);
-                const ExposureTracker::Ticket ticket = tracker->call();
+                // The target begins with its first call, and the stops a bias moves the exposure by are known before the
+                // call is made: no frame meets a target that waits for nothing, or the call without them.
+                const ExposureTracker::Ticket ticket = begun ? tracker->call(moves) : tracker->beginCall(kind, settleNow(), asked, moves);
+                begun = true;
                 @try {
                     call(ticket);
                 } @catch (NSException*) {
@@ -1500,6 +1496,8 @@ public:
             else if (!settings.torch && device.torchMode != AVCaptureTorchModeOff)
                 device.torchMode = AVCaptureTorchModeOff;
         });
+        // The light on the scene changes: an automatic exposure follows it, though nothing of it was written.
+        if (info.torch && torchSwitched(running.settings, settings, running.applied)) entry.exposureTracker->configured(settleNow());
 #else
         (void)entry;
 #endif
@@ -2826,6 +2824,7 @@ private:
         // A format change reverts some settings of the device: put them back.
         if (settingsWrittenAgain(running.applied, activeBefore != anchor->format, settingsStale, plan.addInput))
             applyOnQueue(camera, running.settings, true);
+        entry.exposureTracker->configured(settleNow());
         logJoin(camera);
         startSession();
         armRatioWatch(camera);
@@ -2881,6 +2880,8 @@ private:
         refusals_.reset(camera);
         // Durations that were not known are written again, so are the settings the shorter ones may have cut.
         if (running.timingWritten() && running.applied) applyOnQueue(camera, running.settings, true);
+        // A change of the rate alone leaves the exposure as it is.
+        if (sizeChanges) entry.exposureTracker->configured(settleNow());
         return true;
     }
 
@@ -2998,6 +2999,7 @@ private:
         // A stream's durations are written with its anchor; a still-only camera's are written when it streams.
         if (ok && running.video) running.timingWritten();
         if (ok && running.applied) applyOnQueue(camera, running.settings, true);
+        entry.exposureTracker->configured(settleNow());
         // The ratio pinned again is under way until its completion: the time it may take begins now.
         armRatioWatch(camera);
         return ok;

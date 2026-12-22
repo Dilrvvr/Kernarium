@@ -73,10 +73,16 @@ public enum KeyBar {
         return cut
     }
 
-    /// What the open text message bar takes of the window from the keys under it: its own frame `bar`, all
-    /// that lies below its space, which ends at `bottom` (on top of a docked keyboard, where one is up), and
-    /// an undocked keyboard where it is. All in the window's coordinates.
-    public static func textBarCovers(bar: CGRect, bottom: CGFloat, keyboard: CGRect?) -> [CGRect] {
+    /// What the text message bar takes of the window from the keys under it, nothing while it is closed (`bar` is
+    /// nil): its own frame `bar`, all that lies below where it can rest, and an undocked keyboard where it is. With a
+    /// docked keyboard or none, the bar's space ends at `spaceBottom`, on top of that keyboard. An undocked one leaves
+    /// that space a band of its height short whether or not it is there (`TextBarKeyboard`), and the bar then rests at
+    /// `windowBottom`, the edge of the window's bottom safe area. All in the window's coordinates.
+    public static func textBarCovers(
+        bar: CGRect?, spaceBottom: CGFloat, windowBottom: CGFloat, keyboard: CGRect?
+    ) -> [CGRect] {
+        guard let bar else { return [] }
+        let bottom = keyboard == nil ? spaceBottom : windowBottom
         let reach: CGFloat = 100_000
         let below = CGRect(x: -reach, y: bottom, width: 2 * reach, height: reach)
         return [bar, below] + (keyboard.map { [$0] } ?? [])

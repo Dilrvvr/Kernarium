@@ -30,8 +30,9 @@ public final class KeyBarSlidePacer {
     public static let margin = Duration.milliseconds(150)
     /// How long after its last key the panel is taken to be up still (Android hides it after 3 seconds).
     public static let panelStays = Duration.seconds(2)
-    /// How much later than due the waiting steps may be sent. Past it (the application was suspended) they are
-    /// dropped: a volume that changes much after the slide would surprise more than one that did not move.
+    /// How much later than due owed steps may be sent, after the wait for Android and between one key and the next.
+    /// Past it (the application was suspended) they are dropped: a volume that changes much after the slide would
+    /// surprise more than one that did not move.
     public static let lateness = Duration.seconds(1)
     /// Between one owed key and the next.
     public static let spacing = Duration.milliseconds(10)
@@ -110,26 +111,30 @@ public final class KeyBarSlidePacer {
         press = nil
     }
 
+    /// Whether what is owed has become too old to send: the wait for Android to take keys, or else the gap after the
+    /// last key, ran `lateness` past its due time.
     private var isLate: Bool {
-        guard let waitingSince else { return false }
-        return now() - waitingSince > timeout + Self.margin + Self.lateness
+        guard let since = waitingSince ?? lastKey else { return false }
+        let due = waitingSince == nil ? Self.spacing : timeout + Self.margin
+        return now() - since > due + Self.lateness
     }
 
     /// While something plays Android drops no key: nothing is waited for, and the panel needs no keys of its own.
     /// Steps that still waited go with these.
     private func sendAtOnce(_ steps: Int, from start: CGPoint) {
         touch = start
-        if waitingSince != nil {
+        if waiting == nil {
+            for _ in 0..<abs(steps) { key(up: steps > 0) }
+        } else if waitingSince == nil, !isLate {
+            // Owed keys are going one by one: these follow them.
+            owed += steps
+        } else {
+            // What waited for Android goes now, with these; what is too old stays behind.
             owed = (isLate ? 0 : owed) + steps
             waiting?.cancel()
             waiting = nil
             waitingSince = nil
             sendOwed()
-        } else if waiting != nil {
-            // Owed keys are going one by one: these follow them.
-            owed += steps
-        } else {
-            for _ in 0..<abs(steps) { key(up: steps > 0) }
         }
     }
 
@@ -178,6 +183,7 @@ public final class KeyBarSlidePacer {
         while owed != 0 {
             do { try await sleep(Self.spacing) } catch { return }
             guard !Task.isCancelled else { return }
+            if isLate { owed = 0 }
             sendNext()
         }
         waiting = nil
