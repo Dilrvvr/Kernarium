@@ -1224,12 +1224,11 @@ endif()
 # starts for it): a probe application with a visible WebView, in a 32-bit and a 64-bit build, shows many
 # decoded images and goes quiet, the host trims its memory (`am send-trim-memory ... RUNNING_CRITICAL`)
 # and the browser purges the discardable segments the renderer shares with it. The renderer of each
-# application must live on. The accepted release (r39) keeps the WebView provider's 64-bit ABI primary,
-# so a 32-bit application's browser pairs with a 64-bit renderer, which dies: the test fails on that
-# release by design and passes on one built with the fix. No workflow sets the variable; name a release
-# built with the fix to run it, and set it where the other guest runners are set once such a release is
-# accepted. It boots Android with the macOS launcher, and the probe's native code is built with the
-# host's clang++ and ld.lld (PATH).
+# application must live on. The image keeps the WebView provider's 64-bit ABI primary and starts a
+# 32-bit application's renderer as a 32-bit process (p0007); a release that pairs a 32-bit browser with
+# a 64-bit renderer fails the test by design. No workflow sets the variable; name a release to run it,
+# and set it where the other guest runners are set. It boots Android with the macOS launcher, and the
+# probe's native code is built with the host's clang++ and ld.lld (PATH).
 set(UML_ANDROID_WEBVIEW_RENDERER_RELEASE
     ""
     CACHE PATH

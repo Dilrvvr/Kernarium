@@ -5,8 +5,9 @@
 Chromium hands the images its renderer decodes to the browser process through discardable shared-memory segments.
 The first eight bytes of a segment are its lock word: a lock bit and the time of last use. The browser purges a segment
 that is unlocked when the system trims its memory; whoever reads the word next takes a zero word for a purged segment.
-The browser of a 32-bit application is a 32-bit process, and the image keeps the WebView provider's 64-bit ABI primary
-(ro.config.ignore_use32bitabi), so its renderer is a 64-bit process. This runner shows what that pairing does:
+The browser of a 32-bit application is a 32-bit process. The image keeps the WebView provider's 64-bit ABI primary
+(ro.config.ignore_use32bitabi) and starts the renderer of a 32-bit application as a 32-bit process (p0007); a 64-bit
+renderer beside a 32-bit browser dies at the purge. This runner shows what the pairing the image starts does:
 
 - the probe application (webview_renderer_apk.py) shows batches of decoded images in a visible WebView, goes quiet so
   that every image is released, and starts again; one `am send-trim-memory ... RUNNING_CRITICAL` from the host, in the
@@ -25,8 +26,8 @@ lock word of the segments it purged. A case fails when no out-of-process rendere
 descends from the zygote of another bitness than its application's (a 32-bit application's from `zygote`, a 64-bit
 one's from `zygote64`), as well as when the renderer dies; the rest of the report is notes.
 
-The fix is not in the accepted release (r39), so the test fails on it by design: it is registered when
-UML_ANDROID_WEBVIEW_RENDERER_RELEASE names a release, which no workflow sets.
+It is registered when UML_ANDROID_WEBVIEW_RENDERER_RELEASE names a release, which no workflow sets; a release that
+starts a 32-bit application's renderer as a 64-bit process fails it by design.
 
 Every wait has a deadline. The guest's launcher is stopped through its own process on any exit, and the guest is
 reached through the shared adb server, always named with `-s`. The probe's native library needs `--clang` and `--lld`
