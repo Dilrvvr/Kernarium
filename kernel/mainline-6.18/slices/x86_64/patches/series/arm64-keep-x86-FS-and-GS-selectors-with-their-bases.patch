@@ -28,18 +28,19 @@ And in the tracer's register requests:
 - writes go register by register, so those before a refused one keep
   their values, and a 32-bit tracer's write of one register leaves the
   other registers of a 64-bit tracee whole;
-- the i386 view has the NT_386_TLS regset.
+- the i386 view has the NT_386_TLS regset, which a core dump holds only
+  when an entry is set.
 
 Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
 ---
- arch/arm64/um/ldt.c             |  99 ++++++++++---
- arch/arm64/um/ptrace.c          | 243 +++++++++++++++++++++++++-------
+ arch/arm64/um/ldt.c             |  99 ++++++++++--
+ arch/arm64/um/ptrace.c          | 260 ++++++++++++++++++++++++++------
  arch/arm64/um/signal.c          |  19 ++-
  arch/arm64/um/tls.c             |  10 +-
  arch/arm64/um/x86_32.h          |  51 +++++++
  arch/arm64/um/x86_32_syscalls.c |  54 +++++--
  arch/arm64/um/x86_64_syscalls.c |  12 +-
- 7 files changed, 400 insertions(+), 88 deletions(-)
+ 7 files changed, 417 insertions(+), 88 deletions(-)
 
 diff --git a/arch/arm64/um/ldt.c b/arch/arm64/um/ldt.c
 index 258d800eb22e428d8d7e99f7481d9a455b2cbce6..f36d89cd2f76c7ba5f4d77829e40f5581571e3bf 100644
@@ -160,7 +161,7 @@ index 258d800eb22e428d8d7e99f7481d9a455b2cbce6..f36d89cd2f76c7ba5f4d77829e40f558
  
  unsigned long current_x86_ldt(void)
 diff --git a/arch/arm64/um/ptrace.c b/arch/arm64/um/ptrace.c
-index b5928e08d6271161496d9163b97032d115abc5d9..a14dd2918d458c1759d8dba362c7917e50b63119 100644
+index b5928e08d6271161496d9163b97032d115abc5d9..694092ba7a20935d107e5fa6fce25f44ec8e6083 100644
 --- a/arch/arm64/um/ptrace.c
 +++ b/arch/arm64/um/ptrace.c
 @@ -9,6 +9,7 @@
@@ -417,7 +418,7 @@ index b5928e08d6271161496d9163b97032d115abc5d9..a14dd2918d458c1759d8dba362c7917e
  	return error;
  }
  
-@@ -500,6 +600,46 @@ static int fpregs_set(struct task_struct *target,
+@@ -500,6 +600,61 @@ static int fpregs_set(struct task_struct *target,
  				     UML_X86_64_XFEATURES);
  }
  
@@ -432,6 +433,21 @@ index b5928e08d6271161496d9163b97032d115abc5d9..a14dd2918d458c1759d8dba362c7917e
 +		membuf_write(&to, &info, sizeof(info));
 +	}
 +	return 0;
++}
++
++/* As x86 Linux's regset_tls_active(): the highest entry set, plus one, so
++ * that a core dump of a task without entries has no note.
++ */
++static int tls_active(struct task_struct *target,
++		      const struct user_regset *regset)
++{
++	const struct uml_pt_regs *guest = &target->thread.regs.regs;
++	int slots = UML_X86_32_TLS_ENTRIES;
++
++	while (slots && !guest->compat_tls[slots - 1][0] &&
++	       !guest->compat_tls[slots - 1][1])
++		slots--;
++	return slots;
 +}
 +
 +/* As x86 Linux's regset_tls_set(): all entries are checked before any is
@@ -464,22 +480,24 @@ index b5928e08d6271161496d9163b97032d115abc5d9..a14dd2918d458c1759d8dba362c7917e
  static int xstate_get(struct task_struct *target,
  		      const struct user_regset *regset, struct membuf to)
  {
-@@ -606,6 +746,14 @@ static const struct user_regset uml_x86_32_regsets[] = {
+@@ -606,6 +761,16 @@ static const struct user_regset uml_x86_32_regsets[] = {
  		.regset_get = fpregs_get,
  		.set = fpregs_set,
  	},
 +	[REGSET_TLS] = {
 +		USER_REGSET_NOTE_TYPE(386_TLS),
 +		.n = UML_X86_32_TLS_ENTRIES,
++		.bias = UML_X86_32_TLS_MIN,
 +		.size = sizeof(struct uml_x86_32_user_desc),
 +		.align = sizeof(struct uml_x86_32_user_desc),
++		.active = tls_active,
 +		.regset_get = tls_get,
 +		.set = tls_set,
 +	},
  };
  
  static const struct user_regset_view uml_x86_32_view = {
-@@ -652,19 +800,14 @@ static int peek_user32(struct task_struct *child, compat_ulong_t addr,
+@@ -652,19 +817,14 @@ static int peek_user32(struct task_struct *child, compat_ulong_t addr,
  static int poke_user32(struct task_struct *child, compat_ulong_t addr,
  		       u32 value)
  {
@@ -728,7 +746,7 @@ index bf9d9d8a789afb0e9718d9f6b0482a031147b546..cd8f32fcdbbd79d128726f99593c3a0e
   * their address argument; Linux reads a descriptor's own entry number only
   * when that is -1.
 diff --git a/arch/arm64/um/x86_64_syscalls.c b/arch/arm64/um/x86_64_syscalls.c
-index 0a47c2a37da978937041f41ef2be43f0df6c4576..5727f500f8937012b5a838c9806aff8ec585580c 100644
+index 2e716a9e40f02ccb588adc49d96ae5115d29e08a..13ba22b1b660881c1fc4fc32119ded3f0ba5577c 100644
 --- a/arch/arm64/um/x86_64_syscalls.c
 +++ b/arch/arm64/um/x86_64_syscalls.c
 @@ -20,6 +20,7 @@
@@ -740,8 +758,8 @@ index 0a47c2a37da978937041f41ef2be43f0df6c4576..5727f500f8937012b5a838c9806aff8e
  
  struct uml_x86_64_epoll_event {
 @@ -627,13 +628,16 @@ long uml_x86_64_arch_prctl(struct uml_pt_regs *regs)
- 	unsigned long operation = UPT_SYSCALL_ARG1(regs);
- 	unsigned long address = UPT_SYSCALL_ARG2(regs);
+ 	unsigned long operation = UML_SYSCALL_ARG(regs, UPT_SYSCALL_ARG1(regs));
+ 	unsigned long address = UML_SYSCALL_ARG(regs, UPT_SYSCALL_ARG2(regs));
  
 +	/* A 32-bit caller has only the CPUID operations. */
 +	if (UPT_X86_64_COMPAT_SYSCALL(regs) &&
