@@ -3,10 +3,12 @@
 directory it runs from, its arguments, and the watch over it.
 
 tradefed writes its results and logs below the directory that holds the suite,
-so a campaign runs it from a directory of its own whose `android-cts` links to
-the package's read-only parts (`testcases` through `link_testcases`). Its `adb`
-refuses `kill-server`: the run uses the shared adb server. Its `aapt` and
-`aapt2` are aapt_badging.py.
+in folders it names by the second it started, so each guest of a campaign runs it
+from a directory of its own whose `android-cts` links to the package's read-only
+parts (`testcases` through `link_testcases`). A report is a job's only when it
+lies in that guest's results folder, records the job's own command line and began
+after its tradefed was started (`foreign`). Its `adb` refuses `kill-server`: the
+run uses the shared adb server. Its `aapt` and `aapt2` are aapt_badging.py.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -77,8 +79,18 @@ def link_testcases(source: Path, target: Path) -> None:
                 (own / entry.name).symlink_to(entry)
 
 
-def install_tools(directory: Path, adb: str, cts: Path) -> tuple[Path, Path]:
-    """The campaign's shim and suite directories: (PATH entry, suite root)."""
+class ForeignReport(Exception):
+    """A tradefed log names a report that is not this run's own: the job is a
+    tooling failure and counts none of it. `sigill` holds the guest illegal
+    instructions such reports show."""
+
+    def __init__(self, reasons: str, sigill: list[str]) -> None:
+        super().__init__(reasons)
+        self.sigill = sigill
+
+
+def install_tools(directory: Path, adb: str) -> Path:
+    """The campaign's shim directory, the PATH entry of every guest's tradefed."""
     shim = directory / "shim"
     shim.mkdir(parents=True, exist_ok=True)
     script(
@@ -91,7 +103,12 @@ def install_tools(directory: Path, adb: str, cts: Path) -> tuple[Path, Path]:
     stand_in = f'#!/bin/bash\nexec {shlex.quote(sys.executable)} -I -B {shlex.quote(str(HERE / "aapt_badging.py"))} "$@"\n'
     for name in ("aapt", "aapt2"):
         script(shim / name, stand_in)
-    suite = directory / "cts-root" / "android-cts"
+    return shim
+
+
+def link_suite(root: Path, cts: Path) -> None:
+    """A suite root tradefed can run from: `root`/android-cts links into `cts`."""
+    suite = root / "android-cts"
     suite.mkdir(parents=True, exist_ok=True)
     for part in ("tools", "testcases", "jdk"):
         link = suite / part
@@ -106,16 +123,18 @@ def install_tools(directory: Path, adb: str, cts: Path) -> tuple[Path, Path]:
             link_testcases((cts / part).resolve(), link)
         else:
             link.symlink_to((cts / part).resolve())
-    return shim, directory / "cts-root"
 
 
 def environment(
-    directory: Path, worker: str, shim: Path, suite_root: Path, java_home: Path
+    directory: Path, worker: str, shim: Path, cts: Path, java_home: Path
 ) -> dict[str, str]:
-    home = directory / "tradefed" / worker / "home"
-    temporary = directory / "tradefed" / worker / "tmp"
+    """The environment of one guest's tradefed: a suite root, a home and a
+    temporary directory no other guest of the campaign uses."""
+    own = directory / "tradefed" / worker
+    home, temporary, suite_root = own / "home", own / "tmp", own / "cts-root"
     home.mkdir(parents=True, exist_ok=True)
     temporary.mkdir(parents=True, exist_ok=True)
+    link_suite(suite_root, cts)
     return {
         "PATH": f"{java_home}/bin:{shim}:/usr/bin:/bin:/usr/sbin:/sbin",
         "JAVA_HOME": str(java_home),
@@ -208,13 +227,17 @@ def arguments(job: cts_plan.Job, serial: str, media: Path | None) -> list[str]:
     ]
 
 
+def invocation(job: cts_plan.Job, serial: str, media: Path | None) -> list[str]:
+    """What follows `run commandAndExit`; a report records it as its command line."""
+    return ["cts", *arguments(job, serial, media)]
+
+
 def command(cts: Path, job: cts_plan.Job, serial: str, media: Path | None) -> list[str]:
     return [
         str(cts / "tools" / "cts-tradefed"),
         "run",
         "commandAndExit",
-        "cts",
-        *arguments(job, serial, media),
+        *invocation(job, serial, media),
     ]
 
 
@@ -261,17 +284,44 @@ def reports(log: str) -> list[Path]:
     return list(dict.fromkeys(Path(match).resolve() for match in REPORT.findall(log)))
 
 
-def collect(log_path: Path, attempt: Path) -> list[dict[str, Any]]:
+def foreign(folder: Path, report: Path, results: Path, line: Sequence[str], since: float) -> str:
+    """Why `report`, taken from `folder`, is not the one written below `results`
+    by the tradefed started at `since` with `line`, or ""."""
+    if folder.parent != results.resolve():
+        return "it is not in this guest's results folder"
+    told = cts_results.report_attributes(report)
+    # tradefed quotes a word that holds a space; the words themselves must agree.
+    if told.get("command_line_args", "").replace('"', "") != " ".join(line).replace('"', ""):
+        return "it records another command line"
+    start = told.get("start", "")
+    if not start.isdigit() or int(start) < int(1000 * since):
+        return "it did not begin in this run"
+    return ""
+
+
+def collect(
+    log_path: Path, attempt: Path, *, results: Path, line: Sequence[str], since: float
+) -> list[dict[str, Any]]:
     """The modules of every report the run wrote, their XML copied into the
-    attempt's directory."""
+    attempt's directory. ForeignReport when the log names a report that is not
+    this run's."""
     modules: list[dict[str, Any]] = []
+    reasons: list[str] = []
+    sigill: list[str] = []
     for number, directory in enumerate(reports(log_path.read_text(errors="replace")), 1):
         source = directory / "test_result.xml"
         if not source.is_file():
             continue
         copy = attempt / f"test_result-{number}.xml"
         shutil.copyfile(source, copy)
-        modules += cts_results.parse_report(copy)
+        found = cts_results.parse_report(copy)
+        if why := foreign(directory, copy, results, line, since):
+            reasons.append(f"report {directory.name}: {why}")
+            sigill += [f"{m['module']} {text}" for m in found for text in m["sigill"]]
+        else:
+            modules += found
+    if reasons:
+        raise ForeignReport("; ".join(reasons), sigill)
     return modules
 
 

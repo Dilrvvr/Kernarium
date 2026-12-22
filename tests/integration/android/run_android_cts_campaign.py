@@ -491,6 +491,9 @@ class Worker(threading.Thread):
             guest.collect_crashes(crashes)
             guest.stop()
 
+        # Guest illegal instructions of a report that is not this run's.
+        strays: list[str] = []
+        launched = time.time()
         try:
             status = cts_tradefed.run(
                 job,
@@ -507,14 +510,24 @@ class Worker(threading.Thread):
                 ready=guest.usable,
             )
             status = self.ended(guest, status)
-            modules = cts_tradefed.collect(directory / "tradefed.log", directory)
+            modules = cts_tradefed.collect(
+                directory / "tradefed.log",
+                directory,
+                results=pathlib.Path(self.environment["CTS_ROOT"]) / "android-cts/results",
+                line=cts_tradefed.invocation(job, guest.serial, self.options.media),
+                since=launched,
+            )
+        except cts_tradefed.ForeignReport as error:
+            # The reason names report folders and nothing of the device.
+            status, modules, strays = "runner-error", [], error.sigill
+            self.campaign.note(f"{self.name}: {job['id']}: {error}")
         except (OSError, ValueError, SyntaxError) as error:
             status, modules = "runner-error", []
             self.campaign.note(f"{self.name}: {job['id']}: {self.describe(error)}")
         if guest.alive():
             guest.collect_crashes(crashes)
         (directory / "console.log").write_text(guest.scan_console())
-        sigill = list(guest.sigill)
+        sigill = list(guest.sigill) + strays
         log = directory / "tradefed.log"
         if log.is_file():
             sigill += cts_results.illegal_instructions(log.read_text(errors="replace"))
@@ -1134,7 +1147,7 @@ def run_campaign(
     if missing:
         raise CampaignError(f"missing local media below --media: {', '.join(missing)}")
     adb = str(boot_android.resolve_executable(options.adb, sdk_fallback=True))
-    tools = cts_tradefed.install_tools(campaign.directory, adb, options.cts)
+    tools = (cts_tradefed.install_tools(campaign.directory, adb), options.cts)
 
     def interrupt(signum: int, _frame: object) -> None:
         campaign.stop.set()

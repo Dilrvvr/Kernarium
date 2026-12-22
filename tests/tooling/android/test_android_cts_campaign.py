@@ -443,10 +443,7 @@ class Tradefed(unittest.TestCase):
     def test_the_private_adb_refuses_kill_server(self):
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
-            shim, suite = cts_tradefed.install_tools(root, "/bin/echo", root)
-            self.assertEqual(suite, root / "cts-root")
-            import subprocess
-
+            shim = cts_tradefed.install_tools(root, "/bin/echo")
             refused = subprocess.run(
                 [shim / "adb", "kill-server"], capture_output=True, text=True, timeout=30
             )
@@ -506,6 +503,13 @@ class Testcases(unittest.TestCase):
         testcases = suite / "android-cts/testcases"
         return sorted(str(pathlib.Path(path).relative_to(testcases)) for path in listing)
 
+    def linked_suite(self):
+        """The suite root of one guest's environment."""
+        environment = cts_tradefed.environment(
+            self.root / "run", "w1", self.root / "shim", self.package, self.root
+        )
+        return pathlib.Path(environment["CTS_ROOT"])
+
     def files(self, directory):
         """Every file below a directory, links followed, as tradefed looks."""
         return {
@@ -515,7 +519,7 @@ class Testcases(unittest.TestCase):
         }
 
     def test_the_script_finds_every_testcase_jar(self):
-        _, suite = cts_tradefed.install_tools(self.root / "run", "adb", self.package)
+        suite = self.linked_suite()
         self.assertEqual(self.found(suite), sorted(self.JARS))
         files = self.files(suite / "android-cts/testcases")
         self.assertEqual(sorted(files), sorted((*self.JARS, *self.OTHERS)))
@@ -530,11 +534,11 @@ class Testcases(unittest.TestCase):
         self.assertEqual(self.found(linked), [])
 
     def test_a_resumed_folder_is_linked_again_and_the_package_is_kept(self):
-        suite = self.root / "run/cts-root/android-cts"
+        suite = self.root / "run/tradefed/w1/cts-root/android-cts"
         suite.mkdir(parents=True)
         (suite / "testcases").symlink_to(self.package / "testcases")
         for _ in range(2):
-            cts_tradefed.install_tools(self.root / "run", "adb", self.package)
+            self.assertEqual(self.linked_suite(), suite.parent)
             self.assertEqual(self.found(suite.parent), sorted(self.JARS))
         self.assertEqual(
             sorted(self.files(self.package / "testcases")), sorted((*self.JARS, *self.OTHERS))
@@ -1264,6 +1268,48 @@ class Resume(unittest.TestCase):
                     runner.parse_arguments(bad)
 
 
+# What the stand-in tradefed runs for a report: a folder named by the second below
+# CTS_ROOT and, as tradefed records them, when the run started and its command
+# line. Files beside it change one thing each; with `meet` N it holds its line
+# back until N runs have written.
+REPORT_WRITER = """
+import os, pathlib, sys, time
+from xml.sax.saxutils import quoteattr
+
+state = pathlib.Path(__file__).resolve().parent
+
+
+def told(name, otherwise):
+    path = state / name
+    return path.read_text() if path.is_file() else otherwise
+
+
+words = sys.argv[3:]  # after `run commandAndExit`
+line = told("line", " ".join(f'"{word}"' if " " in word else word for word in words))
+start = told("start", str(int(time.time() * 1000)))
+asked = [
+    value.split()[0]
+    for flag, value in zip(words, words[1:])
+    if flag in ("--module", "--include-filter")
+]
+report = told(f"report-{asked[0]}.xml", told("report.xml", ""))
+report = report.replace(
+    "<Result>", f"<Result start={quoteattr(start)} command_line_args={quoteattr(line)}>"
+)
+root = pathlib.Path(told("root", os.environ["CTS_ROOT"]))
+folder = root / "android-cts/results" / told("stamp", time.strftime("%Y.%m.%d_%H.%M.%S"))
+folder.mkdir(parents=True, exist_ok=True)
+(folder / "test_result.xml").write_text(report)
+meet = int(told("meet", "0"))
+if meet:
+    (state / f"wrote-{os.getpid()}").write_text("")
+    deadline = time.monotonic() + 10
+    while len(list(state.glob("wrote-*"))) < meet and time.monotonic() < deadline:
+        time.sleep(0.02)
+print(f"Viewable report: {folder}/test_result.html")
+"""
+
+
 def free_port():
     """A free port the harness accepts for a guest (below 65000)."""
     while True:
@@ -1323,15 +1369,14 @@ if [ -f {state}/ends-with-guest ] && [ -f {state}/hang ]; then
   [ -f {state}/poweroff ] || [ -f {state}/app-gone ] || exit 7
   rm -f {state}/hang
 fi
-mkdir -p results
 if [ -f {state}/report.xml ]; then
-  cp {state}/report.xml results/test_result.xml
-  echo "Viewable report: $PWD/results/test_result.html"
+  {shlex.quote(sys.executable)} -I -B {state}/report.py "$@" || exit 9
 fi
 [ -f {state}/hang ] && sleep 30
 if [ -f {state}/status ]; then exit "$(cat {state}/status)"; fi
 exit 0""",
         )
+        self.write("report.py", REPORT_WRITER)
         self.write("boot.log", "Guest provisioned.\n")
         self.write("report.xml", xml_report(xml_module("M", [("c#a", "pass")])))
         self.patch(cts_guest, "memory_pressure", lambda: 1)
@@ -1405,7 +1450,7 @@ class Host(StandIns):
         options = types.SimpleNamespace(
             cts=self.state / "cts", media=None, java_home=self.state, session_minutes=60
         )
-        tools = (self.state / "shim", self.state / "suite")
+        tools = (self.state / "shim", self.state / "cts")
         worker = runner.Worker(campaign, 1, self.spec, options, tools)
         self.addCleanup(worker.stop_guest)
         return worker
@@ -1444,6 +1489,63 @@ class Host(StandIns):
         self.assertTrue(found["modules"][0]["done"])
         # The dropbox only grows: it is kept only when it shows something.
         self.assertEqual(list(self.state.rglob("dropbox.txt")), [])
+
+    def test_two_guests_that_start_in_one_second_keep_their_own_reports(self):
+        self.write("stamp", "2026.01.02_03.04.05")
+        self.write("meet", "2")
+        for name in ("M", "N"):
+            self.write(f"report-{name}.xml", xml_report(xml_module(name, [("c#a", "pass")])))
+        # N's line holds a word with a space, which tradefed quotes.
+        modules = (module("M"), module("N", memory="8G", reason="why", filters=("c#a",)))
+        first = self.worker(modules)
+        second = runner.Worker(
+            first.campaign,
+            2,
+            self.spec,
+            first.options,
+            (self.state / "shim", self.state / "cts"),
+        )
+        self.addCleanup(second.stop_guest)
+        for worker in (first, second):
+            worker.start()
+        for worker in (first, second):
+            worker.join(60)
+            self.assertFalse(worker.is_alive())
+        found = {}
+        for job in first.campaign.jobs:
+            entry = first.campaign.results[job["id"]]
+            found[job["units"][0]["module"]] = (
+                [attempt["status"] for attempt in entry["attempts"]],
+                [each["module"] for each in entry["final"]["modules"]],
+            )
+        self.assertEqual(found, {"M": (["ok"], ["M"]), "N": (["ok"], ["N"])})
+        self.assertNotEqual(first.environment["CTS_ROOT"], second.environment["CTS_ROOT"])
+
+    def test_a_report_that_is_not_the_run_s_own_is_a_tooling_failure(self):
+        cases = (
+            ("line", "cts --module Other -s 127.0.0.1:1", "another command line"),
+            ("start", "1000", "did not begin in this run"),
+            ("root", str(self.state / "shared"), "not in this guest's results folder"),
+        )
+        for name, value, why in cases:
+            with self.subTest(name):
+                self.write(name, value)
+                worker = self.worker()
+                found = worker.attempt(worker.campaign.claim())
+                (self.state / name).unlink()
+                worker.stop_guest()
+                self.assertEqual((found["status"], found["modules"]), ("runner-error", []))
+                self.assertIn(why, (worker.campaign.directory / "campaign.log").read_text())
+
+    def test_an_illegal_instruction_in_another_run_s_report_is_kept(self):
+        self.write("line", "cts --module Other")
+        self.write(
+            "report.xml",
+            xml_report(xml_module("M", [("c#a", "fail", "Fatal signal 4 (SIGILL)", "")])),
+        )
+        found = self.attempt()
+        self.assertEqual(found["status"], "runner-error")
+        self.assertTrue(found["sigill"])
 
     def test_a_tradefed_that_ends_with_an_error_finishes_nothing(self):
         self.write("status", "1")
@@ -1880,7 +1982,7 @@ exit 0""",
             cts=self.state / "cts", media=None, java_home=self.state, session_minutes=60
         )
         worker = runner.DeviceWorker(
-            campaign, self.spec, options, (self.state / "shim", self.state / "suite"), self.device
+            campaign, self.spec, options, (self.state / "shim", self.state / "cts"), self.device
         )
         self.addCleanup(worker.stop_guest)
         return worker

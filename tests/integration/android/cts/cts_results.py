@@ -34,6 +34,15 @@ def illegal_instructions(text: str) -> list[str]:
     return [line.strip()[:300] for line in text.splitlines() if SIGILL.search(line)]
 
 
+def report_attributes(path: Path) -> dict[str, str]:
+    """The attributes of a report's root, among them when tradefed started the
+    run (`start`, in ms) and its command line (`command_line_args`)."""
+    with open(path, "rb") as file:
+        for _, element in xml.etree.ElementTree.iterparse(file, events=("start",)):
+            return dict(element.attrib)
+    return {}
+
+
 def parse_report(path: Path) -> list[dict[str, Any]]:
     """The modules of a tradefed test_result.xml: name (with its parameter),
     ABI, whether it finished and, if not, why, the number of tests it announced,

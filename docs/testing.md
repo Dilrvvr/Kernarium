@@ -637,6 +637,10 @@ test device. A release is qualified with every row of the list except the
 `unverified` ones, which have never run to a verdict.
 
 - The release boots with its ahead-of-time component, as a product runs it.
+- Each guest runs tradefed below a folder of its own. A report counts only when
+  it lies there, records the job's own command line and began after the job's
+  tradefed was started; otherwise the attempt is a tooling error that counts
+  nothing but a guest `SIGILL`.
 - A module runs only in its place. `--place device:camera` runs the device rows
   on one connected test device, a fresh test guest at a time on the installed
   Andarium build, under the device lease and at thermal state nominal, which
