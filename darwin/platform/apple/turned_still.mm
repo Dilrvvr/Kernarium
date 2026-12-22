@@ -184,6 +184,18 @@ TurnedStill turnedStillOf(CVPixelBufferRef photo, std::uint32_t jpegQuality, std
     return encodedStillOf(photo, how);
 }
 
+bool putStillPicture(const Nv12Source& source, const Nv12Target& target, bool turnHalf, bool bt709)
+{
+    if (turnHalf && target.width == source.width && target.height == source.height) {
+        turnPlaneHalf(source.luma, source.lumaStride, target.luma, target.lumaStride, source.width, source.height, false);
+        turnPlaneHalf(source.chroma, source.chromaStride, target.chroma, target.chromaStride, source.width / 2, source.height / 2, true);
+    } else if (!makeAcceleratedNv12Transformer()->transform(source, {0, 0, source.width, source.height}, turnHalf ? 180 : 0, target)) {
+        return false;
+    }
+    if (bt709) convertNv12Bt709ToBt601(target);
+    return true;
+}
+
 TurnedStill encodedStillOf(CVPixelBufferRef photo, const StillEncoding& how)
 {
     TurnedStill result;
@@ -254,13 +266,7 @@ TurnedStill encodedStillOf(CVPixelBufferRef photo, const StillEncoding& how)
                                  CVPixelBufferGetBytesPerRowOfPlane(photo, 1), std::uint32_t(width), std::uint32_t(height), nullptr};
         const Nv12Target target {luma.data(), frame->stride(0), chroma.data(), frame->stride(1), std::uint32_t(outWidth),
                                  std::uint32_t(outHeight)};
-        if (how.turnHalf && outWidth == width && outHeight == height) {
-            turnPlaneHalf(source.luma, source.lumaStride, target.luma, target.lumaStride, source.width, source.height, false);
-            turnPlaneHalf(source.chroma, source.chromaStride, target.chroma, target.chromaStride, source.width / 2, source.height / 2, true);
-        } else if (!makeAcceleratedNv12Transformer()->transform(source, {0, 0, source.width, source.height}, how.turnHalf ? 180 : 0, target)) {
-            return fail(TurnedStillFailure::notScaled);
-        }
-        if (matrix.bt709) convertNv12Bt709ToBt601(target);
+        if (!putStillPicture(source, target, how.turnHalf, matrix.bt709)) return fail(TurnedStillFailure::notScaled);
     }
     encoder->submit(std::move(frame), 0, true);
     encoder->drain();

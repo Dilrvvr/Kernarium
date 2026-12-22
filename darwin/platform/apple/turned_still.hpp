@@ -8,6 +8,8 @@
 // quality. An sRGB file carries no colour profile, as the platform's own files carried none (a reader takes sRGB), so a
 // photo is delivered only while its colours are verified; Display P3 ones carry the profile.
 
+#include "nv12_transform.hpp"
+
 #include <CoreVideo/CoreVideo.h>
 
 #include <cstdint>
@@ -66,6 +68,10 @@ struct StillEncoding {
     bool displayP3 {};           // Display P3 pixels are delivered, with the profile in the file
     bool convertBt709 {};        // BT.709 samples are converted to BT.601, which the file states
 };
+
+// The samples of a photo put into the picture that is encoded: turned half around where `turnHalf`, scaled where the
+// sizes differ, and converted from BT.709 to BT.601 where `bt709`. False where they could not be scaled.
+[[nodiscard]] bool putStillPicture(const Nv12Source& source, const Nv12Target& target, bool turnHalf, bool bt709);
 
 // Encodes `photo` (full-range 4:2:0 in two planes, even sides, each plane no smaller than those sides) as `how` says,
 // under the rules of turnedStillOf but for what `how` adds. A stabilized capture's photo is scaled by vImage straight

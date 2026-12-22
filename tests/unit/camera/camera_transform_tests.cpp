@@ -227,6 +227,25 @@ void bt709BecomesBt601()
                 require(near(picture.chroma[std::size_t(y) * picture.width + x * 2 + 1], 128 + (red - wantedLuma) / 1.402), "Cr");
             }
     }
+    // Rows that are longer than the picture, as the encoder's frame has them: each row is found by its stride, and what
+    // lies past it is not touched.
+    constexpr std::uint32_t width = 8, height = 6, stride = width + 64;
+    Picture close(width, height);
+    for (std::size_t index = 0; index < close.luma.size(); ++index) close.luma[index] = std::uint8_t(40 + index * 3);
+    for (std::size_t index = 0; index < close.chroma.size(); ++index) close.chroma[index] = std::uint8_t(index % 2 == 0 ? 90 : 200);
+    std::vector<std::uint8_t> luma(std::size_t(stride) * height, 7), chroma(std::size_t(stride) * height / 2, 7);
+    for (std::uint32_t y = 0; y < height; ++y)
+        std::copy_n(close.luma.begin() + std::ptrdiff_t(y * width), width, luma.begin() + std::ptrdiff_t(y * stride));
+    for (std::uint32_t y = 0; y < height / 2; ++y)
+        std::copy_n(close.chroma.begin() + std::ptrdiff_t(y * width), width, chroma.begin() + std::ptrdiff_t(y * stride));
+    convertNv12Bt709ToBt601(close.target());
+    convertNv12Bt709ToBt601({luma.data(), stride, chroma.data(), stride, width, height});
+    for (std::uint32_t y = 0; y < height; ++y)
+        for (std::uint32_t x = 0; x < stride; ++x)
+            require(luma[std::size_t(y) * stride + x] == (x < width ? close.luma[std::size_t(y) * width + x] : 7), "a padded luma row");
+    for (std::uint32_t y = 0; y < height / 2; ++y)
+        for (std::uint32_t x = 0; x < stride; ++x)
+            require(chroma[std::size_t(y) * stride + x] == (x < width ? close.chroma[std::size_t(y) * width + x] : 7), "a padded chroma row");
     Picture grey(4, 4);
     for (std::size_t index = 0; index < grey.luma.size(); ++index) grey.luma[index] = std::uint8_t(index * 17);
     for (auto& v : grey.chroma) v = 128;

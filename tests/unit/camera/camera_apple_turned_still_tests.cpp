@@ -492,9 +492,6 @@ void aCroppedPhotoIsScaledToTheSizeAsked()
     const auto kept = encodedStillOf(full.get(), scaledTo(1832, 1374));
     require(kept.failure == TurnedStillFailure::none, "the whole photo is encoded");
     requireScene(kept.jpeg, 1832, 1374, false);
-
-    require(encodedStillOf(photo.get(), scaledTo(4031, 3024)).failure == TurnedStillFailure::unsupportedFormat, "an odd size is not made");
-    require(encodedStillOf(photo.get(), scaledTo(4032, 3023)).failure == TurnedStillFailure::unsupportedFormat, "nor an odd height");
 }
 
 // A photo in Display P3, which a back camera's capture is, keeps it: the file carries the profile.
@@ -581,9 +578,14 @@ void aBt709PhotoKeepsItsColours()
             "the colour is the one the photo states");
 }
 
-// A photo whose planes hold less than its sides is refused before an encoder is asked for: none of it needs the hardware.
-void aPhotoWithShortPlanesIsRefused()
+// A photo that asks for a picture of an odd size, or whose planes hold less than its sides, is refused before an encoder
+// is asked for: none of it needs the hardware.
+void aPictureThatCannotBeReadOrMadeIsRefused()
 {
+    const auto photo = photoOf(kWidth, kHeight, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, {});
+    require(encodedStillOf(photo.get(), scaledTo(kWidth - 1, kHeight)).failure == TurnedStillFailure::unsupportedFormat, "an odd size is not made");
+    require(encodedStillOf(photo.get(), scaledTo(kWidth, kHeight - 1)).failure == TurnedStillFailure::unsupportedFormat, "nor an odd height");
+
     std::vector<std::uint8_t> luma(kWidth * kHeight, 128), chroma(kWidth * kHeight / 2, 128);
     const auto handMade = [&](std::size_t lumaRows, std::size_t lumaStride, std::size_t chromaRows, std::size_t chromaStride) {
         void* planes[] = {luma.data(), chroma.data()};
@@ -610,12 +612,34 @@ void aPhotoWithShortPlanesIsRefused()
     require(turnedStillOf(whole.get(), 90, 0, true).failure != TurnedStillFailure::unsupportedFormat, "whole planes are taken");
 }
 
+// A BT.709 photo's samples are converted where the file, which states BT.601, is made of them: as they are, turned and
+// scaled. BT.709's Y 128, Cb 90, Cr 200 are RGB 241, 101, 57, which BT.601 writes as 138, 82, 202.
+void aBt709PictureIsPutInBt601()
+{
+    constexpr std::uint32_t width = 16, height = 8;
+    std::vector<std::uint8_t> luma(width * height, 128), chroma;
+    for (std::size_t pair = 0; pair < width / 2 * height / 2; ++pair) chroma.insert(chroma.end(), {90, 200});
+    const Nv12Source source {luma.data(), width, chroma.data(), width, width, height, nullptr};
+    const auto put = [&](std::uint32_t outWidth, std::uint32_t outHeight, bool turnHalf, bool bt709) {
+        std::vector<std::uint8_t> y(std::size_t(outWidth) * outHeight), c(std::size_t(outWidth) * outHeight / 2);
+        require(putStillPicture(source, {y.data(), outWidth, c.data(), outWidth, outWidth, outHeight}, turnHalf, bt709), "the picture is made");
+        const auto near = [](std::uint8_t value, int expected) { return std::abs(int(value) - expected) <= 1; };
+        for (const auto value : y) require(near(value, bt709 ? 138 : 128), "the luma");
+        for (std::size_t pair = 0; pair < c.size(); pair += 2)
+            require(near(c[pair], bt709 ? 82 : 90) && near(c[pair + 1], bt709 ? 202 : 200), "the chroma");
+    };
+    for (const bool turnHalf : {false, true})
+        for (const std::uint32_t scale : {1u, 2u})
+            for (const bool bt709 : {false, true}) put(width * scale, height * scale, turnHalf, bt709);
+}
+
 } // namespace
 
 int main()
 {
     aPhotoThatCannotBeTurnedIsRefused();
-    aPhotoWithShortPlanesIsRefused();
+    aPictureThatCannotBeReadOrMadeIsRefused();
+    aBt709PictureIsPutInBt601();
     const auto hardware = uml::testing::takeVideoHardwareLock();
     const uml::testing::DiscoverySettledAtExit discoverySettled;
     if (!hasHardwareJpeg()) {
