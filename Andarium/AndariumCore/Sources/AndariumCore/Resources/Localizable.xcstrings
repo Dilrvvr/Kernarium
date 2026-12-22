@@ -7652,7 +7652,7 @@
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "У цьому файлі немає програми. Виберіть файл .apk, .apks, .xapk або .apkm."
+            "value" : "У файлі немає програми. Виберіть .apk, .apks, .xapk або .apkm."
           }
         },
         "vi" : {
@@ -7828,7 +7828,7 @@
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Цей пакет призначений лише для публікації. Виберіть файл .apk, .apks, .xapk або .apkm."
+            "value" : "Пакет лише для публікації. Виберіть .apk, .apks, .xapk або .apkm."
           }
         },
         "vi" : {
@@ -8357,7 +8357,7 @@
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Це не програма. Виберіть файл із розширенням .apk, .apks, .xapk або .apkm."
+            "value" : "Це не програма. Виберіть файл .apk, .apks, .xapk або .apkm."
           }
         },
         "vi" : {

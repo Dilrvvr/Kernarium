@@ -30652,7 +30652,7 @@
         "vi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Màn hình chính"
+            "value" : "Trang chủ"
           }
         },
         "zh-Hans" : {
@@ -38191,7 +38191,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Neue virtuelle Maschine"
+            "value" : "Neue VM"
           }
         },
         "es" : {
@@ -38203,7 +38203,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Nouvelle machine virtuelle"
+            "value" : "Nouvelle machine"
           }
         },
         "ja" : {
@@ -38221,19 +38221,19 @@
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Nowa maszyna wirtualna"
+            "value" : "Nowa maszyna"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Nova máquina virtual"
+            "value" : "Nova máquina"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Новая виртуальная машина"
+            "value" : "Новая ВМ"
           }
         },
         "tr" : {
@@ -38245,7 +38245,7 @@
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Нова віртуальна машина"
+            "value" : "Нова ВМ"
           }
         },
         "vi" : {
@@ -41586,7 +41586,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Совместимость старых приложений"
+            "value" : "Режим совместимости"
           }
         },
         "tr" : {
@@ -53591,7 +53591,7 @@
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Configurações"
+            "value" : "Ajustes"
           }
         },
         "ru" : {
@@ -53609,7 +53609,7 @@
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Налаштування"
+            "value" : "Параметри"
           }
         },
         "vi" : {
@@ -56291,7 +56291,7 @@
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Бракує деяких частин цієї програми. Виберіть файл .apks, .xapk або .apkm, який містить їх усі."
+            "value" : "Бракує частин програми. Виберіть повний .apks, .xapk або .apkm."
           }
         },
         "vi" : {
