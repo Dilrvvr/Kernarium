@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+import GuestHostCore
+import SwiftUI
 import Testing
 import UIKit
 @testable import Andarium
@@ -143,18 +145,19 @@ struct GuestDisplayAccessibilityTests {
 
     @Test func onlyTheDirectTouchElementKeepsClearOfTheCards() throws {
         let view = display(width: 400, height: 300)
-        var covered = direct()
-        covered.covers = [CGRect(x: 50, y: 20, width: 300, height: 60)]
-        view.applyAccessibility(covered)
+        var covers = [CGRect(x: 50, y: 20, width: 300, height: 60)]
+        view.accessibilityCovers = { covers }
+        view.applyAccessibility(direct())
         let element = try #require(view.accessibilityElements?.first as? UIAccessibilityElement)
         #expect(element.accessibilityFrameInContainerSpace == CGRect(x: 0, y: 80, width: 400, height: 220))
-        covered.covers = []
-        view.applyAccessibility(covered)
+        // The element asks each time its frame is read: the display is told nothing.
+        covers = [CGRect(x: 50, y: 220, width: 300, height: 60)]
+        #expect(element.accessibilityFrameInContainerSpace == CGRect(x: 0, y: 0, width: 400, height: 220))
+        covers = []
         #expect(element.accessibilityFrameInContainerSpace == view.bounds)
         // Asked what is under a finger, the application answers for the plain element itself.
-        covered.covers = [CGRect(x: 50, y: 20, width: 300, height: 60)]
-        covered.directTouch = false
-        view.applyAccessibility(covered)
+        covers = [CGRect(x: 50, y: 20, width: 300, height: 60)]
+        view.applyAccessibility(words)
         let plain = try #require(view.accessibilityElements?.first as? UIAccessibilityElement)
         #expect(plain.accessibilityFrameInContainerSpace == view.bounds)
     }
@@ -171,7 +174,8 @@ struct GuestDisplayAccessibilityTests {
         defer { window.isHidden = true }
         var covered = words
         covered.directTouch = readerOn
-        covered.covers = [CGRect(x: 50, y: 80, width: 300, height: 60)]
+        var covers = [CGRect(x: 50, y: 80, width: 300, height: 60)]
+        view.accessibilityCovers = { covers }
         view.applyAccessibility(covered)
         let element = try #require(view.accessibilityElements?.first as? UIAccessibilityElement)
         func found(_ x: CGFloat, _ y: CGFloat) -> AnyObject? {
@@ -179,8 +183,7 @@ struct GuestDisplayAccessibilityTests {
         }
         #expect(found(200, 81) == nil && found(200, 139) == nil, "the display is found on the card")
         #expect(found(200, 78) === element && found(200, 142) === element, "the display is not found beside the card")
-        covered.covers = []
-        view.applyAccessibility(covered)
+        covers = []
         #expect(found(200, 100) === element, "the display is not found where the card was")
     }
 
@@ -188,16 +191,15 @@ struct GuestDisplayAccessibilityTests {
     /// on one edge leave the rest, and a screen or sheet over all of it leaves nothing.
     @Test func everyCoverKeepsTheElementOut() throws {
         let view = display(width: 400, height: 300)
-        var covered = direct()
-        covered.covers = [
+        var covers = [
             CGRect(x: 50, y: 20, width: 300, height: 60), CGRect(x: 0, y: 240, width: 400, height: 60),
             CGRect(x: 364, y: 90, width: 36, height: 124),
         ]
-        view.applyAccessibility(covered)
+        view.accessibilityCovers = { covers }
+        view.applyAccessibility(direct())
         let element = try #require(view.accessibilityElements?.first as? UIAccessibilityElement)
         #expect(element.accessibilityFrameInContainerSpace == CGRect(x: 0, y: 80, width: 364, height: 160))
-        covered.covers = [CGRect(x: -1000, y: -1000, width: 3000, height: 3000)]
-        view.applyAccessibility(covered)
+        covers = [CGRect(x: -1000, y: -1000, width: 3000, height: 3000)]
         let nothing = element.accessibilityFrameInContainerSpace
         #expect(nothing.width * nothing.height == 0, "a sheet leaves \(nothing)")
     }
@@ -213,6 +215,49 @@ struct GuestDisplayAccessibilityTests {
             (.zero, area),
         ]
         for (cards, part) in sides { #expect(GuestMetalView.largestPart(of: area, beside: cards) == part, "\(cards)") }
+    }
+
+    // MARK: The layout
+
+    /// A display in a window reports a layout as its size or scale changes, and none where only its words for
+    /// VoiceOver do. Without words, as before a run and in Kernarium, every update reports: a start may wait for it.
+    @Test func otherWordsForVoiceOverAreNoNewLayout() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        var reports = 0
+        var shown: GuestMetalView?
+        func display(
+            _ accessibility: GuestDisplayAccessibility?, _ scale: GuestDisplayScale = .points, height: CGFloat = 300,
+            focus: Bool = false
+        ) -> some View {
+            GuestDisplayView(scale: scale, accessibility: accessibility, hardwareFocus: focus) { view, _ in
+                (shown, reports) = (view, reports + 1)
+            }
+            .frame(width: 300, height: height)
+        }
+        /// How many layouts are reported from `change` on until the display is at rest with `value`.
+        func reported(value: String?, _ change: () -> Void) async throws -> Int {
+            let before = reports
+            change()
+            #expect(
+                await ScreenTree.eventuallyTrue {
+                    (shown?.accessibilityElements?.first as? GuestDisplayElement)?.accessibilityValue == value
+                }, "the display does not say \(value ?? "nothing")")
+            try await Task.sleep(for: .milliseconds(300))
+            return reports - before
+        }
+        let host = UIHostingController(rootView: display(words))
+        #expect(try await reported(value: words.value) { lease.window.rootViewController = host } > 0)
+        var other = words
+        other.value = "Turning off Android\u{2019}s screen reader\u{2026}"
+        #expect(try await reported(value: other.value) { host.rootView = display(other) } == 0)
+        var touched = other
+        touched.directTouch = true
+        #expect(try await reported(value: other.value) { host.rootView = display(touched) } == 0)
+        #expect(try await reported(value: other.value) { host.rootView = display(touched, .native) } == 1)
+        #expect(try await reported(value: other.value) { host.rootView = display(touched, .native, height: 200) } > 0)
+        #expect(try await reported(value: nil) { host.rootView = display(nil, .native, height: 200) } > 0)
+        #expect(try await reported(value: nil) { host.rootView = display(nil, .native, height: 200, focus: true) } > 0)
     }
 
     // MARK: Where VoiceOver's focus goes

@@ -11,7 +11,8 @@ import UIKit
 @MainActor
 struct FaceIDCardPlaceTests {
     @MainActor private final class Seen {
-        var cards: [CGRect] = []
+        let covers = TouchCovers()
+        var cards: [CGRect] { covers.places }
         var area = CGRect.zero
     }
 
@@ -45,9 +46,7 @@ struct FaceIDCardPlaceTests {
         defer { lease.give() }
         let seen = Seen()
         let hud = SessionHud(stats: { EmptyView() })
-            .onPreferenceChange(TouchCoverKey.self) { [seen] found in
-                MainActor.assumeIsolated { seen.cards = found }
-            }
+            .collectsTouchCovers(in: seen.covers)
             .frame(width: size.width, height: size.height)
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { seen.area = $0 }
             .environment(\.androidTurn, turn)
