@@ -822,13 +822,14 @@ create_archive_xcframework() {
 		shift
 	done
 	shift
-	slices=
-	for archive in "$1" "$2"; do
+	device_archive=$1
+	simulator_archive=$2
+	set --
+	for archive in "$device_archive" "$simulator_archive"; do
 		[ -z "$archive" ] ||
-			slices="$slices -library $archive -headers $headers"
+			set -- "$@" -library "$archive" -headers "$headers"
 	done
-	# shellcheck disable=SC2086
-	"$XCODEBUILD" -create-xcframework $slices \
+	"$XCODEBUILD" -create-xcframework "$@" \
 		-output "$STAGE/$name.xcframework"
 	"$CMAKE" -E remove_directory "$headers"
 	[ -f "$STAGE/$name.xcframework/Info.plist" ] ||

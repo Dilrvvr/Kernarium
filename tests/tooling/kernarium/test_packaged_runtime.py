@@ -2062,6 +2062,21 @@ class PackagingRecordTests(packaging.PackagingFixtureCase):
             self.assertEqual(done.returncode, 1, done.stdout)
             self.assertIn("it was packaged with --ignore-uncommitted", done.stderr)
 
+    def test_the_flag_given_to_the_front_program_itself_is_recorded(self):
+        self.edited()
+        output = self.fixture.root / "with a space" / "direct"
+        output.parent.mkdir()
+        self.addCleanup(shutil.rmtree, output.parent, True)
+        command, environment = self.fixture.invocation(output, sdks=(packaging.DEVICE,))
+        front = [sys.executable, "-B", self.checkout / FRONT.relative_to(REPOSITORY)]
+        front += ["--root", self.checkout, "--runtimes", "android", "--ignore-uncommitted"]
+        result = packaging.run(
+            [*front, "--", *command[2:]], env=environment, cwd=self.checkout, timeout=240
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for framework in self.device_slices(output):
+            self.assertIs(self.record_in(framework)["ignored_uncommitted"], True)
+
     def left_beside(self, output: Path) -> list[Path]:
         return sorted(output.parent.glob(".kernarium-xcframeworks.*"))
 

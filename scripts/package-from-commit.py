@@ -185,6 +185,12 @@ def main(argv: list[str] | None = None) -> int:
             "an application takes it."
         )
 
+    # The script in the clone writes the record: it must hear of the flag also when this
+    # program was called without it.
+    arguments = list(options.script_arguments)
+    if options.ignore_uncommitted and "--ignore-uncommitted" not in arguments:
+        arguments.append("--ignore-uncommitted")
+
     handlers = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
 
     def interrupted(number, frame):
@@ -205,7 +211,7 @@ def main(argv: list[str] | None = None) -> int:
             [
                 "/bin/sh",
                 str(source / record.PACKAGING_SCRIPT),
-                *options.script_arguments,
+                *arguments,
             ],
             env=run_environment(root, run),
             stdin=subprocess.DEVNULL,
