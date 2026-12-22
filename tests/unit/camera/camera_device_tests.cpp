@@ -4182,6 +4182,18 @@ void testATurnedStillHoldsTheEncodersBuffersBesideItsFile()
     require(run(true, 0) == 4, "four 9.1 MB captures fit the budget while the encoder's buffers are not counted");
     require(run(true, 4) == 2, "a turned still's buffers are counted: two captures of 16.8 MB fit, and the rest wait");
     require(run(false, 4) == 4, "a camera that is not turned is charged no more");
+
+    // A file the source makes is held twice, the platform's and the device's copy: 36.6 MB at 12 MP, one at a time. At a
+    // zoom no photo asks for colour data.
+    RigOptions options;
+    options.use = {1, false, 0, 0};
+    options.workingBytes = 0;
+    Rig rig(options);
+    stillStream(rig, 1, 0, 4032, 3024, 2);
+    rig.setOk(1, {{VIRTIO_VIDEO_CAMERA_CID_ZOOM_Q16, 2 * 65536, {}}});
+    (void)rig.queue(1, 1, 101);
+    (void)rig.queue(1, 2, 102);
+    require(rig.camera->stillsTaken() == 1, "a file the source makes is held twice");
 }
 
 // While a video is stabilized the host may get a crop for a still, which it scales and encodes: the capture is charged for
